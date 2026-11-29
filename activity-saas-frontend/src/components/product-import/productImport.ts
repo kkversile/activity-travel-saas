@@ -71,6 +71,19 @@ export type ImportWorkbookModel = {
   fulfilment: ImportRow;
 };
 export type ProductImportParseResult = { model: ImportWorkbookModel | null; models: ImportWorkbookModel[]; issues: ImportIssue[] };
+
+export const productImportPayloads = (models: ImportWorkbookModel[]) => models.map((model) => ({
+  Basic_Info: [model.basic],
+  Experience: [model.experience],
+  Options: model.options,
+  Ticket_Types: model.ticketTypes,
+  Rate_Plans: model.ratePlans,
+  Availability: model.availability,
+  Media: model.media,
+  Booking_Questions: model.bookingQuestions,
+  Fulfilment: Object.keys(model.fulfilment).length ? [model.fulfilment] : [],
+}));
+
 export type RateUpdateImportRow = { productCode: string; optionCode: string; validFrom: string; validTo: string; adultSellInr?: string; childSellInr?: string; seniorSellInr?: string; baseSellInr?: string; mrpInr?: string };
 export type RateUpdateParseResult = { rows: RateUpdateImportRow[]; issues: ImportIssue[] };
 
@@ -165,10 +178,23 @@ export function createSampleImportJson() {
   };
 }
 
-export function createSampleImportCsv() {
-  const workbook = createSampleWorkbook(true);
+export function createSampleImportCsv(workbook = createSampleWorkbook(true)) {
   const rows = PROTOTYPE_IMPORT_SHEETS.flatMap((section) => XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) => ({ section, ...row })));
   return XLSX.utils.sheet_to_csv(XLSX.utils.json_to_sheet(rows));
+}
+
+export function createCompletedSampleJson(workbook: XLSX.WorkBook) {
+  const { models, issues } = validateProductWorkbook(workbook);
+  if (issues.length || !models.length) throw new Error('The product sample could not be prepared.');
+  return {
+    README: [
+      'P001 and P002 both use STANDARD, with different adult rates and time slots.',
+      'Each products entry links its rows using product_key, which matches product_ref in Basic_Info.',
+      'In each product, link ticket types, rates and availability to the option with option_code.',
+      'Replace the examples with your own product details before importing.',
+    ],
+    products: productImportPayloads(models),
+  };
 }
 
 const requiredImportFields = PRODUCT_IMPORT_REQUIRED_FIELDS;
@@ -528,6 +554,10 @@ function validateProductGroups(rows: Record<string, ImportRow[]>, workbookRefs =
 export function parseProductWorkbook(buffer: ArrayBuffer): ProductImportParseResult {
   let workbook: XLSX.WorkBook;
   try { workbook = XLSX.read(buffer, { type: 'array', cellDates: false }); } catch { return { model: null, models: [], issues: [{ sheet: 'Workbook', row: 1, message: 'The file is not a readable Excel workbook.' }] }; }
+  return validateProductWorkbook(workbook);
+}
+
+function validateProductWorkbook(workbook: XLSX.WorkBook): ProductImportParseResult {
   const { prototype, workbookRefs = false, issues: structureIssues } = workbookStructure(workbook);
   if (structureIssues.length) return { model: null, models: [], issues: structureIssues };
   const rows = prototype

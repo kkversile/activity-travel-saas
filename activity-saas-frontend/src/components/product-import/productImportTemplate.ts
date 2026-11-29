@@ -79,7 +79,9 @@ export function createRateUpdateTemplateBytes(options:Pick<ProductTemplateOption
   return validatedBytes(workbook,(name,columns)=>name==='Rates'?['adult_sell_inr','child_sell_inr','senior_sell_inr','base_sell_inr','mrp_inr'].map(field=>moneyValidation(XLSX.utils.encode_col(columns.indexOf(field)))):[],options.colors);
 }
 
-function fillCompletedProductSample(workbook: XLSX.WorkBook, category?: TemplateCategory) {
+export function createCompletedProductSampleWorkbook(categories: TemplateCategory[] = []) {
+  const workbook = createSampleWorkbook(true);
+  const category = categories.find(row => row.code === 'DAY_TOURS_SIGHTSEEING') || categories[0];
   const examples = [
     { name: 'Morning', adultPrice: 1175, pickup: '07:00–07:30', start: '07:30', end: '08:30' },
     { name: 'Midday', adultPrice: 1375, pickup: '11:00–11:30', start: '11:30', end: '12:30' },
@@ -124,10 +126,12 @@ function fillCompletedProductSample(workbook: XLSX.WorkBook, category?: Template
     });
     workbook.Sheets[name] = XLSX.utils.aoa_to_sheet([columns, ...rows]);
   }
+  return workbook;
 }
 
 export function createProductTemplateBytes(options:ProductTemplateOptions={}):Uint8Array {
-  const workbook=createSampleWorkbook(true),destinations=options.destinations||DEFAULT_PRODUCT_DESTINATIONS,lists=XLSX.utils.aoa_to_sheet([[]]);let listColumn=0;
+  const workbook=options.blank ? createSampleWorkbook(true) : createCompletedProductSampleWorkbook(options.categories);
+  const destinations=options.destinations||DEFAULT_PRODUCT_DESTINATIONS,lists=XLSX.utils.aoa_to_sheet([[]]);let listColumn=0;
   workbook.Workbook={...workbook.Workbook,Names:[]};
   workbook.Workbook.Names!.push({ Name: 'VOYA_PRODUCT_REFS', Ref: `'Products'!$A$2:$A$${MAX_IMPORT_PRODUCTS + 1}` });
   const named=(name:string,values:readonly string[])=>{const col=XLSX.utils.encode_col(listColumn++);XLSX.utils.sheet_add_aoa(lists,[[name],...(values.length?values:['']).map(value=>[value])],{origin:`${col}1`});workbook.Workbook!.Names!.push({Name:name,Ref:`'Lists'!$${col}$2:$${col}$${Math.max(values.length,1)+1}`});};
@@ -135,7 +139,6 @@ export function createProductTemplateBytes(options:ProductTemplateOptions={}):Ui
   countries.forEach((country,c)=>{const states=[...new Set(destinations.filter(row=>row.country===country).map(row=>row.state))].sort();named(`VOYA_C_${c}_STATES`,states);states.forEach((state,s)=>named(`VOYA_C_${c}_S_${s}_CITIES`,destinations.filter(row=>row.country===country&&row.state===state).map(row=>row.city).sort()));});
   const types=Object.keys(PRODUCT_SUBTYPES);named('VOYA_TYPES',types);types.forEach((type,index)=>named(`VOYA_TYPE_${index}_SUBTYPES`,PRODUCT_SUBTYPES[type]));
   const categories=options.categories||[];named('VOYA_CATEGORIES',categories.map(row=>row.code));categories.forEach((row,index)=>named(`VOYA_CATEGORY_${index}_TAGS`,row.subcategories.map(tag=>tag.code)));
-  if (!options.blank) fillCompletedProductSample(workbook, categories.find(row => row.code === 'DAY_TOURS_SIGHTSEEING') || categories[0]);
   const destinationSheet=XLSX.utils.json_to_sheet(destinations);destinationSheet['!cols']=[{wch:28},{wch:28},{wch:28}];XLSX.utils.book_append_sheet(workbook,destinationSheet,'Destinations');
   const categorySheet=XLSX.utils.json_to_sheet(categories.flatMap(row=>row.subcategories.length?row.subcategories.map(tag=>({category:row.code,category_name:row.name,sub_category:tag.code,sub_category_name:tag.name})):[{category:row.code,category_name:row.name,sub_category:'',sub_category_name:''}]));categorySheet['!cols']=[{wch:32},{wch:32},{wch:32},{wch:32}];XLSX.utils.book_append_sheet(workbook,categorySheet,'Categories');XLSX.utils.book_append_sheet(workbook,lists,'Lists');
   formatSheets(workbook,Boolean(options.blank));addGuidance(workbook,false,Boolean(options.blank));workbook.Workbook.Sheets=workbook.SheetNames.map(name=>({name,Hidden:name==='Lists'?1:0}));

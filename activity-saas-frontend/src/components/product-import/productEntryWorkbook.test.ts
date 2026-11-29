@@ -1,7 +1,7 @@
 import { describe,expect,it } from 'vitest';
 import * as XLSX from 'xlsx';
-import { createProductTemplateBytes,createRateUpdateTemplateBytes } from './productImportTemplate';
-import { createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductWorkbook, parseRateUpdateWorkbook, PROTOTYPE_IMPORT_SHEETS } from './productImport';
+import { createCompletedProductSampleWorkbook, createProductTemplateBytes, createRateUpdateTemplateBytes } from './productImportTemplate';
+import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, PROTOTYPE_IMPORT_SHEETS } from './productImport';
 
 const normalize=(value:unknown)=>String(value).replace(/\s+\*$/,'');
 function parts(bytes:Uint8Array) {const book=XLSX.read(bytes,{type:'array',cellStyles:true}),zip=XLSX.CFB.read(bytes,{type:'buffer'});const file=(suffix:string)=>new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((path:string)=>path.endsWith(suffix))].content)),'application/xml');return {book,file,sheet:(name:string)=>file(`/xl/worksheets/sheet${book.SheetNames.indexOf(name)+1}.xml`)};}
@@ -29,24 +29,32 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(parseProductWorkbook(fresh.buffer as ArrayBuffer).issues).toEqual([]);
     expect(parseProductWorkbook(XLSX.write(older,{type:'array',bookType:'xlsx'})).issues).toEqual([]);
   });
-  it('ships a completed sample with two linked products sharing the STANDARD option code', () => {
+  it('ships the same two linked products with STANDARD options in Excel, CSV, and JSON samples', () => {
     const bytes = createProductTemplateBytes({ categories });
-    const parsed = parseProductWorkbook(bytes.buffer as ArrayBuffer);
-    expect(parsed.issues).toEqual([]);
-    expect(parsed.models).toHaveLength(2);
+    const workbook = createCompletedProductSampleWorkbook(categories);
+    const parsed = [
+      parseProductWorkbook(bytes.buffer as ArrayBuffer),
+      parseProductCsv(createSampleImportCsv(workbook)),
+      parseProductJson(JSON.stringify(createCompletedSampleJson(workbook))),
+    ];
     const expected = [
       { reference: 'P001', price: 1175, start: '07:30', end: '08:30' },
       { reference: 'P002', price: 1375, start: '11:30', end: '12:30' },
     ];
-    for (const [index, example] of expected.entries()) {
-      const model = parsed.models[index];
-      const link = { product_key: example.reference, option_code: 'STANDARD' };
-      expect(model.basic).toMatchObject({ product_ref: example.reference, category: 'DAY_TOURS_SIGHTSEEING', sub_category: 'CITY_TOURS' });
-      expect(model.options).toMatchObject([link]);
-      expect(model.ticketTypes).toMatchObject([{ ...link, ticket_type: 'Adult' }, { ...link, ticket_type: 'Child' }]);
-      expect(model.ratePlans).toMatchObject([{ ...link, adult_price: example.price }]);
-      expect(model.availability).toMatchObject([link]);
-      expect(JSON.parse(String(model.availability[0].slots_json))).toMatchObject([{ startTime: example.start, endTime: example.end }]);
+    for (const result of parsed) {
+      expect(result.issues).toEqual([]);
+      expect(result.models).toHaveLength(2);
+      for (const [index, example] of expected.entries()) {
+        const model = result.models[index];
+        const link = { product_key: example.reference, option_code: 'STANDARD' };
+        expect(model.basic).toMatchObject({ product_ref: example.reference, category: 'DAY_TOURS_SIGHTSEEING', sub_category: 'CITY_TOURS' });
+        expect(model.options).toMatchObject([link]);
+        expect(model.ticketTypes).toMatchObject([{ ...link, ticket_type: 'Adult' }, { ...link, ticket_type: 'Child' }]);
+        expect(model.ratePlans).toMatchObject([link]);
+        expect(Number(model.ratePlans[0].adult_price)).toBe(example.price);
+        expect(model.availability).toMatchObject([link]);
+        expect(JSON.parse(String(model.availability[0].slots_json))).toMatchObject([{ startTime: example.start, endTime: example.end }]);
+      }
     }
   });
   it('provides roomier rows, wider descriptions, top-aligned wrapping, theme headers and frozen identification columns',()=>{
