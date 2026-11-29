@@ -29,6 +29,26 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(parseProductWorkbook(fresh.buffer as ArrayBuffer).issues).toEqual([]);
     expect(parseProductWorkbook(XLSX.write(older,{type:'array',bookType:'xlsx'})).issues).toEqual([]);
   });
+  it('ships a completed sample with two linked products sharing the STANDARD option code', () => {
+    const bytes = createProductTemplateBytes({ categories });
+    const parsed = parseProductWorkbook(bytes.buffer as ArrayBuffer);
+    expect(parsed.issues).toEqual([]);
+    expect(parsed.models).toHaveLength(2);
+    const expected = [
+      { reference: 'P001', price: 1175, start: '07:30', end: '08:30' },
+      { reference: 'P002', price: 1375, start: '11:30', end: '12:30' },
+    ];
+    for (const [index, example] of expected.entries()) {
+      const model = parsed.models[index];
+      const link = { product_key: example.reference, option_code: 'STANDARD' };
+      expect(model.basic).toMatchObject({ product_ref: example.reference, category: 'DAY_TOURS_SIGHTSEEING', sub_category: 'CITY_TOURS' });
+      expect(model.options).toMatchObject([link]);
+      expect(model.ticketTypes).toMatchObject([{ ...link, ticket_type: 'Adult' }, { ...link, ticket_type: 'Child' }]);
+      expect(model.ratePlans).toMatchObject([{ ...link, adult_price: example.price }]);
+      expect(model.availability).toMatchObject([link]);
+      expect(JSON.parse(String(model.availability[0].slots_json))).toMatchObject([{ startTime: example.start, endTime: example.end }]);
+    }
+  });
   it('provides roomier rows, wider descriptions, top-aligned wrapping, theme headers and frozen identification columns',()=>{
     const {book,file,sheet}=parts(createProductTemplateBytes({colors:{primary:'#0b625e',raised:'#a8d5cb'}}));
     const products=sheet('Products'),styles=file('/xl/styles.xml');
