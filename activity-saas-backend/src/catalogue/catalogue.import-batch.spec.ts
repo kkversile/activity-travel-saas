@@ -89,6 +89,26 @@ describe('CatalogueService batch product import', () => {
     expect(spy.mock.calls.every(call=>call[3]===true)).toBe(true);expect(prisma.product.findMany).not.toHaveBeenCalled();
   });
 
+  it('uses fingerprints for workbook references and keeps legacy import keys in the duplicate check', async () => {
+    const { service, prisma } = createService();
+    jest.spyOn(service, 'importJson').mockResolvedValue({ valid: true } as any);
+    const workbook = productImport('P001');
+    const first = { ...workbook, Basic_Info: [{ ...workbook.Basic_Info[0], product_ref: 'P001' }] };
+    const legacy = productImport('OLD-KEY');
+
+    await expect(service.importBatch(vendor, { products: [first, legacy] }, true)).resolves.toMatchObject({ valid: true, productCount: 2 });
+    const where = prisma.product.findMany.mock.calls[0][0].where;
+    expect(where.OR).toContainEqual({ sourceImportKey: { in: ['OLD-KEY'] } });
+    const fingerprints = where.OR.find((condition: any) => condition.importFingerprint).importFingerprint.in;
+    expect(fingerprints).toHaveLength(2);
+
+    prisma.product.findMany.mockResolvedValue([{ sourceImportKey: null, importFingerprint: fingerprints[0] }]);
+    await expect(service.importBatch(vendor, { products: [first] }, true)).rejects.toMatchObject({ response: {
+      code: 'IMPORT_BATCH_PRODUCT_ALREADY_EXISTS',
+      products: [{ productIndex: 1, productKey: 'P001', issues: [expect.objectContaining({ field: 'product_name' })] }],
+    } });
+  });
+
   it('writes valid products only after every item has completed preflight', async () => {
     const { service, prisma } = createService();
     const order: string[] = [];

@@ -253,7 +253,7 @@ const startOfToday = () => {
 type BulkRateApplyContext = { payloadFingerprint: string; rows: Map<string, VendorBulkRateUpdateRowDto> };
 type ImportJsonRow = Record<string, unknown>;
 type ImportIdentity = {
-  sourceImportKey: string;
+  sourceImportKey?: string;
   importFingerprint: string;
   importIdempotencyKey?: string;
 };
@@ -1862,7 +1862,7 @@ export class CatalogueService {
     });
   }
 
-  private async importIdempotencyReplay(user: AuthUser, productId: string) {
+  private async importIdempotencyReplay(user: AuthUser, productId: string, productRef?: string) {
     const product: any = await this.get(user, productId);
     const revision =
       product.revisions?.find((item: any) =>
@@ -1878,6 +1878,7 @@ export class CatalogueService {
     return {
       productId: product.id,
       productCode: product.productCode,
+      ...(productRef ? { productRef, publicCode: product.publicCode } : {}),
       revisionId: revision?.id || null,
       status: "DRAFT",
       duplicate: true,
@@ -2002,6 +2003,10 @@ export class CatalogueService {
     const basic = basicRows[0] ?? {};
     const experience = experienceRows[0] ?? {};
     const productKey = importText(basic, "product_key");
+    const productRef = importText(basic, "product_ref").toUpperCase();
+    if (productRef && productRef !== productKey.toUpperCase()) {
+      issue("Basic_Info", 3, "The workbook product_ref must match the linked product_key.");
+    }
     for (const [section, rows] of Object.entries({
       Experience: experienceRows,
       Options: options,
@@ -2014,7 +2019,7 @@ export class CatalogueService {
     })) {
       rows.forEach((row, index) => {
         const rowKey = importText(row, "product_key");
-        if (productKey && rowKey && rowKey !== productKey)
+        if (productRef ? rowKey.toUpperCase() !== productRef : productKey && rowKey && rowKey !== productKey)
           issue(section, index + 3, `product_key must be ${productKey}.`);
       });
     }
@@ -2144,7 +2149,9 @@ export class CatalogueService {
       });
 
     if (validateOnly) return { valid: true, productKey };
-    const sourceImportKey = productKey.toUpperCase();
+    // Prefilled references are reused in every workbook. The content fingerprint
+    // is the durable duplicate check for these rows.
+    const sourceImportKey = productRef ? undefined : productKey.toUpperCase();
     const importFingerprint = importContentFingerprint(basic);
     const stableIdempotencyKey = idempotencyKey?.trim() || undefined;
     if (stableIdempotencyKey) {
@@ -2158,14 +2165,13 @@ export class CatalogueService {
             message:
               "Idempotency-Key was already used for a different product import.",
           });
-        return this.importIdempotencyReplay(user, existingByIdempotency.id);
+        return this.importIdempotencyReplay(user, existingByIdempotency.id, productRef);
       }
     }
-    const existingByKey = await this.prisma.product.findFirst({
-      where: { tenantId, sourceImportKey },
-    });
-    if (existingByKey)
-      await this.importExistingProduct(user, existingByKey.id, "product_key");
+    if (sourceImportKey !== undefined) {
+      const existingByKey = await this.prisma.product.findFirst({ where: { tenantId, sourceImportKey } });
+      if (existingByKey) await this.importExistingProduct(user, existingByKey.id, "product_key");
+    }
     const existingByFingerprint = await this.prisma.product.findFirst({
       where: { tenantId, importFingerprint },
     });
@@ -2233,7 +2239,7 @@ export class CatalogueService {
           meetingPoint: importText(basic, "meeting_point"),
         },
         {
-          sourceImportKey,
+          ...(sourceImportKey === undefined ? {} : { sourceImportKey }),
           importFingerprint,
           ...(stableIdempotencyKey
             ? { importIdempotencyKey: stableIdempotencyKey }
@@ -2248,18 +2254,18 @@ export class CatalogueService {
               where: { tenantId, importIdempotencyKey: stableIdempotencyKey },
             })
           : await this.prisma.product.findFirst({
-              where: { tenantId, sourceImportKey },
+              where: sourceImportKey === undefined ? { tenantId, importFingerprint } : { tenantId, sourceImportKey },
             });
         if (
           concurrent?.importFingerprint === importFingerprint &&
           stableIdempotencyKey
         )
-          return this.importIdempotencyReplay(user, concurrent.id);
+          return this.importIdempotencyReplay(user, concurrent.id, productRef);
         if (concurrent)
           await this.importExistingProduct(
             user,
             concurrent.id,
-            stableIdempotencyKey ? "idempotency_key" : "product_key",
+            stableIdempotencyKey ? "idempotency_key" : sourceImportKey === undefined ? "content_fingerprint" : "product_key",
           );
       }
       throw error;
@@ -2604,6 +2610,7 @@ export class CatalogueService {
       return {
         productId: created.id,
         productCode: created.productCode,
+        ...(productRef ? { productRef, publicCode: product.publicCode } : {}),
         revisionId: revision.id,
         status: "DRAFT",
         variantIds,
@@ -2650,7 +2657,8 @@ export class CatalogueService {
         message: "A product import batch may contain at most 2,000 data rows.",
       });
 
-    const keys = products.map((product) => importText((product.Basic_Info || [])[0] as any, "product_key").toUpperCase());
+    const basicRows = products.map((product) => product.Basic_Info?.[0] || {});
+    const keys = basicRows.map((row) => importText(row, "product_key").toUpperCase());
     const duplicateKeys = keys.filter((key, index) => key && keys.indexOf(key) !== index);
     if (duplicateKeys.length)
       throw new BadRequestException({
@@ -2687,7 +2695,9 @@ export class CatalogueService {
       });
 
     const tenantId = requireTenant(user);
-    const fingerprints = products.map((product) => importContentFingerprint((product.Basic_Info || [])[0] as any));
+    const fingerprints = basicRows.map(importContentFingerprint);
+    const sourceKeys = keys.map((key, index) => importText(basicRows[index], "product_ref") ? undefined : key);
+    const legacyKeys = sourceKeys.filter((key): key is string => key !== undefined);
     const duplicateContent = fingerprints.flatMap((value,index) => {
       const first = fingerprints.indexOf(value);
       return first === index ? [] : [{productIndex:index+1,productKey:keys[index],issues:[{section:'Basic_Info',row:3,field:'product_name',message:`This product has the same name, type and destination as product ${first+1} (${keys[first]}).`,correction:'Remove the repeated product, or correct its name/type/destination if it is a different experience.'}]}];
@@ -2703,7 +2713,7 @@ export class CatalogueService {
         tenantId,
         deletedAt: null,
         OR: [
-          { sourceImportKey: { in: keys } },
+          ...(legacyKeys.length ? [{ sourceImportKey: { in: legacyKeys } }] : []),
           { importFingerprint: { in: fingerprints } },
         ],
       },
@@ -2713,7 +2723,11 @@ export class CatalogueService {
       throw new ConflictException({
         code: "IMPORT_BATCH_PRODUCT_ALREADY_EXISTS",
         message: "No products were saved because this create batch contains a product already imported for this vendor.",
-        products: products.flatMap((_product,index) => existing.some(item=>item.sourceImportKey===keys[index] || item.importFingerprint===fingerprints[index]) ? [duplicateIssue(index,existing.some(item=>item.sourceImportKey===keys[index])?'product_key':'product_name')] : []),
+        products: products.flatMap((_product, index) => {
+          if (sourceKeys[index] !== undefined && existing.some((item) => item.sourceImportKey === sourceKeys[index])) return [duplicateIssue(index, 'product_key')];
+          if (existing.some((item) => item.importFingerprint === fingerprints[index])) return [duplicateIssue(index, 'product_name')];
+          return [];
+        }),
       });
     for (let index = 0; index < products.length; index += 1) {
       const basic = (products[index].Basic_Info || [])[0] as any;

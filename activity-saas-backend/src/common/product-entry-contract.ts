@@ -66,7 +66,8 @@ export const REQUIRED_FOR_REVIEW: Record<string, string[]> = {
   Products: ['product_name', 'type', 'sub_type', 'category', 'city', 'state', 'country', 'meeting_model', 'short_description', 'full_description', 'duration_unit', 'included', 'not_included', 'end_point', 'highlights', 'cancellation_preset', 'voucher_code_source', 'voucher_accepted_as', 'voucher_instructions'],
 };
 export const FIELD_GUIDANCE: Record<string, string> = {
-  product_code: 'Import reference for CREATE only, e.g. WALK_001. Repeat it on linked sheets. Voya generates the permanent product ID after creation. In UPDATE RATES use the existing generated Voya code.',
+  product_ref: 'Reference within this file. Keep the prefilled value on Products and use the same reference on related rows. Voya generates the official product code when it saves the draft.',
+  product_code: 'Use the existing Voya product code from Your products.',
   duration_value: 'Required for review with HOURS or DAYS: enter a positive number. Leave blank with FLEXIBLE.',
   duration_unit: 'Required for review: HOURS, DAYS or FLEXIBLE. Incomplete products can be saved as drafts.',
   country: 'Choose the country first. Supported destinations are listed on Destinations.',
