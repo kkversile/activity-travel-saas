@@ -1,7 +1,7 @@
 import { PRODUCT_IMPORT_REQUIRED_FIELDS } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import * as XLSX from 'xlsx';
 import { importMediaIssues, importProductCurrency, importProductContentKey, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from '../../../../activity-saas-backend/src/common/product-import-contract';
-import { importSheetHeaders, inspectImportHeaders, normalizeExcelImportHeader, normalizeImportHeader } from './productImportStructure';
+import { importHeaderLabel, importSheetHeaders, inspectImportHeaders, normalizeReadableImportHeader } from './productImportStructure';
 
 export const IMPORT_SHEETS = ['Basic_Info', 'Experience', 'Options', 'Ticket_Types', 'Rate_Plans', 'Availability', 'Media', 'Booking_Questions', 'Fulfilment'] as const;
 export const PROTOTYPE_IMPORT_SHEETS = ['Products', 'Options', 'Ticket types', 'Rates', 'Time slots'] as const;
@@ -38,10 +38,10 @@ function locatedIssue(issue: ImportIssue): ImportIssue {
   const column = field ? source.columns.indexOf(field) : -1;
   return { ...issue, sheet: source.sheet, row: source.row, field: field || issue.field, ...(source.path ? {path: `${source.path}${issue.field ? `.${issue.field}` : ''}`} : {}), ...(column >= 0 ? { cell: XLSX.utils.encode_cell({ r: source.row - 1, c: column }) } : {}), message: issue.message.replaceAll('product_key', referenceColumn), correction: correction?.replaceAll('product_key', referenceColumn) };
 }
-function workbookRows(workbook: XLSX.WorkBook, name: string, { headerRow = 0, ignorePrefilledRef = false, excelHeaders = false } = {}): ImportRow[] {
+function workbookRows(workbook: XLSX.WorkBook, name: string, { headerRow = 0, ignorePrefilledRef = false } = {}): ImportRow[] {
   const sheet = workbook.Sheets[name];
   if (!sheet) return [];
-  const columns = (XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, range: headerRow, blankrows: true })[0] || []).map(excelHeaders ? normalizeExcelImportHeader : normalizeImportHeader);
+  const columns = (XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, range: headerRow, blankrows: true })[0] || []).map(normalizeReadableImportHeader);
   return XLSX.utils.sheet_to_json<ImportRow>(sheet, { header: columns, range: headerRow + 1, defval: '' })
     .filter((row) => Object.entries(row).some(([field, value]) => (!ignorePrefilledRef || field !== 'product_ref') && String(value ?? '').trim() !== ''))
     .map((row) => {
@@ -179,7 +179,15 @@ export function createSampleImportJson() {
 }
 
 export function createSampleImportCsv(workbook = createSampleWorkbook(true)) {
-  const rows = PROTOTYPE_IMPORT_SHEETS.flatMap((section) => XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) => ({ section, ...row })));
+  const rows = PROTOTYPE_IMPORT_SHEETS.flatMap((section) =>
+    XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) => ({
+      Section: section,
+      ...Object.fromEntries(Object.entries(row).map(([header, value]) => [
+        importHeaderLabel(normalizeReadableImportHeader(header)),
+        value,
+      ])),
+    })),
+  );
   return XLSX.utils.sheet_to_csv(XLSX.utils.json_to_sheet(rows));
 }
 
@@ -208,13 +216,13 @@ function workbookStructure(workbook: XLSX.WorkBook): { prototype: boolean; workb
   const requiredSheets = prototype ? [...PROTOTYPE_IMPORT_SHEETS] : ['Basic_Info', 'Experience', 'Options', 'Rate_Plans', 'Availability'];
   const missing = requiredSheets.filter((name) => !workbook.Sheets[name]);
   if (missing.length) return { prototype, issues: missing.map((sheet) => ({ sheet, row: 1, message: `Missing required sheet: ${sheet}.`, correction: `Restore the sheet name ${sheet}, or download a fresh template and copy your data into it.`, fatal: true })) };
-  const workbookRefs = prototype && importSheetHeaders(workbook, 'Products', 1, normalizeExcelImportHeader).includes('product_ref');
+  const workbookRefs = prototype && importSheetHeaders(workbook, 'Products', 1, normalizeReadableImportHeader).includes('product_ref');
   const template = createSampleWorkbook(workbookRefs);
   const issues: ImportIssue[] = [];
   for (const sheet of (prototype ? PROTOTYPE_IMPORT_SHEETS : IMPORT_SHEETS)) {
     if (!workbook.Sheets[sheet]) continue;
     const headerRow = prototype ? 1 : 3;
-    const columns = importSheetHeaders(workbook, sheet, headerRow, normalizeExcelImportHeader);
+    const columns = importSheetHeaders(workbook, sheet, headerRow, normalizeReadableImportHeader);
     if (!columns.some(Boolean) && !requiredSheets.includes(sheet)) continue;
     const section = prototype ? prototypeSections[sheet] : sheet;
     let allowed = prototype ? importSheetHeaders(template, sheet, 1) : [...new Set((demoRows[sheet] || []).flatMap(Object.keys))];
@@ -229,8 +237,7 @@ function workbookStructure(workbook: XLSX.WorkBook): { prototype: boolean; workb
   return { prototype, workbookRefs, issues };
 }
 
-function csvHeaderIssues(workbook: XLSX.WorkBook): ImportIssue[] {
-  const columns = importSheetHeaders(workbook, workbook.SheetNames[0], 1);
+function csvHeaderIssues(columns: string[]): ImportIssue[] {
   const template = createSampleWorkbook(columns.includes('product_ref'));
   const allowed = [...new Set(['section', 'sheet', ...PROTOTYPE_IMPORT_SHEETS.flatMap((name) => importSheetHeaders(template, name, 1)), ...Object.values(demoRows).flatMap((rows) => rows.flatMap(Object.keys)), 'slots_json', 'kind', 'external_url', 'file_asset_id', 'description', 'rank'])];
   return inspectImportHeaders('CSV', columns, allowed, [], 1);
@@ -259,7 +266,7 @@ export function createRateUpdateWorkbook() {
 }
 
 export function createRateUpdateTemplateCsv() {
-  return `${rateUpdateHeaders.join(',')}\r\n`;
+  return `${rateUpdateHeaders.map(importHeaderLabel).join(',')}\r\n`;
 }
 
 function rateHeaderIssues(columns: string[], displayName = 'Rates'): ImportIssue[] {
@@ -319,7 +326,7 @@ export function parseRateUpdateCsv(csv: string, expectedRateUpdate = false): Rat
   try { workbook = XLSX.read(csv, { type: 'string', cellDates: false, raw: true }); } catch { return null; }
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) return null;
-  const columns = importSheetHeaders(workbook, workbook.SheetNames[0], 1);
+  const columns = importSheetHeaders(workbook, workbook.SheetNames[0], 1, normalizeReadableImportHeader);
   const headers = columns.map((header) => header.trim().toLowerCase());
   const isRateUpdate = !headers.includes('section') && !headers.includes('sheet') &&
     (headers.some((header) => /^(adult|child|senior|base)_sell(?:_|$)/.test(header)) || headers.includes('mrp_inr') || headers.filter((header) => rateUpdateHeaders.slice(0, 4).includes(header)).length >= 2);
@@ -337,15 +344,15 @@ export function parseRateUpdateWorkbook(buffer: ArrayBuffer, expectedRateUpdate 
   try { workbook = XLSX.read(buffer, { type: 'array', cellDates: false }); } catch { return null; }
   const sheet = workbook.Sheets.Rates;
   if (!sheet) return expectedRateUpdate ? { rows: [], issues: [{ sheet: 'Rates', row: 1, message: 'Missing required sheet: Rates.', correction: 'Restore the Rates sheet name or copy your data into a fresh rate-update template.', fatal: true }] } : null;
-  const headerIssues = rateHeaderIssues(importSheetHeaders(workbook, 'Rates', 1, normalizeExcelImportHeader));
+  const headerIssues = rateHeaderIssues(importSheetHeaders(workbook, 'Rates', 1, normalizeReadableImportHeader));
   if (headerIssues.length) return { rows: [], issues: headerIssues };
-  const rows = workbookRows(workbook, 'Rates', { excelHeaders: true });
+  const rows = workbookRows(workbook, 'Rates');
   const limitIssues = rowLimitIssue('Rates', rows.length);
   return limitIssues.length ? { rows: [], issues: limitIssues } : normalizeRateRows(rows);
 }
 
 function sheetRows(workbook: XLSX.WorkBook, name: string): ImportRow[] {
-  return workbookRows(workbook, name, { headerRow: 2, excelHeaders: true });
+  return workbookRows(workbook, name, { headerRow: 2 });
 }
 
 function prototypeRowsToImport(rows: Record<string, ImportRow[]>, workbookRefs: boolean) {
@@ -561,7 +568,7 @@ function validateProductWorkbook(workbook: XLSX.WorkBook): ProductImportParseRes
   const { prototype, workbookRefs = false, issues: structureIssues } = workbookStructure(workbook);
   if (structureIssues.length) return { model: null, models: [], issues: structureIssues };
   const rows = prototype
-    ? Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((name) => [name, workbookRows(workbook, name, { excelHeaders: true, ignorePrefilledRef: workbookRefs && name === 'Products' })]))
+    ? Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((name) => [name, workbookRows(workbook, name, { ignorePrefilledRef: workbookRefs && name === 'Products' })]))
     : Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, sheetRows(workbook, sheet)]));
   const rowIssues = rowLimitIssue('Workbook', Object.values(rows).reduce((count, sheet) => count + sheet.length, 0));
   if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
@@ -573,10 +580,11 @@ function validateProductWorkbook(workbook: XLSX.WorkBook): ProductImportParseRes
 export function parseProductCsv(csv: string): ProductImportParseResult {
   let workbook: XLSX.WorkBook;
   try { workbook = XLSX.read(csv, { type: 'string', cellDates: false, raw: true }); } catch { return { model: null, models: [], issues: [{ sheet: 'CSV', row: 1, message: 'The file is not a readable CSV file.' }] }; }
-  const headerIssues = csvHeaderIssues(workbook);
+  const firstSheet = workbook.SheetNames[0];
+  const columns = importSheetHeaders(workbook, firstSheet, 1, normalizeReadableImportHeader);
+  const headerIssues = csvHeaderIssues(columns);
   if (headerIssues.length) return { model: null, models: [], issues: headerIssues };
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-  const rows = firstSheet ? workbookRows(workbook, workbook.SheetNames[0]) : [];
+  const rows = workbookRows(workbook, firstSheet);
   if (!rows.length) return { model: null, models: [], issues: [{ sheet: 'CSV', row: 1, message: 'The CSV file is empty.' }] };
   rows.forEach((row) => { const source = rowSources.get(row); if (source) source.sheet = 'CSV'; });
   const sections = rows.map((row) => text(row, 'section') || text(row, 'sheet'));
@@ -588,7 +596,7 @@ export function parseProductCsv(csv: string): ProductImportParseResult {
       if (!PROTOTYPE_IMPORT_SHEETS.includes(section as typeof PROTOTYPE_IMPORT_SHEETS[number])) { issues.push({ sheet: 'CSV', row: index + 2, message: `Unknown prototype section: ${section}.` }); return; }
       const cleaned = inheritSource({ ...row }, row); delete cleaned.section; delete cleaned.sheet; prototype[section].push(cleaned);
     });
-    const workbookRefs = importSheetHeaders(workbook, workbook.SheetNames[0], 1).includes('product_ref');
+    const workbookRefs = columns.includes('product_ref');
     const grouped = prototypeRowsToImport(prototype, workbookRefs);
     const parsed = validateProductGroups(grouped, workbookRefs);
     const rowIssues = rowLimitIssue('CSV', importRowCount(prototype));

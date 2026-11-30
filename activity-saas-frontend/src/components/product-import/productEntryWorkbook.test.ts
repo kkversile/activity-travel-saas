@@ -2,7 +2,7 @@ import { describe,expect,it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { createCompletedProductSampleWorkbook, createProductTemplateBytes, createRateUpdateTemplateBytes } from './productImportTemplate';
 import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, PROTOTYPE_IMPORT_SHEETS } from './productImport';
-import { normalizeExcelImportHeader } from './productImportStructure';
+import { normalizeReadableImportHeader } from './productImportStructure';
 
 function parts(bytes:Uint8Array) {const book=XLSX.read(bytes,{type:'array',cellStyles:true}),zip=XLSX.CFB.read(bytes,{type:'buffer'});const file=(suffix:string)=>new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((path:string)=>path.endsWith(suffix))].content)),'application/xml');return {book,file,sheet:(name:string)=>file(`/xl/worksheets/sheet${book.SheetNames.indexOf(name)+1}.xml`)};}
 function cellFontSize(sheet: Document, styles: Document, cell: string) {
@@ -25,7 +25,7 @@ describe('row-based workbook usability and compatibility',()=>{
   it('shows readable labels and accepts both them and the older coded headers',()=>{
     const older=createSampleWorkbook(),fresh=createProductTemplateBytes({categories}),book=parts(fresh).book;
     for (const name of PROTOTYPE_IMPORT_SHEETS) {
-      const columns = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1 })[0].map(normalizeExcelImportHeader);
+      const columns = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1 })[0].map(normalizeReadableImportHeader);
       const legacy = XLSX.utils.sheet_to_json<string[]>(older.Sheets[name], { header: 1 })[0];
       expect(columns).toEqual(['product_ref', ...legacy.slice(1)]);
       expect(columns).not.toContain('product_code');
@@ -87,7 +87,7 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(styles.querySelector('fgColor[rgb="FF0b625e"]')).not.toBeNull();expect(styles.querySelector('fgColor[rgb="FFa8d5cb"]')).not.toBeNull();
     expect(book.Sheets.Products['!merges']).toBeUndefined();
     const blank=parts(createProductTemplateBytes({blank:true}));expect(blank.sheet('Products').querySelector('sheetFormatPr')?.getAttribute('defaultRowHeight')).toBe('96');expect(blank.sheet('Products').querySelector('col')?.getAttribute('style')).toBeTruthy();
-    const columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeExcelImportHeader);
+    const columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeReadableImportHeader);
     expect(book.Sheets.Products['!cols']?.[columns.indexOf('full_description')].wch).toBeGreaterThan(40);
   });
   it('writes dependent destination, subtype and category dropdowns without truncated inline lists',()=>{
@@ -141,13 +141,33 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(parsed.models).toEqual([]);
     expect(parsed.issues).toContainEqual(expect.objectContaining({ sheet: 'Rates', cell: 'A2', field: 'product_ref', message: expect.stringContaining('P200') }));
   });
-  it('uses workbook references in new CSV samples and still reads the legacy header', () => {
-    const csv = createSampleImportCsv();
-    expect(csv.split('\n')[0]).toContain('section,product_ref,');
-    expect(parseProductCsv(csv).model?.basic).toMatchObject({ product_key: 'P001', product_ref: 'P001' });
-    const legacy = parseProductCsv(csv.replace('product_ref', 'product_code'));
+  it('uses readable CSV headers and accepts both generations of underscore headers', () => {
+    const csv = createSampleImportCsv(createCompletedProductSampleWorkbook(categories));
+    const [header, ...rows] = csv.split('\n');
+    const labels = header.split(',');
+    expect(labels).toEqual(expect.arrayContaining(['Section', 'Product Reference', 'Product Name', 'Option Code', 'Valid From', 'Adult Price', 'Minimum Guests']));
+    expect(header).not.toContain('_');
+    const parsed = parseProductCsv(csv);
+    expect(parsed.issues).toEqual([]);
+    expect(parsed.models).toHaveLength(2);
+
+    const fields = labels.map(normalizeReadableImportHeader);
+    const underscoreCsv = [fields.join(','), ...rows].join('\n');
+    expect(parseProductCsv(underscoreCsv)).toEqual(parsed);
+
+    const legacyCsv = [fields.map((field) => field === 'product_ref' ? 'product_code' : field).join(','), ...rows].join('\n');
+    const legacy = parseProductCsv(legacyCsv);
     expect(legacy.issues).toEqual([]);
-    expect(legacy.model?.basic).not.toHaveProperty('product_ref');
+    expect(legacy.models).toHaveLength(2);
+    expect(legacy.models.map((model) => model.basic.product_key)).toEqual(['P001', 'P002']);
+    expect(legacy.models[0].basic).not.toHaveProperty('product_ref');
+  });
+
+  it('rejects both CSV headers for the same field even when they use different names', () => {
+    const csv = createSampleImportCsv();
+    const result = parseProductCsv(csv.replace('Product Name,', 'product_ref,'));
+    expect(result.models).toEqual([]);
+    expect(result.issues).toContainEqual(expect.objectContaining({ sheet: 'CSV', cell: 'C1', message: 'Duplicate column header: product_ref.' }));
   });
   it('keeps optional category tags optional in import as well as the manual wizard',()=>{
     const book=createSampleWorkbook();book.Sheets.Products.E2={t:'s',v:''};
@@ -155,7 +175,7 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(parts(createProductTemplateBytes()).book.Sheets.Products.D2.v).toBe('GUIDED_TOUR');
   });
   it('retains exact physical row numbers for invalid copied values in a marked template',()=>{
-    const book=parts(createProductTemplateBytes({categories})).book,columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeExcelImportHeader),column=columns.indexOf('duration_unit');
+    const book=parts(createProductTemplateBytes({categories})).book,columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeReadableImportHeader),column=columns.indexOf('duration_unit');
     book.Sheets.Products[XLSX.utils.encode_cell({r:1,c:column})]={t:'s',v:'weeks'};
     expect(parseProductWorkbook(XLSX.write(book,{type:'array',bookType:'xlsx'})).issues).toContainEqual(expect.objectContaining({sheet:'Products',row:2,field:'duration_unit',cell:`${XLSX.utils.encode_col(column)}2`}));
   });

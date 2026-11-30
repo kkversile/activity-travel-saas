@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import type { ImportIssue } from './productImport';
 export const normalizeImportHeader = (value: unknown) => String(value ?? '').replace(/\s+\*$/, '');
 
-const excelHeaderLabels = new Map([
+const readableHeaderLabels = new Map([
   ['product_ref', 'Product Reference'],
   ['sub_type', 'Subtype'],
   ['sub_category', 'Subcategory'],
@@ -17,20 +17,20 @@ const excelHeaderLabels = new Map([
   ['base_sell_inr', 'Base Sell Price (INR)'],
   ['mrp_inr', 'MRP (INR)'],
 ]);
-const excelHeaderAliases = new Map(Array.from(excelHeaderLabels, ([field, label]) => [label.toLowerCase(), field]));
+const readableHeaderAliases = new Map(Array.from(readableHeaderLabels, ([field, label]) => [label.toLowerCase(), field]));
 const headerAcronyms = new Set(['id', 'inr', 'json', 'mrp', 'seo', 'url']);
 
-export function excelImportHeaderLabel(field: string) {
-  return excelHeaderLabels.get(field) ?? field.split('_').map((word) =>
+export function importHeaderLabel(field: string) {
+  return readableHeaderLabels.get(field) ?? field.split('_').map((word) =>
     headerAcronyms.has(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1),
   ).join(' ');
 }
 
-export function normalizeExcelImportHeader(value: unknown) {
+export function normalizeReadableImportHeader(value: unknown) {
   const header = normalizeImportHeader(value);
   if (header.includes('_')) return header;
   const label = header.trim().replace(/\s+/g, ' ').toLowerCase();
-  return excelHeaderAliases.get(label) ?? label.replaceAll(' ', '_');
+  return readableHeaderAliases.get(label) ?? label.replaceAll(' ', '_');
 }
 
 function distance(left: string, right: string): number {

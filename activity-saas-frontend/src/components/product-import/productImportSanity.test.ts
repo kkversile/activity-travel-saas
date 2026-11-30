@@ -52,7 +52,7 @@ describe('product import sanity checks', () => {
     const result = parse(w);
     expect(result.models).toHaveLength(0);
     expect(result.issues[0]).toMatchObject({ sheet: 'Products', cell: 'Q1', field: 'duration_units', correction: 'Rename this column to duration_unit. Use the exact template header.' });
-    expect(parseProductCsv(createSampleImportCsv().replace('duration_unit,', 'duration_units,')).issues[0].field).toBe('duration_units');
+    expect(parseProductCsv(createSampleImportCsv().replace('Duration Unit,', 'Duration Units,')).issues[0].field).toBe('duration_units');
   });
 
   it('rejects duplicate and missing required headers before parsing any products', () => {
