@@ -20,6 +20,47 @@ describe('VoucherGenerationService', () => {
       expect(options!.y).toBeGreaterThanOrEqual(48);
     }
   });
+  it.each(['10:00', '15:00'])('prints %s as the departure in place of the legacy pickup default', async (time) => {
+    const draw = jest.spyOn(PDFPage.prototype, 'drawText');
+    const service = new VoucherGenerationService({} as any, {} as any, {} as any, {} as any, {} as any);
+    const payload = service.buildPayload({
+      ...voucher(),
+      operationalSnapshot: {
+        sessionSnapshot: { localStartTime: time, timezone: 'Asia/Kolkata' },
+        pickupSnapshot: { configured: { pickupIncluded: false } },
+        fulfilmentPolicySnapshot: {
+          voucherInstructions: 'Show this voucher to the guide at pickup. Keep your phone reachable from 08:00; the driver will call 15 minutes before arrival.',
+        },
+      },
+    }, {});
+    await (service as any).pdf(payload);
+    const printed = draw.mock.calls.map(([value]) => value).join(' ');
+    expect(printed).toContain('Show this voucher at your meeting point.');
+    expect(printed).toContain(`Your scheduled departure is at ${time} (Asia/Kolkata).`);
+    expect(printed).not.toContain('08:00');
+    expect(printed).not.toContain('driver will call');
+  });
+
+  it('preserves explicit pickup times and leaves date-only defaults free of invented times', () => {
+    const service = new VoucherGenerationService({} as any, {} as any, {} as any, {} as any, {} as any);
+    const pickup = { configured: { pickupIncluded: true } };
+    const explicit = 'Meet the driver at 08:00 in the hotel lobby.';
+    const custom = service.buildPayload({
+      ...voucher(),
+      operationalSnapshot: {
+        sessionSnapshot: { localStartTime: '15:00', timezone: 'Asia/Kolkata' },
+        pickupSnapshot: pickup,
+        fulfilmentPolicySnapshot: { voucherInstructions: explicit },
+      },
+    }, {});
+    const dateOnly = service.buildPayload({
+      ...voucher(),
+      operationalSnapshot: { pickupSnapshot: pickup, fulfilmentPolicySnapshot: { howToRedeem: ['Show this voucher at your meeting point.', 'Bring photo ID.'] } },
+    }, {});
+    expect(custom.howToRedeem).toEqual([explicit]);
+    expect(dateOnly.howToRedeem).toEqual(['Show this voucher at your agreed pickup point.', 'Bring photo ID.']);
+  });
+
   it('paginates long instructions and wraps unbroken references without truncation', async () => {
     const draw = jest.spyOn(PDFPage.prototype, 'drawText');
     const service = new VoucherGenerationService({} as any, {} as any, {} as any, {} as any, {} as any);

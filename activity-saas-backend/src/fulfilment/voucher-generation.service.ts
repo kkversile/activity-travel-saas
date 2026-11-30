@@ -3,6 +3,7 @@ import { BookingFulfilmentStatus, BookingStatus, FilePurpose, FileVisibility, Fu
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
+import { DEFAULT_VOUCHER_INSTRUCTIONS, usesDefaultVoucherInstructions } from '../common/voucher-instructions';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
@@ -74,7 +75,21 @@ export class VoucherGenerationService {
   private payload(job: any) {
     const snapshot: any = job.booking.operationalSnapshot; const policy: any = snapshot?.fulfilmentPolicySnapshot;
     const evidence = (job.evidence ?? []).filter((item: any) => item.status === FulfilmentEvidenceStatus.CURRENT && item.travellerVisible);
-    const base = { voucherCode: job.targetVoucherCode, voucherVersion: job.targetVersionNumber, bookingCode: job.booking.bookingCode, productName: snapshot?.productSnapshot?.productName ?? 'Activity', variantName: snapshot?.variantSnapshot?.name ?? 'Selected option', serviceDate: job.booking.serviceDate, localStartTime: snapshot?.sessionSnapshot?.localStartTime ?? null, timezone: snapshot?.sessionSnapshot?.timezone ?? job.booking.serviceTimezone ?? 'UTC', meetingPoint: snapshot?.pickupSnapshot ?? null, pax: job.booking.pax, travellerSummary: snapshot?.travellerSummary ?? job.booking.paxBreakdown, leadTravellerName: job.booking.travellers?.find((item: any) => item.isLead)?.fullName ?? null, evidence: evidence.map((item: any) => ({ kind: item.kind, referenceValue: item.referenceValue?.trim() || null, fileAssetId: item.fileAssetId ?? null, versionNumber: item.versionNumber })), howToRedeem: policy?.voucherInstructions ? [policy.voucherInstructions] : (policy?.howToRedeem ?? []), voucherCodeSource: policy?.voucherCodeSource ?? null, voucherAcceptedAs: policy?.voucherAcceptedAs ?? null, emergencyContact: policy?.emergencyContact ?? null, operationsContact: policy?.operationsContact ?? null, voucherNotes: policy?.voucherNotes ?? [], agentOrganization: snapshot?.agentSnapshot?.tenantName ?? null, sourceEvidenceFingerprint: evidenceFingerprint(job.evidence ?? []), generatedAt: (job.claimGeneratedAt ?? new Date()).toISOString() };
+    const localStartTime = snapshot?.sessionSnapshot?.localStartTime ?? null;
+    const timezone = snapshot?.sessionSnapshot?.timezone ?? job.booking.serviceTimezone ?? 'UTC';
+    const hasPickup = (snapshot?.pickupSnapshot?.configured?.pickupIncluded ?? snapshot?.variantSnapshot?.pickupIncluded) === true;
+    const defaultInstructions = [hasPickup ? 'Show this voucher at your agreed pickup point.' : DEFAULT_VOUCHER_INSTRUCTIONS];
+    if (localStartTime) defaultInstructions.push(`Your scheduled departure is at ${localStartTime} (${timezone}).`);
+
+    const explicitInstruction = typeof policy?.voucherInstructions === 'string' ? policy.voucherInstructions.trim() : '';
+    const fallbackInstructions: string[] = Array.isArray(policy?.howToRedeem)
+      ? policy.howToRedeem.filter((value: unknown): value is string => typeof value === 'string' && Boolean(value.trim()))
+      : [];
+    const configuredInstructions = explicitInstruction ? [explicitInstruction] : fallbackInstructions;
+    const howToRedeem = configuredInstructions.length
+      ? configuredInstructions.flatMap(value => usesDefaultVoucherInstructions(value) ? defaultInstructions : [value])
+      : defaultInstructions;
+    const base = { voucherCode: job.targetVoucherCode, voucherVersion: job.targetVersionNumber, bookingCode: job.booking.bookingCode, productName: snapshot?.productSnapshot?.productName ?? 'Activity', variantName: snapshot?.variantSnapshot?.name ?? 'Selected option', serviceDate: job.booking.serviceDate, localStartTime, timezone, meetingPoint: snapshot?.pickupSnapshot ?? null, pax: job.booking.pax, travellerSummary: snapshot?.travellerSummary ?? job.booking.paxBreakdown, leadTravellerName: job.booking.travellers?.find((item: any) => item.isLead)?.fullName ?? null, evidence: evidence.map((item: any) => ({ kind: item.kind, referenceValue: item.referenceValue?.trim() || null, fileAssetId: item.fileAssetId ?? null, versionNumber: item.versionNumber })), howToRedeem, voucherCodeSource: policy?.voucherCodeSource ?? null, voucherAcceptedAs: policy?.voucherAcceptedAs ?? null, emergencyContact: policy?.emergencyContact ?? null, operationsContact: policy?.operationsContact ?? null, voucherNotes: policy?.voucherNotes ?? [], agentOrganization: snapshot?.agentSnapshot?.tenantName ?? null, sourceEvidenceFingerprint: evidenceFingerprint(job.evidence ?? []), generatedAt: (job.claimGeneratedAt ?? new Date()).toISOString() };
     return { ...base, contentFingerprint: this.contentFingerprint(base) };
   }
 
