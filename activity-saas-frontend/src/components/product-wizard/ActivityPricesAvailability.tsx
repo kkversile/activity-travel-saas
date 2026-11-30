@@ -276,8 +276,9 @@ export default function ActivityPricesAvailability({
   onPricingDirty,
   onPricingBusyChange,
   onRegisterPricingSave,
+  onAvailabilitySaved,
   section = "pricing",
-}: WizardStepProps & { section?: EditorSection }) {
+}: WizardStepProps & { section?: EditorSection; onAvailabilitySaved?: (variantId: string) => void }) {
   const variants = snapshot.variants;
   const [rows, setRows] = useState<PriceRow[]>(() => variants.map(emptyRow));
   const rowChanges = useRef<Record<string, Set<PriceRowChange>>>({});
@@ -1228,6 +1229,9 @@ export default function ActivityPricesAvailability({
   async function saveAll(): Promise<boolean> {
     if (savingRef.current || busy) return false;
     if (loadingExisting) { onError("Wait for saved rates and availability to finish loading."); return false; }
+    if (onAvailabilitySaved && (!includeAvailability || (!availabilityTouched && !alsoUpdateCapacity))) {
+      return Boolean(await onSaveDraft());
+    }
     if (!rows.some(row=>canEditStandard(row.variantId))) return Boolean(await onSaveDraft());
     if (isSimple) setSimpleSaveAttempted(true);
     const clientErrors = validationErrors();
@@ -1327,6 +1331,9 @@ export default function ActivityPricesAvailability({
       setAlsoUpdateCapacity(false);
       selectedVariantIds.forEach(id => { delete rowChanges.current[id]; });
       sharedChanges.current.clear();
+      for (const option of body.options) {
+        if (option.availability) onAvailabilitySaved?.(option.variantId);
+      }
       onPricingSaved?.();
       saveSucceeded = true;
       return true;

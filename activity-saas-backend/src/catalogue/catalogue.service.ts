@@ -1378,6 +1378,8 @@ export class CatalogueService {
           select: {
             serviceDate: true,
             status: true,
+            localStartTime: true,
+            localEndTime: true,
             inventoryState: {
               select: {
                 totalCapacity: true,

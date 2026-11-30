@@ -1,7 +1,7 @@
 import ProductListingPreview from './ProductListingPreview';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Product, type ProductReadiness, type ProductRevision } from '../../api';
-import { ConfirmDialog, ErrorBox, Loading } from '../Ui';
+import { ConfirmDialog, ErrorBox, Field, Loading } from '../Ui';
 import ActivityPricesAvailability from './ActivityPricesAvailability';
 import BasicInfoStep from './BasicInfoStep';
 import ExperienceStep from './ExperienceStep';
@@ -73,6 +73,17 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [contentSettings, setContentSettings] = useState<ActivityContentSettings>({ terms: [], howToRedeem: [], bookingQuestions: [] });
   const unifiedInitialStep = initialStep;
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
+  const [availabilityOptionId, setAvailabilityOptionId] = useState('');
+  const savedAvailability = useRef(new Set<string>());
+  const availabilityOptions = useMemo(() => snapshot.variants.filter(option => option.status !== 'ARCHIVED'), [snapshot.variants]);
+  const availabilityOption = availabilityOptions.find(option => option.id === availabilityOptionId) || availabilityOptions[0];
+  const perOptionAvailability = availabilityOptions.length > 1;
+  const availabilitySnapshot = useMemo(() => perOptionAvailability && availabilityOption
+    ? { ...snapshot, variants: [availabilityOption] }
+    : snapshot, [snapshot, availabilityOption, perOptionAvailability]);
+  const hasSchedule = (option: (typeof availabilityOptions)[number]) =>
+    savedAvailability.current.has(option.id) || Boolean(option.schedules?.length);
+
   const [preferSimpleSetup, setPreferSimpleSetup] = useState(fullPage && !product && !viewOnly && !adminContext);
   const simpleSetup = preferSimpleSetup && form.type === 'ACTIVITY' && form.subType === 'GUIDED_TOUR'
     && !form.hasDifferentialVisitorPricing && snapshot.variants.length <= 1;
@@ -275,10 +286,27 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     const pricingStep = (simpleSetup && activeStep === 4) || activeStep === 5 || activeStep === 6 || activeStep === 7;
     return pricingStep && pricingSaveRef.current ? pricingSaveRef.current() : saveDraft();
   }
+  async function selectAvailabilityOption(id: string) {
+    if (id === availabilityOption?.id || busyRef.current || pricingBusyRef.current) return;
+    if (!locked && dirtyRef.current && !await persistStep()) return;
+    setAvailabilityOptionId(id);
+  }
   async function next() {
     if (locked || !validateStep(activeStep)) return;
     const saved = await persistStep();
     if (!saved) return;
+    if (activeStep === 6 && perOptionAvailability && availabilityOption) {
+      if (!hasSchedule(availabilityOption)) {
+        setError(`Set and save availability for ${availabilityOption.name} before continuing.`);
+        setNotice('');
+        return;
+      }
+      const remaining = availabilityOptions.find(option => !hasSchedule(option));
+      if (remaining) {
+        setAvailabilityOptionId(remaining.id);
+        return;
+      }
+    }
     setCompletedSteps((current) => new Set(current).add(activeStep));
     setActiveStep(availableSteps[stepIndex + 1] ?? activeStep);
   }
@@ -322,7 +350,26 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     </div>
     {snapshot.variants.length ? <ActivityPricesAvailability {...stepProps} section="simple" /> : <OptionsStep {...stepProps} simple />}
   </div> : null;
-  async function saveActiveStep() { const saved = await persistStep(); if (saved) setCompletedSteps((current) => new Set(current).add(activeStep)); }
+  const availabilityStep = activeStep === 6 ? <div className="experience-step-stack">
+    {perOptionAvailability && <section className="experience-step-card">
+      <div className="experience-form-grid two">
+        <Field label="Option to schedule">
+          <select value={availabilityOption?.id} disabled={busy || pricingBusy} onChange={event => void selectAvailabilityOption(event.target.value)}>
+            {availabilityOptions.map(option => <option key={option.id} value={option.id}>{option.name} · {option.variantCode}</option>)}
+          </select>
+        </Field>
+      </div>
+      {!locked && <p className="experience-help">Set the days, times and capacity for this option. Next saves this option and opens the next option that needs a schedule.</p>}
+    </section>}
+    <ActivityPricesAvailability {...stepProps} key={perOptionAvailability ? availabilityOption?.id : 'availability'} section="availability" snapshot={availabilitySnapshot}
+      onAvailabilitySaved={perOptionAvailability ? id => { savedAvailability.current.add(id); } : undefined} />
+  </div> : null;
+  async function saveActiveStep() {
+    const saved = await persistStep();
+    if (saved && (activeStep !== 6 || !perOptionAvailability || availabilityOptions.every(hasSchedule))) {
+      setCompletedSteps(current => new Set(current).add(activeStep));
+    }
+  }
   const needsPhotoBeforeNext = activeStep === 3 && !snapshot.revision?.media?.some((media) => media.kind === 'IMAGE');
   const footer = viewOnly && reviewActions ? <footer className="experience-step-footer"><div><button type="button" className="btn" onClick={() => void close()}>Close</button></div><div className="experience-footer-actions"><button type="button" className="btn" onClick={reviewActions.onReject}>Reject</button><button type="button" className="btn primary" onClick={reviewActions.onPublish}>Publish</button></div></footer> : viewOnly ? <footer className="experience-step-footer"><div><button type="button" className="btn" onClick={() => void close()}>Close</button></div></footer> : <WizardFooter step={activeStep} busy={busy || pricingBusy} locked={locked} totalSteps={9} submitLabel={publishDirectly ? 'Publish directly' : 'Submit for QC'} nextLabels={['Content & itinerary', 'Photos', 'Options & tickets', 'Rates', 'Availability', 'Policies', 'Voucher', 'Review & submit']} nextDisabled={needsPhotoBeforeNext} nextHintId={needsPhotoBeforeNext ? 'photo-step-next-hint' : undefined} onBack={() => { void selectStep(availableSteps[stepIndex - 1] ?? activeStep); }} onSave={saveActiveStep} onNext={() => void next()} onSubmit={() => void submit()} />;
   const status = productBuilderStatus(snapshot.product?.status, revision?.status);
@@ -344,6 +391,6 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     stepGuidance[3] = ['Option, price and availability', 'Set up a shared option, the adult price and a recurring time slot.'];
     stepGuidance[7] = ['Voucher and fulfilment', 'Tell guests how to redeem their booking and choose how Voya delivers the voucher.'];
   }
-  const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${viewOnly && vendorNameOverride ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit marketplace experience') : 'Create marketplace experience'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Set up the listing, pricing and availability before sending it to QC.'}</p></div>{!fullPage && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${new Date(adminEdit.lastEditedAt).toLocaleString()}` : ''}. Please review the latest activity details.</div>}{rejected && !revision && <div className="alert error"><b>Revision rejected:</b> {rejected.rejectionReason || 'No reason supplied.'} <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button></div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={`experience-wizard${previewOpen ? ' has-listing-preview' : ''}`}><WizardNavigation activeStep={activeStep} completed={completed} onSelect={selectStep} locked={false} busy={busy || pricingBusy} labels={visibleLabels} steps={availableSteps} score={contentScore} fulfilmentReady={fulfilmentReady} />{previewOpen && <ProductListingPreview form={form} snapshot={snapshot} />}<main className="experience-wizard-content"><label className="experience-wizard-mobile-step">Step {stepIndex + 1} of {availableSteps.length}<select aria-label="Go to activity section" disabled={busy || pricingBusy} value={activeStep} onChange={(event) => void selectStep(Number(event.target.value) as WizardStep)}>{availableSteps.map((step, index) => <option key={step} value={step}>{index + 1}. {unifiedLabels[step - 1]}</option>)}</select></label><div className="experience-step-context" role="note"><b>{stepGuidance[activeStep - 1][0]}</b><p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>{activeStep === 1 && <BasicInfoStep {...stepProps} />}{activeStep === 2 && <ExperienceStep {...stepProps} />}{activeStep === 3 && <PhotosStep {...stepProps} />}{activeStep === 4 && (simpleSetup ? simpleOption : <OptionsStep {...stepProps} />)}{activeStep === 5 && <ActivityPricesAvailability {...stepProps} section="pricing" />}{activeStep === 6 && <ActivityPricesAvailability {...stepProps} section="availability" />}{activeStep === 7 && <ActivityPricesAvailability {...stepProps} section="policies" />}{activeStep === 8 && <><VoucherStep {...stepProps} />{simpleSetup && <FulfilmentSection value={fulfilment} locked={locked || busy} onChange={stepProps.onFulfilmentChange} onSave={async () => Boolean(await saveDraft())} />}</>}{activeStep === 9 && <ReviewSubmitStep {...stepProps} onNavigate={selectStep} fulfilmentOnVoucher={simpleSetup} />}</>{fullPage && footer}</main></div></div>{!fullPage && footer}</>}</div>;
+  const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${viewOnly && vendorNameOverride ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit marketplace experience') : 'Create marketplace experience'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Set up the listing, pricing and availability before sending it to QC.'}</p></div>{!fullPage && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${new Date(adminEdit.lastEditedAt).toLocaleString()}` : ''}. Please review the latest activity details.</div>}{rejected && !revision && <div className="alert error"><b>Revision rejected:</b> {rejected.rejectionReason || 'No reason supplied.'} <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button></div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={`experience-wizard${previewOpen ? ' has-listing-preview' : ''}`}><WizardNavigation activeStep={activeStep} completed={completed} onSelect={selectStep} locked={false} busy={busy || pricingBusy} labels={visibleLabels} steps={availableSteps} score={contentScore} fulfilmentReady={fulfilmentReady} />{previewOpen && <ProductListingPreview form={form} snapshot={snapshot} />}<main className="experience-wizard-content"><label className="experience-wizard-mobile-step">Step {stepIndex + 1} of {availableSteps.length}<select aria-label="Go to activity section" disabled={busy || pricingBusy} value={activeStep} onChange={(event) => void selectStep(Number(event.target.value) as WizardStep)}>{availableSteps.map((step, index) => <option key={step} value={step}>{index + 1}. {unifiedLabels[step - 1]}</option>)}</select></label><div className="experience-step-context" role="note"><b>{stepGuidance[activeStep - 1][0]}</b><p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>{activeStep === 1 && <BasicInfoStep {...stepProps} />}{activeStep === 2 && <ExperienceStep {...stepProps} />}{activeStep === 3 && <PhotosStep {...stepProps} />}{activeStep === 4 && (simpleSetup ? simpleOption : <OptionsStep {...stepProps} />)}{activeStep === 5 && <ActivityPricesAvailability {...stepProps} section="pricing" />}{availabilityStep}{activeStep === 7 && <ActivityPricesAvailability {...stepProps} section="policies" />}{activeStep === 8 && <><VoucherStep {...stepProps} />{simpleSetup && <FulfilmentSection value={fulfilment} locked={locked || busy} onChange={stepProps.onFulfilmentChange} onSave={async () => Boolean(await saveDraft())} />}</>}{activeStep === 9 && <ReviewSubmitStep {...stepProps} onNavigate={selectStep} fulfilmentOnVoucher={simpleSetup} />}</>{fullPage && footer}</main></div></div>{!fullPage && footer}</>}</div>;
   return fullPage ? <div className="partner-editor-frame">{pageHeader}{frame}</div> : <div className="experience-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) void close(); }}>{frame}</div>;
 }

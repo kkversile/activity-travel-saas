@@ -76,6 +76,78 @@ describe('pricing save coordination', () => {
   });
 });
 
+describe('Advanced availability by option', () => {
+  it('saves only the chosen option and reloads each option’s own times and capacity', async () => {
+    const draft = { ...revision('draft-availability', 'DRAFT'), productName: 'Two departures', type: 'ACTIVITY', subType: 'GUIDED_TOUR', meetingModel: 'FIXED_MEETING_POINT' } as ProductRevision;
+    const variants = [
+      { id: 'morning', name: 'Morning walk', variantCode: 'MORNING' },
+      { id: 'afternoon', name: 'Afternoon walk', variantCode: 'AFTERNOON' },
+    ].map(option => ({ ...option, productId: 'two-departures', status: 'ACTIVE', version: 1 })) as NonNullable<Product['variants']>;
+    const product: Product = { id: 'two-departures', tenantId: 'vendor', productCode: 'TOUR', currency: 'INR', status: 'DRAFT', revisions: [draft], variants };
+    type Saved = { variantId: string; availability: { operatingModel: string; defaultCapacity: number; slots: Array<{ slotCode: string; startTime: string; endTime: string }> } };
+    const writes: Saved[][] = [];
+    const schedules = new Map<string, Saved['availability']>();
+    vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path === '/products/two-departures') return product as never;
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      if (path.endsWith('/booking-questions')) return [] as never;
+      if (path.endsWith('/prices-availability')) return { options: variants.map((option, index) => {
+        const schedule = schedules.get(option.id);
+        return { variantId: option.id, ratePlans: [{
+          editable: true, currency: 'INR',
+          versions: [{ status: 'DRAFT', versionNumber: 1, pricingUnit: 'PER_PERSON', effectiveFrom: '2026-12-01', effectiveTo: '2027-03-01', travellerPrices: [{ travellerType: 'ADULT', amount: index === 0 ? '950' : '1450' }] }],
+          schedules: schedule ? [{ ...schedule, slotTemplates: schedule.slots }] : [],
+        }] };
+      }) } as never;
+      if (path.endsWith('/preview')) return { valid: true, errors: [] } as never;
+      if (path.endsWith('/apply')) {
+        const { options } = JSON.parse(String(init?.body)) as { options: Saved[] };
+        if (options.some(option => option.availability)) {
+          writes.push(options);
+          for (const option of options) schedules.set(option.variantId, option.availability);
+        }
+        return {} as never;
+      }
+      return {} as never;
+    });
+
+    render(<ExperienceWizardModal fullPage initialStep={6} product={product} onDone={vi.fn()} onChanged={vi.fn()} />);
+    const selector = await screen.findByRole('combobox', { name: 'Option to schedule' });
+    expect(selector).toHaveValue('morning');
+
+    const setSchedule = async (startTime: string, endTime: string, capacity: string) => {
+      const input = await screen.findByRole('spinbutton', { name: 'Default capacity' });
+      expect(input).toHaveValue(null);
+      fireEvent.change(screen.getByRole('combobox', { name: 'Operating model' }), { target: { value: 'FIXED_SLOT' } });
+      fireEvent.change(input, { target: { value: capacity } });
+      fireEvent.change(screen.getByLabelText('Slot 1 start'), { target: { value: startTime } });
+      fireEvent.change(screen.getByLabelText('End time'), { target: { value: endTime } });
+    };
+    const next = () => fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
+    await setSchedule('10:00', '11:00', '8');
+    next();
+    await waitFor(() => expect(selector).toHaveValue('afternoon'));
+    await setSchedule('15:00', '16:00', '5');
+    next();
+    const navigation = screen.getByRole('navigation', { name: 'Experience setup steps' });
+    await waitFor(() => expect(within(navigation).getByRole('button', { name: /Policies/ })).toHaveAttribute('aria-current', 'step'));
+
+    expect(writes).toMatchObject([
+      [{ variantId: 'morning', availability: { defaultCapacity: 8, slots: [{ startTime: '10:00', endTime: '11:00' }] } }],
+      [{ variantId: 'afternoon', availability: { defaultCapacity: 5, slots: [{ startTime: '15:00', endTime: '16:00' }] } }],
+    ]);
+    fireEvent.click(within(navigation).getByRole('button', { name: /Availability/ }));
+    const reopened = await screen.findByRole('combobox', { name: 'Option to schedule' });
+    expect(reopened).toHaveValue('afternoon');
+    await waitFor(() => expect(screen.getByLabelText('Slot 1 start')).toHaveValue('15:00'));
+    expect(screen.getByLabelText('End time')).toHaveValue('16:00');
+    fireEvent.change(reopened, { target: { value: 'morning' } });
+    await waitFor(() => expect(screen.getByLabelText('End time')).toHaveValue('11:00'));
+    expect(screen.getByRole('spinbutton', { name: 'Default capacity' })).toHaveValue(8);
+    expect(writes).toHaveLength(2);
+  });
+});
+
 describe('ExperienceWizardModal readiness mapping', () => {
   it('keeps saved Photos complete when the only media/fulfilment blocker is FULFILMENT_POLICY_MISSING', async () => {
     const draft: ProductRevision = {
