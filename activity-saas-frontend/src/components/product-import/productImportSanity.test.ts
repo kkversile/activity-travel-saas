@@ -98,10 +98,12 @@ describe('product import sanity checks', () => {
   });
 
   it('includes numeric stop rules in the downloaded Excel file', () => {
-    const zip = XLSX.CFB.read(createProductTemplateBytes(), { type: 'buffer' });
+    const bytes = createProductTemplateBytes();
+    const zip = XLSX.CFB.read(bytes, { type: 'buffer' });
+    const { SheetNames } = XLSX.read(bytes, { type: 'array', bookSheets: true });
     const sheet = (index: number) => new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((p: string) => p.endsWith(`/xl/worksheets/sheet${index}.xml`))].content)), 'application/xml');
-    expect(sheet(2).querySelector('dataValidation[type="decimal"][operator="greaterThan"] formula1')?.textContent).toBe('0');
-    expect(sheet(5).querySelector('dataValidation[type="custom"]')?.getAttribute('errorStyle')).toBe('stop');
-    expect(sheet(5).querySelector('dataValidation[type="custom"] formula1')?.textContent).toContain('<100000000000000');
+    expect(sheet(SheetNames.indexOf('Products') + 1).querySelector('dataValidation[type="decimal"][operator="greaterThan"] formula1')?.textContent).toBe('0');
+    expect(sheet(SheetNames.indexOf('Rates') + 1).querySelector('dataValidation[type="custom"]')?.getAttribute('errorStyle')).toBe('stop');
+    expect(sheet(SheetNames.indexOf('Rates') + 1).querySelector('dataValidation[type="custom"] formula1')?.textContent).toContain('<100000000000000');
   });
 });

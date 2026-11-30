@@ -1,16 +1,23 @@
 import * as XLSX from 'xlsx';
 import { importChoices, importNumberRules, MAX_MONEY_AMOUNT, MONEY_AMOUNT_GUIDANCE } from '../../../../activity-saas-backend/src/common/product-import-contract';
 import { DEFAULT_PRODUCT_DESTINATIONS, FIELD_GUIDANCE, PRODUCT_ENTRY_VERSION, PRODUCT_IMPORT_REQUIRED_FIELDS, PRODUCT_SUBTYPES, REQUIRED_FOR_REVIEW, type ProductDestination } from '../../../../activity-saas-backend/src/common/product-entry-contract';
-import { createRateUpdateWorkbook, createSampleWorkbook, MAX_IMPORT_PRODUCTS, productReference } from './productImport';
+import { createRateUpdateWorkbook, createSampleWorkbook, MAX_IMPORT_PRODUCTS, PRODUCT_CONTENT_FIELDS, PRODUCT_CONTENT_REQUIRED_FIELDS, PRODUCT_CONTENT_SHEET, PRODUCT_CONTENT_TEMPLATE_VERSION, productReference, PROTOTYPE_IMPORT_SHEETS } from './productImport';
 import { importHeaderLabel, normalizeReadableImportHeader, normalizeImportHeader } from './productImportStructure';
 
-const sections: Record<string,string> = { Products:'Basic_Info', Options:'Options', 'Ticket types':'Ticket_Types', Rates:'Rate_Plans', 'Time slots':'Availability' };
+const sections: Record<string,string> = { Products:'Basic_Info', [PRODUCT_CONTENT_SHEET]:'Basic_Info', Options:'Options', 'Ticket types':'Ticket_Types', Rates:'Rate_Plans', 'Time slots':'Availability' };
 const xml = (value:string) => value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const contrastTextFor=(hex:string)=>{const rgb=[1,3,5].map(index=>parseInt(hex.slice(index,index+2),16)/255).map(value=>value<=0.04045?value/12.92:((value+0.055)/1.055)**2.4);return rgb[0]*0.2126+rgb[1]*0.7152+rgb[2]*0.0722>0.179?'#111111':'#ffffff';};
 export type TemplateCategory = { code:string; name:string; subcategories:Array<{code:string;name:string}> };
 export type ProductTemplateOptions = { blank?:boolean; destinations?:ProductDestination[]; categories?:TemplateCategory[]; colors?:{primary:string;raised:string} };
-const required:Record<string,string[]> = Object.fromEntries(Object.entries(sections).map(([sheet,section])=>[sheet,[...(PRODUCT_IMPORT_REQUIRED_FIELDS[section]||[]).map(field=>field==='product_key'?'product_ref':field),...(sheet==='Products'?['full_description']:[])]]));
-const marked=(name:string,field:string)=>(required[name]||[]).includes(field)||(REQUIRED_FOR_REVIEW[name]||[]).includes(field);
+const required = Object.fromEntries(Object.entries(sections).map(([sheet, section]) => [
+  sheet, sheet === PRODUCT_CONTENT_SHEET ? PRODUCT_CONTENT_REQUIRED_FIELDS :
+    (PRODUCT_IMPORT_REQUIRED_FIELDS[section] || [])
+      .map(field => field === 'product_key' ? 'product_ref' : field)
+      .filter(field => sheet !== 'Products' || !PRODUCT_CONTENT_FIELDS.includes(field)),
+]));
+const reviewFields = (sheet: string) => REQUIRED_FOR_REVIEW[sheet === PRODUCT_CONTENT_SHEET ? 'Products' : sheet] || [];
+const marked = (sheet: string, field: string) => (required[sheet] || []).includes(field) || reviewFields(sheet).includes(field);
+const rowHeight = (sheet: string) => ['Products', PRODUCT_CONTENT_SHEET].includes(sheet) ? 96 : 48;
 function moneyValidation(letter:string) {
   const cell=`${letter}2`,limit=`1${'0'.repeat(MAX_MONEY_AMOUNT.split('.')[0].length)}`;
   const formula=`IFERROR(AND(ISNUMBER(${cell}),${cell}>=0,${cell}<${limit},ROUND(${cell},4)=${cell}),FALSE)`;
@@ -43,7 +50,7 @@ function validatedBytes(workbook:XLSX.WorkBook,rules:(name:string,columns:string
       contents=contents.replace(/<c\b([^>]*?)>/g,(_match,attributes)=>{const ref=/\br="([A-Z]+)(\d+)"/.exec(attributes),column=ref?XLSX.utils.decode_col(ref[1]):-1;const selected=ref?.[2]==='1'?styles+(headers[column]?.endsWith(' *')?1:2):styles;return `<c${attributes.replace(/\s+s="\d+"/,'')} s="${selected}">`;});
       // Column defaults cover newly typed/copied rows, including the genuinely blank template.
       contents=contents.replace(/<col\b([^>]*?)\/>/g,(_match,attributes)=>`<col${attributes.replace(/\s+style="\d+"/,'')} style="${styles}"/>`);
-      const rowFormat=`<sheetFormatPr defaultRowHeight="${name==='Products'?96:48}" customHeight="1"/>`;
+      const rowFormat=`<sheetFormatPr defaultRowHeight="${rowHeight(name)}" customHeight="1"/>`;
       contents=/<sheetFormatPr\b/.test(contents)?contents.replace(/<sheetFormatPr\b[^>]*\/>/,rowFormat):contents.replace(/<cols>|<sheetData>/,match=>rowFormat+match);
     } else {
       // Wrap the instruction and reference sheets too.
@@ -67,7 +74,7 @@ function formatSheets(workbook:XLSX.WorkBook,blank:boolean,rateUpdate=false) {
       const width = /description|instructions|terms|information|included|itinerary|policy|highlights/.test(field) ? 55 : /name|point|address|product_code|product_ref|option_code/.test(field) ? 30 : 24;
       return { wch: Math.max(width, Math.ceil(importHeaderLabel(field).length * 1.2) + 3) };
     });
-    sheet['!rows']=Array.from({length:Math.max(12,XLSX.utils.decode_range(sheet['!ref']||'A1').e.r+1)},(_,index)=>({hpt:index===0?52:name==='Products'?96:48}));
+    sheet['!rows']=Array.from({length:Math.max(12,XLSX.utils.decode_range(sheet['!ref']||'A1').e.r+1)},(_,index)=>({hpt:index===0?52:rowHeight(name)}));
     for (const [index, field] of columns.entries()) {
       const address = XLSX.utils.encode_cell({ r: 0, c: index });
       const isRequired = marked(name, field) || (rateUpdate && index < 4);
@@ -79,10 +86,10 @@ function formatSheets(workbook:XLSX.WorkBook,blank:boolean,rateUpdate=false) {
   }
 }
 function addGuidance(workbook:XLSX.WorkBook,rateUpdate:boolean,blank:boolean) {
-  const instructions=[['VOYA — '+(rateUpdate?'update existing rates':'create product drafts')],['Template version',PRODUCT_ENTRY_VERSION],['Format','Enter one product per row and keep cells unmerged. Excel accepts the labels shown here and older field names. See Field guide for both.'],['Required fields','* marks fields required for import or review. Field guide explains the stage. Incomplete content can be completed in the saved draft.'],['Which file?','Initial product creation includes options, rates and availability in ONE workbook. The separate rate-update file is only for later changes to existing rates.'],['Product references',rateUpdate?'Use existing generated product and option codes from Your products.':'Keep the prefilled Product Reference on Products and select it on related sheets. Rates, ticket types and time slots also use the Option Code for that product. Voya generates the official product code when it saves the draft.'],['Blank versus sample',blank?'No sample products are included. Start entering your own data on row 2.':'P001 and P002 both use STANDARD, with different adult rates and time slots. Follow Product Reference across the sheets. Replace the examples before importing.'],['Destinations','Choose Country → State / region → City. After changing a parent, reselect its dependent values. See Destinations for combinations; ask admin to add missing places. Upload checks stale or pasted values.'],['Duration','For review choose HOURS or DAYS with a positive Duration Value, or FLEXIBLE without a number. Draft saving remains available.'],['Dropdowns','Dropdowns cover rows 2–2001. Pasted cells and CSV/JSON are checked again by the API.'],['Dates and times','Use YYYY-MM-DD and HH:mm. Valid To is exclusive. Schedule Effective To is inclusive.'],['Lists','Use | between list items. The optional sub-category dropdown selects one tag from the selected category.'],['Money',MONEY_AMOUNT_GUIDANCE],['Rate currency','Bulk rate updates support INR only. For USD or other currencies use the advanced pricing editor. Blank retains a price; 0 sets it free. No currency conversion is performed.'],['Schedules','Repeat schedule settings, or leave later settings blank to inherit. Different settings need a different Schedule Code.'],['Limits','200 products and 2,000 total data rows. Instructions, Field guide and lookup sheets do not count as data.'],['Next step','Upload → inspect errors and preview → validate → save drafts → complete missing content and submit for QC. No automatic publishing.']];
+  const instructions=[['VOYA — '+(rateUpdate?'update existing rates':'create product drafts')],['Template version',rateUpdate ? PRODUCT_ENTRY_VERSION : PRODUCT_CONTENT_TEMPLATE_VERSION],['Format',rateUpdate ? 'Enter one rate update per row and keep cells unmerged. See Field guide.' : 'Enter one product per row and keep cells unmerged. Add one Content & Itinerary row for each filled Products row. See Field guide for the Excel labels and older field names.'],['Required fields','* marks fields required for import or review. Field guide explains the stage. Incomplete content can be completed in the saved draft.'],['Which file?','Initial product creation includes options, rates and availability in ONE workbook. The separate rate-update file is only for later changes to existing rates.'],['Product references',rateUpdate?'Use existing generated product and option codes from Your products.':'Keep the prefilled Product Reference on Products and select it on related sheets. Rates, ticket types and time slots also use the Option Code for that product. Voya generates the official product code when it saves the draft.'],['Blank versus sample',blank?'No sample products are included. Start entering your own data on row 2.':'P001 and P002 both use STANDARD, with different adult rates and time slots. Follow Product Reference across the sheets. Replace the examples before importing.'],['Destinations','Choose Country → State / region → City. After changing a parent, reselect its dependent values. See Destinations for combinations; ask admin to add missing places. Upload checks stale or pasted values.'],['Duration','For review choose HOURS or DAYS with a positive Duration Value, or FLEXIBLE without a number. Draft saving remains available.'],['Dropdowns','Dropdowns cover rows 2–2001. Pasted cells and CSV/JSON are checked again by the API.'],['Dates and times','Use YYYY-MM-DD and HH:mm. Valid To is exclusive. Schedule Effective To is inclusive.'],['Lists','Use | between list items. The optional sub-category dropdown selects one tag from the selected category.'],['Money',MONEY_AMOUNT_GUIDANCE],['Rate currency','Bulk rate updates support INR only. For USD or other currencies use the advanced pricing editor. Blank retains a price; 0 sets it free. No currency conversion is performed.'],['Schedules','Repeat schedule settings, or leave later settings blank to inherit. Different settings need a different Schedule Code.'],['Limits','200 products and 2,000 total data rows. Instructions, Field guide and lookup sheets do not count as data.'],['Next step','Upload → inspect errors and preview → validate → save drafts → complete missing content and submit for QC. No automatic publishing.']];
   const sheet=XLSX.utils.aoa_to_sheet(instructions);sheet['!cols']=[{wch:25},{wch:105}];sheet['!rows']=instructions.map(()=>({hpt:44}));XLSX.utils.book_append_sheet(workbook,sheet,'Instructions');workbook.SheetNames=['Instructions',...workbook.SheetNames.filter(name=>name!=='Instructions')];
   const guide=[['Sheet','Excel header','Import field','Required at','Explanation']];
-  for(const name of workbook.SheetNames.filter(name=>sections[name]||name==='Rates'))for(const [index,field]of ((XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name],{header:1})[0]||[]).map(normalizeReadableImportHeader)).entries())guide.push([name,importHeaderLabel(field),field,(required[name]||[]).includes(field)||(rateUpdate&&index<4)?'Import':(REQUIRED_FOR_REVIEW[name]||[]).includes(field)?'Review':field==='duration_value'?'Review with Hours / Days':'Optional / conditional',FIELD_GUIDANCE[field]||'Use the corresponding wizard section. Keep identifiers as text, including leading zeros.']);
+  for(const name of workbook.SheetNames.filter(name=>sections[name]||name==='Rates'))for(const [index,field]of ((XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name],{header:1})[0]||[]).map(normalizeReadableImportHeader)).entries())guide.push([name,importHeaderLabel(field),field,(required[name]||[]).includes(field)||(rateUpdate&&index<4)?'Import':reviewFields(name).includes(field)?'Review':field==='duration_value'?'Review with Hours / Days':'Optional / conditional',FIELD_GUIDANCE[field]||'Use the corresponding wizard section. Keep identifiers as text, including leading zeros.']);
   const help=XLSX.utils.aoa_to_sheet(guide);help['!cols']=[{wch:18},{wch:34},{wch:30},{wch:25},{wch:100}];XLSX.utils.book_append_sheet(workbook,help,'Field guide');
 }
 export function createRateUpdateTemplateBytes(options:Pick<ProductTemplateOptions,'colors'>={}):Uint8Array {
@@ -98,7 +105,7 @@ export function createCompletedProductSampleWorkbook(categories: TemplateCategor
     { name: 'Midday', adultPrice: 1375, pickup: '11:00–11:30', start: '11:30', end: '12:30' },
   ];
 
-  for (const name of Object.keys(sections)) {
+  for (const name of PROTOTYPE_IMPORT_SHEETS) {
     const sheet = workbook.Sheets[name];
     const [columns] = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1 });
     const baseRows = XLSX.utils.sheet_to_json<Record<string, string | number | boolean>>(sheet, { defval: '' });
@@ -111,6 +118,10 @@ export function createCompletedProductSampleWorkbook(categories: TemplateCategor
         short_description: `A guided ${period} walk through Munnar’s spice gardens with a local host.`,
         full_description: `Spend an hour with a local host in Munnar’s spice gardens. The ${period} walk includes plantation stories, valley views and a tasting of locally grown spices and tea.`,
         highlights: 'Spice garden walk|Plantation stories|Valley viewpoints|Local spice and tea tasting',
+        itinerary_stops_json: JSON.stringify([
+          { stopName: `${example.name} spice garden entrance`, stopType: 'MEETING_POINT', stayDurationMinutes: 15, travelTimeToNextMinutes: 10 },
+          { stopName: `${example.name} tea tasting pavilion`, stopType: 'guided', stayDurationMinutes: 25, ticketPolicy: 'Included' },
+        ]),
         labels: 'munnar|spice-garden|guided-tour|family-friendly',
         duration_value: 1,
         option_code: 'STANDARD',
@@ -140,8 +151,23 @@ export function createCompletedProductSampleWorkbook(categories: TemplateCategor
   return workbook;
 }
 
+function splitWorkbookContent(workbook: XLSX.WorkBook) {
+  const [headers, ...rows] = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Products, { header: 1, defval: '' });
+  const columns = headers.map(normalizeImportHeader);
+  const basics = columns.filter((field) => !PRODUCT_CONTENT_FIELDS.includes(field));
+  const content = ['product_ref', ...PRODUCT_CONTENT_FIELDS];
+  const project = (fields: string[]) => {
+    const indexes = fields.map((field) => columns.indexOf(field));
+    return XLSX.utils.aoa_to_sheet([fields, ...rows.map((row) => indexes.map((index) => row[index]))]);
+  };
+  workbook.Sheets.Products = project(basics);
+  XLSX.utils.book_append_sheet(workbook, project(content), PRODUCT_CONTENT_SHEET);
+  workbook.SheetNames.splice(1, 0, workbook.SheetNames.pop()!);
+}
+
 export function createProductTemplateBytes(options:ProductTemplateOptions={}):Uint8Array {
   const workbook=options.blank ? createSampleWorkbook(true) : createCompletedProductSampleWorkbook(options.categories);
+  splitWorkbookContent(workbook);
   const destinations=options.destinations||DEFAULT_PRODUCT_DESTINATIONS,lists=XLSX.utils.aoa_to_sheet([[]]);let listColumn=0;
   workbook.Workbook={...workbook.Workbook,Names:[]};
   workbook.Workbook.Names!.push({ Name: 'VOYA_PRODUCT_REFS', Ref: `'Products'!$A$2:$A$${MAX_IMPORT_PRODUCTS + 1}` });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
-import { importErrorsCsv, createSampleWorkbook, createSampleImportCsv, createSampleImportJson, parseProductWorkbook, parseProductCsv, parseProductJson, serverImportIssues } from './productImport';
+import { importErrorsCsv, createSampleWorkbook, createSampleImportCsv, createSampleImportJson, parseProductWorkbook, parseProductCsv, parseProductJson, PRODUCT_CONTENT_SHEET, serverImportIssues } from './productImport';
 import { createProductTemplateBytes } from './productImportTemplate';
+import { normalizeReadableImportHeader } from './productImportStructure';
 import { importChoices } from '../../../../activity-saas-backend/src/common/product-import-contract';
 
 const parse = (workbook: XLSX.WorkBook) => parseProductWorkbook(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
@@ -16,13 +17,17 @@ describe('vendor import data hygiene', () => {
   it('writes real OOXML dropdowns, stop rules and instructions, and round-trips the downloaded file', () => {
     const bytes = createProductTemplateBytes();
     const archive = XLSX.CFB.read(bytes, { type: 'buffer' });
-    const sections = ['Basic_Info', 'Options', 'Ticket_Types', 'Rate_Plans', 'Availability'];
-    sections.forEach((section, index) => {
-      const fileIndex = archive.FullPaths.findIndex((path: string) => path.endsWith(`/xl/worksheets/sheet${index + 2}.xml`));
+    const workbook = XLSX.read(bytes, { type: 'array' });
+    const sections = { Products: 'Basic_Info', [PRODUCT_CONTENT_SHEET]: 'Basic_Info', Options: 'Options', 'Ticket types': 'Ticket_Types', Rates: 'Rate_Plans', 'Time slots': 'Availability' };
+    Object.entries(sections).forEach(([sheet, section]) => {
+      const index = workbook.SheetNames.indexOf(sheet);
+      const [headers] = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheet], { header: 1 });
+      const fields = headers.map(normalizeReadableImportHeader);
+      const fileIndex = archive.FullPaths.findIndex((path: string) => path.endsWith(`/xl/worksheets/sheet${index + 1}.xml`));
       const doc = new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(archive.FileIndex[fileIndex].content)), 'application/xml');
       expect(doc.querySelector('parsererror')).toBeNull();
       const rules = [...doc.querySelectorAll('dataValidation[type="list"]')];
-      expect(rules.length).toBeGreaterThanOrEqual(Object.keys(importChoices[section]).length);
+      expect(rules.length).toBeGreaterThanOrEqual(Object.keys(importChoices[section]).filter(field => fields.includes(field)).length);
       for (const rule of rules) {
         expect(rule.getAttribute('type')).toBe('list');
         expect(rule.getAttribute('errorStyle')).toBe('stop');
@@ -30,7 +35,8 @@ describe('vendor import data hygiene', () => {
         expect(rule.getAttribute('sqref')).toMatch(/^[A-Z]+2:[A-Z]+2001$/);
         expect(rule.querySelector('formula1')?.textContent?.length).toBeLessThan(255);
       }
-      if (!index) expect(rules.some((rule) => rule.textContent === '"HOURS,DAYS,FLEXIBLE"')).toBe(true);
+      if (sheet === 'Products') expect(rules.some((rule) => rule.textContent === '"HOURS,DAYS,FLEXIBLE"')).toBe(true);
+      if (sheet === PRODUCT_CONTENT_SHEET) expect(rules.some((rule) => rule.textContent === '"true,false"')).toBe(true);
     });
     expect(XLSX.read(bytes, { type: 'array' }).SheetNames).toContain('Instructions');
     expect(parseProductWorkbook(bytes.buffer as ArrayBuffer).issues).toEqual([]);

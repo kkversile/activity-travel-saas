@@ -1,7 +1,7 @@
 import { describe,expect,it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { createCompletedProductSampleWorkbook, createProductTemplateBytes, createRateUpdateTemplateBytes } from './productImportTemplate';
-import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, productImportPayloads, PROTOTYPE_IMPORT_SHEETS } from './productImport';
+import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, productImportPayloads, PRODUCT_CONTENT_FIELDS, PRODUCT_CONTENT_SHEET, PROTOTYPE_IMPORT_SHEETS, serverImportIssues } from './productImport';
 import { normalizeReadableImportHeader } from './productImportStructure';
 
 function parts(bytes:Uint8Array) {const book=XLSX.read(bytes,{type:'array',cellStyles:true}),zip=XLSX.CFB.read(bytes,{type:'buffer'});const file=(suffix:string)=>new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((path:string)=>path.endsWith(suffix))].content)),'application/xml');return {book,file,sheet:(name:string)=>file(`/xl/worksheets/sheet${book.SheetNames.indexOf(name)+1}.xml`)};}
@@ -11,6 +11,16 @@ function cellFontSize(sheet: Document, styles: Document, cell: string) {
   return Number(styles.querySelectorAll('fonts > font')[font]?.querySelector('sz')?.getAttribute('val'));
 }
 const categories=[{code:'DAY_TOURS_SIGHTSEEING',name:'Day tours',subcategories:[{code:'CITY_TOURS',name:'City tours'}]}];
+const workbookSheets = [...PROTOTYPE_IMPORT_SHEETS, PRODUCT_CONTENT_SHEET];
+const parse = (book: XLSX.WorkBook) => parseProductWorkbook(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+function setContentCell(book: XLSX.WorkBook, row: number, field: string, value: string) {
+  const sheet = book.Sheets[PRODUCT_CONTENT_SHEET];
+  const [headers] = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 });
+  const column = headers.map(normalizeReadableImportHeader).indexOf(field);
+  const cell = XLSX.utils.encode_cell({ r: row - 1, c: column });
+  sheet[cell] = { t: 's', v: value };
+  return cell;
+}
 describe('row-based workbook usability and compatibility',()=>{
   it('separates an empty template from the completed sample and opens instructions first',()=>{
     const blank=parts(createProductTemplateBytes({blank:true,categories})).book,sample=parts(createProductTemplateBytes({categories})).book;
@@ -18,27 +28,32 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(XLSX.utils.sheet_to_json(blank.Sheets.Products)).toHaveLength(200);
     expect([blank.Sheets.Products.A2.v, blank.Sheets.Products.A201.v]).toEqual(['P001', 'P200']);
     expect(blank.Sheets.Products.B2).toBeUndefined();
-    for(const name of PROTOTYPE_IMPORT_SHEETS.filter(name => name !== 'Products')){expect(XLSX.utils.sheet_to_json(blank.Sheets[name])).toHaveLength(0);expect(XLSX.utils.sheet_to_json(sample.Sheets[name]).length).toBeGreaterThan(0);}
+    for(const name of workbookSheets.filter(name => name !== 'Products')){expect(XLSX.utils.sheet_to_json(blank.Sheets[name])).toHaveLength(0);expect(XLSX.utils.sheet_to_json(sample.Sheets[name]).length).toBeGreaterThan(0);}
     expect(parseProductWorkbook(XLSX.write(blank, { type: 'array', bookType: 'xlsx' })).models).toEqual([]);
-    expect(blank.Sheets.Instructions.B2.v).toBe('2.0');
+    expect(blank.SheetNames.slice(0, 3)).toEqual(['Instructions', 'Products', PRODUCT_CONTENT_SHEET]);
+    expect(blank.Sheets.Instructions.B2.v).toBe('2.1');
   });
   it('shows readable labels and accepts both them and the older coded headers',()=>{
     const older=createSampleWorkbook(),fresh=createProductTemplateBytes({categories}),book=parts(fresh).book;
     for (const name of PROTOTYPE_IMPORT_SHEETS) {
       const columns = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1 })[0].map(normalizeReadableImportHeader);
       const legacy = XLSX.utils.sheet_to_json<string[]>(older.Sheets[name], { header: 1 })[0];
-      expect(columns).toEqual(['product_ref', ...legacy.slice(1)]);
+      expect(columns).toEqual(['product_ref', ...legacy.slice(1).filter(field => name !== 'Products' || !PRODUCT_CONTENT_FIELDS.includes(field))]);
       expect(columns).not.toContain('product_code');
     }
     expect(book.Sheets.Products.A1.v).toBe('Product Reference *');
     expect(book.Sheets.Products.B1.v).toBe('Product Name *');
+    expect(book.Sheets[PRODUCT_CONTENT_SHEET].A1.v).toBe('Product Reference *');
+    expect(book.Sheets[PRODUCT_CONTENT_SHEET].B1.v).toBe('Short Description *');
+    expect(book.Sheets[PRODUCT_CONTENT_SHEET].C1.v).toBe('Full Description *');
+    expect(XLSX.utils.sheet_to_json(book.Sheets['Field guide'])).toContainEqual(expect.objectContaining({ Sheet: PRODUCT_CONTENT_SHEET, 'Import field': 'short_description', 'Required at': 'Import' }));
     expect(book.Sheets.Rates.G1.v).toBe('Valid From *');
     expect(book.Sheets.Rates.O1.v).toBe('Supplier Base Amount');
     expect(XLSX.utils.sheet_to_json(book.Sheets['Field guide'])).toContainEqual(expect.objectContaining({ Sheet: 'Rates', 'Excel header': 'Valid From', 'Import field': 'valid_from' }));
     expect(parseProductWorkbook(fresh.buffer as ArrayBuffer).issues).toEqual([]);
     expect(parseProductWorkbook(XLSX.write(older,{type:'array',bookType:'xlsx'})).issues).toEqual([]);
     const previous = createCompletedProductSampleWorkbook(categories);
-    expect(parseProductWorkbook(XLSX.write(previous,{type:'array',bookType:'xlsx'})).issues).toEqual([]);
+    expect(parse(previous)).toEqual(parseProductWorkbook(fresh.buffer as ArrayBuffer));
   });
   it('rejects a duplicate when a readable header and its older name are present together', () => {
     const { book } = parts(createProductTemplateBytes({ categories }));
@@ -128,8 +143,12 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(styles.querySelector('fgColor[rgb="FF0b625e"]')).not.toBeNull();expect(styles.querySelector('fgColor[rgb="FFa8d5cb"]')).not.toBeNull();
     expect(book.Sheets.Products['!merges']).toBeUndefined();
     const blank=parts(createProductTemplateBytes({blank:true}));expect(blank.sheet('Products').querySelector('sheetFormatPr')?.getAttribute('defaultRowHeight')).toBe('96');expect(blank.sheet('Products').querySelector('col')?.getAttribute('style')).toBeTruthy();
-    const columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeReadableImportHeader);
-    expect(book.Sheets.Products['!cols']?.[columns.indexOf('full_description')].wch).toBeGreaterThan(40);
+    const content = sheet(PRODUCT_CONTENT_SHEET), contentData = book.Sheets[PRODUCT_CONTENT_SHEET];
+    expect(content.querySelector('pane')?.getAttribute('xSplit')).toBe('1');
+    expect(cellFontSize(content, styles, 'A1')).toBe(14);
+    expect(Number(content.querySelector('row[r="2"]')?.getAttribute('ht'))).toBeGreaterThanOrEqual(72);
+    const columns = XLSX.utils.sheet_to_json<string[]>(contentData, { header: 1 })[0].map(normalizeReadableImportHeader);
+    expect(contentData['!cols']?.[columns.indexOf('full_description')].wch).toBeGreaterThan(40);
   });
   it('writes dependent destination, subtype and category dropdowns without truncated inline lists',()=>{
     const {book,sheet}=parts(createProductTemplateBytes({categories})),rules=[...sheet('Products').querySelectorAll('dataValidation[type="list"] formula1')].map(node=>node.textContent||'');
@@ -147,34 +166,70 @@ describe('row-based workbook usability and compatibility',()=>{
   });
   it('links reordered child rows for two products that share the same option code', () => {
     const blank = parts(createProductTemplateBytes({ blank: true, categories })).book;
-    const sample = createSampleWorkbook(true);
-    for (const name of PROTOTYPE_IMPORT_SHEETS) {
-      const [headers, sampleRow] = XLSX.utils.sheet_to_json<unknown[]>(sample.Sheets[name], { header: 1, defval: '' });
-      const rowFor = (reference: string, nameValue: string, price: string, start: string, end: string) => {
-        const values = { product_ref: reference, product_name: nameValue, option_code: 'STANDARD', adult_price: price, slot_code: start, start_time: start, end_time: end };
-        return headers.map((field, index) => values[String(field) as keyof typeof values] ?? sampleRow[index]);
-      };
-      const rows = [rowFor('P001', 'Morning garden walk', '1175', '07:30', '08:30'), rowFor('P002', 'Late garden walk', '1375', '11:30', '12:30')];
+    const sample = parts(createProductTemplateBytes({ categories })).book;
+    for (const name of workbookSheets) {
+      const [, ...rows] = XLSX.utils.sheet_to_json<unknown[]>(sample.Sheets[name], { header: 1, defval: '' });
       XLSX.utils.sheet_add_aoa(blank.Sheets[name], name === 'Products' ? rows : rows.reverse(), { origin: 'A2' });
     }
 
     const parsed = parseProductWorkbook(XLSX.write(blank, { type: 'array', bookType: 'xlsx' }));
     expect(parsed.issues).toEqual([]);
     expect(parsed.models).toHaveLength(2);
-    for (const [index, [ref, price, start]] of [['P001', '1175', '07:30'], ['P002', '1375', '11:30']].entries()) {
+    for (const [index, [ref, price, start, period]] of [['P001', 1175, '07:30', 'Morning'], ['P002', 1375, '11:30', 'Midday']].entries()) {
       const model = parsed.models[index];
-      expect(model.basic).toMatchObject({ product_ref: ref, product_key: ref });
+      expect(model.basic).toMatchObject({ product_ref: ref, product_key: ref, short_description: expect.stringContaining(String(period).toLowerCase()) });
+      expect(model.experience.full_description).toContain(String(period).toLowerCase());
+      expect(JSON.parse(String(model.basic.itinerary_stops_json))).toMatchObject([{ stopName: `${period} spice garden entrance` }, { stopName: `${period} tea tasting pavilion` }]);
       expect(model.options).toMatchObject([{ option_code: 'STANDARD', product_key: ref }]);
-      expect(model.ticketTypes).toMatchObject([{ option_code: 'STANDARD', product_key: ref }]);
+      expect(model.ticketTypes).toMatchObject([{ option_code: 'STANDARD', product_key: ref }, { option_code: 'STANDARD', product_key: ref }]);
       expect(model.ratePlans).toMatchObject([{ option_code: 'STANDARD', adult_price: price }]);
       expect(model.availability).toMatchObject([{ option_code: 'STANDARD', start_time: start }]);
       expect(JSON.parse(String(model.availability[0].slots_json))).toMatchObject([{ startTime: start }]);
     }
   });
+  it.each([
+    ['', 'Product Reference is required'],
+    ['P001', 'Duplicate Product Reference P001'],
+    ['P200', 'does not match a filled Products row'],
+  ])('reports an invalid Content & Itinerary reference %j on the actual row', (reference, message) => {
+    const { book } = parts(createProductTemplateBytes({ categories }));
+    setContentCell(book, 3, 'product_ref', reference);
+    const result = parse(book);
+    expect(result.models).toEqual([]);
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      sheet: PRODUCT_CONTENT_SHEET, cell: 'A3', row: 3, field: 'product_ref', message: expect.stringContaining(message), fatal: true,
+    }));
+  });
+  it('explains a missing Content & Itinerary row and a missing versioned sheet', () => {
+    const { book } = parts(createProductTemplateBytes({ categories }));
+    book.Sheets[PRODUCT_CONTENT_SHEET]['!ref'] = 'A1:V2';
+    expect(parse(book).issues).toContainEqual(expect.objectContaining({ sheet: 'Products', cell: 'A3', message: expect.stringContaining('P002 is missing'), fatal: true }));
+    book.SheetNames = book.SheetNames.filter((sheet) => sheet !== PRODUCT_CONTENT_SHEET);
+    delete book.Sheets[PRODUCT_CONTENT_SHEET];
+    expect(parse(book).issues).toContainEqual(expect.objectContaining({ sheet: PRODUCT_CONTENT_SHEET, message: `Missing required sheet: ${PRODUCT_CONTENT_SHEET}.` }));
+  });
+  it('locates client and server content errors on the linked row rather than Products', () => {
+    const { book } = parts(createProductTemplateBytes({ categories }));
+    const sheet = book.Sheets[PRODUCT_CONTENT_SHEET];
+    const [headers, ...rows] = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+    book.Sheets[PRODUCT_CONTENT_SHEET] = XLSX.utils.aoa_to_sheet([headers, ...rows.reverse()]);
+    const valid = parse(book);
+    const serverIssues = serverImportIssues([{ productKey: 'P001', issues: [
+      { section: 'Basic_Info', row: 3, field: 'short_description', message: 'Server rejected the summary.' },
+      { section: 'Experience', row: 3, field: 'full_description', message: 'Server rejected the description.' },
+    ] }], valid.models);
+    expect(serverIssues).toMatchObject([{ sheet: PRODUCT_CONTENT_SHEET, cell: 'B3' }, { sheet: PRODUCT_CONTENT_SHEET, cell: 'C3' }]);
+    setContentCell(book, 3, 'short_description', '');
+    const itineraryCell = setContentCell(book, 3, 'itinerary_stops_json', 'bad JSON');
+    expect(parse(book).issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sheet: PRODUCT_CONTENT_SHEET, cell: 'B3', field: 'short_description' }),
+      expect.objectContaining({ sheet: PRODUCT_CONTENT_SHEET, cell: itineraryCell, field: 'itinerary_stops_json' }),
+    ]));
+  });
   it('links the Excel dropdown to Products and rejects a reference on an unused product row', () => {
     const { book, sheet } = parts(createProductTemplateBytes());
     expect(book.Workbook?.Names).toContainEqual(expect.objectContaining({ Name: 'VOYA_PRODUCT_REFS', Ref: "'Products'!$A$2:$A$201" }));
-    for (const name of PROTOTYPE_IMPORT_SHEETS.filter(name => name !== 'Products')) {
+    for (const name of workbookSheets.filter(name => name !== 'Products')) {
       expect(sheet(name).querySelector('dataValidation[type="list"][sqref="A2:A2001"] formula1')?.textContent).toBe('VOYA_PRODUCT_REFS');
     }
     book.Sheets.Rates.A2 = { t: 's', v: 'P200' };
