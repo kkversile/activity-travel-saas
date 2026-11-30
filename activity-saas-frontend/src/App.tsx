@@ -88,6 +88,11 @@ export default function App() {
     proceed();
     return true;
   }
+  useEffect(() => {
+    if (page !== 'add-product' || !scopeReady || user?.role !== 'VENDOR') return;
+    const eligibleOutlets = outlets.filter(outlet => outlet.status === 'ACTIVE');
+    if (eligibleOutlets.length === 1 && eligibleOutlets[0].id !== activeOutletId) changeVendorOutlet(eligibleOutlets[0].id);
+  }, [page, scopeReady, user?.role, outlets, activeOutletId]);
   function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
   function navigatePublic(path: string) {
     const accountAnchor = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches ? '#partner-account' : '';

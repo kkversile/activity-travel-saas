@@ -32,9 +32,12 @@ function payload(form: VariantForm) {
   };
 }
 
-export default function OptionsStep({ snapshot, locked, onRefresh, onError }: WizardStepProps) {
+export default function OptionsStep({ snapshot, locked, onRefresh, onError, revisionForm, simple = false }: WizardStepProps & { simple?: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [form, setForm] = useState<VariantForm>({ ...emptyVariantForm });
+  const duration = revisionForm.durationUnit === 'HOURS' ? Number(revisionForm.durationValue) * 60 : 0;
+  const [form, setForm] = useState<VariantForm>(() => simple
+    ? { ...emptyVariantForm, name: 'Standard guided walk', variantCode: 'STANDARD', durationMinutes: duration > 0 ? String(Math.round(duration)) : '' }
+    : { ...emptyVariantForm });
   const [busy, setBusy] = useState(false);
   const addOptionRef = useRef<HTMLDivElement | null>(null);
   const variants = snapshot.variants;
@@ -77,6 +80,19 @@ export default function OptionsStep({ snapshot, locked, onRefresh, onError }: Wi
     try { await api.request(`/variants/${variant.id}/archive`, { method: 'POST', body: JSON.stringify({ expectedVersion: variant.version }) }); await onRefresh(); }
     catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
+
+  if (simple) return <section className="experience-step-card">
+    <div className="experience-card-heading"><div><h3>Standard option</h3><p>One shared option with an Adult ticket. You can rename the option before saving.</p></div></div>
+    <div className="experience-form-grid two">
+      <Field label="Option name"><input value={form.name} onChange={event => update('name', event.target.value)} disabled={locked || busy} /></Field>
+      <Field label="Option code"><input value={form.variantCode} onChange={event => update('variantCode', event.target.value)} disabled={locked || busy || Boolean(editing)} /></Field>
+    </div>
+    <div className="experience-footer-actions">
+      <button type="button" className="btn primary" onClick={() => void save()} disabled={locked || busy || !form.name.trim() || !form.variantCode.trim()}>
+        {busy ? 'Saving option…' : 'Add standard option'}
+      </button>
+    </div>
+  </section>;
 
   return <div className="experience-step-stack">
     <div className="experience-step-card"><div className="experience-card-heading"><div><h3>Options &amp; ticket types</h3><p>An option is a bookable variant (private vs shared, with or without lunch). Each option has its own ticket types and rates.</p></div><div className="experience-header-actions">{!locked && <button type="button" className="btn small" onClick={() => addOptionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>+ Add option</button>}<span className="experience-pill">{variants.length} options</span></div></div>

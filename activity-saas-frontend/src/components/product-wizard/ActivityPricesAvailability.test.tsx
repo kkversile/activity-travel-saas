@@ -18,9 +18,9 @@ const saved = {
   })),
 };
 
-function EditorHarness({ onError, editorVariants = variants, section = 'pricing', onSaveDraft = async () => true }: { onError: ReturnType<typeof vi.fn>; editorVariants?: typeof variants; section?: 'pricing' | 'availability' | 'policies'; onSaveDraft?: () => Promise<boolean> }) {
+function EditorHarness({ onError, editorVariants = variants, section = 'pricing', onSaveDraft = async () => true, onRegisterPricingSave }: { onError: ReturnType<typeof vi.fn>; editorVariants?: typeof variants; section?: 'pricing' | 'availability' | 'policies' | 'simple'; onSaveDraft?: () => Promise<boolean>; onRegisterPricingSave?: (handler: (() => Promise<boolean>) | null) => void }) {
   const [revisionForm, setRevisionForm] = useState({ ...emptyRevisionForm });
-  return <ActivityPricesAvailability section={section} snapshot={{ product: { id: 'p1' } as any, revision: null, variants: editorVariants, schedules: [] }} locked={false} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
+  return <ActivityPricesAvailability section={section} snapshot={{ product: { id: 'p1' } as any, revision: null, variants: editorVariants, schedules: [] }} locked={false} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRegisterPricingSave={onRegisterPricingSave} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
 }
 
 function renderEditor(onError = vi.fn(), response: { options: unknown[] } = saved, editorVariants = variants, onSaveDraft?: () => Promise<boolean>) {
@@ -194,6 +194,48 @@ describe('ActivityPricesAvailability basis, MRP and selected paste regressions',
     expect(screen.getByLabelText('Entry Only adult or base price')).toHaveValue(900);
     expect(screen.getByLabelText('Entry + Adventure adult or base price')).toHaveValue(1200);
     expect(screen.getByLabelText('Private Jeep Safari adult or base price')).toHaveValue(3500);
+  });
+});
+
+describe('ActivityPricesAvailability schedule setup', () => {
+  it.each(['availability', 'simple'] as const)('saves the entered schedule through Next in %s setup', async (section) => {
+    const simple = section === 'simple';
+    const onError = vi.fn();
+    let save: (() => Promise<boolean>) | null = null;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
+      if (path.endsWith('/prices-availability')) return { options: simple ? [] : [saved.options[0]] } as never;
+      return { valid: true, errors: [] } as never;
+    });
+    render(<EditorHarness section={section} onError={onError} editorVariants={[{ ...variants[0], durationMinutes: 60 }]} onRegisterPricingSave={handler => { save = handler; }} />);
+
+    const capacity = await screen.findByLabelText(simple ? 'Guests per slot' : 'Default capacity');
+    if (simple) {
+      fireEvent.change(screen.getByLabelText(/Adult price/), { target: { value: '1200' } });
+    } else {
+      expect(screen.getByRole('checkbox', { name: 'Configure availability now' })).not.toBeChecked();
+    }
+    fireEvent.change(capacity, { target: { value: '8' } });
+    fireEvent.change(screen.getByLabelText(simple ? /Start time/ : 'Slot 1 start'), { target: { value: '10:30' } });
+    if (simple) expect(screen.getByLabelText('End time')).toHaveValue('11:30');
+    else fireEvent.change(screen.getByLabelText('End time'), { target: { value: '11:30' } });
+
+    await act(async () => { expect(await save?.()).toBe(true); });
+    const writes = request.mock.calls.filter(([path]) => path.endsWith('/preview') || path.endsWith('/apply'));
+    expect(writes).toHaveLength(2);
+    for (const [, init] of writes) {
+      const option = JSON.parse(String(init?.body)).options[0];
+      expect(option).toMatchObject({
+        variantId: 'v1',
+        availability: {
+          operatingModel: simple ? 'FIXED_SLOT' : 'MULTIPLE_SLOTS',
+          defaultCapacity: 8,
+          updateCapacity: true,
+          slots: [expect.objectContaining({ startTime: '10:30', endTime: '11:30' })],
+        },
+      });
+      if (simple) expect(option.travellerPrices).toEqual([{ travellerType: 'ADULT', amount: '1200' }]);
+    }
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 

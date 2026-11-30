@@ -14,7 +14,7 @@ import type { WizardStepProps } from "./types";
 type PricingUnit = "PER_PERSON" | "PER_BOOKING" | "PER_UNIT" | "GROUP";
 type DayPreset = "ALL_DAYS" | "WEEKDAYS" | "WEEKENDS" | "CUSTOM";
 type SlotScope = "ALL" | "SELECTED";
-type EditorSection = "pricing" | "availability" | "policies";
+type EditorSection = "pricing" | "availability" | "policies" | "simple";
 type CancellationRule = {
   minDaysBefore: string;
   maxDaysBefore: string;
@@ -285,7 +285,8 @@ export default function ActivityPricesAvailability({
   const savedPriceData = useRef<SavedPriceResponse>({});
   const [mixedPricingRules, setMixedPricingRules] = useState(false);
   const [mixedBookingPolicies, setMixedBookingPolicies] = useState(false);
-  const isPricing = section === "pricing";
+  const isSimple = section === "simple";
+  const isPricing = section === "pricing" || isSimple;
   const isPolicies = section === "policies";
   const [dateFrom, setDateFrom] = useState(today());
   const [dateTo, setDateTo] = useState(nextYear());
@@ -297,18 +298,31 @@ export default function ActivityPricesAvailability({
   const [operatingDays, setOperatingDays] = useState(days);
   const [slotScope, setSlotScope] = useState<SlotScope>("ALL");
   const [pricingSlotCodes, setPricingSlotCodes] = useState<string[]>([]);
-  const [operatingModel, setOperatingModel] = useState("MULTIPLE_SLOTS");
+  const [operatingModel, setOperatingModel] = useState(isSimple ? "FIXED_SLOT" : "MULTIPLE_SLOTS");
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [capacityUnit, setCapacityUnit] = useState("PERSON");
   const [capacity, setCapacity] = useState("");
   const [alsoUpdateCapacity, setAlsoUpdateCapacity] = useState(false);
   const [specificDateOverride, setSpecificDateOverride] = useState(false);
   const [overrideDate, setOverrideDate] = useState("");
+  const duration = variants[0]?.durationMinutes;
+  const suggestEnd = (start: string) => {
+    const [hours, minutes] = start.split(":").map(Number);
+    const end = hours * 60 + minutes + (duration || 60);
+    return Number.isInteger(end) && end < 1440
+      ? String(Math.floor(end / 60)).padStart(2, "0") + ":" + String(end % 60).padStart(2, "0")
+      : "";
+  };
   const [slots, setSlots] = useState<SlotRow[]>([
-    { slotCode: "10:00", startTime: "10:00", endTime: "12:00" },
+    isSimple ? { slotCode: "", startTime: "", endTime: "" } : { slotCode: "10:00", startTime: "10:00", endTime: "12:00" },
   ]);
-  const [includeAvailability, setIncludeAvailability] = useState(false);
+  const [includeAvailability, setIncludeAvailability] = useState(isSimple);
   const [availabilityTouched, setAvailabilityTouched] = useState(false);
+  const [simpleSaveAttempted, setSimpleSaveAttempted] = useState(false);
+  const touchAvailability = () => {
+    setIncludeAvailability(true);
+    setAvailabilityTouched(true);
+  };
   const [bookingMode, setBookingMode] = useState("INSTANT");
   const [confirmationSlaMinutes, setConfirmationSlaMinutes] = useState("");
   const [cancellationEnabled, setCancellationEnabled] = useState(false);
@@ -687,6 +701,10 @@ export default function ActivityPricesAvailability({
     (!/^[1-9]\d*$/.test(confirmationSlaMinutes) || Number(confirmationSlaMinutes) > 525600)
     ? "Enter a confirmation SLA from 1 to 525600 whole minutes, or choose Instant confirmation."
     : "";
+  const simpleCapacityError = isSimple && (!/^[1-9]\d*$/.test(capacity) || !Number.isSafeInteger(Number(capacity)))
+    ? "Enter a whole number of guests per slot." : "";
+  const simpleSlotError = isSimple && (!slots[0]?.startTime || !slots[0]?.endTime || slots[0].endTime <= slots[0].startTime)
+    ? "Choose a start time and an end time later on the same day." : "";
   const validationErrors = () => {
     const optionErrors = isPricing
       ? rows
@@ -699,7 +717,7 @@ export default function ActivityPricesAvailability({
           })
           .filter(Boolean)
       : [];
-    const errors = [...optionErrors, !isPolicies ? dateError : "", confirmationSlaError].filter(
+    const errors = [...optionErrors, !isPolicies ? dateError : "", confirmationSlaError, simpleCapacityError, simpleSlotError].filter(
       Boolean,
     ) as string[];
     if (!selectedVariantIds.length)
@@ -1211,6 +1229,7 @@ export default function ActivityPricesAvailability({
     if (savingRef.current || busy) return false;
     if (loadingExisting) { onError("Wait for saved rates and availability to finish loading."); return false; }
     if (!rows.some(row=>canEditStandard(row.variantId))) return Boolean(await onSaveDraft());
+    if (isSimple) setSimpleSaveAttempted(true);
     const clientErrors = validationErrors();
     if (clientErrors.length) {
       onError(clientErrors.join(" "));
@@ -1326,6 +1345,51 @@ export default function ActivityPricesAvailability({
   }, [onRegisterPricingSave, saveAll]);
 
   if (loadingExisting) return <div className="experience-step-card" role="status">Loading saved prices, availability and policies…</div>;
+  if (isSimple) {
+    const row = rows[0];
+    const priceError = row && simpleSaveAttempted ? rowError(row) : "";
+    return (
+      <fieldset className="experience-step-stack" disabled={locked || busy} aria-label="Price & availability" aria-busy={busy}
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <section className="experience-step-card">
+          <div className="experience-card-heading">
+            <div><h3>Price &amp; availability</h3><p>Set one adult rate and one recurring time slot for {variants[0]?.name}.</p></div>
+          </div>
+          <div className="experience-form-grid two">
+            <Field label="Adult price" hint={revisionForm.currency + " per traveller"} error={priceError || undefined}>
+              <input aria-label="Adult price" aria-invalid={Boolean(priceError)} type="number" min="0" step="0.0001" value={row?.adult || ""} onChange={event => row && updateRow(row.variantId, "adult", event.target.value)} />
+            </Field>
+            <Field label="Guests per slot" error={simpleSaveAttempted && simpleCapacityError || undefined}>
+              <input aria-label="Guests per slot" aria-invalid={Boolean(simpleSaveAttempted && simpleCapacityError)} type="number" min="1" step="1" value={capacity} onChange={event => { setCapacity(event.target.value); touchAvailability(); setAlsoUpdateCapacity(true); dirty(); }} />
+            </Field>
+            <Field label="Start time" hint={timezone} error={simpleSaveAttempted && simpleSlotError || undefined}>
+              <input aria-label="Start time" aria-invalid={Boolean(simpleSaveAttempted && simpleSlotError)} type="time" value={slots[0]?.startTime || ""} onChange={event => {
+                const startTime = event.target.value;
+                setSlots([{ slotCode: startTime, startTime, endTime: startTime ? suggestEnd(startTime) : "" }]);
+                touchAvailability();
+                dirty();
+              }} />
+            </Field>
+            <Field label="End time">
+              <input type="time" value={slots[0]?.endTime || ""} onChange={event => { touchAvailability(); updateSlot(0, "endTime", event.target.value); }} />
+            </Field>
+            <Field label="Operating days">
+              <select value={operatingDayPreset} onChange={event => { touchAvailability(); selectDays(event.target.value as DayPreset, false); }}>
+                <option value="ALL_DAYS">Daily</option><option value="WEEKDAYS">Weekdays</option><option value="WEEKENDS">Weekends</option>
+              </select>
+            </Field>
+            <Field label="Selling starts">
+              <input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); touchAvailability(); dirty(); }} />
+            </Field>
+            <Field label="Selling ends (exclusive)" error={dateError || undefined}>
+              <input type="date" value={dateTo} onChange={event => { setDateTo(event.target.value); touchAvailability(); dirty(); }} />
+            </Field>
+          </div>
+          <p className="experience-help">Next saves the rate and schedule together. Review the selling dates before continuing.</p>
+        </section>
+      </fieldset>
+    );
+  }
   return (
     <fieldset className={`experience-step-stack activity-editor-section-${section}`}
       disabled={locked || busy} aria-label="Prices, availability and policies" aria-busy={busy}
@@ -2000,7 +2064,7 @@ export default function ActivityPricesAvailability({
               checked={includeAvailability}
               onChange={(e) => {
                 setIncludeAvailability(e.target.checked);
-                setAvailabilityTouched(true);
+                setAvailabilityTouched(e.target.checked);
                 dirty();
               }}
               disabled={locked}
@@ -2015,7 +2079,7 @@ export default function ActivityPricesAvailability({
               ["SLOT", "Date + time slot", "Tours, shows, timed entry"],
               ["DATE", "Date only", "Theme parks, day passes"],
               ["OPEN", "Open-dated", "Valid N days from purchase"],
-            ] as const).map(([value, label, description]) => <button type="button" key={value} className={`option-pricing-mode-card ${bookingType === value ? "selected" : ""}`} onClick={() => { setBookingType(value); setOperatingModel(value === "SLOT" ? "MULTIPLE_SLOTS" : value === "DATE" ? "DATE_CAPACITY" : "ALL_DAY"); setIncludeAvailability(true); setAvailabilityTouched(true); dirty("availabilityBookingType"); }} disabled={locked}><b>{label}</b><span>{description}</span></button>)}
+            ] as const).map(([value, label, description]) => <button type="button" key={value} className={`option-pricing-mode-card ${bookingType === value ? "selected" : ""}`} onClick={() => { setBookingType(value); setOperatingModel(value === "SLOT" ? "MULTIPLE_SLOTS" : value === "DATE" ? "DATE_CAPACITY" : "ALL_DAY"); touchAvailability(); dirty("availabilityBookingType"); }} disabled={locked}><b>{label}</b><span>{description}</span></button>)}
           </div>
         </div>
         <div className="experience-form-grid three">
@@ -2024,7 +2088,7 @@ export default function ActivityPricesAvailability({
               value={timezone}
               onChange={(e) => {
                 setTimezone(e.target.value);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty("timezone");
               }}
               disabled={locked}
@@ -2035,7 +2099,7 @@ export default function ActivityPricesAvailability({
               value={operatingModel}
               onChange={(e) => {
                 setOperatingModel(e.target.value);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -2051,7 +2115,7 @@ export default function ActivityPricesAvailability({
               value={capacityUnit}
               onChange={(e) => {
                 setCapacityUnit(e.target.value);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -2070,7 +2134,8 @@ export default function ActivityPricesAvailability({
               value={capacity}
               onChange={(e) => {
                 setCapacity(e.target.value);
-                setAvailabilityTouched(true);
+                setAlsoUpdateCapacity(Boolean(e.target.value));
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -2078,7 +2143,7 @@ export default function ActivityPricesAvailability({
             />
           </Field>
         </div>
-        {bookingType === "OPEN" && <Field label="Valid days from purchase"><input type="number" min="1" value={openDatedValidityDays} onChange={(e) => { setOpenDatedValidityDays(e.target.value); setAvailabilityTouched(true); dirty("openDatedValidityDays"); }} disabled={locked} /></Field>}
+        {bookingType === "OPEN" && <Field label="Valid days from purchase"><input type="number" min="1" value={openDatedValidityDays} onChange={(e) => { setOpenDatedValidityDays(e.target.value); touchAvailability(); dirty("openDatedValidityDays"); }} disabled={locked} /></Field>}
         <p className="experience-help">
           People and booking capacity use one InventoryState per session shared
           across Adult/Child/Senior. Resources / vehicles use the resource pool
@@ -2091,7 +2156,7 @@ export default function ActivityPricesAvailability({
             aria-label="Operating day preset"
             value={operatingDayPreset}
             onChange={(e) => {
-              setAvailabilityTouched(true);
+              touchAvailability();
               selectDays(e.target.value as DayPreset, false);
             }}
             disabled={locked}
@@ -2107,7 +2172,7 @@ export default function ActivityPricesAvailability({
               key={`open-${day}`}
               className={operatingDays.includes(day) ? "selected" : ""}
               onClick={() => {
-                setAvailabilityTouched(true);
+                touchAvailability();
                 toggleDay(day, false);
               }}
               disabled={locked}
@@ -2167,7 +2232,7 @@ export default function ActivityPricesAvailability({
                     type="time"
                     value={slot.startTime}
                     onChange={(e) => {
-                      setAvailabilityTouched(true);
+                      touchAvailability();
                       updateSlot(index, "startTime", e.target.value);
                     }}
                     disabled={locked}
@@ -2178,7 +2243,7 @@ export default function ActivityPricesAvailability({
                     type="time"
                     value={slot.endTime}
                     onChange={(e) => {
-                      setAvailabilityTouched(true);
+                      touchAvailability();
                       updateSlot(index, "endTime", e.target.value);
                     }}
                     disabled={locked}
@@ -2189,7 +2254,7 @@ export default function ActivityPricesAvailability({
                     type="button"
                     className="btn small"
                     onClick={() => {
-                      setAvailabilityTouched(true);
+                      touchAvailability();
                       setSlots((old) => old.filter((_, i) => i !== index));
                       dirty();
                     }}
@@ -2206,7 +2271,7 @@ export default function ActivityPricesAvailability({
                 className="btn small"
                 onClick={() => {
                   const n = slots.length + 10;
-                  setAvailabilityTouched(true);
+                  touchAvailability();
                   setSlots((old) => [
                     ...old,
                     {
@@ -2226,7 +2291,7 @@ export default function ActivityPricesAvailability({
         {includeAvailability && <div className="prototype-availability-calendar">
           <div className="experience-card-heading"><div><h4>{new Date(`${dateFrom || today()}T00:00:00Z`).toLocaleString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })} · {slots[0]?.slotCode || "all day"} slot</h4><p>Open, Under 25% and Sold out reflect saved inventory. Unconfigured dates have no saved inventory. Save availability to generate sessions. Tap a date to toggle a manual blackout.</p></div><div className="prototype-calendar-legend"><span><i className="open" />Open</span><span><i className="low" />Under 25%</span><span><i className="sold-out" />Sold out</span><span><i className="blackout" />Blackout</span></div></div>
           <div className="prototype-calendar-weekdays">{["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => <span key={day}>{day}</span>)}</div>
-          <div className="prototype-calendar-grid">{calendarDays.map((day, index) => { if (!day) return <span key={`blank-${index}`} aria-hidden="true" />; const derived = inventoryStates[day]; const state: string = blackoutDates.includes(day) ? "BLACKOUT" : availabilityStates[day] || derived || "UNSAVED"; const nextState: AvailabilityState = state === "BLACKOUT" ? (derived || "OPEN") : "BLACKOUT"; return <button type="button" key={day} className={state.toLowerCase().replace("_", "-")} onClick={() => { setAvailabilityStates((old) => ({ ...old, [day]: nextState })); setBlackoutDates((old) => nextState === "BLACKOUT" ? (old.includes(day) ? old : [...old, day]) : old.filter((value) => value !== day)); setAvailabilityTouched(true); dirty("availabilityBlackouts", "availabilityStates"); }} disabled={locked || day < dateFrom || day >= dateTo} aria-label={`${day} ${state === "UNSAVED" ? "unconfigured" : state.toLowerCase().replace("_", " ")}`}>{new Date(`${day}T00:00:00Z`).getUTCDate()}</button>; })}</div>
+          <div className="prototype-calendar-grid">{calendarDays.map((day, index) => { if (!day) return <span key={`blank-${index}`} aria-hidden="true" />; const derived = inventoryStates[day]; const state: string = blackoutDates.includes(day) ? "BLACKOUT" : availabilityStates[day] || derived || "UNSAVED"; const nextState: AvailabilityState = state === "BLACKOUT" ? (derived || "OPEN") : "BLACKOUT"; return <button type="button" key={day} className={state.toLowerCase().replace("_", "-")} onClick={() => { setAvailabilityStates((old) => ({ ...old, [day]: nextState })); setBlackoutDates((old) => nextState === "BLACKOUT" ? (old.includes(day) ? old : [...old, day]) : old.filter((value) => value !== day)); touchAvailability(); dirty("availabilityBlackouts", "availabilityStates"); }} disabled={locked || day < dateFrom || day >= dateTo} aria-label={`${day} ${state === "UNSAVED" ? "unconfigured" : state.toLowerCase().replace("_", " ")}`}>{new Date(`${day}T00:00:00Z`).getUTCDate()}</button>; })}</div>
         </div>}
         {includeAvailability && (
           <label className="wizard-check activity-capacity-check">
@@ -2235,7 +2300,7 @@ export default function ActivityPricesAvailability({
               checked={alsoUpdateCapacity}
               onChange={(e) => {
                 setAlsoUpdateCapacity(e.target.checked);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
