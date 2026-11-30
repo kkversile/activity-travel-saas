@@ -4,13 +4,15 @@ import { importMediaIssues, importProductCurrency, importProductContentKey, isIm
 import { importHeaderLabel, importSheetHeaders, inspectImportHeaders, normalizeReadableImportHeader } from './productImportStructure';
 
 export const IMPORT_SHEETS = ['Basic_Info', 'Experience', 'Options', 'Ticket_Types', 'Rate_Plans', 'Availability', 'Media', 'Booking_Questions', 'Fulfilment'] as const;
+const jsonSectionLabel = (section: string) => importHeaderLabel(section.toLowerCase());
+const jsonSectionNames = new Map<string, string>(IMPORT_SHEETS.map((section) => [jsonSectionLabel(section), section]));
 export const PROTOTYPE_IMPORT_SHEETS = ['Products', 'Options', 'Ticket types', 'Rates', 'Time slots'] as const;
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_PRODUCTS = 200;
 
 export type ImportRow = Record<string, unknown>;
 export type ImportIssue = { sheet: string; row: number; message: string; fatal?: boolean; productKey?: string; rowData?: ImportRow; field?: string; cell?: string; path?: string; value?: string; correction?: string };
-type RowSource = { sheet: string; row: number; columns: string[]; path?: string };
+type RowSource = { sheet: string; row: number; columns: string[]; path?: string; jsonFieldNames?: Map<string, string> };
 const rowSources = new WeakMap<ImportRow, RowSource>();
 const rowChoiceIssues = new WeakMap<ImportRow, ImportIssue[]>();
 function inheritSource(row: ImportRow, original: ImportRow): ImportRow {
@@ -36,7 +38,8 @@ function locatedIssue(issue: ImportIssue): ImportIssue {
   const sourceField = issue.field === 'product_key' ? referenceColumn : issue.field;
   const field = source.columns.includes(sourceField || '') ? sourceField : undefined;
   const column = field ? source.columns.indexOf(field) : -1;
-  return { ...issue, sheet: source.sheet, row: source.row, field: field || issue.field, ...(source.path ? {path: `${source.path}${issue.field ? `.${issue.field}` : ''}`} : {}), ...(column >= 0 ? { cell: XLSX.utils.encode_cell({ r: source.row - 1, c: column }) } : {}), message: issue.message.replaceAll('product_key', referenceColumn), correction: correction?.replaceAll('product_key', referenceColumn) };
+  const jsonField = issue.field && (source.jsonFieldNames?.get(issue.field) ?? issue.field);
+  return { ...issue, sheet: source.sheet, row: source.row, field: field || issue.field, ...(source.path ? { path: source.path + (jsonField ? jsonPropertyPath(jsonField) : '') } : {}), ...(column >= 0 ? { cell: XLSX.utils.encode_cell({ r: source.row - 1, c: column }) } : {}), message: issue.message.replaceAll('product_key', referenceColumn), correction: correction?.replaceAll('product_key', referenceColumn) };
 }
 function workbookRows(workbook: XLSX.WorkBook, name: string, { headerRow = 0, ignorePrefilledRef = false } = {}): ImportRow[] {
   const sheet = workbook.Sheets[name];
@@ -197,11 +200,16 @@ export function createCompletedSampleJson(workbook: XLSX.WorkBook) {
   return {
     README: [
       'P001 and P002 both use STANDARD, with different adult rates and time slots.',
-      'Each products entry links its rows using product_key, which matches product_ref in Basic_Info.',
-      'In each product, link ticket types, rates and availability to the option with option_code.',
+      'In each product, use the same Product Key in Basic Info and every linked row. It should match Product Reference.',
+      'Link Ticket Types, Rate Plans and Availability to the matching Option Code within that product.',
       'Replace the examples with your own product details before importing.',
     ],
-    products: productImportPayloads(models),
+    products: productImportPayloads(models).map((product) => Object.fromEntries(
+      Object.entries(product).map(([section, rows]) => [
+        jsonSectionLabel(section),
+        rows.map((row) => Object.fromEntries(Object.entries(row).map(([field, value]) => [importHeaderLabel(field), value]))),
+      ]),
+    )),
   };
 }
 
@@ -621,42 +629,90 @@ export function parseProductCsv(csv: string): ProductImportParseResult {
   return productIssues.length ? { model: null, models: [], issues: productIssues } : { ...parsed, issues: [...issues, ...parsed.issues] };
 }
 
-function jsonRows(value: unknown): ImportRow[] {
-  return Array.isArray(value) ? value.filter((row): row is ImportRow => Boolean(row) && typeof row === 'object' && !Array.isArray(row)) : [];
+function isJsonRecord(value: unknown): value is ImportRow {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
-function jsonShapeIssues(source: Record<string,unknown>): ImportIssue[] {
-  return Object.entries(source).flatMap(([section,value]) => {
-    if(section === 'README') return [];
-    const correction = 'Use the sample JSON structure. Each section must be an array of row objects; remove empty entries or replace them with complete objects.';
-    if(!IMPORT_SHEETS.includes(section as typeof IMPORT_SHEETS[number])) return [{sheet:'JSON',row:1,field:section,message:`Unknown JSON section: ${section}.`,correction:'Use the exact section names from the sample JSON.',fatal:true}];
-    if(!Array.isArray(value)) return [{sheet:section,row:1,message:`${section} must be an array of row objects.`,correction,fatal:true}];
-    return value.flatMap((row,index) => !row || typeof row !== 'object' || Array.isArray(row) ? [{sheet:section,row:index+1,message:`${section}[${index}] must be a row object.`,correction,value:JSON.stringify(row),fatal:true}] : []);
-  });
+
+function jsonPropertyPath(key: string) {
+  return /^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
 }
-function jsonSections(source:Record<string,unknown>, productIndex?:number) {
-  return Object.fromEntries(IMPORT_SHEETS.map(sheet => [sheet,jsonRows(source[sheet]).map(row => {
-    const index=(source[sheet] as unknown[]).indexOf(row);
-    rowSources.set(row,{sheet,row:index+1,columns:[],path:`${productIndex === undefined ? '' : `products[${productIndex}].`}${sheet}[${index}]`});
-    return row;
-  })]));
+
+function jsonRowCount(source: ImportRow) {
+  return Object.entries(source).reduce((count, [name, rows]) =>
+    count + (Array.isArray(rows) && (jsonSectionNames.has(name) || IMPORT_SHEETS.some((section) => section === name)) ? rows.length : 0), 0);
+}
+
+function readJsonSections(source: ImportRow, productIndex?: number) {
+  const rows: Record<string, ImportRow[]> = {};
+  const issues: ImportIssue[] = [];
+  const seen = new Set<string>();
+  const productPath = productIndex === undefined ? '' : `products[${productIndex}]`;
+  const correction = 'Use the sample JSON structure. Each section must be an array of row objects; remove empty entries or replace them with complete objects.';
+
+  for (const [name, value] of Object.entries(source)) {
+    if (name === 'README') continue;
+    const section = jsonSectionNames.get(name) ?? IMPORT_SHEETS.find((key) => key === name);
+    if (!section) {
+      issues.push({ sheet: 'JSON', row: 1, field: name, message: `Unknown JSON section: ${name}.`, correction: 'Use the exact section names from the sample JSON.', fatal: true });
+      continue;
+    }
+    const sectionPath = productPath ? productPath + jsonPropertyPath(name) : name;
+    if (seen.has(section)) {
+      issues.push({ sheet: section, row: 1, path: sectionPath, message: `Duplicate JSON section: ${name}.`, correction: 'Keep one key for this section and combine its rows under that key.', fatal: true });
+      continue;
+    }
+    seen.add(section);
+    if (!Array.isArray(value)) {
+      issues.push({ sheet: section, row: 1, path: sectionPath, message: `${name} must be an array of row objects.`, correction, fatal: true });
+      continue;
+    }
+
+    rows[section] = value.flatMap((rawRow, index) => {
+      const path = `${sectionPath}[${index}]`;
+      if (!isJsonRecord(rawRow)) {
+        issues.push({ sheet: section, row: index + 1, path, message: `${name}[${index}] must be a row object.`, correction, value: JSON.stringify(rawRow), fatal: true });
+        return [];
+      }
+      const jsonFieldNames = new Map<string, string>();
+      const values = new Map<string, unknown>();
+      for (const [key, value] of Object.entries(rawRow)) {
+        const canonical = normalizeReadableImportHeader(key);
+        const field = importHeaderLabel(canonical) === key ? canonical : key;
+        if (values.has(field)) {
+          issues.push({ sheet: section, row: index + 1, field, path: path + jsonPropertyPath(key), message: `Duplicate JSON field: ${key}.`, correction: 'Keep one key for this field.', fatal: true });
+          continue;
+        }
+        values.set(field, value);
+        jsonFieldNames.set(field, key);
+      }
+      const row = Object.fromEntries(values);
+      rowSources.set(row, { sheet: section, row: index + 1, columns: [], path, jsonFieldNames });
+      return [row];
+    });
+  }
+  return { rows, issues };
 }
 export function parseProductJson(inputText: string): ProductImportParseResult {
   let parsed: unknown;
   try { parsed = JSON.parse(inputText); } catch { return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'The file is not valid JSON.'}]}; }
-  if(!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'The JSON root must be an object containing the import sections.'}]};
-  const source=parsed as Record<string,unknown>;
+  if(!isJsonRecord(parsed)) return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'The JSON root must be an object containing the import sections.'}]};
+  const source = parsed;
   if('products' in source) {
     if(!Array.isArray(source.products)) return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'products must be an array of product import objects.',fatal:true}]};
-    const limits=[...productLimitIssue(source.products.length),...rowLimitIssue('JSON',source.products.reduce((sum,product) => sum+(!product || typeof product !== 'object' ? 0 : IMPORT_SHEETS.reduce((count,sheet) => count+(Array.isArray(product[sheet])?product[sheet].length:0),0)),0))];
+    const limits=[...productLimitIssue(source.products.length),...rowLimitIssue('JSON',source.products.reduce((sum, product) => sum + (isJsonRecord(product) ? jsonRowCount(product) : 0), 0))];
     if(limits.length) return {model:null,models:[],issues:limits};
     const models:ImportWorkbookModel[]=[],issues:ImportIssue[]=[];
     source.products.forEach((product,index) => {
-      if(!product || typeof product !== 'object' || Array.isArray(product)) { issues.push({sheet:'JSON',row:index+1,message:'Each products entry must be a product import object.',correction:'Replace this entry with a product object from the sample JSON.',fatal:false});return; }
-      const shape=jsonShapeIssues(product);
-      if(shape.length) {issues.push(...shape.map(issue=>({...issue,productKey:text(jsonRows(product.Basic_Info)[0]||{},'product_key'),fatal:false})));return;}
-      const result=validateImportRows(jsonSections(product,index));
-      if(result.model)models.push(result.model);
-      issues.push(...result.issues.map(issue=>({...issue,productKey:text(jsonRows(product.Basic_Info)[0]||{},'product_key'),fatal:false})));
+      if(!isJsonRecord(product)) { issues.push({sheet:'JSON',row:index+1,message:'Each products entry must be a product import object.',correction:'Replace this entry with a product object from the sample JSON.',fatal:false});return; }
+      const { rows, issues: shape } = readJsonSections(product, index);
+      const productKey = text(rows.Basic_Info?.[0] ?? {}, 'product_key');
+      if (shape.length) {
+        issues.push(...shape.map((issue) => ({ ...issue, productKey, fatal: false })));
+        return;
+      }
+      const result = validateImportRows(rows);
+      if (result.model) models.push(result.model);
+      issues.push(...result.issues.map((issue) => ({ ...issue, productKey, fatal: false })));
     });
     const keys = models.map(model => text(model.basic,'product_key').toUpperCase());
     const duplicateKeys = new Set(keys.filter((key,index) => key && keys.indexOf(key) !== index));
@@ -673,9 +729,10 @@ export function parseProductJson(inputText: string): ProductImportParseResult {
     if(!models.length)issues.push({sheet:'JSON',row:1,message:'No product entries passed validation.',fatal:true});
     return {model:models.length===1?models[0]:null,models,issues};
   }
-  const limits=rowLimitIssue('JSON',IMPORT_SHEETS.reduce((count,sheet)=>count+(Array.isArray(source[sheet])?source[sheet].length:0),0));
-  const shape=[...limits,...jsonShapeIssues(source)];
-  return shape.length?{model:null,models:[],issues:shape}:validateProductGroups(jsonSections(source));
+  const limits = rowLimitIssue('JSON', jsonRowCount(source));
+  if (limits.length) return { model: null, models: [], issues: limits };
+  const { rows, issues } = readJsonSections(source);
+  return issues.length ? { model: null, models: [], issues } : validateProductGroups(rows);
 }
 
 export function normalizeImportRow(row: ImportRow) {

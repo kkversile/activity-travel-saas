@@ -1,7 +1,7 @@
 import { describe,expect,it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { createCompletedProductSampleWorkbook, createProductTemplateBytes, createRateUpdateTemplateBytes } from './productImportTemplate';
-import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, PROTOTYPE_IMPORT_SHEETS } from './productImport';
+import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, productImportPayloads, PROTOTYPE_IMPORT_SHEETS } from './productImport';
 import { normalizeReadableImportHeader } from './productImportStructure';
 
 function parts(bytes:Uint8Array) {const book=XLSX.read(bytes,{type:'array',cellStyles:true}),zip=XLSX.CFB.read(bytes,{type:'buffer'});const file=(suffix:string)=>new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((path:string)=>path.endsWith(suffix))].content)),'application/xml');return {book,file,sheet:(name:string)=>file(`/xl/worksheets/sheet${book.SheetNames.indexOf(name)+1}.xml`)};}
@@ -74,6 +74,47 @@ describe('row-based workbook usability and compatibility',()=>{
         expect(JSON.parse(String(model.availability[0].slots_json))).toMatchObject([{ startTime: example.start, endTime: example.end }]);
       }
     }
+  });
+  it('exports readable JSON section and field names and accepts the prior JSON sample format', () => {
+    const workbook = createCompletedProductSampleWorkbook(categories);
+    const sample = createCompletedSampleJson(workbook);
+    expect(sample.products[0]['Basic Info'][0]).toMatchObject({ 'Product Key': 'P001', 'Product Reference': 'P001' });
+    expect(sample.products[0].Options[0]).toHaveProperty('Option Code', 'STANDARD');
+    expect(sample.products[0]['Rate Plans'][0]).toMatchObject({ 'Valid From': expect.any(String), 'Adult Price': 1175, 'Minimum Guests': expect.any(Number) });
+    expect(sample.products[1].Availability[0]).toHaveProperty('Start Time', '11:30');
+    for (const product of sample.products) {
+      expect(Object.keys(product).every((key) => !key.includes('_'))).toBe(true);
+      expect(Object.values(product).flat().every((row) => Object.keys(row).every((key) => !key.includes('_')))).toBe(true);
+    }
+
+    const legacyWorkbook = parseProductWorkbook(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
+    expect(legacyWorkbook.issues).toEqual([]);
+    const legacyJson = JSON.stringify({ products: productImportPayloads(legacyWorkbook.models) });
+    const readable = parseProductJson(JSON.stringify(sample));
+    expect(readable.issues).toEqual([]);
+    expect(readable.models).toHaveLength(2);
+    expect(readable).toEqual(parseProductJson(legacyJson));
+    expect(parseProductJson(JSON.stringify(sample.products[0])).model).toEqual(readable.models[0]);
+  });
+
+  it('reports mixed JSON aliases for the same field or section at the keys in the file', () => {
+    const sample = createCompletedSampleJson(createCompletedProductSampleWorkbook(categories));
+    const [first, second] = sample.products;
+    first['Rate Plans'][0].valid_from = first['Rate Plans'][0]['Valid From'];
+    second.Ticket_Types = second['Ticket Types'];
+    const result = parseProductJson(JSON.stringify(sample));
+    expect(result.models).toEqual([]);
+    expect(result.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: 'valid_from', path: 'products[0]["Rate Plans"][0].valid_from', message: 'Duplicate JSON field: valid_from.' }),
+      expect.objectContaining({ path: 'products[1].Ticket_Types', message: 'Duplicate JSON section: Ticket_Types.' }),
+    ]));
+  });
+
+  it('reports an invalid readable JSON field at its original path', () => {
+    const sample = createCompletedSampleJson(createCompletedProductSampleWorkbook(categories));
+    sample.products[0]['Rate Plans'][0]['Valid From'] = '2028-02-31';
+    const result = parseProductJson(JSON.stringify(sample));
+    expect(result.issues).toContainEqual(expect.objectContaining({ field: 'valid_from', path: 'products[0]["Rate Plans"][0]["Valid From"]' }));
   });
   it('provides roomier rows, wider descriptions, top-aligned wrapping, theme headers and frozen identification columns',()=>{
     const {book,file,sheet}=parts(createProductTemplateBytes({colors:{primary:'#0b625e',raised:'#a8d5cb'}}));
