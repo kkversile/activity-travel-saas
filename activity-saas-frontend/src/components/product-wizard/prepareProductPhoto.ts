@@ -1,0 +1,91 @@
+import {
+  PRODUCT_PHOTO_MIN_HEIGHT,
+  PRODUCT_PHOTO_MIN_WIDTH,
+  PRODUCT_PHOTO_UPLOAD_MAX_BYTES,
+} from '../../../../activity-saas-backend/src/common/product-photo';
+
+export const PRODUCT_PHOTO_SOURCE_MAX_MB = 30;
+const TARGET_LONG_EDGE = 2560;
+const MAX_SOURCE_PIXELS = 60_000_000;
+const MAX_SOURCE_EDGE = 12_000;
+const TARGET_BYTES = 2 * 1024 * 1024;
+const EXTENSIONS: Readonly<Record<string, string>> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+function loadPhoto(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('This photo could not be read. Choose a valid JPEG, PNG or WebP image.'));
+    image.src = url;
+  });
+}
+
+function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (blob?.size) resolve(blob);
+      else reject(new Error('This photo could not be prepared. Try a different photo.'));
+    }, mimeType, quality);
+  });
+}
+
+export async function prepareProductPhoto(source: File) {
+  if (!Object.hasOwn(EXTENSIONS, source.type)) throw new Error('Choose a JPEG, PNG or WebP image.');
+  if (source.size > PRODUCT_PHOTO_SOURCE_MAX_MB * 1024 * 1024) {
+    throw new Error(`Choose an original photo up to ${PRODUCT_PHOTO_SOURCE_MAX_MB} MB.`);
+  }
+
+  const url = URL.createObjectURL(source);
+  try {
+    const image = await loadPhoto(url);
+    const { naturalWidth, naturalHeight } = image;
+    if (naturalWidth < PRODUCT_PHOTO_MIN_WIDTH || naturalHeight < PRODUCT_PHOTO_MIN_HEIGHT) {
+      throw new Error(`This photo is ${naturalWidth} × ${naturalHeight} px. Choose an original at least ${PRODUCT_PHOTO_MIN_WIDTH} × ${PRODUCT_PHOTO_MIN_HEIGHT} px.`);
+    }
+    const longEdge = Math.max(naturalWidth, naturalHeight);
+    if (longEdge > MAX_SOURCE_EDGE || naturalWidth * naturalHeight > MAX_SOURCE_PIXELS) {
+      throw new Error('This photo is too large to process. Choose one under 60 megapixels and 12,000 px on each side.');
+    }
+
+    // Preserve framing and the minimum usable resolution, including wide or tall photos.
+    const scale = Math.min(1, Math.max(
+      TARGET_LONG_EDGE / longEdge,
+      PRODUCT_PHOTO_MIN_WIDTH / naturalWidth,
+      PRODUCT_PHOTO_MIN_HEIGHT / naturalHeight,
+    ));
+    const width = Math.round(naturalWidth * scale);
+    const height = Math.round(naturalHeight * scale);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    try {
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Photo preparation is unavailable in this browser. Try a different browser.');
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(image, 0, 0, width, height);
+
+      // JPEG stays JPEG. WebP keeps transparency when compressing PNG or WebP.
+      const mimeType = source.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+      const originalEncoding = await encodePhoto(canvas, mimeType, 0.86);
+      const compressed = originalEncoding.size > TARGET_BYTES && originalEncoding.type === mimeType
+        ? await encodePhoto(canvas, mimeType, 0.72)
+        : originalEncoding;
+      const blob = compressed.size < originalEncoding.size ? compressed : originalEncoding;
+      const extension = Object.hasOwn(EXTENSIONS, blob.type) ? EXTENSIONS[blob.type] : '';
+      if (!extension || blob.size >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES) {
+        throw new Error('This photo is still too large after compression. Try a different photo.');
+      }
+      const name = source.name.replace(/\.[^.]+$/, '') || 'product-photo';
+      return { file: new File([blob], name + extension, { type: blob.type }), width, height };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

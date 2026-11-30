@@ -1,3 +1,4 @@
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from "../common/product-photo";
 import {
   BadRequestException,
   ConflictException,
@@ -224,7 +225,7 @@ const readImageDimensions = (
   }
   if (
     mimeType === "image/webp" &&
-    buffer.length >= 30 &&
+    buffer.length >= 25 &&
     buffer.subarray(0, 4).toString() === "RIFF"
   ) {
     const chunk = buffer.subarray(12, 16).toString();
@@ -233,14 +234,13 @@ const readImageDimensions = (
       const height = 1 + buffer[27] + (buffer[28] << 8) + (buffer[29] << 16);
       return { width, height };
     }
-    if (chunk === "VP8L" && buffer.length >= 25) {
-      const width = 1 + buffer[21] + ((buffer[22] & 0x3f) << 8);
-      const height =
-        1 +
-        ((buffer[22] >> 6) & 0x03) +
-        (buffer[23] << 2) +
-        ((buffer[24] & 0xf0) << 6);
-      return { width, height };
+    if (chunk === "VP8L" && buffer[20] === 0x2f) {
+      const dimensions = buffer.readUInt32LE(21);
+      return { width: 1 + (dimensions & 0x3fff), height: 1 + ((dimensions >>> 14) & 0x3fff) };
+    }
+    if (chunk === "VP8 " && buffer.length >= 30 &&
+      buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
     }
   }
   return null;
@@ -446,10 +446,8 @@ export class CatalogueService {
   validateMediaFile(file: any, kind: string) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (file.size < 1 * 1024 * 1024)
-      throw new ConflictException("Product images must be at least 1 MB");
-    if (file.size > 10 * 1024 * 1024)
-      throw new ConflictException("Product images must be 10 MB or smaller");
+    if (file.buffer.length >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES)
+      throw new ConflictException("Product images must be smaller than 10 MB");
     if (kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",
@@ -478,7 +476,7 @@ export class CatalogueService {
       throw new ConflictException(
         "Unable to verify image dimensions; upload a valid JPEG, PNG, or WebP image",
       );
-    if (dimensions.width < 1500 || dimensions.height < 1000)
+    if (dimensions.width < PRODUCT_PHOTO_MIN_WIDTH || dimensions.height < PRODUCT_PHOTO_MIN_HEIGHT)
       throw new ConflictException(
         `Product images must be at least 1500 × 1000 pixels (received ${dimensions.width} × ${dimensions.height})`,
       );
@@ -6568,8 +6566,8 @@ export class CatalogueService {
     const tenantId = await this.tenantForRevision(user, revisionId);
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (file.size > 10 * 1024 * 1024)
-      throw new ConflictException("Product images must be 10 MB or smaller");
+    if (file.buffer.length >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES)
+      throw new ConflictException("Product images must be smaller than 10 MB");
     if (dto.kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",

@@ -130,12 +130,34 @@ describe('catalogue hierarchy and revision state machine', () => {
   it('validates image dimensions before the upload API stores media', () => {
     const s = service();
     const png = (width: number, height: number) => {
-      const buffer = Buffer.alloc(1024 * 1024 + 24);
+      const buffer = Buffer.alloc(24);
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer, 0);
       buffer.writeUInt32BE(width, 16); buffer.writeUInt32BE(height, 20);
       return { buffer, size: buffer.length, originalname: 'activity.png' };
     };
     expect(() => s.service.validateMediaFile(png(1500, 1000), 'IMAGE')).not.toThrow();
     expect(() => s.service.validateMediaFile(png(1499, 1000), 'IMAGE')).toThrow('1500');
+  });
+  it.each(['VP8 ', 'VP8L'])('validates dimensions on compact %s WebP uploads', chunk => {
+    const s = service();
+    const webp = (width: number, height: number) => {
+      const buffer = Buffer.alloc(chunk === 'VP8 ' ? 30 : 26);
+      buffer.write('RIFF', 0);
+      buffer.writeUInt32LE(buffer.length - 8, 4);
+      buffer.write('WEBP', 8);
+      buffer.write(chunk, 12);
+      buffer.writeUInt32LE(chunk === 'VP8 ' ? 10 : 5, 16);
+      if (chunk === 'VP8 ') {
+        buffer.set([0x9d, 0x01, 0x2a], 23);
+        buffer.writeUInt16LE(width, 26);
+        buffer.writeUInt16LE(height, 28);
+      } else {
+        buffer[20] = 0x2f;
+        buffer.writeUInt32LE((width - 1) | ((height - 1) << 14), 21);
+      }
+      return { buffer, size: buffer.length, originalname: 'activity.webp' };
+    };
+    expect(s.service.validateMediaFile(webp(1800, 1088), 'IMAGE')).toMatchObject({ mimeType: 'image/webp' });
+    expect(() => s.service.validateMediaFile(webp(1800, 998), 'IMAGE')).toThrow('1000');
   });
 });
