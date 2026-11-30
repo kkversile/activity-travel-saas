@@ -289,6 +289,8 @@ export default function ActivityPricesAvailability({
   const isSimple = section === "simple";
   const isPricing = section === "pricing" || isSimple;
   const isPolicies = section === "policies";
+  const cancellationPreset = cancellationPresetOptions.find(option => option.value === revisionForm.cancellationPreset);
+  const presetCancellationRules = cancellationPreset?.rules;
   const [dateFrom, setDateFrom] = useState(today());
   const [dateTo, setDateTo] = useState(nextYear());
   const [pricingDayPreset, setPricingDayPreset] =
@@ -546,12 +548,11 @@ export default function ActivityPricesAvailability({
     dirty("cancellationRules");
   };
   const selectCancellationPreset = (preset: CancellationPreset) => {
+    const rules = preset === "CUSTOM"
+      ? displayedCancellationRules
+      : cancellationPresetOptions.find(option => option.value === preset)?.rules;
+    if (rules?.length) setCancellationRules(rules.map(rule => ({ ...rule })));
     onRevisionChange("cancellationPreset", preset);
-    const option = cancellationPresetOptions.find(
-      (candidate) => candidate.value === preset,
-    );
-    if (preset !== "CUSTOM" && option)
-      setCancellationRules(option.rules.map((rule) => ({ ...rule })));
     setCancellationEnabled(true);
     dirty("cancellationRules");
   };
@@ -1059,6 +1060,17 @@ export default function ActivityPricesAvailability({
       };
     }));
   }
+  const hasSavedCancellationPolicy = isPolicies && savedPriceData.current.options?.some(option =>
+    byId.has(option.variantId) && option.ratePlans?.some(plan =>
+      plan.cancellationRules?.length || plan.versions?.some(version =>
+        ["DRAFT", "ACTIVE"].includes(version.status) && version.sourcePayload?.bookingRules?.cancellationRules?.length,
+      ),
+    ),
+  );
+  const cancellationPolicyPending = isPolicies && !hasSavedCancellationPolicy
+    && !sharedChanges.current.has("cancellationRules") && selectedVariantIds.some(canEditStandard);
+  const displayedCancellationRules = cancellationEnabled ? cancellationRules : presetCancellationRules || [];
+
   function rowPayload(row: PriceRow, proofOverride = mrpProof) {
     const travellerPrices =
       row.pricingUnit === "PER_PERSON"
@@ -1085,22 +1097,23 @@ export default function ActivityPricesAvailability({
           })), ...row.additionalVisitorPrices]
       : [];
     const selectedSlots = slotScope === "SELECTED" ? pricingSlotCodes : [];
+    const rulesToSave = cancellationPolicyPending && presetCancellationRules?.length
+      ? presetCancellationRules
+      : !row.expectedVersion || sharedChanges.current.has("cancellationRules")
+        ? cancellationEnabled ? cancellationRules : []
+        : undefined;
     const bookingRules = {
       ...(!row.expectedVersion || sharedChanges.current.has("bookingMode") ? { bookingMode } : {}),
       ...(bookingMode !== "INSTANT" && confirmationSlaMinutes && (!row.expectedVersion || sharedChanges.current.has("confirmationSlaMinutes"))
         ? { confirmationSlaMinutes: Number(confirmationSlaMinutes) } : {}),
-      ...(!row.expectedVersion || sharedChanges.current.has("cancellationRules") ? {
-          cancellationRules: cancellationEnabled
-            ? cancellationRules.map((rule) => ({
-                minDaysBefore: Number(rule.minDaysBefore),
-                ...(rule.maxDaysBefore
-                  ? { maxDaysBefore: Number(rule.maxDaysBefore) }
-                  : {}),
-                chargeValue: rule.chargeValue,
-                chargeType: rule.chargeType,
-              }))
-            : [],
-        } : {}),
+      ...(rulesToSave ? {
+        cancellationRules: rulesToSave.map(rule => ({
+          minDaysBefore: Number(rule.minDaysBefore),
+          ...(rule.maxDaysBefore ? { maxDaysBefore: Number(rule.maxDaysBefore) } : {}),
+          chargeValue: rule.chargeValue,
+          chargeType: rule.chargeType,
+        })),
+      } : {}),
     };
     const availability =
       includeAvailability && (availabilityTouched || alsoUpdateCapacity)
@@ -1233,6 +1246,10 @@ export default function ActivityPricesAvailability({
       return Boolean(await onSaveDraft());
     }
     if (!rows.some(row=>canEditStandard(row.variantId))) return Boolean(await onSaveDraft());
+    if (cancellationPolicyPending && !presetCancellationRules?.length) {
+      onError("Choose a cancellation policy or add custom refund rules before continuing.");
+      return false;
+    }
     if (isSimple) setSimpleSaveAttempted(true);
     const clientErrors = validationErrors();
     if (clientErrors.length) {
@@ -2325,8 +2342,9 @@ export default function ActivityPricesAvailability({
           <span>Confirmation, traveller limits and cancellation policy</span>
         </summary>
         <p className="experience-help">
-          Only the controls you edit apply to the selected options. Untouched
-          confirmation and cancellation settings keep each option's saved terms.
+          {isPolicies
+            ? "Apply a preset or edit custom refund rules to change the selected options' policies."
+            : "Only the controls you edit apply to the selected options. Untouched confirmation and cancellation settings keep each option's saved terms."}
         </p>
         {mixedBookingPolicies && <p className="experience-notice" role="status">Mixed booking policies: options or selling periods have different confirmation or cancellation terms. Controls initially show the first option's terms. Editing confirmation does not change cancellation; edit a cancellation control only to apply that policy to the selected options.</p>}
         <div className="experience-form-grid three">
@@ -2360,18 +2378,20 @@ export default function ActivityPricesAvailability({
               />
             </Field>
           )}
-          <label className="wizard-check">
-            <input
-              type="checkbox"
-              checked={cancellationEnabled}
-              onChange={(e) => {
-                setCancellationEnabled(e.target.checked);
-                dirty("cancellationRules");
-              }}
-              disabled={locked}
-            />{" "}
-            Use explicit cancellation policy
-          </label>
+          {!isPolicies && (
+            <label className="wizard-check">
+              <input
+                type="checkbox"
+                checked={cancellationEnabled}
+                onChange={(e) => {
+                  setCancellationEnabled(e.target.checked);
+                  dirty("cancellationRules");
+                }}
+                disabled={locked}
+              />{" "}
+              Use explicit cancellation policy
+            </label>
+          )}
         </div>
         {isPolicies && (
           <>
@@ -2387,6 +2407,7 @@ export default function ActivityPricesAvailability({
                         ? "active"
                         : ""
                     }
+                    aria-pressed={revisionForm.cancellationPreset === option.value}
                     onClick={() => selectCancellationPreset(option.value)}
                     disabled={locked}
                   >
@@ -2395,16 +2416,18 @@ export default function ActivityPricesAvailability({
                 ))}
               </div>
               <small className="experience-help">
-                Shown to the customer as the refund policy. Choose Custom to
-                edit the rules below.
+                {cancellationPolicyPending ? (presetCancellationRules?.length
+                  ? `Continuing saves the ${cancellationPreset?.label} policy for the selected options.`
+                  : "Select a preset or choose Custom to enter refund rules.")
+                  : "Customers see these refund terms. Choose Custom to edit them."}
               </small>
             </div>
-            <div className="policy-summary-table">
+            {displayedCancellationRules.length > 0 && <div className="policy-summary-table">
               <div>
                 <span>If cancelled</span>
                 <span>Refund to customer</span>
               </div>
-              {cancellationRules.map((rule, index) => (
+              {displayedCancellationRules.map((rule, index) => (
                 <div key={"policy-" + index}>
                   <span>
                     {rule.maxDaysBefore
@@ -2421,7 +2444,7 @@ export default function ActivityPricesAvailability({
                   </b>
                 </div>
               ))}
-            </div>
+            </div>}
             <div className="experience-form-grid two">
               <div className="activity-policy-field">
                 <b>Traveller details required</b>
@@ -2473,7 +2496,7 @@ export default function ActivityPricesAvailability({
             </div>
           </>
         )}
-        {cancellationEnabled && (
+        {cancellationEnabled && (!isPolicies || revisionForm.cancellationPreset === "CUSTOM") && (
           <>
             <div className="activity-cancellation-grid">
               {cancellationRules.map((rule, index) => (

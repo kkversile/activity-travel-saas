@@ -23,13 +23,13 @@ function EditorHarness({ onError, editorVariants = variants, section = 'pricing'
   return <ActivityPricesAvailability section={section} snapshot={{ product: { id: 'p1' } as any, revision: null, variants: editorVariants, schedules: [] }} locked={false} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRegisterPricingSave={onRegisterPricingSave} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
 }
 
-function renderEditor(onError = vi.fn(), response: { options: unknown[] } = saved, editorVariants = variants, onSaveDraft?: () => Promise<boolean>) {
+function renderEditor(onError = vi.fn(), response: { options: unknown[] } = saved, editorVariants = variants, onSaveDraft?: () => Promise<boolean>, onRegisterPricingSave?: (handler: (() => Promise<boolean>) | null) => void) {
   const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
     if (path.endsWith('/prices-availability')) return response as never;
     if (path.endsWith('/prices-availability/preview')) return { valid: true, errors: [], conflicts: [{ type: 'EFFECTIVE_HISTORY_OVERLAP', message: 'This update overlaps existing editor pricing; the save will split the surrounding history.' }], summary: { optionCount: 3, affectedDates: 30, availabilityCount: 0, existingRateCount: 3 }, previousRates: [{ variantId: 'v1', ratePlanName: 'Activity price · Entry Only', effectiveFrom: '2026-11-01', effectiveTo: '2026-12-01', pricingUnit: 'PER_PERSON' }], unchangedFields: ['special and contract rate plans'] } as never;
     return {} as never;
   });
-  render(<EditorHarness onError={onError} editorVariants={editorVariants} onSaveDraft={onSaveDraft} />);
+  render(<EditorHarness onError={onError} editorVariants={editorVariants} onSaveDraft={onSaveDraft} section={onRegisterPricingSave ? 'policies' : 'pricing'} onRegisterPricingSave={onRegisterPricingSave} />);
   return request;
 }
 
@@ -506,6 +506,63 @@ describe('ActivityPricesAvailability unified create/edit editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview changes' }));
     await waitFor(() => expect(onError).toHaveBeenCalledWith('Entry Only: Enter an adult price.'));
     expect(request.mock.calls.some(([path]) => String(path).endsWith('/prices-availability/preview'))).toBe(false);
+  });
+
+  it('saves the visible Moderate preset on Next for an option with no cancellation rules', async () => {
+    const response = structuredClone(saved);
+    response.options = [response.options[1]];
+    let save: (() => Promise<boolean>) | null = null;
+    const request = renderEditor(vi.fn(), response, [variants[1]], undefined, handler => { save = handler; });
+    expect(await screen.findByRole('button', { name: 'Moderate' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/Continuing saves the Moderate policy/)).toBeInTheDocument();
+    expect(screen.getByText('2 or more days before')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'Use explicit cancellation policy' })).not.toBeInTheDocument();
+
+    await act(async () => { expect(await save?.()).toBe(true); });
+
+    const body = JSON.parse(String(request.mock.calls.find(([path]) => path.endsWith('/apply'))?.[1]?.body));
+    expect(body.options[0]).toMatchObject({ variantId: 'v2', cancellationRules: [
+      { minDaysBefore: 2, chargeValue: '0' },
+      { minDaysBefore: 1, maxDaysBefore: 1, chargeValue: '50' },
+      { minDaysBefore: 0, maxDaysBefore: 0, chargeValue: '100' },
+    ] });
+  });
+
+  it('preserves mixed refund terms when no cancellation control is edited', async () => {
+    const response = structuredClone(saved);
+    response.options = response.options.slice(0, 3);
+    Object.assign(response.options[1].ratePlans[0].versions[0].sourcePayload, {
+      bookingRules: { cancellationRules: [{ minDaysBefore: 0, chargeValue: '100', chargeType: 'PERCENTAGE' }] },
+    });
+    let save: (() => Promise<boolean>) | null = null;
+    const request = renderEditor(vi.fn(), response, variants, undefined, handler => { save = handler; });
+    expect(await screen.findByText('7 or more days before')).toBeInTheDocument();
+
+    await act(async () => { expect(await save?.()).toBe(true); });
+
+    const body = JSON.parse(String(request.mock.calls.find(([path]) => path.endsWith('/apply'))?.[1]?.body));
+    expect(body.options).toHaveLength(3);
+    expect(body.options[0]).not.toHaveProperty('cancellationRules');
+    expect(body.options[1]).not.toHaveProperty('cancellationRules');
+    expect(body.options[2]).not.toHaveProperty('cancellationRules');
+  });
+
+  it('uses the vendor-selected preset when the suggested policy is changed', async () => {
+    const response = structuredClone(saved);
+    response.options = [response.options[1]];
+    let save: (() => Promise<boolean>) | null = null;
+    const request = renderEditor(vi.fn(), response, [variants[1]], undefined, handler => { save = handler; });
+    const flexible = await screen.findByRole('button', { name: 'Flexible' });
+    fireEvent.click(flexible);
+    expect(flexible).toHaveAttribute('aria-pressed', 'true');
+
+    await act(async () => { expect(await save?.()).toBe(true); });
+
+    const body = JSON.parse(String(request.mock.calls.find(([path]) => path.endsWith('/apply'))?.[1]?.body));
+    expect(body.options[0].cancellationRules).toMatchObject([
+      { minDaysBefore: 1, chargeValue: '0' },
+      { minDaysBefore: 0, maxDaysBefore: 0, chargeValue: '100' },
+    ]);
   });
 
   it('reloads persisted cancellation rules and per-resource passenger limits', async () => {

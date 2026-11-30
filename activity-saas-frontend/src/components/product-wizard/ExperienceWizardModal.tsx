@@ -315,7 +315,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     if (step === activeStep) return;
     if (!locked && step > activeStep) {
       if (!snapshot.product && !validateStep(1)) { setActiveStep(1); return; }
-      if (shouldPersistBeforeStepChange(Boolean(snapshot.product), dirty)) {
+      if (activeStep === 7 || shouldPersistBeforeStepChange(Boolean(snapshot.product), dirty)) {
         const saved = await persistStep();
         if (!saved) return;
       }
