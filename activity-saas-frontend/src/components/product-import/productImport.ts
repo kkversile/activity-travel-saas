@@ -5,7 +5,9 @@ import { importHeaderLabel, importSheetHeaders, inspectImportHeaders, normalizeR
 
 export const IMPORT_SHEETS = ['Basic_Info', 'Experience', 'Options', 'Ticket_Types', 'Rate_Plans', 'Availability', 'Media', 'Booking_Questions', 'Fulfilment'] as const;
 const jsonSectionLabel = (section: string) => importHeaderLabel(section.toLowerCase());
-const jsonSectionNames = new Map<string, string>(IMPORT_SHEETS.map((section) => [jsonSectionLabel(section), section]));
+const jsonSectionNames = new Map<string, string>(IMPORT_SHEETS.flatMap((section) => [
+  [section, section], [jsonSectionLabel(section), section],
+]));
 export const PROTOTYPE_IMPORT_SHEETS = ['Products', 'Options', 'Ticket types', 'Rates', 'Time slots'] as const;
 export const PRODUCT_CONTENT_SHEET = 'Content & Itinerary';
 export const PRODUCT_CONTENT_TEMPLATE_VERSION = '2.1';
@@ -16,6 +18,7 @@ export const PRODUCT_CONTENT_FIELDS: readonly string[] = [
 ];
 export const PRODUCT_CONTENT_REQUIRED_FIELDS: readonly string[] = ['product_ref', 'short_description', 'full_description'];
 const SPLIT_PRODUCT_SHEETS = ['Products', PRODUCT_CONTENT_SHEET, ...PROTOTYPE_IMPORT_SHEETS.slice(1)];
+const splitJsonSectionNames = new Map(SPLIT_PRODUCT_SHEETS.map((section) => [section, section]));
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_PRODUCTS = 200;
 
@@ -193,22 +196,32 @@ export function createSampleImportJson() {
   };
 }
 
-export function createSampleImportCsv(workbook = createSampleWorkbook(true)) {
-  const rows = PROTOTYPE_IMPORT_SHEETS.flatMap((section) =>
-    XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) => ({
-      Section: section,
-      ...Object.fromEntries(Object.entries(row).map(([header, value]) => [
-        importHeaderLabel(normalizeReadableImportHeader(header)),
-        value,
-      ])),
-    })),
+function readableSampleRows(workbook: XLSX.WorkBook, section: string) {
+  return XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) =>
+    Object.fromEntries(Object.entries(row).map(([header, value]) => [importHeaderLabel(normalizeReadableImportHeader(header)), value])),
   );
+}
+
+export function createSampleImportCsv(workbook = createSampleWorkbook(true)) {
+  const sheets = workbook.Sheets[PRODUCT_CONTENT_SHEET] ? SPLIT_PRODUCT_SHEETS : PROTOTYPE_IMPORT_SHEETS;
+  const rows = sheets.flatMap((section) => readableSampleRows(workbook, section).map((row) => ({ Section: section, ...row })));
   return XLSX.utils.sheet_to_csv(XLSX.utils.json_to_sheet(rows));
 }
 
 export function createCompletedSampleJson(workbook: XLSX.WorkBook) {
   const { models, issues } = validateProductWorkbook(workbook);
   if (issues.length || !models.length) throw new Error('The product sample could not be prepared.');
+  if (workbook.Sheets[PRODUCT_CONTENT_SHEET]) {
+    return {
+      README: [
+        'Products lists P001 before P002. Content & Itinerary lists P002 first.',
+        'Match the rows in each section by Product Reference.',
+        'Link Ticket types, Rates and Time slots by Product Reference and Option Code. Both products use STANDARD with different rates and time slots.',
+        'Replace the examples with your own product details before importing.',
+      ],
+      ...Object.fromEntries(SPLIT_PRODUCT_SHEETS.map((section) => [section, readableSampleRows(workbook, section)])),
+    };
+  }
   return {
     README: [
       'P001 and P002 both use STANDARD, with different adult rates and time slots.',
@@ -596,11 +609,27 @@ export function parseProductWorkbook(buffer: ArrayBuffer): ProductImportParseRes
   return validateProductWorkbook(workbook);
 }
 
-function joinWorkbookContent(products: ImportRow[], contents: ImportRow[]) {
+function joinProductContent(products: ImportRow[], contents: ImportRow[]) {
   const reference = (row: ImportRow) => text(row, 'product_ref').toUpperCase();
   const productRefs = new Set(products.map(reference));
   const byReference = new Map<string, ImportRow>();
   const issues: ImportIssue[] = [];
+  // CSV shares a header across sections, so check populated values only.
+  for (const [sheet, rows, misplaced] of [
+    ['Products', products, (field: string) => PRODUCT_CONTENT_FIELDS.includes(field)],
+    [PRODUCT_CONTENT_SHEET, contents, (field: string) => field !== 'product_ref' && !PRODUCT_CONTENT_FIELDS.includes(field)],
+  ] as const) {
+    for (const row of rows) {
+      for (const field of Object.keys(row)) {
+        if (!misplaced(field) || !text(row, field)) continue;
+        issues.push(locatedIssue({
+          sheet, row: 1, field, value: text(row, field), rowData: row, fatal: true,
+          message: importHeaderLabel(field) + ' does not belong in ' + sheet + '.',
+          correction: 'Use the field in its original section as shown in the completed sample.',
+        }));
+      }
+    }
+  }
   const contentIssue = (row: ImportRow, message: string, correction: string) =>
     locatedIssue({ sheet: PRODUCT_CONTENT_SHEET, row: 1, field: 'product_ref', value: text(row, 'product_ref'), rowData: row, message, correction, fatal: true });
 
@@ -630,12 +659,22 @@ function joinWorkbookContent(products: ImportRow[], contents: ImportRow[]) {
       }));
       return product;
     }
-    const { product_ref: _ref, ...fields } = content;
+    const fields = Object.fromEntries(PRODUCT_CONTENT_FIELDS.map((field) => [field, content[field]]));
     const row = { ...product, ...fields };
     rowSources.set(row, { ...rowSources.get(product)!, content: rowSources.get(content) });
     return row;
   });
   return { products: joined, issues };
+}
+
+function validateSplitProductRows(rows: Record<string, ImportRow[]>): ProductImportParseResult {
+  const linked = joinProductContent(rows.Products || [], rows[PRODUCT_CONTENT_SHEET] || []);
+  if (linked.issues.length) return { model: null, models: [], issues: linked.issues };
+  const prototype = Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((section) => [section, rows[section] || []]));
+  prototype.Products = linked.products;
+  const result = validateProductGroups(prototypeRowsToImport(prototype, true), true);
+  const productIssues = productLimitIssue(result.models.length);
+  return productIssues.length ? { model: null, models: [], issues: productIssues } : result;
 }
 
 function validateProductWorkbook(workbook: XLSX.WorkBook): ProductImportParseResult {
@@ -646,12 +685,7 @@ function validateProductWorkbook(workbook: XLSX.WorkBook): ProductImportParseRes
     : Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, sheetRows(workbook, sheet)]));
   const rowIssues = rowLimitIssue('Workbook', Object.values(rows).reduce((count, sheet) => count + sheet.length, 0));
   if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
-  if (splitContent) {
-    const linked = joinWorkbookContent(rows.Products, rows[PRODUCT_CONTENT_SHEET]);
-    if (linked.issues.length) return { model: null, models: [], issues: linked.issues };
-    rows.Products = linked.products;
-    delete rows[PRODUCT_CONTENT_SHEET];
-  }
+  if (splitContent) return validateSplitProductRows(rows);
   const result = validateProductGroups(prototype ? prototypeRowsToImport(rows, workbookRefs) : rows, workbookRefs);
   const productIssues = productLimitIssue(result.models.length);
   return productIssues.length ? { model: null, models: [], issues: productIssues } : result;
@@ -668,19 +702,29 @@ export function parseProductCsv(csv: string): ProductImportParseResult {
   if (!rows.length) return { model: null, models: [], issues: [{ sheet: 'CSV', row: 1, message: 'The CSV file is empty.' }] };
   rows.forEach((row) => { const source = rowSources.get(row); if (source) source.sheet = 'CSV'; });
   const sections = rows.map((row) => text(row, 'section') || text(row, 'sheet'));
-  if (sections.some((section) => PROTOTYPE_IMPORT_SHEETS.includes(section as typeof PROTOTYPE_IMPORT_SHEETS[number]))) {
-    const prototype = Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((section) => [section, [] as ImportRow[]])) as Record<string, ImportRow[]>;
+  const splitContent = sections.includes(PRODUCT_CONTENT_SHEET);
+  const prototypeSheets: readonly string[] = splitContent ? SPLIT_PRODUCT_SHEETS : PROTOTYPE_IMPORT_SHEETS;
+  if (sections.some((section) => prototypeSheets.includes(section))) {
+    if (splitContent && !columns.includes('product_ref')) {
+      const issues = [{ sheet: 'CSV', row: 1, field: 'product_ref', message: 'The split CSV requires a Product Reference column.', fatal: true }];
+      return { model: null, models: [], issues };
+    }
+    const prototype = Object.fromEntries(prototypeSheets.map((section) => [section, [] as ImportRow[]]));
     const issues: ImportIssue[] = [];
     rows.forEach((row, index) => {
       const section = text(row, 'section') || text(row, 'sheet');
-      if (!PROTOTYPE_IMPORT_SHEETS.includes(section as typeof PROTOTYPE_IMPORT_SHEETS[number])) { issues.push({ sheet: 'CSV', row: index + 2, message: `Unknown prototype section: ${section}.` }); return; }
+      if (!prototypeSheets.includes(section)) { issues.push({ sheet: 'CSV', row: index + 2, message: `Unknown prototype section: ${section}.` }); return; }
       const cleaned = inheritSource({ ...row }, row); delete cleaned.section; delete cleaned.sheet; prototype[section].push(cleaned);
     });
+    const rowIssues = rowLimitIssue('CSV', importRowCount(prototype));
+    if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
+    if (splitContent) {
+      const parsed = validateSplitProductRows(prototype);
+      return { ...parsed, issues: [...issues, ...parsed.issues] };
+    }
     const workbookRefs = columns.includes('product_ref');
     const grouped = prototypeRowsToImport(prototype, workbookRefs);
     const parsed = validateProductGroups(grouped, workbookRefs);
-    const rowIssues = rowLimitIssue('CSV', importRowCount(prototype));
-    if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
     const productIssues = productLimitIssue(parsed.models.length);
     return productIssues.length ? { model: null, models: [], issues: productIssues } : { ...parsed, issues: [...issues, ...parsed.issues] };
   }
@@ -709,12 +753,12 @@ function jsonPropertyPath(key: string) {
   return /^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
 }
 
-function jsonRowCount(source: ImportRow) {
+function jsonRowCount(source: ImportRow, sectionNames = jsonSectionNames) {
   return Object.entries(source).reduce((count, [name, rows]) =>
-    count + (Array.isArray(rows) && (jsonSectionNames.has(name) || IMPORT_SHEETS.some((section) => section === name)) ? rows.length : 0), 0);
+    count + (Array.isArray(rows) && sectionNames.has(name) ? rows.length : 0), 0);
 }
 
-function readJsonSections(source: ImportRow, productIndex?: number) {
+function readJsonSections(source: ImportRow, { productIndex, sectionNames = jsonSectionNames }: { productIndex?: number; sectionNames?: Map<string, string> } = {}) {
   const rows: Record<string, ImportRow[]> = {};
   const issues: ImportIssue[] = [];
   const seen = new Set<string>();
@@ -723,7 +767,7 @@ function readJsonSections(source: ImportRow, productIndex?: number) {
 
   for (const [name, value] of Object.entries(source)) {
     if (name === 'README') continue;
-    const section = jsonSectionNames.get(name) ?? IMPORT_SHEETS.find((key) => key === name);
+    const section = sectionNames.get(name);
     if (!section) {
       issues.push({ sheet: 'JSON', row: 1, field: name, message: `Unknown JSON section: ${name}.`, correction: 'Use the exact section names from the sample JSON.', fatal: true });
       continue;
@@ -776,7 +820,7 @@ export function parseProductJson(inputText: string): ProductImportParseResult {
     const models:ImportWorkbookModel[]=[],issues:ImportIssue[]=[];
     source.products.forEach((product,index) => {
       if(!isJsonRecord(product)) { issues.push({sheet:'JSON',row:index+1,message:'Each products entry must be a product import object.',correction:'Replace this entry with a product object from the sample JSON.',fatal:false});return; }
-      const { rows, issues: shape } = readJsonSections(product, index);
+      const { rows, issues: shape } = readJsonSections(product, { productIndex: index });
       const productKey = text(rows.Basic_Info?.[0] ?? {}, 'product_key');
       if (shape.length) {
         issues.push(...shape.map((issue) => ({ ...issue, productKey, fatal: false })));
@@ -801,10 +845,13 @@ export function parseProductJson(inputText: string): ProductImportParseResult {
     if(!models.length)issues.push({sheet:'JSON',row:1,message:'No product entries passed validation.',fatal:true});
     return {model:models.length===1?models[0]:null,models,issues};
   }
-  const limits = rowLimitIssue('JSON', jsonRowCount(source));
+  const splitContent = 'Products' in source || PRODUCT_CONTENT_SHEET in source;
+  const sectionNames = splitContent ? splitJsonSectionNames : jsonSectionNames;
+  const limits = rowLimitIssue('JSON', jsonRowCount(source, sectionNames));
   if (limits.length) return { model: null, models: [], issues: limits };
-  const { rows, issues } = readJsonSections(source);
-  return issues.length ? { model: null, models: [], issues } : validateProductGroups(rows);
+  const { rows, issues } = readJsonSections(source, { sectionNames });
+  if (issues.length) return { model: null, models: [], issues };
+  return splitContent ? validateSplitProductRows(rows) : validateProductGroups(rows);
 }
 
 export function normalizeImportRow(row: ImportRow) {

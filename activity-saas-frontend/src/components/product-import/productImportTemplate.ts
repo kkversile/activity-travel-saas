@@ -97,7 +97,7 @@ export function createRateUpdateTemplateBytes(options:Pick<ProductTemplateOption
   return validatedBytes(workbook,(name,columns)=>name==='Rates'?['adult_sell_inr','child_sell_inr','senior_sell_inr','base_sell_inr','mrp_inr'].map(field=>moneyValidation(XLSX.utils.encode_col(columns.indexOf(field)))):[],options.colors);
 }
 
-export function createCompletedProductSampleWorkbook(categories: TemplateCategory[] = []) {
+export function createCompletedProductSampleWorkbook(categories: TemplateCategory[] = [], { splitContent = false } = {}) {
   const workbook = createSampleWorkbook(true);
   const category = categories.find(row => row.code === 'DAY_TOURS_SIGHTSEEING') || categories[0];
   const examples = [
@@ -148,6 +148,7 @@ export function createCompletedProductSampleWorkbook(categories: TemplateCategor
     });
     workbook.Sheets[name] = XLSX.utils.aoa_to_sheet([columns, ...rows]);
   }
+  if (splitContent) splitWorkbookContent(workbook);
   return workbook;
 }
 
@@ -166,8 +167,8 @@ function splitWorkbookContent(workbook: XLSX.WorkBook) {
 }
 
 export function createProductTemplateBytes(options:ProductTemplateOptions={}):Uint8Array {
-  const workbook=options.blank ? createSampleWorkbook(true) : createCompletedProductSampleWorkbook(options.categories);
-  splitWorkbookContent(workbook);
+  const workbook = options.blank ? createSampleWorkbook(true) : createCompletedProductSampleWorkbook(options.categories, { splitContent: true });
+  if (options.blank) splitWorkbookContent(workbook);
   const destinations=options.destinations||DEFAULT_PRODUCT_DESTINATIONS,lists=XLSX.utils.aoa_to_sheet([[]]);let listColumn=0;
   workbook.Workbook={...workbook.Workbook,Names:[]};
   workbook.Workbook.Names!.push({ Name: 'VOYA_PRODUCT_REFS', Ref: `'Products'!$A$2:$A$${MAX_IMPORT_PRODUCTS + 1}` });

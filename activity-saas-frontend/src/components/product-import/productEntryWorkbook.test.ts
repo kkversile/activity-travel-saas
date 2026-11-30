@@ -93,9 +93,67 @@ describe('row-based workbook usability and compatibility',()=>{
       }
     }
   });
+  it('exports CSV and JSON with the same section order and reversed content rows as Excel', () => {
+    const workbook = createCompletedProductSampleWorkbook(categories, { splitContent: true });
+    const csv = createSampleImportCsv(workbook);
+    const csvFile = XLSX.read(csv, { type: 'string', raw: true });
+    const csvRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(csvFile.Sheets[csvFile.SheetNames[0]]);
+    const json = JSON.parse(JSON.stringify(createCompletedSampleJson(workbook)));
+    const sections = ['Products', PRODUCT_CONTENT_SHEET, 'Options', 'Ticket types', 'Rates', 'Time slots'];
+    expect(Object.keys(json)).toEqual(['README', ...sections]);
+    expect([...new Set(csvRows.map(row => row.Section))]).toEqual(sections);
+
+    for (const [section, refs] of [['Products', ['P001', 'P002']], [PRODUCT_CONTENT_SHEET, ['P002', 'P001']]] as const) {
+      expect(csvRows.filter(row => row.Section === section).map(row => row['Product Reference'])).toEqual(refs);
+      expect(json[section].map((row: Record<string, unknown>) => row['Product Reference'])).toEqual(refs);
+    }
+    expect(json.Products[0]).not.toHaveProperty('Full Description');
+    expect(json[PRODUCT_CONTENT_SHEET][0]['Full Description']).toContain('midday');
+    expect(csvRows.filter(row => row.Section === 'Products').every(row => !row['Full Description'])).toBe(true);
+
+    const fromExcel = parseProductWorkbook(createProductTemplateBytes({ categories }).buffer as ArrayBuffer);
+    expect(fromExcel.issues).toEqual([]);
+    expect(parseProductJson(JSON.stringify(json))).toEqual(fromExcel);
+    const csvResult = parseProductCsv(csv);
+    const previousCsv = createSampleImportCsv(createCompletedProductSampleWorkbook(categories));
+    expect(csvResult).toEqual(parseProductCsv(previousCsv));
+    expect(csvResult.issues).toEqual([]);
+    expect(csvResult.models.map(({ basic, experience, options, ratePlans, availability }) => [
+      basic.product_ref, options[0].option_code, Number(ratePlans[0].adult_price), availability[0].start_time,
+      experience.full_description, JSON.parse(String(basic.itinerary_stops_json))[0].stopName,
+    ])).toEqual(fromExcel.models.map(({ basic, experience, options, ratePlans, availability }) => [
+      basic.product_ref, options[0].option_code, Number(ratePlans[0].adult_price), availability[0].start_time,
+      experience.full_description, JSON.parse(String(basic.itinerary_stops_json))[0].stopName,
+    ]));
+  });
+
+  it('reports duplicate links at the content row in either split text format', () => {
+    const workbook = createCompletedProductSampleWorkbook(categories, { splitContent: true });
+    const csv = createSampleImportCsv(workbook).replace('Content & Itinerary,P001,', 'Content & Itinerary,P002,');
+    const json = JSON.parse(JSON.stringify(createCompletedSampleJson(workbook)));
+    json[PRODUCT_CONTENT_SHEET][1]['Product Reference'] = 'P002';
+    const csvResult = parseProductCsv(csv);
+    const jsonResult = parseProductJson(JSON.stringify(json));
+    expect(csvResult.models).toEqual([]);
+    expect(jsonResult.models).toEqual([]);
+    expect(csvResult.issues).toContainEqual(expect.objectContaining({ sheet: 'CSV', cell: 'B5', field: 'product_ref', fatal: true }));
+    expect(jsonResult.issues).toContainEqual(expect.objectContaining({ sheet: PRODUCT_CONTENT_SHEET, path: 'Content & Itinerary[1]["Product Reference"]', field: 'product_ref', fatal: true }));
+  });
+
+  it('does not let CSV or JSON content rows overwrite the product basics', () => {
+    const workbook = createCompletedProductSampleWorkbook(categories, { splitContent: true });
+    const csv = createSampleImportCsv(workbook).replace('Content & Itinerary,P002,,', 'Content & Itinerary,P002,Incorrect product name,');
+    const json = JSON.parse(JSON.stringify(createCompletedSampleJson(workbook)));
+    json[PRODUCT_CONTENT_SHEET][0]['Product Name'] = 'Incorrect product name';
+    const issue = expect.objectContaining({ field: 'product_name', message: 'Product Name does not belong in Content & Itinerary.', fatal: true });
+    expect(parseProductCsv(csv).issues).toContainEqual(issue);
+    expect(parseProductJson(JSON.stringify(json)).issues).toContainEqual(issue);
+  });
+
   it('exports readable JSON section and field names and accepts the prior JSON sample format', () => {
     const workbook = createCompletedProductSampleWorkbook(categories);
     const sample = createCompletedSampleJson(workbook);
+    if (!sample.products) throw new Error('Expected the legacy JSON products array.');
     expect(sample.products[0]['Basic Info'][0]).toMatchObject({ 'Product Key': 'P001', 'Product Reference': 'P001' });
     expect(sample.products[0].Options[0]).toHaveProperty('Option Code', 'STANDARD');
     expect(sample.products[0]['Rate Plans'][0]).toMatchObject({ 'Valid From': expect.any(String), 'Adult Price': 1175, 'Minimum Guests': expect.any(Number) });
@@ -117,6 +175,7 @@ describe('row-based workbook usability and compatibility',()=>{
 
   it('reports mixed JSON aliases for the same field or section at the keys in the file', () => {
     const sample = createCompletedSampleJson(createCompletedProductSampleWorkbook(categories));
+    if (!sample.products) throw new Error('Expected the legacy JSON products array.');
     const [first, second] = sample.products;
     first['Rate Plans'][0].valid_from = first['Rate Plans'][0]['Valid From'];
     second.Ticket_Types = second['Ticket Types'];
@@ -130,6 +189,7 @@ describe('row-based workbook usability and compatibility',()=>{
 
   it('reports an invalid readable JSON field at its original path', () => {
     const sample = createCompletedSampleJson(createCompletedProductSampleWorkbook(categories));
+    if (!sample.products) throw new Error('Expected the legacy JSON products array.');
     sample.products[0]['Rate Plans'][0]['Valid From'] = '2028-02-31';
     const result = parseProductJson(JSON.stringify(sample));
     expect(result.issues).toContainEqual(expect.objectContaining({ field: 'valid_from', path: 'products[0]["Rate Plans"][0]["Valid From"]' }));
