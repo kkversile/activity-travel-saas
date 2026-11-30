@@ -31,6 +31,9 @@ describe('row-based workbook usability and compatibility',()=>{
     for(const name of workbookSheets.filter(name => name !== 'Products')){expect(XLSX.utils.sheet_to_json(blank.Sheets[name])).toHaveLength(0);expect(XLSX.utils.sheet_to_json(sample.Sheets[name]).length).toBeGreaterThan(0);}
     expect(parseProductWorkbook(XLSX.write(blank, { type: 'array', bookType: 'xlsx' })).models).toEqual([]);
     expect(blank.SheetNames.slice(0, 3)).toEqual(['Instructions', 'Products', PRODUCT_CONTENT_SHEET]);
+    expect([sample.Sheets.Products.A2.v, sample.Sheets.Products.A3.v]).toEqual(['P001', 'P002']);
+    expect([sample.Sheets[PRODUCT_CONTENT_SHEET].A2.v, sample.Sheets[PRODUCT_CONTENT_SHEET].A3.v]).toEqual(['P002', 'P001']);
+    expect(sample.Sheets.Instructions.B7.v).toContain('Content & Itinerary lists P002 first.');
     expect(blank.Sheets.Instructions.B2.v).toBe('2.1');
   });
   it('shows readable labels and accepts both them and the older coded headers',()=>{
@@ -169,7 +172,7 @@ describe('row-based workbook usability and compatibility',()=>{
     const sample = parts(createProductTemplateBytes({ categories })).book;
     for (const name of workbookSheets) {
       const [, ...rows] = XLSX.utils.sheet_to_json<unknown[]>(sample.Sheets[name], { header: 1, defval: '' });
-      XLSX.utils.sheet_add_aoa(blank.Sheets[name], name === 'Products' ? rows : rows.reverse(), { origin: 'A2' });
+      XLSX.utils.sheet_add_aoa(blank.Sheets[name], name === 'Products' || name === PRODUCT_CONTENT_SHEET ? rows : rows.reverse(), { origin: 'A2' });
     }
 
     const parsed = parseProductWorkbook(XLSX.write(blank, { type: 'array', bookType: 'xlsx' }));
@@ -189,7 +192,7 @@ describe('row-based workbook usability and compatibility',()=>{
   });
   it.each([
     ['', 'Product Reference is required'],
-    ['P001', 'Duplicate Product Reference P001'],
+    ['P002', 'Duplicate Product Reference P002'],
     ['P200', 'does not match a filled Products row'],
   ])('reports an invalid Content & Itinerary reference %j on the actual row', (reference, message) => {
     const { book } = parts(createProductTemplateBytes({ categories }));
@@ -203,16 +206,13 @@ describe('row-based workbook usability and compatibility',()=>{
   it('explains a missing Content & Itinerary row and a missing versioned sheet', () => {
     const { book } = parts(createProductTemplateBytes({ categories }));
     book.Sheets[PRODUCT_CONTENT_SHEET]['!ref'] = 'A1:V2';
-    expect(parse(book).issues).toContainEqual(expect.objectContaining({ sheet: 'Products', cell: 'A3', message: expect.stringContaining('P002 is missing'), fatal: true }));
+    expect(parse(book).issues).toContainEqual(expect.objectContaining({ sheet: 'Products', cell: 'A2', message: expect.stringContaining('P001 is missing'), fatal: true }));
     book.SheetNames = book.SheetNames.filter((sheet) => sheet !== PRODUCT_CONTENT_SHEET);
     delete book.Sheets[PRODUCT_CONTENT_SHEET];
     expect(parse(book).issues).toContainEqual(expect.objectContaining({ sheet: PRODUCT_CONTENT_SHEET, message: `Missing required sheet: ${PRODUCT_CONTENT_SHEET}.` }));
   });
   it('locates client and server content errors on the linked row rather than Products', () => {
     const { book } = parts(createProductTemplateBytes({ categories }));
-    const sheet = book.Sheets[PRODUCT_CONTENT_SHEET];
-    const [headers, ...rows] = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
-    book.Sheets[PRODUCT_CONTENT_SHEET] = XLSX.utils.aoa_to_sheet([headers, ...rows.reverse()]);
     const valid = parse(book);
     const serverIssues = serverImportIssues([{ productKey: 'P001', issues: [
       { section: 'Basic_Info', row: 3, field: 'short_description', message: 'Server rejected the summary.' },
