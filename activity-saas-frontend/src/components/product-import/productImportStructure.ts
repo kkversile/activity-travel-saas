@@ -2,6 +2,37 @@ import * as XLSX from 'xlsx';
 import type { ImportIssue } from './productImport';
 export const normalizeImportHeader = (value: unknown) => String(value ?? '').replace(/\s+\*$/, '');
 
+const excelHeaderLabels = new Map([
+  ['product_ref', 'Product Reference'],
+  ['sub_type', 'Subtype'],
+  ['sub_category', 'Subcategory'],
+  ['min_pax', 'Minimum Guests'],
+  ['max_pax', 'Maximum Guests'],
+  ['cancel_7_days_pct', 'Cancellation 7 Days (%)'],
+  ['cancel_3_days_pct', 'Cancellation 3 Days (%)'],
+  ['cancel_0_days_pct', 'Cancellation 0 Days (%)'],
+  ['adult_sell_inr', 'Adult Sell Price (INR)'],
+  ['child_sell_inr', 'Child Sell Price (INR)'],
+  ['senior_sell_inr', 'Senior Sell Price (INR)'],
+  ['base_sell_inr', 'Base Sell Price (INR)'],
+  ['mrp_inr', 'MRP (INR)'],
+]);
+const excelHeaderAliases = new Map(Array.from(excelHeaderLabels, ([field, label]) => [label.toLowerCase(), field]));
+const headerAcronyms = new Set(['id', 'inr', 'json', 'mrp', 'seo', 'url']);
+
+export function excelImportHeaderLabel(field: string) {
+  return excelHeaderLabels.get(field) ?? field.split('_').map((word) =>
+    headerAcronyms.has(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1),
+  ).join(' ');
+}
+
+export function normalizeExcelImportHeader(value: unknown) {
+  const header = normalizeImportHeader(value);
+  if (header.includes('_')) return header;
+  const label = header.trim().replace(/\s+/g, ' ').toLowerCase();
+  return excelHeaderAliases.get(label) ?? label.replaceAll(' ', '_');
+}
+
 function distance(left: string, right: string): number {
   let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
   for (let i = 1; i <= left.length; i++) {
@@ -30,11 +61,11 @@ export function inspectImportHeaders(sheet: string, columns: string[], allowed: 
   return issues;
 }
 
-export function importSheetHeaders(workbook: XLSX.WorkBook, sheet: string, headerRow: number): string[] {
+export function importSheetHeaders(workbook: XLSX.WorkBook, sheet: string, headerRow: number, normalize = normalizeImportHeader): string[] {
   const ws = workbook.Sheets[sheet];
   if (!ws) return [];
   const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-  const fields = Array.from({ length: range.e.c + 1 }, (_, column) => normalizeImportHeader(ws[XLSX.utils.encode_cell({ r: headerRow - 1, c: column })]?.v));
+  const fields = Array.from({ length: range.e.c + 1 }, (_, column) => normalize(ws[XLSX.utils.encode_cell({ r: headerRow - 1, c: column })]?.v));
   let last = -1;
   fields.forEach((field, index) => { if (field !== '') last = index; });
   for (const [address, cell] of Object.entries(ws)) {

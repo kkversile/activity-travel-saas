@@ -2,9 +2,14 @@ import { describe,expect,it } from 'vitest';
 import * as XLSX from 'xlsx';
 import { createCompletedProductSampleWorkbook, createProductTemplateBytes, createRateUpdateTemplateBytes } from './productImportTemplate';
 import { createCompletedSampleJson, createSampleImportCsv, createSampleWorkbook, parseProductCsv, parseProductJson, parseProductWorkbook, parseRateUpdateWorkbook, PROTOTYPE_IMPORT_SHEETS } from './productImport';
+import { normalizeExcelImportHeader } from './productImportStructure';
 
-const normalize=(value:unknown)=>String(value).replace(/\s+\*$/,'');
 function parts(bytes:Uint8Array) {const book=XLSX.read(bytes,{type:'array',cellStyles:true}),zip=XLSX.CFB.read(bytes,{type:'buffer'});const file=(suffix:string)=>new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((path:string)=>path.endsWith(suffix))].content)),'application/xml');return {book,file,sheet:(name:string)=>file(`/xl/worksheets/sheet${book.SheetNames.indexOf(name)+1}.xml`)};}
+function cellFontSize(sheet: Document, styles: Document, cell: string) {
+  const cellStyle = Number(sheet.querySelector(`c[r="${cell}"]`)?.getAttribute('s'));
+  const font = Number(styles.querySelectorAll('cellXfs > xf')[cellStyle]?.getAttribute('fontId'));
+  return Number(styles.querySelectorAll('fonts > font')[font]?.querySelector('sz')?.getAttribute('val'));
+}
 const categories=[{code:'DAY_TOURS_SIGHTSEEING',name:'Day tours',subcategories:[{code:'CITY_TOURS',name:'City tours'}]}];
 describe('row-based workbook usability and compatibility',()=>{
   it('separates an empty template from the completed sample and opens instructions first',()=>{
@@ -17,17 +22,30 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(parseProductWorkbook(XLSX.write(blank, { type: 'array', bookType: 'xlsx' })).models).toEqual([]);
     expect(blank.Sheets.Instructions.B2.v).toBe('2.0');
   });
-  it('retains original column order and accepts both marked and older headers',()=>{
+  it('shows readable labels and accepts both them and the older coded headers',()=>{
     const older=createSampleWorkbook(),fresh=createProductTemplateBytes({categories}),book=parts(fresh).book;
     for (const name of PROTOTYPE_IMPORT_SHEETS) {
-      const columns = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1 })[0].map(normalize);
+      const columns = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1 })[0].map(normalizeExcelImportHeader);
       const legacy = XLSX.utils.sheet_to_json<string[]>(older.Sheets[name], { header: 1 })[0];
       expect(columns).toEqual(['product_ref', ...legacy.slice(1)]);
       expect(columns).not.toContain('product_code');
     }
-    expect(book.Sheets.Products.B1.v).toBe('product_name *');
+    expect(book.Sheets.Products.A1.v).toBe('Product Reference *');
+    expect(book.Sheets.Products.B1.v).toBe('Product Name *');
+    expect(book.Sheets.Rates.G1.v).toBe('Valid From *');
+    expect(book.Sheets.Rates.O1.v).toBe('Supplier Base Amount');
+    expect(XLSX.utils.sheet_to_json(book.Sheets['Field guide'])).toContainEqual(expect.objectContaining({ Sheet: 'Rates', 'Excel header': 'Valid From', 'Import field': 'valid_from' }));
     expect(parseProductWorkbook(fresh.buffer as ArrayBuffer).issues).toEqual([]);
     expect(parseProductWorkbook(XLSX.write(older,{type:'array',bookType:'xlsx'})).issues).toEqual([]);
+    const previous = createCompletedProductSampleWorkbook(categories);
+    expect(parseProductWorkbook(XLSX.write(previous,{type:'array',bookType:'xlsx'})).issues).toEqual([]);
+  });
+  it('rejects a duplicate when a readable header and its older name are present together', () => {
+    const { book } = parts(createProductTemplateBytes({ categories }));
+    book.Sheets.Rates.B1 = { t: 's', v: 'product_ref *' };
+    const result = parseProductWorkbook(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+    expect(result.models).toEqual([]);
+    expect(result.issues).toContainEqual(expect.objectContaining({ sheet: 'Rates', cell: 'B1', message: 'Duplicate column header: product_ref.' }));
   });
   it('ships the same two linked products with STANDARD options in Excel, CSV, and JSON samples', () => {
     const bytes = createProductTemplateBytes({ categories });
@@ -60,13 +78,16 @@ describe('row-based workbook usability and compatibility',()=>{
   it('provides roomier rows, wider descriptions, top-aligned wrapping, theme headers and frozen identification columns',()=>{
     const {book,file,sheet}=parts(createProductTemplateBytes({colors:{primary:'#0b625e',raised:'#a8d5cb'}}));
     const products=sheet('Products'),styles=file('/xl/styles.xml');
+    expect(cellFontSize(products, styles, 'A1')).toBe(14);
+    expect(cellFontSize(sheet('Rates'), styles, 'O1')).toBe(14);
+    expect(cellFontSize(products, styles, 'A2')).toBe(12);
     expect(products.querySelector('pane')?.getAttribute('xSplit')).toBe('2');expect(products.querySelector('pane')?.getAttribute('ySplit')).toBe('1');
     expect(Number(products.querySelector('row[r="2"]')?.getAttribute('ht'))).toBeGreaterThanOrEqual(72);
     expect(styles.querySelector('alignment[wrapText="1"][vertical="top"]')).not.toBeNull();
     expect(styles.querySelector('fgColor[rgb="FF0b625e"]')).not.toBeNull();expect(styles.querySelector('fgColor[rgb="FFa8d5cb"]')).not.toBeNull();
     expect(book.Sheets.Products['!merges']).toBeUndefined();
     const blank=parts(createProductTemplateBytes({blank:true}));expect(blank.sheet('Products').querySelector('sheetFormatPr')?.getAttribute('defaultRowHeight')).toBe('96');expect(blank.sheet('Products').querySelector('col')?.getAttribute('style')).toBeTruthy();
-    const columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalize);
+    const columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeExcelImportHeader);
     expect(book.Sheets.Products['!cols']?.[columns.indexOf('full_description')].wch).toBeGreaterThan(40);
   });
   it('writes dependent destination, subtype and category dropdowns without truncated inline lists',()=>{
@@ -134,14 +155,18 @@ describe('row-based workbook usability and compatibility',()=>{
     expect(parts(createProductTemplateBytes()).book.Sheets.Products.D2.v).toBe('GUIDED_TOUR');
   });
   it('retains exact physical row numbers for invalid copied values in a marked template',()=>{
-    const book=parts(createProductTemplateBytes({categories})).book,columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalize),column=columns.indexOf('duration_unit');
+    const book=parts(createProductTemplateBytes({categories})).book,columns=XLSX.utils.sheet_to_json<string[]>(book.Sheets.Products,{header:1})[0].map(normalizeExcelImportHeader),column=columns.indexOf('duration_unit');
     book.Sheets.Products[XLSX.utils.encode_cell({r:1,c:column})]={t:'s',v:'weeks'};
     expect(parseProductWorkbook(XLSX.write(book,{type:'array',bookType:'xlsx'})).issues).toContainEqual(expect.objectContaining({sheet:'Products',row:2,field:'duration_unit',cell:`${XLSX.utils.encode_col(column)}2`}));
   });
-  it('keeps INR-only guidance, decimal/zero protections and existing rate headers',()=>{
-    const bytes=createRateUpdateTemplateBytes(),{book,sheet}=parts(bytes);expect(book.Sheets.Instructions.B14.v).toContain('INR only');
+  it('formats rate-update headers and keeps the older rate headers, INR guidance and amount validation working',()=>{
+    const bytes=createRateUpdateTemplateBytes(),{book,sheet,file}=parts(bytes);expect(book.Sheets.Instructions.B14.v).toContain('INR only');
+    expect([book.Sheets.Rates.A1.v, book.Sheets.Rates.C1.v, book.Sheets.Rates.E1.v]).toEqual(['Product Code *', 'Valid From *', 'Adult Sell Price (INR)']);
+    expect(cellFontSize(sheet('Rates'), file('/xl/styles.xml'), 'C1')).toBe(14);
     const rules=[...sheet('Rates').querySelectorAll('dataValidation[type="custom"]')];expect(rules).toHaveLength(5);expect(rules.every(node=>node.getAttribute('errorStyle')==='stop')).toBe(true);
     XLSX.utils.sheet_add_aoa(book.Sheets.Rates,[['PRD-1','OPT-1','2026-12-01','2027-01-01',0,'','','','']],{origin:'A2'});
     const parsed=parseRateUpdateWorkbook(XLSX.write(book,{type:'array',bookType:'xlsx'}),true);expect(parsed?.issues).toEqual([]);expect(parsed?.rows[0].adultSellInr).toBe('0');
+    XLSX.utils.sheet_add_aoa(book.Sheets.Rates, [['product_code *', 'option_code *', 'valid_from *', 'valid_to *', 'adult_sell_inr', 'child_sell_inr', 'senior_sell_inr', 'base_sell_inr', 'mrp_inr']], { origin: 'A1' });
+    expect(parseRateUpdateWorkbook(XLSX.write(book, { type: 'array', bookType: 'xlsx' }), true)).toEqual(parsed);
   });
 });
