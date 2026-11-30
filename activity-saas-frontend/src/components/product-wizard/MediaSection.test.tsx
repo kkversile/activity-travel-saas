@@ -2,17 +2,26 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type ProductRevision } from '../../api';
 import { MediaSection } from './ExperienceStep';
+import { heicTo } from 'heic-to/csp';
+
+vi.mock('heic-to/csp', () => ({ heicTo: vi.fn() }));
 
 const revision = { id: 'draft-media', media: [] } as unknown as ProductRevision;
 beforeEach(() => {
   Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:selected-photo') });
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.mocked(heicTo).mockReset(); });
 function imageDimensions(width: number, height: number) {
   vi.stubGlobal('Image', class {
     naturalWidth = width; naturalHeight = height; onload?: () => void;
     set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  });
+}
+function rejectNativePhoto() {
+  vi.stubGlobal('Image', class {
+    onerror?: () => void;
+    set src(_value: string) { queueMicrotask(() => this.onerror?.()); }
   });
 }
 function mockCanvas(encodedBytes = 32_000) {
@@ -34,7 +43,7 @@ describe('Activity photo upload', () => {
     const request = vi.spyOn(api, 'request');
     const { input } = renderMedia();
     fireEvent.change(input, { target: { files: [new File(['text'], 'notes.txt', { type: 'text/plain' })] } });
-    expect(await screen.findByRole('alert')).toHaveTextContent('JPEG, PNG or WebP');
+    expect(await screen.findByRole('alert')).toHaveTextContent('JPEG, PNG, WebP or HEIC/HEIF');
     expect(screen.getByRole('button', { name: 'Upload image' })).toBeDisabled();
     expect(request).not.toHaveBeenCalled();
   });
@@ -69,6 +78,48 @@ describe('Activity photo upload', () => {
     expect(await screen.findByText(/3000 × 1000 px/)).toHaveTextContent('Ready to upload');
     expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 3000, 1000);
     expect(await screen.findByText('Selected image preview · wide-cover.webp')).toBeInTheDocument();
+  });
+  it('converts an original .HEIC file with no MIME type to JPEG when the browser cannot decode it', async () => {
+    rejectNativePhoto();
+    const bitmap = { width: 4032, height: 3024, close: vi.fn() };
+    type DecoderResult = Awaited<ReturnType<typeof heicTo>>;
+    vi.mocked(heicTo).mockResolvedValue(bitmap as unknown as DecoderResult);
+    const { drawImage, encode } = mockCanvas();
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    const { input, refresh } = renderMedia();
+    const original = new File(['HEIC original'], 'IMG_3578.HEIC');
+    expect(input).toHaveAttribute('accept', expect.stringContaining('.heic'));
+    fireEvent.change(input, { target: { files: [original] } });
+    expect(await screen.findByText(/2560 × 1920 px/)).toHaveTextContent('Ready to upload');
+    expect(heicTo).toHaveBeenCalledWith({ blob: original, type: 'bitmap' });
+    expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 2560, 1920);
+    expect(encode).toHaveBeenCalledWith(expect.anything(), 'image/jpeg', 0.86);
+    expect(bitmap.close).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Upload image' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    const actual = (request.mock.calls[0][1]?.body as FormData).get('file') as File;
+    expect(actual).toMatchObject({ name: 'IMG_3578.jpg', type: 'image/jpeg', size: 32_000 });
+  });
+  it('uses native decoding for HEIC when available and still prepares a JPEG', async () => {
+    imageDimensions(4032, 3024);
+    const { encode } = mockCanvas();
+    const { input } = renderMedia();
+    const original = new File(['HEIC original'], 'photo.heif', { type: 'image/heif' });
+    fireEvent.change(input, { target: { files: [original] } });
+    expect(await screen.findByText('Selected image preview · photo.jpg')).toBeInTheDocument();
+    expect(heicTo).not.toHaveBeenCalled();
+    expect(encode).toHaveBeenCalledWith(expect.anything(), 'image/jpeg', 0.86);
+  });
+  it('reports an invalid HEIC file before upload', async () => {
+    rejectNativePhoto();
+    vi.mocked(heicTo).mockRejectedValue(new Error('HEIF image not found'));
+    const request = vi.spyOn(api, 'request');
+    const { input } = renderMedia();
+    fireEvent.change(input, { target: { files: [new File(['invalid'], 'broken.heic', { type: 'image/heic' })] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('This HEIC photo could not be read.');
+    expect(screen.getByRole('button', { name: 'Upload image' })).toBeDisabled();
+    expect(request).not.toHaveBeenCalled();
   });
   it('retains the prepared photo after a server failure so the vendor can retry', async () => {
     imageDimensions(1600, 1200);

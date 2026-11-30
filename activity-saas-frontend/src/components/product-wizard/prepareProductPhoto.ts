@@ -5,6 +5,7 @@ import {
 } from '../../../../activity-saas-backend/src/common/product-photo';
 
 export const PRODUCT_PHOTO_SOURCE_MAX_MB = 30;
+export const PRODUCT_PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif';
 const TARGET_LONG_EDGE = 2560;
 const MAX_SOURCE_PIXELS = 60_000_000;
 const MAX_SOURCE_EDGE = 12_000;
@@ -15,13 +16,24 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   'image/webp': '.webp',
 };
 
-function loadPhoto(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
+function loadPhoto(url: string): Promise<HTMLImageElement | null> {
+  return new Promise(resolve => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('This photo could not be read. Choose a valid JPEG, PNG or WebP image.'));
+    image.onerror = () => resolve(null);
     image.src = url;
   });
+}
+
+async function decodeHeic(source: File): Promise<ImageBitmap> {
+  const { heicTo } = await import('heic-to/csp').catch(() => {
+    throw new Error('HEIC conversion could not load. Check your connection and try again.');
+  });
+  try {
+    return await heicTo({ blob: source, type: 'bitmap' });
+  } catch {
+    throw new Error('This HEIC photo could not be read. Try another original photo.');
+  }
 }
 
 function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: number): Promise<Blob> {
@@ -34,15 +46,22 @@ function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: numbe
 }
 
 export async function prepareProductPhoto(source: File) {
-  if (!Object.hasOwn(EXTENSIONS, source.type)) throw new Error('Choose a JPEG, PNG or WebP image.');
+  const heic = /^image\/(?:heic|heif)(?:-sequence)?$/i.test(source.type) || /\.(?:heic|heif)$/i.test(source.name);
+  if (!heic && !Object.hasOwn(EXTENSIONS, source.type)) {
+    throw new Error('Choose a JPEG, PNG, WebP or HEIC/HEIF image.');
+  }
   if (source.size > PRODUCT_PHOTO_SOURCE_MAX_MB * 1024 * 1024) {
     throw new Error(`Choose an original photo up to ${PRODUCT_PHOTO_SOURCE_MAX_MB} MB.`);
   }
 
   const url = URL.createObjectURL(source);
+  let bitmap: ImageBitmap | undefined;
   try {
-    const image = await loadPhoto(url);
-    const { naturalWidth, naturalHeight } = image;
+    const nativeImage = await loadPhoto(url);
+    if (!nativeImage && !heic) throw new Error('This photo could not be read. Try another original photo.');
+    const image = nativeImage ?? (bitmap = await decodeHeic(source));
+    const naturalWidth = nativeImage?.naturalWidth ?? image.width;
+    const naturalHeight = nativeImage?.naturalHeight ?? image.height;
     if (naturalWidth < PRODUCT_PHOTO_MIN_WIDTH || naturalHeight < PRODUCT_PHOTO_MIN_HEIGHT) {
       throw new Error(`This photo is ${naturalWidth} × ${naturalHeight} px. Choose an original at least ${PRODUCT_PHOTO_MIN_WIDTH} × ${PRODUCT_PHOTO_MIN_HEIGHT} px.`);
     }
@@ -68,8 +87,8 @@ export async function prepareProductPhoto(source: File) {
       context.imageSmoothingQuality = 'high';
       context.drawImage(image, 0, 0, width, height);
 
-      // JPEG stays JPEG. WebP keeps transparency when compressing PNG or WebP.
-      const mimeType = source.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+      // HEIC and JPEG use the same compressed JPEG output path.
+      const mimeType = heic || source.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
       const originalEncoding = await encodePhoto(canvas, mimeType, 0.86);
       const compressed = originalEncoding.size > TARGET_BYTES && originalEncoding.type === mimeType
         ? await encodePhoto(canvas, mimeType, 0.72)
@@ -86,6 +105,7 @@ export async function prepareProductPhoto(source: File) {
       canvas.height = 0;
     }
   } finally {
+    bitmap?.close();
     URL.revokeObjectURL(url);
   }
 }
