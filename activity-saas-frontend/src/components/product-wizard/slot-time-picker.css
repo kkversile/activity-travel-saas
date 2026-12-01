@@ -1,0 +1,49 @@
+.field.slot-time-picker {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.slot-time-picker legend {
+  color: var(--voya-text);
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.slot-time-picker-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.slot-time-picker-controls select {
+  color-scheme: var(--voya-color-scheme, light);
+  min-height: 44px;
+  min-width: 0;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.field.slot-time-picker .slot-time-picker-controls select:enabled {
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+  cursor: pointer;
+}
+
+.field.slot-time-picker select:focus-visible {
+  outline: 2px solid var(--voya-primary);
+  outline-offset: 2px;
+}
+
+.field.slot-time-picker .slot-time-picker-controls select[aria-invalid="true"] {
+  border-color: var(--voya-error);
+}
+
+@media (max-width: 650px) {
+  .field.slot-time-picker select {
+    font-size: 16px;
+  }
+}

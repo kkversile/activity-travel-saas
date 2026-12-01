@@ -215,9 +215,27 @@ describe('ActivityPricesAvailability schedule setup', () => {
       expect(screen.getByRole('checkbox', { name: 'Configure availability now' })).not.toBeChecked();
     }
     fireEvent.change(capacity, { target: { value: '8' } });
-    fireEvent.change(screen.getByLabelText(simple ? /Start time/ : 'Slot 1 start'), { target: { value: '10:30' } });
-    if (simple) expect(screen.getByLabelText('End time')).toHaveValue('11:30');
-    else fireEvent.change(screen.getByLabelText('End time'), { target: { value: '11:30' } });
+    const startLabel = simple ? 'Start time' : 'Slot 1 start';
+    const endLabel = simple ? 'End time' : 'Slot 1 end';
+    const select = (name: string) => screen.getByRole('combobox', { name });
+    const startHour = select(`${startLabel} hour`);
+    startHour.focus();
+    fireEvent.change(startHour, { target: { value: '10' } });
+    expect(startHour).toHaveFocus();
+    fireEvent.change(select(`${startLabel} minute`), { target: { value: '37' } });
+    if (simple) {
+      expect(select('End time hour')).toHaveValue('11');
+      expect(select('End time minute')).toHaveValue('37');
+      fireEvent.change(select('End time hour'), { target: { value: '09' } });
+      await act(async () => { expect(await save?.()).toBe(false); });
+      expect(select('End time hour')).toHaveAccessibleDescription('Choose an end time after the start time on the same day.');
+      expect(select('End time hour')).toBeInvalid();
+      onError.mockClear();
+    }
+    fireEvent.change(select(`${endLabel} hour`), { target: { value: '12' } });
+    fireEvent.change(select(`${endLabel} minute`), { target: { value: '52' } });
+    fireEvent.change(select(`${startLabel} minute`), { target: { value: '42' } });
+    expect(select(`${endLabel} minute`)).toHaveValue('52');
 
     await act(async () => { expect(await save?.()).toBe(true); });
     const writes = request.mock.calls.filter(([path]) => path.endsWith('/preview') || path.endsWith('/apply'));
@@ -230,7 +248,7 @@ describe('ActivityPricesAvailability schedule setup', () => {
           operatingModel: simple ? 'FIXED_SLOT' : 'MULTIPLE_SLOTS',
           defaultCapacity: 8,
           updateCapacity: true,
-          slots: [expect.objectContaining({ startTime: '10:30', endTime: '11:30' })],
+          slots: [expect.objectContaining({ startTime: '10:42', endTime: '12:52' })],
         },
       });
       if (simple) expect(option.travellerPrices).toEqual([{ travellerType: 'ADULT', amount: '1200' }]);
@@ -246,8 +264,8 @@ describe('ActivityPricesAvailability preserves canonical option booking limits',
     const current = { ...saved.options[1], ratePlans: [{ ...saved.options[1].ratePlans[0], schedules: [{ operatingDays: days, defaultCapacity: 12, slotTemplates: [{ slotCode: 'SUNSET', startTime: '16:00', endTime: '18:00' }] }] }] };
     vi.spyOn(api, 'request').mockImplementation(async (path) => path.endsWith('/prices-availability') ? { options: [historic, current] } as never : {} as never);
     render(<EditorHarness onError={vi.fn()} editorVariants={[variants[1]]} section="availability" />);
-    await waitFor(() => expect(screen.getByLabelText('Slot 1 start')).toHaveValue('16:00'));
-    expect(screen.getByLabelText('End time')).toHaveValue('18:00');
+    expect(await screen.findByRole('combobox', { name: 'Slot 1 start hour' })).toHaveValue('16');
+    expect(screen.getByRole('combobox', { name: 'Slot 1 end hour' })).toHaveValue('18');
     expect(screen.getByLabelText('Default capacity')).toHaveValue(12);
     expect(screen.getByRole('combobox', { name: 'Operating day preset' })).toHaveValue('ALL_DAYS');
   });

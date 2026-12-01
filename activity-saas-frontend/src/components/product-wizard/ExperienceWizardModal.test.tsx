@@ -120,29 +120,35 @@ describe('Advanced availability by option', () => {
       expect(input).toHaveValue(null);
       fireEvent.change(screen.getByRole('combobox', { name: 'Operating model' }), { target: { value: 'FIXED_SLOT' } });
       fireEvent.change(input, { target: { value: capacity } });
-      fireEvent.change(screen.getByLabelText('Slot 1 start'), { target: { value: startTime } });
-      fireEvent.change(screen.getByLabelText('End time'), { target: { value: endTime } });
+      for (const [label, time] of [['Slot 1 start', startTime], ['Slot 1 end', endTime]]) {
+        const [hour, minute] = time.split(':');
+        fireEvent.change(screen.getByRole('combobox', { name: `${label} hour` }), { target: { value: hour } });
+        fireEvent.change(screen.getByRole('combobox', { name: `${label} minute` }), { target: { value: minute } });
+      }
     };
     const next = () => fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
-    await setSchedule('10:00', '11:00', '8');
+    await setSchedule('10:20', '11:05', '8');
     next();
     await waitFor(() => expect(selector).toHaveValue('afternoon'));
-    await setSchedule('15:00', '16:00', '5');
+    await setSchedule('15:35', '16:10', '5');
     next();
     const navigation = screen.getByRole('navigation', { name: 'Experience setup steps' });
     await waitFor(() => expect(within(navigation).getByRole('button', { name: /Policies/ })).toHaveAttribute('aria-current', 'step'));
 
     expect(writes).toMatchObject([
-      [{ variantId: 'morning', availability: { defaultCapacity: 8, slots: [{ startTime: '10:00', endTime: '11:00' }] } }],
-      [{ variantId: 'afternoon', availability: { defaultCapacity: 5, slots: [{ startTime: '15:00', endTime: '16:00' }] } }],
+      [{ variantId: 'morning', availability: { defaultCapacity: 8, slots: [{ startTime: '10:20', endTime: '11:05' }] } }],
+      [{ variantId: 'afternoon', availability: { defaultCapacity: 5, slots: [{ startTime: '15:35', endTime: '16:10' }] } }],
     ]);
     fireEvent.click(within(navigation).getByRole('button', { name: /Availability/ }));
     const reopened = await screen.findByRole('combobox', { name: 'Option to schedule' });
     expect(reopened).toHaveValue('afternoon');
-    await waitFor(() => expect(screen.getByLabelText('Slot 1 start')).toHaveValue('15:00'));
-    expect(screen.getByLabelText('End time')).toHaveValue('16:00');
+    expect(await screen.findByRole('combobox', { name: 'Slot 1 start hour' })).toHaveValue('15');
+    expect(screen.getByRole('combobox', { name: 'Slot 1 start minute' })).toHaveValue('35');
+    expect(screen.getByRole('combobox', { name: 'Slot 1 end hour' })).toHaveValue('16');
+    expect(screen.getByRole('combobox', { name: 'Slot 1 end minute' })).toHaveValue('10');
     fireEvent.change(reopened, { target: { value: 'morning' } });
-    await waitFor(() => expect(screen.getByLabelText('End time')).toHaveValue('11:00'));
+    expect(await screen.findByRole('combobox', { name: 'Slot 1 end hour' })).toHaveValue('11');
+    expect(screen.getByRole('combobox', { name: 'Slot 1 end minute' })).toHaveValue('05');
     expect(screen.getByRole('spinbutton', { name: 'Default capacity' })).toHaveValue(8);
     expect(writes).toHaveLength(2);
   });

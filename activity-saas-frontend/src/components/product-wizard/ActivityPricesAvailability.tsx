@@ -9,6 +9,7 @@ import {
 import { api, type ProductVariant } from "../../api";
 import { Field } from "../Ui";
 import { SharedDatePicker } from "../SharedDatePicker";
+import { SlotTimePicker } from "./SlotTimePicker";
 import type { WizardStepProps } from "./types";
 
 type PricingUnit = "PER_PERSON" | "PER_BOOKING" | "PER_UNIT" | "GROUP";
@@ -319,6 +320,7 @@ export default function ActivityPricesAvailability({
   const [slots, setSlots] = useState<SlotRow[]>([
     isSimple ? { slotCode: "", startTime: "", endTime: "" } : { slotCode: "10:00", startTime: "10:00", endTime: "12:00" },
   ]);
+  const simpleEndWasChosen = useRef(false);
   const [includeAvailability, setIncludeAvailability] = useState(isSimple);
   const [availabilityTouched, setAvailabilityTouched] = useState(false);
   const [simpleSaveAttempted, setSimpleSaveAttempted] = useState(false);
@@ -705,8 +707,9 @@ export default function ActivityPricesAvailability({
     : "";
   const simpleCapacityError = isSimple && (!/^[1-9]\d*$/.test(capacity) || !Number.isSafeInteger(Number(capacity)))
     ? "Enter a whole number of guests per slot." : "";
-  const simpleSlotError = isSimple && (!slots[0]?.startTime || !slots[0]?.endTime || slots[0].endTime <= slots[0].startTime)
-    ? "Choose a start time and an end time later on the same day." : "";
+  const simpleStartError = isSimple && !slots[0]?.startTime ? "Choose a start time." : "";
+  const simpleEndError = !isSimple ? "" : !slots[0]?.endTime ? "Choose an end time."
+    : slots[0].endTime <= slots[0].startTime ? "Choose an end time after the start time on the same day." : "";
   const validationErrors = () => {
     const optionErrors = isPricing
       ? rows
@@ -719,7 +722,7 @@ export default function ActivityPricesAvailability({
           })
           .filter(Boolean)
       : [];
-    const errors = [...optionErrors, !isPolicies ? dateError : "", confirmationSlaError, simpleCapacityError, simpleSlotError].filter(
+    const errors = [...optionErrors, !isPolicies ? dateError : "", confirmationSlaError, simpleCapacityError, simpleStartError, simpleEndError].filter(
       Boolean,
     ) as string[];
     if (!selectedVariantIds.length)
@@ -983,6 +986,7 @@ export default function ActivityPricesAvailability({
             item.ratePlans?.flatMap((plan) => plan.schedules || []) || [],
         )[0];
         if (schedule) {
+          if (isSimple) simpleEndWasChosen.current = Boolean(schedule.slotTemplates?.[0]?.endTime);
           setIncludeAvailability(true);
           setAvailabilityTouched(false);
           setOperatingModel(
@@ -1386,17 +1390,18 @@ export default function ActivityPricesAvailability({
             <Field label="Guests per slot" error={simpleSaveAttempted && simpleCapacityError || undefined}>
               <input aria-label="Guests per slot" aria-invalid={Boolean(simpleSaveAttempted && simpleCapacityError)} type="number" min="1" step="1" value={capacity} onChange={event => { setCapacity(event.target.value); touchAvailability(); setAlsoUpdateCapacity(true); dirty(); }} />
             </Field>
-            <Field label="Start time" hint={timezone} error={simpleSaveAttempted && simpleSlotError || undefined}>
-              <input aria-label="Start time" aria-invalid={Boolean(simpleSaveAttempted && simpleSlotError)} type="time" value={slots[0]?.startTime || ""} onChange={event => {
-                const startTime = event.target.value;
-                setSlots([{ slotCode: startTime, startTime, endTime: startTime ? suggestEnd(startTime) : "" }]);
+            <SlotTimePicker label="Start time" hint={`24-hour time · ${timezone}`} value={slots[0]?.startTime || ""}
+              error={simpleSaveAttempted && simpleStartError || undefined} onChange={startTime => {
+                setSlots([{ slotCode: startTime, startTime, endTime: simpleEndWasChosen.current ? slots[0]?.endTime || "" : suggestEnd(startTime) }]);
                 touchAvailability();
                 dirty();
               }} />
-            </Field>
-            <Field label="End time">
-              <input type="time" value={slots[0]?.endTime || ""} onChange={event => { touchAvailability(); updateSlot(0, "endTime", event.target.value); }} />
-            </Field>
+            <SlotTimePicker label="End time" value={slots[0]?.endTime || ""}
+              error={simpleSaveAttempted && simpleEndError || undefined} onChange={endTime => {
+                simpleEndWasChosen.current = true;
+                touchAvailability();
+                updateSlot(0, "endTime", endTime);
+              }} />
             <Field label="Operating days">
               <select value={operatingDayPreset} onChange={event => { touchAvailability(); selectDays(event.target.value as DayPreset, false); }}>
                 <option value="ALL_DAYS">Daily</option><option value="WEEKDAYS">Weekdays</option><option value="WEEKENDS">Weekends</option>
@@ -2211,7 +2216,7 @@ export default function ActivityPricesAvailability({
               <div>
                 <b>Time slots</b>
                 <small>
-                  Changing a price does not create a new operating time.
+                  24-hour time · {timezone}
                 </small>
               </div>
               <select
@@ -2249,30 +2254,16 @@ export default function ActivityPricesAvailability({
             {slots.map((slot, index) => (
               <div
                 className="activity-slot-row"
-                key={`${index}-${slot.slotCode}`}
+                key={index}
               >
-                <Field label={`Slot ${index + 1} start`}>
-                  <input
-                    type="time"
-                    value={slot.startTime}
-                    onChange={(e) => {
-                      touchAvailability();
-                      updateSlot(index, "startTime", e.target.value);
-                    }}
-                    disabled={locked}
-                  />
-                </Field>
-                <Field label="End time">
-                  <input
-                    type="time"
-                    value={slot.endTime}
-                    onChange={(e) => {
-                      touchAvailability();
-                      updateSlot(index, "endTime", e.target.value);
-                    }}
-                    disabled={locked}
-                  />
-                </Field>
+                <SlotTimePicker label={`Slot ${index + 1} start`} value={slot.startTime} onChange={startTime => {
+                  touchAvailability();
+                  updateSlot(index, "startTime", startTime);
+                }} />
+                <SlotTimePicker label={`Slot ${index + 1} end`} value={slot.endTime} onChange={endTime => {
+                  touchAvailability();
+                  updateSlot(index, "endTime", endTime);
+                }} />
                 {!locked && (
                   <button
                     type="button"
