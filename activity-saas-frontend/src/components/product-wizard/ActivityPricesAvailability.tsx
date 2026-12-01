@@ -1390,7 +1390,7 @@ export default function ActivityPricesAvailability({
             <Field label="Guests per slot" error={simpleSaveAttempted && simpleCapacityError || undefined}>
               <input aria-label="Guests per slot" aria-invalid={Boolean(simpleSaveAttempted && simpleCapacityError)} type="number" min="1" step="1" value={capacity} onChange={event => { setCapacity(event.target.value); touchAvailability(); setAlsoUpdateCapacity(true); dirty(); }} />
             </Field>
-            <SlotTimePicker label="Start time" hint={`24-hour time · ${timezone}`} value={slots[0]?.startTime || ""}
+            <SlotTimePicker label="Start time" hint={`Time zone · ${timezone}`} value={slots[0]?.startTime || ""}
               error={simpleSaveAttempted && simpleStartError || undefined} onChange={startTime => {
                 setSlots([{ slotCode: startTime, startTime, endTime: simpleEndWasChosen.current ? slots[0]?.endTime || "" : suggestEnd(startTime) }]);
                 touchAvailability();
@@ -2216,7 +2216,7 @@ export default function ActivityPricesAvailability({
               <div>
                 <b>Time slots</b>
                 <small>
-                  24-hour time · {timezone}
+                  Time zone · {timezone}
                 </small>
               </div>
               <select

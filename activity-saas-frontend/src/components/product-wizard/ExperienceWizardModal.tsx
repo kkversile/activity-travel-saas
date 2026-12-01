@@ -84,7 +84,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const hasSchedule = (option: (typeof availabilityOptions)[number]) =>
     savedAvailability.current.has(option.id) || Boolean(option.schedules?.length);
 
-  const [preferSimpleSetup, setPreferSimpleSetup] = useState(fullPage && !product && !viewOnly && !adminContext);
+  const vendorWizard = fullPage && !viewOnly && !adminContext;
+  const [preferSimpleSetup, setPreferSimpleSetup] = useState(vendorWizard && !product);
   const simpleSetup = preferSimpleSetup && form.type === 'ACTIVITY' && form.subType === 'GUIDED_TOUR'
     && !form.hasDifferentialVisitorPricing && snapshot.variants.length <= 1;
   const availableSteps: WizardStep[] = simpleSetup ? [1, 2, 3, 4, 7, 8, 9] : [1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -142,6 +143,11 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         setCompletedSteps(existing);
       }
       if (!preserveEditor) {
+        const restoreSimpleSetup = vendorWizard && revisionWithQuestions?.sourcePayload?.vendorSetupMode === 'SIMPLE'
+          && revisionWithQuestions.type === 'ACTIVITY' && revisionWithQuestions.subType === 'GUIDED_TOUR'
+          && !revisionWithQuestions.sourcePayload.hasDifferentialVisitorPricing && (loaded.variants || []).length <= 1;
+        setPreferSimpleSetup(restoreSimpleSetup);
+        if (restoreSimpleSetup) setActiveStep(step => step === 5 || step === 6 ? 4 : step);
         setForm(toRevisionForm(revisionWithQuestions, loaded));
         setFulfilment(toFulfilmentForm(revisionWithQuestions?.fulfilmentPolicy));
         setDirty(false);
@@ -219,6 +225,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     const mode = fulfilment.mode; const evidence = mode === 'AUTO' ? [] : mode === 'PNR_ONLY' ? ['PNR_REFERENCE'] : mode === 'TICKET_QR' ? (fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)).length ? fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)) : ['TICKET_FILE']) : fulfilment.requiredEvidenceKinds;
     const sourcePayload: Record<string, unknown> = {
       ...(snapshot.revision?.sourcePayload || {}),
+      ...(vendorWizard ? { vendorSetupMode: simpleSetup ? 'SIMPLE' : 'ADVANCED' } : {}),
       hasDifferentialVisitorPricing: form.hasDifferentialVisitorPricing,
       prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: form.travellerDetails, amendmentPolicy: form.amendmentPolicy },
     };
@@ -339,7 +346,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const leaveSimpleSetup = () => {
     if (dirtyRef.current && !window.confirm('Switch to advanced setup? Unsaved changes on this step will be discarded.')) return;
     setPreferSimpleSetup(false);
-    setDirty(false);
+    setDirty(true);
     setError('');
     setNotice('');
   };

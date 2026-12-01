@@ -1,49 +1,168 @@
 .field.slot-time-picker {
-  border: 0;
   margin: 0;
   min-width: 0;
-  padding: 0;
 }
 
-.slot-time-picker legend {
+.slot-time-picker-anchor {
+  position: relative;
+  min-width: 0;
+}
+
+.slot-time-picker-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border: 1px solid var(--voya-control, var(--voya-muted));
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--voya-surface);
   color: var(--voya-text);
+  font: inherit;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.slot-time-picker-trigger:is([aria-expanded="true"], :hover:not(:disabled)) {
+  border-color: var(--voya-primary);
+}
+
+.slot-time-picker-trigger[aria-invalid="true"] {
+  border-color: var(--voya-error);
+}
+
+.slot-time-picker-trigger:disabled {
+  cursor: default;
+  opacity: .7;
+}
+
+.slot-time-picker-clock {
+  position: relative;
+  flex: 0 0 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  color: var(--voya-primary);
+}
+
+.slot-time-picker-clock::after {
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 5px;
+  border-bottom: 1px solid currentColor;
+  border-left: 1px solid currentColor;
+  content: '';
+}
+
+.slot-time-picker-panel {
+  position: absolute;
+  z-index: 5;
+  inset: calc(100% + 6px) auto auto 0;
+  display: grid;
+  gap: 12px;
+  width: min(260px, calc(100vw - 32px));
+  border: 1px solid var(--voya-border);
+  border-radius: 12px;
+  padding: 14px;
+  color: var(--voya-text);
+  background: var(--voya-surface);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--voya-text) 18%, transparent);
+  text-align: center;
+}
+
+.slot-time-picker-panel > b {
+  color: var(--voya-muted);
   font-size: 12px;
   font-weight: 700;
-  margin-bottom: 6px;
-  padding: 0;
 }
 
 .slot-time-picker-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: minmax(48px, 1fr) auto minmax(48px, 1fr) minmax(48px, 1fr);
   align-items: center;
+  justify-items: stretch;
+  gap: 8px;
 }
 
-.slot-time-picker-controls select {
-  color-scheme: var(--voya-color-scheme, light);
+.slot-time-stepper {
+  display: grid;
+  gap: 2px;
+}
+
+.slot-time-stepper button,
+.slot-time-picker-period {
+  min-width: 44px;
   min-height: 44px;
-  min-width: 0;
-  width: 100%;
-  font-variant-numeric: tabular-nums;
-}
-
-.field.slot-time-picker .slot-time-picker-controls select:enabled {
-  border-color: color-mix(in srgb, currentColor 55%, transparent);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--voya-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
   cursor: pointer;
 }
 
-.field.slot-time-picker select:focus-visible {
+.slot-time-stepper button i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid currentColor;
+  border-left: 2px solid currentColor;
+  transform: translateY(2px) rotate(45deg);
+}
+
+.slot-time-stepper button i.down {
+  transform: translateY(-2px) rotate(225deg);
+}
+
+.slot-time-picker .slot-time-stepper input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.slot-time-picker-period {
+  border-color: var(--voya-primary);
+  background: var(--voya-primary-soft);
+}
+
+.slot-time-stepper button:hover {
+  background: var(--voya-primary-soft);
+}
+
+.slot-time-picker-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.slot-time-picker-actions .btn {
+  min-height: 44px;
+}
+
+.slot-time-picker-actions .btn.primary {
+  flex: 1;
+}
+
+.field.slot-time-picker :is(button, input):focus-visible {
   outline: 2px solid var(--voya-primary);
   outline-offset: 2px;
 }
 
-.field.slot-time-picker .slot-time-picker-controls select[aria-invalid="true"] {
-  border-color: var(--voya-error);
-}
-
 @media (max-width: 650px) {
-  .field.slot-time-picker select {
-    font-size: 16px;
+  .slot-time-picker-panel {
+    position: static;
+    width: min(100%, 260px);
+    margin-top: 6px;
   }
 }

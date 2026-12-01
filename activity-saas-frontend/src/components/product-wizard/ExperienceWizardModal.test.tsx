@@ -8,6 +8,43 @@ const revision = (id: string, status: string) => ({ id, status } as ProductRevis
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); });
 
+it('restores a saved Simple draft and remembers an explicit switch to Advanced', async () => {
+  const draft = { ...revision('simple-draft', 'DRAFT'), productName: 'Studio walk', type: 'ACTIVITY', subType: 'GUIDED_TOUR' } as ProductRevision;
+  const product: Product = { id: 'simple-product', tenantId: 'vendor', productCode: 'QA-SIMPLE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+    if (path === '/products/drafts') {
+      draft.sourcePayload = JSON.parse(String(init?.body)).sourcePayload;
+      return product as never;
+    }
+    if (path === '/product-revisions/simple-draft' && init?.method === 'PATCH') {
+      draft.sourcePayload = JSON.parse(String(init.body)).sourcePayload;
+    }
+    if (path === '/products/simple-product') return product as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    return [] as never;
+  });
+  vi.spyOn(window.history, 'replaceState').mockImplementation(() => undefined);
+  const props = { fullPage: true, onDone: vi.fn(), onChanged: vi.fn() };
+  const first = render(<ExperienceWizardModal {...props} />);
+  fireEvent.click(screen.getByRole('button', { name: /^Guided tour/ }));
+  fireEvent.change(screen.getByLabelText(/Product title/), { target: { value: 'Studio walk' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  expect(draft.sourcePayload).toMatchObject({ vendorSetupMode: 'SIMPLE' });
+  first.unmount();
+
+  const reopened = render(<ExperienceWizardModal {...props} product={product} initialStep={6} />);
+  expect(await screen.findByRole('heading', { name: 'Simple product setup' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Use advanced setup' }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+  await waitFor(() => expect(draft.sourcePayload).toMatchObject({ vendorSetupMode: 'ADVANCED' }));
+  expect(request).toHaveBeenCalledWith('/product-revisions/simple-draft', expect.objectContaining({ method: 'PATCH' }));
+  reopened.unmount();
+  render(<ExperienceWizardModal {...props} product={product} initialStep={4} />);
+  expect(await screen.findByRole('button', { name: /Options & tickets/ })).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Simple product setup' })).toBeNull();
+});
+
 describe('pricing save coordination', () => {
   it('keeps the selected outlet on the stable edit route after creating a full-page draft',async()=>{
     api.setActiveOutletId('fort-kochi');
@@ -122,8 +159,15 @@ describe('Advanced availability by option', () => {
       fireEvent.change(input, { target: { value: capacity } });
       for (const [label, time] of [['Slot 1 start', startTime], ['Slot 1 end', endTime]]) {
         const [hour, minute] = time.split(':');
-        fireEvent.change(screen.getByRole('combobox', { name: `${label} hour` }), { target: { value: hour } });
-        fireEvent.change(screen.getByRole('combobox', { name: `${label} minute` }), { target: { value: minute } });
+        fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + label + ',') }));
+        const picker = within(screen.getByRole('dialog', { name: label }));
+        fireEvent.change(picker.getByRole('textbox', { name: 'Hour' }), { target: { value: String(Number(hour) % 12 || 12) } });
+        fireEvent.change(picker.getByRole('textbox', { name: 'Minute' }), { target: { value: minute } });
+        const period = Number(hour) < 12 ? 'AM' : 'PM';
+        if (!picker.queryByRole('button', { name: `AM or PM, currently ${period}` })) {
+          fireEvent.click(picker.getByRole('button', { name: /AM or PM/ }));
+        }
+        fireEvent.click(picker.getByRole('button', { name: 'Update time' }));
       }
     };
     const next = () => fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
@@ -142,13 +186,11 @@ describe('Advanced availability by option', () => {
     fireEvent.click(within(navigation).getByRole('button', { name: /Availability/ }));
     const reopened = await screen.findByRole('combobox', { name: 'Option to schedule' });
     expect(reopened).toHaveValue('afternoon');
-    expect(await screen.findByRole('combobox', { name: 'Slot 1 start hour' })).toHaveValue('15');
-    expect(screen.getByRole('combobox', { name: 'Slot 1 start minute' })).toHaveValue('35');
-    expect(screen.getByRole('combobox', { name: 'Slot 1 end hour' })).toHaveValue('16');
-    expect(screen.getByRole('combobox', { name: 'Slot 1 end minute' })).toHaveValue('10');
+    expect(await screen.findByRole('button', { name: 'Slot 1 start, 03:35 PM' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Slot 1 end, 04:10 PM' })).toBeInTheDocument();
     fireEvent.change(reopened, { target: { value: 'morning' } });
-    expect(await screen.findByRole('combobox', { name: 'Slot 1 end hour' })).toHaveValue('11');
-    expect(screen.getByRole('combobox', { name: 'Slot 1 end minute' })).toHaveValue('05');
+    expect(await screen.findByRole('button', { name: 'Slot 1 start, 10:20 AM' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Slot 1 end, 11:05 AM' })).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: 'Default capacity' })).toHaveValue(8);
     expect(writes).toHaveLength(2);
   });
