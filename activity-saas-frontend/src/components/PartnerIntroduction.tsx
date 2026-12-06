@@ -43,7 +43,7 @@ export default function PartnerIntroduction({ mode }: { mode: 'login' | 'registe
         onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} onError={() => setUnavailable(true)} />
     </div>
     <div className="partner-hero-copy">
-      <h1 id="auth-hero-title">Your experiences,<br />on Voya.</h1>
+      <h1 id="auth-hero-title">Your experiences, on Voya.</h1>
       <p>Bring your tours, tickets and local experiences to travellers. One partner workspace, from your first listing to your next booking.</p>
       <a className="partner-hero-action" href="#partner-account">
         {mode === 'login' ? 'Go to sign-in' : 'Go to registration'}
@@ -51,7 +51,7 @@ export default function PartnerIntroduction({ mode }: { mode: 'login' | 'registe
       </a>
     </div>
     <div className="partner-hero-caption">
-      <div><span>Munnar, Kerala</span><a href="https://www.pexels.com/video/breathtaking-aerial-view-of-lush-munnar-hills-35440607/" target="_blank" rel="noreferrer">Footage by Anil Sharma</a></div>
+      <div><span>Munnar, Kerala</span><a href="https://www.pexels.com/@shootsaga/" target="_blank" rel="noreferrer">Footage by Anil Sharma</a></div>
       {!unavailable && <button type="button" className="partner-hero-playback" onClick={togglePlayback}
         aria-label={playing ? 'Pause background video' : 'Play background video'}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
