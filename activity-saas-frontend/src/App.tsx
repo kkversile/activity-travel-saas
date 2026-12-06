@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { Dashboard, Onboarding, Products, Inventory, Bookings, Payouts, Performance, AdminDashboard, AdminVendors, AdminProducts, AdminProductCreatePanel, AdminExperienceMatching, AdminReview, AdminCommercial, AdminEligibility, AdminBookings, AdminRefunds, FulfilmentCentre, AdminFulfilment, AdminSettlements, AdminQuality, AdminDemand, Opportunities, AdminDistribution, AdminUsers, AdminAgents, AdminBuyBox, AdminSettings, AdminRegistrationOfferTypes, AdminAuditLog, AdminPromotions, AdminApprovals, AdminDeveloperNotes, VendorBuyBox, AgentProductView, AgentBookings, DeveloperNotesPage, PartnerAddProductPage, PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage, PartnerPromotionsPage, PartnerReportsPage, PartnerSettingsPage, AgentDashboardPage, AgentFinancePage, AgentReportsPage, AgentSettingsPage, AgentMarketplace } from './lazyPages';
 import { Loading } from './components/Ui';
 import { api, type User, type VendorOutlet, type VendorOutletList, type VendorProfile } from './api';
@@ -129,7 +129,7 @@ export default function App() {
       window.history.replaceState({}, '', appPath(vendorPaths.onboarding));
     }
   }
-  if (!user) return publicRoute === '/register' ? <Register onRegistered={handleLogin} onBack={() => navigatePublic('/')} /> : <Login onLogin={handleLogin} onRegister={() => navigatePublic('/register')} />;
+  if (!user) return publicRoute === '/register' ? <Register onRegistered={handleLogin} onBack={() => navigatePublic('/')} /> : <Login onLogin={handleLogin} />;
   let app: ReactNode;
   if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') app = <AdminApp user={user} logout={logout} />;
   else if (user.role === 'TRAVEL_AGENT') app = <AgentApp user={user} logout={logout} onChangePassword={() => setChangePasswordOpen(true)} />;
@@ -239,13 +239,17 @@ function AuthHeader({ mode, onSwitch, onSignIn }: { mode: 'login' | 'register'; 
     <div className="auth-header-action">
       {mode === 'register' && <span>Already a partner?</span>}
       {onSignIn && <button type="button" className="auth-header-sign-in" aria-haspopup="dialog" aria-controls="partner-account" onClick={onSignIn}>Log in</button>}
-      <button type="button" onClick={onSwitch}>{mode === 'register' ? 'Log in' : 'Create account'}</button>
+      {mode === 'register'
+        ? <button type="button" onClick={onSwitch}>Log in</button>
+        : <button type="button" aria-haspopup="dialog" aria-controls="partner-registration" onClick={onSwitch}>Create account</button>}
     </div>
   </header>;
 }
 
-export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void | Promise<void>; onRegister: () => void }) {
+export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<void> }) {
   const signInDialog = useRef<HTMLDialogElement>(null);
+  const registrationDialog = useRef<HTMLDialogElement>(null);
+  const [registrationVisited, setRegistrationVisited] = useState(false);
   const [mode, setMode] = useState<'password' | 'email' | 'otp'>('password');
   const [email, setEmail] = useState(demoCredentials.vendor.email);
   const [password, setPassword] = useState(demoCredentials.vendor.password);
@@ -265,7 +269,7 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
     if (!dialog) return;
     const syncSignInLink = () => {
       if (window.location.hash === '#partner-account') {
-        if (!dialog.open) dialog.showModal();
+        if (!dialog.open && !registrationDialog.current?.open) dialog.showModal();
       } else if (dialog.open) dialog.close();
     };
     syncSignInLink();
@@ -284,7 +288,15 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
       url.hash = '';
       window.history.replaceState(window.history.state, '', url);
     }
-    signInDialog.current?.close();
+    if (signInDialog.current?.open) signInDialog.current.close();
+  }
+
+  function onRegister() {
+    const dialog = registrationDialog.current;
+    if (!dialog || dialog.open) return;
+    closeSignIn();
+    setRegistrationVisited(true);
+    dialog.showModal();
   }
 
   const [deviceToken] = useState(() => {
@@ -365,10 +377,10 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
     <ActivityExplorer />
     <PartnerExperienceRibbon />
     <FeaturedExperiences />
-    <dialog ref={signInDialog} id="partner-account" className="register-panel login-panel auth-account-card auth-sign-in" aria-labelledby="partner-sign-in-title" onCancel={event => { event.preventDefault(); closeSignIn(); }}>
-      <div className="auth-sign-in-heading">
+    <dialog ref={signInDialog} id="partner-account" className="register-panel login-panel auth-account-card auth-dialog" aria-labelledby="partner-sign-in-title" onCancel={event => { event.preventDefault(); closeSignIn(); }}>
+      <div className="auth-dialog-heading">
         <div className="auth-card-heading"><h2 id="partner-sign-in-title">Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div>
-        <button type="button" className="auth-sign-in-close" aria-label="Close sign-in" onClick={closeSignIn}>
+        <button type="button" className="auth-dialog-close" aria-label="Close sign-in" onClick={closeSignIn}>
           <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m5 5 10 10M15 5 5 15" /></svg>
         </button>
       </div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
@@ -378,10 +390,19 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
       <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>
     </> : mode === 'otp' ? <><h2>{loginChallengeId ? 'Enter your sign-in code' : 'Log in with OTP'}</h2><p className="muted">{loginChallengeId ? `We sent a 6-digit code to ${email}.` : 'Sign in without a password using a one-time email code.'}</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>← Use password login</button>{!loginChallengeId ? <label className="field"><span>Email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label> : <><label className="field"><span>6-digit sign-in code</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>{demoOtp && <small className="login-demo-note">Local demo code: {demoOtp}</small>}<div className="login-resend">{resendCooldown > 0 ? <span>Resend sign-in code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void resendLoginCode()}>Resend code</button>}</div></>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : loginChallengeId ? 'Verify and sign in' : 'Send sign-in code'}</button>{!loginChallengeId && <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>}</> : <><h2>Email access</h2><p className="muted">Verify your email to create vendor access or reset your password.</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setEmailCodeSent(false); setSetupToken(''); setPassword(''); setError(''); setResendCooldown(0); }}>← Use password login</button><label className="field"><span>Email</span><input required type="email" value={email} disabled={emailCodeSent} onChange={(e) => setEmail(e.target.value)} /></label>{emailCodeSent && !setupToken && <label className="field"><span>6-digit email code</span><input required inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>}{setupToken && <label className="field"><span>{activation ? 'Create password' : 'New password'}</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /></label>}{emailCodeSent && !setupToken && <div className="login-resend">{resendCooldown > 0 ? <span>Resend code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailCode()}>Resend code</button>}</div>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : !emailCodeSent ? 'Send email code' : !setupToken ? 'Verify code' : activation ? 'Create account and continue' : 'Reset password and continue'}</button></>}
     {error && <div className="alert error">{error}</div>}{notice && <div className="alert info">{notice}</div>}{demoOtp && mode === 'email' && <small className="login-demo-note">Local demo only — the code is shown here because no email provider is configured.</small>}
-  </form></dialog><PartnerEntryGuide includeSlideshow={false} /><PartnerEntryFooter /></main>;
+    </form></dialog>
+    <Register onRegistered={onLogin} onBack={() => { registrationDialog.current?.close(); openSignIn(); }} dialog={registrationDialog} loadOfferTypes={registrationVisited} />
+    <PartnerEntryGuide includeSlideshow={false} />
+    <PartnerEntryFooter />
+  </main>;
 }
 
-export function Register({ onRegistered, onBack }: { onRegistered: (user: User) => void | Promise<void>; onBack: () => void }) {
+export function Register({ onRegistered, onBack, dialog, loadOfferTypes = true }: {
+  onRegistered: (user: User) => void | Promise<void>;
+  onBack: () => void;
+  dialog?: RefObject<HTMLDialogElement | null>;
+  loadOfferTypes?: boolean;
+}) {
   const [offerTypes, setOfferTypes] = useState<Array<{ id: string; label: string; sortOrder: number }>>([]);
   const [offerTypesLoading, setOfferTypesLoading] = useState(true);
   const [offerTypesError, setOfferTypesError] = useState('');
@@ -394,8 +415,10 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
   const [city, setCity] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [registeredUser, setRegisteredUser] = useState<User | null>(null);
-  const [emailVerificationRequired, setEmailVerificationRequired] = useState(false);
-  const [mobileVerificationRequired, setMobileVerificationRequired] = useState(false);
+  const registrationToken = useRef('');
+  const [verificationRequirements, setVerificationRequirements] = useState<{ email: boolean; mobile: boolean } | null>(null);
+  const emailVerificationRequired = verificationRequirements?.email === true;
+  const mobileVerificationRequired = verificationRequirements?.mobile === true;
   const [emailChallengeId, setEmailChallengeId] = useState('');
   const [emailVerified, setEmailVerified] = useState(false);
   const [verifiedEmailUser, setVerifiedEmailUser] = useState<User | null>(null);
@@ -410,7 +433,7 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [teamInviteToken] = useState(() => new URLSearchParams(window.location.search).get('teamInvite') || '');
+  const [teamInviteToken] = useState(() => dialog ? '' : new URLSearchParams(window.location.search).get('teamInvite') || '');
   const [invitePreview, setInvitePreview] = useState<{ email: string; role: string; workspaceName: string; expiresAt: string } | null>(null);
   const [inviteLoading, setInviteLoading] = useState(Boolean(teamInviteToken));
   const [deviceToken] = useState(() => {
@@ -423,6 +446,7 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
   });
 
   useEffect(() => {
+    if (!loadOfferTypes) return;
     let mounted = true;
     api.request<{ items: Array<{ id: string; label: string; sortOrder: number }> }>('/auth/vendor-registration-offer-types')
       .then(({ items }) => {
@@ -434,7 +458,7 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
       .catch((cause) => { if (mounted) setOfferTypesError(cause instanceof Error ? cause.message : String(cause)); })
       .finally(() => { if (mounted) setOfferTypesLoading(false); });
     return () => { mounted = false; };
-  }, []);
+  }, [loadOfferTypes]);
 
   useEffect(() => {
     if (!teamInviteToken) return;
@@ -446,7 +470,7 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
 
   useEffect(() => {
     const token = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('emailVerify');
-    if (!token || emailLinkStarted.current) return;
+    if (dialog || !token || emailLinkStarted.current) return;
     emailLinkStarted.current = true;
     window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
     setVerifyingEmailLink(true);
@@ -454,38 +478,46 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
     void (async () => {
       try {
         const result = await api.verifyVendorLoginLink(token, deviceToken);
-        api.setToken(result.accessToken);
-        const onboarding = await api.request<{ emailVerificationEnabled?: boolean; mobileVerificationEnabled?: boolean; contactNumber?: string }>('/vendor/onboarding');
+        registrationToken.current = result.accessToken;
+        const onboarding = await registrationRequest<{ emailVerificationEnabled?: boolean; mobileVerificationEnabled?: boolean; contactNumber?: string }>('/vendor/onboarding');
         const requireEmail = onboarding.emailVerificationEnabled !== false;
         const requireMobile = onboarding.mobileVerificationEnabled === true;
         if (!requireMobile) {
-          await onRegistered(result.user);
+          await completeRegistration(result.user);
           return;
         }
         setRegisteredUser(result.user);
         setVerifiedEmailUser(result.user);
-        setEmailVerificationRequired(requireEmail);
+        setVerificationRequirements({ email: requireEmail, mobile: true });
         setEmailVerified(true);
         setEmailChallengeId('email-link-verified');
-        setMobileVerificationRequired(true);
         const contactNumber = onboarding.contactNumber || '';
         setMobile(contactNumber);
         setNotice('Email verified. Complete mobile verification to continue.');
         if (contactNumber) await requestPhoneOtp(contactNumber);
         else setError('Add a mobile number in onboarding to continue.');
       } catch (cause) {
-        api.setToken(null);
+        registrationToken.current = '';
         setEmailLinkError(cause instanceof Error ? cause.message : String(cause));
       } finally {
         setVerifyingEmailLink(false);
       }
     })();
-  }, [deviceToken, onRegistered]);
+  }, [deviceToken, dialog, onRegistered]);
+
+  function registrationRequest<T>(path: string, init?: RequestInit) {
+    return api.request<T>(path, { ...init, headers: { Authorization: `Bearer ${registrationToken.current}` } });
+  }
+
+  function completeRegistration(user: User) {
+    api.setToken(registrationToken.current);
+    return onRegistered(user);
+  }
 
   async function requestPhoneOtp(contactNumber: string) {
     setError('');
     try {
-      const result = await api.request<{ demoOtp?: string }>('/vendor/onboarding/otp/request', { method: 'POST', body: JSON.stringify({ contactNumber }) });
+      const result = await registrationRequest<{ demoOtp?: string }>('/vendor/onboarding/otp/request', { method: 'POST', body: JSON.stringify({ contactNumber }) });
       setMobileDemoOtp(result.demoOtp || '');
       setMobileOtp('');
       setOtpSent(true);
@@ -503,25 +535,39 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
     } catch (e) { setError((e as Error).message); }
   }
 
+  async function startRegistrationVerification(user: User, contactNumber: string) {
+    const onboarding = await registrationRequest<{ emailVerificationEnabled?: boolean; mobileVerificationEnabled?: boolean }>('/vendor/onboarding');
+    const requireEmail = onboarding.emailVerificationEnabled !== false;
+    const requireMobile = onboarding.mobileVerificationEnabled === true;
+    setVerificationRequirements({ email: requireEmail, mobile: requireMobile });
+    if (requireEmail) await requestEmailOtp(user.email);
+    if (requireMobile) await requestPhoneOtp(contactNumber);
+    if (!requireEmail && !requireMobile) await completeRegistration(user);
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true); setError('');
     try {
       if (registeredUser) {
+        if (!verificationRequirements) {
+          await startRegistrationVerification(registeredUser, mobile);
+          return;
+        }
         let finalUser = verifiedEmailUser || registeredUser;
         if (emailVerificationRequired && !emailVerified) {
           if (!emailChallengeId) { await requestEmailOtp(registeredUser.email); return; }
           const result = await api.verifyVendorLoginCode(emailChallengeId, emailOtp, deviceToken);
-          api.setToken(result.accessToken);
+          registrationToken.current = result.accessToken;
           setEmailVerified(true);
           setVerifiedEmailUser(result.user);
           finalUser = result.user;
         }
         if (mobileVerificationRequired) {
           if (!otpSent) { await requestPhoneOtp(mobile); return; }
-          await api.request('/vendor/onboarding/otp/verify', { method: 'POST', body: JSON.stringify({ otp: mobileOtp }) });
+          await registrationRequest('/vendor/onboarding/otp/verify', { method: 'POST', body: JSON.stringify({ otp: mobileOtp }) });
         }
-        await onRegistered(finalUser);
+        await completeRegistration(finalUser);
         return;
       }
       if (!acceptedTerms) { setError('Please accept the Partner Terms and Privacy Policy to continue.'); return; }
@@ -529,32 +575,54 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
       if (teamInviteToken) {
         if (!invitePreview) { setError('This team invitation is invalid or expired. Ask the workspace owner for a new link.'); return; }
         const result = await api.register({ fullName, email: invitePreview.email, password, acceptedTerms, teamInviteToken });
-        api.setToken(result.accessToken);
-        await onRegistered(result.user);
+        registrationToken.current = result.accessToken;
+        await completeRegistration(result.user);
         return;
       }
       if (!category || !offerTypes.some((item) => item.label === category)) { setError('Select an available offer type before creating your account.'); return; }
       const contactNumber = mobile.trim().replace(/[^\d+]/g, '');
       if (!/^\+?[1-9]\d{9,14}$/.test(contactNumber)) { setError('Enter a valid mobile number with country code.'); return; }
       const result = await api.register({ fullName, businessName, email, mobile: contactNumber, password, category, city, acceptedTerms });
-      api.setToken(result.accessToken);
+      registrationToken.current = result.accessToken;
       setRegisteredUser(result.user);
       setMobile(contactNumber);
-      const onboarding = await api.request<{ emailVerificationEnabled?: boolean; mobileVerificationEnabled?: boolean }>('/vendor/onboarding');
-      const requireEmail = onboarding.emailVerificationEnabled !== false;
-      const requireMobile = onboarding.mobileVerificationEnabled === true;
-      setEmailVerificationRequired(requireEmail);
-      setMobileVerificationRequired(onboarding.mobileVerificationEnabled === true);
-      if (requireEmail) {
-        await requestEmailOtp(result.user.email);
-      }
-      if (requireMobile) await requestPhoneOtp(contactNumber);
-      if (requireEmail) api.setToken(null);
-      if (!requireEmail && !requireMobile) {
-        await onRegistered(result.user);
-      }
+      await startRegistrationVerification(result.user, contactNumber);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
-  return <main className="auth-page register-page"><AuthHeader mode="register" onSwitch={() => { if (registeredUser) api.setToken(null); onBack(); }} /><AuthIntroduction /><section id="partner-account" tabIndex={-1} className="register-panel auth-account-card">{!registeredUser && !teamInviteToken && !verifyingEmailLink && !emailLinkError && <div className="auth-card-heading"><h2>Become a Voya partner</h2><p>Create your supplier account in a few simple steps.</p></div>}<div className="register-tabs"><span className="active">{registeredUser ? 'Verify account' : 'Create account'}</span><button type="button" onClick={() => { if (registeredUser) api.setToken(null); onBack(); }}>Log in</button></div>{verifyingEmailLink ? <div className="register-link-status" role="status"><h2>Verifying your email</h2><p className="muted">Your secure link is being checked. You’ll continue to vendor onboarding when it’s complete.</p></div> : emailLinkError ? <div className="register-link-status"><h2>Email link unavailable</h2><div className="alert error" role="alert">{emailLinkError}</div><p className="muted">The link may have expired or already been used. Sign in with your password or request a fresh email code.</p><button type="button" className="btn primary wide" onClick={onBack}>Back to log in</button></div> : registeredUser ? <form onSubmit={submit}><h2>Verify your account</h2><p className="muted">Complete the enabled checks below to continue to your vendor profile.</p>{notice && <div className="alert info" role="status">{notice}</div>}{error && <div className="alert error" role="alert">{error}</div>}{emailVerificationRequired && <section className="register-verification-section"><h3>Email verification</h3><p className="muted">{emailVerified ? `Verified: ${registeredUser.email}` : `Enter the 6-digit sign-in code sent to ${registeredUser.email}.`}</p>{!emailVerified && <><label className="register-field"><span>Email OTP</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} disabled={busy || !emailChallengeId} value={emailOtp} onChange={(event) => setEmailOtp(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label>{emailDemoOtp && <small className="login-demo-note">Local demo code: {emailDemoOtp}</small>}<button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailOtp(registeredUser.email)}>{emailChallengeId ? 'Resend email code' : 'Send email code'}</button></>}</section>}{mobileVerificationRequired && <section className="register-verification-section"><h3>Mobile verification</h3><p className="muted">{otpSent ? `Enter the 6-digit code sent to ${mobile}.` : `Verify the mobile number ${mobile}.`}</p><label className="register-field"><span>Mobile OTP</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} disabled={busy || !otpSent} value={mobileOtp} onChange={(event) => setMobileOtp(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label>{mobileDemoOtp && <small className="login-demo-note">Local demo code: {mobileDemoOtp}</small>}<button type="button" className="link-button" disabled={busy} onClick={() => void requestPhoneOtp(mobile)}>{otpSent ? 'Resend mobile code' : 'Send mobile code'}</button></section>}<button className="btn primary wide register-submit" disabled={busy || (emailVerificationRequired && (!emailChallengeId || !emailVerified && emailOtp.length !== 6)) || (mobileVerificationRequired && (!otpSent || mobileOtp.length !== 6))}>{busy ? 'Verifying…' : 'Verify and continue'}</button></form> : teamInviteToken ? <form onSubmit={submit}><h2>Join {invitePreview?.workspaceName || 'the partner workspace'}</h2><p className="muted">{inviteLoading ? 'Checking your invitation…' : invitePreview ? `You were invited as ${{ OWNER: 'Owner', CATALOGUE: 'Manager', OPERATIONS: 'Operations', FINANCE: 'Accounts', VIEWER: 'Viewer' }[invitePreview.role] || invitePreview.role}.` : 'This invitation is invalid or expired. Ask the workspace owner for a new link.'}</p><label className="register-field"><span>Your full name</span><input required minLength={2} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your full name" /></label><label className="register-field"><span>Invited email</span><input required type="email" readOnly value={invitePreview?.email || ''} /></label><label className="register-field"><span>Password</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /><small>8+ characters with a number</small></label><label className="register-check"><input type="checkbox" checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} /> <span>I agree to Partner Terms and Privacy Policy.</span></label>{error && <div className="alert error" role="alert">{error}</div>}<button className="btn primary wide register-submit" disabled={busy || inviteLoading || !invitePreview}>{busy ? 'Joining…' : 'Accept invitation'}</button></form> : <form onSubmit={submit}><div className="register-grid"><label className="register-field"><span>Your full name</span><input required minLength={2} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Savio Fernandes" /></label><label className="register-field"><span>Business / brand name</span><input required minLength={2} value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="Goa Coastal" /></label><label className="register-field full"><span>Work email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@business.com" /></label><label className="register-field full"><span>Mobile number</span><input required type="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="+91 98765 43210" /></label><label className="register-field"><span>What do you offer?</span><select required value={category} disabled={offerTypesLoading || offerTypes.length === 0} onChange={(e) => setCategory(e.target.value)}><option value="">{offerTypesLoading ? 'Loading offer types…' : offerTypes.length ? 'Select what you offer' : 'No offer types available'}</option>{offerTypes.map((item) => <option key={item.id} value={item.label}>{item.label}</option>)}</select>{offerTypesError && <small role="alert">Offer types could not be loaded. Refresh to try again. {offerTypesError}</small>}</label><label className="register-field"><span>Main city</span><input required value={city} onChange={(e) => setCity(e.target.value)} placeholder="North Goa" /></label><label className="register-field full"><span>Password</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /><small>8+ characters with a number</small></label></div><label className="register-check"><input type="checkbox" checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} /> <span>I agree to Partner Terms and Privacy Policy.</span></label>{error && <div className="alert error">{error}</div>}<button className="btn primary wide register-submit" disabled={busy}>{busy ? 'Creating account…' : 'Create account & continue'}</button><p className="register-note">Next, you’ll add business details and KYC. It takes about 15 minutes; keep PAN, GST and a cancelled cheque handy.</p></form>}</section><PartnerEntryGuide /><PartnerEntryFooter /></main>;
+  const showIntro = !registeredUser && !teamInviteToken && !verifyingEmailLink && !emailLinkError;
+  const heading = <div className="auth-card-heading">
+    <h2 id={dialog ? 'partner-registration-title' : undefined}>Become a Voya partner</h2>
+    {showIntro && <p>Create your supplier account in a few simple steps.</p>}
+  </div>;
+
+  function closeRegistration() {
+    if (!busy) dialog?.current?.close();
+  }
+
+  const content = <>
+    {dialog ? <div className="auth-dialog-heading">
+      {heading}
+      <button type="button" className="auth-dialog-close" aria-label="Close registration" disabled={busy} onClick={closeRegistration}>
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m5 5 10 10M15 5 5 15" /></svg>
+      </button>
+    </div> : showIntro && heading}
+    <div className="register-tabs"><span className="active">{registeredUser ? 'Verify account' : 'Create account'}</span><button type="button" disabled={busy} onClick={onBack}>Log in</button></div>{verifyingEmailLink ? <div className="register-link-status" role="status"><h2>Verifying your email</h2><p className="muted">Your secure link is being checked. You’ll continue to vendor onboarding when it’s complete.</p></div> : emailLinkError ? <div className="register-link-status"><h2>Email link unavailable</h2><div className="alert error" role="alert">{emailLinkError}</div><p className="muted">The link may have expired or already been used. Sign in with your password or request a fresh email code.</p><button type="button" className="btn primary wide" onClick={onBack}>Back to log in</button></div> : registeredUser ? <form onSubmit={submit}><h2>Verify your account</h2><p className="muted">Complete the enabled checks below to continue to your vendor profile.</p>{notice && <div className="alert info" role="status">{notice}</div>}{error && <div className="alert error" role="alert">{error}</div>}{emailVerificationRequired && <section className="register-verification-section"><h3>Email verification</h3><p className="muted">{emailVerified ? `Verified: ${registeredUser.email}` : `Enter the 6-digit sign-in code sent to ${registeredUser.email}.`}</p>{!emailVerified && <><label className="register-field"><span>Email OTP</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} disabled={busy || !emailChallengeId} value={emailOtp} onChange={(event) => setEmailOtp(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label>{emailDemoOtp && <small className="login-demo-note">Local demo code: {emailDemoOtp}</small>}<button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailOtp(registeredUser.email)}>{emailChallengeId ? 'Resend email code' : 'Send email code'}</button></>}</section>}{mobileVerificationRequired && <section className="register-verification-section"><h3>Mobile verification</h3><p className="muted">{otpSent ? `Enter the 6-digit code sent to ${mobile}.` : `Verify the mobile number ${mobile}.`}</p><label className="register-field"><span>Mobile OTP</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} disabled={busy || !otpSent} value={mobileOtp} onChange={(event) => setMobileOtp(event.target.value.replace(/\D/g, ''))} placeholder="6-digit code" /></label>{mobileDemoOtp && <small className="login-demo-note">Local demo code: {mobileDemoOtp}</small>}<button type="button" className="link-button" disabled={busy} onClick={() => void requestPhoneOtp(mobile)}>{otpSent ? 'Resend mobile code' : 'Send mobile code'}</button></section>}<button className="btn primary wide register-submit" disabled={busy || (emailVerificationRequired && (!emailChallengeId || !emailVerified && emailOtp.length !== 6)) || (mobileVerificationRequired && (!otpSent || mobileOtp.length !== 6))}>{busy ? 'Verifying…' : verificationRequirements ? 'Verify and continue' : 'Retry verification'}</button></form> : teamInviteToken ? <form onSubmit={submit}><h2>Join {invitePreview?.workspaceName || 'the partner workspace'}</h2><p className="muted">{inviteLoading ? 'Checking your invitation…' : invitePreview ? `You were invited as ${{ OWNER: 'Owner', CATALOGUE: 'Manager', OPERATIONS: 'Operations', FINANCE: 'Accounts', VIEWER: 'Viewer' }[invitePreview.role] || invitePreview.role}.` : 'This invitation is invalid or expired. Ask the workspace owner for a new link.'}</p><label className="register-field"><span>Your full name</span><input required minLength={2} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Your full name" /></label><label className="register-field"><span>Invited email</span><input required type="email" readOnly value={invitePreview?.email || ''} /></label><label className="register-field"><span>Password</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /><small>8+ characters with a number</small></label><label className="register-check"><input type="checkbox" checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} /> <span>I agree to Partner Terms and Privacy Policy.</span></label>{error && <div className="alert error" role="alert">{error}</div>}<button className="btn primary wide register-submit" disabled={busy || inviteLoading || !invitePreview}>{busy ? 'Joining…' : 'Accept invitation'}</button></form> : <form onSubmit={submit}><div className="register-grid"><label className="register-field"><span>Your full name</span><input required minLength={2} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Savio Fernandes" /></label><label className="register-field"><span>Business / brand name</span><input required minLength={2} value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="Goa Coastal" /></label><label className="register-field full"><span>Work email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@business.com" /></label><label className="register-field full"><span>Mobile number</span><input required type="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="+91 98765 43210" /></label><label className="register-field"><span>What do you offer?</span><select required value={category} disabled={offerTypesLoading || offerTypes.length === 0} onChange={(e) => setCategory(e.target.value)}><option value="">{offerTypesLoading ? 'Loading offer types…' : offerTypes.length ? 'Select what you offer' : 'No offer types available'}</option>{offerTypes.map((item) => <option key={item.id} value={item.label}>{item.label}</option>)}</select>{offerTypesError && <small role="alert">Offer types could not be loaded. Refresh to try again. {offerTypesError}</small>}</label><label className="register-field"><span>Main city</span><input required value={city} onChange={(e) => setCity(e.target.value)} placeholder="North Goa" /></label><label className="register-field full"><span>Password</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /><small>8+ characters with a number</small></label></div><label className="register-check"><input type="checkbox" checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} /> <span>I agree to Partner Terms and Privacy Policy.</span></label>{error && <div className="alert error">{error}</div>}<button className="btn primary wide register-submit" disabled={busy}>{busy ? 'Creating account…' : 'Create account & continue'}</button><p className="register-note">Next, you’ll add business details and KYC. It takes about 15 minutes; keep PAN, GST and a cancelled cheque handy.</p></form>}
+  </>;
+
+  if (dialog) return <dialog
+    ref={dialog}
+    id="partner-registration"
+    className="register-panel auth-account-card auth-dialog"
+    aria-labelledby="partner-registration-title"
+    onCancel={event => { event.preventDefault(); closeRegistration(); }}
+  >{content}</dialog>;
+
+  return <main className="auth-page register-page">
+    <AuthHeader mode="register" onSwitch={onBack} />
+    <AuthIntroduction />
+    <section id="partner-account" tabIndex={-1} className="register-panel auth-account-card">{content}</section>
+    <PartnerEntryGuide />
+    <PartnerEntryFooter />
+  </main>;
 }

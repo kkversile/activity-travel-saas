@@ -85,7 +85,7 @@ export default function PartnerIntroduction({ onRegister }: { onRegister?: () =>
             Explore Activities
             <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>
           </a>
-          <button type="button" className="partner-hero-action partner-hero-action-secondary" onClick={onRegister}>List your activity</button>
+          <button type="button" className="partner-hero-action partner-hero-action-secondary" aria-haspopup="dialog" aria-controls="partner-registration" onClick={onRegister}>List your activity</button>
         </> : <a className="partner-hero-action" href="#partner-account">
             Go to registration
             <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>

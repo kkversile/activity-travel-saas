@@ -9,6 +9,7 @@ function openPartnerSignIn() {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  api.setToken(null);
   localStorage.clear();
   window.history.replaceState({}, '', '/');
 });
@@ -17,7 +18,7 @@ describe('vendor passwordless login flow', () => {
   it('prefills each configured demo role without submitting or changing the route', () => {
     window.history.replaceState({}, '', '/vendor/products');
     const login = vi.spyOn(api, 'login');
-    render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
+    render(<Login onLogin={vi.fn()} />);
     openPartnerSignIn();
     for (const [label, role] of [['Vendor', 'vendor'], ['Super Admin', 'super_admin'], ['Admin', 'admin'], ['Agent', 'agent']]) {
       fireEvent.click(screen.getByRole('button', { name: `${label} Login` }));
@@ -31,7 +32,7 @@ describe('vendor passwordless login flow', () => {
   it('keeps the Voya entry message and authentication actions on vendor routes', () => {
     window.history.replaceState({}, '', '/vendor/products');
 
-    render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
+    render(<Login onLogin={vi.fn()} />);
 
     expect(screen.getByRole('heading', { name: 'Go paragliding.' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create account' })).toBeInTheDocument();
@@ -43,7 +44,7 @@ describe('vendor passwordless login flow', () => {
 
   it('preserves sign-in input when the popup is dismissed and reopened', () => {
     const login = vi.spyOn(api, 'login');
-    render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
+    render(<Login onLogin={vi.fn()} />);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     openPartnerSignIn();
@@ -64,7 +65,7 @@ describe('vendor passwordless login flow', () => {
     const login = vi.spyOn(api, 'login').mockResolvedValue({ accessToken: 'access-token', user } as never);
     const onLogin = vi.fn();
 
-    render(<Login onLogin={onLogin} onRegister={vi.fn()} />);
+    render(<Login onLogin={onLogin} />);
     openPartnerSignIn();
     fireEvent.change(screen.getByLabelText('Email or mobile'), { target: { value: '+91 98765 43210' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
@@ -76,7 +77,7 @@ describe('vendor passwordless login flow', () => {
   it('keeps demo role shortcuts available on the internal admin login route', () => {
     window.history.replaceState({}, '', '/admin/products');
 
-    render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
+    render(<Login onLogin={vi.fn()} />);
     openPartnerSignIn();
 
     expect(screen.getByRole('button', { name: 'Admin Login' })).toBeInTheDocument();
@@ -93,7 +94,7 @@ describe('vendor passwordless login flow', () => {
     });
     const onLogin = vi.fn();
 
-    render(<Login onLogin={onLogin} onRegister={vi.fn()} />);
+    render(<Login onLogin={onLogin} />);
     openPartnerSignIn();
     fireEvent.click(screen.getByRole('button', { name: 'Log in with OTP instead' }));
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'vendor@example.com' } });
@@ -175,12 +176,16 @@ describe('vendor registration phone verification', () => {
 
     expect(await screen.findByText('Local demo code: 123456')).toBeInTheDocument();
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ mobile: '+919876543210' }));
-    expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/request', { method: 'POST', body: JSON.stringify({ contactNumber: '+919876543210' }) });
+    expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/request', {
+      method: 'POST', body: JSON.stringify({ contactNumber: '+919876543210' }), headers: { Authorization: 'Bearer vendor-token' },
+    });
     fireEvent.change(screen.getByLabelText('Mobile OTP'), { target: { value: '123456' } });
     fireEvent.click(screen.getByRole('button', { name: 'Verify and continue' }));
 
     await waitFor(() => expect(onRegistered).toHaveBeenCalledWith(user));
-    expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/verify', { method: 'POST', body: JSON.stringify({ otp: '123456' }) });
+    expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/verify', {
+      method: 'POST', body: JSON.stringify({ otp: '123456' }), headers: { Authorization: 'Bearer vendor-token' },
+    });
   });
 
   it('does not claim an OTP was sent or allow verification when delivery fails', async () => {
@@ -243,13 +248,17 @@ describe('vendor registration phone verification', () => {
     expect(verifyCode).toHaveBeenCalledWith('email-challenge', '123456', '00000000-0000-4000-8000-000000000001');
   });
 
-  it('shows both verification sections together and verifies distinct email and mobile codes', async () => {
+  it('resumes email and mobile verification after closing the registration popup', async () => {
     vi.spyOn(window.crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000002');
     const user = { id: 'vendor-5', email: 'owner@example.com', fullName: 'Owner Name', role: 'VENDOR', tenantId: 'tenant-5', organizationRole: 'OWNER', active: true } as never;
-    vi.spyOn(api, 'register').mockResolvedValue({ accessToken: 'vendor-token', user });
+    const register = vi.spyOn(api, 'register').mockResolvedValue({ accessToken: 'vendor-token', user });
+    let settingsAttempts = 0;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path === '/auth/vendor-registration-offer-types') return { items: [{ id: 'day-tours', label: 'Day tours & sightseeing', sortOrder: 10 }] } as never;
-      if (path === '/vendor/onboarding') return { emailVerificationEnabled: true, mobileVerificationEnabled: true } as never;
+      if (path === '/vendor/onboarding') {
+        if (++settingsAttempts === 1) throw new Error('Could not load verification settings');
+        return { emailVerificationEnabled: true, mobileVerificationEnabled: true } as never;
+      }
       if (path === '/vendor/onboarding/otp/request') return { demoOtp: '654321' } as never;
       if (path === '/vendor/onboarding/otp/verify') return { verified: true } as never;
       throw new Error(`Unexpected request: ${path}`);
@@ -258,7 +267,8 @@ describe('vendor registration phone verification', () => {
     const verifyEmail = vi.spyOn(api, 'verifyVendorLoginCode').mockResolvedValue({ accessToken: 'verified-token', user });
     const onRegistered = vi.fn();
 
-    render(<Register onRegistered={onRegistered} onBack={vi.fn()} />);
+    render(<Login onLogin={onRegistered} />);
+    fireEvent.click(screen.getByRole('button', { name: 'List your activity' }));
     fireEvent.change(screen.getByLabelText('Your full name'), { target: { value: 'Owner Name' } });
     fireEvent.change(screen.getByLabelText('Business / brand name'), { target: { value: 'Coastal Tours' } });
     fireEvent.change(screen.getByLabelText('Work email'), { target: { value: 'owner@example.com' } });
@@ -270,16 +280,26 @@ describe('vendor registration phone verification', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Create account & continue' }));
 
+    expect(await screen.findByText('Could not load verification settings')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry verification' }));
     expect(await screen.findByLabelText('Email OTP')).toBeInTheDocument();
+    expect(register).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('Mobile OTP')).toBeInTheDocument();
     expect(requestEmail).toHaveBeenCalledWith('owner@example.com');
     expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/request', expect.objectContaining({ method: 'POST' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close registration' }));
+    expect(api.token).toBeNull();
+    expect(localStorage.getItem('voya_token')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
     fireEvent.change(screen.getByLabelText('Email OTP'), { target: { value: '123456' } });
     fireEvent.change(screen.getByLabelText('Mobile OTP'), { target: { value: '654321' } });
     fireEvent.click(screen.getByRole('button', { name: 'Verify and continue' }));
 
     await waitFor(() => expect(onRegistered).toHaveBeenCalledWith(user));
     expect(verifyEmail).toHaveBeenCalledWith('both-email-challenge', '123456', '00000000-0000-4000-8000-000000000002');
-    expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/verify', { method: 'POST', body: JSON.stringify({ otp: '654321' }) });
+    expect(request).toHaveBeenCalledWith('/vendor/onboarding/otp/verify', {
+      method: 'POST', body: JSON.stringify({ otp: '654321' }), headers: { Authorization: 'Bearer verified-token' },
+    });
+    expect(api.token).toBe('verified-token');
   });
 });

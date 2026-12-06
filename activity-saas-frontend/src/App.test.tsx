@@ -12,19 +12,17 @@ describe('account navigation', () => {
     api.setToken(null); window.history.replaceState({}, '', '/');
   });
 
-  it('takes account links directly to the form on either route', () => {
-    api.setToken(null); window.history.replaceState({}, '', '/');
+  it('keeps the standalone registration link and its route back to sign-in', async () => {
+    api.setToken(null); window.history.replaceState({}, '', '/register#partner-account');
     const scroll = vi.fn(); HTMLElement.prototype.scrollIntoView = scroll;
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
-    vi.spyOn(api, 'request').mockResolvedValue({ items: [] } as never);
+    vi.spyOn(api, 'request').mockResolvedValue({ items: [{ id: 'day-tours', label: 'Day tours', sortOrder: 1 }] } as never);
     const login = vi.spyOn(api, 'login');
     render(<App />);
 
-    expect(screen.getByRole('button', { name: 'Log in' })).toHaveAttribute('aria-haspopup', 'dialog');
-    expect(screen.queryByRole('dialog', { name: 'Welcome to Partner Hub' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'List your activity' }));
     expect(window.location.pathname).toBe('/register');
     expect(screen.getByRole('heading', { name: 'Become a Voya partner' })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: 'Day tours' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Go to registration' })).toHaveAttribute('href', '#partner-account');
     expect(window.location.hash).toBe('#partner-account');
     expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
@@ -38,6 +36,45 @@ describe('account navigation', () => {
     expect(window.location.hash).toBe('#partner-account');
     expect(scroll).not.toHaveBeenCalled();
     expect(login).not.toHaveBeenCalled();
+  });
+
+  it('opens one registration popup from the hero and fixed header without changing the page', async () => {
+    window.history.replaceState({}, '', '/#activity-safaris');
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    vi.spyOn(api, 'request').mockResolvedValue({ items: [{ id: 'day-tours', label: 'Day tours', sortOrder: 1 }] } as never);
+    render(<App />);
+    scroll.mockClear();
+
+    const header = within(screen.getByRole('link', { name: 'Voya Partner Hub home' }).closest('header')!);
+    const createAccount = header.getByRole('button', { name: 'Create account' });
+    const listActivity = screen.getByRole('button', { name: 'List your activity' });
+    for (const trigger of [listActivity, createAccount]) {
+      expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+      expect(trigger).toHaveAttribute('aria-controls', 'partner-registration');
+    }
+    fireEvent.click(listActivity);
+    const registration = screen.getByRole('dialog', { name: 'Become a Voya partner' });
+    expect(await within(registration).findByRole('option', { name: 'Day tours' })).toBeInTheDocument();
+    fireEvent.change(within(registration).getByLabelText('Your full name'), { target: { value: 'Tour Operator' } });
+    fireEvent.click(within(registration).getByRole('button', { name: 'Close registration' }));
+    expect(registration).not.toBeVisible();
+
+    fireEvent.click(createAccount);
+    expect(screen.getByRole('dialog', { name: 'Become a Voya partner' })).toBe(registration);
+    expect(within(registration).getByLabelText('Your full name')).toHaveValue('Tour Operator');
+    fireEvent.click(within(registration).getByRole('button', { name: 'Log in' }));
+    expect(registration).not.toBeVisible();
+    const signIn = screen.getByRole('dialog', { name: 'Welcome to Partner Hub' });
+    fireEvent.click(within(signIn).getByRole('button', { name: 'Create account' }));
+    expect(signIn).not.toBeVisible();
+    expect(registration).toBeVisible();
+    fireEvent(registration, new Event('cancel', { cancelable: true }));
+    expect(registration).not.toBeVisible();
+    expect(window.location.pathname).toBe('/');
+    expect(window.location.hash).toBe('#activity-safaris');
+    expect(scroll).not.toHaveBeenCalled();
   });
 
   it('opens the public category guide directly and keeps the vendor action available', () => {

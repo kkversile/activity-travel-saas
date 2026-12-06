@@ -94,14 +94,15 @@ html:has(.auth-page) { --auth-header-height:96px; scroll-padding-block-start:var
 .partner-activity-type ul { display:grid; gap:4px; margin:12px 0 0; padding-inline-start:20px; }
 .partner-activity-type li::marker { color:var(--voya-accent); }
 .auth-page .auth-account-card { width:min(calc(100% - 2 * var(--auth-gutter)),600px); margin:48px 0 0; padding:28px 32px; border:1px solid var(--voya-border); border-radius:12px; background:var(--voya-surface); box-shadow:none; scroll-margin-block-start:24px; }
-.auth-page .auth-account-card.auth-sign-in { position:fixed; inset:0; width:min(calc(100% - 32px),600px); max-height:calc(100dvh - 32px); margin:auto; overflow:auto; overscroll-behavior:contain; color:var(--auth-panel-ink); }
-.auth-sign-in:not([open]) { display:none; }
-.auth-sign-in::backdrop { background:#071512b8; }
-body:has(.auth-sign-in[open]) { overflow:hidden; }
-.auth-sign-in-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
-.auth-sign-in-close { display:grid; place-items:center; flex:none; width:44px; height:44px; padding:0; border:1px solid var(--voya-control); border-radius:8px; background:transparent; color:inherit; cursor:pointer; }
-.auth-sign-in-close:hover { background:var(--voya-raised); }
-.auth-sign-in-close svg { width:20px; height:20px; }
+.auth-page .auth-account-card.auth-dialog { position:fixed; inset:0; width:min(calc(100% - 32px),600px); max-height:calc(100dvh - 32px); margin:auto; overflow:auto; overscroll-behavior:contain; color:var(--auth-panel-ink); }
+.auth-dialog:not([open]) { display:none; }
+.auth-dialog::backdrop { background:#071512b8; }
+body:has(.auth-dialog[open]) { overflow:hidden; }
+.auth-dialog-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+.auth-dialog-close { display:grid; place-items:center; flex:none; width:44px; height:44px; padding:0; border:1px solid var(--voya-control); border-radius:8px; background:transparent; color:inherit; cursor:pointer; }
+.auth-dialog-close:hover { background:var(--voya-raised); }
+.auth-dialog-close:disabled { opacity:.55; cursor:default; }
+.auth-dialog-close svg { width:20px; height:20px; }
 .auth-page .auth-account-card .auth-card-heading h2 { font-size:26px; font-weight:650; letter-spacing:-.025em; }
 .auth-page .auth-account-card .auth-card-heading p { font-size:15px; margin:10px 0 24px; line-height:1.55; }
 .auth-page .auth-account-card .register-tabs { gap:8px; border-radius:0; margin-bottom:24px; }
