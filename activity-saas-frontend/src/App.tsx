@@ -353,9 +353,9 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   return <main className="auth-page login-page">
     <AuthHeader mode="login" onSwitch={onRegister} />
     <AuthIntroduction onRegister={onRegister} onSignIn={() => signInDialog.current?.showModal()} />
+    <ActivityExplorer />
     <PartnerExperienceRibbon />
     <FeaturedExperiences />
-    <ActivityExplorer />
     <dialog ref={signInDialog} id="partner-account" className="register-panel login-panel auth-account-card auth-sign-in" aria-labelledby="partner-sign-in-title" onCancel={event => { event.preventDefault(); closeSignIn(); }}>
       <div className="auth-sign-in-heading">
         <div className="auth-card-heading"><h2 id="partner-sign-in-title">Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div>

@@ -57,8 +57,8 @@ describe('account navigation', () => {
     expect(within(activityGuide).getByText('Walking safaris')).toBeVisible();
     expect(screen.getByRole('button', { name: 'List your activity' })).toBeInTheDocument();
     const slideshow = screen.getByRole('region', { name: 'Find your next adventure' });
-    expect(slideshow.previousElementSibling).toBe(screen.getByRole('heading', { level: 1 }).closest('section'));
-    expect(slideshow.compareDocumentPosition(activityGuide) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(activityGuide.previousElementSibling).toBe(screen.getByRole('heading', { level: 1 }).closest('section'));
+    expect(slideshow.previousElementSibling).toBe(activityGuide);
   });
 
   it('matches the hero copy to playback and restores the opening copy as the reel loops', () => {
