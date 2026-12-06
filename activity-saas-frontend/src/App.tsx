@@ -71,7 +71,7 @@ export default function App() {
   useLayoutEffect(() => { if (user?.role === 'VENDOR') window.scrollTo(0, 0); }, [page, user?.role]);
   useLayoutEffect(() => {
     const anchor = window.location.hash.slice(1);
-    if (user || checking || (anchor !== 'partner-account' && anchor !== 'explore-activities')) return;
+    if (user || checking || (anchor !== 'partner-account' && anchor !== 'explore-activities' && !anchor.startsWith('activity-'))) return;
     const section = document.getElementById(anchor);
     if (section instanceof HTMLDialogElement) return;
     section?.scrollIntoView({ block: 'start', behavior: 'auto' });

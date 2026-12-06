@@ -78,6 +78,19 @@ describe('account navigation', () => {
     fireEvent.seeked(video, { target: { currentTime: 0 } });
     expect(headline()).toHaveTextContent('Go paragliding.');
   });
+
+  it('focuses the matching activity when the homepage opens from a slideshow deep link', () => {
+    window.history.replaceState({}, '', '/#activity-rafting');
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    const activity = screen.getByRole('article', { name: 'Water sports' });
+    expect(document.activeElement).toBe(activity);
+    expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
+    expect(within(activity).getByText('Whitewater rafting')).toBeVisible();
+  });
 });
 
 describe('admin route authorization', () => {

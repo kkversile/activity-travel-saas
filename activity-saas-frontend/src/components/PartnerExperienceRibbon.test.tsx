@@ -2,22 +2,30 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PartnerExperienceRibbon from './PartnerExperienceRibbon';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('Voya experience ribbons', () => {
-  it('offers a labelled gallery and hides loop copies from assistive technology', () => {
+  it('links each activity photo to its public guide', () => {
     render(<PartnerExperienceRibbon />);
-    const gallery = screen.getByRole('region', { name: 'An experience for every kind of day.' });
-    const firstGroup = gallery.querySelector('.partner-ribbon-group') as HTMLElement;
-    expect(within(firstGroup).getAllByRole('listitem')).toHaveLength(8);
-    expect(within(firstGroup).getByText('Cultural shows')).toBeInTheDocument();
-    for (const clone of gallery.querySelectorAll('[data-clone=true]')) expect(clone).toHaveAttribute('aria-hidden', 'true');
-    expect(gallery.querySelectorAll('.partner-ribbon-row')[1]).toHaveAttribute('aria-hidden', 'true');
+    const photos = screen.getByRole('list', { name: 'Activity photos' });
+    expect(within(photos).getAllByRole('link')).toHaveLength(4);
+    for (const [name, target] of [
+      ['Whitewater rafting', 'activity-rafting'],
+      ['Ziplining', 'activity-ziplining'],
+      ['Paragliding', 'activity-paragliding'],
+      ['Wildlife safaris', 'activity-safaris'],
+    ]) {
+      const link = within(photos).getByRole('link', { name });
+      expect(link).toHaveAttribute('href', `${import.meta.env.BASE_URL}#${target}`);
+      expect(link.querySelector('img')).toHaveAttribute('src');
+    }
     fireEvent.click(screen.getByText('Photo credits', { exact: true }));
-    expect(screen.getByRole('link', { name: 'Varkala Cliff by KS' })).toHaveAttribute('href', 'https://commons.wikimedia.org/wiki/File:Varkala_Cliff_by_KS.jpg');
+    expect(screen.getByRole('link', { name: 'Whitewater Rafting Surfing' })).toHaveAttribute('href', 'https://commons.wikimedia.org/wiki/File:Whitewater_Rafting_Surfing.jpg');
   });
 
   it('stops offscreen work and resumes when the gallery becomes visible', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
     let notify!: IntersectionObserverCallback;
     const disconnect = vi.fn();
     vi.stubGlobal('IntersectionObserver', class {
@@ -25,11 +33,24 @@ describe('Voya experience ribbons', () => {
       observe = vi.fn(); disconnect = disconnect;
     });
     const { unmount } = render(<PartnerExperienceRibbon />);
-    const gallery = screen.getByRole('region');
+    const viewport = screen.getByRole('list', { name: 'Activity photos' });
+    Object.defineProperties(viewport, {
+      scrollTo: { value: vi.fn() },
+      clientWidth: { value: 260 },
+      scrollWidth: { value: 1000 },
+    });
+    vi.spyOn(viewport.children[1], 'getBoundingClientRect').mockReturnValue({ left: 250 } as DOMRect);
     act(() => notify([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(gallery).toHaveAttribute('data-paused', 'true');
+    act(() => vi.advanceTimersByTime(5000));
+    expect(viewport.scrollTo).not.toHaveBeenCalled();
     act(() => notify([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
-    expect(gallery).toHaveAttribute('data-paused', 'false');
+    act(() => vi.advanceTimersByTime(5000));
+    expect(viewport.scrollTo).toHaveBeenCalledWith({ left: 250 });
+    fireEvent.click(screen.getByRole('button', { name: 'Pause slideshow' }));
+    act(() => vi.advanceTimersByTime(5000));
+    expect(viewport.scrollTo).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Previous activity' }));
+    expect(viewport.scrollTo).toHaveBeenLastCalledWith({ left: 740 });
     unmount(); expect(disconnect).toHaveBeenCalledOnce();
   });
 });
