@@ -274,6 +274,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .partner-ribbon-heading { margin-bottom:24px; }
 .partner-ribbon-heading h3 { margin:0; color:var(--voya-page-text); font-size:clamp(24px,3vw,32px); line-height:1.2; letter-spacing:-.025em; font-weight:600; }
 .partner-ribbon-viewport { --ribbon-gap:clamp(16px,2.2vw,34px); --ribbon-tile-width:clamp(132px,12.5vw,196px); }
+.partner-ribbon-row + .partner-ribbon-row { margin-top:clamp(20px,3vw,40px); }
 .partner-ribbon-group { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(128px,100%),1fr)); gap:var(--ribbon-gap); margin:0; padding:0; list-style:none; }
 :where(.partner-ribbon-viewport) [data-repeat=true] { display:none; }
 .partner-ribbon-tile { min-width:0; }
@@ -292,8 +293,6 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 @media(prefers-reduced-motion:no-preference) {
   /* A keyboard-focused link keeps the full activity grid stationary and in view. */
   .partner-ribbon-viewport:not(:has(a:focus-visible)) { overflow:clip; }
-  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row { display:block; }
-  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row + .partner-ribbon-row { margin-top:clamp(20px,3vw,40px); }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-track { display:flex; width:max-content; animation:voya-ribbon-travel 48s linear infinite; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row:nth-child(2) .partner-ribbon-track { animation-direction:reverse; animation-duration:55s; animation-delay:-9s; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-group { display:flex; flex:none; align-items:flex-start; padding-inline-end:var(--ribbon-gap); }
