@@ -50,7 +50,7 @@ describe('account navigation', () => {
     expect(screen.getByRole('link', { name: 'Explore Activities' })).toHaveAttribute('href', '#explore-activities');
     const activityGuide = screen.getByRole('region', { name: 'Explore activities' });
     expect(document.activeElement).toBe(activityGuide);
-    for (const name of ['Water sports', 'Ziplining', 'Paragliding', 'Safaris']) {
+    for (const name of ['Water sports', 'Ziplining', 'Paragliding', 'Safaris', 'Kayaking', 'Off-road rides', 'Trekking']) {
       expect(screen.getByRole('heading', { name })).toBeInTheDocument();
     }
     expect(within(activityGuide).getByText('Whitewater rafting')).toBeVisible();

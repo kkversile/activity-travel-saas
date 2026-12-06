@@ -2,6 +2,9 @@ import waterSports from '../assets/partner-experiences/explore-water-sports.webp
 import ziplining from '../assets/partner-experiences/explore-ziplining.webp';
 import paragliding from '../assets/partner-experiences/explore-paragliding.webp';
 import safaris from '../assets/partner-experiences/explore-safaris.webp';
+import kayaking from '../assets/partner-experiences/ribbon-kayaking.webp';
+import offRoad from '../assets/partner-experiences/ribbon-off-road.webp';
+import trekking from '../assets/partner-experiences/ribbon-trekking.webp';
 
 const activityTypes = [
   {
@@ -31,6 +34,27 @@ const activityTypes = [
     image: safaris,
     description: 'Watch for wildlife in its natural habitat with a local guide.',
     examples: ['Wildlife drives', 'Birdwatching tours', 'Walking safaris'],
+  },
+  {
+    id: 'activity-kayaking',
+    name: 'Kayaking',
+    image: kayaking,
+    description: 'Paddle through calm lakes, mangroves or sheltered coastal waters.',
+    examples: ['Lake kayaking', 'Mangrove paddles', 'Guided coastal kayaking'],
+  },
+  {
+    id: 'activity-off-road',
+    name: 'Off-road rides',
+    image: offRoad,
+    description: 'Ride with a local driver along rugged tracks and mountain routes.',
+    examples: ['Guided 4×4 rides', 'Forest tracks', 'Mountain routes'],
+  },
+  {
+    id: 'activity-trekking',
+    name: 'Trekking',
+    image: trekking,
+    description: 'Explore hill trails and mountain ridges on foot with a local guide.',
+    examples: ['Guided day treks', 'Hilltop hikes', 'Multi-day treks'],
   },
 ];
 

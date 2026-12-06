@@ -9,20 +9,23 @@ describe('Voya experience ribbons', () => {
     render(<PartnerExperienceRibbon />);
     const gallery = screen.getByRole('region', { name: 'Find your next adventure' });
     const photos = screen.getByRole('list', { name: 'Activity photos' });
-    expect(within(photos).getAllByRole('link')).toHaveLength(4);
+    expect(within(photos).getAllByRole('link')).toHaveLength(7);
     expect(gallery.querySelectorAll('.partner-ribbon-track')).toHaveLength(2);
     expect(within(gallery).queryByRole('button', { name: /slideshow|activity/i })).not.toBeInTheDocument();
     for (const [name, target] of [
       ['Whitewater rafting', 'activity-rafting'],
       ['Ziplining', 'activity-ziplining'],
+      ['Kayaking', 'activity-kayaking'],
       ['Paragliding', 'activity-paragliding'],
+      ['Off-road rides', 'activity-off-road'],
       ['Wildlife safaris', 'activity-safaris'],
+      ['Trekking', 'activity-trekking'],
     ]) {
       const link = within(photos).getByRole('link', { name });
       expect(link).toHaveAttribute('href', `${import.meta.env.BASE_URL}#${target}`);
       expect(link.querySelector('img')).toHaveAttribute('src');
       const copies = gallery.querySelectorAll(`[aria-hidden="true"] a[href="${link.getAttribute('href')}"]`);
-      expect(copies).toHaveLength(7);
+      expect(copies).toHaveLength(3);
       for (const copy of copies) expect(copy).toHaveAttribute('tabindex', '-1');
     }
     fireEvent.click(screen.getByText('Photo credits', { exact: true }));

@@ -294,8 +294,8 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
   .partner-ribbon-viewport:not(:has(a:focus-visible)) { overflow:clip; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row { display:block; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row + .partner-ribbon-row { margin-top:clamp(20px,3vw,40px); }
-  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-track { display:flex; width:max-content; animation:voya-ribbon-travel 54s linear infinite; }
-  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row:nth-child(2) .partner-ribbon-track { animation-direction:reverse; animation-duration:62s; animation-delay:-9s; }
+  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-track { display:flex; width:max-content; animation:voya-ribbon-travel 48s linear infinite; }
+  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row:nth-child(2) .partner-ribbon-track { animation-direction:reverse; animation-duration:55s; animation-delay:-9s; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-group { display:flex; flex:none; align-items:flex-start; padding-inline-end:var(--ribbon-gap); }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile { width:var(--ribbon-tile-width); flex:none; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile:nth-child(4n+2) { margin-top:clamp(10px,1.5vw,22px); }
