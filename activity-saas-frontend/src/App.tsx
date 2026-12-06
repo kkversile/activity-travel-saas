@@ -361,7 +361,7 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const submitOtpFlow = (e: FormEvent) => { if (loginChallengeId) void verifyLoginCode(e); else void requestLoginCode(e); };
   return <main className="auth-page login-page">
     <AuthHeader mode="login" onSwitch={onRegister} onSignIn={openSignIn} />
-    <AuthIntroduction onRegister={onRegister} onSignIn={openSignIn} />
+    <AuthIntroduction onRegister={onRegister} />
     <ActivityExplorer />
     <PartnerExperienceRibbon />
     <FeaturedExperiences />

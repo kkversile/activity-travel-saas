@@ -20,7 +20,7 @@ describe('account navigation', () => {
     const login = vi.spyOn(api, 'login');
     render(<App />);
 
-    expect(screen.getByRole('button', { name: 'Go to sign-in' })).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(screen.getByRole('button', { name: 'Log in' })).toHaveAttribute('aria-haspopup', 'dialog');
     expect(screen.queryByRole('dialog', { name: 'Welcome to Partner Hub' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'List your activity' }));
     expect(window.location.pathname).toBe('/register');
@@ -56,6 +56,7 @@ describe('account navigation', () => {
     expect(within(activityGuide).getByText('Whitewater rafting')).toBeVisible();
     expect(within(activityGuide).getByText('Walking safaris')).toBeVisible();
     expect(screen.getByRole('button', { name: 'List your activity' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Go to sign-in' })).not.toBeInTheDocument();
     const slideshow = screen.getByRole('region', { name: 'Find your next adventure' });
     expect(activityGuide.previousElementSibling).toBe(screen.getByRole('heading', { level: 1 }).closest('section'));
     expect(slideshow.previousElementSibling).toBe(activityGuide);

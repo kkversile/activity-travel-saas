@@ -64,7 +64,6 @@ html:has(.auth-page) { --auth-header-height:96px; scroll-padding-block-start:var
 .partner-hero-action svg { width:20px; height:20px; }
 .partner-hero-action-secondary { border:1px solid #fff8; background:#101b15a8; color:var(--auth-hero-ink); }
 .partner-hero-action-secondary:hover { background:var(--auth-hero-ink); color:#14251b; }
-.partner-hero-sign-in { display:inline-flex; align-items:center; min-height:48px; padding:0; border:0; background:none; color:inherit; font:inherit; cursor:pointer; text-decoration:underline; text-underline-offset:4px; }
 .partner-hero-caption { justify-self:end; min-height:46px; }
 .partner-hero-playback { display:grid; place-items:center; width:46px; height:46px; padding:0; cursor:pointer; border:1px solid #fffc; border-radius:50%; background:#101b15a8; color:inherit; }
 .partner-hero-playback:hover { background:var(--auth-hero-ink); color:#14251b; }
@@ -270,8 +269,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
   .partner-hero-copy { margin-block-end:clamp(12px,5svh,44px); }
   .partner-hero-copy h1 { display:grid; align-content:end; min-height:2.04em; font-size:clamp(32px,9.8vw,65px); }
   .partner-hero-copy p { min-height:4.65em; margin-block:16px 20px; }
-  .partner-hero-actions:has(.partner-hero-explore) { display:grid; grid-template-columns:minmax(0,max-content) minmax(0,max-content); justify-items:center; column-gap:clamp(8px,4vw,20px); }
-  .partner-hero-explore { grid-column:1/-1; }
+  .partner-hero-actions { column-gap:clamp(8px,4vw,20px); }
   .partner-hero-action-secondary { padding-inline:12px; }
   .partner-activity-types { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:26px; }
   .auth-page .auth-account-card { margin-top:28px; padding:24px 20px; }

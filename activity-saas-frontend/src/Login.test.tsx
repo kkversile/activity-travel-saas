@@ -4,7 +4,7 @@ import { api } from './api';
 import { Login, Register } from './App';
 
 function openPartnerSignIn() {
-  fireEvent.click(screen.getByRole('button', { name: 'Go to sign-in' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
 }
 
 afterEach(() => {
