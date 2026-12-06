@@ -73,6 +73,7 @@ export default function App() {
     const anchor = window.location.hash.slice(1);
     if (user || checking || (anchor !== 'partner-account' && anchor !== 'explore-activities')) return;
     const section = document.getElementById(anchor);
+    if (section instanceof HTMLDialogElement) return;
     section?.scrollIntoView({ block: 'start', behavior: 'auto' });
     section?.focus({ preventScroll: true });
   }, [publicRoute, user, checking]);
@@ -216,6 +217,7 @@ function AuthHeader({ mode, onSwitch }: { mode: 'login' | 'register'; onSwitch: 
 }
 
 export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void | Promise<void>; onRegister: () => void }) {
+  const signInDialog = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<'password' | 'email' | 'otp'>('password');
   const [email, setEmail] = useState(demoCredentials.vendor.email);
   const [password, setPassword] = useState(demoCredentials.vendor.password);
@@ -229,6 +231,29 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+
+  useLayoutEffect(() => {
+    const dialog = signInDialog.current;
+    if (!dialog) return;
+    const syncSignInLink = () => {
+      if (window.location.hash === '#partner-account') {
+        if (!dialog.open) dialog.showModal();
+      } else if (dialog.open) dialog.close();
+    };
+    syncSignInLink();
+    window.addEventListener('hashchange', syncSignInLink);
+    return () => window.removeEventListener('hashchange', syncSignInLink);
+  }, []);
+
+  function closeSignIn() {
+    if (window.location.hash === '#partner-account') {
+      const url = new URL(window.location.href);
+      url.hash = '';
+      window.history.replaceState(window.history.state, '', url);
+    }
+    signInDialog.current?.close();
+  }
+
   const [deviceToken] = useState(() => {
     const key = 'voya_vendor_trusted_device';
     const saved = window.localStorage.getItem(key);
@@ -301,14 +326,21 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const showDemoRoleButtons = loginKinds.length > 0;
   const submitEmailFlow = (e: FormEvent) => { e.preventDefault(); if (!emailCodeSent) void requestEmailCode(); else if (!setupToken) void verifyEmailCode(); else void setPasswordAndContinue(); };
   const submitOtpFlow = (e: FormEvent) => { if (loginChallengeId) void verifyLoginCode(e); else void requestLoginCode(e); };
-  return <main className="auth-page login-page"><AuthHeader mode="login" onSwitch={onRegister} /><AuthIntroduction onRegister={onRegister} /><ActivityExplorer /><section id="partner-account" tabIndex={-1} className="register-panel login-panel auth-account-card"><div className="auth-card-heading"><h2>Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
+  return <main className="auth-page login-page"><AuthHeader mode="login" onSwitch={onRegister} /><AuthIntroduction onRegister={onRegister} onSignIn={() => signInDialog.current?.showModal()} /><ActivityExplorer />
+    <dialog ref={signInDialog} id="partner-account" className="register-panel login-panel auth-account-card auth-sign-in" aria-labelledby="partner-sign-in-title" onCancel={event => { event.preventDefault(); closeSignIn(); }}>
+      <div className="auth-sign-in-heading">
+        <div className="auth-card-heading"><h2 id="partner-sign-in-title">Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div>
+        <button type="button" className="auth-sign-in-close" aria-label="Close sign-in" onClick={closeSignIn}>
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m5 5 10 10M15 5 5 15" /></svg>
+        </button>
+      </div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
     {mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
       {showDemoRoleButtons && <div className="login-role-buttons">{loginKinds.map(([kind, label]) => <button type="button" className="btn" key={kind} onClick={() => { setEmail(demoCredentials[kind].email); setPassword(demoCredentials[kind].password); }}>{label} Login</button>)}</div>}<button type="button" className="link-button login-switch" onClick={() => { setMode('email'); setPassword(''); setError(''); setNotice(''); }}>First-time access or reset password</button><label className="field"><span>Email or mobile</span><input required type="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or mobile number" /></label><label className="field"><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button type="button" className="link-button login-switch" onClick={() => { setMode('otp'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>Log in with OTP instead</button>
       <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : 'Sign in'}</button>
       <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>
     </> : mode === 'otp' ? <><h2>{loginChallengeId ? 'Enter your sign-in code' : 'Log in with OTP'}</h2><p className="muted">{loginChallengeId ? `We sent a 6-digit code to ${email}.` : 'Sign in without a password using a one-time email code.'}</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>← Use password login</button>{!loginChallengeId ? <label className="field"><span>Email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label> : <><label className="field"><span>6-digit sign-in code</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>{demoOtp && <small className="login-demo-note">Local demo code: {demoOtp}</small>}<div className="login-resend">{resendCooldown > 0 ? <span>Resend sign-in code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void resendLoginCode()}>Resend code</button>}</div></>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : loginChallengeId ? 'Verify and sign in' : 'Send sign-in code'}</button>{!loginChallengeId && <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>}</> : <><h2>Email access</h2><p className="muted">Verify your email to create vendor access or reset your password.</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setEmailCodeSent(false); setSetupToken(''); setPassword(''); setError(''); setResendCooldown(0); }}>← Use password login</button><label className="field"><span>Email</span><input required type="email" value={email} disabled={emailCodeSent} onChange={(e) => setEmail(e.target.value)} /></label>{emailCodeSent && !setupToken && <label className="field"><span>6-digit email code</span><input required inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>}{setupToken && <label className="field"><span>{activation ? 'Create password' : 'New password'}</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /></label>}{emailCodeSent && !setupToken && <div className="login-resend">{resendCooldown > 0 ? <span>Resend code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailCode()}>Resend code</button>}</div>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : !emailCodeSent ? 'Send email code' : !setupToken ? 'Verify code' : activation ? 'Create account and continue' : 'Reset password and continue'}</button></>}
     {error && <div className="alert error">{error}</div>}{notice && <div className="alert info">{notice}</div>}{demoOtp && mode === 'email' && <small className="login-demo-note">Local demo only — the code is shown here because no email provider is configured.</small>}
-  </form></section><PartnerEntryGuide /><PartnerEntryFooter /></main>;
+  </form></dialog><PartnerEntryGuide /><PartnerEntryFooter /></main>;
 }
 
 export function Register({ onRegistered, onBack }: { onRegistered: (user: User) => void | Promise<void>; onBack: () => void }) {

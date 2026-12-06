@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from './api';
 import { Login, Register } from './App';
 
+function openPartnerSignIn() {
+  fireEvent.click(screen.getByRole('button', { name: 'Go to sign-in' }));
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
@@ -14,6 +18,7 @@ describe('vendor passwordless login flow', () => {
     window.history.replaceState({}, '', '/vendor/products');
     const login = vi.spyOn(api, 'login');
     render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
+    openPartnerSignIn();
     for (const [label, role] of [['Vendor', 'vendor'], ['Super Admin', 'super_admin'], ['Admin', 'admin'], ['Agent', 'agent']]) {
       fireEvent.click(screen.getByRole('button', { name: `${label} Login` }));
       expect(screen.getByLabelText('Email or mobile')).toHaveValue(`${role}@fixtures.invalid`);
@@ -28,28 +33,29 @@ describe('vendor passwordless login flow', () => {
 
     render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
 
-    expect(screen.getByRole('heading', { name: /Your experiences,\s*on Voya\./ })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Welcome back' })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'Create account' })[0]).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Go paragliding.' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create account' })).toBeInTheDocument();
+    openPartnerSignIn();
+    expect(screen.getByRole('dialog', { name: 'Welcome to Partner Hub' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Vendor Login' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
   });
 
-  it('lets partners explore inspiration without losing login input or submitting credentials', () => {
-    const login=vi.spyOn(api,'login');
+  it('preserves sign-in input when the popup is dismissed and reopened', () => {
+    const login = vi.spyOn(api, 'login');
     render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Email or mobile'),{target:{value:'partner@example.com'}});
-    fireEvent.change(screen.getByLabelText('Password'),{target:{value:'EnteredPassword123'}});
-    fireEvent.click(screen.getByRole('button',{name:'On the water'}));
-    expect(screen.getByRole('button',{name:'On the water'})).toHaveAttribute('aria-pressed','true');
-    expect(screen.getByRole('button',{name:'Nature trails'})).toHaveAttribute('aria-pressed','false');
-    expect(screen.getByRole('img',{name:'A traditional houseboat on the palm-lined Alleppey backwaters'})).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    openPartnerSignIn();
+    fireEvent.change(screen.getByLabelText('Email or mobile'), { target: { value: 'partner@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'EnteredPassword123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close sign-in' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    openPartnerSignIn();
     expect(screen.getByLabelText('Email or mobile')).toHaveValue('partner@example.com');
     expect(screen.getByLabelText('Password')).toHaveValue('EnteredPassword123');
     expect(login).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'Local stories'}));
-    expect(screen.getByRole('button',{name:'Local stories'})).toHaveAttribute('aria-pressed','true');
-    expect(screen.getByRole('link',{name:/Photo: Ingo Mehling/})).toHaveAttribute('href','https://commons.wikimedia.org/wiki/File:Chinese_Fishing_Nets_-_2.jpg');
   });
 
   it('sends the prototype email-or-mobile identifier to the password login API', async () => {
@@ -59,6 +65,7 @@ describe('vendor passwordless login flow', () => {
     const onLogin = vi.fn();
 
     render(<Login onLogin={onLogin} onRegister={vi.fn()} />);
+    openPartnerSignIn();
     fireEvent.change(screen.getByLabelText('Email or mobile'), { target: { value: '+91 98765 43210' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 
@@ -70,6 +77,7 @@ describe('vendor passwordless login flow', () => {
     window.history.replaceState({}, '', '/admin/products');
 
     render(<Login onLogin={vi.fn()} onRegister={vi.fn()} />);
+    openPartnerSignIn();
 
     expect(screen.getByRole('button', { name: 'Admin Login' })).toBeInTheDocument();
   });
@@ -86,6 +94,7 @@ describe('vendor passwordless login flow', () => {
     const onLogin = vi.fn();
 
     render(<Login onLogin={onLogin} onRegister={vi.fn()} />);
+    openPartnerSignIn();
     fireEvent.click(screen.getByRole('button', { name: 'Log in with OTP instead' }));
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'vendor@example.com' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send sign-in code' }));

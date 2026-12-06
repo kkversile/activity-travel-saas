@@ -38,10 +38,7 @@ export default function ActivityExplorer() {
         <img src={image} alt="" width={640} height={360} loading="lazy" decoding="async" />
         <h3>{name}</h3>
         <p>{description}</p>
-        <details>
-          <summary>See examples<span className="sr-only"> of {name.toLowerCase()}</span></summary>
-          <ul>{examples.map(example => <li key={example}>{example}</li>)}</ul>
-        </details>
+        <ul>{examples.map(example => <li key={example}>{example}</li>)}</ul>
       </article>)}
     </div>
   </section>;

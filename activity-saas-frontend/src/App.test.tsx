@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { adminPageForRole, agentCanBook, agentPageFromPath } from './App';
 import { api } from './api';
@@ -20,7 +20,8 @@ describe('account navigation', () => {
     const login = vi.spyOn(api, 'login');
     render(<App />);
 
-    expect(screen.getByRole('link', { name: 'Go to sign-in' })).toHaveAttribute('href', '#partner-account');
+    expect(screen.getByRole('button', { name: 'Go to sign-in' })).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(screen.queryByRole('dialog', { name: 'Welcome to Partner Hub' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'List your activity' }));
     expect(window.location.pathname).toBe('/register');
     expect(screen.getByRole('heading', { name: 'Become a Voya partner' })).toBeInTheDocument();
@@ -32,9 +33,10 @@ describe('account navigation', () => {
     scroll.mockClear();
     fireEvent.click(screen.getAllByRole('button', { name: 'Log in' })[0]);
     expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('dialog', { name: 'Welcome to Partner Hub' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     expect(window.location.hash).toBe('#partner-account');
-    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll).not.toHaveBeenCalled();
     expect(login).not.toHaveBeenCalled();
   });
 
@@ -46,10 +48,13 @@ describe('account navigation', () => {
     render(<App />);
 
     expect(screen.getByRole('link', { name: 'Explore Activities' })).toHaveAttribute('href', '#explore-activities');
-    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Explore activities' }));
+    const activityGuide = screen.getByRole('region', { name: 'Explore activities' });
+    expect(document.activeElement).toBe(activityGuide);
     for (const name of ['Water sports', 'Ziplining', 'Paragliding', 'Safaris']) {
       expect(screen.getByRole('heading', { name })).toBeInTheDocument();
     }
+    expect(within(activityGuide).getByText('Whitewater rafting')).toBeVisible();
+    expect(within(activityGuide).getByText('Walking safaris')).toBeVisible();
     expect(screen.getByRole('button', { name: 'List your activity' })).toBeInTheDocument();
   });
 

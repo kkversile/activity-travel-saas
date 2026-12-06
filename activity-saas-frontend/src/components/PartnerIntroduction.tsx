@@ -33,7 +33,7 @@ function playVideo(video: HTMLVideoElement) {
   });
 }
 
-export default function PartnerIntroduction({ onRegister }: { onRegister?: () => void }) {
+export default function PartnerIntroduction({ onRegister, onSignIn }: { onRegister?: () => void; onSignIn?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -87,10 +87,11 @@ export default function PartnerIntroduction({ onRegister }: { onRegister?: () =>
           </a>
           <button type="button" className="partner-hero-action partner-hero-action-secondary" onClick={onRegister}>List your activity</button>
         </>}
-        <a className={onRegister ? 'partner-hero-sign-in' : 'partner-hero-action'} href="#partner-account">
-          {onRegister ? 'Go to sign-in' : 'Go to registration'}
-          {!onRegister && <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>}
-        </a>
+        {onSignIn ? <button type="button" className="partner-hero-sign-in" aria-haspopup="dialog" aria-controls="partner-account" onClick={onSignIn}>Go to sign-in</button>
+          : <a className="partner-hero-action" href="#partner-account">
+            Go to registration
+            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>
+          </a>}
       </div>
     </div>
     <div className="partner-hero-caption">
