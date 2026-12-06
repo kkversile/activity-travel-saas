@@ -190,6 +190,12 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
   .voya-experience-ux .experience-wizard-nav { display:none; }
   .voya-experience-ux .experience-wizard-mobile-step { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
 }
+@media(max-width:380px) {
+  .auth-page .auth-header .auth-brand { gap:6px; }
+  .auth-page .auth-header .auth-wordmark { font-size:30px; }
+  .auth-page .auth-header .auth-brand-title b { font-size:14px; }
+  .auth-page .auth-brand-title small,.auth-page .auth-brand-divider { display:none; }
+}
 @media(max-width:760px) {
   .auth-page .auth-header { min-height:80px; height:auto; gap:8px; padding-block:16px; }
   .auth-page .auth-wordmark { font-size:34px; }
