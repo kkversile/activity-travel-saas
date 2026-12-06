@@ -94,6 +94,28 @@ describe('account navigation', () => {
     expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
     expect(within(activity).getByText('Whitewater rafting')).toBeVisible();
   });
+
+  it('switches the fixed header appearance as the hero passes underneath it', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    const header = screen.getByRole('link', { name: 'Voya Partner Hub home' }).closest('header')!;
+    const hero = screen.getByRole('heading', { level: 1 }).closest('section')!;
+    const bounds = vi.spyOn(hero, 'getBoundingClientRect');
+    vi.spyOn(header, 'offsetHeight', 'get').mockReturnValue(96);
+
+    bounds.mockReturnValue({ bottom: 700 } as DOMRect);
+    fireEvent.scroll(window);
+    expect(header).toHaveAttribute('data-past-hero', 'false');
+
+    bounds.mockReturnValue({ bottom: 90 } as DOMRect);
+    fireEvent.scroll(window);
+    expect(header).toHaveAttribute('data-past-hero', 'true');
+
+    bounds.mockReturnValue({ bottom: 700 } as DOMRect);
+    fireEvent.scroll(window);
+    expect(header).toHaveAttribute('data-past-hero', 'false');
+  });
 });
 
 describe('admin route authorization', () => {

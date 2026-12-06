@@ -208,7 +208,29 @@ function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () =
 }
 
 function AuthHeader({ mode, onSwitch }: { mode: 'login' | 'register'; onSwitch: () => void }) {
-  return <header className="auth-header">
+  const headerRef = useRef<HTMLElement>(null);
+  const [pastHero, setPastHero] = useState(false);
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const hero = header?.parentElement?.querySelector('.partner-hero');
+    if (!header || !hero) return;
+
+    const syncHeader = () => setPastHero(hero.getBoundingClientRect().bottom <= header.offsetHeight);
+    syncHeader();
+    window.addEventListener('scroll', syncHeader, { passive: true });
+    window.addEventListener('resize', syncHeader);
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncHeader);
+    resizeObserver?.observe(hero);
+
+    return () => {
+      window.removeEventListener('scroll', syncHeader);
+      window.removeEventListener('resize', syncHeader);
+      resizeObserver?.disconnect();
+    };
+  }, []);
+
+  return <header ref={headerRef} className="auth-header" data-past-hero={pastHero}>
     <a className="auth-brand" href={appPath("/")} aria-label="Voya Partner Hub home">
       <span className="auth-wordmark">voya<svg aria-hidden="true" viewBox="0 0 52 18"><path d="M4 14C17 14 22 6 28 4c5-2 11 1 20-3-3 8-12 13-21 11-8-2-13 0-23 2Z" /></svg></span>
       <span className="auth-brand-divider" />
