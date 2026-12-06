@@ -12,6 +12,20 @@ const footageCredits = [
   { activity: 'Wildlife', creator: 'Carmen Soler', video: 31131281 },
 ];
 
+// Change the copy at the midpoint of each dissolve in the 30 fps reel.
+const activityScenes = [
+  { endFrame: 103, title: 'Go paragliding.', description: 'See hills, valleys and coastlines from a new angle.' },
+  { endFrame: 216, title: 'Ride the rapids.', description: 'Explore water sports, from whitewater rafting to calm-water paddles.' },
+  { endFrame: 333, title: 'Zipline through the trees.', description: 'Glide above the canopy and across open valleys.' },
+  { endFrame: 428, title: 'Take the off-road route.', description: 'Explore rugged trails on an off-road adventure.' },
+  { endFrame: 582, title: 'Go on a wildlife safari.', description: 'Head out on a game drive and watch for wildlife in its natural habitat.' },
+];
+
+const registrationCopy = {
+  title: 'List your activities on Voya.',
+  description: 'Bring your experiences to travellers and manage bookings in one place.',
+};
+
 function playVideo(video: HTMLVideoElement) {
   if (!video.hasAttribute('src')) video.src = activitiesVideo;
   void video.play().catch(() => {
@@ -23,6 +37,14 @@ export default function PartnerIntroduction({ onRegister }: { onRegister?: () =>
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const [sceneIndex, setSceneIndex] = useState(0);
+  const copy = onRegister ? activityScenes[sceneIndex] : registrationCopy;
+
+  function syncScene(video: HTMLVideoElement) {
+    const frame = video.currentTime * 30;
+    const index = activityScenes.findIndex(scene => frame < scene.endFrame);
+    setSceneIndex(Math.max(0, index));
+  }
 
   useEffect(() => {
     const video = videoRef.current;
@@ -49,16 +71,22 @@ export default function PartnerIntroduction({ onRegister }: { onRegister?: () =>
     <div className="partner-hero-media" aria-hidden="true">
       <img src={activitiesPoster} alt="" fetchPriority="high" />
       <video ref={videoRef} poster={activitiesPoster} preload="none" muted loop playsInline hidden={unavailable}
-        onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} onError={() => setUnavailable(true)} />
+        onTimeUpdate={onRegister ? event => syncScene(event.currentTarget) : undefined}
+        onSeeked={onRegister ? event => syncScene(event.currentTarget) : undefined}
+        onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)}
+        onError={() => { setUnavailable(true); setSceneIndex(0); }} />
     </div>
     <div className="partner-hero-copy">
-      <h1 id="auth-hero-title">List your activities on Voya.</h1>
-      <p>From rafting and zipline tours to wildlife safaris, bring your experiences to travellers and manage bookings in one place.</p>
+      <h1 id="auth-hero-title">{copy.title}</h1>
+      <p>{copy.description}</p>
       <div className="partner-hero-actions">
-        {onRegister && <button type="button" className="partner-hero-action" onClick={onRegister}>
-          List your activity
-          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 10h11m-5-5 5 5-5 5" /></svg>
-        </button>}
+        {onRegister && <>
+          <a className="partner-hero-action partner-hero-explore" href="#explore-activities">
+            Explore Activities
+            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>
+          </a>
+          <button type="button" className="partner-hero-action partner-hero-action-secondary" onClick={onRegister}>List your activity</button>
+        </>}
         <a className={onRegister ? 'partner-hero-sign-in' : 'partner-hero-action'} href="#partner-account">
           {onRegister ? 'Go to sign-in' : 'Go to registration'}
           {!onRegister && <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>}

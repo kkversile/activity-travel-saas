@@ -37,6 +37,42 @@ describe('account navigation', () => {
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(login).not.toHaveBeenCalled();
   });
+
+  it('opens the public category guide directly and keeps the vendor action available', () => {
+    api.setToken(null);
+    window.history.replaceState({}, '', '/#explore-activities');
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    expect(screen.getByRole('link', { name: 'Explore Activities' })).toHaveAttribute('href', '#explore-activities');
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Explore activities' }));
+    for (const name of ['Water sports', 'Ziplining', 'Paragliding', 'Safaris']) {
+      expect(screen.getByRole('heading', { name })).toBeInTheDocument();
+    }
+    expect(screen.getByRole('button', { name: 'List your activity' })).toBeInTheDocument();
+  });
+
+  it('matches the hero copy to playback and restores the opening copy as the reel loops', () => {
+    api.setToken(null);
+    window.history.replaceState({}, '', '/');
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    const { container } = render(<App />);
+    const video = container.querySelector('video')!;
+    const headline = () => screen.getByRole('heading', { level: 1 });
+
+    expect(headline()).toHaveTextContent('Go paragliding.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 4 } });
+    expect(headline()).toHaveTextContent('Ride the rapids.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 8 } });
+    expect(headline()).toHaveTextContent('Zipline through the trees.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 12 } });
+    expect(headline()).toHaveTextContent('Take the off-road route.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 15 } });
+    expect(headline()).toHaveTextContent('Go on a wildlife safari.');
+    fireEvent.seeked(video, { target: { currentTime: 0 } });
+    expect(headline()).toHaveTextContent('Go paragliding.');
+  });
 });
 
 describe('admin route authorization', () => {

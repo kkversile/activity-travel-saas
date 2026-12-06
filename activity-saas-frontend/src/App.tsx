@@ -9,6 +9,7 @@ import ChangePasswordDialog from './components/ChangePasswordDialog';
 import type { AgentSearchContext, AgentSearchState } from './pages/AgentMarketplace';
 import AgentShell, { type AgentNavKey } from './layouts/AgentShell';
 import AuthIntroduction, { PartnerEntryFooter, PartnerEntryGuide } from './components/PartnerIntroduction';
+import ActivityExplorer from './components/ActivityExplorer';
 import ProductOutletPrompt from './components/ProductOutletPrompt';
 import { BEFORE_OUTLET_CHANGE } from './components/product-wizard/outletNavigation';
 import './layouts/vendor-hub.css';
@@ -69,10 +70,11 @@ export default function App() {
   useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword]);
   useLayoutEffect(() => { if (user?.role === 'VENDOR') window.scrollTo(0, 0); }, [page, user?.role]);
   useLayoutEffect(() => {
-    if (user || checking || window.location.hash !== '#partner-account') return;
-    const account = document.getElementById('partner-account');
-    account?.scrollIntoView({ block: 'start', behavior: 'auto' });
-    account?.focus({ preventScroll: true });
+    const anchor = window.location.hash.slice(1);
+    if (user || checking || (anchor !== 'partner-account' && anchor !== 'explore-activities')) return;
+    const section = document.getElementById(anchor);
+    section?.scrollIntoView({ block: 'start', behavior: 'auto' });
+    section?.focus({ preventScroll: true });
   }, [publicRoute, user, checking]);
   function navigateVendor(next: VendorPage) { setPage(next); const nextPath = appPath(vendorPaths[next]) + (activeOutletId ? `?outletId=${encodeURIComponent(activeOutletId)}` : ''); if (window.location.pathname !== nextPath) window.history.pushState({}, '', nextPath); }
   function openVendorProduct(id: string) { const path = appPath(`/vendor/products/${encodeURIComponent(id)}/edit`) + (activeOutletId ? `?outletId=${encodeURIComponent(activeOutletId)}` : ''); window.history.pushState({}, '', path); setPage('edit-product'); }
@@ -299,7 +301,7 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const showDemoRoleButtons = loginKinds.length > 0;
   const submitEmailFlow = (e: FormEvent) => { e.preventDefault(); if (!emailCodeSent) void requestEmailCode(); else if (!setupToken) void verifyEmailCode(); else void setPasswordAndContinue(); };
   const submitOtpFlow = (e: FormEvent) => { if (loginChallengeId) void verifyLoginCode(e); else void requestLoginCode(e); };
-  return <main className="auth-page login-page"><AuthHeader mode="login" onSwitch={onRegister} /><AuthIntroduction onRegister={onRegister} /><section id="partner-account" tabIndex={-1} className="register-panel login-panel auth-account-card"><div className="auth-card-heading"><h2>Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
+  return <main className="auth-page login-page"><AuthHeader mode="login" onSwitch={onRegister} /><AuthIntroduction onRegister={onRegister} /><ActivityExplorer /><section id="partner-account" tabIndex={-1} className="register-panel login-panel auth-account-card"><div className="auth-card-heading"><h2>Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
     {mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
       {showDemoRoleButtons && <div className="login-role-buttons">{loginKinds.map(([kind, label]) => <button type="button" className="btn" key={kind} onClick={() => { setEmail(demoCredentials[kind].email); setPassword(demoCredentials[kind].password); }}>{label} Login</button>)}</div>}<button type="button" className="link-button login-switch" onClick={() => { setMode('email'); setPassword(''); setError(''); setNotice(''); }}>First-time access or reset password</button><label className="field"><span>Email or mobile</span><input required type="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or mobile number" /></label><label className="field"><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button type="button" className="link-button login-switch" onClick={() => { setMode('otp'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>Log in with OTP instead</button>
       <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : 'Sign in'}</button>
