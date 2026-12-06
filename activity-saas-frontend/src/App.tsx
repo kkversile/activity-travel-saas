@@ -207,7 +207,7 @@ function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () =
   return <AgentShell user={user} activeKey={page} canFinance={canFinance} onNavigate={navigate} onSignOut={logout} onChangePassword={onChangePassword}><Suspense fallback={<Loading />}>{content}</Suspense></AgentShell>;
 }
 
-function AuthHeader({ mode, onSwitch }: { mode: 'login' | 'register'; onSwitch: () => void }) {
+function AuthHeader({ mode, onSwitch, onSignIn }: { mode: 'login' | 'register'; onSwitch: () => void; onSignIn?: () => void }) {
   const headerRef = useRef<HTMLElement>(null);
   const [pastHero, setPastHero] = useState(false);
 
@@ -236,7 +236,11 @@ function AuthHeader({ mode, onSwitch }: { mode: 'login' | 'register'; onSwitch: 
       <span className="auth-brand-divider" />
       <span className="auth-brand-title"><b>Partner Hub</b><small>Tours &amp; Attractions</small></span>
     </a>
-    <div className="auth-header-action"><span>{mode === 'register' ? 'Already a partner?' : 'New to Voya?'}</span><button type="button" onClick={onSwitch}>{mode === 'register' ? 'Log in' : 'Create account'}</button></div>
+    <div className="auth-header-action">
+      {mode === 'register' && <span>Already a partner?</span>}
+      {onSignIn && <button type="button" className="auth-header-sign-in" aria-haspopup="dialog" aria-controls="partner-account" onClick={onSignIn}>Log in</button>}
+      <button type="button" onClick={onSwitch}>{mode === 'register' ? 'Log in' : 'Create account'}</button>
+    </div>
   </header>;
 }
 
@@ -268,6 +272,11 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
     window.addEventListener('hashchange', syncSignInLink);
     return () => window.removeEventListener('hashchange', syncSignInLink);
   }, []);
+
+  function openSignIn() {
+    const dialog = signInDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }
 
   function closeSignIn() {
     if (window.location.hash === '#partner-account') {
@@ -351,8 +360,8 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const submitEmailFlow = (e: FormEvent) => { e.preventDefault(); if (!emailCodeSent) void requestEmailCode(); else if (!setupToken) void verifyEmailCode(); else void setPasswordAndContinue(); };
   const submitOtpFlow = (e: FormEvent) => { if (loginChallengeId) void verifyLoginCode(e); else void requestLoginCode(e); };
   return <main className="auth-page login-page">
-    <AuthHeader mode="login" onSwitch={onRegister} />
-    <AuthIntroduction onRegister={onRegister} onSignIn={() => signInDialog.current?.showModal()} />
+    <AuthHeader mode="login" onSwitch={onRegister} onSignIn={openSignIn} />
+    <AuthIntroduction onRegister={onRegister} onSignIn={openSignIn} />
     <ActivityExplorer />
     <PartnerExperienceRibbon />
     <FeaturedExperiences />

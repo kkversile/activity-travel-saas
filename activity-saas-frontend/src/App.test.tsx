@@ -116,6 +116,26 @@ describe('account navigation', () => {
     fireEvent.scroll(window);
     expect(header).toHaveAttribute('data-past-hero', 'false');
   });
+
+  it('opens the shared sign-in dialog from the header without changing the activity link', () => {
+    window.history.replaceState({}, '', '/#activity-safaris');
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    const header = within(screen.getByRole('link', { name: 'Voya Partner Hub home' }).closest('header')!);
+    const login = header.getByRole('button', { name: 'Log in' });
+    expect(login).toHaveAttribute('aria-controls', 'partner-account');
+    expect(header.getByRole('button', { name: 'Create account' })).toBeVisible();
+    fireEvent.click(login);
+
+    const popup = screen.getByRole('dialog', { name: 'Welcome to Partner Hub' });
+    expect(within(popup).getByRole('button', { name: 'Log in with OTP instead' })).toBeVisible();
+    expect(window.location.hash).toBe('#activity-safaris');
+    fireEvent.click(within(popup).getByRole('button', { name: 'Close sign-in' }));
+    expect(popup).not.toBeVisible();
+    expect(window.location.hash).toBe('#activity-safaris');
+  });
 });
 
 describe('admin route authorization', () => {
