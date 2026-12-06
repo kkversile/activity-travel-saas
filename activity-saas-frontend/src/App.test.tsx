@@ -12,29 +12,29 @@ describe('account navigation', () => {
     api.setToken(null); window.history.replaceState({}, '', '/');
   });
 
-  it.each([true, false])('takes mobile account links directly to the form while preserving desktop navigation (%s)', mobile => {
+  it('takes account links directly to the form on either route', () => {
     api.setToken(null); window.history.replaceState({}, '', '/');
     const scroll = vi.fn(); HTMLElement.prototype.scrollIntoView = scroll;
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: mobile })));
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
     vi.spyOn(api, 'request').mockResolvedValue({ items: [] } as never);
     const login = vi.spyOn(api, 'login');
     render(<App />);
 
+    expect(screen.getByRole('link', { name: 'Go to sign-in' })).toHaveAttribute('href', '#partner-account');
     fireEvent.click(screen.getAllByRole('button', { name: 'Create account' })[0]);
     expect(window.location.pathname).toBe('/register');
     expect(screen.getByRole('heading', { name: 'Become a Voya partner' })).toBeInTheDocument();
-    expect(window.location.hash).toBe(mobile ? '#partner-account' : '');
-    if (mobile) {
-      expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
-      expect(document.activeElement).toBe(document.getElementById('partner-account'));
-    } else expect(scroll).not.toHaveBeenCalled();
+    expect(screen.getByRole('link', { name: 'Go to registration' })).toHaveAttribute('href', '#partner-account');
+    expect(window.location.hash).toBe('#partner-account');
+    expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
+    expect(document.activeElement).toBe(document.getElementById('partner-account'));
 
     scroll.mockClear();
     fireEvent.click(screen.getAllByRole('button', { name: 'Log in' })[0]);
     expect(window.location.pathname).toBe('/');
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
-    expect(window.location.hash).toBe(mobile ? '#partner-account' : '');
-    expect(scroll).toHaveBeenCalledTimes(mobile ? 1 : 0);
+    expect(window.location.hash).toBe('#partner-account');
+    expect(scroll).toHaveBeenCalledTimes(1);
     expect(login).not.toHaveBeenCalled();
   });
 });

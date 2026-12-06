@@ -1,31 +1,64 @@
-import { useState } from 'react';
-import munnar from '../assets/partner-experiences/munnar-jpg.jpg';
-import alleppey from '../assets/partner-experiences/alleppey-jpg.jpg';
-import kochi from '../assets/partner-experiences/kochi-jpg.jpg';
-import coast from '../assets/voya-partner-hero.webp';
+import { useEffect, useRef, useState } from 'react';
+import munnarVideo from '../assets/partner-experiences/munnar-hero.mp4';
+import munnarPoster from '../assets/partner-experiences/munnar-hero-poster.webp';
 import PartnerExperienceRibbon from './PartnerExperienceRibbon';
 
-const scenes = [
-  { name: 'Nature trails', place: 'Munnar, Kerala', detail: 'The places you know. The stories only you can tell.', image: munnar, alt: 'Tea-covered hills and a hillside village in Munnar', credit: 'Ingo Mehling · CC BY-SA 4.0', source: 'https://commons.wikimedia.org/wiki/File:Munnar_-_Tea_Plantations.jpg', license: 'https://creativecommons.org/licenses/by-sa/4.0/' },
-  { name: 'On the water', place: 'Alleppey, Kerala', detail: 'Turn a day on the water into a lasting memory.', image: alleppey, alt: 'A traditional houseboat on the palm-lined Alleppey backwaters', credit: 'Paul Arps · CC BY 2.0', source: 'https://commons.wikimedia.org/wiki/File:Houseboat_on_Alleppey_backwaters_(Kerala,_India_2023)_(52703799562).jpg', license: 'https://creativecommons.org/licenses/by/2.0/' },
-  { name: 'Local stories', place: 'Fort Kochi, Kerala', detail: 'Help travellers see your home through a local’s eyes.', image: kochi, alt: 'Traditional fishing nets along the waterfront at Fort Kochi', credit: 'Ingo Mehling · CC BY-SA 4.0', source: 'https://commons.wikimedia.org/wiki/File:Chinese_Fishing_Nets_-_2.jpg', license: 'https://creativecommons.org/licenses/by-sa/4.0/' },
-  { name: 'Coastal days', place: 'Coastal inspiration', detail: 'Make space for discovery, from shore to shore.', image: coast, alt: 'A long-tail boat on turquoise water between limestone islands' },
-];
+function playVideo(video: HTMLVideoElement) {
+  if (!video.hasAttribute('src')) video.src = munnarVideo;
+  void video.play().catch(() => {
+    // The poster and play control stay available if autoplay is blocked.
+  });
+}
 
-export default function PartnerIntroduction() {
-  const [selected, setSelected] = useState(0);
-  const scene = scenes[selected];
-  return <section className="auth-introduction partner-story" aria-labelledby="auth-hero-title">
-    <div className="partner-story-copy"><h1 id="auth-hero-title">Your experiences,<br />on Voya.</h1><p>Bring your tours, tickets and local experiences to travellers. One partner workspace, from your first listing to your next booking.</p></div>
-    <figure className="partner-story-photo">
-      <img key={scene.image} src={scene.image} alt={scene.alt} width={1280} height={745} fetchPriority="high" decoding="async" />
-      <figcaption aria-live="polite"><b>{scene.place}</b><span>{scene.detail}</span></figcaption>
-    </figure>
-    <div className="partner-story-choices" role="group" aria-label="Experience inspiration">
-      {scenes.map((item, index) => <button type="button" key={item.name} aria-pressed={selected === index} onClick={() => setSelected(index)}><img src={item.image} alt="" loading="lazy" width={80} height={58} /><span>{item.name}</span></button>)}
+export default function PartnerIntroduction({ mode }: { mode: 'login' | 'register' }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || typeof window.matchMedia !== 'function') return;
+
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (!motionPreference.matches) playVideo(video);
+
+    const respectReducedMotion = (event: MediaQueryListEvent) => {
+      if (event.matches && video.hasAttribute('src')) video.pause();
+    };
+    motionPreference.addEventListener?.('change', respectReducedMotion);
+    return () => motionPreference.removeEventListener?.('change', respectReducedMotion);
+  }, []);
+
+  function togglePlayback() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) playVideo(video);
+    else video.pause();
+  }
+
+  return <section className="partner-hero" aria-labelledby="auth-hero-title">
+    <div className="partner-hero-media" aria-hidden="true">
+      <img src={munnarPoster} alt="" fetchPriority="high" />
+      <video ref={videoRef} poster={munnarPoster} preload="none" muted loop playsInline hidden={unavailable}
+        onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} onError={() => setUnavailable(true)} />
     </div>
-    <p className="partner-story-note">Built for the people behind the experience.</p>
-    {scene.source && <small className="partner-photo-credit"><a href={scene.source} target="_blank" rel="noreferrer">Photo: {scene.credit}</a> · <a href={scene.license} target="_blank" rel="noreferrer">Licence</a></small>}
+    <div className="partner-hero-copy">
+      <h1 id="auth-hero-title">Your experiences,<br />on Voya.</h1>
+      <p>Bring your tours, tickets and local experiences to travellers. One partner workspace, from your first listing to your next booking.</p>
+      <a className="partner-hero-action" href="#partner-account">
+        {mode === 'login' ? 'Go to sign-in' : 'Go to registration'}
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>
+      </a>
+    </div>
+    <div className="partner-hero-caption">
+      <div><span>Munnar, Kerala</span><a href="https://www.keralatourism.org/royaltyfreevideos/" target="_blank" rel="noreferrer">Footage by Kerala Tourism</a></div>
+      {!unavailable && <button type="button" className="partner-hero-playback" onClick={togglePlayback}
+        aria-label={playing ? 'Pause background video' : 'Play background video'}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+          {playing ? <path d="M8 5h3v14H8zm5 0h3v14h-3z" /> : <path d="M9 5v14l11-7z" />}
+        </svg>
+      </button>}
+    </div>
   </section>;
 }
 

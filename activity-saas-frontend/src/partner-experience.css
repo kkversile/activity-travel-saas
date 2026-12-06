@@ -1,43 +1,57 @@
-/* Voya's partner journey. All colours resolve from the existing admin theme.
-   Desktop auth: two equal columns + 64px gap inside a 1280px frame.
+/* Voya's partner journey.
    Builder: 200px navigation + flexible editor (+ 264px optional preview). */
 .auth-page {
-  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); column-gap:clamp(32px,5vw,72px);
-  align-items:start; max-width:1440px; margin:0 auto; padding:0 48px 0;
+  --auth-gutter:max(clamp(20px,5.8vw,96px),calc((100% - 1344px) / 2));
+  --auth-hero-ink:#fffdf5;
+  display:grid; grid-template-columns:minmax(0,1fr); align-items:start; justify-items:center;
+  gap:0; max-width:none; margin:0; padding:0;
   background:var(--voya-page); color:var(--voya-page-text); font-family:inherit;
 }
 body:has(.auth-page) { background:var(--voya-page); }
-.auth-page .auth-header { grid-column:1/-1; width:100%; min-height:104px; margin-bottom:32px; border-bottom:0; }
-.auth-page .auth-brand { color:var(--voya-page-text); }
-.auth-page .auth-wordmark { font-size:43px; }
+.auth-page .auth-header { grid-area:1/1; z-index:1; width:100%; min-height:96px; padding-inline:var(--auth-gutter); margin:0; border-bottom:0; }
+.auth-page .auth-brand,.auth-page .auth-brand-title small,.auth-page .auth-header-action { color:var(--auth-hero-ink); }
+.auth-page .auth-brand-divider { background:#fffc; }
+.auth-page .auth-wordmark { color:inherit; font-size:43px; }
 .auth-page .auth-brand-title b { font-size:20px; }
 .auth-page .auth-brand-title small { font-size:13px; }
-.auth-page .auth-header-action { color:var(--voya-page-muted); font-size:14px; }
-.auth-page .auth-header-action button { min-height:44px; border:1px solid var(--voya-control); border-radius:8px; font-size:14px; background:var(--voya-surface); color:var(--voya-surface-text); transform:none; }
+.auth-page .auth-header-action { font-size:14px; }
+.auth-page .auth-header-action button { min-height:44px; border:1px solid #fffc; border-radius:8px; font-size:14px; background:#101b15a8; color:var(--auth-hero-ink); transform:none; }
+.auth-page .auth-header-action button:hover { background:var(--auth-hero-ink); color:#14251b; }
 .partner-product-outlet-prompt { max-width:640px; padding:24px; border:1px solid var(--voya-border); border-radius:12px; background:var(--voya-surface); color:var(--voya-surface-text); }
 .partner-product-outlet-prompt h1 { margin:0 0 12px; font-size:24px; }
 .partner-product-outlet-prompt p { line-height:1.6; }
 .partner-product-outlet-prompt .field { margin:20px 0; }
 .partner-product-outlet-prompt select { width:100%; min-height:44px; }
 .partner-product-outlet-prompt .btn { min-height:44px; white-space:normal; }
-.auth-page .partner-story { grid-column:1; grid-row:2; position:sticky; top:24px; margin:0; width:100%; }
-.partner-story-copy h1 { font-size:clamp(36px,4vw,56px); line-height:1.03; letter-spacing:-.045em; margin:0; font-weight:650; color:var(--voya-page-text); }
-.partner-story-copy>p { max-width:45ch; margin:20px 0 28px; font-size:17px; line-height:1.6; color:var(--voya-page-muted); }
-.partner-story-photo { margin:0; }
-.partner-story-photo>img { width:100%; height:clamp(240px,24vw,340px); display:block; object-fit:cover; border-radius:12px; animation:voya-photo-in .25s ease; }
-.partner-story-photo figcaption { padding:16px 0; display:grid; gap:5px; min-height:76px; }
-.partner-story-photo figcaption b { color:var(--voya-page-text); font-size:16px; }
-.partner-story-photo figcaption span { color:var(--voya-page-muted); font-size:14px; line-height:1.5; }
-.partner-story-choices { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
-.partner-story-choices button { padding:0 0 8px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--voya-page-muted); cursor:pointer; text-align:left; font:inherit; min-width:0; }
-.partner-story-choices button img { width:100%; height:54px; display:block; object-fit:cover; border-radius:6px; margin-bottom:8px; opacity:.7; transition:opacity .18s ease; }
-.partner-story-choices button span { display:block; font-size:12px; line-height:1.5; }
-.partner-story-choices button[aria-pressed=true] { border-color:var(--voya-primary); color:var(--voya-page-text); }
-.partner-story-choices button[aria-pressed=true] img,.partner-story-choices button:hover img { opacity:1; }
-.partner-story-note { font-size:14px; margin:18px 0 5px; color:var(--voya-page-muted); }
-.partner-photo-credit { font-size:11px; line-height:1.5; color:var(--voya-page-muted); }
-.partner-photo-credit a { color:inherit; text-decoration:underline; text-underline-offset:3px; }
-.auth-page .auth-account-card { grid-column:2; grid-row:2; width:100%; max-width:600px; margin:0; padding:28px 32px; border:1px solid var(--voya-border); border-radius:12px; background:var(--voya-surface); box-shadow:none; }
+.partner-hero {
+  grid-area:1/1; isolation:isolate; position:relative; width:100%;
+  display:grid; grid-template-rows:1fr auto; gap:24px;
+  min-height:clamp(590px,83svh,900px); padding:clamp(135px,19svh,210px) var(--auth-gutter) 28px;
+  background:#14251b; color:var(--auth-hero-ink);
+}
+.partner-hero-media,.partner-hero-media :is(img,video),.partner-hero-media::after { position:absolute; inset:0; width:100%; height:100%; }
+.partner-hero-media { z-index:-1; }
+.partner-hero-media :is(img,video) { display:block; object-fit:cover; object-position:50% 60%; }
+.partner-hero-media video[hidden] { display:none; }
+.partner-hero-media::after {
+  content:'';
+  background:linear-gradient(180deg,#0a180fac,transparent 31%,transparent 70%,#0a180fd9),
+    linear-gradient(90deg,#0a180fc2,#0a180f60 55%,#0a180f08);
+}
+.partner-hero-copy { align-self:center; max-width:960px; }
+.partner-hero-copy h1 { margin:0; color:inherit; font-size:clamp(48px,5.9vw,96px); line-height:.98; font-weight:680; letter-spacing:-.06em; }
+.partner-hero-copy p { max-width:45ch; margin:24px 0 28px; font-size:clamp(16px,1.5vw,20px); font-weight:500; line-height:1.55; }
+.partner-hero-action { display:inline-flex; align-items:center; gap:18px; min-height:48px; padding:10px 17px; border-radius:8px; background:var(--auth-hero-ink); color:#14251b; font-weight:700; text-decoration:none; }
+.partner-hero-action:hover { background:#e1ebda; }
+.partner-hero-action svg { width:20px; height:20px; }
+.partner-hero-caption { display:flex; align-items:center; justify-self:end; gap:16px; }
+.partner-hero-caption div { display:grid; text-align:right; gap:2px; }
+.partner-hero-caption span { font-size:15px; font-weight:700; }
+.partner-hero-caption a { color:inherit; font-size:12px; text-decoration:underline; text-underline-offset:3px; }
+.partner-hero-playback { display:grid; place-items:center; width:46px; height:46px; padding:0; cursor:pointer; border:1px solid #fffc; border-radius:50%; background:#101b15a8; color:inherit; }
+.partner-hero-playback:hover { background:var(--auth-hero-ink); color:#14251b; }
+.partner-hero-playback svg { width:24px; height:24px; }
+.auth-page .auth-account-card { grid-row:2; width:min(calc(100% - 2 * var(--auth-gutter)),600px); margin:48px 0 0; padding:28px 32px; border:1px solid var(--voya-border); border-radius:12px; background:var(--voya-surface); box-shadow:none; scroll-margin-block-start:24px; }
 .auth-page .auth-account-card .auth-card-heading h2 { font-size:26px; font-weight:650; letter-spacing:-.025em; }
 .auth-page .auth-account-card .auth-card-heading p { font-size:15px; margin:10px 0 24px; line-height:1.55; }
 .auth-page .auth-account-card .register-tabs { gap:8px; border-radius:0; margin-bottom:24px; }
@@ -56,7 +70,7 @@ body:has(.auth-page) { background:var(--voya-page); }
 /* The theme's selected colours remain exact; only the action treatment is flat. */
 html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell) :is(.btn.primary,.btn.accent,.register-tabs .active) { background:var(--voya-primary)!important; border-color:var(--voya-primary)!important; color:var(--voya-primary-text)!important; box-shadow:none; }
 html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell) :is(.btn.primary,.btn.accent)::after { background-image:none!important; }
-.partner-entry-guide { grid-column:1/-1; justify-self:stretch; width:100%; max-width:100%; min-width:0; margin:84px 0 0; padding:48px 0 0; color:var(--voya-page-text); }
+.partner-entry-guide { width:calc(100% - 2 * var(--auth-gutter)); min-width:0; margin:84px 0 0; padding:48px 0 0; color:var(--voya-page-text); }
 .partner-entry-guide>div:first-child { max-width:680px; }
 .partner-entry-guide h2 { font-size:clamp(25px,3vw,36px); line-height:1.15; letter-spacing:-.03em; font-weight:600; margin:0 0 14px; }
 .partner-entry-guide p { color:var(--voya-page-muted); line-height:1.65; }
@@ -68,7 +82,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .partner-entry-faq details { padding:16px 0; }
 .partner-entry-faq summary { cursor:pointer; min-height:32px; font-size:16px; font-weight:600; }
 .partner-entry-faq p { margin:8px 0 0; max-width:70ch; }
-.partner-entry-footer { grid-column:1/-1; justify-self:stretch; width:100%; margin-top:44px; padding:24px 0 32px; display:flex; justify-content:space-between; gap:24px; color:var(--voya-page-muted); font-size:13px; }
+.partner-entry-footer { width:calc(100% - 2 * var(--auth-gutter)); margin-top:44px; padding:24px 0 32px; display:flex; justify-content:space-between; gap:24px; color:var(--voya-page-muted); font-size:13px; }
 .partner-entry-footer b { color:var(--voya-page-text); font-size:16px; }
 .partner-entry-footer a { color:var(--voya-page-text); font-weight:600; text-decoration:underline; text-underline-offset:3px; }
 /* Verification: quiet navigation, one document-like working surface. */
@@ -169,11 +183,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
   .listing-preview-heading { border-bottom:1px solid var(--voya-border); }
 }
 @media(max-width:1100px) {
-  .auth-page { padding:0 28px; column-gap:32px; }
   .auth-page .auth-account-card { padding:24px; }
-  .partner-story-copy h1 { font-size:42px; }
-  .partner-story-choices { gap:6px; }
-  .partner-story-choices button span { font-size:11px; }
   .partner-onboarding-shell .onboarding-layout { grid-template-columns:1fr; grid-template-areas:'guide' 'work'; }
   .partner-onboarding-shell .onboarding-stepper { display:none; }
   .voya-experience-ux .experience-wizard,.voya-experience-ux .experience-wizard.has-listing-preview { grid-template-columns:1fr; grid-template-areas:'preview' 'work'; }
@@ -181,29 +191,24 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
   .voya-experience-ux .experience-wizard-mobile-step { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
 }
 @media(max-width:760px) {
-  .auth-page { grid-template-columns:minmax(0,1fr); padding:0 20px; }
-  .auth-page .auth-header { min-height:80px; margin-bottom:20px; }
+  .auth-page .auth-header { min-height:80px; height:auto; gap:8px; padding-block:16px; }
   .auth-page .auth-wordmark { font-size:34px; }
   .auth-page .auth-brand-title b { font-size:16px; }
   .auth-page .auth-brand-title small { font-size:12px; }
   .auth-page .auth-header-action>span { display:none; }
-  .auth-page .auth-header { height:auto; flex-wrap:wrap; gap:12px; padding:16px 0; }
-  .auth-page .auth-brand { min-width:0; max-width:100%; }
+  .auth-page .auth-brand { min-width:0; gap:8px; }
   .auth-page .auth-header-action { min-width:0; max-width:100%; margin-left:auto; }
-  .auth-page .auth-header-action button { max-width:100%; white-space:normal; }
-  .auth-page .partner-story { position:static; grid-column:1; grid-row:2; }
-  .partner-story-copy h1 { font-size:38px; }
-  .partner-story-copy>p { margin:16px 0 20px; font-size:16px; }
-  .partner-story-photo>img { height:210px; }
-  .partner-story-choices button img { height:46px; }
-  .partner-story-note { margin-top:12px; }
-  .partner-photo-credit { display:block; margin-bottom:4px; }
-  .auth-page .auth-account-card { grid-column:1; grid-row:4; margin-top:28px; max-width:none; padding:24px 20px; scroll-margin-top:20px; }
+  .auth-page .auth-header-action button { min-width:0; padding-inline:11px; font-size:13px; white-space:nowrap; }
+  .partner-hero { min-height:clamp(485px,74svh,660px); padding-block:120px 20px; gap:20px; }
+  .partner-hero-copy h1 { font-size:clamp(32px,10.5vw,65px); }
+  .partner-hero-copy p { margin:18px 0 22px; }
+  .partner-hero-caption { gap:12px; }
+  .auth-page .auth-account-card { margin-top:28px; padding:24px 20px; }
   .auth-page .auth-account-card .register-grid { grid-template-columns:1fr; }
-  .partner-entry-guide { grid-row:3; margin-top:32px; padding-top:24px; }
+  .partner-entry-guide { margin-top:32px; padding-top:24px; }
   .partner-entry-journey { grid-template-columns:1fr; gap:24px; margin:28px 0; }
   .partner-entry-faq summary { font-size:15px; }
-  .partner-entry-footer { grid-row:5; flex-direction:column; gap:8px; }
+  .partner-entry-footer { flex-direction:column; gap:8px; }
   .partner-onboarding-shell .onboarding-heading h1,.partner-product-builder-shell .partner-product-builder-header h1 { font-size:24px; }
   .partner-onboarding-shell .onboarding-card { padding:20px; }
   .partner-onboarding-shell .onboarding-footer { margin:0; padding:12px 16px; }
