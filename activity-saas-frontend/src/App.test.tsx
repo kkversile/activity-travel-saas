@@ -21,7 +21,7 @@ describe('account navigation', () => {
     render(<App />);
 
     expect(screen.getByRole('link', { name: 'Go to sign-in' })).toHaveAttribute('href', '#partner-account');
-    fireEvent.click(screen.getAllByRole('button', { name: 'Create account' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'List your activity' }));
     expect(window.location.pathname).toBe('/register');
     expect(screen.getByRole('heading', { name: 'Become a Voya partner' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Go to registration' })).toHaveAttribute('href', '#partner-account');

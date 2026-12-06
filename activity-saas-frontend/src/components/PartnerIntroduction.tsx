@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import munnarVideo from '../assets/partner-experiences/munnar-hero.mp4';
-import munnarPoster from '../assets/partner-experiences/munnar-hero-poster.webp';
+import activitiesVideo from '../assets/partner-experiences/activities-hero.mp4';
+import activitiesPoster from '../assets/partner-experiences/activities-hero-poster.webp';
 import PartnerExperienceRibbon from './PartnerExperienceRibbon';
 
+const footageCredits = [
+  { activity: 'Paragliding', creator: 'Luiz Valerio Trindade', video: 6876450 },
+  { activity: 'Whitewater rafting', creator: 'Ankit Pathak', video: 35763312 },
+  { activity: 'Ziplining', creator: 'Yeşim Çolak', video: 33131431 },
+  { activity: 'Off-road driving', creator: '23 Audiovisual', video: 35790882 },
+  { activity: 'Safari drive', creator: 'Zenia Diamond', video: 29809785 },
+  { activity: 'Wildlife', creator: 'Carmen Soler', video: 31131281 },
+];
+
 function playVideo(video: HTMLVideoElement) {
-  if (!video.hasAttribute('src')) video.src = munnarVideo;
+  if (!video.hasAttribute('src')) video.src = activitiesVideo;
   void video.play().catch(() => {
     // The poster and play control stay available if autoplay is blocked.
   });
 }
 
-export default function PartnerIntroduction({ mode }: { mode: 'login' | 'register' }) {
+export default function PartnerIntroduction({ onRegister }: { onRegister?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -38,20 +47,25 @@ export default function PartnerIntroduction({ mode }: { mode: 'login' | 'registe
 
   return <section className="partner-hero" aria-labelledby="auth-hero-title">
     <div className="partner-hero-media" aria-hidden="true">
-      <img src={munnarPoster} alt="" fetchPriority="high" />
-      <video ref={videoRef} poster={munnarPoster} preload="none" muted loop playsInline hidden={unavailable}
+      <img src={activitiesPoster} alt="" fetchPriority="high" />
+      <video ref={videoRef} poster={activitiesPoster} preload="none" muted loop playsInline hidden={unavailable}
         onPlaying={() => setPlaying(true)} onPause={() => setPlaying(false)} onError={() => setUnavailable(true)} />
     </div>
     <div className="partner-hero-copy">
-      <h1 id="auth-hero-title">Your experiences, on Voya.</h1>
-      <p>Bring your tours, tickets and local experiences to travellers. One partner workspace, from your first listing to your next booking.</p>
-      <a className="partner-hero-action" href="#partner-account">
-        {mode === 'login' ? 'Go to sign-in' : 'Go to registration'}
-        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>
-      </a>
+      <h1 id="auth-hero-title">List your activities on Voya.</h1>
+      <p>From rafting and zipline tours to wildlife safaris, bring your experiences to travellers and manage bookings in one place.</p>
+      <div className="partner-hero-actions">
+        {onRegister && <button type="button" className="partner-hero-action" onClick={onRegister}>
+          List your activity
+          <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 10h11m-5-5 5 5-5 5" /></svg>
+        </button>}
+        <a className={onRegister ? 'partner-hero-sign-in' : 'partner-hero-action'} href="#partner-account">
+          {onRegister ? 'Go to sign-in' : 'Go to registration'}
+          {!onRegister && <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M10 4v11m-5-5 5 5 5-5" /></svg>}
+        </a>
+      </div>
     </div>
     <div className="partner-hero-caption">
-      <div><span>Munnar, Kerala</span><a href="https://www.pexels.com/@shootsaga/" target="_blank" rel="noreferrer">Footage by Anil Sharma</a></div>
       {!unavailable && <button type="button" className="partner-hero-playback" onClick={togglePlayback}
         aria-label={playing ? 'Pause background video' : 'Play background video'}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
@@ -79,6 +93,12 @@ export function PartnerEntryFooter() {
   return <footer className="partner-entry-footer">
     <b>Voya Partner Hub</b>
     <span>Your experiences. Your local expertise.</span>
+    <details className="partner-footage-credits">
+      <summary>Footage credits</summary>
+      <ul>{footageCredits.map(({ activity, creator, video }) => <li key={video}>
+        <a href={`https://www.pexels.com/video/${video}/`} target="_blank" rel="noreferrer">{activity}</a> by {creator}
+      </li>)}</ul>
+    </details>
     <a href="https://dhisoft.in/case-studies/voya-vendor-platform">Built by DHISOFT</a>
   </footer>;
 }
