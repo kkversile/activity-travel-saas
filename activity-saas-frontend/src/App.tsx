@@ -10,6 +10,8 @@ import type { AgentSearchContext, AgentSearchState } from './pages/AgentMarketpl
 import AgentShell, { type AgentNavKey } from './layouts/AgentShell';
 import AuthIntroduction, { PartnerEntryFooter, PartnerEntryGuide } from './components/PartnerIntroduction';
 import ActivityExplorer from './components/ActivityExplorer';
+import FeaturedExperiences from './components/FeaturedExperiences';
+import PartnerExperienceRibbon from './components/PartnerExperienceRibbon';
 import ProductOutletPrompt from './components/ProductOutletPrompt';
 import { BEFORE_OUTLET_CHANGE } from './components/product-wizard/outletNavigation';
 import './layouts/vendor-hub.css';
@@ -326,7 +328,12 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const showDemoRoleButtons = loginKinds.length > 0;
   const submitEmailFlow = (e: FormEvent) => { e.preventDefault(); if (!emailCodeSent) void requestEmailCode(); else if (!setupToken) void verifyEmailCode(); else void setPasswordAndContinue(); };
   const submitOtpFlow = (e: FormEvent) => { if (loginChallengeId) void verifyLoginCode(e); else void requestLoginCode(e); };
-  return <main className="auth-page login-page"><AuthHeader mode="login" onSwitch={onRegister} /><AuthIntroduction onRegister={onRegister} onSignIn={() => signInDialog.current?.showModal()} /><ActivityExplorer />
+  return <main className="auth-page login-page">
+    <AuthHeader mode="login" onSwitch={onRegister} />
+    <AuthIntroduction onRegister={onRegister} onSignIn={() => signInDialog.current?.showModal()} />
+    <PartnerExperienceRibbon />
+    <FeaturedExperiences />
+    <ActivityExplorer />
     <dialog ref={signInDialog} id="partner-account" className="register-panel login-panel auth-account-card auth-sign-in" aria-labelledby="partner-sign-in-title" onCancel={event => { event.preventDefault(); closeSignIn(); }}>
       <div className="auth-sign-in-heading">
         <div className="auth-card-heading"><h2 id="partner-sign-in-title">Welcome to Partner Hub</h2><p>Sign in to manage your tours, tickets and bookings.</p></div>
@@ -340,7 +347,7 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
       <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>
     </> : mode === 'otp' ? <><h2>{loginChallengeId ? 'Enter your sign-in code' : 'Log in with OTP'}</h2><p className="muted">{loginChallengeId ? `We sent a 6-digit code to ${email}.` : 'Sign in without a password using a one-time email code.'}</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>← Use password login</button>{!loginChallengeId ? <label className="field"><span>Email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label> : <><label className="field"><span>6-digit sign-in code</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>{demoOtp && <small className="login-demo-note">Local demo code: {demoOtp}</small>}<div className="login-resend">{resendCooldown > 0 ? <span>Resend sign-in code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void resendLoginCode()}>Resend code</button>}</div></>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : loginChallengeId ? 'Verify and sign in' : 'Send sign-in code'}</button>{!loginChallengeId && <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>}</> : <><h2>Email access</h2><p className="muted">Verify your email to create vendor access or reset your password.</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setEmailCodeSent(false); setSetupToken(''); setPassword(''); setError(''); setResendCooldown(0); }}>← Use password login</button><label className="field"><span>Email</span><input required type="email" value={email} disabled={emailCodeSent} onChange={(e) => setEmail(e.target.value)} /></label>{emailCodeSent && !setupToken && <label className="field"><span>6-digit email code</span><input required inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>}{setupToken && <label className="field"><span>{activation ? 'Create password' : 'New password'}</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /></label>}{emailCodeSent && !setupToken && <div className="login-resend">{resendCooldown > 0 ? <span>Resend code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailCode()}>Resend code</button>}</div>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : !emailCodeSent ? 'Send email code' : !setupToken ? 'Verify code' : activation ? 'Create account and continue' : 'Reset password and continue'}</button></>}
     {error && <div className="alert error">{error}</div>}{notice && <div className="alert info">{notice}</div>}{demoOtp && mode === 'email' && <small className="login-demo-note">Local demo only — the code is shown here because no email provider is configured.</small>}
-  </form></dialog><PartnerEntryGuide /><PartnerEntryFooter /></main>;
+  </form></dialog><PartnerEntryGuide includeSlideshow={false} /><PartnerEntryFooter /></main>;
 }
 
 export function Register({ onRegistered, onBack }: { onRegistered: (user: User) => void | Promise<void>; onBack: () => void }) {

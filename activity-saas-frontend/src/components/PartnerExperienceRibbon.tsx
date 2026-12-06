@@ -39,9 +39,10 @@ const rows = [
   { label: 'Activity photos, bottom row', photos: bottomRow },
 ];
 
-export default function PartnerExperienceRibbon() {
+export default function PartnerExperienceRibbon({ headingLevel = 2 }: { headingLevel?: 2 | 3 }) {
   const section = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(true);
+  const Heading = headingLevel === 3 ? 'h3' : 'h2';
 
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined' || !section.current) return;
@@ -52,7 +53,7 @@ export default function PartnerExperienceRibbon() {
 
   return <section ref={section} className="partner-experience-ribbon" aria-labelledby="voya-ribbon-title" data-offscreen={!visible}>
     <header className="partner-ribbon-heading">
-      <h3 id="voya-ribbon-title">Find your next adventure</h3>
+      <Heading id="voya-ribbon-title">Find your next adventure</Heading>
     </header>
     <div className="partner-ribbon-viewport">
       {rows.map(({ label, photos }) => <div className="partner-ribbon-row" key={label}>

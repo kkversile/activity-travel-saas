@@ -105,7 +105,7 @@ export default function PartnerIntroduction({ onRegister, onSignIn }: { onRegist
   </section>;
 }
 
-export function PartnerEntryGuide() {
+export function PartnerEntryGuide({ includeSlideshow = true }: { includeSlideshow?: boolean }) {
   return <section className="partner-entry-guide" aria-labelledby="partner-guide-title">
     <div><h2 id="partner-guide-title">A good experience starts with you.</h2><p>You bring the local knowledge. Voya brings your business, listings and bookings together.</p></div>
     <ol className="partner-entry-journey">
@@ -113,7 +113,7 @@ export function PartnerEntryGuide() {
       <li><b>Make the experience yours</b><span>Add photos, bookable options, prices and availability. Create one listing or bring in a catalogue with bulk upload.</span></li>
       <li><b>Be ready for your guests</b><span>Submit for review, then manage bookings, fulfilment and settlement from your partner workspace.</span></li>
     </ol>
-    <PartnerExperienceRibbon />
+    {includeSlideshow && <PartnerExperienceRibbon headingLevel={3} />}
     <div className="partner-entry-faq"><details><summary>Can I finish my setup later?</summary><p>Yes. Save your onboarding or product draft and return to it from the same account.</p></details><details><summary>When can my experience go live?</summary><p>Your business verification and product review must be approved. Your workspace shows what is ready and what still needs attention.</p></details><details><summary>Can my team manage different outlets?</summary><p>Yes. Owners can manage their outlets together. Team members work with the outlets and permissions assigned to them.</p></details></div>
   </section>;
 }
