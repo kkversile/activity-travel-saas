@@ -51,7 +51,7 @@ export default function PartnerIntroduction({ mode }: { mode: 'login' | 'registe
       </a>
     </div>
     <div className="partner-hero-caption">
-      <div><span>Munnar, Kerala</span><a href="https://www.keralatourism.org/royaltyfreevideos/" target="_blank" rel="noreferrer">Footage by Kerala Tourism</a></div>
+      <div><span>Munnar, Kerala</span><a href="https://www.pexels.com/video/breathtaking-aerial-view-of-lush-munnar-hills-35440607/" target="_blank" rel="noreferrer">Footage by Anil Sharma</a></div>
       {!unavailable && <button type="button" className="partner-hero-playback" onClick={togglePlayback}
         aria-label={playing ? 'Pause background video' : 'Play background video'}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">

@@ -35,8 +35,8 @@ body:has(.auth-page) { background:var(--voya-page); }
 .partner-hero-media video[hidden] { display:none; }
 .partner-hero-media::after {
   content:'';
-  background:linear-gradient(180deg,#0a180fac,transparent 31%,transparent 70%,#0a180fd9),
-    linear-gradient(90deg,#0a180fc2,#0a180f60 55%,#0a180f08);
+  background:linear-gradient(180deg,#0a180fab,transparent 33%,transparent 74%,#0a180fa8),
+    linear-gradient(90deg,#0a180f9e,#0a180f68 42%,#0a180f0d 76%,transparent);
 }
 .partner-hero-copy { align-self:center; max-width:960px; }
 .partner-hero-copy h1 { margin:0; color:inherit; font-size:clamp(48px,5.9vw,96px); line-height:.98; font-weight:680; letter-spacing:-.06em; }
@@ -206,6 +206,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
   .auth-page .auth-header-action { min-width:0; max-width:100%; margin-left:auto; }
   .auth-page .auth-header-action button { min-width:0; padding-inline:11px; font-size:13px; white-space:nowrap; }
   .partner-hero { min-height:clamp(485px,74svh,660px); padding-block:120px 20px; gap:20px; }
+  .partner-hero-media::after { background:linear-gradient(180deg,#0a180fad,#0a180f55 22%,#0a180f8c 62%,#0a180fa8); }
   .partner-hero-copy h1 { font-size:clamp(32px,10.5vw,65px); }
   .partner-hero-copy p { margin:18px 0 22px; }
   .partner-hero-caption { gap:12px; }
