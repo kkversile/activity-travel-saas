@@ -39,8 +39,9 @@ describe('Voya experience ribbons', () => {
     const sources = rowLinks.flatMap(({ label, items }) => {
       const row = within(gallery).getByRole('list', { name: label });
       expect(within(row).getAllByRole('link')).toHaveLength(items.length);
-      const loopCopy = row.nextElementSibling!;
-      expect(loopCopy).toHaveAttribute('aria-hidden', 'true');
+      const loopCopies = row.parentElement!.querySelectorAll('[data-repeat=true]');
+      expect(loopCopies).toHaveLength(2);
+      for (const loopCopy of loopCopies) expect(loopCopy).toHaveAttribute('aria-hidden', 'true');
 
       return items.map(([name, target]) => {
         const photoLink = within(row).getByRole('link', { name });
@@ -48,9 +49,11 @@ describe('Voya experience ribbons', () => {
         const href = `${import.meta.env.BASE_URL}#${target}`;
         expect(photoLink).toHaveAttribute('href', href);
         expect(source).toBeTruthy();
-        const copy = loopCopy.querySelector(`a[href="${href}"]`);
-        expect(copy).toHaveAttribute('tabindex', '-1');
-        expect(copy?.querySelector('img')).toHaveAttribute('src', source);
+        for (const loopCopy of loopCopies) {
+          const copy = loopCopy.querySelector(`a[href="${href}"]`);
+          expect(copy).toHaveAttribute('tabindex', '-1');
+          expect(copy?.querySelector('img')).toHaveAttribute('src', source);
+        }
         return source;
       });
     });

@@ -57,9 +57,9 @@ export default function PartnerExperienceRibbon() {
     <div className="partner-ribbon-viewport">
       {rows.map(({ label, photos }) => <div className="partner-ribbon-row" key={label}>
         <div className="partner-ribbon-track">
-          {[false, true].map(copy => <ul className="partner-ribbon-group" role="list" aria-label={label} aria-hidden={copy || undefined} data-repeat={copy} key={String(copy)}>
+          {[0, 1, 2].map(copy => <ul className="partner-ribbon-group" role="list" aria-label={label} aria-hidden={copy > 0 || undefined} data-repeat={copy > 0} key={copy}>
             {photos.map(({ name, target, image }) => <li className="partner-ribbon-tile" key={name}>
-              <a href={`${import.meta.env.BASE_URL}#${target}`} tabIndex={copy ? -1 : undefined}>
+              <a href={`${import.meta.env.BASE_URL}#${target}`} tabIndex={copy > 0 ? -1 : undefined}>
                 <img src={image} alt="" width={960} height={672} loading="lazy" decoding="async" />
                 <span>{name}</span>
               </a>

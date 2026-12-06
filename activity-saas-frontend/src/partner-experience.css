@@ -88,7 +88,7 @@ body:has(.auth-sign-in[open]) { overflow:hidden; }
 /* The theme's selected colours remain exact; only the action treatment is flat. */
 html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell) :is(.btn.primary,.btn.accent,.register-tabs .active) { background:var(--voya-primary)!important; border-color:var(--voya-primary)!important; color:var(--voya-primary-text)!important; box-shadow:none; }
 html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell) :is(.btn.primary,.btn.accent)::after { background-image:none!important; }
-.partner-entry-guide { width:calc(100% - 2 * var(--auth-gutter)); min-width:0; margin:84px 0 0; padding:48px 0 0; color:var(--voya-page-text); }
+.partner-entry-guide { width:100%; min-width:0; margin:84px 0 0; padding:48px 0 0; color:var(--voya-page-text); }
 .partner-entry-guide>div:first-child { max-width:680px; }
 .partner-entry-guide h2 { font-size:clamp(25px,3vw,36px); line-height:1.15; letter-spacing:-.03em; font-weight:600; margin:0 0 14px; }
 .partner-entry-guide p { color:var(--voya-page-muted); line-height:1.65; }
@@ -100,6 +100,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .partner-entry-faq details { padding:16px 0; }
 .partner-entry-faq summary { cursor:pointer; min-height:32px; font-size:16px; font-weight:600; }
 .partner-entry-faq p { margin:8px 0 0; max-width:70ch; }
+.partner-entry-guide>:not(.partner-experience-ribbon) { margin-inline:var(--auth-gutter); }
 .partner-entry-footer { width:calc(100% - 2 * var(--auth-gutter)); margin-top:44px; padding:24px 0 32px; display:flex; justify-content:space-between; gap:24px; color:var(--voya-page-muted); font-size:13px; }
 .partner-entry-footer b { color:var(--voya-page-text); font-size:16px; }
 .partner-entry-footer a { color:var(--voya-page-text); font-weight:600; text-decoration:underline; text-underline-offset:3px; }
@@ -271,6 +272,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .voya-experience-ux .experience-nav-group { margin:18px 10px 8px; color:var(--voya-surface-muted); font-size:12px; font-weight:600; }
 
 .partner-experience-ribbon { margin:64px 0 48px; min-width:0; }
+.partner-ribbon-heading,.partner-ribbon-viewport,.partner-ribbon-credits { margin-inline:var(--auth-gutter); }
 .partner-ribbon-heading { margin-bottom:24px; }
 .partner-ribbon-heading h3 { margin:0; color:var(--voya-page-text); font-size:clamp(24px,3vw,32px); line-height:1.2; letter-spacing:-.025em; font-weight:600; }
 .partner-ribbon-viewport { --ribbon-gap:clamp(16px,2.2vw,34px); --ribbon-tile-width:clamp(132px,12.5vw,196px); }
@@ -292,16 +294,17 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .partner-ribbon-credits a { color:inherit; text-decoration:underline; }
 @media(prefers-reduced-motion:no-preference) {
   /* A keyboard-focused link keeps the full activity grid stationary and in view. */
-  .partner-ribbon-viewport:not(:has(a:focus-visible)) { overflow:clip; }
+  .partner-ribbon-viewport:not(:has(a:focus-visible)) { margin-inline:0; overflow:clip; container-type:inline-size; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-track { display:flex; width:max-content; animation:voya-ribbon-travel 48s linear infinite; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-row:nth-child(2) .partner-ribbon-track { animation-direction:reverse; animation-duration:55s; animation-delay:-9s; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-group { display:flex; flex:none; align-items:flex-start; padding-inline-end:var(--ribbon-gap); }
-  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile { width:var(--ribbon-tile-width); flex:none; }
+  :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile { width:max(var(--ribbon-tile-width), calc(100cqw / 14 - var(--ribbon-gap))); flex:none; }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile:nth-child(4n+2) { margin-top:clamp(10px,1.5vw,22px); }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile:nth-child(4n+3) { margin-top:clamp(19px,2.8vw,40px); }
   :where(.partner-ribbon-viewport:not(:has(a:focus-visible))) .partner-ribbon-tile:nth-child(4n+4) { margin-top:clamp(8px,1vw,16px); }
 }
-@keyframes voya-ribbon-travel { to { transform:translateX(-50%); } }
+/* Advance by one seven-photo set, with two sets covering the viewport at the join. */
+@keyframes voya-ribbon-travel { to { transform:translateX(calc(-100% / 3)); } }
 .partner-experience-ribbon[data-offscreen=true] .partner-ribbon-track { animation-play-state:paused; }
 @media(hover:hover) {
   .partner-ribbon-viewport:hover .partner-ribbon-track { animation-play-state:paused; }
