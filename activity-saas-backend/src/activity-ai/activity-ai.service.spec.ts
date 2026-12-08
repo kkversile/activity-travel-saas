@@ -70,7 +70,8 @@ describe('ActivityAiService', () => {
     expect(result.draft.Experience[0].highlights.length).toBeGreaterThanOrEqual(2);
     expect(result.draft.Options).toHaveLength(1);
     expect(result.draft.Options[0]).toEqual(expect.objectContaining({ option_code: 'STANDARD', option_name: 'Standard experience', product_key: expect.any(String) }));
-    expect(result.provenance.promptVersion).toBe('v7-grounded-activity-copy');
+    expect(result.draft.Experience[0]).toMatchObject({ things_to_carry: [], safety_measures: [] });
+    expect(result.provenance.promptVersion).toBe('v8-activity-specific-preparation');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Basic_Info": [{ "type": "ACTIVITY", "sub_type": "", "short_description": ""');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Experience": [{ "full_description": "", "highlights": []');
     expect(provider.generate.mock.calls[0][0].system).toContain('at most 160 characters');
@@ -80,6 +81,24 @@ describe('ActivityAiService', () => {
     expect(JSON.parse(provider.generate.mock.calls[0][0].user)).toEqual({ activityName: 'Munnar Walk', city: 'Munnar', state: 'Kerala', country: 'India', category: 'Nature walk', research: { query: 'Munnar Walk', sources: [], imageCandidates: [] } });
     await service.generate({ sub: 'u2', tenantId: 't1' } as any, { activityName: 'Munnar Walk', vendorNotes: 'Supplier-confirmed tea garden route.' } as any);
     expect(JSON.parse(provider.generate.mock.calls[1][0].user)).toEqual({ activityName: 'Munnar Walk', vendorNotes: 'Supplier-confirmed tea garden route.', research: { query: 'Munnar Walk', sources: [], imageCandidates: [] } });
+  });
+
+  it('keeps useful packing suggestions and applies the same guidance to selective regeneration', async () => {
+    const { provider, service } = generateHarness();
+    const tips = {
+      things_to_carry: ['Closed-toe shoes with grip for getting in and out of the jeep.'],
+      safety_measures: ['Stay seated while the jeep is moving.'],
+    };
+    provider.generate.mockResolvedValue({ model: 'test', content: { Experience: [{ ...tips, full_description: 'A jeep ride in Munnar.' }] } });
+    const input = { activityName: 'Jeep Safari', vendorNotes: 'Travel by jeep.' };
+    const initial = await service.generate(actor, input);
+    expect(initial.draft.Experience[0]).toMatchObject(tips);
+    const refreshed = await service.generate(actor, { ...input, mode: 'REFRESH_DESCRIPTION', selectedFields: ['things_to_carry', 'safety_measures'] });
+    expect(refreshed.draft.Experience).toEqual([tips]);
+    for (const [request] of provider.generate.mock.calls) {
+      expect(request.system).toContain('Give specific actions guests can take');
+      expect(JSON.parse(request.user).vendorNotes).toBe(input.vendorNotes);
+    }
   });
 
   it('geocodes an AI-researched address before returning the draft', async () => {

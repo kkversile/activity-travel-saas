@@ -85,8 +85,6 @@ function ensureContentSuggestions(draft: any, input: { activityName: string; cit
   experience.full_description = experience.full_description || `Experience ${input.activityName} in ${location || 'the supplier location'}. The supplier will confirm the final itinerary, meeting point, timings, inclusions, and operating details before publication.`;
   experience.highlights = Array.isArray(experience.highlights) && experience.highlights.length ? experience.highlights : [category, location ? `Located in ${location}` : 'Supplier-confirmed activity details'];
   experience.important_information = Array.isArray(experience.important_information) && experience.important_information.length ? experience.important_information : ['The supplier must confirm the meeting point, timings, inclusions, and participant requirements before publication.'];
-  experience.things_to_carry = Array.isArray(experience.things_to_carry) && experience.things_to_carry.length ? experience.things_to_carry : ['Bring any items specified by the supplier before booking is opened.'];
-  experience.safety_measures = Array.isArray(experience.safety_measures) && experience.safety_measures.length ? experience.safety_measures : ["Follow the supplier's safety instructions and local guidance."];
   const optionDescription = 'Supplier must confirm that this option is sold, including its exact inclusions, duration, meeting details, and operating rules.';
   if (!draft.Options.length) draft.Options.push({ product_key: basic.product_key, option_code: 'STANDARD', option_name: 'Standard experience', description: optionDescription });
   draft.Options = draft.Options.map((option: Record<string, any>, index: number) => ({
