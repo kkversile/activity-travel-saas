@@ -67,6 +67,33 @@ it.each([true, false])('saves content while booking question defaults load (new 
   expect(await screen.findByRole('heading', { name: 'Photos & video' })).toBeInTheDocument();
 });
 
+it('sends explicit nulls when previously saved meeting location fields are cleared', async () => {
+  const draft = {
+    ...revision('location-draft', 'DRAFT'),
+    productName: 'Jeep Safari', type: 'ACTIVITY', subType: 'GUIDED_TOUR', meetingModel: 'FIXED_MEETING_POINT',
+    description: 'Travel by jeep.', cityName: 'Munnar', address: 'Munnar bus stand', lat: 10.07288,
+    lon: 77.062019, meetingPoint: 'Main gate', followItinerary: false,
+  } as ProductRevision;
+  const product: Product = { id: 'jeep', tenantId: 'vendor', productCode: 'JEEP', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/products/jeep') return product as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    return [] as never;
+  });
+  render(<ExperienceWizardModal product={product} initialStep={2} onDone={vi.fn()} onChanged={vi.fn()} />);
+  const address = await screen.findByPlaceholderText('Full address');
+  expect(address).toHaveValue('Munnar bus stand');
+  for (const field of [screen.getByPlaceholderText('Landmark, venue or pickup instructions'), address,
+    screen.getByLabelText('Latitude'), screen.getByLabelText('Longitude')]) {
+    fireEvent.change(field, { target: { value: '' } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  const update = request.mock.calls.find(([path, init]) => path === '/product-revisions/location-draft' && init?.method === 'PATCH');
+  expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({ meetingPoint: null, address: null, lat: null, lon: null, cityName: 'Munnar' });
+  expect(request.mock.calls.some(([path]) => path === '/vendor/locations/verify')).toBe(false);
+});
+
 it('restores a saved Simple draft and remembers an explicit switch to Advanced', async () => {
   const draft = { ...revision('simple-draft', 'DRAFT'), productName: 'Studio walk', type: 'ACTIVITY', subType: 'GUIDED_TOUR' } as ProductRevision;
   const product: Product = { id: 'simple-product', tenantId: 'vendor', productCode: 'QA-SIMPLE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };

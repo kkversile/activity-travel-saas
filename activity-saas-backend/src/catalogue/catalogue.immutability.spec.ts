@@ -1,6 +1,7 @@
 import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 import { ProductRevisionStatus, ProductStatus, ProductType, UserRole, VariantStatus } from '@prisma/client';
-import { ArchiveVariantDto, CreateProductDraftDto, CreateProductRevisionDto, ProductRevisionDto, UpdateVariantDto } from './catalogue.dto';
+import { ArchiveVariantDto, CreateProductDraftDto, CreateProductRevisionDto, ProductRevisionDto, UpdateProductRevisionDto, UpdateVariantDto } from './catalogue.dto';
 import { CatalogueService, sourcePayloadForRole } from './catalogue.service';
 import { attachCatalogueTestOutletAccess } from './catalogue-test-outlet-access';
 
@@ -11,6 +12,7 @@ const baseRevision = { id: 'r1', productId: 'p1', versionNumber: 1, status: Prod
 function make() {
   const tx: any = { productRevision: { findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn(), create: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _max: { versionNumber: 2 } }), findUniqueOrThrow: jest.fn() }, productMedia: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), createMany: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _max: { rank: 0 } }) }, fileAsset: { create: jest.fn() }, productVariant: { updateMany: jest.fn(), findUniqueOrThrow: jest.fn() }, product: { update: jest.fn(), findUniqueOrThrow: jest.fn() }, $queryRaw: jest.fn() };
   const prisma: any = { productRevision: { findFirst: jest.fn(), findFirstOrThrow: jest.fn() }, productMedia: { create: jest.fn() }, fileAsset: { findFirst: jest.fn() }, productVariant: { findFirst: jest.fn() }, product: { findFirst: jest.fn().mockResolvedValue({ id: 'p1', tenantId: 't1' }) }, $transaction: jest.fn((cb: any) => cb(tx)) };
+  tx.productLocationVerification = { updateMany: jest.fn() };
   const storage: any = { save: jest.fn().mockResolvedValue({ storageKey: 'product-media/x.jpg', sizeBytes: 10 }), remove: jest.fn() };
   const audit: any = { write: jest.fn() }; const outbox: any = { enqueue: jest.fn() }; const catalogueEmail: any = { notifyAdminEdited: jest.fn().mockResolvedValue(undefined) };
   const catalogue = attachCatalogueTestOutletAccess(new CatalogueService(prisma, audit, outbox, storage, undefined, undefined, undefined, undefined, undefined, undefined, catalogueEmail));
@@ -20,6 +22,21 @@ function make() {
 describe('Phase 2.2 revision and media immutability', () => {
   it('strips Admin-only product metadata from vendor-created products', () => { const submitted = { admin: { rankingBoost: 'PLUS_TWO' }, adminEdit: { editedByAdmin: true, lastEditedByName: 'Spoofed' }, prototype: { durationValue: '3' } }; expect(sourcePayloadForRole(UserRole.VENDOR, submitted)).toEqual({ prototype: { durationValue: '3' } }); expect(sourcePayloadForRole(UserRole.ADMIN, submitted)).toEqual(submitted); });
   it('updates a DRAFT revision under a row lock and audits the result', async () => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision); s.tx.productRevision.findUnique.mockResolvedValue(baseRevision); s.tx.productRevision.update.mockResolvedValue({ ...baseRevision, description: 'Updated' }); await expect(s.service.updateRevision(vendor, 'r1', { description: 'Updated' } as any)).resolves.toMatchObject({ description: 'Updated' }); expect(s.tx.$queryRaw).toHaveBeenCalled(); expect(s.tx.productRevision.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'r1' } })); expect(s.audit.write).toHaveBeenCalled(); });
+  it('clears a saved location and its verification together when the revision update gives nulls', async () => {
+    const s = make();
+    const current = { ...baseRevision, meetingPoint: 'Main gate', address: 'Munnar bus stand', lat: 10.07288, lon: 77.062019 };
+    const blankLocation = { meetingPoint: null, address: null, lat: null, lon: null };
+    const update = plainToInstance(UpdateProductRevisionDto, blankLocation);
+    await expect(validate(update)).resolves.toEqual([]);
+    s.prisma.productRevision.findFirst.mockResolvedValue(current);
+    s.tx.productRevision.findUnique.mockResolvedValue(current);
+    s.tx.productRevision.update.mockImplementation(({ data }: any) => Promise.resolve({ ...current, ...data }));
+    await expect(s.service.updateRevision(vendor, 'r1', update)).resolves.toMatchObject(blankLocation);
+    expect(s.tx.productLocationVerification.updateMany).toHaveBeenCalledWith({
+      where: { productRevisionId: 'r1' },
+      data: { ...blankLocation, provider: null, providerPlaceId: null, sourceUrl: null, verifiedAt: null },
+    });
+  });
   it('prevents vendor revision edits from replacing Admin ranking metadata', async () => { const s = make(); const current = { ...baseRevision, sourcePayload: { admin: { rankingBoost: 'PLUS_TWO' }, prototype: { followItinerary: true } } }; s.prisma.productRevision.findFirst.mockResolvedValue(current); s.tx.productRevision.findUnique.mockResolvedValue(current); s.tx.productRevision.update.mockImplementation(({ data }: any) => Promise.resolve({ ...current, ...data })); await s.service.updateRevision(vendor, 'r1', { sourcePayload: { admin: { rankingBoost: 'NONE' }, prototype: { followItinerary: false } } } as any); expect(s.tx.productRevision.update).toHaveBeenCalledWith(expect.objectContaining({ data: { sourcePayload: { admin: { rankingBoost: 'PLUS_TWO' }, prototype: { followItinerary: false } } } })); });
   it('preserves the trusted Admin edit marker when a vendor saves revision metadata', async () => {
     const s = make();

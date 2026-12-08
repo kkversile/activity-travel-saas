@@ -24,7 +24,7 @@ export class ProductRevisionDto {
   @IsString() subType!: string;
   @IsOptional() @IsString() category?: string;
   @IsOptional() @IsEnum(MeetingModel) meetingModel?: MeetingModel;
-  @IsOptional() @IsString() meetingPoint?: string;
+  @IsOptional() @IsString() meetingPoint?: string | null;
   @IsOptional() @IsObject() sourcePayload?: Record<string, unknown>;
   @IsString() description!: string;
   @IsOptional() @IsString() shortDescription?: string;
@@ -47,9 +47,9 @@ export class ProductRevisionDto {
   @IsOptional() @IsArray() @IsString({ each: true }) additionalInfo?: string[];
   @IsOptional() @IsString() metaname?: string;
   @IsOptional() @IsString() cityCode?: string;
-  @IsOptional() @Type(() => Number) @IsNumber() lat?: number;
-  @IsOptional() @Type(() => Number) @IsNumber() lon?: number;
-  @IsOptional() @IsString() address?: string;
+  @IsOptional() @Type(() => Number) @IsNumber() lat?: number | null;
+  @IsOptional() @Type(() => Number) @IsNumber() lon?: number | null;
+  @IsOptional() @IsString() address?: string | null;
   @IsString() cityName!: string;
   @IsString() countryName!: string;
   @IsString() stateName!: string;

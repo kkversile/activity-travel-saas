@@ -3554,6 +3554,21 @@ export class CatalogueService {
         where: { id },
         data: updateData,
       });
+      if ([dto.meetingPoint, dto.address, dto.lat, dto.lon].some(value => value === null)) {
+        await tx.productLocationVerification.updateMany({
+          where: { productRevisionId: id },
+          data: {
+            meetingPoint: updated.meetingPoint,
+            address: updated.address,
+            lat: updated.lat,
+            lon: updated.lon,
+            provider: null,
+            providerPlaceId: null,
+            sourceUrl: null,
+            verifiedAt: null,
+          },
+        });
+      }
       if (dto.travellerDetails !== undefined)
         await this.syncTravellerDetailQuestions(
           tx,
