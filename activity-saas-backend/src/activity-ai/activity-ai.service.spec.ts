@@ -16,7 +16,20 @@ describe('ActivityAiService', () => {
     const request = JSON.parse(provider.generate.mock.calls[0][0].user);
     expect(request).toMatchObject({ mode: 'REFRESH_DESCRIPTION', selectedFields: [{ key: 'description', section: 'Experience', source: 'full_description' }], currentFields: { description: 'Prior wording' } });
     expect(request.currentFields).not.toHaveProperty('highlights');
+    expect(provider.generate.mock.calls[0][0].system).toContain('{"Experience":[{"full_description":"Rewritten text"}]}');
     expect(result.draft.Experience).toEqual([{ full_description: 'New description' }]);
+  });
+
+  it('keeps initial summaries within the listing limit and skips overlong rewrites', async () => {
+    const { provider, service } = generateHarness();
+    const longSummary = 'A guided walk in Munnar with supplier-led commentary. '.repeat(4).trim();
+    provider.generate.mockResolvedValue({ model: 'test', content: { Basic_Info: [{ short_description: longSummary }] } });
+    const initial = await service.generate(actor, { activityName: 'Guided walk' });
+    const summary = initial.draft.Basic_Info[0].short_description;
+    expect(summary.length).toBeLessThanOrEqual(160);
+    expect(longSummary.startsWith(summary.slice(0, -1) + ' ')).toBe(true);
+    const refreshed = await service.generate(actor, { activityName: 'Guided walk', mode: 'REFRESH_DESCRIPTION', selectedFields: ['short_description'] });
+    expect(refreshed.draft.Basic_Info).toEqual([{}]);
   });
 
   it.each([['Alapuzha', 'Alappuzha'], ['Kcohi', 'Kochi']])('asks the vendor to confirm %s before generating', async (city, canonical) => {
@@ -52,13 +65,15 @@ describe('ActivityAiService', () => {
     const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: { Basic_Info: [{ product_name: 'Munnar Walk', city: 'Munnar', state: 'Kerala', country: 'India' }], Experience: [{}], Options: [{ description: 'Supplier confirmation required.' }] } }) };
     const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
     const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Munnar Walk', city: 'Munnar', state: 'Kerala', country: 'India', category: 'Nature walk', vendorNotes: '' } as any);
-    expect(result.draft.Basic_Info[0].short_description).toBeTruthy();
+    expect(result.draft.Basic_Info[0].short_description).toBe('Munnar Walk.');
     expect(result.draft.Experience[0].full_description).toBeTruthy();
     expect(result.draft.Experience[0].highlights.length).toBeGreaterThanOrEqual(2);
     expect(result.draft.Options).toHaveLength(1);
     expect(result.draft.Options[0]).toEqual(expect.objectContaining({ option_code: 'STANDARD', option_name: 'Standard experience', product_key: expect.any(String) }));
-    expect(result.provenance.promptVersion).toBe('v6-activity-review');
-    expect(provider.generate.mock.calls[0][0].system).toContain('Do not leave the descriptive suggestion fields blank');
+    expect(result.provenance.promptVersion).toBe('v7-grounded-activity-copy');
+    expect(provider.generate.mock.calls[0][0].system).toContain('"Basic_Info": [{ "type": "ACTIVITY", "sub_type": "", "short_description": ""');
+    expect(provider.generate.mock.calls[0][0].system).toContain('"Experience": [{ "full_description": "", "highlights": []');
+    expect(provider.generate.mock.calls[0][0].system).toContain('at most 160 characters');
     expect(provider.generate.mock.calls[0][0].system).toContain('exact Google Maps listing');
     expect(provider.generate.mock.calls[0][0].system).toContain('direct HTTPS image asset URL');
     expect(provider.generate.mock.calls[0][0].system).toContain('!6shttps:%2F%2Flh3.googleusercontent.com');
@@ -72,7 +87,7 @@ describe('ActivityAiService', () => {
     const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
     const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => key === 'AI_ACTIVITY_ENABLED' ? 'true' : key === 'AI_IMAGE_SEARCH_ENABLED' ? 'false' : fallback) };
     const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: { Basic_Info: [{ product_name: 'Harbour Walk', city: 'Gokarna', state: 'Karnataka', country: 'India', address: 'Tadadi Port, Gokarna' }], Experience: [{ full_description: 'A harbour walk.' }], Options: [{ option_code: 'STANDARD', option_name: 'Standard experience' }] } }) };
-    const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({ ok: true, json: async () => [{ lat: '14.5441', lon: '74.3187' }] } as any);
+    const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({ ok: true, json: async () => [{ display_name: 'Tadadi Port, Gokarna, Karnataka, India', lat: '14.5441', lon: '74.3187' }] } as any);
     const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
     const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Harbour Walk', city: 'Gokarna', state: 'Karnataka', country: 'India', category: 'Nature walk' } as any);
     expect(String(fetchMock.mock.calls[0][0])).toContain('Tadadi+Port');
@@ -99,6 +114,19 @@ describe('ActivityAiService', () => {
       latitude: 15.4909,
       longitude: 73.8278,
     }));
+  });
+
+  it('leaves a generic ferry location blank when only a foreign match or a local partial match is available', async () => {
+    const config = { get: (key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false', AI_IMAGE_SEARCH_ENABLED: 'false' }[key] ?? fallback) };
+    const { provider } = generateHarness();
+    const researchService = { search: jest.fn().mockResolvedValue({ query: 'Point-to-point ferry Kochi', sources: [], imageCandidates: [] }) };
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, json: async () => [
+      { name: 'Point-to-point ferry', display_name: 'Point-to-point ferry, Fife, Scotland, United Kingdom', lat: '56.0119', lon: '-3.3888' },
+      { name: 'Fort Kochi ferry terminal', display_name: 'Ferry terminal, Kochi, Kerala, India', lat: '9.9695', lon: '76.2426' },
+    ] } as Response);
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider, researchService as any);
+    const result = await service.generate(actor, { activityName: 'Point-to-point ferry', city: 'Cochin', state: 'Kerala', country: 'India', category: 'Transfers' });
+    expect(result.draft.Basic_Info[0]).toMatchObject({ city: 'Kochi', address: undefined, meeting_point: undefined, latitude: undefined, longitude: undefined });
   });
 
   it('filters Google placeholder avatars and uses reviewable images from an AI-retrieved source page', async () => {
