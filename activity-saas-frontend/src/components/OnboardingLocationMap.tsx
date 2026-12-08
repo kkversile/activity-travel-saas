@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { Map as LeafletMap, Marker } from 'leaflet';
 import { api } from '../api';
 
 const DEFAULT_LOCATION: [number, number] = [10.2381, 77.4892];
@@ -14,8 +15,8 @@ function resultDetails(result: SearchResult): ReverseGeocodeDetails {
 
 export function OnboardingLocationMap({ latitude, longitude, address, city, state, country, autoGeocodeAddress = false, interactive = true, onChange, onReverseGeocode, searchId = 'onboarding-location-search', mapLabel = 'Business location map' }: { latitude?: string | number | null; longitude?: string | number | null; address?: string | null; city?: string | null; state?: string | null; country?: string | null; autoGeocodeAddress?: boolean; interactive?: boolean; onChange: (latitude: string, longitude: string) => void; onReverseGeocode?: (details: ReverseGeocodeDetails) => void; searchId?: string; mapLabel?: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<any>(null);
-  const markerRef = useRef<any>(null);
+  const mapRef = useRef<LeafletMap>(null);
+  const markerRef = useRef<Marker>(null);
   const onChangeRef = useRef(onChange);
   const onReverseGeocodeRef = useRef(onReverseGeocode);
   const [query, setQuery] = useState('');
@@ -29,7 +30,8 @@ export function OnboardingLocationMap({ latitude, longitude, address, city, stat
   const lat = latitude === '' || latitude == null ? Number.NaN : Number(latitude);
   const lng = longitude === '' || longitude == null ? Number.NaN : Number(longitude);
   const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
-  const center: [number, number] = hasCoordinates ? [lat, lng] : DEFAULT_LOCATION;
+  const coordinatesRef = useRef<[number, number] | null>(null);
+  coordinatesRef.current = hasCoordinates ? [lat, lng] : null;
 
   async function reverseGeocode(latitudeValue: number, longitudeValue: number) {
     if (!onReverseGeocodeRef.current) return;
@@ -54,12 +56,15 @@ export function OnboardingLocationMap({ latitude, longitude, address, city, stat
     let disposed = false;
     import('leaflet').then((L) => {
       if (disposed || !containerRef.current || mapRef.current) return;
-      const map = L.map(containerRef.current, { zoomControl: true, attributionControl: true, dragging: interactive, scrollWheelZoom: interactive, doubleClickZoom: interactive, boxZoom: interactive, keyboard: interactive, touchZoom: interactive }).setView(center, hasCoordinates ? 14 : 10);
+      const coordinates = coordinatesRef.current;
+      const center = coordinates ?? DEFAULT_LOCATION;
+      const map = L.map(containerRef.current, { zoomControl: true, attributionControl: true, dragging: interactive, scrollWheelZoom: interactive, doubleClickZoom: interactive, boxZoom: interactive, keyboard: interactive, touchZoom: interactive }).setView(center, coordinates ? 14 : 10);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors', maxZoom: 19 }).addTo(map);
-      const marker = L.marker(center, { draggable: interactive, icon: L.divIcon({ className: 'voyaMapMarker', html: '<span></span>', iconSize: [24, 32], iconAnchor: [12, 30] }) }).addTo(map);
+      const marker = L.marker(center, { draggable: interactive, icon: L.divIcon({ className: 'voyaMapMarker', html: '<span></span>', iconSize: [24, 32], iconAnchor: [12, 30] }) });
+      if (coordinates) marker.addTo(map);
       const updateLocation = (latitudeValue: number, longitudeValue: number) => { onChangeRef.current(latitudeValue.toFixed(6), longitudeValue.toFixed(6)); void reverseGeocode(latitudeValue, longitudeValue); };
       marker.on('dragend', () => { const position = marker.getLatLng(); updateLocation(position.lat, position.lng); });
-      if (interactive) map.on('click', (event: any) => { marker.setLatLng(event.latlng); updateLocation(event.latlng.lat, event.latlng.lng); });
+      if (interactive) map.on('click', (event) => updateLocation(event.latlng.lat, event.latlng.lng));
       mapRef.current = map;
       markerRef.current = marker;
       window.setTimeout(() => map.invalidateSize(), 0);
@@ -68,11 +73,18 @@ export function OnboardingLocationMap({ latitude, longitude, address, city, stat
   }, [interactive]);
 
   useEffect(() => {
-    if (!mapRef.current || !markerRef.current || !hasCoordinates) return;
+    const map = mapRef.current;
+    const marker = markerRef.current;
+    if (!map || !marker) return;
+    if (!hasCoordinates) {
+      marker.remove();
+      return;
+    }
     const next: [number, number] = [lat, lng];
-    markerRef.current.setLatLng(next);
-    mapRef.current.setView(next);
-  }, [latitude, longitude, lat, lng, hasCoordinates]);
+    marker.setLatLng(next);
+    if (!map.hasLayer(marker)) marker.addTo(map);
+    map.setView(next);
+  }, [lat, lng, hasCoordinates]);
 
   async function searchLocation(searchValue = query) {
     if (!interactive) return;
