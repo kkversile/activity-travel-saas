@@ -30,7 +30,7 @@ export class OpenAiProvider implements AiProvider {
         body: JSON.stringify({
           model,
           instructions: input.system,
-          input: input.user,
+          input: `Use the supplied activity data to return a JSON object.\n${input.user}`,
           text: { format: { type: 'json_object' } },
           max_output_tokens: maxOutputTokens,
           store: false,
