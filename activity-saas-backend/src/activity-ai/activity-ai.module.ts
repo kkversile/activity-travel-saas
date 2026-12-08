@@ -9,5 +9,22 @@ import { ActivityAiResearchService } from './activity-ai-research.service';
 import { GeminiProvider } from './providers/gemini.provider';
 import { GroqProvider } from './providers/groq.provider';
 import { MockAiProvider } from './providers/mock.provider';
-@Module({ imports: [AuthModule, CatalogueModule, PrismaModule], controllers: [ActivityAiController], providers: [ActivityAiService, ActivityAiResearchService, GroqProvider, GeminiProvider, MockAiProvider, { provide: 'AI_PROVIDER', inject: [ConfigService, GroqProvider, GeminiProvider, MockAiProvider], useFactory: (config: ConfigService, groq: GroqProvider, gemini: GeminiProvider, mock: MockAiProvider) => { const provider = config.get<string>('AI_PROVIDER', 'mock').toLowerCase(); return provider === 'groq' ? groq : provider === 'gemini' ? gemini : mock; } }] })
+import { OpenAiProvider } from './providers/openai.provider';
+
+@Module({
+  imports: [AuthModule, CatalogueModule, PrismaModule],
+  controllers: [ActivityAiController],
+  providers: [
+    ActivityAiService, ActivityAiResearchService, GroqProvider, GeminiProvider, MockAiProvider, OpenAiProvider,
+    {
+      provide: 'AI_PROVIDER',
+      inject: [ConfigService, GroqProvider, GeminiProvider, MockAiProvider, OpenAiProvider],
+      useFactory: (config: ConfigService, groq: GroqProvider, gemini: GeminiProvider, mock: MockAiProvider, openai: OpenAiProvider) => {
+        const providers = { groq, gemini, mock, openai };
+        const name = config.get<string>('AI_PROVIDER', 'mock').trim().toLowerCase();
+        return Object.prototype.hasOwnProperty.call(providers, name) ? providers[name as keyof typeof providers] : mock;
+      },
+    },
+  ],
+})
 export class ActivityAiModule {}
