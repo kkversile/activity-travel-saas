@@ -21,7 +21,7 @@ describe('OpenAiProvider', () => {
     expect(url).toBe('https://api.openai.com/v1/responses');
     expect(init?.headers).toMatchObject({ Authorization: 'Bearer test-key' });
     expect(JSON.parse(String(init?.body))).toMatchObject({
-      model: 'test-model', instructions: 'Return a JSON object', input: 'Draft of a walk',
+      model: 'test-model', instructions: 'Return a JSON object', input: 'Use the supplied activity data to return a JSON object.\nDraft of a walk',
       text: { format: { type: 'json_object' } }, store: false,
     });
     expect(output).toMatchObject({ content: { Experience: [] }, model: 'test-snapshot', usage: { input_tokens: 8 } });
