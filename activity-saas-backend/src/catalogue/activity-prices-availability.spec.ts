@@ -1,5 +1,6 @@
 import { PricingUnit, UserRole } from '@prisma/client';
 import { buildActivityEditorSourcePayload, CatalogueService } from './catalogue.service';
+import { attachCatalogueTestOutletAccess } from './catalogue-test-outlet-access';
 
 const vendor = { sub: 'u1', email: 'vendor@test', role: UserRole.VENDOR, tenantId: 't1' } as any;
 
@@ -9,10 +10,60 @@ function makeService() {
     productVariant: { findMany: jest.fn() },
     ratePlan: { findMany: jest.fn().mockResolvedValue([]) },
   };
-  return { service: new CatalogueService(prisma, {} as any, {} as any, {} as any), prisma };
+  return { service: attachCatalogueTestOutletAccess(new CatalogueService(prisma, {} as any, {} as any, {} as any)), prisma };
 }
 
 describe('simplified prices and availability editor', () => {
+  it.each([false, true])('validates an adult-only patch against every inherited MRP and visitor pair (%s)', async invalid => {
+    const { service, prisma } = makeService();
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    prisma.productVariant.findMany.mockResolvedValue([{ id: 'v1', name: 'Standard' }]);
+    prisma.ratePlan.findMany.mockResolvedValue([{ variantId: 'v1', ratePlanCode: 'ACTIVITY-STD', sourcePayload: { createdFromActivityEditor: true }, cancellationRules: [], commercialVersions: [
+      { versionNumber: 2, status: 'DRAFT', pricingUnit: 'PER_PERSON', currency: 'INR', effectiveFrom: '2026-12-01', effectiveTo: '2027-01-01', travellerPrices: [{ travellerType: 'ADULT', amount: '100' }, { travellerType: 'INFANT', amount: '0' }], sourcePayload: { mrpMode: 'YES', mrpAmount: '150', visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '140' }] } },
+      { versionNumber: 3, status: 'DRAFT', pricingUnit: 'PER_PERSON', currency: 'INR', effectiveFrom: '2027-01-01', effectiveTo: '2027-03-01', travellerPrices: [{ travellerType: 'ADULT', amount: '200' }, { travellerType: 'INFANT', amount: '10' }], sourcePayload: { mrpMode: 'YES', mrpAmount: '250', visitorPrices: [{ travellerType: 'ADULT', indian: '200', foreign: '240' }] } },
+    ] }]);
+    const result = await service.previewActivityPricesAvailability(vendor, 'p1', { hasDifferentialVisitorPricing: true, options: [{ updateMode: 'PATCH', variantId: 'v1', expectedVersion: 3, effectiveFrom: '2026-12-10', effectiveTo: '2027-02-01', travellerPrices: [{ travellerType: 'ADULT', amount: invalid ? '175' : '125' }] } as any] });
+    expect(result.valid).toBe(!invalid);
+    expect(result.proposedRates).toHaveLength(2);
+    expect(result.proposedRates[0].travellerPrices).toContainEqual({ travellerType: 'INFANT', amount: '0' });
+    expect(result.proposedRates[1].travellerPrices).toContainEqual({ travellerType: 'INFANT', amount: '10' });
+    if (invalid) expect(result.errors).toContain('Standard: selling prices cannot be above the MRP / gate price');
+  });
+  it('requires a version and valid dates for field patches', async () => {
+    const { service, prisma } = makeService();
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    prisma.productVariant.findMany.mockResolvedValue([{ id: 'v1', name: 'Standard' }]);
+    const result = await service.previewActivityPricesAvailability(vendor, 'p1', { options: [{ updateMode: 'PATCH', variantId: 'v1' } as any] });
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('valid selling start'), expect.stringContaining('reload saved pricing')]));
+  });
+  it.each([PricingUnit.GROUP, PricingUnit.PER_BOOKING, PricingUnit.PER_UNIT])('accepts mixed traveller and %s options without requiring unrendered foreign prices', async (unit) => {
+    const { service, prisma } = makeService();
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    prisma.productVariant.findMany.mockResolvedValue([{ id: 'v1', name: 'Admission' }, { id: 'v2', name: 'Private group' }]);
+    const result = await service.previewActivityPricesAvailability(vendor, 'p1', {
+      hasDifferentialVisitorPricing: true,
+      options: [
+        { variantId: 'v1', pricingUnit: PricingUnit.PER_PERSON, travellerPrices: [{ travellerType: 'ADULT', amount: '100' }], visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '150' }] },
+        { variantId: 'v2', pricingUnit: unit, supplierBaseAmount: '500', ...(unit === PricingUnit.PER_UNIT ? { maxPassengersPerResource: 6 } : {}) },
+      ],
+    } as any);
+    expect(result).toMatchObject({ valid: true, errors: [] });
+    const missingForeign = await service.previewActivityPricesAvailability(vendor, 'p1', { hasDifferentialVisitorPricing: true, options: [{ variantId: 'v1', pricingUnit: PricingUnit.PER_PERSON, travellerPrices: [{ travellerType: 'ADULT', amount: '100' }] }] } as any);
+    expect(missingForeign.valid).toBe(false);
+    expect(missingForeign.errors).toContainEqual(expect.stringContaining('foreign adult price'));
+  });
+
+  it.each(['traveller','base','mrp','visitor'])('rejects an overflowing %s amount in canonical previews before any writes',async kind=>{
+    const {service,prisma}=makeService();prisma.product.findFirst.mockResolvedValue({id:'p1',tenantId:'t1'});prisma.productVariant.findMany.mockResolvedValue([{id:'v1',name:'Standard'}]);
+    const option:any={variantId:'v1',pricingUnit:PricingUnit.PER_PERSON,travellerPrices:[{travellerType:'ADULT',amount:'100'}]};
+    if(kind==='traveller')option.travellerPrices[0].amount='100000000000000';
+    if(kind==='base')option.supplierBaseAmount='100000000000000';
+    if(kind==='mrp'){option.mrpMode='YES';option.mrpAmount='100000000000000';}
+    if(kind==='visitor')option.visitorPrices=[{travellerType:'ADULT',indian:'100',foreign:'100000000000000'}];
+    const result=await service.previewActivityPricesAvailability(vendor,'p1',{options:[option]});
+    expect(result.valid).toBe(false);expect(result.errors).toContainEqual(expect.stringContaining('99999999999999.9999'));
+  });
   it('clears stale visitor pricing when the feature is disabled', () => {
     const payload = buildActivityEditorSourcePayload({
       createdFromActivityEditor: true,
@@ -23,6 +74,16 @@ describe('simplified prices and availability editor', () => {
     expect(payload).not.toHaveProperty('visitorPrices');
     expect(payload).not.toHaveProperty('visitorEligibilityBasis');
     expect(payload).not.toHaveProperty('visitorVerificationMode');
+  });
+
+  it('preserves hidden visitor eligibility and verification when a price-only editor save omits them', () => {
+    const payload = buildActivityEditorSourcePayload({ visitorEligibilityBasis: 'NATIONALITY', visitorVerificationMode: 'DOCUMENT_AT_BOOKING', visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '150' }] }, true, { visitorPrices: [{ travellerType: 'ADULT', indian: '120', foreign: '150' }] });
+    expect(payload).toMatchObject({ visitorEligibilityBasis: 'NATIONALITY', visitorVerificationMode: 'DOCUMENT_AT_BOOKING', visitorPrices: [{ travellerType: 'ADULT', indian: '120', foreign: '150' }] });
+  });
+
+  it('honors explicit visitor policy changes while retaining sensible defaults for a new setup', () => {
+    expect(buildActivityEditorSourcePayload({ visitorEligibilityBasis: 'NATIONALITY', visitorVerificationMode: 'DOCUMENT_AT_BOOKING' }, true, { visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '150' }], visitorEligibilityBasis: 'RESIDENCY', visitorVerificationMode: 'NONE' })).toMatchObject({ visitorEligibilityBasis: 'RESIDENCY', visitorVerificationMode: 'NONE' });
+    expect(buildActivityEditorSourcePayload({}, true, { visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '150' }] })).toMatchObject({ visitorEligibilityBasis: 'RESIDENCY', visitorVerificationMode: 'NONE' });
   });
 
   it('rejects duplicate options before any apply write can be attempted', async () => {

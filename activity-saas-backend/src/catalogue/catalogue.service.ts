@@ -1,11 +1,16 @@
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from "../common/product-photo";
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Optional,
 } from "@nestjs/common";
 import { randomUUID } from "crypto";
+import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from "../common/product-import-contract";
+import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
+import { ProductDestinationsService } from './product-destinations.service';
 import { fingerprint } from "../bookings/booking-fingerprint";
 import {
   BookingMode,
@@ -33,8 +38,10 @@ import { OutboxService } from "../outbox/outbox.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { FilePurpose, FileVisibility } from "@prisma/client";
 import { StorageService } from "../storage/storage.service";
+import { VendorOutletAccessService } from "../vendor-outlets/vendor-outlet-access.service";
 import { validateFulfilmentPolicy } from "../fulfilment/fulfilment.types";
 import {
+  ActivityPriceOptionDto,
   ActivityPricesAvailabilityDto,
   ArchiveVariantDto,
   CreateProductDraftDto,
@@ -55,6 +62,8 @@ import {
   UpdateVariantDto,
   VariantDto,
 } from "./catalogue.dto";
+import { bulkRateHistory, bulkRateSegments } from './bulk-rate-update';
+import { activityPricePatchSegments } from './activity-price-patch';
 import { ProductReadinessService } from "./product-readiness.service";
 import { requiredVendorDocumentsForProduct } from "../vendor/vendor-document-requirements";
 import { CommercialService } from "../commercial/commercial.service";
@@ -155,6 +164,7 @@ const reviewVariantInclude = {
 };
 const revisionCloneInclude = {
   media: { where: { archivedAt: null } },
+  itineraryStops: { orderBy: { sequence: "asc" as const } },
   bookingQuestions: { where: { archivedAt: null } },
   fulfilmentPolicy: true,
   variants: {
@@ -215,7 +225,7 @@ const readImageDimensions = (
   }
   if (
     mimeType === "image/webp" &&
-    buffer.length >= 30 &&
+    buffer.length >= 25 &&
     buffer.subarray(0, 4).toString() === "RIFF"
   ) {
     const chunk = buffer.subarray(12, 16).toString();
@@ -224,14 +234,13 @@ const readImageDimensions = (
       const height = 1 + buffer[27] + (buffer[28] << 8) + (buffer[29] << 16);
       return { width, height };
     }
-    if (chunk === "VP8L" && buffer.length >= 25) {
-      const width = 1 + buffer[21] + ((buffer[22] & 0x3f) << 8);
-      const height =
-        1 +
-        ((buffer[22] >> 6) & 0x03) +
-        (buffer[23] << 2) +
-        ((buffer[24] & 0xf0) << 6);
-      return { width, height };
+    if (chunk === "VP8L" && buffer[20] === 0x2f) {
+      const dimensions = buffer.readUInt32LE(21);
+      return { width: 1 + (dimensions & 0x3fff), height: 1 + ((dimensions >>> 14) & 0x3fff) };
+    }
+    if (chunk === "VP8 " && buffer.length >= 30 &&
+      buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
     }
   }
   return null;
@@ -241,9 +250,10 @@ const startOfToday = () => {
   value.setHours(0, 0, 0, 0);
   return value;
 };
+type BulkRateApplyContext = { payloadFingerprint: string; rows: Map<string, VendorBulkRateUpdateRowDto> };
 type ImportJsonRow = Record<string, unknown>;
 type ImportIdentity = {
-  sourceImportKey: string;
+  sourceImportKey?: string;
   importFingerprint: string;
   importIdempotencyKey?: string;
 };
@@ -339,16 +349,16 @@ export const buildActivityEditorSourcePayload = (
   } else if (option.visitorPrices?.length) {
     sourcePayload.visitorPrices = option.visitorPrices;
     sourcePayload.visitorEligibilityBasis =
-      option.visitorEligibilityBasis || "RESIDENCY";
+      option.visitorEligibilityBasis || sourcePayload.visitorEligibilityBasis || "RESIDENCY";
     sourcePayload.visitorVerificationMode =
-      option.visitorVerificationMode || "NONE";
+      option.visitorVerificationMode || sourcePayload.visitorVerificationMode || "NONE";
   }
   return {
     ...sourcePayload,
     createdFromActivityEditor: true,
     pricingTimezone: option.timezone || sourcePayload.pricingTimezone || "UTC",
-    pricingDays: normalizedDays(option.pricingDays),
-    pricingSlotCodes: normalizedSlotCodes(option.pricingSlotCodes),
+    pricingDays: normalizedDays(option.pricingDays ?? sourcePayload.pricingDays),
+    pricingSlotCodes: normalizedSlotCodes(option.pricingSlotCodes ?? sourcePayload.pricingSlotCodes),
     ...(option.maxPassengersPerResource
       ? { maxPassengersPerResource: option.maxPassengersPerResource }
       : {}),
@@ -372,6 +382,17 @@ export const buildActivityEditorSourcePayload = (
   };
 };
 
+/** Select only an owned, active, unprotected existing offer. Never fall back
+ * to another offer when an explicit selection is stale or unauthorized. */
+export function explicitActivityPlan(plans: any[], option: ActivityPriceOptionDto) {
+  if (!option.ratePlanId) return undefined;
+  if (option.updateMode !== 'PATCH') throw new BadRequestException('An existing rate-plan edit requires PATCH mode.');
+  const plan = plans.find(plan => plan.id === option.ratePlanId && plan.variantId === option.variantId && (!plan.status || plan.status === 'ACTIVE'));
+  if (!plan) throw new BadRequestException('The selected rate plan is unavailable for this product option. Reload and choose an authorized plan.');
+  if (isProtectedLegacyRatePlan(plan)) throw new ConflictException('This rate plan is protected or channel-linked and cannot be edited here.');
+  return plan;
+}
+
 @Injectable()
 export class CatalogueService {
   constructor(
@@ -387,16 +408,46 @@ export class CatalogueService {
     @Optional() private readonly schedules?: SchedulesService,
     @Optional() private readonly materializer?: SessionMaterializerService,
     @Optional() private readonly catalogueEmail?: CatalogueEmailService,
+    @Optional() private readonly outletAccess?: VendorOutletAccessService,
+    @Optional() private readonly productDestinations?: ProductDestinationsService,
   ) {}
+
+  /** Validate supplied/changed fields; incomplete drafts and unchanged legacy values remain supported. */
+  private async normalizeEntry<T extends Record<string, any>>(input: T, previous?: Record<string, any>): Promise<T> {
+    const dto = { ...input };
+    const fields: Record<string, string> = { type: 'type', subType: 'sub_type', durationValue: 'duration_value', durationUnit: 'duration_unit', guideIncluded: 'guide_included', meetingModel: 'meeting_model', voucherCodeSource: 'voucher_code_source', voucherAcceptedAs: 'voucher_accepted_as' };
+    const row: Record<string, unknown> = { type: input.type ?? previous?.type };
+    for (const [field, column] of Object.entries(fields)) if (input[field] !== undefined && (!previous || input[field] !== previous[field])) row[column] = input[field];
+    if (input.type !== undefined && previous && input.type !== previous.type && input.subType === previous.subType) row.sub_type = input.subType;
+    const normalized = normalizeImportChoices('Basic_Info', row);
+    const reverse = Object.fromEntries(Object.entries(fields).map(([field,column]) => [column,field]));
+    const issues: Array<{field:string;value:string;message:string;correction:string}> = normalized.issues.map(issue => ({ ...issue, field: reverse[issue.field] || issue.field }));
+    for (const [field,column] of Object.entries(fields)) if (input[field] !== undefined && normalized.row[column] !== undefined) (dto as any)[field] = normalized.row[column];
+    if ((dto.durationUnit ?? previous?.durationUnit) === 'FLEXIBLE') (dto as any).durationValue = null;
+    const locationChanged = ['cityName','stateName','countryName'].some(key => input[key] !== undefined && (!previous || input[key] !== previous[key]));
+    if (locationChanged) {
+      const location = { country: String(input.countryName ?? previous?.countryName ?? ''), state: String(input.stateName ?? previous?.stateName ?? ''), city: String(input.cityName ?? previous?.cityName ?? '') };
+      const destinations = this.productDestinations ? await this.productDestinations.list() : undefined;
+      const problem = destinationIssue(location, destinations);
+      if (problem) issues.push({ ...problem, field: ({ country:'countryName', state:'stateName', city:'cityName' } as any)[problem.field] });
+      const canonical = resolveProductDestination(location, destinations);
+      if (canonical) for (const [key,column] of [['countryName','country'],['stateName','state'],['cityName','city']]) (dto as any)[key] = canonical[column as keyof typeof canonical];
+    }
+    if (this.productDestinations && input.category && (!previous || input.category !== previous.category || input.subCategory !== previous.subCategory)) {
+      const category = await this.prisma.activityCategory.findFirst({ where: { code: String(input.category).trim(), active: true }, include: { subcategories: { where: { active: true } } } });
+      if (!category) issues.push({ field:'category', value:String(input.category), message:'Choose an active activity category.', correction:'Choose a category from the current category list.' });
+      else if (input.subCategory && String(input.subCategory).split(/[,|]/).some(code => !category.subcategories.some(item => item.code === code.trim()))) issues.push({ field:'subCategory', value:String(input.subCategory), message:'Sub-category tags must belong to the selected category.', correction:'Choose tags from the selected category, or leave optional tags blank.' });
+    }
+    if (issues.length) throw new BadRequestException({ code:'PRODUCT_ENTRY_INVALID', message:issues[0].message, issues });
+    return dto;
+  }
 
   /** Validate the prototype's image quality contract before an asset reaches storage. */
   validateMediaFile(file: any, kind: string) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (file.size < 1 * 1024 * 1024)
-      throw new ConflictException("Product images must be at least 1 MB");
-    if (file.size > 10 * 1024 * 1024)
-      throw new ConflictException("Product images must be 10 MB or smaller");
+    if (file.buffer.length >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES)
+      throw new ConflictException("Product images must be smaller than 10 MB");
     if (kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",
@@ -425,7 +476,7 @@ export class CatalogueService {
       throw new ConflictException(
         "Unable to verify image dimensions; upload a valid JPEG, PNG, or WebP image",
       );
-    if (dimensions.width < 1500 || dimensions.height < 1000)
+    if (dimensions.width < PRODUCT_PHOTO_MIN_WIDTH || dimensions.height < PRODUCT_PHOTO_MIN_HEIGHT)
       throw new ConflictException(
         `Product images must be at least 1500 × 1000 pixels (received ${dimensions.width} × ${dimensions.height})`,
       );
@@ -554,11 +605,21 @@ export class CatalogueService {
       },
     });
     if (!found) throw new NotFoundException("Product not found");
+    if (user.role === UserRole.VENDOR) {
+      if (!this.outletAccess || !found.outletId) throw new NotFoundException("Product not found");
+      await this.outletAccess.resolve(user, found.outletId);
+    }
     return found;
   }
 
   private async tenantForRevision(user: AuthUser, revisionId: string) {
-    if (user.role === UserRole.VENDOR) return requireTenant(user);
+    if (user.role === UserRole.VENDOR) {
+      const tenantId = requireTenant(user);
+      const row = await this.prisma.productRevision.findFirst({ where: { id: revisionId, ...{ product: { tenantId } } }, select: { product: { select: { outletId: true } } } });
+      if (!row || !row.product?.outletId) throw new NotFoundException('Catalogue record not found');
+      await this.outletAccess!.resolve(user, row.product.outletId);
+      return tenantId;
+    }
     const revision = await this.prisma.productRevision.findFirst({
       where: {
         id: revisionId,
@@ -571,7 +632,13 @@ export class CatalogueService {
   }
 
   private async tenantForVariant(user: AuthUser, variantId: string) {
-    if (user.role === UserRole.VENDOR) return requireTenant(user);
+    if (user.role === UserRole.VENDOR) {
+      const tenantId = requireTenant(user);
+      const row = await this.prisma.productVariant.findFirst({ where: { id: variantId, ...{ product: { tenantId } } }, select: { product: { select: { outletId: true } } } });
+      if (!row || !row.product?.outletId) throw new NotFoundException('Catalogue record not found');
+      await this.outletAccess!.resolve(user, row.product.outletId);
+      return tenantId;
+    }
     const variant = await this.prisma.productVariant.findFirst({
       where: {
         id: variantId,
@@ -584,7 +651,13 @@ export class CatalogueService {
   }
 
   private async tenantForQuestion(user: AuthUser, questionId: string) {
-    if (user.role === UserRole.VENDOR) return requireTenant(user);
+    if (user.role === UserRole.VENDOR) {
+      const tenantId = requireTenant(user);
+      const row = await this.prisma.productBookingQuestion.findFirst({ where: { id: questionId, ...{ productRevision: { product: { tenantId } } } }, select: { productRevision: { select: { product: { select: { outletId: true } } } } } });
+      if (!row || !row.productRevision.product?.outletId) throw new NotFoundException('Catalogue record not found');
+      await this.outletAccess!.resolve(user, row.productRevision.product.outletId);
+      return tenantId;
+    }
     const question = await this.prisma.productBookingQuestion.findFirst({
       where: {
         id: questionId,
@@ -678,9 +751,11 @@ export class CatalogueService {
 
   async list(user: AuthUser, query: ProductQueryDto) {
     const tenantId = requireTenant(user);
+    const outletScope = user.role === UserRole.VENDOR ? await this.outletAccess!.resolve(user, query.outletId, { aggregateRead: true }) : null;
     return this.prisma.product.findMany({
       where: {
         tenantId,
+        ...(outletScope?.outletIds ? { outletId: { in: outletScope.outletIds } } : {}),
         deletedAt: null,
         ...(query.search
           ? { productCode: { contains: query.search, mode: "insensitive" } }
@@ -717,10 +792,11 @@ export class CatalogueService {
    */
   async listing(user: AuthUser, query: ProductListingQueryDto) {
     const tenantId = requireTenant(user);
+    const outletScope = user.role === UserRole.VENDOR ? await this.outletAccess!.resolve(user, query.outletId, { aggregateRead: true }) : null;
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
-    const where: any = { tenantId, deletedAt: null };
+    const where: any = { tenantId, deletedAt: null, ...(outletScope?.outletIds ? { outletId: { in: outletScope.outletIds } } : {}) };
     if (search) {
       const publicMatches = this.prisma.publicIdentifier
         ? await this.prisma.publicIdentifier.findMany({
@@ -874,6 +950,7 @@ export class CatalogueService {
               adultRequired: true,
               minAdultRequired: true,
               unitType: true,
+              currency: true,
               travellerRules: true,
               cancellationRules: true,
               commercialVersions: {
@@ -1090,6 +1167,26 @@ export class CatalogueService {
       : [];
     const displayVariants =
       working && workingVariants.length ? workingVariants : publishedVariants;
+    // Amounts are comparable only within a currency. Keep each minimum paired
+    // with the commercial version that supplied it, including draft versions.
+    const minimumByCurrency = new Map<string, number>();
+    for (const variant of displayVariants) {
+      for (const plan of variant.ratePlans || []) {
+        const version = plan.commercialVersions?.[0];
+        const currency = String(version?.currency || plan.currency || "INR").trim().toUpperCase() || "INR";
+        for (const price of version?.travellerPrices || []) {
+          if (price.amount == null || String(price.amount).trim() === "") continue;
+          const amount = Number(price.amount);
+          if (!Number.isFinite(amount)) continue;
+          const minimum = minimumByCurrency.get(currency);
+          if (minimum === undefined || amount < minimum) minimumByCurrency.set(currency, amount);
+        }
+      }
+    }
+    const startingPrices = [...minimumByCurrency]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([currency, amount]) => ({ currency, amount }));
+    const singlePrice = startingPrices.length === 1 ? startingPrices[0] : null;
     const readiness = await this.aggregateBookability(
       user,
       { ...product, variants: publishedVariants },
@@ -1141,20 +1238,9 @@ export class CatalogueService {
       workingRevisionStatus: working?.status || null,
       updatedAt: new Date(updatedAt || Date.now()).toISOString(),
       bookings30d: product.bookingCount30d || 0,
-      startingPrice: displayVariants
-        .flatMap((variant: any) =>
-          (variant.ratePlans || []).flatMap((plan: any) =>
-            (plan.commercialVersions?.[0]?.travellerPrices || []).map(
-              (price: any) => Number(price.amount),
-            ),
-          ),
-        )
-        .filter((amount: number) => Number.isFinite(amount))
-        .reduce(
-          (minimum: number | null, amount: number) =>
-            minimum === null ? amount : Math.min(minimum, amount),
-          null,
-        ),
+      startingPrice: singlePrice?.amount ?? null,
+      startingPriceCurrency: singlePrice?.currency ?? null,
+      startingPrices,
       bookability: readiness,
       distribution,
       quality: this.contentScore(display),
@@ -1290,6 +1376,8 @@ export class CatalogueService {
           select: {
             serviceDate: true,
             status: true,
+            localStartTime: true,
+            localEndTime: true,
             inventoryState: {
               select: {
                 totalCapacity: true,
@@ -1328,6 +1416,7 @@ export class CatalogueService {
         },
         variants: {
           where: { status: { not: VariantStatus.ARCHIVED } },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
           include: { ...variantInclude, schedules: availabilityReadModel },
         },
         _count: { select: { variants: true, bookings: true } },
@@ -1432,12 +1521,16 @@ export class CatalogueService {
     return result;
   }
 
-  async create(user: AuthUser, dto: CreateProductDto) {
+  async create(user: AuthUser, dto: CreateProductDto, outletId?: string) {
     const tenantId = requireTenant(user);
+    const resolvedOutletId = user.role === UserRole.VENDOR
+      ? (await this.outletAccess!.resolve(user, outletId, { mutation: true })).outletIds![0]
+      : (await this.prisma.vendorOutlet.findFirst({ where: { tenantId, isDefault: true, status: 'ACTIVE' }, select: { id: true } }))?.id;
+    if (!resolvedOutletId) throw new ConflictException('Create or activate a default outlet before adding products.');
     if (!dto.initialRevision)
       throw new BadRequestException("initialRevision is required");
     const initialRevision = {
-      ...dto.initialRevision,
+      ...await this.normalizeEntry(dto.initialRevision),
       sourcePayload: sourcePayloadForRole(user.role, dto.initialRevision.sourcePayload) || undefined,
     };
     const created = await this.prisma
@@ -1445,6 +1538,7 @@ export class CatalogueService {
         const product = await tx.product.create({
           data: {
             tenantId,
+            outletId: resolvedOutletId,
             productCode: dto.productCode,
             currency: dto.currency?.trim().toUpperCase() || "INR",
             status: ProductStatus.DRAFT,
@@ -1507,8 +1601,9 @@ export class CatalogueService {
     user: AuthUser,
     dto: CreateProductDraftDto,
     identity?: ImportIdentity,
+    outletId?: string,
   ) {
-    return this.createDraftForTenant(user, requireTenant(user), dto, identity);
+    return this.createDraftForTenant(user, requireTenant(user), dto, identity, outletId);
   }
 
   async createDraftAsAdmin(
@@ -1533,7 +1628,13 @@ export class CatalogueService {
     tenantId: string,
     dto: CreateProductDraftDto,
     identity?: ImportIdentity,
+    outletId?: string,
   ) {
+    dto = await this.normalizeEntry(dto);
+    const selectedOutletId = user.role === UserRole.VENDOR
+      ? (await this.outletAccess!.resolve(user, outletId, { mutation: true })).outletIds![0]
+      : (await this.prisma.vendorOutlet.findFirst({ where: { tenantId, isDefault: true, status: 'ACTIVE' }, select: { id: true } }))?.id;
+    if (!selectedOutletId) throw new ConflictException('Create or activate a default outlet before adding products.');
     let draftIdentity = identity;
     if (dto.importMode) {
       const importFingerprint = fingerprint({
@@ -1603,6 +1704,7 @@ export class CatalogueService {
       const product = await tx.product.create({
         data: {
           tenantId,
+          outletId: selectedOutletId,
           productCode,
           currency: dto.currency?.trim().toUpperCase() || "INR",
           status: ProductStatus.DRAFT,
@@ -1760,7 +1862,7 @@ export class CatalogueService {
     });
   }
 
-  private async importIdempotencyReplay(user: AuthUser, productId: string) {
+  private async importIdempotencyReplay(user: AuthUser, productId: string, productRef?: string) {
     const product: any = await this.get(user, productId);
     const revision =
       product.revisions?.find((item: any) =>
@@ -1776,6 +1878,7 @@ export class CatalogueService {
     return {
       productId: product.id,
       productCode: product.productCode,
+      ...(productRef ? { productRef, publicCode: product.publicCode } : {}),
       revisionId: revision?.id || null,
       status: "DRAFT",
       duplicate: true,
@@ -1810,8 +1913,9 @@ export class CatalogueService {
     dto: ImportProductJsonDto,
     idempotencyKey?: string,
     validateOnly = false,
+    outletId?: string,
   ) {
-    const source = dto as ImportProductJsonDto & Record<string, unknown>;
+    const source = { ...dto } as ImportProductJsonDto & Record<string, unknown>;
     const importSections = ["Basic_Info", "Experience", "Options", "Ticket_Types", "Rate_Plans", "Availability", "Media", "Booking_Questions", "Fulfilment"];
     const rowCount = importSections.reduce((count, section) => {
       const rows = source[section];
@@ -1831,6 +1935,16 @@ export class CatalogueService {
     )
       throw new ConflictException("Product import services are not configured");
 
+    const choiceIssues: Array<{ section: string; row: number; field: string; value: string; message: string; correction: string }> = [];
+    for (const section of importSections) {
+      const rows = source[section];
+      if (!Array.isArray(rows)) continue;
+      source[section] = rows.map((original, index) => {
+        const normalized = normalizeImportChoices(section, original);
+        choiceIssues.push(...normalized.issues.map((issue) => ({ ...issue, section, row: index + 3 })));
+        return normalized.row;
+      });
+    }
     const basicRows = (source.Basic_Info ?? []) as ImportJsonRow[];
     const experienceRows = (source.Experience ?? []) as ImportJsonRow[];
     const options = (source.Options ?? []) as ImportJsonRow[];
@@ -1840,7 +1954,17 @@ export class CatalogueService {
     const questionRows = (source.Booking_Questions ?? []) as ImportJsonRow[];
     const fulfilmentRows = (source.Fulfilment ?? []) as ImportJsonRow[];
     const ticketTypeRows = (source.Ticket_Types ?? []) as ImportJsonRow[];
-    const issues: Array<{ section: string; row: number; message: string }> = [];
+    const issues: Array<{ section: string; row: number; message: string; field?: string; value?: string; correction?: string }> = [...choiceIssues];
+    const destinationRows = this.productDestinations ? await this.productDestinations.list() : undefined;
+    for (const [index, basic] of basicRows.entries()) {
+      const location = { country: importText(basic, 'country'), state: importText(basic, 'state'), city: importText(basic, 'city') };
+      const problem = destinationIssue(location, destinationRows);
+      if (problem) issues.push({ ...problem, section:'Basic_Info', row:index+3 });
+      const canonical = resolveProductDestination(location, destinationRows);
+      if (canonical) Object.assign(basic, canonical);
+    }
+    const importedCurrency = importProductCurrency(basicRows[0] || {}, ratePlanRows);
+    if (importedCurrency.issue) issues.push({ section: "Basic_Info", row: 3, ...importedCurrency.issue });
     const issue = (section: string, row: number, message: string) =>
       issues.push({ section, row, message });
 
@@ -1879,6 +2003,10 @@ export class CatalogueService {
     const basic = basicRows[0] ?? {};
     const experience = experienceRows[0] ?? {};
     const productKey = importText(basic, "product_key");
+    const productRef = importText(basic, "product_ref").toUpperCase();
+    if (productRef && productRef !== productKey.toUpperCase()) {
+      issue("Basic_Info", 3, "The workbook product_ref must match the linked product_key.");
+    }
     for (const [section, rows] of Object.entries({
       Experience: experienceRows,
       Options: options,
@@ -1891,22 +2019,11 @@ export class CatalogueService {
     })) {
       rows.forEach((row, index) => {
         const rowKey = importText(row, "product_key");
-        if (productKey && rowKey && rowKey !== productKey)
+        if (productRef ? rowKey.toUpperCase() !== productRef : productKey && rowKey && rowKey !== productKey)
           issue(section, index + 3, `product_key must be ${productKey}.`);
       });
     }
-    [
-      "product_key",
-      "product_name",
-      "type",
-      "sub_type",
-      "sub_category",
-      "city",
-      "state",
-      "country",
-      "meeting_model",
-      "short_description",
-    ].forEach((field) => {
+    PRODUCT_IMPORT_REQUIRED_FIELDS.Basic_Info.forEach((field) => {
       if (!importText(basic, field))
         issue("Basic_Info", 3, `${field} is required.`);
     });
@@ -1952,8 +2069,18 @@ export class CatalogueService {
       if (mrpMode === "YES" && mrpAmount && ["adult_price", "child_price", "senior_price", "supplier_base_amount"].some((field) => importNumber(row, field, 0) > mrpAmount))
         issue("Rate_Plans", index + 3, "Selling prices cannot exceed mrp_amount.");
     });
+    const scheduleRows = new Map<string, number>();
     availability.forEach((row, index) => {
       const optionCode = importText(row, "option_code");
+      const scheduleCode = importText(row, "schedule_code");
+      if (optionCode && scheduleCode) {
+        const identity = `${optionCode.toUpperCase()}::${scheduleCode.toUpperCase()}`;
+        const firstRow = scheduleRows.get(identity);
+        if (firstRow !== undefined) issues.push({ section: "Availability", row: index + 3, field: "schedule_code", value: scheduleCode,
+          message: `Duplicate schedule_code ${scheduleCode} for option ${optionCode}; first used at Availability row ${firstRow}.`,
+          correction: "Combine slots for the same schedule in one Availability row using slots_json, or use a different schedule_code for a separate schedule." });
+        else scheduleRows.set(identity, index + 3);
+      }
       if (optionCode && !optionCodes.has(optionCode))
         issue("Availability", index + 3, `Unknown option_code: ${optionCode}.`);
       if (
@@ -1995,14 +2122,25 @@ export class CatalogueService {
       if ((ageFrom && (!Number.isInteger(Number(ageFrom)) || Number(ageFrom) < 0)) || (ageTo && (!Number.isInteger(Number(ageTo)) || Number(ageTo) < 0)) || (ageFrom && ageTo && Number(ageTo) < Number(ageFrom)))
         issue("Ticket_Types", index + 3, "Ticket type age range must contain valid non-negative integers in ascending order.");
     });
-    mediaRows.forEach((row, index) => {
-      if (!importText(row, "external_url") && !importText(row, "file_asset_id"))
-        issue("Media", index + 3, "Provide external_url or file_asset_id.");
-    });
+    const tenantId = requireTenant(user);
+    for (const [index,row] of mediaRows.entries()) {
+      const mediaIssues = importMediaIssues(row);
+      issues.push(...mediaIssues.map(item => ({...item,section:'Media',row:index+3})));
+      if (importText(row,'file_asset_id') && !mediaIssues.length) {
+        const asset = await this.prisma.fileAsset.findFirst({where:{id:importText(row,'file_asset_id'),tenantId,purpose:FilePurpose.PRODUCT_MEDIA,visibility:FileVisibility.PUBLIC,archivedAt:null}});
+        if (!asset || (importText(row,'kind') || 'IMAGE') === 'IMAGE' && !asset.mimeType.startsWith('image/') || importText(row,'kind') === 'VIDEO' && !asset.mimeType.startsWith('video/'))
+          issues.push({section:'Media',row:index+3,field:'file_asset_id',value:importText(row,'file_asset_id'),message:'Media asset must be an active, public product-media upload of the matching kind owned by this vendor.',correction:'Upload the image or video in this vendor account and use that file_asset_id.'});
+      }
+    }
     questionRows.forEach((row, index) => {
       if (!importText(row, "code") || !importText(row, "label"))
         issue("Booking_Questions", index + 3, "code and label are required.");
     });
+    if (this.productDestinations && basicRows[0] && importText(basicRows[0],'category')) {
+      const category = await this.prisma.activityCategory.findFirst({ where:{code:importText(basicRows[0],'category'),active:true},include:{subcategories:{where:{active:true}}} });
+      if (!category) issues.push({section:'Basic_Info',row:3,field:'category',value:importText(basicRows[0],'category'),message:'Choose an active activity category.',correction:'Download a current template and choose a category code from Categories.'});
+      else if (importText(basicRows[0],'sub_category') && importText(basicRows[0],'sub_category').split(/[,|]/).some(code=>!category.subcategories.some(item=>item.code===code.trim()))) issues.push({section:'Basic_Info',row:3,field:'sub_category',value:importText(basicRows[0],'sub_category'),message:'Sub-category tags must belong to the selected category.',correction:'Choose a tag belonging to the selected category, or leave optional tags blank.'});
+    }
     if (issues.length)
       throw new BadRequestException({
         code: "IMPORT_VALIDATION_FAILED",
@@ -2011,9 +2149,9 @@ export class CatalogueService {
       });
 
     if (validateOnly) return { valid: true, productKey };
-
-    const tenantId = requireTenant(user);
-    const sourceImportKey = productKey.toUpperCase();
+    // Prefilled references are reused in every workbook. The content fingerprint
+    // is the durable duplicate check for these rows.
+    const sourceImportKey = productRef ? undefined : productKey.toUpperCase();
     const importFingerprint = importContentFingerprint(basic);
     const stableIdempotencyKey = idempotencyKey?.trim() || undefined;
     if (stableIdempotencyKey) {
@@ -2027,14 +2165,13 @@ export class CatalogueService {
             message:
               "Idempotency-Key was already used for a different product import.",
           });
-        return this.importIdempotencyReplay(user, existingByIdempotency.id);
+        return this.importIdempotencyReplay(user, existingByIdempotency.id, productRef);
       }
     }
-    const existingByKey = await this.prisma.product.findFirst({
-      where: { tenantId, sourceImportKey },
-    });
-    if (existingByKey)
-      await this.importExistingProduct(user, existingByKey.id, "product_key");
+    if (sourceImportKey !== undefined) {
+      const existingByKey = await this.prisma.product.findFirst({ where: { tenantId, sourceImportKey } });
+      if (existingByKey) await this.importExistingProduct(user, existingByKey.id, "product_key");
+    }
     const existingByFingerprint = await this.prisma.product.findFirst({
       where: { tenantId, importFingerprint },
     });
@@ -2089,8 +2226,10 @@ export class CatalogueService {
         user,
         {
           productName: importText(basic, "product_name"),
+          currency: importedCurrency.currency,
           type: importText(basic, "type") as any,
           subType: importText(basic, "sub_type"),
+          category: importText(basic, "category") || undefined,
           subCategory: importText(basic, "sub_category"),
           shortDescription: importText(basic, "short_description"),
           cityName: importText(basic, "city"),
@@ -2100,12 +2239,13 @@ export class CatalogueService {
           meetingPoint: importText(basic, "meeting_point"),
         },
         {
-          sourceImportKey,
+          ...(sourceImportKey === undefined ? {} : { sourceImportKey }),
           importFingerprint,
           ...(stableIdempotencyKey
             ? { importIdempotencyKey: stableIdempotencyKey }
             : {}),
         },
+        outletId,
       );
     } catch (error: any) {
       if (error?.code === "P2002") {
@@ -2114,376 +2254,394 @@ export class CatalogueService {
               where: { tenantId, importIdempotencyKey: stableIdempotencyKey },
             })
           : await this.prisma.product.findFirst({
-              where: { tenantId, sourceImportKey },
+              where: sourceImportKey === undefined ? { tenantId, importFingerprint } : { tenantId, sourceImportKey },
             });
         if (
           concurrent?.importFingerprint === importFingerprint &&
           stableIdempotencyKey
         )
-          return this.importIdempotencyReplay(user, concurrent.id);
+          return this.importIdempotencyReplay(user, concurrent.id, productRef);
         if (concurrent)
           await this.importExistingProduct(
             user,
             concurrent.id,
-            stableIdempotencyKey ? "idempotency_key" : "product_key",
+            stableIdempotencyKey ? "idempotency_key" : sourceImportKey === undefined ? "content_fingerprint" : "product_key",
           );
       }
       throw error;
     }
-    const loaded = await this.get(user, created.id);
-    const revision =
-      loaded.revisions?.find(
-        (item: any) => item.status === ProductRevisionStatus.DRAFT,
-      ) || loaded.currentRevision;
-    if (!revision)
-      throw new ConflictException(
-        "The product draft was created but its working revision could not be loaded.",
-      );
+    try {
+      const loaded = await this.get(user, created.id);
+      const revision =
+        loaded.revisions?.find(
+          (item: any) => item.status === ProductRevisionStatus.DRAFT,
+        ) || loaded.currentRevision;
+      if (!revision)
+        throw new ConflictException(
+          "The product draft was created but its working revision could not be loaded.",
+        );
 
-    const fulfilment = fulfilmentRows[0] ?? {};
-    await this.updateRevision(user, revision.id, {
-      productName: importText(basic, "product_name"),
-      type: importText(basic, "type") as any,
-      subType: importText(basic, "sub_type"),
-      subCategory: importText(basic, "sub_category"),
-      shortDescription: importText(basic, "short_description"),
-      description: importText(experience, "full_description"),
-      highlights: importList(experience, "highlights"),
-      importantInfo: importList(experience, "important_information"),
-      thingsToCarry: importList(experience, "things_to_carry"),
-      safetyMeasures: importList(experience, "safety_measures"),
-      terms: importList(experience, "terms"),
-      howToRedeem: importList(experience, "how_to_redeem"),
-      additionalInfo: importList(experience, "additional_information"),
-      labels: importList(basic, "labels"),
-      metaname: importText(experience, "metaname") || undefined,
-      cityName: importText(basic, "city"),
-      stateName: importText(basic, "state"),
-      countryName: importText(basic, "country"),
-      meetingModel: importText(basic, "meeting_model") as any,
-      meetingPoint: importText(basic, "meeting_point") || undefined,
-      address: importText(basic, "address") || undefined,
-      lat: sourceNumber(basic, "latitude"),
-      lon: sourceNumber(basic, "longitude"),
-      durationValue: importText(basic, "duration_value") || undefined,
-      durationUnit: importText(basic, "duration_unit") || undefined,
-      guideIncluded: importText(basic, "guide_included") || undefined,
-      guideLanguages: importList(basic, "guide_languages"),
-      included: importList(basic, "included"),
-      notIncluded: importList(basic, "not_included"),
-      endPoint: importText(basic, "end_point") || undefined,
-      thingsToKnow: importText(basic, "things_to_know") || undefined,
-      accessibility: importList(basic, "accessibility"),
-      followItinerary: importBool(basic, "follow_itinerary", true),
-      voucherCodeSource: importText(basic, "voucher_code_source") || undefined,
-      voucherAcceptedAs: importText(basic, "voucher_accepted_as") || undefined,
-      voucherInstructions: importText(basic, "voucher_instructions") || undefined,
-      cancellationPreset: importText(basic, "cancellation_preset") || undefined,
-      travellerDetails: importText(basic, "traveller_details") || undefined,
-      amendmentPolicy: importText(basic, "amendment_policy") || undefined,
-      fulfilmentPolicy: {
-        mode: importText(fulfilment, "mode") || "AUTO",
-        requiredEvidenceKinds: [],
-        evidenceMatchMode: "ALL",
-        reviewRequired: importBool(fulfilment, "review_required"),
-        operationsContactName:
-          importText(fulfilment, "operations_contact_name") || undefined,
-        operationsContactPhone:
-          importText(fulfilment, "operations_contact_phone") || undefined,
-        operationsContactEmail:
-          importText(fulfilment, "operations_contact_email") || undefined,
-        emergencyContactName:
-          importText(fulfilment, "emergency_contact_name") || undefined,
-        emergencyContactPhone:
-          importText(fulfilment, "emergency_contact_phone") || undefined,
-        emergencyContactEmail:
-          importText(fulfilment, "emergency_contact_email") || undefined,
-        voucherNotes: importList(fulfilment, "voucher_notes"),
-      },
-    } as any);
-
-    if (itineraryStops.length) {
-      await this.prisma.itineraryStop.createMany({
-        data: itineraryStops.map((stop, index) => ({
-          productRevisionId: revision.id,
-          sequence: index + 1,
-          stopName: String(stop.stopName).trim(),
-          stopType: String(stop.stopType || "guided").trim(),
-          stayDurationMinutes: stop.stayDurationMinutes == null || stop.stayDurationMinutes === "" ? null : Number(stop.stayDurationMinutes),
-          travelTimeToNextMinutes: stop.travelTimeToNextMinutes == null || stop.travelTimeToNextMinutes === "" ? null : Number(stop.travelTimeToNextMinutes),
-          ticketPolicy: String(stop.ticketPolicy || "").trim() || null,
-          replacementStop: String(stop.replacementStop || "").trim() || null,
-        })),
-      });
-    }
-
-    for (const [index, row] of mediaRows.entries())
-      await this.addMedia(user, revision.id, {
-        kind: importText(row, "kind") || "IMAGE",
-        externalUrl: importText(row, "external_url") || undefined,
-        fileAssetId: importText(row, "file_asset_id") || undefined,
-        description: importText(row, "description") || undefined,
-        seoTitle: importText(row, "seo_title") || undefined,
-        seoDescription: importText(row, "seo_description") || undefined,
-        rank: importNumber(row, "rank", index + 1),
-      } as any);
-    for (const [index, row] of questionRows.entries())
-      await this.createBookingQuestion(user, revision.id, {
-        code: importText(row, "code"),
-        label: importText(row, "label"),
-        helpText: importText(row, "help_text") || undefined,
-        type: importText(row, "type") || "TEXT",
-        required: importBool(row, "required"),
-        options: Array.isArray(row.options) ? row.options : undefined,
-        appliesPerTraveller: importBool(row, "applies_per_traveller"),
-        rank: importNumber(row, "rank", index + 1),
+      const fulfilment = fulfilmentRows[0] ?? {};
+      await this.updateRevision(user, revision.id, {
+        productName: importText(basic, "product_name"),
+        type: importText(basic, "type") as any,
+        subType: importText(basic, "sub_type"),
+        category: importText(basic, "category") || undefined,
+        subCategory: importText(basic, "sub_category"),
+        shortDescription: importText(basic, "short_description"),
+        description: importText(experience, "full_description"),
+        highlights: importList(experience, "highlights"),
+        importantInfo: importList(experience, "important_information"),
+        thingsToCarry: importList(experience, "things_to_carry"),
+        safetyMeasures: importList(experience, "safety_measures"),
+        terms: importList(experience, "terms"),
+        howToRedeem: importList(experience, "how_to_redeem"),
+        additionalInfo: importList(experience, "additional_information"),
+        labels: importList(basic, "labels"),
+        metaname: importText(experience, "metaname") || undefined,
+        cityName: importText(basic, "city"),
+        stateName: importText(basic, "state"),
+        countryName: importText(basic, "country"),
+        meetingModel: importText(basic, "meeting_model") as any,
+        meetingPoint: importText(basic, "meeting_point") || undefined,
+        address: importText(basic, "address") || undefined,
+        lat: sourceNumber(basic, "latitude"),
+        lon: sourceNumber(basic, "longitude"),
+        durationValue: importText(basic, "duration_value") || undefined,
+        durationUnit: importText(basic, "duration_unit") || undefined,
+        guideIncluded: importText(basic, "guide_included") || undefined,
+        guideLanguages: importList(basic, "guide_languages"),
+        included: importList(basic, "included"),
+        notIncluded: importList(basic, "not_included"),
+        endPoint: importText(basic, "end_point") || undefined,
+        thingsToKnow: importText(basic, "things_to_know") || undefined,
+        accessibility: importList(basic, "accessibility"),
+        followItinerary: importBool(basic, "follow_itinerary", true),
+        voucherCodeSource: importText(basic, "voucher_code_source") || undefined,
+        voucherAcceptedAs: importText(basic, "voucher_accepted_as") || undefined,
+        voucherInstructions: importText(basic, "voucher_instructions") || undefined,
+        cancellationPreset: importText(basic, "cancellation_preset") || undefined,
+        travellerDetails: importText(basic, "traveller_details") || undefined,
+        amendmentPolicy: importText(basic, "amendment_policy") || undefined,
+        fulfilmentPolicy: {
+          mode: importText(fulfilment, "mode") || "AUTO",
+          requiredEvidenceKinds: [],
+          evidenceMatchMode: "ALL",
+          reviewRequired: importBool(fulfilment, "review_required"),
+          operationsContactName:
+            importText(fulfilment, "operations_contact_name") || undefined,
+          operationsContactPhone:
+            importText(fulfilment, "operations_contact_phone") || undefined,
+          operationsContactEmail:
+            importText(fulfilment, "operations_contact_email") || undefined,
+          emergencyContactName:
+            importText(fulfilment, "emergency_contact_name") || undefined,
+          emergencyContactPhone:
+            importText(fulfilment, "emergency_contact_phone") || undefined,
+          emergencyContactEmail:
+            importText(fulfilment, "emergency_contact_email") || undefined,
+          voucherNotes: importList(fulfilment, "voucher_notes"),
+        },
       } as any);
 
-    const variants = new Map<string, any>();
-    const variantIds: string[] = [];
-    for (const row of options) {
-      const variant = await this.createVariant(user, created.id, {
-        variantCode: importText(row, "option_code"),
-        name: importText(row, "option_name"),
-        description: importText(row, "description") || undefined,
-        durationMinutes: importNumber(row, "duration_minutes", 0),
-        privateShared: importText(row, "sharing") || undefined,
-        vehicleType: importText(row, "vehicle_guide_type") || undefined,
-        pickupIncluded: importBool(row, "pickup_included"),
-        pickupType: importText(row, "pickup_type") || undefined,
-        pickupInput: importText(row, "pickup_instructions") || undefined,
-        pickupTimings: importText(row, "pickup_timings") || undefined,
-        dropoffIncluded: importBool(row, "dropoff_included"),
-        dropoffTimings: importText(row, "dropoff_timings") || undefined,
-        mealIncluded: importBool(row, "meal_included"),
-        mealType: importText(row, "meal_type") || undefined,
-        menu: importList(row, "menu"),
-        mealVariety: importText(row, "meal_variety") || undefined,
-        pointsOfInterest: importList(row, "points_of_interest"),
-        inclusions: importList(row, "inclusions"),
-        exclusions: importList(row, "exclusions"),
-        suitableFor: importList(row, "suitable_for"),
-      } as any);
-      variants.set(importText(row, "option_code"), variant);
-      variantIds.push(variant.id);
-    }
+      if (itineraryStops.length) {
+        await this.prisma.itineraryStop.createMany({
+          data: itineraryStops.map((stop, index) => ({
+            productRevisionId: revision.id,
+            sequence: index + 1,
+            stopName: String(stop.stopName).trim(),
+            stopType: String(stop.stopType || "guided").trim(),
+            stayDurationMinutes: stop.stayDurationMinutes == null || stop.stayDurationMinutes === "" ? null : Number(stop.stayDurationMinutes),
+            travelTimeToNextMinutes: stop.travelTimeToNextMinutes == null || stop.travelTimeToNextMinutes === "" ? null : Number(stop.travelTimeToNextMinutes),
+            ticketPolicy: String(stop.ticketPolicy || "").trim() || null,
+            replacementStop: String(stop.replacementStop || "").trim() || null,
+          })),
+        });
+      }
 
-    for (const [optionCode, variant] of variants) {
-      const optionTicketTypes = ticketTypeRows.filter((row) => importText(row, "option_code") === optionCode);
-      if (!optionTicketTypes.length) continue;
-      await this.replaceVariantBlueprint(user, variant.id, {
-        ticketTypes: optionTicketTypes.map((row) => ({
-          name: importText(row, "ticket_type"),
-          ageFrom: importNumber(row, "age_from"),
-          ageTo: importNumber(row, "age_to"),
-          needsAdult: importBool(row, "needs_adult"),
-          countsCapacity: importBool(row, "counts_capacity", true),
-        })),
-      });
-    }
+      for (const [index, row] of mediaRows.entries())
+        await this.addMedia(user, revision.id, {
+          kind: importText(row, "kind") || "IMAGE",
+          externalUrl: importText(row, "external_url") || undefined,
+          fileAssetId: importText(row, "file_asset_id") || undefined,
+          description: importText(row, "description") || undefined,
+          seoTitle: importText(row, "seo_title") || undefined,
+          seoDescription: importText(row, "seo_description") || undefined,
+          rank: importNumber(row, "rank", index + 1),
+        } as any);
+      for (const [index, row] of questionRows.entries())
+        await this.createBookingQuestion(user, revision.id, {
+          code: importText(row, "code"),
+          label: importText(row, "label"),
+          helpText: importText(row, "help_text") || undefined,
+          type: importText(row, "type") || "TEXT",
+          required: importBool(row, "required"),
+          options: Array.isArray(row.options) ? row.options : undefined,
+          appliesPerTraveller: importBool(row, "applies_per_traveller"),
+          rank: importNumber(row, "rank", index + 1),
+        } as any);
 
-    const ratePlans = new Map<string, any>();
-    const ratePlanIds: string[] = [];
-    for (const row of ratePlanRows) {
-      const variant = variants.get(importText(row, "option_code"));
-      const pricingUnit = importText(row, "pricing_unit") || "PER_PERSON";
-      const travellers =
-        pricingUnit === "GROUP"
-          ? [
-              {
-                type: "GROUP",
-                displayName: "Group",
-                minCount: importNumber(row, "group_min_count", 1),
-                maxCount: importNumber(
-                  row,
-                  "group_max_count",
-                  importNumber(row, "max_pax", 99),
-                ),
-              },
-            ]
-          : [
-              {
-                type: "ADULT",
-                displayName: "Adult",
-                minCount: importNumber(row, "adult_min_count", 1),
-                maxCount: importNumber(
-                  row,
-                  "adult_max_count",
-                  importNumber(row, "max_pax", 99),
-                ),
-              },
-              ...(importText(row, "child_price")
-                ? [
-                    {
-                      type: "CHILD",
-                      displayName: "Child",
-                      minCount: 0,
-                      maxCount: importNumber(
-                        row,
-                        "child_max_count",
-                        importNumber(row, "max_pax", 99),
-                      ),
-                    },
-                  ]
-                : []),
-            ];
-      const plan = await this.ratePlans.create(user, variant.id, {
-        ratePlanCode: importText(row, "rate_plan_code"),
-        name: importText(row, "rate_plan_name"),
-        description: importText(row, "description") || undefined,
-        currency: importText(row, "currency") || "INR",
-        validFrom: importDate(row, "valid_from"),
-        validTo: importDate(row, "valid_to"),
-        minPax: importNumber(row, "min_pax", 1),
-        maxPax: importNumber(row, "max_pax", 99),
-        cutOffMinutes: importNumber(row, "cutoff_minutes", 0),
-        adultRequired: travellers.some(
-          (traveller) => traveller.type === "ADULT" && traveller.minCount > 0,
-        ),
-        minAdultRequired:
-          travellers.find((traveller) => traveller.type === "ADULT")
-            ?.minCount || 0,
-        travellerRules: travellers as any,
-        cancellationRules: [
-          {
-            minDaysBefore: 7,
-            chargeValue: importNumber(row, "cancel_7_days_pct", 0),
-            chargeType: "PERCENTAGE",
-          },
-          {
-            minDaysBefore: 3,
-            maxDaysBefore: 6,
-            chargeValue: importNumber(row, "cancel_3_days_pct", 50),
-            chargeType: "PERCENTAGE",
-          },
-          {
-            minDaysBefore: 0,
-            maxDaysBefore: 2,
-            chargeValue: importNumber(row, "cancel_0_days_pct", 100),
-            chargeType: "PERCENTAGE",
-          },
-        ],
-      } as any);
-      ratePlans.set(importText(row, "rate_plan_code"), plan);
-      ratePlanIds.push(plan.id);
-      const commercial = await this.commercial.createVersion(user, plan.id, {
-        effectiveFrom: importDate(row, "valid_from"),
-        effectiveTo: importDate(row, "valid_to"),
-        supplierModel: (importText(row, "supplier_model") || "NET_RATE") as any,
-        pricingUnit: pricingUnit as any,
-        bookingMode: (importText(row, "booking_mode") || "INSTANT") as any,
-        currency: importText(row, "currency") || "INR",
-        supplierBaseAmount: String(
-          importNumber(row, "supplier_base_amount", 0),
-        ),
-        travellerPrices:
+      const variants = new Map<string, any>();
+      const variantIds: string[] = [];
+      for (const row of options) {
+        const variant = await this.createVariant(user, created.id, {
+          variantCode: importText(row, "option_code"),
+          ...importOptionBookingDefaults(ratePlanRows.filter(plan => importText(plan, "option_code") === importText(row, "option_code"))),
+          name: importText(row, "option_name"),
+          description: importText(row, "description") || undefined,
+          durationMinutes: importNumber(row, "duration_minutes", 0),
+          privateShared: importText(row, "sharing") || undefined,
+          vehicleType: importText(row, "vehicle_guide_type") || undefined,
+          pickupIncluded: importBool(row, "pickup_included"),
+          pickupType: importText(row, "pickup_type") || undefined,
+          pickupInput: importText(row, "pickup_instructions") || undefined,
+          pickupTimings: importText(row, "pickup_timings") || undefined,
+          dropoffIncluded: importBool(row, "dropoff_included"),
+          dropoffTimings: importText(row, "dropoff_timings") || undefined,
+          mealIncluded: importBool(row, "meal_included"),
+          mealType: importText(row, "meal_type") || undefined,
+          menu: importList(row, "menu"),
+          mealVariety: importText(row, "meal_variety") || undefined,
+          pointsOfInterest: importList(row, "points_of_interest"),
+          inclusions: importList(row, "inclusions"),
+          exclusions: importList(row, "exclusions"),
+          suitableFor: importList(row, "suitable_for"),
+        } as any);
+        variants.set(importText(row, "option_code"), variant);
+        variantIds.push(variant.id);
+      }
+
+      for (const [optionCode, variant] of variants) {
+        const optionTicketTypes = ticketTypeRows.filter((row) => importText(row, "option_code") === optionCode);
+        if (!optionTicketTypes.length) continue;
+        await this.replaceVariantBlueprint(user, variant.id, {
+          ticketTypes: optionTicketTypes.map((row) => ({
+            name: importText(row, "ticket_type"),
+            ageFrom: sourceNumber(row, "age_from"),
+            ageTo: sourceNumber(row, "age_to"),
+            needsAdult: importBool(row, "needs_adult"),
+            countsCapacity: importBool(row, "counts_capacity", true),
+          })),
+        });
+      }
+
+      const ratePlans = new Map<string, any>();
+      const ratePlanIds: string[] = [];
+      for (const row of ratePlanRows) {
+        const variant = variants.get(importText(row, "option_code"));
+        const pricingUnit = importText(row, "pricing_unit") || "PER_PERSON";
+        const travellers =
           pricingUnit === "GROUP"
-            ? []
+            ? [
+                {
+                  type: "GROUP",
+                  displayName: "Group",
+                  minCount: importNumber(row, "group_min_count", 1),
+                  maxCount: importNumber(
+                    row,
+                    "group_max_count",
+                    importNumber(row, "max_pax", 99),
+                  ),
+                },
+              ]
             : [
                 {
-                  travellerType: "ADULT",
-                  amount: String(importNumber(row, "adult_price", 0)),
+                  type: "ADULT",
+                  displayName: "Adult",
+                  minCount: importNumber(row, "adult_min_count", 1),
+                  maxCount: importNumber(
+                    row,
+                    "adult_max_count",
+                    importNumber(row, "max_pax", 99),
+                  ),
                 },
                 ...(importText(row, "child_price")
                   ? [
                       {
-                        travellerType: "CHILD",
-                        amount: String(importNumber(row, "child_price", 0)),
+                        type: "CHILD",
+                        displayName: "Child",
+                        minCount: 0,
+                        maxCount: importNumber(
+                          row,
+                          "child_max_count",
+                          importNumber(row, "max_pax", 99),
+                        ),
                       },
                     ]
                   : []),
-                ...(importText(row, "senior_price")
-                  ? [
-                      {
-                        travellerType: "SENIOR",
-                        amount: String(importNumber(row, "senior_price", 0)),
-                      },
-                    ]
-                  : []),
-              ],
-        sourcePayload: {
-          createdFromProductImport: true,
-          mrpMode: importText(row, "mrp_mode") || (importText(row, "mrp_amount") ? "YES" : "NO"),
-          ...(importText(row, "mrp_amount") ? { mrpAmount: importText(row, "mrp_amount") } : {}),
-          ...(importText(row, "mrp_proof") ? { mrpProof: importText(row, "mrp_proof") } : {}),
-          pricingDays: importList(row, "pricing_days").length ? importList(row, "pricing_days") : ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
-        },
-      } as any);
-      await this.commercial.activateVersion(user, commercial.id);
-    }
-
-    const scheduleIds: string[] = [];
-    for (const row of availability) {
-      const variant = variants.get(importText(row, "option_code"));
-      let schedule: any = await this.schedules.create(user, variant.id, {
-        scheduleCode: importText(row, "schedule_code"),
-        name:
-          importText(row, "schedule_name") || importText(row, "schedule_code"),
-        operatingModel: (importText(row, "operating_model") ||
-          "MULTIPLE_SLOTS") as any,
-        timezone: importText(row, "timezone") || "Asia/Kolkata",
-        effectiveFrom: importDate(row, "effective_from"),
-        effectiveTo: importDate(row, "effective_to"),
-        operatingDays: importList(row, "operating_days"),
-        capacityUnit: (importText(row, "capacity_unit") || "PERSON") as any,
-        defaultCapacity: importNumber(row, "default_capacity", 1),
-        slots: importText(row, "slots_json")
-          ? (JSON.parse(importText(row, "slots_json")) as Array<Record<string, unknown>>).map((slot, index) => ({ slotCode: String(slot.slotCode), startTime: String(slot.startTime), endTime: String(slot.endTime), rank: Number.isInteger(Number(slot.rank)) ? Number(slot.rank) : index }))
-          : [{ slotCode: importText(row, "start_time"), startTime: importText(row, "start_time"), endTime: importText(row, "end_time"), rank: 0 }],
-      } as any);
-      schedule = await this.schedules.activate(
-        user,
-        schedule.id,
-        schedule.version,
-      );
-      for (const planRow of ratePlanRows.filter(
-        (item) =>
-          importText(item, "option_code") === importText(row, "option_code"),
-      )) {
-        const plan = ratePlans.get(importText(planRow, "rate_plan_code"));
-        if (!plan) continue;
-        await this.schedules.mapRatePlan(user, schedule.id, {
-          ratePlanId: plan.id,
-          expectedVersion: schedule.version,
-        });
-        schedule = (await this.schedules.list(user, variant.id)).find(
-          (item: any) => item.id === schedule.id,
-        );
+              ];
+        const plan = await this.ratePlans.create(user, variant.id, {
+          ratePlanCode: importText(row, "rate_plan_code"),
+          name: importText(row, "rate_plan_name"),
+          description: importText(row, "description") || undefined,
+          currency: importText(row, "currency") || "INR",
+          validFrom: importDate(row, "valid_from"),
+          validTo: importDate(row, "valid_to"),
+          minPax: importNumber(row, "min_pax", 1),
+          maxPax: importNumber(row, "max_pax", 99),
+          cutOffMinutes: importNumber(row, "cutoff_minutes", 0),
+          adultRequired: travellers.some(
+            (traveller) => traveller.type === "ADULT" && traveller.minCount > 0,
+          ),
+          minAdultRequired:
+            travellers.find((traveller) => traveller.type === "ADULT")
+              ?.minCount || 0,
+          travellerRules: travellers as any,
+          cancellationRules: [
+            {
+              minDaysBefore: 7,
+              chargeValue: importNumber(row, "cancel_7_days_pct", 0),
+              chargeType: "PERCENTAGE",
+            },
+            {
+              minDaysBefore: 3,
+              maxDaysBefore: 6,
+              chargeValue: importNumber(row, "cancel_3_days_pct", 50),
+              chargeType: "PERCENTAGE",
+            },
+            {
+              minDaysBefore: 0,
+              maxDaysBefore: 2,
+              chargeValue: importNumber(row, "cancel_0_days_pct", 100),
+              chargeType: "PERCENTAGE",
+            },
+          ],
+        } as any);
+        ratePlans.set(importText(row, "rate_plan_code"), plan);
+        ratePlanIds.push(plan.id);
+        const commercial = await this.commercial.createVersion(user, plan.id, {
+          effectiveFrom: importDate(row, "valid_from"),
+          effectiveTo: importDate(row, "valid_to"),
+          supplierModel: (importText(row, "supplier_model") || "NET_RATE") as any,
+          pricingUnit: pricingUnit as any,
+          bookingMode: (importText(row, "booking_mode") || "INSTANT") as any,
+          currency: importText(row, "currency") || "INR",
+          supplierBaseAmount: String(
+            importNumber(row, "supplier_base_amount", 0),
+          ),
+          travellerPrices:
+            pricingUnit === "GROUP"
+              ? []
+              : [
+                  {
+                    travellerType: "ADULT",
+                    amount: String(importNumber(row, "adult_price", 0)),
+                  },
+                  ...(importText(row, "child_price")
+                    ? [
+                        {
+                          travellerType: "CHILD",
+                          amount: String(importNumber(row, "child_price", 0)),
+                        },
+                      ]
+                    : []),
+                  ...(importText(row, "senior_price")
+                    ? [
+                        {
+                          travellerType: "SENIOR",
+                          amount: String(importNumber(row, "senior_price", 0)),
+                        },
+                      ]
+                    : []),
+                ],
+          sourcePayload: {
+            createdFromProductImport: true,
+            mrpMode: importText(row, "mrp_mode") || (importText(row, "mrp_amount") ? "YES" : "NO"),
+            ...(importText(row, "mrp_amount") ? { mrpAmount: importText(row, "mrp_amount") } : {}),
+            ...(importText(row, "mrp_proof") ? { mrpProof: importText(row, "mrp_proof") } : {}),
+            pricingDays: importList(row, "pricing_days").length ? importList(row, "pricing_days") : ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
+          },
+        } as any);
+        await this.commercial.activateVersion(user, commercial.id);
       }
-      if (!schedule)
-        throw new ConflictException(
-          "Schedule could not be reloaded after rate-plan mapping.",
-        );
-      scheduleIds.push(schedule.id);
-      if (importBool(row, "materialize", true))
-        await this.materializer.materialize(schedule.id, {
-          dateFrom: importDate(row, "effective_from"),
-          dateTo: importDate(row, "effective_to"),
-          expectedVersion: schedule.version,
-        });
-    }
 
-    const product = await this.get(user, created.id);
-    return {
-      productId: created.id,
-      productCode: created.productCode,
-      revisionId: revision.id,
-      status: "DRAFT",
-      variantIds,
-      ratePlanIds,
-      scheduleIds,
-      counts: {
-        options: variantIds.length,
-        ratePlans: ratePlanIds.length,
-        schedules: scheduleIds.length,
-        media: mediaRows.length,
-        bookingQuestions: questionRows.length,
-      },
-      product,
-    };
+      const scheduleIds: string[] = [];
+      for (const row of availability) {
+        const variant = variants.get(importText(row, "option_code"));
+        let schedule: any = await this.schedules.create(user, variant.id, {
+          scheduleCode: importText(row, "schedule_code"),
+          name:
+            importText(row, "schedule_name") || importText(row, "schedule_code"),
+          operatingModel: (importText(row, "operating_model") ||
+            "MULTIPLE_SLOTS") as any,
+          timezone: importText(row, "timezone") || "Asia/Kolkata",
+          effectiveFrom: importDate(row, "effective_from"),
+          effectiveTo: importDate(row, "effective_to"),
+          operatingDays: importList(row, "operating_days"),
+          capacityUnit: (importText(row, "capacity_unit") || "PERSON") as any,
+          defaultCapacity: importNumber(row, "default_capacity", 1),
+          slots: importText(row, "slots_json")
+            ? (JSON.parse(importText(row, "slots_json")) as Array<Record<string, unknown>>).map((slot, index) => ({ slotCode: String(slot.slotCode), startTime: String(slot.startTime), endTime: String(slot.endTime), rank: Number.isInteger(Number(slot.rank)) ? Number(slot.rank) : index }))
+            : [{ slotCode: importText(row, "start_time"), startTime: importText(row, "start_time"), endTime: importText(row, "end_time"), rank: 0 }],
+        } as any);
+        schedule = await this.schedules.activate(
+          user,
+          schedule.id,
+          schedule.version,
+        );
+        for (const planRow of ratePlanRows.filter(
+          (item) =>
+            importText(item, "option_code") === importText(row, "option_code"),
+        )) {
+          const plan = ratePlans.get(importText(planRow, "rate_plan_code"));
+          if (!plan) continue;
+          await this.schedules.mapRatePlan(user, schedule.id, {
+            ratePlanId: plan.id,
+            expectedVersion: schedule.version,
+          });
+          schedule = (await this.schedules.list(user, variant.id)).find(
+            (item: any) => item.id === schedule.id,
+          );
+        }
+        if (!schedule)
+          throw new ConflictException(
+            "Schedule could not be reloaded after rate-plan mapping.",
+          );
+        scheduleIds.push(schedule.id);
+        if (importBool(row, "materialize", true))
+          await this.materializer.materialize(schedule.id, {
+            dateFrom: importDate(row, "effective_from"),
+            dateTo: importDate(row, "effective_to"),
+            expectedVersion: schedule.version,
+          });
+      }
+
+      const product = await this.get(user, created.id);
+      return {
+        productId: created.id,
+        productCode: created.productCode,
+        ...(productRef ? { productRef, publicCode: product.publicCode } : {}),
+        revisionId: revision.id,
+        status: "DRAFT",
+        variantIds,
+        ratePlanIds,
+        scheduleIds,
+        counts: {
+          options: variantIds.length,
+          ratePlans: ratePlanIds.length,
+          schedules: scheduleIds.length,
+          media: mediaRows.length,
+          bookingQuestions: questionRows.length,
+        },
+        product,
+      };
+    } catch (error) {
+      // Service calls commit independently. Hide an incomplete new draft and
+      // release its import identities so the same file can safely be retried.
+      await this.prisma.$transaction(async (tx) => {
+        const discarded = await tx.product.updateMany({
+          where: { id: created.id, tenantId, status: ProductStatus.DRAFT, deletedAt: null, bookings: { none: {} }, revisions: { none: { status: { in: [ProductRevisionStatus.PUBLISHED, ProductRevisionStatus.SUPERSEDED] } } } },
+          data: { deletedAt: new Date(), deletedById: user.sub, sourceImportKey: null, importFingerprint: null, importIdempotencyKey: null },
+        });
+        if (discarded.count !== 1) throw new ConflictException({ code: "IMPORT_CLEANUP_FAILED", message: "Import failed and its incomplete draft needs review before retrying.", productId: created.id });
+        await this.audit.write(tx, { actor: user, tenantId, action: "PRODUCT_IMPORT_FAILED", entityType: "Product", entityId: created.id, metadata: { sourceImportKey, reason: error instanceof Error ? error.message : String(error), discarded: true } });
+        await this.outbox.enqueue(tx, { tenantId, eventType: "PRODUCT_IMPORT_FAILED", aggregateType: "Product", aggregateId: created.id, payload: { sourceImportKey, discarded: true } });
+      });
+      throw error;
+    }
   }
 
-  async importBatch(user: AuthUser, dto: { products: ImportProductJsonDto[] }) {
+  async importBatch(user: AuthUser, dto: { products: ImportProductJsonDto[] }, validateOnly = false, outletId?: string) {
     const products = Array.isArray(dto?.products) ? dto.products : [];
     if (!products.length || products.length > 200)
       throw new BadRequestException({
@@ -2499,19 +2657,27 @@ export class CatalogueService {
         message: "A product import batch may contain at most 2,000 data rows.",
       });
 
-    const keys = products.map((product) => importText((product.Basic_Info || [])[0] as any, "product_key").toUpperCase());
+    const basicRows = products.map((product) => product.Basic_Info?.[0] || {});
+    const keys = basicRows.map((row) => importText(row, "product_key").toUpperCase());
     const duplicateKeys = keys.filter((key, index) => key && keys.indexOf(key) !== index);
     if (duplicateKeys.length)
       throw new BadRequestException({
         code: "IMPORT_BATCH_DUPLICATE_PRODUCT_KEY",
         message: "Each product_key must be unique within the batch.",
         productKeys: [...new Set(duplicateKeys)],
+        products: products.flatMap((product, index) => duplicateKeys.includes(keys[index]) ? [{
+          productIndex: index + 1, productKey: keys[index],
+          issues: [{section: 'Basic_Info', row: 3, field: 'product_key',
+            value: importText(product.Basic_Info?.[0] || {}, 'product_key'),
+            message: `Product ${index + 1} repeats product_key ${keys[index]}.`,
+            correction: 'Give each product a unique product_key and update its linked rows, or remove the repeated product.'}],
+        }] : []),
       });
 
     const validationIssues: Array<{ productIndex: number; productKey: string; issues: unknown }> = [];
     for (let index = 0; index < products.length; index += 1) {
       try {
-        await this.importJson(user, products[index], undefined, true);
+        await this.importJson(user, products[index], undefined, true, outletId);
       } catch (error: any) {
         const response = typeof error?.getResponse === "function" ? error.getResponse() : error?.response;
         validationIssues.push({
@@ -2529,13 +2695,25 @@ export class CatalogueService {
       });
 
     const tenantId = requireTenant(user);
-    const fingerprints = products.map((product) => importContentFingerprint((product.Basic_Info || [])[0] as any));
+    const fingerprints = basicRows.map(importContentFingerprint);
+    const sourceKeys = keys.map((key, index) => importText(basicRows[index], "product_ref") ? undefined : key);
+    const legacyKeys = sourceKeys.filter((key): key is string => key !== undefined);
+    const duplicateContent = fingerprints.flatMap((value,index) => {
+      const first = fingerprints.indexOf(value);
+      return first === index ? [] : [{productIndex:index+1,productKey:keys[index],issues:[{section:'Basic_Info',row:3,field:'product_name',message:`This product has the same name, type and destination as product ${first+1} (${keys[first]}).`,correction:'Remove the repeated product, or correct its name/type/destination if it is a different experience.'}]}];
+    });
+    if (duplicateContent.length) throw new BadRequestException({code:'IMPORT_BATCH_DUPLICATE_CONTENT',message:'No products were saved. Duplicate product content exists within this batch.',products:duplicateContent});
+    const duplicateIssue = (index:number,field='product_key') => ({productIndex:index+1,productKey:keys[index],issues:[{
+      section:'Basic_Info',row:3,field,value:importText(products[index].Basic_Info?.[0] || {},field),
+      message:'This product already exists for this vendor.',
+      correction:'Open the existing product to edit its content. To change prices, choose Update rates on existing products and use its existing product and option codes.',
+    }]});
     const existing = await this.prisma.product.findMany({
       where: {
         tenantId,
         deletedAt: null,
         OR: [
-          { sourceImportKey: { in: keys } },
+          ...(legacyKeys.length ? [{ sourceImportKey: { in: legacyKeys } }] : []),
           { importFingerprint: { in: fingerprints } },
         ],
       },
@@ -2545,7 +2723,11 @@ export class CatalogueService {
       throw new ConflictException({
         code: "IMPORT_BATCH_PRODUCT_ALREADY_EXISTS",
         message: "No products were saved because this create batch contains a product already imported for this vendor.",
-        products: existing.map((item: any) => item.sourceImportKey || item.importFingerprint),
+        products: products.flatMap((_product, index) => {
+          if (sourceKeys[index] !== undefined && existing.some((item) => item.sourceImportKey === sourceKeys[index])) return [duplicateIssue(index, 'product_key')];
+          if (existing.some((item) => item.importFingerprint === fingerprints[index])) return [duplicateIssue(index, 'product_name')];
+          return [];
+        }),
       });
     for (let index = 0; index < products.length; index += 1) {
       const basic = (products[index].Basic_Info || [])[0] as any;
@@ -2572,13 +2754,15 @@ export class CatalogueService {
           message: "No products were saved because a product with the same name and destination already exists for this vendor.",
           productIndex: index + 1,
           productKey: keys[index],
+          products: [duplicateIssue(index,'product_name')],
         });
     }
 
+    if (validateOnly) return { valid: true, productCount: products.length };
     const imported: any[] = [];
     for (let index = 0; index < products.length; index += 1) {
       try {
-        imported.push(await this.importJson(user, products[index]));
+        imported.push(await this.importJson(user, products[index], undefined, false, outletId));
       } catch (error: any) {
         return {
           status: "PARTIAL",
@@ -2593,119 +2777,141 @@ export class CatalogueService {
     return { status: "COMPLETED", importedCount: imported.length, products: imported };
   }
 
-  async importRateBatch(user: AuthUser, dto: VendorBulkRateUpdateDto) {
-    const rows = Array.isArray(dto?.rows) ? dto.rows : [];
+  async importRateBatch(user: AuthUser, dto: VendorBulkRateUpdateDto, validateOnly = false) {
+    const rows = (Array.isArray(dto?.rows) ? dto.rows : []).map(row => ({ ...row, productCode: String(row.productCode || '').trim().toUpperCase(), optionCode: String(row.optionCode || '').trim().toUpperCase() }));
     if (!rows.length || rows.length > 2000)
       throw new BadRequestException({ code: "RATE_IMPORT_ROW_LIMIT", message: "Provide between 1 and 2,000 rate rows." });
-    const rowIssues: Array<{ row: number; productCode: string; optionCode: string; message: string }> = [];
+    const rowIssues: any[] = [];
+    const problem = (row: VendorBulkRateUpdateRowDto, message: string, field?: string, correction = 'Correct this rate row and validate the file again.') => rowIssues.push({ row: rows.indexOf(row) + 2, productCode: row.productCode, optionCode: row.optionCode, message, field, value: field ? (row as any)[field] : undefined, correction });
+    const invalid = () => new BadRequestException({ code: 'RATE_IMPORT_VALIDATION_FAILED', message: 'No rates were saved. Correct the highlighted rate rows.', issues: rowIssues });
     const identities = new Set<string>();
-    rows.forEach((row, index) => {
-      const identity = `${row.productCode.trim().toUpperCase()}::${row.optionCode.trim().toUpperCase()}`;
-      if (identities.has(identity)) rowIssues.push({ row: index + 2, productCode: row.productCode, optionCode: row.optionCode, message: "Only one rate row per product option is allowed in a batch." });
+    rows.forEach(row => {
+      const identity = `${row.productCode}::${row.optionCode}`;
+      if (!row.productCode) problem(row,'product_code is required.','productCode','Use an existing product code from Your products.');
+      if (!row.optionCode) problem(row,'option_code is required.','optionCode','Use an option code belonging to this product.');
+      if (identities.has(identity)) problem(row,'Only one rate row per product option is allowed in a batch.','optionCode','Keep one row for each product and option pair.');
       identities.add(identity);
-      if (new Date(row.validTo) <= new Date(row.validFrom)) rowIssues.push({ row: index + 2, productCode: row.productCode, optionCode: row.optionCode, message: "validTo must be after validFrom." });
-      if (![row.adultSellInr, row.childSellInr, row.seniorSellInr, row.baseSellInr].some((value) => value !== undefined)) rowIssues.push({ row: index + 2, productCode: row.productCode, optionCode: row.optionCode, message: "Provide at least one sell price." });
+      for (const field of ['validFrom','validTo'] as const) if (!isImportDate(row[field])) problem(row, `${field} must be a real calendar date in YYYY-MM-DD format.`, field, 'Enter a real date such as 2026-12-15.');
+      if (isImportDate(row.validFrom) && isImportDate(row.validTo) && row.validTo <= row.validFrom) problem(row,'valid_to must be after valid_from (the end date is exclusive).','validTo','Choose an end date later than the start date.');
+      if (![row.adultSellInr,row.childSellInr,row.seniorSellInr,row.baseSellInr].some(value => value !== undefined)) problem(row,'Provide at least one sell price.','adultSellInr','Use traveller sell columns for per-person pricing, or base_sell_inr for group, booking or resource pricing.');
+      for (const field of ['adultSellInr','childSellInr','seniorSellInr','baseSellInr','mrpInr','supplierBaseAmount'] as const) {
+        if (row[field] !== undefined && !isMoneyAmount(row[field])) problem(row, 'Amount is outside the supported non-negative money range.', field, MONEY_AMOUNT_GUIDANCE);
+      }
     });
-    if (rowIssues.length) throw new BadRequestException({ code: "RATE_IMPORT_VALIDATION_FAILED", message: "No rates were saved because the file contains invalid rows.", issues: rowIssues });
-
+    if (rowIssues.length) throw invalid();
     const tenantId = requireTenant(user);
-    const groupedRows = new Map<string, { productCode: string; options: any[]; sourceRows: VendorBulkRateUpdateRowDto[] }>();
-    const rowsByCode = new Map<string, VendorBulkRateUpdateRowDto[]>();
-    rows.forEach((row) => {
-      const code = row.productCode.trim().toUpperCase();
-      rowsByCode.set(code, [...(rowsByCode.get(code) || []), row]);
-    });
-    const products = await this.prisma.product.findMany({
-      where: { tenantId, productCode: { in: [...rowsByCode.keys()] }, deletedAt: null },
-      select: { id: true, productCode: true },
-    });
-    const productsByCode = new Map(products.map((product: any) => [String(product.productCode).toUpperCase(), product]));
-    for (const [productCode, productRows] of rowsByCode) {
-      const product = productsByCode.get(productCode);
-      if (!product) {
-        productRows.forEach((row) => rowIssues.push({ row: rows.indexOf(row) + 2, productCode: row.productCode, optionCode: row.optionCode, message: "Product code was not found for this vendor." }));
+    const sourceCodes = [...new Set(rows.map(row=>row.productCode))];
+    const publicProducts = await this.prisma.publicIdentifier?.findMany({where:{entityType:PublicEntity.PRODUCT,publicCode:{in:sourceCodes,mode:'insensitive'}},select:{entityId:true,publicCode:true}}) || [];
+    // Public codes are global, so resolve their IDs through the vendor-scoped
+    // Product query before exposing any match or looking up an apply result.
+    const products = await this.prisma.product.findMany({where:{tenantId,deletedAt:null,OR:[{productCode:{in:sourceCodes,mode:'insensitive'}},{id:{in:publicProducts.map(item=>item.entityId)}}]},select:{id:true,productCode:true}});
+    const productsByCode = new Map<string, typeof products[number]>();
+    const ambiguousProducts = new Set<string>();
+    const addProductCode = (code: string, product: typeof products[number]) => {
+      const normalized = code.toUpperCase(), previous = productsByCode.get(normalized);
+      if (previous && previous.id !== product.id) ambiguousProducts.add(normalized);
+      else productsByCode.set(normalized, product);
+    };
+    for (const product of products) addProductCode(product.productCode, product);
+    for (const alias of publicProducts) {
+      const product = products.find(item => item.id === alias.entityId);
+      if (product) addProductCode(alias.publicCode, product);
+    }
+    const grouped = new Map<string,{product:typeof products[number];rows:VendorBulkRateUpdateRowDto[]}>();
+    for (const row of rows) {
+      if (ambiguousProducts.has(row.productCode)) {
+        problem(row, 'Product code matches more than one product.', 'productCode', 'Use a different, unambiguous public or internal code for the intended product. Contact support if the codes need correction.');
         continue;
       }
-      const current = await this.activityPricesAvailability(user, product.id);
-      const optionDtos: any[] = [];
-      for (const row of productRows) {
-        const option = (current.options || []).find((item: any) => String(item.variantCode).toUpperCase() === row.optionCode.trim().toUpperCase());
-        const editablePlan = option?.ratePlans?.find((plan: any) => plan.editable);
-        const version = editablePlan?.versions?.[0];
-        if (!option || !editablePlan || !version) {
-          rowIssues.push({ row: rows.indexOf(row) + 2, productCode: row.productCode, optionCode: row.optionCode, message: "Product option has no editable rate version." });
-          continue;
-        }
-        const currentCurrency = String(version.currency || editablePlan.currency || "INR").toUpperCase();
-        if (currentCurrency !== "INR" || (row.currency && row.currency.toUpperCase() !== currentCurrency)) {
-          rowIssues.push({ row: rows.indexOf(row) + 2, productCode: row.productCode, optionCode: row.optionCode, message: `This rate template uses INR amounts; the existing option currency is ${currentCurrency}.` });
-          continue;
-        }
-        const sourcePayload = (version.sourcePayload || {}) as Record<string, any>;
-        const existingPrices = version.travellerPrices || [];
-        const price = (travellerType: string, replacement?: string) => {
-          const existingPrice = existingPrices.find((item: any) => item.travellerType === travellerType)?.amount;
-          const amount = replacement ?? existingPrice;
-          return amount === undefined || amount === null ? null : { travellerType, amount: String(amount) };
-        };
-        const pricingUnit = row.pricingUnit || version.pricingUnit || editablePlan.pricingUnit;
-        const travellerPrices = pricingUnit === PricingUnit.PER_PERSON
-          ? [price("ADULT", row.adultSellInr), price("CHILD", row.childSellInr), price("SENIOR", row.seniorSellInr)].filter(Boolean)
-          : [];
-        if (pricingUnit === PricingUnit.PER_PERSON && !travellerPrices.some((item: any) => item.travellerType === "ADULT")) {
-          rowIssues.push({ row: rows.indexOf(row) + 2, productCode: row.productCode, optionCode: row.optionCode, message: "An adult sell price is required for per-person pricing." });
-          continue;
-        }
-        if (pricingUnit !== PricingUnit.PER_PERSON && !(row.baseSellInr || version.supplierBaseAmount)) {
-          rowIssues.push({ row: rows.indexOf(row) + 2, productCode: row.productCode, optionCode: row.optionCode, message: "A base sell price is required for this pricing unit." });
-          continue;
-        }
-        optionDtos.push({
-          variantId: option.variantId,
-          pricingUnit,
-          currency: row.currency || version.currency || editablePlan.currency || "INR",
-          supplierModel: row.supplierModel || version.supplierModel || "NET_RATE",
-          bookingMode: row.bookingMode || version.bookingMode || "INSTANT",
-          effectiveFrom: row.validFrom,
-          effectiveTo: row.validTo,
-          expectedVersion: version.versionNumber,
-          supplierBaseAmount: row.supplierBaseAmount || version.supplierBaseAmount || undefined,
-          minPax: version.minPax || editablePlan.minPax,
-          maxPax: version.maxPax || editablePlan.maxPax,
-          cutOffMinutes: version.cutOffMinutes ?? editablePlan.cutOffMinutes,
-          pricingDays: sourcePayload.pricingDays || ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
-          ...(travellerPrices.length ? { travellerPrices } : {}),
-          ...(pricingUnit !== PricingUnit.PER_PERSON ? { supplierBaseAmount: row.baseSellInr || version.supplierBaseAmount } : {}),
-          ...(row.mrpInr || sourcePayload.mrpAmount ? { mrpMode: "YES", mrpAmount: row.mrpInr || sourcePayload.mrpAmount } : { mrpMode: "NO" }),
-          ...(sourcePayload.mrpProof ? { mrpProof: sourcePayload.mrpProof } : {}),
-          ...(sourcePayload.pricingSlotCodes?.length ? { pricingSlotCodes: sourcePayload.pricingSlotCodes } : {}),
-          ...(sourcePayload.visitorPrices?.length ? { visitorPrices: sourcePayload.visitorPrices } : {}),
-          ...(editablePlan.cancellationRules?.length ? { cancellationRules: editablePlan.cancellationRules } : {}),
-        });
-      }
-      if (optionDtos.length) groupedRows.set(product.id, { productCode: product.productCode, options: optionDtos, sourceRows: productRows });
+      const product = productsByCode.get(row.productCode);
+      if (!product) { problem(row,'Product code was not found for this vendor.','productCode','Copy the existing product code from Your products.'); continue; }
+      const group = grouped.get(product.id) || {product,rows:[]};
+      group.rows.push(row); grouped.set(product.id,group);
     }
-    if (rowIssues.length) throw new BadRequestException({ code: "RATE_IMPORT_VALIDATION_FAILED", message: "No rates were saved because one or more product or option codes could not be matched.", issues: rowIssues });
-
-    const prepared: Array<{ productId: string; productCode: string; dto: ActivityPricesAvailabilityDto; sourceRows: VendorBulkRateUpdateRowDto[] }> = [];
-    for (const [productId, group] of groupedRows) {
-      const update: ActivityPricesAvailabilityDto = { options: group.options };
-      const preview = await this.previewActivityPricesAvailability(user, productId, update);
-      if (!preview.valid) rowIssues.push(...preview.errors.map((message: string) => ({ row: 0, productCode: group.productCode, optionCode: "", message })));
-      prepared.push({ productId, productCode: group.productCode, dto: update, sourceRows: group.sourceRows });
-    }
-    if (rowIssues.length) throw new BadRequestException({ code: "RATE_IMPORT_VALIDATION_FAILED", message: "No rates were saved because one or more rate updates failed preview validation.", issues: rowIssues });
-
-    const results: any[] = [];
-    for (const group of prepared) {
+    const prepared: Array<{productId:string;productCode:string;sourceCodes:string[];dto:ActivityPricesAvailabilityDto;context:BulkRateApplyContext;key:string;replay?:any}> = [];
+    for (const {product,rows:productRows} of grouped.values()) {
+      const productCode=productRows[0].productCode, sourceCodes=[...new Set(productRows.map(row=>row.productCode))];
+      // This read enforces tenant AND outlet permissions before a cached result is examined.
+      let current: Awaited<ReturnType<CatalogueService['activityPricesAvailability']>>;
       try {
-        const idempotencyKey = `BULK-${fingerprint({ tenantId, productId: group.productId, rows: group.sourceRows })}`;
-        results.push(await this.applyActivityPricesAvailability(user, group.productId, group.dto, idempotencyKey));
-      } catch (error: any) {
-        return { status: "PARTIAL", updatedProductCount: results.length, failedProductCode: group.productCode, error: error?.response ?? error?.message ?? "Rate update failed.", products: results };
+        current = await this.activityPricesAvailability(user,product.id);
+      } catch (error) {
+        if (!(error instanceof NotFoundException || error instanceof ForbiddenException)) throw error;
+        for (const row of productRows) problem(row,
+          'Product is unavailable in the selected outlet or for this account.',
+          'productCode',
+          'Select an outlet you are authorized to manage that contains this product, or remove this row and validate again.');
+        continue;
+      }
+      const publicOptions = await this.prisma.publicIdentifier?.findMany({where:{entityType:PublicEntity.VARIANT,entityId:{in:current.options.map(option=>option.variantId)},publicCode:{in:productRows.map(row=>row.optionCode),mode:'insensitive'}},select:{entityId:true,publicCode:true}}) || [];
+      const optionsByCode = new Map<string, typeof current.options[number]>();
+      const ambiguousOptions = new Set<string>();
+      const addOptionCode = (code: string | undefined, option: typeof current.options[number]) => {
+        if (!code) return;
+        const normalized = code.toUpperCase(), previous = optionsByCode.get(normalized);
+        if (previous && previous.variantId !== option.variantId) ambiguousOptions.add(normalized);
+        else optionsByCode.set(normalized, option);
+      };
+      for (const option of current.options) addOptionCode(option.variantCode, option);
+      for (const alias of publicOptions) {
+        const option = current.options.find(item => item.variantId === alias.entityId);
+        if (option) addOptionCode(alias.publicCode, option);
+      }
+      for (const row of productRows) if (ambiguousOptions.has(row.optionCode)) {
+        problem(row, 'Option code matches more than one option in this product.', 'optionCode', 'Use a different, unambiguous code for the intended option, or contact support to correct its codes.');
+      }
+      if (productRows.some(row => ambiguousOptions.has(row.optionCode))) continue;
+      const payloadFingerprint = fingerprint({ rows: productRows });
+      const key = `BULK-V2-${fingerprint({tenantId,productId:product.id,submission:dto.submissionId || payloadFingerprint})}`;
+      const prior = await this.prisma.activityPriceApplyRequest?.findUnique({where:{tenantId_idempotencyKey:{tenantId,idempotencyKey:key}}});
+      if (prior && (prior.productId !== product.id || prior.payloadFingerprint !== payloadFingerprint)) throw new ConflictException({code:'IDEMPOTENCY_KEY_REUSED',message:'This submission ID was already used for different rate rows. Start a new submission for changed rates.'});
+      const context: BulkRateApplyContext = {payloadFingerprint,rows:new Map()};
+      const update:ActivityPricesAvailabilityDto = {options:[]};
+      if (prior) { prepared.push({productId:product.id,productCode,sourceCodes,dto:update,context,key,replay:{...(prior.responsePayload as any),replayed:true}}); continue; }
+      const issueCount = rowIssues.length;
+      const seenOptions=new Set<string>();
+      for (const row of productRows) {
+        const option = optionsByCode.get(row.optionCode);
+        if(option && seenOptions.has(option.variantId)){problem(row,'Only one rate row per product option is allowed, including public/internal code aliases.','optionCode','Keep one row per actual option. Public and internal codes identify the same option.');continue;}
+        if(option)seenOptions.add(option.variantId);
+        const plan = option?.ratePlans.find((item: any) => item.editable);
+        const versions = plan?.versions || [];
+        if (!option || !plan || !versions.length) { problem(row,'Product option has no standard editable rate version.','optionCode','Check the option code. Use advanced pricing for protected or multiple special rate plans.'); continue; }
+        const segments = bulkRateSegments(versions,plan,row,option.variantId);
+        const expectedVersion = Math.max(...versions.map((version: any) => version.versionNumber));
+        for (const segment of segments) {
+          const unit = segment.option.pricingUnit;
+          if (segment.option.currency !== 'INR' || (row.currency && row.currency.toUpperCase() !== 'INR')) problem(row,`This template uses INR; the existing option currency is ${segment.option.currency}.`,'productCode','Use the advanced pricing editor for other currencies.');
+          if (row.pricingUnit && row.pricingUnit !== unit) problem(row,'A rate update cannot change the existing pricing basis.','optionCode','Use the advanced pricing editor to change the pricing basis.');
+          const wrongFields = unit === PricingUnit.PER_PERSON ? ['baseSellInr'] : ['adultSellInr','childSellInr','seniorSellInr'];
+          for (const field of wrongFields) if ((row as any)[field] !== undefined) problem(row,`This sell-price column does not apply to ${unit} pricing.`,field,unit === PricingUnit.PER_PERSON ? 'Use adult_sell_inr, child_sell_inr or senior_sell_inr; leave base_sell_inr blank.' : 'Use base_sell_inr; leave the adult, child and senior sell columns blank.');
+          for (const message of this.activityPriceInput({options:[segment.option]})) problem(row,`${segment.option.effectiveFrom} to ${segment.option.effectiveTo}: ${message}`,/MRP/.test(message)?'mrpInr':undefined,'Keep selling prices within MRP and check the existing option settings in the pricing editor.');
+        }
+        update.options.push({...segments[0].option,effectiveFrom:row.validFrom,effectiveTo:row.validTo,expectedVersion});
+        context.rows.set(option.variantId,row);
+      }
+      if (update.options.length && rowIssues.length === issueCount) {
+        const preview = await this.previewActivityPricesAvailability(user,product.id,update);
+        if (!preview.valid) for (const row of productRows) for (const message of preview.errors) problem(row,message,undefined,'Review this product option in the pricing editor, correct the file and validate again.');
+      }
+      prepared.push({productId:product.id,productCode,sourceCodes,dto:update,context,key});
+    }
+    if (rowIssues.length) throw invalid();
+    if (validateOnly) return {valid:true,productCount:prepared.length};
+    const results:any[] = [], completedProductCodes:string[] = [];
+    for (const group of prepared) {
+      try { results.push(group.replay || await this.applyActivityPricesAvailability(user,group.productId,group.dto,group.key,group.context));completedProductCodes.push(...group.sourceCodes); }
+      catch(error:any) {
+        // Expected validation/conflict responses are useful to vendors. Storage
+        // diagnostics are not a correction instruction and can expose internals.
+        const failure = typeof error?.getResponse === 'function' ? error.getResponse() : {
+          code: 'RATE_IMPORT_SAVE_FAILED',
+          message: 'This product could not be saved. No rates for this product were changed. Validate the remaining rows again; contact support if the problem continues.',
+        };
+        return {status:'PARTIAL',updatedProductCount:results.length,completedProductCodes,failedProductCode:group.productCode,error:failure,products:results};
       }
     }
-    return { status: "COMPLETED", updatedProductCount: results.length, products: results };
+    return {status:'COMPLETED',updatedProductCount:results.length,completedProductCodes,products:results};
   }
 
   async readiness(user: AuthUser, productId: string) {
@@ -2795,6 +3001,7 @@ export class CatalogueService {
         productId: _productId,
         sourcePayload: _sourcePayload,
         media: sourceMedia,
+        itineraryStops: sourceStops,
         bookingQuestions: sourceQuestions,
         fulfilmentPolicy: sourcePolicy,
         variants: sourceVariants,
@@ -2825,6 +3032,19 @@ export class CatalogueService {
               ...media
             } = item;
             return { ...media, revisionId: revision.id };
+          }),
+        });
+      if ((sourceStops ?? []).length)
+        await tx.itineraryStop.createMany({
+          data: (sourceStops as any[]).map((item: any) => {
+            const {
+              id: _stopId,
+              productRevisionId: _sourceRevisionId,
+              createdAt: _stopCreatedAt,
+              updatedAt: _stopUpdatedAt,
+              ...stop
+            } = item;
+            return { ...stop, productRevisionId: revision.id };
           }),
         });
       if ((sourceQuestions ?? []).length)
@@ -3233,6 +3453,7 @@ export class CatalogueService {
       const current = await tx.productRevision.findUnique({ where: { id } });
       if (!current) throw new NotFoundException("Product revision not found");
       this.assertMutableRevision(current);
+      dto = await this.normalizeEntry(dto, current);
       const updateData = this.data(dto) as Prisma.ProductRevisionUpdateInput;
       if (user.role === UserRole.VENDOR && dto.sourcePayload !== undefined) {
         const currentPayload = current.sourcePayload && typeof current.sourcePayload === "object" && !Array.isArray(current.sourcePayload)
@@ -3420,6 +3641,10 @@ export class CatalogueService {
           aggregateId: existing.productId,
           payload: { revisionId: id, versionNumber: existing.versionNumber, direct: true },
         });
+        await this.outbox.enqueue(tx, {
+          tenantId, eventType: "PRODUCT_REVIEW_EMAIL_REQUESTED", aggregateType: "ProductRevision", aggregateId: id,
+          payload: { productId: existing.productId, revisionId: id, decision: "APPROVED" },
+        });
         return tx.productRevision.findUniqueOrThrow({ where: { id } });
       }
       const changed = await tx.productRevision.updateMany({
@@ -3453,11 +3678,7 @@ export class CatalogueService {
       });
       return tx.productRevision.findUniqueOrThrow({ where: { id } });
     });
-    if (publishedDirectly) {
-      await this.notifyCatalogueEmail("direct publication", () =>
-        this.catalogueEmail?.notifyDecision(submitted.id, "APPROVED", null),
-      );
-    } else {
+    if (!publishedDirectly) {
       await this.notifyCatalogueEmail("submission", () =>
         this.catalogueEmail?.notifySubmitted(submitted.id),
       );
@@ -4044,18 +4265,15 @@ export class CatalogueService {
           payload: { revisionId: id, versionNumber: candidate.versionNumber },
         });
       }
+      await this.outbox.enqueue(tx, {
+        tenantId: candidate.product.tenantId, eventType: "PRODUCT_REVIEW_EMAIL_REQUESTED", aggregateType: "ProductRevision", aggregateId: id,
+        payload: { productId: candidate.productId, revisionId: id, decision: decision === "publish" ? "APPROVED" : "REJECTED" },
+      });
       return tx.product.findUniqueOrThrow({
         where: { id: candidate.productId },
         include: { currentRevision: true },
       });
     });
-    await this.notifyCatalogueEmail("review decision", () =>
-      this.catalogueEmail?.notifyDecision(
-        id,
-        decision === "publish" ? "APPROVED" : "REJECTED",
-        decision === "reject" ? (dto?.reason ?? null) : null,
-      ),
-    );
     return reviewed;
   }
 
@@ -4318,6 +4536,31 @@ export class CatalogueService {
           `options[${index}]: selling end must be after selling start (the end date is exclusive)`,
         );
       const prices = option.travellerPrices || [];
+      const amounts = [
+        ...prices.map(price => ({name: `${price.travellerType} price`, value: price.amount})),
+        {name: 'base amount', value: option.supplierBaseAmount},
+        {name: 'MRP / gate price', value: option.mrpAmount},
+        ...(option.visitorPrices || []).flatMap(price => [
+          {name: `${price.travellerType} Indian price`, value: price.indian},
+          {name: `${price.travellerType} foreign price`, value: price.foreign},
+        ]),
+      ];
+      for (const amount of amounts) {
+        if (amount.value !== undefined && amount.value !== null && amount.value !== '' && !isMoneyAmount(amount.value)) {
+          errors.push(`${optionNames.get(option.variantId) || `Option ${index + 1}`}: ${amount.name} is outside the supported range. ${MONEY_AMOUNT_GUIDANCE}`);
+        }
+      }
+      // PATCH requirements (adult/base, MRP, visitor pairs, SLA) are checked
+      // again against every resolved segment in preview and inside apply's
+      // transaction. Missing values here mean "preserve", not "clear".
+      if (option.ratePlanId && option.updateMode !== 'PATCH') errors.push(`options[${index}]: existing rate-plan edits require PATCH mode`);
+      if (option.updateMode === 'PATCH') {
+        if (!option.effectiveFrom || !option.effectiveTo || !Number.isFinite(+from) || !Number.isFinite(+to))
+          errors.push(`options[${index}]: enter valid selling start and end dates`);
+        if (!Number.isInteger(option.expectedVersion) || Number(option.expectedVersion) < 1)
+          errors.push(`options[${index}]: reload saved pricing before editing`);
+        continue;
+      }
       if (option.pricingUnit === PricingUnit.PER_PERSON && !prices.length)
         errors.push(
           `options[${index}]: add at least one traveller price for per-traveller pricing`,
@@ -4449,7 +4692,7 @@ export class CatalogueService {
             `options[${index}]: visitor prices must be valid non-negative amounts`,
           );
       }
-      if (dto.hasDifferentialVisitorPricing) {
+      if (dto.hasDifferentialVisitorPricing && option.pricingUnit === PricingUnit.PER_PERSON) {
         const visitorPrices = option.visitorPrices || [];
         const adult = visitorPrices.find(
           (price) => price.travellerType === TravellerType.ADULT,
@@ -4526,6 +4769,8 @@ export class CatalogueService {
               },
               include: {
                 cancellationRules: { orderBy: { minDaysBefore: "desc" } },
+                travellerRules: true,
+                channelMappings: { where: { OR: [{ status: "ACTIVE" }, { enabled: true }] }, select: { status: true, enabled: true } },
                 commercialVersions: {
                   where: { status: { in: ["DRAFT", "ACTIVE"] } },
                   include: { travellerPrices: true },
@@ -4548,7 +4793,24 @@ export class CatalogueService {
         },
       })),
     );
-    const affectedDates = (dto.options || []).reduce((total, option) => {
+    const resolvedOptions: ActivityPriceOptionDto[] = [];
+    for (const option of dto.options || []) {
+      if (option.updateMode !== 'PATCH') { resolvedOptions.push(option); continue; }
+      if (errors.length) continue;
+      const plans = existing.filter(plan => plan.variantId === option.variantId);
+      let selected: any;
+      try { selected = explicitActivityPlan(plans, option); } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); continue; }
+      const plan = selected || plans.find(plan => !isProtectedLegacyRatePlan(plan) &&
+        (plan.sourcePayload?.createdFromActivityEditor || plan.ratePlanCode?.startsWith('ACTIVITY-')))
+        || (plans.length === 1 && !isProtectedLegacyRatePlan(plans[0]) ? plans[0] : undefined);
+      try {
+        for (const segment of activityPricePatchSegments(plan?.commercialVersions || [], plan || {}, option)) {
+          resolvedOptions.push(segment.option);
+          errors.push(...this.activityPriceInput({ ...dto, options: [{ ...segment.option, ratePlanId: undefined }] }, new Map(variants.map(variant => [variant.id, variant.name]))));
+        }
+      } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
+    }
+    const affectedDates = resolvedOptions.reduce((total, option) => {
       const from = dateOnly(
         option.effectiveFrom || new Date().toISOString().slice(0, 10),
       );
@@ -4573,7 +4835,7 @@ export class CatalogueService {
       pricingDays: (version.sourcePayload as any)?.pricingDays || [],
       pricingSlotCodes: (version.sourcePayload as any)?.pricingSlotCodes || [],
     }));
-    const proposedRates = (dto.options || []).map((option) => ({
+    const proposedRates = resolvedOptions.map((option) => ({
       variantId: option.variantId,
       effectiveFrom: option.effectiveFrom || null,
       effectiveTo: option.effectiveTo || null,
@@ -4662,7 +4924,7 @@ export class CatalogueService {
           message:
             "Capacity is checked against held and confirmed inventory during save.",
         })),
-      options: (dto.options || []).map((option) => ({
+      options: resolvedOptions.map((option) => ({
         variantId: option.variantId,
         pricingUnit: option.pricingUnit,
         travellerPrices: option.travellerPrices?.length || 0,
@@ -4702,8 +4964,9 @@ export class CatalogueService {
               orderBy: { versionNumber: "desc" },
             },
             cancellationRules: { orderBy: { minDaysBefore: "desc" } },
+            travellerRules: { orderBy: { type: "asc" } },
             channelMappings: {
-              where: { status: "ACTIVE" },
+              where: { OR: [{ status: "ACTIVE" }, { enabled: true }] },
               select: { status: true, enabled: true },
             },
             scheduleMappings: {
@@ -4723,7 +4986,7 @@ export class CatalogueService {
           orderBy: { createdAt: "asc" },
         },
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
     return {
       productId,
@@ -4757,10 +5020,12 @@ export class CatalogueService {
             id: plan.id,
             code: plan.ratePlanCode,
             name: plan.name,
+            selectable: !isProtectedLegacyRatePlan(plan),
             editable: plan.id === compatiblePlan?.id,
             advanced: plan.id !== compatiblePlan?.id,
             protected: isProtectedLegacyRatePlan(plan),
             cancellationRules: plan.cancellationRules,
+            travellerRules: plan.travellerRules,
             currency: plan.currency,
             pricingUnit: plan.unitType,
             validFrom: plan.validFrom,
@@ -4776,6 +5041,8 @@ export class CatalogueService {
               supplierModel: version.supplierModel,
               supplierBaseAmount: version.supplierBaseAmount,
               bookingMode: version.bookingMode,
+              confirmationSlaMinutes: version.confirmationSlaMinutes,
+              supplierCommissionPercent: version.supplierCommissionPercent,
               sourcePayload: version.sourcePayload,
               minPax: plan.minPax,
               maxPax: plan.maxPax,
@@ -4801,9 +5068,15 @@ export class CatalogueService {
     productId: string,
     dto: ActivityPricesAvailabilityDto,
     idempotencyKey?: string,
+    bulk?: BulkRateApplyContext,
   ) {
     const product = await this.product(user, productId);
     const tenantId = product.tenantId;
+    // Platform admins may edit vendor activities from the admin wizard. The
+    // schedule service intentionally requires tenant scoping, so retain the
+    // admin identity while binding that scope to this already-authorized
+    // product's vendor tenant for activation and audit writes.
+    const scheduleActor = user.tenantId ? user : { ...user, tenantId };
     if (!idempotencyKey?.trim())
       throw new BadRequestException({
         code: "IDEMPOTENCY_KEY_REQUIRED",
@@ -4829,7 +5102,7 @@ export class CatalogueService {
         details: errors,
       });
     const key = idempotencyKey.trim();
-    const payloadFingerprint = fingerprint(dto);
+    const payloadFingerprint = bulk?.payloadFingerprint || fingerprint(dto);
     const materializationRequests: Array<{
       scheduleId: string;
       dateFrom: Date;
@@ -4840,6 +5113,9 @@ export class CatalogueService {
     let adminEditedRevisionId: string | null = null;
     const response = await this.prisma.$transaction(
       async (tx) => {
+        // Serialize bulk saves for this product: concurrent identical retries
+        // must see the committed result before checking mutable version numbers.
+        if (bulk || dto.options.some(option => option.updateMode === 'PATCH')) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
         const prior = await tx.activityPriceApplyRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } },
         });
@@ -4935,10 +5211,21 @@ export class CatalogueService {
             minCount: price.travellerType === TravellerType.ADULT ? 1 : 0,
             maxCount: 99,
           }));
-          let plan: any = await tx.ratePlan.findFirst({
+          let plan: any;
+          if (option.ratePlanId) {
+            const candidates = await tx.ratePlan.findMany({
+              where: { id: option.ratePlanId, variantId: variant.id, status: 'ACTIVE' },
+              include: { cancellationRules: true, travellerRules: true,
+                commercialVersions: { where: { status: { in: ['DRAFT','ACTIVE'] } }, orderBy: { versionNumber: 'desc' } },
+                channelMappings: { where: { OR: [{ status: 'ACTIVE' }, { enabled: true }] }, select: { status: true, enabled: true } } },
+            });
+            plan = explicitActivityPlan(candidates, option);
+          } else {
+          plan = await tx.ratePlan.findFirst({
             where: { variantId: variant.id, ratePlanCode: planCode },
             include: {
               cancellationRules: true,
+              travellerRules: true,
               commercialVersions: {
                 where: { status: { in: ["DRAFT", "ACTIVE"] } },
                 orderBy: { versionNumber: "desc" },
@@ -4954,6 +5241,7 @@ export class CatalogueService {
               where: { variantId: variant.id, ratePlanCode: planCode },
               include: {
                 cancellationRules: true,
+                travellerRules: true,
                 commercialVersions: {
                   where: { status: { in: ["DRAFT", "ACTIVE"] } },
                   orderBy: { versionNumber: "desc" },
@@ -4966,6 +5254,7 @@ export class CatalogueService {
               where: { variantId: variant.id, status: "ACTIVE" },
               include: {
                 cancellationRules: true,
+                travellerRules: true,
                 commercialVersions: {
                   where: { status: { in: ["DRAFT", "ACTIVE"] } },
                   orderBy: { versionNumber: "desc" },
@@ -4990,12 +5279,16 @@ export class CatalogueService {
                 message: `Option ${variant.name} has multiple existing rate plans. Choose the standard offer in advanced pricing before using the simplified editor.`,
               });
           }
-          const cancellationData = option.cancellationRules?.map((rule) => ({
+          }
+          const cancellationData = bulk ? undefined : option.cancellationRules?.map((rule) => ({
             minDaysBefore: rule.minDaysBefore,
             maxDaysBefore: rule.maxDaysBefore,
             chargeValue: rule.chargeValue,
             chargeType: rule.chargeType,
           }));
+          // Prisma's subsequent plan update returns scalar fields only. Keep
+          // the locked rule snapshot for validation inside this transaction.
+          const enabledTravellerRules = plan?.travellerRules || [];
           const previousCancellationRules = (plan?.cancellationRules || []).map(
             (rule: any) => ({
               minDaysBefore: rule.minDaysBefore,
@@ -5015,11 +5308,11 @@ export class CatalogueService {
               : effectiveTo;
           // The Rates step is the final editor for these commercial limits. Keep the
           // variant defaults in sync so reopening Options cannot silently revert them.
-          if (
+          if (!bulk && !option.ratePlanId && (
             option.minPax !== undefined ||
             option.maxPax !== undefined ||
             option.cutOffMinutes !== undefined
-          ) {
+          )) {
             await tx.productVariant.update({
               where: { id: variant.id },
               data: {
@@ -5040,13 +5333,13 @@ export class CatalogueService {
             validTo: planTo,
             currency:
               option.currency || plan?.currency || product.currency || "INR",
-            unitType,
-            basePrice: baseAmount || plan?.basePrice || 0,
-            minPax: option.minPax ?? variant.minPax ?? plan?.minPax ?? 1,
-            maxPax: option.maxPax ?? variant.maxPax ?? plan?.maxPax ?? 99,
+            unitType: option.updateMode === 'PATCH' && !option.pricingUnit && plan ? plan.unitType : unitType,
+            basePrice: (bulk || option.updateMode === 'PATCH') && plan ? plan.basePrice : baseAmount || plan?.basePrice || 0,
+            minPax: option.minPax ?? (option.updateMode === 'PATCH' ? plan?.minPax : variant.minPax) ?? plan?.minPax ?? 1,
+            maxPax: option.maxPax ?? (option.updateMode === 'PATCH' ? plan?.maxPax : variant.maxPax) ?? plan?.maxPax ?? 99,
             cutOffMinutes:
               option.cutOffMinutes ??
-              variant.cutOffMinutes ??
+              (option.updateMode === 'PATCH' ? plan?.cutOffMinutes : variant.cutOffMinutes) ??
               plan?.cutOffMinutes ??
               0,
             ...(option.bookingMode
@@ -5057,7 +5350,7 @@ export class CatalogueService {
               : {}),
             sourcePayload: {
               ...((plan?.sourcePayload as any) || {}),
-              createdFromActivityEditor: true,
+              ...(!option.ratePlanId ? { createdFromActivityEditor: true } : {}),
             },
           };
           if (!plan) {
@@ -5100,11 +5393,12 @@ export class CatalogueService {
               where: { id: plan.id },
               data: planData,
             });
-            await tx.travellerRule.deleteMany({
+            if (!bulk && option.updateMode !== 'PATCH') await tx.travellerRule.deleteMany({
               where: { ratePlanId: plan.id },
             });
-            if (travellerRules.length)
+            if (!bulk && travellerRules.length)
               await tx.travellerRule.createMany({
+                ...(option.updateMode === 'PATCH' ? { skipDuplicates: true } : {}),
                 data: travellerRules.map((rule) => ({
                   ...rule,
                   ratePlanId: plan.id,
@@ -5141,7 +5435,7 @@ export class CatalogueService {
               (version.sourcePayload as any)?.createdFromActivityEditor ===
                 true || plan.sourcePayload?.createdFromActivityEditor === true,
           );
-          const knownVersions = (plan.commercialVersions || []) as any[];
+          const knownVersions = [...(plan.commercialVersions || []), ...editableVersions] as any[];
           const latestKnownVersion = Math.max(
             0,
             ...knownVersions.map((version) =>
@@ -5216,17 +5510,60 @@ export class CatalogueService {
               bookingRulesSnapshot,
             ),
           };
-          const history: ActivityPriceHistoryRange<any>[] = editorHistory.map(
+          const history: ActivityPriceHistoryRange<any>[] = (bulk || option.updateMode === 'PATCH' ? bulkRateHistory(editableVersions).map(range => ({...range.value,effectiveFrom:range.effectiveFrom,effectiveTo:range.effectiveTo})) : editorHistory).map(
             (version) => ({
               effectiveFrom: version.effectiveFrom,
               effectiveTo: version.effectiveTo || effectiveTo,
               value: { kind: "existing", version },
             }),
           );
-          const desired = splitActivityPriceHistory(history, {
-            effectiveFrom,
-            effectiveTo,
-            value: { kind: "candidate", option, data: candidateData },
+          const patch = bulk?.rows.get(variant.id);
+          let desired: ActivityPriceHistoryRange<any>[];
+          if (patch) {
+            desired = history;
+            for (const segment of bulkRateSegments(editableVersions,plan,patch,variant.id)) {
+              const wrongPrices = segment.option.pricingUnit === PricingUnit.PER_PERSON
+                ? patch.baseSellInr !== undefined
+                : [patch.adultSellInr,patch.childSellInr,patch.seniorSellInr].some(value=>value !== undefined);
+              if (wrongPrices || segment.option.currency !== 'INR' || patch.pricingUnit && patch.pricingUnit !== segment.option.pricingUnit)
+                throw new ConflictException({code:'ACTIVITY_PRICES_VERSION_CONFLICT',message:'The option pricing basis or currency changed. Reload and validate the file again.'});
+              const errors = this.activityPriceInput({options:[segment.option]});
+              if (errors.length) throw new BadRequestException({code:'ACTIVITY_PRICES_INVALID',message:'Rate settings changed. Validate the file again.',details:errors});
+              const saved = segment.version, value = segment.option;
+              const data = {
+                ...candidateData,
+                supplierModel:value.supplierModel, currency:value.currency, pricingUnit:value.pricingUnit,
+                supplierBaseAmount:value.supplierBaseAmount ?? value.travellerPrices?.[0]?.amount,
+                supplierCommissionPercent:value.supplierCommissionPercent,
+                bookingMode:value.bookingMode, confirmationSlaMinutes:value.confirmationSlaMinutes,
+                sourcePayload:buildActivityEditorSourcePayload({...saved.sourcePayload},undefined,value,{
+                  bookingMode:value.bookingMode,confirmationSlaMinutes:value.confirmationSlaMinutes ?? null,
+                  cancellationRules:value.cancellationRules || previousCancellationRules,
+                }),
+              };
+              desired = splitActivityPriceHistory(desired,{effectiveFrom:segment.effectiveFrom,effectiveTo:segment.effectiveTo,value:{kind:'candidate',option:value,data}});
+            }
+          } else if (option.updateMode === 'PATCH') {
+            desired = history;
+            for (const segment of activityPricePatchSegments(editableVersions, { ...plan, travellerRules: enabledTravellerRules }, option)) {
+              const value = segment.option, saved = segment.version;
+              const errors = this.activityPriceInput({ ...dto, options: [{ ...value, ratePlanId: undefined }] });
+              if (errors.length) throw new BadRequestException({ code: 'ACTIVITY_PRICES_INVALID', message: 'Fix the highlighted prices and availability fields.', details: errors });
+              const data = {
+                ...candidateData,
+                supplierModel: value.supplierModel, currency: value.currency, pricingUnit: value.pricingUnit,
+                supplierBaseAmount: value.supplierBaseAmount,
+                supplierCommissionPercent: value.supplierCommissionPercent,
+                bookingMode: value.bookingMode, confirmationSlaMinutes: value.confirmationSlaMinutes,
+                sourcePayload: buildActivityEditorSourcePayload({ ...saved.sourcePayload }, dto.hasDifferentialVisitorPricing, value, {
+                  bookingMode: value.bookingMode, confirmationSlaMinutes: value.confirmationSlaMinutes ?? null,
+                  cancellationRules: value.cancellationRules || previousCancellationRules,
+                }),
+              };
+              desired = splitActivityPriceHistory(desired, { effectiveFrom: segment.effectiveFrom, effectiveTo: segment.effectiveTo, value: { kind: 'candidate', option: value, data } });
+            }
+          } else desired = splitActivityPriceHistory(history, {
+            effectiveFrom,effectiveTo,value:{kind:'candidate',option,data:candidateData},
           });
           const used = new Set<string>();
           let latestNumber = Math.max(
@@ -5272,7 +5609,7 @@ export class CatalogueService {
                   },
                 }
               : {
-                  ...candidateData,
+                  ...(range.value?.data || candidateData),
                   effectiveFrom: range.effectiveFrom,
                   effectiveTo: range.effectiveTo,
                 };
@@ -5286,6 +5623,10 @@ export class CatalogueService {
                 where: { id: existing.id },
                 data: {
                   ...data,
+                  // Reusing a matching date range is still a new edit. Advance
+                  // its version so an older imported draft cannot stay behind
+                  // the approved version or evade optimistic conflict checks.
+                  versionNumber: ++latestNumber,
                   status: "DRAFT",
                   travellerPrices: value
                     ? value.travellerPrices?.length
@@ -5296,9 +5637,9 @@ export class CatalogueService {
                           })),
                         }
                       : undefined
-                    : travellerPrices.length
+                    : (range.value?.option?.travellerPrices || travellerPrices).length
                       ? {
-                          create: travellerPrices.map((price) => ({
+                          create: (range.value?.option?.travellerPrices || travellerPrices).map((price: any) => ({
                             travellerType: price.travellerType,
                             amount: price.amount,
                           })),
@@ -5308,7 +5649,7 @@ export class CatalogueService {
               });
             } else {
               latestNumber += 1;
-              const prices = value?.travellerPrices || travellerPrices;
+              const prices = value?.travellerPrices || range.value?.option?.travellerPrices || travellerPrices;
               version = await tx.ratePlanCommercialVersion.create({
                 data: {
                   ratePlanId: plan.id,
@@ -5714,7 +6055,7 @@ export class CatalogueService {
           let scheduleVersion = Number(current.version);
           if (current.status !== ScheduleStatus.ACTIVE) {
             const activated = await this.schedules.activate(
-              user,
+              scheduleActor,
               request.scheduleId,
               scheduleVersion,
             );
@@ -6225,8 +6566,8 @@ export class CatalogueService {
     const tenantId = await this.tenantForRevision(user, revisionId);
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (file.size > 10 * 1024 * 1024)
-      throw new ConflictException("Product images must be 10 MB or smaller");
+    if (file.buffer.length >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES)
+      throw new ConflictException("Product images must be smaller than 10 MB");
     if (dto.kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",

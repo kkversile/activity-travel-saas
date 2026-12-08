@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminSettlements from './AdminSettlements';
@@ -82,12 +82,34 @@ describe('Finance wallet credit approvals', () => {
 });
 
 describe('Commission invoice register', () => {
+  it('explains adjustment-only and incomplete batches instead of offering invalid invoice creation', async () => {
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/vendors') return [{ id: 'v', name: 'Demo adventures' }] as never;
+      if (path === '/admin/settlements') return [
+        { id: 'adjustment', publicCode: 'PB-02', vendorTenantId: 'v', status: 'RECONCILED', payout: { publicCode: 'PO-0003-2646' }, lines: [{ lineType: 'ADJUSTMENT' }] },
+        { id: 'incomplete', publicCode: 'PB-03', vendorTenantId: 'v', status: 'RECONCILED', lines: [{ lineType: 'BOOKING', components: { supplierCommission: '10', gstOnCommissionAmount: null } }] },
+        { id: 'zero', publicCode: 'PB-04', vendorTenantId: 'v', status: 'RECONCILED', lines: [{ lineType: 'BOOKING', components: { supplierCommission: '0', gstOnCommissionAmount: '0' } }] },
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements currentUserId="maker" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Commission invoices' }));
+    const eligibility = within(screen.getByRole('table', { name: 'Commission invoice eligibility' }));
+    expect(eligibility.getByText('PO-0003-2646')).toBeInTheDocument();
+    expect(eligibility.getByText(/Adjustments only/)).toBeInTheDocument();
+    expect(eligibility.getByText(/Recorded booking commission and GST are required/)).toBeInTheDocument();
+    expect(eligibility.getByText(/No positive booking commission/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create draft invoice' })).toBeDisabled();
+    expect(within(screen.getByRole('combobox', { name: 'Reconciled settlement batch' })).getAllByRole('option')).toHaveLength(1);
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+  });
+
   it('creates a draft from a reconciled batch and shows the persisted invoice ID', async () => {
     let stored: any[] = [];
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === '/admin/finance/configuration') return { paymentCollectionMode: 'UNCONFIGURED', baseCurrency: 'INR', version: 1 } as never;
       if (path === '/admin/agents') return [] as never;
-      if (path === '/admin/settlements') return [{ id: 'batch-1', batchCode: 'PB-20261104', publicCode: 'PB-20261104', vendorTenantId: 'vendor-1', currency: 'INR', netPayable: '1000.00', status: 'RECONCILED', lineCount: 2 }] as never;
+      if (path === '/admin/settlements') return [{ id: 'batch-1', batchCode: 'PB-20261104', publicCode: 'PB-20261104', vendorTenantId: 'vendor-1', currency: 'INR', netPayable: '1000.00', status: 'RECONCILED', lineCount: 2, lines: [{ lineType: 'BOOKING', components: { supplierCommission: '100', gstOnCommissionAmount: '18' } }] }] as never;
       if (path === '/admin/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
       if (path === '/admin/commission-invoices' && init?.method === 'POST') {
         const created = { id: 'invoice-1', invoiceNumber: 'INV/2627/000184', publicCode: 'INV/2627/000184', financialYear: '2627', settlementBatchId: 'batch-1', vendorTenantId: 'vendor-1', vendorLegalName: 'Coastal Adventures', currency: 'INR', commissionSubtotal: '100.00', gstOnCommissionAmount: '18.00', totalAmount: '118.00', status: 'DRAFT', createdById: 'maker-1' };
@@ -106,5 +128,156 @@ describe('Commission invoice register', () => {
     expect(await screen.findByText('INV/2627/000184')).toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/admin/commission-invoices', expect.objectContaining({ method: 'POST', body: JSON.stringify({ settlementBatchId: 'batch-1' }) }));
     expect(screen.getByRole('button', { name: 'Issue' })).toBeDisabled();
+  });
+});
+
+
+describe('Settlement preview booking selection', () => {
+  it('shows the public booking code and labels its selection checkbox', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/vendors') return [{ id: 'v', name: 'Blue Mountain Adventures' }] as never;
+      if (path === '/admin/settlements/preview') return { currency: 'INR', previewFingerprint: 'unchanged', eligible: true, totals: { netPayable: '2998' }, eligibleLines: [{ bookingId: 'internal-booking-11', bookingPublicCode: 'AG-26110011', sourceEventIds: ['source-11'], lineType: 'BOOKING', vendorPayableBase: '2998', adjustmentAmount: '0', netVendorPayable: '2998' }], blocked: [{ eventId: 'blocked-event', bookingId: 'internal-booking-10', bookingPublicCode: 'AG-26110010', reasonCodes: ['SERVICE_NOT_COMPLETED'] }] } as never;
+      return [] as never;
+    });
+    render(<AdminSettlements />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Vendor' }), { target: { value: 'v' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview settlement' }));
+    expect(await screen.findByRole('checkbox', { name: 'Include AG-26110011' })).toBeChecked();
+    expect(screen.getByText('AG-26110011')).toBeInTheDocument();
+    expect(screen.getByText(/AG-26110010:/)).toBeInTheDocument();
+    expect(screen.queryByText('internal-booking-11')).not.toBeInTheDocument();
+  });
+});
+
+
+describe('Payout reconciliation feedback', () => {
+  it('blocks invalid amounts and keeps server errors in the dialog with entered evidence', async () => {
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: any) => {
+      if (path === '/admin/payouts/payout-1/reconcile') {
+        if (JSON.parse(options.body).confirmedAmount === '2997') throw new Error('PAYOUT_RECONCILIATION_REFERENCE_REQUIRED');
+        return {} as never;
+      }
+      if (path === '/admin/payouts') return [{ id: 'payout-1', amount: '2998', currency: 'INR', status: 'RELEASED', recordType: 'CANONICAL', canManagePayouts: true, attempts: [], settlementBatch: { batchCode: 'PB-20261114' } }] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements canConfigure />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Payouts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reconcile' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'reconcile payout evidence' }));
+    const amount = dialog.getByRole('textbox', { name: 'Confirmed amount' });
+    fireEvent.change(amount, { target: { value: '-1' } });
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Reconciliation reference' }), { target: { value: 'DEMO-REF' } });
+    expect(dialog.getByRole('button', { name: 'Submit reconciliation' })).toBeDisabled();
+    expect(amount).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(amount, { target: { value: '2997' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Submit reconciliation' }));
+    const alert = await dialog.findByRole('alert');
+    await waitFor(() => expect(alert).toHaveFocus());
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(dialog.getByRole('textbox', { name: 'Reconciliation reference' })).toHaveValue('DEMO-REF');
+    fireEvent.change(amount, { target: { value: '2998' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Submit reconciliation' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(request.mock.calls.filter(([path]) => path.endsWith('/reconcile'))).toHaveLength(2);
+  });
+});
+
+
+describe('Payout failure recovery', () => {
+  it('shows the failure evidence, suppresses stale approval actions and requests fresh evidence after retry', async () => {
+    let failed = true;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/payouts/payout-retry/retry') { failed = false; return {} as never; }
+      if (path === '/admin/payouts') return [{ id: 'payout-retry', publicCode: 'PO-0001-2646', amount: '100', currency: 'INR', status: failed ? 'RELEASE_FAILED' : 'READY_TO_RELEASE', canManagePayouts: true, canApproveRelease: failed, failureReason: failed ? 'Provider declined' : null, releaseApproval: { status: failed ? 'PENDING' : 'REJECTED', reviewReason: 'Superseded by failed attempt', requestedById: 'maker', requestedAmount: '100' }, attempts: [{ id: 'attempt-1', attemptNumber: 1, status: 'FAILED', amount: '100', currency: 'INR', failureReason: 'Provider declined', externalReference: 'failed-1' }] }] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements canConfigure />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Payouts' }));
+    expect(screen.getAllByText('Provider declined')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Approve release' })).not.toBeInTheDocument();
+    expect(screen.getByText('Attempt history (1)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'Resubmit release' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Record failure' })).toBeEnabled();
+    expect(request).toHaveBeenCalledWith('/admin/payouts/payout-retry/retry', expect.objectContaining({ method: 'POST' }));
+    expect(screen.getByText('Attempt 1 · FAILED')).toBeInTheDocument();
+  });
+});
+
+
+describe('Settlement hold controls', () => {
+  it('requires an audited reason and retains input if releasing a hold fails', async () => {
+    let active = true; let failOnce = true;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/settlement-holds/hold-1/release') {
+        if (failOnce) { failOnce = false; throw new Error('Temporary save error'); }
+        active = false; return {} as never;
+      }
+      if (path === '/admin/settlement-holds') return (active ? [{ id: 'hold-1', scope: 'VENDOR', vendorTenantId: 'vendor-1', reason: 'Under review' }] : []) as never;
+      return [] as never;
+    });
+    render(<AdminSettlements />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Holds' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    let dialog = within(screen.getByRole('dialog', { name: 'Release settlement hold' }));
+    expect(dialog.getByRole('button', { name: 'Release hold' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(request.mock.calls.filter(([path]) => path.endsWith('/release'))).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Release settlement hold' }));
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Reason' }), { target: { value: '  Review complete  ' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Release hold' }));
+    const errorAlert = await dialog.findByRole('alert');
+    await waitFor(() => expect(errorAlert).toHaveFocus());
+    expect(dialog.getByRole('textbox', { name: 'Reason' })).toHaveValue('  Review complete  ');
+    fireEvent.click(dialog.getByRole('button', { name: 'Release hold' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(request).toHaveBeenCalledWith('/admin/settlement-holds/hold-1/release', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Review complete' }) }));
+    expect(screen.queryByRole('button', { name: 'Release' })).not.toBeInTheDocument();
+  });
+
+  it('rejects outdated payout evidence through an in-page reason dialog', async () => {
+    let pending = true;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/payout-release-requests/request-1/reject') { pending = false; return {} as never; }
+      if (path === '/admin/payouts') return [{ id: 'payout-1', publicCode: 'PO-0003-2646', amount: '150', currency: 'INR', status: 'READY_TO_RELEASE', canApproveRelease: pending, releaseApproval: { id: 'request-1', status: pending ? 'PENDING' : 'REJECTED', requestedById: 'maker', requestedAmount: '50' } }] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements currentUserId="checker" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Payouts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Reject payout release request' }));
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Payable changed after hold release' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Reject request' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(request).toHaveBeenCalledWith('/admin/payout-release-requests/request-1/reject', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Payable changed after hold release' }) }));
+  });
+
+  it('clears the old target on scope change and sends exactly the selected event target', async () => {
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, _options?: any) => {
+      if (path === '/admin/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Vendor' }), { target: { value: 'vendor-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Holds' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Vendor' }), { target: { value: 'vendor-1' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Scope' }), { target: { value: 'FINANCIAL_EVENT' } });
+    expect(screen.getByRole('textbox', { name: 'Financial event ID' })).toHaveValue('');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Financial event ID' }), { target: { value: 'event-1' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Disputed source event' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create hold' }));
+    await waitFor(() => expect(request.mock.calls.some(([path, options]) => path === '/admin/settlement-holds' && options?.method === 'POST')).toBe(true));
+    const call = request.mock.calls.find(([path, options]) => path === '/admin/settlement-holds' && options?.method === 'POST')!;
+    expect(JSON.parse(call[1]!.body as string)).toEqual({ scope: 'FINANCIAL_EVENT', financialEventId: 'event-1', reason: 'Disputed source event' });
+  });
+
+  it('blocks release evidence entry while a payout is fully held', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) => path === '/admin/payouts' ? [{ id: 'p1', amount: '0', heldAmount: '150', currency: 'INR', status: 'READY_TO_RELEASE' }] as never : [] as never);
+    render(<AdminSettlements />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Payouts' }));
+    expect(screen.getByRole('button', { name: 'Request release approval' })).toBeDisabled();
+    expect(screen.getByText('ON HOLD')).toBeInTheDocument();
+    expect(screen.getByText('Fully held. Release the hold before submitting evidence.')).toBeInTheDocument();
   });
 });

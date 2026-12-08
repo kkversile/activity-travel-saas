@@ -76,7 +76,7 @@ describe('product JSON import', () => {
     expect(result.model?.options).toHaveLength(2);
     expect(result.model?.ratePlans).toHaveLength(2);
     expect(result.model?.availability).toHaveLength(2);
-    expect(result.model?.media).toHaveLength(1);
+    expect(result.model?.media).toHaveLength(0); // Images are uploaded and quality-checked in the product editor.
     expect(result.model?.bookingQuestions).toHaveLength(2);
   });
 
@@ -88,6 +88,12 @@ describe('product JSON import', () => {
 });
 
 describe('product CSV import', () => {
+  it('keeps leading zero option codes and clock strings intact', () => {
+    const result = parseProductCsv(createSampleImportCsv().replaceAll('SUNRISE-SHARED', '000123'));
+    expect(result.issues).toEqual([]);
+    expect(result.model?.options.some((row) => row.option_code === '000123')).toBe(true);
+    expect(result.model?.availability[0].start_time).toBe('06:30');
+  });
   it('parses the sectioned CSV sample into all product setup sections', () => {
     const result = parseProductCsv(createSampleImportCsv());
     expect(result.issues).toEqual([]);
@@ -114,6 +120,22 @@ describe('product CSV import', () => {
 });
 
 describe('vendor rate update import', () => {
+  it.each(['csv', 'xlsx'])('reports only the invalid start date without blaming a valid end date (%s)', (format) => {
+    const row = { product_code: 'PRD', option_code: 'OPT', valid_from: '2027-02-30', valid_to: '2027-03-01', adult_sell_inr: '100' };
+    const sheet = XLSX.utils.json_to_sheet([row]);
+    const workbook = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(workbook, sheet, 'Rates');
+    const result = format === 'csv' ? parseRateUpdateCsv(XLSX.utils.sheet_to_csv(sheet), true) : parseRateUpdateWorkbook(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }), true);
+    expect(result?.rows).toHaveLength(0);
+    expect(result?.issues.filter(issue => issue.field)).toEqual([expect.objectContaining({ field: 'valid_from', cell: 'C2', value: '2027-02-30' })]);
+    expect(result?.issues.some(issue => issue.field === 'valid_to')).toBe(false);
+  });
+
+  it('accepts leap dates and still rejects reversed real date ranges', () => {
+    const header = 'product_code,option_code,valid_from,valid_to,adult_sell_inr\n';
+    expect(parseRateUpdateCsv(header + 'PRD,OPT,2028-02-29,2028-03-01,100', true)?.issues).toEqual([]);
+    expect(parseRateUpdateCsv(header + 'PRD,OPT,2027-03-02,2027-03-01,100', true)?.issues).toContainEqual(expect.objectContaining({ field: 'valid_to' }));
+  });
+
   it('parses valid rate CSV rows and reports invalid rows without dropping valid updates', () => {
     const csv = [
       'product_code,option_code,valid_from,valid_to,adult_sell_inr,child_sell_inr,senior_sell_inr,base_sell_inr,mrp_inr',
@@ -131,7 +153,20 @@ describe('vendor rate update import', () => {
     const result = parseRateUpdateWorkbook(bytes);
     expect(result?.rows).toEqual([]);
     expect(result?.issues[0]?.message).toContain('Add at least one rate update row');
-    expect(createRateUpdateTemplateCsv()).toContain('adult_sell_inr');
+  });
+
+  it('downloads readable rate CSV headers and imports the same row with either header format', () => {
+    const readableHeader = createRateUpdateTemplateCsv();
+    expect(readableHeader.trim().split(',')).toEqual(['Product Code', 'Option Code', 'Valid From', 'Valid To', 'Adult Sell Price (INR)', 'Child Sell Price (INR)', 'Senior Sell Price (INR)', 'Base Sell Price (INR)', 'MRP (INR)']);
+
+    const data = 'PRD,001,2027-01-01,2027-02-01,750,0,,,1000';
+    const previousHeader = 'product_code,option_code,valid_from,valid_to,adult_sell_inr,child_sell_inr,senior_sell_inr,base_sell_inr,mrp_inr\n';
+    const readable = parseRateUpdateCsv(readableHeader + data);
+    expect(readable).toEqual({
+      rows: [{ productCode: 'PRD', optionCode: '001', validFrom: '2027-01-01', validTo: '2027-02-01', adultSellInr: '750', childSellInr: '0', mrpInr: '1000' }],
+      issues: [],
+    });
+    expect(parseRateUpdateCsv(previousHeader + data)).toEqual(readable);
   });
 
   it('enforces the 2,000-row limit for rate CSV and Excel imports', () => {

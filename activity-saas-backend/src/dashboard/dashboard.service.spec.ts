@@ -4,7 +4,7 @@ import { DashboardService } from './dashboard.service';
 describe('DashboardService', () => {
   const user = { sub: 'vendor-user', email: 'vendor@example.com', role: UserRole.VENDOR, tenantId: 'tenant-1' };
 
-  it('returns the nearest document expiry and sums vendor net earnings rather than gross booking amounts', async () => {
+  it.each([['APPROVED', 0, 100], ['DRAFT', 25, 25], [null, 80, 80]])('returns accurate profile readiness for %s without changing financial totals', async (onboardingStatus, storedScore, expectedScore) => {
     const expiresAt = new Date(Date.now() + 10 * 86400000);
     const expiredAt = new Date(Date.now() - 10 * 86400000);
     const prisma: any = {
@@ -20,21 +20,25 @@ describe('DashboardService', () => {
         .mockResolvedValueOnce({ _sum: { vendorPayable: '300' } })
         .mockResolvedValueOnce({ _sum: { netVendorPayable: '800' } })
         .mockResolvedValueOnce({ _sum: { vendorPayable: '200' } }) },
-      payout: { findFirst: jest.fn().mockResolvedValue(null) },
+      payout: { findFirst: jest.fn().mockResolvedValue({ amount: '150', status: 'READY_TO_RELEASE', dueDate: new Date(), currency: 'INR', settlementBatch: { vendorTenantId: 'tenant-1', lines: [{ netVendorPayable: '150' }] } }) },
+      settlementHold: { findMany: jest.fn().mockResolvedValue([{ scope: 'VENDOR', vendorTenantId: 'tenant-1' }]) },
       product: { count: jest.fn().mockResolvedValue(0) },
       productRevision: { count: jest.fn().mockResolvedValue(0) },
       vendorDocument: { findMany: jest.fn().mockResolvedValue([
         { type: 'PUBLIC_LIABILITY_INSURANCE', versions: [{ status: 'VERIFIED', expiresAt }] },
         { type: 'GSTIN', versions: [{ status: 'VERIFIED', expiresAt: expiredAt }] },
       ]) },
-      vendorProfile: { findUnique: jest.fn().mockResolvedValue({ readinessScore: 80, payoutAccountMasked: '••4417', payoutBankName: 'HDFC', payoutCurrency: 'INR', verificationStatus: 'VERIFIED' }) },
+      vendorProfile: { findUnique: jest.fn().mockResolvedValue({ readinessScore: storedScore, tenant: { vendorOnboarding: onboardingStatus ? { status: onboardingStatus } : null }, payoutAccountMasked: '••4417', payoutBankName: 'HDFC', payoutCurrency: 'INR', verificationStatus: 'VERIFIED' }) },
       vendorReview: { count: jest.fn().mockResolvedValue(3), aggregate: jest.fn().mockResolvedValue({ _avg: { rating: 4.6 } }) },
     };
     const performance = { computeCurrent: jest.fn().mockResolvedValue({ metrics: [], openIssues: [] }) };
 
-    const result = await new DashboardService(prisma, performance as any).summary(user);
+    const outletAccess = { resolve: jest.fn().mockResolvedValue({ tenantId: 'tenant-1', outletIds: ['outlet-1'], aggregate: false }) };
+    const result = await new DashboardService(prisma, performance as any, outletAccess as any).summary(user);
 
     expect(prisma.vendorDocument.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant-1', currentStatus: 'VERIFIED' } }));
+    expect(result.nextPayout).toMatchObject({ amount: 0, heldAmount: 150 });
+    expect(result.readinessScore).toBe(expectedScore);
     expect(result.documentsExpiring).toBe(1);
     expect(result.expiredDocuments).toBe(1);
     expect(result.nearestExpiringDocument).toEqual({ type: 'PUBLIC_LIABILITY_INSURANCE', expiresAt });
@@ -47,11 +51,12 @@ describe('DashboardService', () => {
     expect(result.averageReviewRatingMtd).toBe(4.6);
     expect(result.payoutAccount).toEqual({ masked: '••4417', bankName: 'HDFC', currency: 'INR', verificationStatus: 'VERIFIED' });
     expect(prisma.payout.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: {
+      where: expect.objectContaining({
         tenantId: 'tenant-1',
         recordType: 'CANONICAL',
         status: { notIn: ['PAID', 'RELEASED', 'RECONCILED'] },
-      },
+        outletId: { in: ['outlet-1'] },
+      }),
       orderBy: { dueDate: 'asc' },
     }));
     expect(prisma.bookingEconomicsSnapshot.aggregate).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -69,7 +74,7 @@ describe('DashboardService', () => {
       { serviceDate: new Date('2026-10-30T00:00:00.000Z'), pax: 2, amount: '400' },
       { serviceDate: new Date('2026-10-30T00:00:00.000Z'), pax: 1, amount: '125' },
     ]) } } as any;
-    const service = new DashboardService(prisma, {} as any);
+    const service = new DashboardService(prisma, {} as any, { resolve: jest.fn().mockResolvedValue({ tenantId: 'tenant-1', outletIds: ['outlet-1'], aggregate: false }) } as any);
 
     const result = await service.bookingTrend(user, '2026-10-30', '2026-10-31');
 
@@ -81,7 +86,7 @@ describe('DashboardService', () => {
   });
 
   it('rejects malformed trend date input', async () => {
-    const service = new DashboardService({ booking: { findMany: jest.fn() } } as any, {} as any);
+    const service = new DashboardService({ booking: { findMany: jest.fn() } } as any, {} as any, { resolve: jest.fn().mockResolvedValue({ tenantId: 'tenant-1', outletIds: ['outlet-1'], aggregate: false }) } as any);
     await expect(service.bookingTrend(user, 'not-a-date', '2026-10-31')).rejects.toThrow('YYYY-MM-DD');
   });
 });

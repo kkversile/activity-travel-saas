@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
+import { settlementHeldAmount } from "./settlement-hold-amount";
+import { csvCell } from '../common/csv';
 import {
   FinancialEventStatus,
   FinancialEventType,
@@ -27,6 +29,7 @@ import { requireTenant } from "../common/tenant";
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, isoWeekInfo, publicIdentifier, publicIdentifierMap, vendorPayoutPublicCode } from "../common/public-identifiers";
 import { OutboxService } from "../outbox/outbox.service";
 import { PrismaService } from "../prisma/prisma.service";
+import { VendorOutletAccessService } from "../vendor-outlets/vendor-outlet-access.service";
 import {
   CancellationResolutionDto,
   FailPayoutDto,
@@ -57,6 +60,7 @@ export class FinanceService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly outletAccess?: VendorOutletAccessService,
   ) {}
 
   configuration() {
@@ -198,7 +202,24 @@ export class FinanceService {
   }
 
   async preview(user: AuthUser, dto: SettlementPreviewDto) {
-    return this.buildPreview(this.prisma, user, dto);
+    const result = await this.buildPreview(this.prisma, user, dto);
+    // Display aliases stay outside the authoritative fingerprint and allocation data.
+    const groups = [result.eligibleLines, result.blocked, result.alreadyAllocated];
+    const codes = await publicIdentifierMap(
+      this.prisma,
+      PublicEntity.BOOKING,
+      groups.flat().map((line: any) => line.bookingId).filter(Boolean),
+    );
+    const withCode = (line: any) => ({
+      ...line,
+      bookingPublicCode: codes.get(line.bookingId) ?? null,
+    });
+    return {
+      ...result,
+      eligibleLines: result.eligibleLines.map(withCode),
+      blocked: result.blocked.map(withCode),
+      alreadyAllocated: result.alreadyAllocated.map(withCode),
+    };
   }
 
   private async buildPreview(
@@ -208,6 +229,14 @@ export class FinanceService {
   ) {
     const vendorTenantId = this.scopeVendor(user, dto.vendorTenantId);
     const currency = this.requireCurrency(dto.currency);
+    const outlets: Array<{ id: string; outletCode: string; isDefault: boolean }> = client.vendorOutlet?.findMany
+      ? await client.vendorOutlet.findMany({ where: { tenantId: vendorTenantId }, select: { id: true, outletCode: true, isDefault: true } })
+      : [];
+    let outletId = dto.outletId;
+    if (client.vendorOutlet?.findMany && !outlets.length) throw new ConflictException('VENDOR_OUTLET_BACKFILL_REQUIRED');
+    if (outletId && !outlets.some((outlet) => outlet.id === outletId)) throw new NotFoundException('Outlet not found in this vendor workspace.');
+    if (!outletId && outlets.length === 1) outletId = outlets[0].id;
+    if (!outletId && outlets.length > 1) throw new ConflictException('Choose an outlet before previewing a settlement.');
     const config = await client.financeConfiguration.upsert({
       where: { id: "default" },
       update: {},
@@ -219,6 +248,7 @@ export class FinanceService {
     const events: any[] = await client.financialEvent.findMany({
       where: {
         vendorTenantId,
+        ...(outletId ? (outlets.find((outlet) => outlet.id === outletId)?.isDefault ? { OR: [{ outletId }, { outletId: null, bookingId: null, type: FinancialEventType.VENDOR_ADJUSTMENT }] } : { outletId }) : {}),
         type: { in: settlementTypes },
         status: FinancialEventStatus.POSTED,
         currency,
@@ -347,6 +377,7 @@ export class FinanceService {
     );
     const response: any = {
       vendorTenantId,
+      outletId: outletId ?? null,
       currency,
       paymentCollectionMode: config.paymentCollectionMode,
       policy,
@@ -365,6 +396,7 @@ export class FinanceService {
       currency,
       policyVersion: policy?.version ?? null,
       eligibleLines: response.eligibleLines,
+      outletId: response.outletId,
       blocked,
       alreadyAllocated,
       totals: response.totals,
@@ -470,9 +502,10 @@ export class FinanceService {
           await tx.$queryRawUnsafe(
             `SELECT "id" FROM "FinanceConfiguration" WHERE "id" = 'default' FOR UPDATE`,
           );
+          const settlementOutlet: any = initial.outletId ? await tx.vendorOutlet.findFirst({ where: { id: initial.outletId, tenantId: vendorTenantId }, include: { bankAccount: { select: { id: true, accountNumberMasked: true, bankName: true, ifsc: true, accountHolder: true, currency: true, verificationStatus: true, active: true } } } }) : null;
           const vendorPublicCode = await publicIdentifier(tx, PublicEntity.VENDOR, vendorTenantId);
           const payoutPublicCode = vendorPublicCode
-            ? vendorPayoutPublicCode(vendorPublicCode, payoutCreatedAt)
+            ? vendorPayoutPublicCode(vendorPublicCode, payoutCreatedAt, settlementOutlet?.outletCode)
             : null;
           if (!payoutPublicCode)
             throw new ConflictException("VENDOR_PUBLIC_IDENTIFIER_REQUIRED_FOR_PAYOUT");
@@ -502,16 +535,17 @@ export class FinanceService {
           const status = net.eq(0)
             ? SettlementBatchStatus.CLOSED_NO_PAYOUT
             : config.paymentCollectionMode ===
-                PaymentCollectionMode.VOYA_COLLECTS
+                PaymentCollectionMode.VOYA_COLLECTS && (!initial.outletId || (settlementOutlet?.bankAccount?.active && settlementOutlet.bankAccount.verificationStatus === 'VERIFIED' && settlementOutlet.bankAccount.currency === currency))
               ? SettlementBatchStatus.READY_FOR_PAYOUT
               : SettlementBatchStatus.PAYOUT_BLOCKED;
           if (status === SettlementBatchStatus.READY_FOR_PAYOUT) {
-            await this.assertNoWeeklyVendorPayout(tx, vendorTenantId, payoutWeek);
+            await this.assertNoWeeklyVendorPayout(tx, vendorTenantId, payoutWeek, initial.outletId ?? null);
           }
           const batch: any = await tx.settlementBatch.create({
             data: {
               batchCode: `SET-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8).toUpperCase()}`,
               vendorTenantId,
+              outletId: initial.outletId ?? null,
               currency,
               policySnapshot: (policy ?? {
                 vendorTenantId,
@@ -575,6 +609,7 @@ export class FinanceService {
             data: {
               eventKey: `settlement-batch:${batch.id}`,
               vendorTenantId,
+              outletId: initial.outletId ?? null,
               type: FinancialEventType.SETTLEMENT_BATCH_CREATED,
               status: FinancialEventStatus.POSTED,
               currency,
@@ -594,6 +629,9 @@ export class FinanceService {
             const payout: any = await tx.payout.create({
               data: {
                 tenantId: vendorTenantId,
+                outletId: initial.outletId ?? null,
+                bankAccountId: settlementOutlet?.bankAccount?.id ?? null,
+                beneficiarySnapshot: settlementOutlet?.bankAccount ? { bankAccountId: settlementOutlet.bankAccount.id, accountNumberMasked: settlementOutlet.bankAccount.accountNumberMasked, bankName: settlementOutlet.bankAccount.bankName, ifsc: settlementOutlet.bankAccount.ifsc, accountHolder: settlementOutlet.bankAccount.accountHolder, currency: settlementOutlet.bankAccount.currency } : undefined,
                 recordType: PayoutRecordType.CANONICAL,
                 settlementBatchId: batch.id,
                 amount: net,
@@ -636,6 +674,7 @@ export class FinanceService {
         },
       );
     } catch (error: any) {
+      if (error?.code === 'P2034') throw new ConflictException('SETTLEMENT_CONCURRENT_MODIFICATION_RETRY');
       if (error?.code === "P2002")
         throw new ConflictException("SETTLEMENT_EVENT_ALREADY_ALLOCATED");
       throw error;
@@ -646,6 +685,7 @@ export class FinanceService {
     tx: Prisma.TransactionClient,
     vendorTenantId: string,
     week: { start: Date; end: Date },
+    outletId: string | null,
   ) {
     // Serialize all payout creation for this vendor. The weekly uniqueness
     // check must run after acquiring this row lock, otherwise two batches
@@ -657,6 +697,7 @@ export class FinanceService {
     const existing = await tx.payout.findFirst({
       where: {
         tenantId: vendorTenantId,
+        outletId,
         recordType: PayoutRecordType.CANONICAL,
         createdAt: { gte: week.start, lt: week.end },
       },
@@ -680,7 +721,10 @@ export class FinanceService {
             where: { id: dto.bookingId, vendorTenantId: vendor.id },
           });
           if (!booking) throw new NotFoundException("Booking not found");
+          if (dto.outletId && booking.outletId !== dto.outletId) throw new ConflictException('ADJUSTMENT_OUTLET_MUST_MATCH_BOOKING');
         }
+        const outletId = booking?.outletId ?? dto.outletId ?? null;
+        if (dto.outletId && !await tx.vendorOutlet.findFirst({ where: { id: dto.outletId, tenantId: vendor.id }, select: { id: true } })) throw new NotFoundException('Outlet not found in this vendor workspace.');
         const config = await tx.financeConfiguration.findUnique({
           where: { id: "default" },
         });
@@ -694,6 +738,7 @@ export class FinanceService {
             eventKey: `vendor-adjustment:${randomUUID()}`,
             bookingId: dto.bookingId ?? null,
             vendorTenantId: vendor.id,
+            outletId,
             agentTenantId: booking?.agentTenantId ?? null,
             type: FinancialEventType.VENDOR_ADJUSTMENT,
             status: FinancialEventStatus.POSTED,
@@ -703,6 +748,7 @@ export class FinanceService {
             components: {
               adjustmentKind: "MANUAL",
               signedAmount: amount.toString(),
+              scope: outletId ? 'OUTLET' : 'VENDOR_WIDE',
             },
             reason,
             reference,
@@ -782,6 +828,7 @@ export class FinanceService {
             eventKey: `cancellation-vendor-adjustment:${cancellationId}`,
             bookingId: cancellation.bookingId,
             vendorTenantId: cancellation.booking.vendorTenantId,
+            outletId: cancellation.booking.outletId,
             agentTenantId: cancellation.booking.agentTenantId,
             cancellationId,
             type: FinancialEventType.VENDOR_ADJUSTMENT,
@@ -967,6 +1014,14 @@ export class FinanceService {
           config.paymentCollectionMode !== PaymentCollectionMode.VOYA_COLLECTS
         )
           throw new ConflictException("PAYOUT_BLOCKED_COLLECTION_MODEL");
+        const payoutCreatedAt = new Date();
+        const settlementOutlet: any = batch.outletId ? await tx.vendorOutlet.findFirst({ where: { id: batch.outletId, tenantId: batch.vendorTenantId }, include: { bankAccount: { select: { id: true, accountNumberMasked: true, bankName: true, ifsc: true, accountHolder: true, currency: true, verificationStatus: true, active: true } } } }) : null;
+        if (batch.outletId && (!settlementOutlet?.bankAccount?.active || settlementOutlet.bankAccount.verificationStatus !== 'VERIFIED' || settlementOutlet.bankAccount.currency !== batch.currency)) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+        const vendorPublicCode = await publicIdentifier(tx, PublicEntity.VENDOR, batch.vendorTenantId);
+        const payoutPublicCode = vendorPublicCode ? vendorPayoutPublicCode(vendorPublicCode, payoutCreatedAt, settlementOutlet?.outletCode) : null;
+        if (!payoutPublicCode)
+          throw new ConflictException("VENDOR_PUBLIC_IDENTIFIER_REQUIRED_FOR_PAYOUT");
+        await this.assertNoWeeklyVendorPayout(tx, batch.vendorTenantId, isoWeekInfo(payoutCreatedAt), batch.outletId ?? null);
         const updated: any = await tx.settlementBatch.update({
           where: { id },
           data: {
@@ -974,17 +1029,22 @@ export class FinanceService {
             version: { increment: 1 },
           },
         });
-        await tx.payout.create({
+        const payout = await tx.payout.create({
           data: {
             tenantId: batch.vendorTenantId,
+            outletId: batch.outletId ?? null,
+            bankAccountId: settlementOutlet?.bankAccount?.id ?? null,
+            beneficiarySnapshot: settlementOutlet?.bankAccount ? { bankAccountId: settlementOutlet.bankAccount.id, accountNumberMasked: settlementOutlet.bankAccount.accountNumberMasked, bankName: settlementOutlet.bankAccount.bankName, ifsc: settlementOutlet.bankAccount.ifsc, accountHolder: settlementOutlet.bankAccount.accountHolder, currency: settlementOutlet.bankAccount.currency } : undefined,
             recordType: PayoutRecordType.CANONICAL,
             settlementBatchId: id,
             amount: batch.netPayable,
             status: PayoutStatus.READY_TO_RELEASE,
-            dueDate: new Date(),
+            dueDate: payoutCreatedAt,
             currency: batch.currency,
+            createdAt: payoutCreatedAt,
           },
         });
+        await ensurePublicIdentifier(tx, PublicEntity.PAYOUT, payout.id, payoutPublicCode);
         await this.audit.write(tx, {
           actor: user,
           tenantId: batch.vendorTenantId,
@@ -1093,7 +1153,7 @@ export class FinanceService {
       });
       await tx.financialEvent.create({
         data: {
-          eventKey: `payout-released:${payout.id}:${attempt.id}`, vendorTenantId: payout.tenantId,
+          eventKey: `payout-released:${payout.id}:${attempt.id}`, vendorTenantId: payout.tenantId, outletId: payout.outletId,
           settlementBatchId: payout.settlementBatchId, payoutId: payout.id, type: FinancialEventType.PAYOUT_RELEASED,
           status: FinancialEventStatus.POSTED, currency: payout.currency, amount: releaseAmounts.amount, vendorAmount: releaseAmounts.amount,
           components: { externalReference: current.externalReference, note: current.note }, reference: current.externalReference,
@@ -1151,6 +1211,7 @@ export class FinanceService {
         payout.status !== PayoutStatus.READY_TO_RELEASE
       )
         throw new ConflictException("PAYOUT_NOT_READY_FOR_FAILURE_RECORD");
+      const supersededApprovalCount = await this.supersedePendingPayoutApprovals(tx, payout.id, user);
       const attempt = await this.nextAttempt(
         tx,
         payout,
@@ -1185,6 +1246,7 @@ export class FinanceService {
           attemptId: attempt.id,
           reference: reference ?? null,
           note: note ?? null,
+          supersededApprovalCount,
         },
       });
       await this.outbox.enqueue(tx, {
@@ -1208,6 +1270,8 @@ export class FinanceService {
         throw new ConflictException("CANONICAL_PAYOUT_REQUIRED");
       if (payout.status !== PayoutStatus.RELEASE_FAILED)
         throw new ConflictException("PAYOUT_NOT_FAILED");
+      // Also repair pending requests left by failures recorded before invalidation existed.
+      const supersededApprovalCount = await this.supersedePendingPayoutApprovals(tx, payout.id, user);
       const result = await tx.payout.update({
         where: { id },
         data: {
@@ -1229,6 +1293,7 @@ export class FinanceService {
         action: "PAYOUT_RETRY_READY",
         entityType: "Payout",
         entityId: id,
+        metadata: { supersededApprovalCount },
       });
       await this.outbox.enqueue(tx, {
         tenantId: payout.tenantId,
@@ -1341,6 +1406,7 @@ export class FinanceService {
           },
         },
         payout: true,
+        outlet: { select: { id: true, name: true, outletCode: true } },
         commissionInvoice: { select: { id: true, invoiceNumber: true, status: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -1468,32 +1534,19 @@ export class FinanceService {
     });
   }
   private heldAmountForBatch(batch: any, holds: any[]) {
-    return (batch.lines || []).reduce((total: Prisma.Decimal, line: any) => {
-      const payable = this.decimal(line.netVendorPayable ?? this.decimal(line.vendorPayableBase).plus(line.adjustmentAmount));
-      if (!payable.gt(0)) return total;
-      const vendorHoldsLine = holds.some((hold) =>
-        hold.vendorTenantId === batch.vendorTenantId && (
-          hold.scope === SettlementHoldScope.VENDOR ||
-          (hold.scope === SettlementHoldScope.BOOKING && hold.bookingId && hold.bookingId === line.bookingId)
-        ),
-      );
-      if (vendorHoldsLine) return total.plus(payable);
-
-      const heldEventIds = new Set(holds
-        .filter((hold) => hold.vendorTenantId === batch.vendorTenantId && hold.scope === SettlementHoldScope.FINANCIAL_EVENT)
-        .map((hold) => hold.financialEventId));
-      const heldEvents = new Set<string>();
-      const eventHold = (line.allocations || []).reduce((sum: Prisma.Decimal, allocation: any) => {
-        if (!heldEventIds.has(allocation.financialEventId) || heldEvents.has(allocation.financialEventId)) return sum;
-        heldEvents.add(allocation.financialEventId);
-        const event = allocation.financialEvent;
-        const eventPayable = this.decimal(event?.vendorAmount ?? event?.amount ?? 0);
-        return eventPayable.gt(0) ? sum.plus(eventPayable) : sum;
-      }, this.zero());
-      return total.plus(Prisma.Decimal.min(payable, eventHold));
-    }, this.zero());
+    return settlementHeldAmount(batch, holds);
   }
   private async payoutReleaseAmounts(tx: any, payout: any) {
+    // Ambiguous historical payouts must be reconciled before a new release.
+    if (payout.recordType === PayoutRecordType.CANONICAL && !payout.outletId) {
+      throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+    }
+    if (payout.outletId) {
+      if (!payout.bankAccountId || !payout.beneficiarySnapshot) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+      await tx.$queryRawUnsafe('SELECT "id" FROM "VendorBankAccount" WHERE "id" = $1 FOR UPDATE', payout.bankAccountId);
+      const bank = await tx.vendorBankAccount.findFirst({ where: { id: payout.bankAccountId, tenantId: payout.tenantId, active: true, verificationStatus: 'VERIFIED', currency: payout.currency }, select: { id: true } });
+      if (!bank || payout.beneficiarySnapshot.bankAccountId !== bank.id) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+    }
     if (!payout.settlementBatchId) return { amount: this.decimal(payout.amount), heldAmount: this.zero(), holdIds: [] as string[] };
     const batch = await tx.settlementBatch.findUnique({
       where: { id: payout.settlementBatchId },
@@ -1609,6 +1662,7 @@ export class FinanceService {
             eventKey: `payout-hold-release:${payoutRow.id}:${hold.id}:${line.id}`,
             bookingId: line.bookingId,
             vendorTenantId: payoutRow.tenantId,
+            outletId: payoutRow.outletId ?? null,
             type: FinancialEventType.VENDOR_ADJUSTMENT,
             status: FinancialEventStatus.POSTED,
             currency: payoutRow.currency,
@@ -1711,6 +1765,7 @@ export class FinanceService {
       publicBatchCode: row.settlementBatchId ? batchCodes.get(row.settlementBatchId) || null : null,
       releaseApproval: row.releaseApprovalRequests?.[0] ?? null,
       canApproveRelease: Boolean(
+        row.status === PayoutStatus.READY_TO_RELEASE &&
         row.releaseApprovalRequests?.[0]?.status === PayoutReleaseApprovalStatus.PENDING &&
         row.releaseApprovalRequests?.[0]?.requestedById !== currentUserId,
       ),
@@ -1718,19 +1773,21 @@ export class FinanceService {
       releaseApprovalRequests: undefined,
     }));
   }
-  async vendorSettlements(user: AuthUser) {
+  async vendorSettlements(user: AuthUser, outletId?: string) {
     const vendorTenantId = requireTenant(user);
+    const scope = this.outletAccess ? await this.outletAccess.resolve(user, outletId, { aggregateRead: true }) : { outletIds: outletId ? [outletId] : null, aggregate: !outletId };
     const monthStart = new Date(); monthStart.setUTCDate(1); monthStart.setUTCHours(0, 0, 0, 0);
-    const [batches, payouts, legacyPayouts, profile] = await Promise.all([
+    const [batches, storedPayouts, legacyPayouts, profile] = await Promise.all([
       this.prisma.settlementBatch.findMany({
-        where: { vendorTenantId },
-        include: { lines: true, payout: true },
+        where: { vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) },
+        include: { lines: { include: { allocations: { select: { financialEventId: true, financialEvent: { select: { amount: true, vendorAmount: true } } } } } }, payout: true },
         orderBy: { createdAt: "desc" },
       }),
       this.prisma.payout.findMany({
         where: {
           tenantId: vendorTenantId,
           recordType: PayoutRecordType.CANONICAL,
+          ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}),
         },
         include: { settlementBatch: true, attempts: true },
         orderBy: { createdAt: "desc" },
@@ -1739,35 +1796,52 @@ export class FinanceService {
         where: {
           tenantId: vendorTenantId,
           recordType: PayoutRecordType.LEGACY,
+          ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}),
         },
         orderBy: { dueDate: "desc" },
       }),
       this.prisma.vendorProfile.findUnique({ where: { tenantId: vendorTenantId }, select: { payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutCurrency: true, verificationStatus: true } }),
     ]);
+    const holds = batches.length ? await this.prisma.settlementHold.findMany({ where: { vendorTenantId, status: SettlementHoldStatus.ACTIVE }, select: { scope: true, vendorTenantId: true, bookingId: true, financialEventId: true } }) : [];
+    const releasedStatuses: string[] = [PayoutStatus.PAID, PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED];
+    const batchesById = new Map(batches.map((batch) => [batch.id, batch]));
+    const selectedBank = scope.outletIds?.length === 1 && this.prisma.vendorOutlet?.findFirst
+      ? (await this.prisma.vendorOutlet.findFirst({ where: { id: scope.outletIds[0], tenantId: vendorTenantId }, select: { bankAccount: { select: { accountNumberMasked: true, accountHolder: true, bankName: true, currency: true, verificationStatus: true } } } }))?.bankAccount
+      : null;
+    const payouts = storedPayouts.map((payout) => {
+      const batch = batchesById.get(payout.settlementBatchId!);
+      if (!batch || releasedStatuses.includes(payout.status)) return payout;
+      const heldAmount = this.heldAmountForBatch(batch, holds);
+      return { ...payout, heldAmount, amount: Prisma.Decimal.max(this.decimal(batch.netPayable).minus(heldAmount), 0) };
+    });
     const paidInSelectedMonth = payouts.filter((p) => p.createdAt >= monthStart && ['PAID', 'RELEASED', 'RECONCILED'].includes(p.status)).reduce((total, p) => total + Number(p.amount), 0);
-    const onHold = batches.filter((b) => b.status === 'PAYOUT_BLOCKED').reduce((total, b) => total + Number(b.netPayable), 0);
+    const onHold = batches.reduce((total, batch) => total + Number(batch.payout && releasedStatuses.includes(batch.payout.status) ? batch.payout.heldAmount : batch.status === 'PAYOUT_BLOCKED' ? batch.netPayable : this.heldAmountForBatch(batch, holds)), 0);
     const nextPayout = payouts.filter((p) => !['PAID', 'RELEASED', 'RECONCILED'].includes(p.status)).sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime())[0];
     return {
       batches: batches.map((b: any) => ({
         ...b,
-        lines: b.lines.map(this.publicLine),
+        lines: b.lines.map(({ allocations, ...line }: any) => this.publicLine(line)),
       })),
       payouts,
       legacyPayouts,
-      summary: { paidInSelectedMonth, onHold, nextPayout: nextPayout ? { amount: Number(nextPayout.amount), dueDate: nextPayout.dueDate, currency: nextPayout.currency, periodFrom: nextPayout.settlementBatch?.periodFrom ?? null, periodTo: nextPayout.settlementBatch?.periodTo ?? null } : null, payoutAccount: { masked: profile?.payoutAccountMasked || null, holder: profile?.payoutAccountHolder || null, bankName: profile?.payoutBankName || null, currency: profile?.payoutCurrency || null, verificationStatus: profile?.verificationStatus || 'PENDING' } },
+      summary: { paidInSelectedMonth, onHold, nextPayout: nextPayout ? { amount: Number(nextPayout.amount), heldAmount: Number(nextPayout.heldAmount ?? 0), dueDate: nextPayout.dueDate, currency: nextPayout.currency, periodFrom: nextPayout.settlementBatch?.periodFrom ?? null, periodTo: nextPayout.settlementBatch?.periodTo ?? null } : null, payoutAccount: selectedBank ? { masked: selectedBank.accountNumberMasked, holder: selectedBank.accountHolder, bankName: selectedBank.bankName, currency: selectedBank.currency, verificationStatus: selectedBank.verificationStatus } : { masked: null, holder: null, bankName: null, currency: null, verificationStatus: scope.aggregate ? 'OUTLET_SPECIFIC' : 'PENDING' } },
     };
   }
 
-  async vendorSettlementStatement(user: AuthUser, id: string) {
-    const batch = await this.prisma.settlementBatch.findFirst({ where: { id, vendorTenantId: requireTenant(user) }, include: { lines: true } });
+  async vendorSettlementStatement(user: AuthUser, id: string, outletId?: string) {
+    const vendorTenantId = requireTenant(user);
+    const scope = this.outletAccess ? await this.outletAccess.resolve(user, outletId, { aggregateRead: true }) : { outletIds: outletId ? [outletId] : null, aggregate: !outletId };
+    const batch = await this.prisma.settlementBatch.findFirst({ where: { id, vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: { lines: true, payout: { select: { id: true, status: true, reference: true } } } });
     if (!batch) throw new NotFoundException("Settlement batch not found");
-    const escape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-    const rows: unknown[][] = [['Batch', 'Created at', 'Line type', 'Booking ID', 'Currency', 'Gross booking value', 'Vendor payable base', 'Adjustment', 'GST on commission', 'TDS 194-O', 'GST TCS', 'Tax informational', 'Net vendor payable']];
+    const bookingCodes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, batch.lines.map((line) => line.bookingId).filter((id): id is string => Boolean(id)));
+    const payoutCodes = await publicIdentifierMap(this.prisma, PublicEntity.PAYOUT, batch.payout ? [batch.payout.id] : []);
+    const batchCodes = await publicIdentifierMap(this.prisma, PublicEntity.SETTLEMENT_BATCH, [batch.id]);
+    const rows: unknown[][] = [['Batch', 'Created at', 'Line type', 'Booking ID', 'Currency', 'Gross booking value', 'Vendor payable base', 'Adjustment', 'GST on commission', 'TDS 194-O', 'GST TCS', 'Tax informational', 'Net vendor payable', 'Public batch ID', 'Settlement status', 'Payout ID', 'Payout status', 'Payout reference', 'Commission']];
     for (const line of batch.lines as any[]) {
       const components = line.components && typeof line.components === 'object' ? line.components as Record<string, unknown> : {};
-      rows.push([batch.batchCode, batch.createdAt.toISOString(), line.lineType, line.bookingId || '', line.currency, line.grossBookingValue, line.vendorPayableBase, line.adjustmentAmount, components.gstOnCommissionAmount ?? '', components.tds194OAmount ?? '', components.gstTcsAmount ?? '', line.taxInformational, line.netVendorPayable]);
+      rows.push([batch.batchCode, batch.createdAt.toISOString(), line.lineType, bookingCodes.get(line.bookingId) || line.bookingId || '', line.currency, line.grossBookingValue, line.vendorPayableBase, line.adjustmentAmount, components.gstOnCommissionAmount ?? '', components.tds194OAmount ?? '', components.gstTcsAmount ?? '', line.taxInformational, line.netVendorPayable, batchCodes.get(batch.id) || batch.batchCode, batch.status, batch.payout ? payoutCodes.get(batch.payout.id) || '' : '', batch.payout?.status || '', batch.payout?.reference || '', components.supplierCommission ?? '']);
     }
-    return rows.map((row) => row.map(escape).join(',')).join('\r\n');
+    return rows.map((row) => row.map((value) => csvCell(value)).join(',')).join('\r\n');
   }
 
   private async payoutTransition(
@@ -1792,6 +1866,19 @@ export class FinanceService {
       },
     );
   }
+  private async supersedePendingPayoutApprovals(tx: any, payoutId: string, user: AuthUser) {
+    const result = await tx.payoutReleaseApprovalRequest.updateMany({
+      where: { payoutId, status: PayoutReleaseApprovalStatus.PENDING },
+      data: {
+        status: PayoutReleaseApprovalStatus.REJECTED,
+        reviewedById: user.sub,
+        reviewedAt: new Date(),
+        reviewReason: "Superseded by a failed payout attempt. Submit fresh evidence after retry.",
+      },
+    });
+    return result.count;
+  }
+
   private async nextAttempt(
     tx: any,
     payout: any,

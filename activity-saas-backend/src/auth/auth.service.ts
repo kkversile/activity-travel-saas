@@ -1,3 +1,4 @@
+import { readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
@@ -9,12 +10,20 @@ import { hashOtp } from '../common/secret-crypto';
 import { renderVoyaVendorEmailCodeHtml } from '../common/voya-email-template';
 import { allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
 import { publicIdentifier } from '../common/public-identifiers';
+import { normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
 import { LoginDto } from './login.dto';
 import { ChangePasswordDto, RegisterDto, SetVendorPasswordDto } from './register.dto';
 
 @Injectable()
 export class AuthService {
   constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService) {}
+
+  appearance() { return readPlatformTheme(this.prisma); }
+
+  async registrationOfferTypes() {
+    const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
+    return { items: normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
+  }
 
   async login(dto: LoginDto) {
     const identifier = dto.email.trim();
@@ -39,23 +48,6 @@ export class AuthService {
     }
     if (!user || !user.active || !(await compare(dto.password, user.passwordHash))) {
       throw new UnauthorizedException('Invalid email/mobile or password');
-    }
-    if (user.role === UserRole.VENDOR && user.tenantId) {
-      const preference = await this.prisma.globalSetting.findFirst({ where: { tenantId: user.tenantId, key: 'vendor_notification_preferences' }, select: { value: true } });
-      const preferenceValue = preference?.value && typeof preference.value === 'object' ? preference.value as Record<string, unknown> : {};
-      if (preferenceValue.twoStepVerification !== false) {
-        const tokenHash = dto.deviceToken ? hashOtp(dto.deviceToken) : '';
-        const trusted = tokenHash ? await this.prisma.vendorTrustedDevice.findFirst({ where: { userId: user.id, tokenHash, expiresAt: { gt: new Date() } }, select: { id: true } }) : null;
-        if (trusted) await this.prisma.vendorTrustedDevice.update({ where: { id: trusted.id }, data: { lastUsedAt: new Date() } });
-        else {
-          const recent = await this.prisma.emailAuthChallenge.findFirst({ where: { email: user.email, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, createdAt: { gt: new Date(Date.now() - 10_000) } }, select: { id: true } });
-          if (recent) throw new HttpException('Please wait before requesting another sign-in code', HttpStatus.TOO_MANY_REQUESTS);
-          const code = process.env.NODE_ENV === 'production' ? String(randomInt(100000, 1_000_000)) : (process.env.DEMO_OTP || '123456');
-          await this.deliverVendorEmailCode(user.email, code, EmailAuthChallengePurpose.LOGIN_VENDOR);
-          const challenge = await this.prisma.emailAuthChallenge.create({ data: { email: user.email, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, codeHash: hashOtp(code), expiresAt: new Date(Date.now() + 10 * 60_000) } });
-          return { mfaRequired: true as const, challengeId: challenge.id, message: 'A sign-in code was sent to your email.', demoOtp: process.env.NODE_ENV === 'production' ? undefined : code };
-        }
-      }
     }
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     return this.issueToken(user);
@@ -85,6 +77,35 @@ export class AuthService {
     return this.issueToken(user);
   }
 
+  async verifyVendorLoginLink(token: string, deviceToken: string) {
+    const normalizedToken = token.trim();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(normalizedToken)) throw new UnauthorizedException('Invalid or expired verification link');
+    const tokenHash = hashOtp(normalizedToken);
+    const now = new Date();
+    const challenge = await this.prisma.emailAuthChallenge.findFirst({
+      where: { verificationTokenHash: tokenHash, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: 5 } },
+    });
+    if (!challenge) throw new UnauthorizedException('Invalid or expired verification link');
+    const user = await this.prisma.user.findUnique({ where: { email: challenge.email } });
+    if (!user || !user.active || user.role !== UserRole.VENDOR || !user.tenantId) throw new UnauthorizedException('Vendor account is no longer active');
+
+    await this.prisma.$transaction(async (tx) => {
+      const consumed = await tx.emailAuthChallenge.updateMany({
+        where: { id: challenge.id, verificationTokenHash: tokenHash, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: 5 } },
+        data: { consumedAt: now },
+      });
+      if (consumed.count !== 1) throw new UnauthorizedException('Verification link has already been used');
+      const deviceHash = hashOtp(deviceToken);
+      await tx.vendorTrustedDevice.upsert({
+        where: { tokenHash: deviceHash },
+        create: { userId: user.id, tokenHash: deviceHash, expiresAt: new Date(now.getTime() + 365 * 86400_000), lastUsedAt: now },
+        update: { userId: user.id, expiresAt: new Date(now.getTime() + 365 * 86400_000), lastUsedAt: now },
+      });
+      await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } });
+    });
+    return this.issueToken(user);
+  }
+
   async requestVendorLoginCode(email: string) {
     const normalizedEmail = email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({
@@ -101,10 +122,12 @@ export class AuthService {
     });
     if (recent) throw new HttpException('Please wait before requesting another sign-in code', HttpStatus.TOO_MANY_REQUESTS);
     const code = process.env.NODE_ENV === 'production' ? String(randomInt(100000, 1_000_000)) : (process.env.DEMO_OTP || '123456');
-    await this.deliverVendorEmailCode(normalizedEmail, code, EmailAuthChallengePurpose.LOGIN_VENDOR);
+    const verificationToken = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + 10 * 60_000);
     const challenge = await this.prisma.emailAuthChallenge.create({
-      data: { email: normalizedEmail, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, codeHash: hashOtp(code), expiresAt: new Date(Date.now() + 10 * 60_000) },
+      data: { email: normalizedEmail, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, codeHash: hashOtp(code), verificationTokenHash: hashOtp(verificationToken), expiresAt },
     });
+    await this.deliverVendorEmailCode(normalizedEmail, code, EmailAuthChallengePurpose.LOGIN_VENDOR, this.vendorLoginVerificationUrl(verificationToken));
     return {
       challengeId: challenge.id,
       message: 'If this email can access a vendor account, a sign-in code has been sent.',
@@ -178,6 +201,7 @@ export class AuthService {
       const base = emailName.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'vendor';
       const tenant = await tx.tenant.create({ data: { name: `${challenge.email} Vendor`, slug: `${base}-${randomBytes(4).toString('hex')}`, kind: TenantKind.VENDOR } });
       const created = await tx.user.create({ data: { tenantId: tenant.id, email: challenge.email, passwordHash, fullName: emailName, role: UserRole.VENDOR, organizationRole: 'OWNER' } });
+      await tx.vendorOutlet.create({ data: { tenantId: tenant.id, outletCode: 'MAIN', name: `${challenge.email} Vendor`, isDefault: true } });
       await ensurePublicIdentifier(tx, PublicEntity.USER, created.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
       await tx.vendorProfile.create({ data: { tenantId: tenant.id, legalBusinessName: '', operatingCity: 'Not set', operatingRegion: 'Not set', voucherShortCode: await allocateVendorVoucherShortCode(tx) } });
       return created;
@@ -187,6 +211,12 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     const email = dto.email.toLowerCase();
+    if (!dto.teamInviteToken) {
+      if (!dto.category?.trim()) throw new BadRequestException('Select an active offer type before creating your account.');
+      const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
+      const allowedLabels = normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map((item) => item.label.toLocaleLowerCase());
+      if (!allowedLabels.includes(dto.category.trim().toLocaleLowerCase())) throw new BadRequestException('This offer type is no longer available. Choose an active offer type.');
+    }
     if (await this.prisma.user.findUnique({ where: { email } })) throw new ConflictException('An account with this email already exists');
     const passwordHash = await hash(dto.password, 10);
     if (dto.teamInviteToken) {
@@ -195,10 +225,21 @@ export class AuthService {
       const created = await this.prisma.$transaction(async (tx) => {
         const locked = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."VendorTeamInvitation" WHERE "tokenHash" = $1 FOR UPDATE`, tokenHash);
         if (!locked[0]) throw new BadRequestException('Invitation is invalid or expired.');
-        const invitation = await tx.vendorTeamInvitation.findFirst({ where: { id: locked[0].id, email, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { kind: true } } } });
+        const invitation = await tx.vendorTeamInvitation.findFirst({ where: { id: locked[0].id, email, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { kind: true } }, outletAssignments: { select: { outletId: true } } } });
         if (!invitation) throw new BadRequestException('Invitation is invalid, expired, or belongs to a different email address.');
         const role = invitation.tenant?.kind === TenantKind.TRAVEL_AGENT ? UserRole.TRAVEL_AGENT : UserRole.VENDOR;
         const user = await tx.user.create({ data: { tenantId: invitation.tenantId, email, passwordHash, fullName: dto.fullName, role, organizationRole: invitation.role } });
+        if (role === UserRole.VENDOR && invitation.role !== OrganizationRole.OWNER) {
+          let outletIds = (invitation.outletAssignments ?? []).map((assignment) => assignment.outletId);
+          if (!outletIds.length) {
+            const defaultOutlet = await tx.vendorOutlet.findFirst({ where: { tenantId: invitation.tenantId, isDefault: true, status: 'ACTIVE' }, select: { id: true } });
+            if (!defaultOutlet) throw new BadRequestException('This vendor workspace has no active default outlet. Ask its owner to configure outlet access.');
+            outletIds = [defaultOutlet.id];
+          }
+          const activeOutlets = await tx.vendorOutlet.findMany({ where: { tenantId: invitation.tenantId, id: { in: outletIds }, status: 'ACTIVE' }, select: { id: true } });
+          if (activeOutlets.length !== outletIds.length) throw new BadRequestException('An invited outlet is no longer active. Ask the owner for a new invitation.');
+          await tx.userOutletAccess.createMany({ data: outletIds.map((outletId) => ({ tenantId: invitation.tenantId, userId: user.id, outletId, active: true })), skipDuplicates: true });
+        }
         await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
         await tx.vendorTeamInvitation.update({ where: { id: invitation.id }, data: { status: 'ACCEPTED', acceptedAt: new Date(), tokenHash: null } });
         return user;
@@ -210,6 +251,7 @@ export class AuthService {
     const created = await this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.create({ data: { name: `${dto.fullName} Vendor`, slug, kind: 'VENDOR' } });
       const user = await tx.user.create({ data: { tenantId: tenant.id, email, passwordHash, fullName: dto.fullName, role: 'VENDOR', organizationRole: 'OWNER' } });
+      await tx.vendorOutlet.create({ data: { tenantId: tenant.id, outletCode: 'MAIN', name: dto.businessName?.trim() || `${dto.fullName} Vendor`, isDefault: true } });
       await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
       await tx.vendorProfile.create({ data: { tenantId: tenant.id, legalBusinessName: dto.businessName?.trim() || dto.fullName, operatingCity: dto.city?.trim() || 'Not set', operatingRegion: 'Not set', category: dto.category?.trim() || null, registrationMobile: dto.mobile?.trim() || null, termsAcceptedAt: dto.acceptedTerms === true ? new Date() : null, voucherShortCode: await allocateVendorVoucherShortCode(tx) } });
       return user;
@@ -221,9 +263,9 @@ export class AuthService {
   async previewVendorTeamInvitation(token: string) {
     if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) throw new BadRequestException('Invitation is invalid or expired.');
     const tokenHash = createHash('sha256').update(token).digest('hex');
-    const invitation = await this.prisma.vendorTeamInvitation.findFirst({ where: { tokenHash, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { name: true, kind: true } } } });
+    const invitation = await this.prisma.vendorTeamInvitation.findFirst({ where: { tokenHash, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { name: true, kind: true } }, outletAssignments: { include: { outlet: { select: { id: true, outletCode: true, name: true } } } } } });
     if (!invitation) throw new BadRequestException('Invitation is invalid or expired.');
-    return { email: invitation.email, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, expiresAt: invitation.expiresAt };
+    return { email: invitation.email, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
   }
 
   private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; active: boolean; mustChangePassword: boolean }) {
@@ -231,7 +273,19 @@ export class AuthService {
     return { accessToken: await this.jwt.signAsync(payload), user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, active: user.active, mustChangePassword: user.mustChangePassword } };
   }
 
-  private async deliverVendorEmailCode(email: string, code: string, purpose: EmailAuthChallengePurpose) {
+  private vendorLoginVerificationUrl(token: string) {
+    const configuredBase = process.env.VENDOR_PORTAL_URL?.trim();
+    const fallbackBase = process.env.CORS_ORIGINS?.split(',').map((value) => value.trim()).find(Boolean) || (process.env.NODE_ENV === 'production' ? 'https://demo.dhisoft.in' : 'http://localhost:3007');
+    const url = new URL(configuredBase || fallbackBase);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new ServiceUnavailableException('Vendor portal URL must use HTTP or HTTPS');
+    if (!configuredBase && process.env.NODE_ENV === 'production' && !url.pathname.replace(/\/+$/, '')) url.pathname = '/voya';
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/register`.replace(/\/{2,}/g, '/');
+    url.search = '';
+    url.hash = new URLSearchParams({ emailVerify: token }).toString();
+    return url.toString();
+  }
+
+  private async deliverVendorEmailCode(email: string, code: string, purpose: EmailAuthChallengePurpose, verificationUrl?: string) {
     const smtpHost = process.env.SMTP_HOST?.trim();
     const smtpUser = process.env.SMTP_USER?.trim();
     const smtpPassword = process.env.SMTP_PASSWORD;
@@ -255,8 +309,8 @@ export class AuthService {
           },
           to: email,
           subject: isPasswordReset ? 'Reset your Voya vendor password' : isLogin ? 'Your Voya sign-in verification code' : 'Complete your Voya vendor access',
-          text: `Your Voya verification code is ${code}. It expires in 10 minutes.`,
-          html: renderVoyaVendorEmailCodeHtml(code, purpose),
+          text: `Your Voya verification code is ${code}. It expires in 10 minutes.${verificationUrl ? ` Or verify and sign in here: ${verificationUrl}` : ''}`,
+          html: renderVoyaVendorEmailCodeHtml(code, purpose, verificationUrl),
         });
         return;
       } catch (error) {
@@ -271,7 +325,7 @@ export class AuthService {
       console.info(`[demo email OTP] ${email} ${purpose}: ${code}`);
       return;
     }
-    const response = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: email, code, purpose, expiresInMinutes: 10 }) });
+    const response = await fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: email, code, purpose, expiresInMinutes: 10, ...(verificationUrl ? { verificationUrl } : {}) }) });
     if (!response.ok) throw new ServiceUnavailableException('Email delivery failed');
   }
 }

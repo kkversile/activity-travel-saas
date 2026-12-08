@@ -1,5 +1,6 @@
 import { ProductRevisionStatus, ProductStatus, ProductType, UserRole, VariantStatus } from '@prisma/client';
 import { CatalogueService } from './catalogue.service';
+import { attachCatalogueTestOutletAccess } from './catalogue-test-outlet-access';
 
 const vendor = { sub: 'u1', email: 'vendor@test', role: UserRole.VENDOR, tenantId: 't1' } as any;
 const admin = { sub: 'a1', email: 'admin@test', role: UserRole.SUPER_ADMIN, tenantId: null } as any;
@@ -9,10 +10,25 @@ function service() {
   const tx: any = { $queryRaw: jest.fn(), product: { create: jest.fn(), update: jest.fn(), findUniqueOrThrow: jest.fn() }, productRevision: { create: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _max: { versionNumber: 1 } }), update: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() }, productVariant: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() }, productMedia: { create: jest.fn(), createMany: jest.fn(), update: jest.fn(), findFirst: jest.fn() }, productVariantTicketType: { deleteMany: jest.fn(), createMany: jest.fn() }, productVariantUnit: { deleteMany: jest.fn(), createMany: jest.fn() }, productLocationVerification: { upsert: jest.fn() }, itineraryStop: { deleteMany: jest.fn(), createMany: jest.fn() }, fileAsset: { create: jest.fn() } };
   const prisma: any = { product: { findFirst: jest.fn(), findFirstOrThrow: jest.fn() }, productRevision: { findFirst: jest.fn(), findMany: jest.fn() }, productVariant: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() }, $transaction: jest.fn(async (cb: any) => cb(tx)) };
   const audit: any = { write: jest.fn() }; const outbox: any = { enqueue: jest.fn() }; const storage: any = { save: jest.fn(), remove: jest.fn() };
-  return { service: new CatalogueService(prisma, audit, outbox, storage), prisma, tx, audit, outbox, storage };
+  const catalogue = attachCatalogueTestOutletAccess(new CatalogueService(prisma, audit, outbox, storage));
+  return { service: catalogue, prisma, tx, audit, outbox, storage };
 }
 
 describe('catalogue hierarchy and revision state machine', () => {
+  it('queues rejected-review email in the same transaction as the decision', async () => {
+    const s = service();
+    s.tx.productRevision.findFirst.mockResolvedValue({ ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { tenantId: 't1' } });
+    s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1' });
+    await s.service.review(admin, 'r1', 'reject', { reason: 'Please clarify the itinerary.' });
+    expect(s.outbox.enqueue).toHaveBeenCalledWith(s.tx, { tenantId: 't1', eventType: 'PRODUCT_REVIEW_EMAIL_REQUESTED', aggregateType: 'ProductRevision', aggregateId: 'r1', payload: { productId: 'p1', revisionId: 'r1', decision: 'REJECTED' } });
+  });
+  it('does not enqueue a review email when another reviewer already won the decision', async () => {
+    const s = service();
+    s.tx.productRevision.findFirst.mockResolvedValue({ ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { tenantId: 't1' } });
+    s.tx.productRevision.updateMany.mockResolvedValue({ count: 0 });
+    await expect(s.service.review(admin, 'r1', 'reject', { reason: 'Please clarify the itinerary.' })).rejects.toMatchObject({ status: 409 });
+    expect(s.outbox.enqueue).not.toHaveBeenCalled();
+  });
   it('returns the stable public product code and prefers the current revision over a rejected draft', async () => {
     const s = service();
     const currentRevision = { id: 'published-r1', status: ProductRevisionStatus.PUBLISHED, productName: 'Published activity' };
@@ -114,12 +130,34 @@ describe('catalogue hierarchy and revision state machine', () => {
   it('validates image dimensions before the upload API stores media', () => {
     const s = service();
     const png = (width: number, height: number) => {
-      const buffer = Buffer.alloc(1024 * 1024 + 24);
+      const buffer = Buffer.alloc(24);
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer, 0);
       buffer.writeUInt32BE(width, 16); buffer.writeUInt32BE(height, 20);
       return { buffer, size: buffer.length, originalname: 'activity.png' };
     };
     expect(() => s.service.validateMediaFile(png(1500, 1000), 'IMAGE')).not.toThrow();
     expect(() => s.service.validateMediaFile(png(1499, 1000), 'IMAGE')).toThrow('1500');
+  });
+  it.each(['VP8 ', 'VP8L'])('validates dimensions on compact %s WebP uploads', chunk => {
+    const s = service();
+    const webp = (width: number, height: number) => {
+      const buffer = Buffer.alloc(chunk === 'VP8 ' ? 30 : 26);
+      buffer.write('RIFF', 0);
+      buffer.writeUInt32LE(buffer.length - 8, 4);
+      buffer.write('WEBP', 8);
+      buffer.write(chunk, 12);
+      buffer.writeUInt32LE(chunk === 'VP8 ' ? 10 : 5, 16);
+      if (chunk === 'VP8 ') {
+        buffer.set([0x9d, 0x01, 0x2a], 23);
+        buffer.writeUInt16LE(width, 26);
+        buffer.writeUInt16LE(height, 28);
+      } else {
+        buffer[20] = 0x2f;
+        buffer.writeUInt32LE((width - 1) | ((height - 1) << 14), 21);
+      }
+      return { buffer, size: buffer.length, originalname: 'activity.webp' };
+    };
+    expect(s.service.validateMediaFile(webp(1800, 1088), 'IMAGE')).toMatchObject({ mimeType: 'image/webp' });
+    expect(() => s.service.validateMediaFile(webp(1800, 998), 'IMAGE')).toThrow('1000');
   });
 });

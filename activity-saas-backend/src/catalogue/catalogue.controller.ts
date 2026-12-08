@@ -10,6 +10,7 @@ import { PermissionsGuard } from '../common/permissions.guard';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { CatalogueService } from './catalogue.service';
+import { PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from '../common/product-photo';
 import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 
@@ -27,8 +28,8 @@ export class CatalogueController {
   @Post('products/:id/deactivate') @Permissions('product.edit') deactivate(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.deactivate(user, id); }
   @Post('products/:id/archive') @Permissions('product.edit') archive(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.archive(user, id); }
   @Post('products/:id/reactivate') @Permissions('product.edit') reactivate(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.reactivate(user, id); }
-  @Post('products') @ApiBody({ description: 'Creates a product and its first draft revision.', schema: { type: 'object', example: swaggerExamples.catalogue.createProduct } }) @Permissions('product.edit') create(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDto) { return this.service.create(user, dto); }
-  @Post('products/drafts') @Permissions('product.edit') createDraft(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDraftDto) { return this.service.createDraft(user, dto); }
+  @Post('products') @ApiBody({ description: 'Creates a product and its first draft revision.', schema: { type: 'object', example: swaggerExamples.catalogue.createProduct } }) @Permissions('product.edit') create(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDto, @Query('outletId') outletId?: string) { return this.service.create(user, dto, outletId); }
+  @Post('products/drafts') @Permissions('product.edit') createDraft(@CurrentUser() user: AuthUser, @Body() dto: CreateProductDraftDto, @Query('outletId') outletId?: string) { return this.service.createDraft(user, dto, undefined, outletId); }
   @Post('products/import/json')
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional stable key for safe retries. Reusing it with a different payload returns a conflict.' })
   @ApiBody({
@@ -52,11 +53,17 @@ export class CatalogueController {
     },
   })
   @Permissions('product.edit')
-  importJson(@CurrentUser() user: AuthUser, @Headers('idempotency-key') idempotencyKey: string | undefined, @Body() dto: ImportProductJsonDto) { return this.service.importJson(user, dto, idempotencyKey); }
+  importJson(@CurrentUser() user: AuthUser, @Headers('idempotency-key') idempotencyKey: string | undefined, @Body() dto: ImportProductJsonDto, @Query('outletId') outletId?: string) { return this.service.importJson(user, dto, idempotencyKey, false, outletId); }
   @Post('products/import/batch')
   @ApiBody({ description: 'Creates multiple draft products after validating every product import in the batch. The payload is limited to 2,000 section rows and 200 products; existing products are rejected by this create-only endpoint.', schema: { type: 'object', required: ['products'], properties: { products: { type: 'array', maxItems: 200, items: { type: 'object', additionalProperties: true } } } } })
   @Permissions('product.edit')
-  importBatch(@CurrentUser() user: AuthUser, @Body() dto: ImportProductBatchDto) { return this.service.importBatch(user, dto); }
+  importBatch(@CurrentUser() user: AuthUser, @Body() dto: ImportProductBatchDto, @Query('outletId') outletId?: string) { return this.service.importBatch(user, dto, false, outletId); }
+  @Post('products/import/batch/validate')
+  @Permissions('product.edit')
+  validateImportBatch(@CurrentUser() user: AuthUser, @Body() dto: ImportProductBatchDto, @Query('outletId') outletId?: string) { return this.service.importBatch(user, dto, true, outletId); }
+  @Post('products/rates/import/batch/validate')
+  @Permissions('product.edit')
+  validateRateImportBatch(@CurrentUser() user: AuthUser, @Body() dto: VendorBulkRateUpdateDto) { return this.service.importRateBatch(user, dto, true); }
   @Post('products/rates/import/batch')
   @ApiBody({ description: 'Applies rate changes to existing vendor products by productCode and optionCode. Every row is preview-validated before any product is changed.', schema: { type: 'object', required: ['rows'], properties: { rows: { type: 'array', maxItems: 2000, items: { type: 'object', required: ['productCode', 'optionCode', 'validFrom', 'validTo'], properties: { productCode: { type: 'string' }, optionCode: { type: 'string' }, validFrom: { type: 'string', format: 'date' }, validTo: { type: 'string', format: 'date' }, adultSellInr: { type: 'string' }, childSellInr: { type: 'string' }, seniorSellInr: { type: 'string' }, mrpInr: { type: 'string' } } } } } } })
   @Permissions('product.edit')
@@ -74,7 +81,7 @@ export class CatalogueController {
   @Patch('booking-questions/:id') @Permissions('product.edit') updateBookingQuestion(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateBookingQuestionDto) { return this.service.updateBookingQuestion(user, id, dto); }
   @Delete('booking-questions/:id') @Permissions('product.edit') archiveBookingQuestion(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.archiveBookingQuestion(user, id); }
   @Post('product-revisions/:revisionId/media') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.media } }) @Permissions('product.edit') addMedia(@CurrentUser() user: AuthUser, @Param('revisionId') id: string, @Body() dto: ProductMediaDto) { return this.service.addMedia(user, id, dto); }
-  @Post('product-revisions/:revisionId/media/upload') @ApiConsumes('multipart/form-data') @ApiBody({ schema: { type: 'object', required: ['file', 'kind'], properties: { file: { type: 'string', format: 'binary' }, kind: { type: 'string', enum: ['IMAGE', 'VIDEO'], example: 'IMAGE' }, description: { type: 'string', example: 'Sunrise viewpoint at Top Station' }, seoTitle: { type: 'string', example: 'Sunrise Trek to Top Station in Munnar' }, seoDescription: { type: 'string', example: 'Guided sunrise trek and viewpoint description.' }, rank: { type: 'integer', example: 1 } } } }) @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } })) @Permissions('product.edit') uploadMedia(@CurrentUser() user: AuthUser, @Param('revisionId') id: string, @UploadedFile() file: any, @Body() dto: ProductMediaUploadDto) { this.service.validateMediaFile(file, dto.kind); return this.service.uploadMedia(user, id, file, dto); }
+  @Post('product-revisions/:revisionId/media/upload') @ApiConsumes('multipart/form-data') @ApiBody({ schema: { type: 'object', required: ['file', 'kind'], properties: { file: { type: 'string', format: 'binary' }, kind: { type: 'string', enum: ['IMAGE', 'VIDEO'], example: 'IMAGE' }, description: { type: 'string', example: 'Sunrise viewpoint at Top Station' }, seoTitle: { type: 'string', example: 'Sunrise Trek to Top Station in Munnar' }, seoDescription: { type: 'string', example: 'Guided sunrise trek and viewpoint description.' }, rank: { type: 'integer', example: 1 } } } }) @UseInterceptors(FileInterceptor('file', { limits: { fileSize: PRODUCT_PHOTO_UPLOAD_MAX_BYTES } })) @Permissions('product.edit') uploadMedia(@CurrentUser() user: AuthUser, @Param('revisionId') id: string, @UploadedFile() file: any, @Body() dto: ProductMediaUploadDto) { this.service.validateMediaFile(file, dto.kind); return this.service.uploadMedia(user, id, file, dto); }
   @Post('product-revisions/:revisionId/rate-proof/upload') @ApiConsumes('multipart/form-data') @ApiBody({ schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary' } } } }) @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } })) @Permissions('product.edit') uploadRateProof(@CurrentUser() user: AuthUser, @Param('revisionId') id: string, @UploadedFile() file: any) { return this.service.uploadRateProof(user, id, file); }
   @Delete('product-revisions/:revisionId/media/:mediaId') @Permissions('product.edit') archiveMedia(@CurrentUser() user: AuthUser, @Param('revisionId') id: string, @Param('mediaId') mediaId: string) { return this.service.archiveMedia(user, id, mediaId); }
   @Patch('product-revisions/:revisionId/media/:mediaId') @Permissions('product.edit') rankMedia(@CurrentUser() user: AuthUser, @Param('revisionId') id: string, @Param('mediaId') mediaId: string, @Body() dto: UpdateProductMediaRankDto) { return this.service.rankMedia(user, id, mediaId, dto); }

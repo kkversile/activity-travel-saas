@@ -11,14 +11,16 @@ describe('Partner Hub bulk upload prototype flow', () => {
     expect(screen.getByRole('heading', { name: 'Bulk upload' })).toBeInTheDocument();
     expect(screen.getByText('Step 1')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Download template' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Product template' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Blank product template' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Completed product sample' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rate update template' })).toBeInTheDocument();
     expect(screen.getByText('Step 2')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Validate sample file' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Choose file & validate' })).toBeInTheDocument();
     expect(screen.getByText('Step 3')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Validate sample file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose file & validate' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Product template (Excel)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Blank product template (Excel)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Completed product sample (Excel)' })).toBeInTheDocument();
     expect(screen.getByLabelText('Completed Excel, CSV or JSON file')).toBeInTheDocument();
   });
 });
@@ -156,11 +158,62 @@ describe('Partner Hub promotions prototype parity', () => {
 });
 
 describe('Partner Hub reports and persistence parity', () => {
+  it('hides finance exports, unauthorized history and recipient controls for operational access', async () => {
+    const request=vi.spyOn(api,'request').mockImplementation(async(path)=>{
+      if(path==='/vendor/report-capabilities')return {allowedTypes:['BOOKINGS','GUEST_MANIFEST','PRODUCTS','REVIEWS','CANCELLATIONS'],canSchedule:false,canReply:false} as never;
+      if(path==='/vendor/reports')return [{id:'restricted',type:'PAYOUTS',name:'Private finance report'}] as never;
+      if(path==='/vendor/reviews')return [{id:'review-1',reviewerName:'Maya',rating:5,comment:'Great',reviewedAt:'2026-11-19',productName:'Walk',source:'MARKETPLACE'}] as never;
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<PartnerReportsPage />);
+    expect(await screen.findByRole('button',{name:/Guest manifest.*Generate report/})).toBeEnabled();
+    expect(screen.queryByRole('button',{name:/Payout statement.*Generate report/})).not.toBeInTheDocument();
+    expect(screen.queryByText('Private finance report')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:'Schedule report'})).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Reply to Maya')).toBeDisabled();
+    expect(request).not.toHaveBeenCalledWith('/vendor/report-schedules');
+  });
+  it('allows finance reports without requesting catalogue reviews or owner-only schedules',async()=>{
+    const request=vi.spyOn(api,'request').mockImplementation(async(path)=>{
+      if(path==='/vendor/report-capabilities')return {allowedTypes:['BOOKINGS','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','CANCELLATIONS'],canSchedule:false,canReply:false} as never;
+      if(path==='/vendor/reports')return [] as never;
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<PartnerReportsPage />);
+    expect(await screen.findByRole('button',{name:/Payout statement.*Generate report/})).toBeEnabled();
+    expect(screen.queryByRole('button',{name:/Product report.*Generate report/})).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading',{name:'Reviews to reply to'})).not.toBeInTheDocument();
+    expect(request).not.toHaveBeenCalledWith('/vendor/reviews');
+    expect(request).not.toHaveBeenCalledWith('/vendor/report-schedules');
+  });
+  it('fails closed if report permissions cannot be loaded',async()=>{
+    vi.spyOn(api,'request').mockRejectedValue(new Error('Permissions unavailable'));
+    render(<PartnerReportsPage />);
+    expect(await screen.findByText('Permissions unavailable')).toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:/Generate report/})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:'Schedule report'})).not.toBeInTheDocument();
+  });
+  it('keeps Admin support report generation read-only and explains existing download access', async () => {
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
+      if (path === '/vendor/report-capabilities') return { allowedTypes: ['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS'], canSchedule: true, canReply: true } as never;
+      if (path === '/vendor/report-schedules') return { items: [], deliveryAvailable: false } as never;
+      return [] as never;
+    });
+    render(<PartnerReportsPage readOnly />);
+    expect(await screen.findByText(/Admin support sessions are read-only/)).toHaveAttribute('role', 'status');
+    expect(await screen.findByRole('button', { name: /Payout statement.*Generate report/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Commission invoices.*Generate report/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Schedule report' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /Payout statement.*Generate report/ }));
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+  });
+
   it('queues a report first and downloads only after it is ready', async () => {
     const report = { id: 'report-1', name: 'Products report', type: 'PRODUCTS', format: 'CSV', createdAt: '2026-11-04T10:00:00.000Z', status: 'READY', downloadUrl: '/api/vendor/reports/report-1/download' };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
       if (path === '/vendor/reports' && options?.method === 'POST') return report as never;
       if (path === '/vendor/reports') return [report] as never;
+      if (path === '/vendor/report-capabilities') return { allowedTypes: ['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS'], canSchedule: true, canReply: true } as never;
       if (path === '/vendor/report-schedules') return { items: [], deliveryAvailable: false } as never;
       if (path === '/vendor/reviews') return [] as never;
       throw new Error(`Unexpected request: ${path}`);
@@ -185,6 +238,7 @@ describe('Partner Hub reports and persistence parity', () => {
   it('offers prototype report types and loads persisted review rows for replies', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path === '/vendor/reports') return [] as never;
+      if (path === '/vendor/report-capabilities') return { allowedTypes: ['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS'], canSchedule: true, canReply: true } as never;
       if (path === '/vendor/report-schedules') return { items: [], deliveryAvailable: false } as never;
       if (path === '/vendor/reviews') return [{ id: 'review-1', reviewerName: 'Maya', rating: 5, comment: 'Wonderful guide', reviewedAt: '2026-11-03T10:00:00Z', productName: 'Sunrise Trek', source: 'MARKETPLACE', vendorReply: null }] as never;
       if (path === '/vendor/reviews/review-1/reply') return {} as never;
@@ -208,12 +262,40 @@ describe('Partner Hub reports and persistence parity', () => {
 });
 
 describe('Partner Hub notification preferences', () => {
+  it('shows product-review email as connected while its unsupported channels remain labelled', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async (path) => {
+      if (path === '/vendor/team') return { members: [], invitations: [] } as never;
+      if (path === '/vendor/outlets') return { outlets: [] } as never;
+      if (path === '/vendor/notification-preferences') return { reviewEmail: true, reviewWhatsapp: true, reviewSms: true, delivery: { reviewEmail: true, reviewWhatsapp: false, reviewSms: false } } as never;
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<PartnerSettingsPage />);
+    const email = await screen.findByRole('checkbox', { name: 'Product review via Email' });
+    await waitFor(() => expect(email.closest('td')).not.toHaveTextContent('Not connected'));
+    expect(email).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Product review via Whatsapp' }).closest('td')).toHaveTextContent('Not connected');
+    expect(screen.getByRole('checkbox', { name: 'Product review via Sms' }).closest('td')).toHaveTextContent('Not connected');
+  });
+  it('shows document expiry email as connected while unavailable channels stay labelled', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async (path) => {
+      if (path === '/vendor/team') return { members: [], invitations: [] } as never;
+      if (path === '/vendor/outlets') return { outlets: [] } as never;
+      if (path === '/vendor/notification-preferences') return { documentExpiryEmail: true, documentExpiryWhatsapp: true, documentExpirySms: true, delivery: { documentExpiryEmail: true, documentExpiryWhatsapp: false, documentExpirySms: false } } as never;
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<PartnerSettingsPage />);
+    const email = await screen.findByRole('checkbox', { name: 'Document expiry via Email' });
+    await waitFor(() => expect(email.closest('td')).not.toHaveTextContent('Not connected'));
+    expect(email).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Document expiry via Whatsapp' }).closest('td')).toHaveTextContent('Not connected');
+    expect(screen.getByRole('checkbox', { name: 'Document expiry via Sms' }).closest('td')).toHaveTextContent('Not connected');
+  });
   it('shows the one-time join link returned by the invitation API', async () => {
     const inviteToken = 'A'.repeat(43);
     const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
       if (path === '/vendor/team' || path === '/vendor/team/invitations' && options?.method !== 'POST') return { members: [], invitations: [] } as never;
       if (path === '/vendor/team/invitations' && options?.method === 'POST') return { inviteToken } as never;
-      if (path === '/vendor/notification-preferences') return { bookingEmail: true, bookingWhatsapp: true, bookingSms: true, cancellationEmail: true, cancellationWhatsapp: true, cancellationSms: true, payoutEmail: true, payoutWhatsapp: true, payoutSms: true, documentExpiryEmail: true, documentExpiryWhatsapp: true, documentExpirySms: true, reviewEmail: true, reviewWhatsapp: true, reviewSms: true, twoStepVerification: true, delivery: {} } as never;
+      if (path === '/vendor/notification-preferences') return { bookingEmail: true, bookingWhatsapp: true, bookingSms: true, cancellationEmail: true, cancellationWhatsapp: true, cancellationSms: true, payoutEmail: true, payoutWhatsapp: true, payoutSms: true, documentExpiryEmail: true, documentExpiryWhatsapp: true, documentExpirySms: true, reviewEmail: true, reviewWhatsapp: true, reviewSms: true, delivery: {} } as never;
       throw new Error(`Unexpected request: ${path}`);
     });
 
@@ -226,7 +308,7 @@ describe('Partner Hub notification preferences', () => {
     const inviteLink = await screen.findByRole('textbox', { name: 'Team invitation link' });
     expect((inviteLink as HTMLInputElement).value).toContain(`/register?teamInvite=${inviteToken}`);
     expect(screen.queryByLabelText('Team member email')).not.toBeInTheDocument();
-    expect(request).toHaveBeenCalledWith('/vendor/team/invitations', expect.objectContaining({ method: 'POST', body: JSON.stringify({ email: 'ops@example.com', role: 'VIEWER' }) }));
+    expect(request).toHaveBeenCalledWith('/vendor/team/invitations', expect.objectContaining({ method: 'POST', body: JSON.stringify({ email: 'ops@example.com', role: 'VIEWER', outletIds: [] }) }));
   });
 
   it('lets an owner save delivery preferences while showing disconnected provider status', async () => {
@@ -236,7 +318,7 @@ describe('Partner Hub notification preferences', () => {
       if (path === '/vendor/notification-preferences') return {
         bookingEmail: true, bookingWhatsapp: true, bookingSms: true, cancellationEmail: true, cancellationWhatsapp: true, cancellationSms: true,
         payoutEmail: true, payoutWhatsapp: true, payoutSms: true, documentExpiryEmail: true, documentExpiryWhatsapp: true, documentExpirySms: true,
-        reviewEmail: true, reviewWhatsapp: true, reviewSms: true, twoStepVerification: true,
+        reviewEmail: true, reviewWhatsapp: true, reviewSms: true,
         delivery: { bookingEmail: false, bookingWhatsapp: false, bookingSms: false, cancellationEmail: false, cancellationWhatsapp: false, cancellationSms: false, payoutEmail: false, payoutWhatsapp: false, payoutSms: false, documentExpiryEmail: false, documentExpiryWhatsapp: false, documentExpirySms: false, reviewEmail: false, reviewWhatsapp: false, reviewSms: false },
       } as never;
       throw new Error(`Unexpected request: ${path}`);

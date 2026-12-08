@@ -4,7 +4,8 @@ import { VendorToolsService } from './vendor-tools.service';
 describe('VendorToolsService persistence and ownership', () => {
   it('stores only a hashed team invitation token and returns the one-time join token', async () => {
     const upsert = jest.fn().mockImplementation(({ create }) => Promise.resolve({ id: 'invite-1', ...create }));
-    const service = new VendorToolsService({ user: { findFirst: jest.fn().mockResolvedValue(null) }, vendorTeamInvitation: { upsert } } as any);
+    const tx: any = { $queryRawUnsafe: jest.fn(), user: { findUnique: jest.fn().mockResolvedValue(null) }, vendorOutlet: { findMany: jest.fn().mockResolvedValue([{ id: 'outlet-1' }]) }, vendorTeamInvitation: { upsert }, vendorTeamInvitationOutlet: { deleteMany: jest.fn(), createMany: jest.fn() }, auditLog: { create: jest.fn() } };
+    const service = new VendorToolsService({ $transaction: (work: any) => work(tx) } as any);
 
     const result = await service.inviteTeamMember(owner, { email: 'ops@example.com', role: 'OPERATIONS' });
 
@@ -14,7 +15,7 @@ describe('VendorToolsService persistence and ownership', () => {
     expect(upsert.mock.calls[0][0].create.tokenHash).not.toBe(result.inviteToken);
   });
 
-  const owner = { tenantId: 'vendor-1', organizationRole: 'OWNER' } as any;
+  const owner = { role: 'VENDOR', tenantId: 'vendor-1', organizationRole: 'OWNER' } as any;
 
   it('returns promotion impact tied to the promotion ID in booking snapshots', async () => {
     const prisma: any = {
@@ -137,10 +138,10 @@ describe('VendorToolsService persistence and ownership', () => {
     const service = new VendorToolsService({ globalSetting: { findFirst: jest.fn().mockResolvedValue(null) } } as any);
     try {
       const disconnected = await service.getNotificationPreferences(owner);
-      expect(disconnected.delivery).toMatchObject({ bookingEmail: false, cancellationEmail: false, payoutEmail: false });
+      expect(disconnected.delivery).toMatchObject({ bookingEmail: false, cancellationEmail: false, payoutEmail: false, documentExpiryEmail: false });
       process.env.SMTP_HOST = 'smtp.test'; process.env.SMTP_USER = 'sender@example.test'; process.env.SMTP_PASSWORD = 'configured';
       const connected = await service.getNotificationPreferences(owner);
-      expect(connected.delivery).toMatchObject({ bookingEmail: true, cancellationEmail: true, payoutEmail: true, bookingSms: false, bookingWhatsapp: false });
+      expect(connected.delivery).toMatchObject({ bookingEmail: true, cancellationEmail: true, payoutEmail: true, documentExpiryEmail: true, documentExpirySms: false, documentExpiryWhatsapp: false, reviewEmail: true, bookingSms: false, bookingWhatsapp: false });
     } finally {
       if (previous.host === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = previous.host;
       if (previous.user === undefined) delete process.env.SMTP_USER; else process.env.SMTP_USER = previous.user;

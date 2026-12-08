@@ -4,14 +4,14 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>'\"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '\"': '&quot;' })[character] ?? character);
 }
 
-export function renderVoyaVendorEmailCodeHtml(code: string, purpose: EmailAuthChallengePurpose) {
+export function renderVoyaVendorEmailCodeHtml(code: string, purpose: EmailAuthChallengePurpose, verificationUrl?: string) {
   const isPasswordReset = purpose === EmailAuthChallengePurpose.RESET_VENDOR_PASSWORD;
     const isLogin = purpose === EmailAuthChallengePurpose.LOGIN_VENDOR;
-    const eyebrow = isPasswordReset ? 'PASSWORD RESET' : isLogin ? 'NEW DEVICE SIGN-IN' : 'VENDOR ACCESS';
-    const heading = isPasswordReset ? 'Reset your Voya vendor password' : isLogin ? 'Verify your new device' : 'Complete your Voya vendor access';
+    const eyebrow = isPasswordReset ? 'PASSWORD RESET' : isLogin ? 'SIGN-IN CODE' : 'VENDOR ACCESS';
+    const heading = isPasswordReset ? 'Reset your Voya vendor password' : isLogin ? 'Your Voya sign-in code' : 'Complete your Voya vendor access';
     const intro = isPasswordReset
     ? 'Use the verification code below to continue resetting your Voya vendor password.'
-      : isLogin ? 'Use the verification code below to sign in from this new device. This device will be trusted for one year.' : 'Use the verification code below to verify your email and continue to your Voya vendor console.';
+      : isLogin ? 'Use the verification code below to sign in to your Voya vendor account.' : 'Use the verification code below to verify your email and continue to your Voya vendor console.';
 
   return `<!doctype html>
 <html lang="en">
@@ -54,7 +54,9 @@ export function renderVoyaVendorEmailCodeHtml(code: string, purpose: EmailAuthCh
                 </td>
               </tr>
             </table>
+            ${verificationUrl ? `<div style="margin:0 0 22px;text-align:center;"><a href="${escapeHtml(verificationUrl)}" style="display:inline-block;padding:14px 22px;border-radius:8px;background:#efa832;color:#111f3d;text-decoration:none;font-weight:700;font-size:15px;">Verify email and continue</a></div><p style="margin:0 0 14px;color:#526886;font-size:14px;line-height:1.6;text-align:center;">Or enter the code above on the verification page.</p>` : ''}
             <p style="margin:0 0 12px;color:#526886;font-size:15px;line-height:1.65;"><strong style="color:#111f3d;">This code expires in 10 minutes.</strong></p>
+            ${verificationUrl ? '<p style="margin:0 0 12px;color:#526886;font-size:14px;line-height:1.65;">The verification link expires in 10 minutes and can be used once.</p>' : ''}
             <p style="margin:0;color:#71809a;font-size:13px;line-height:1.6;">If you did not request this email, you can safely ignore it. Never share this code with anyone.</p>
           </td>
         </tr>

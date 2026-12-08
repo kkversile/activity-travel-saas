@@ -1,12 +1,82 @@
+import { PRODUCT_IMPORT_REQUIRED_FIELDS } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import * as XLSX from 'xlsx';
+import { importMediaIssues, importProductCurrency, importProductContentKey, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from '../../../../activity-saas-backend/src/common/product-import-contract';
+import { importHeaderLabel, importSheetHeaders, inspectImportHeaders, normalizeReadableImportHeader } from './productImportStructure';
 
 export const IMPORT_SHEETS = ['Basic_Info', 'Experience', 'Options', 'Ticket_Types', 'Rate_Plans', 'Availability', 'Media', 'Booking_Questions', 'Fulfilment'] as const;
+const jsonSectionLabel = (section: string) => importHeaderLabel(section.toLowerCase());
+const jsonSectionNames = new Map<string, string>(IMPORT_SHEETS.flatMap((section) => [
+  [section, section], [jsonSectionLabel(section), section],
+]));
 export const PROTOTYPE_IMPORT_SHEETS = ['Products', 'Options', 'Ticket types', 'Rates', 'Time slots'] as const;
+export const PRODUCT_CONTENT_SHEET = 'Content & Itinerary';
+export const PRODUCT_CONTENT_TEMPLATE_VERSION = '2.1';
+export const PRODUCT_CONTENT_FIELDS: readonly string[] = [
+  'short_description', 'full_description', 'highlights', 'included', 'not_included', 'meeting_point', 'end_point',
+  'things_to_know', 'accessibility', 'follow_itinerary', 'itinerary_stops_json', 'address', 'latitude', 'longitude',
+  'important_information', 'things_to_carry', 'safety_measures', 'terms', 'how_to_redeem', 'additional_information', 'labels',
+];
+export const PRODUCT_CONTENT_REQUIRED_FIELDS: readonly string[] = ['product_ref', 'short_description', 'full_description'];
+const SPLIT_PRODUCT_SHEETS = ['Products', PRODUCT_CONTENT_SHEET, ...PROTOTYPE_IMPORT_SHEETS.slice(1)];
+const splitJsonSectionNames = new Map(SPLIT_PRODUCT_SHEETS.map((section) => [section, section]));
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_PRODUCTS = 200;
 
 export type ImportRow = Record<string, unknown>;
-export type ImportIssue = { sheet: string; row: number; message: string; fatal?: boolean; productKey?: string; rowData?: ImportRow };
+export type ImportIssue = { sheet: string; row: number; message: string; fatal?: boolean; productKey?: string; rowData?: ImportRow; field?: string; cell?: string; path?: string; value?: string; correction?: string };
+type RowSource = { sheet: string; row: number; columns: string[]; path?: string; jsonFieldNames?: Map<string, string>; content?: RowSource };
+const rowSources = new WeakMap<ImportRow, RowSource>();
+const rowChoiceIssues = new WeakMap<ImportRow, ImportIssue[]>();
+function inheritSource(row: ImportRow, original: ImportRow): ImportRow {
+  const source = rowSources.get(original);
+  if (source) rowSources.set(row, source);
+  if (rowChoiceIssues.has(original)) rowChoiceIssues.set(row, rowChoiceIssues.get(original)!);
+  return row;
+}
+function locatedIssue(issue: ImportIssue): ImportIssue {
+  const correction = issue.correction || (issue.message.startsWith('Unknown option_code:')
+    ? 'Use an option_code from the Options sheet for this product. Add the option there first, or correct the reference.'
+    : issue.message.startsWith('Duplicate option_code:')
+      ? 'Keep one option row per option_code. Use a unique code for a different option and update its related rows.'
+      : issue.message.startsWith('Duplicate rate_plan_code:')
+        ? 'Use a unique rate_plan_code for each rate plan.'
+        : issue.message.endsWith(' is required.') ? 'Fill in the required field, then upload the corrected file again.' : undefined);
+  issue = { ...issue, correction };
+  const rowSource = issue.rowData && rowSources.get(issue.rowData);
+  if (!rowSource) return issue;
+  const inferredField = /^([a-z_]+) (?:is required|must be)/.exec(issue.message)?.[1] || (issue.message.includes('option_code') ? 'option_code' : undefined);
+  issue = { ...issue, field: issue.field || inferredField };
+  const contentSource = rowSource.content;
+  const source = contentSource && (issue.sheet === 'Experience' || (issue.field && PRODUCT_CONTENT_FIELDS.includes(issue.field)))
+    ? contentSource : rowSource;
+  const referenceColumn = source.columns.includes('product_ref') ? 'product_ref' : source.columns.includes('product_code') ? 'product_code' : 'product_key';
+  const sourceField = issue.field === 'product_key' ? referenceColumn : issue.field;
+  const field = source.columns.includes(sourceField || '') ? sourceField : undefined;
+  const column = field ? source.columns.indexOf(field) : -1;
+  const jsonField = issue.field && (source.jsonFieldNames?.get(issue.field) ?? issue.field);
+  return { ...issue, sheet: source.sheet, row: source.row, field: field || issue.field, ...(source.path ? { path: source.path + (jsonField ? jsonPropertyPath(jsonField) : '') } : {}), ...(column >= 0 ? { cell: XLSX.utils.encode_cell({ r: source.row - 1, c: column }) } : {}), message: issue.message.replaceAll('product_key', referenceColumn), correction: correction?.replaceAll('product_key', referenceColumn) };
+}
+function workbookRows(workbook: XLSX.WorkBook, name: string, { headerRow = 0, ignorePrefilledRef = false } = {}): ImportRow[] {
+  const sheet = workbook.Sheets[name];
+  if (!sheet) return [];
+  const columns = (XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, range: headerRow, blankrows: true })[0] || []).map(normalizeReadableImportHeader);
+  return XLSX.utils.sheet_to_json<ImportRow>(sheet, { header: columns, range: headerRow + 1, defval: '' })
+    .filter((row) => Object.entries(row).some(([field, value]) => (!ignorePrefilledRef || field !== 'product_ref') && String(value ?? '').trim() !== ''))
+    .map((row) => {
+      for (const field of ['valid_from', 'valid_to', 'effective_from', 'effective_to']) {
+        if (typeof row[field] !== 'number') continue;
+        const date = XLSX.SSF.parse_date_code(row[field] as number, { date1904: workbook.Workbook?.WBProps?.date1904 });
+        if (date) row[field] = `${String(date.y).padStart(4, '0')}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}`;
+      }
+      for (const field of ['start_time', 'end_time']) {
+        const value = row[field];
+        if (typeof value !== 'number' || value < 0 || value >= 1) continue;
+        const minutes = Math.round(value * 1440);
+        if (minutes < 1440 && Math.abs(minutes - value * 1440) < 0.000001) row[field] = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+      }
+      rowSources.set(row, { sheet: name, row: Number(row.__rowNum__) + 1, columns }); return row;
+    });
+}
 export type ImportWorkbookModel = {
   basic: ImportRow;
   experience: ImportRow;
@@ -19,6 +89,19 @@ export type ImportWorkbookModel = {
   fulfilment: ImportRow;
 };
 export type ProductImportParseResult = { model: ImportWorkbookModel | null; models: ImportWorkbookModel[]; issues: ImportIssue[] };
+
+export const productImportPayloads = (models: ImportWorkbookModel[]) => models.map((model) => ({
+  Basic_Info: [model.basic],
+  Experience: [model.experience],
+  Options: model.options,
+  Ticket_Types: model.ticketTypes,
+  Rate_Plans: model.ratePlans,
+  Availability: model.availability,
+  Media: model.media,
+  Booking_Questions: model.bookingQuestions,
+  Fulfilment: Object.keys(model.fulfilment).length ? [model.fulfilment] : [],
+}));
+
 export type RateUpdateImportRow = { productCode: string; optionCode: string; validFrom: string; validTo: string; adultSellInr?: string; childSellInr?: string; seniorSellInr?: string; baseSellInr?: string; mrpInr?: string };
 export type RateUpdateParseResult = { rows: RateUpdateImportRow[]; issues: ImportIssue[] };
 
@@ -53,7 +136,7 @@ const demoRows: Record<string, ImportRow[]> = {
     { product_key: 'MUNNAR_SUNRISE_SPICE', option_code: 'SUNRISE-SHARED', schedule_code: 'SCH-SUNRISE-SHARED', schedule_name: 'Sunrise shared walk daily slots', operating_model: 'MULTIPLE_SLOTS', timezone: 'Asia/Kolkata', effective_from: '2026-10-24', effective_to: '2027-10-24', operating_days: 'MON|TUE|WED|THU|FRI|SAT|SUN', capacity_unit: 'PERSON', default_capacity: 15, start_time: '06:30', end_time: '08:30', materialize: true },
     { product_key: 'MUNNAR_SUNRISE_SPICE', option_code: 'PRIVATE-SPICE-WALK', schedule_code: 'SCH-SUNRISE-PRIVATE', schedule_name: 'Private sunrise walk daily slots', operating_model: 'MULTIPLE_SLOTS', timezone: 'Asia/Kolkata', effective_from: '2026-10-24', effective_to: '2027-10-24', operating_days: 'MON|TUE|WED|THU|FRI|SAT|SUN', capacity_unit: 'PERSON', default_capacity: 6, start_time: '06:00', end_time: '08:30', materialize: true },
   ],
-  Media: [{ product_key: 'MUNNAR_SUNRISE_SPICE', kind: 'IMAGE', external_url: 'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1200&q=80', description: 'Sunrise over the green hills and spice gardens of Munnar', rank: 1 }],
+  Media: [],
   Booking_Questions: [{ product_key: 'MUNNAR_SUNRISE_SPICE', code: 'lead_phone', label: 'Lead traveller phone', type: 'TEXT', required: true, applies_per_traveller: false, rank: 1 }, { product_key: 'MUNNAR_SUNRISE_SPICE', code: 'dietary_requirements', label: 'Dietary or allergy requirements', type: 'TEXT', required: false, applies_per_traveller: false, rank: 2 }],
   Fulfilment: [{ product_key: 'MUNNAR_SUNRISE_SPICE', mode: 'AUTO', operations_contact_name: 'Munnar Spice Garden Operations', operations_contact_phone: '+919876543210', operations_contact_email: 'operations@abcactivities.example', emergency_contact_name: 'Munnar Activity Host', emergency_contact_phone: '+919876543211', emergency_contact_email: 'emergency@abcactivities.example', voucher_notes: 'Host will confirm pickup details one day before the experience.|Please arrive 15 minutes before the selected start time.', review_required: false }],
 };
@@ -65,20 +148,27 @@ const sheetNotes: Record<string, string> = {
   Ticket_Types: 'One row per ticket type. Link rows with product_key and option_code.',
   Rate_Plans: 'One row per rate plan. option_code must match Options.',
   Availability: 'One row per schedule. operating_days uses | (pipe).',
-  Media: 'External URLs are supported. One row per image or video.',
+  Media: 'Images need an uploaded, validated file_asset_id. Video URLs or uploaded video assets are supported. Add images in the product editor after import.',
   Booking_Questions: 'One row per booking question.',
   Fulfilment: 'One row per product. AUTO is the simplest vendor fulfilment mode.',
 };
 
-export function createSampleWorkbook() {
+export function productReference(index: number) {
+  return `P${String(index + 1).padStart(3, '0')}`;
+}
+
+export function createSampleWorkbook(workbookRefs = false) {
   const workbook = XLSX.utils.book_new();
   const products: ImportRow[] = demoRows.Basic_Info.map((row, index) => ({ ...row, full_description: demoRows.Experience[index]?.full_description, highlights: demoRows.Experience[index]?.highlights, important_information: demoRows.Experience[index]?.important_information }));
-  const linked = (sheet: string): ImportRow[] => (demoRows[sheet] || []).map((row) => ({ product_code: row.product_key, ...Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'product_key')) }));
+  const referenceColumn = workbookRefs ? 'product_ref' : 'product_code';
+  const references = new Map(products.map((row, index) => [row.product_key, productReference(index)]));
+  const reference = (key: unknown) => workbookRefs ? references.get(key) : key;
+  const linked = (sheet: string): ImportRow[] => (demoRows[sheet] || []).map((row) => ({ [referenceColumn]: reference(row.product_key), ...Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'product_key')) }));
   const prototypeRows: Record<string, ImportRow[]> = {
-    Products: products.map((row) => ({ product_code: row['product_key'], product_name: row['product_name'], type: row['type'], sub_type: row['sub_type'], sub_category: row['sub_category'], city: row['city'], state: row['state'], country: row['country'], meeting_model: row['meeting_model'], short_description: row['short_description'], full_description: row['full_description'], meeting_point: row['meeting_point'], address: row['address'], latitude: row['latitude'], longitude: row['longitude'], duration_value: '2', duration_unit: 'HOURS', guide_included: 'WITH_GUIDE', guide_languages: 'English|Hindi', included: 'Guided nature walk|Spice garden visit|Tea tasting', not_included: 'Personal expenses|Meals not listed', end_point: 'Munnar Spice Garden entrance', things_to_know: 'Wear comfortable walking shoes; paths may be uneven.', accessibility: 'Uneven terrain', follow_itinerary: true, itinerary_stops_json: JSON.stringify([{ stopName: 'Spice garden entrance', stopType: 'MEETING_POINT', stayDurationMinutes: 15, travelTimeToNextMinutes: 10, ticketPolicy: 'Included' }, { stopName: 'Tea tasting pavilion', stopType: 'guided', stayDurationMinutes: 25, ticketPolicy: 'Included' }]), voucher_code_source: 'PLATFORM', voucher_accepted_as: 'MOBILE_VOUCHER', voucher_instructions: 'Show the confirmation voucher to the host at the meeting point.', cancellation_preset: 'MODERATE', traveller_details: 'Lead name|Mobile', amendment_policy: 'DATE_CHANGE_24H', labels: row['labels'], highlights: row['highlights'], important_information: row['important_information'], things_to_carry: row['things_to_carry'], safety_measures: row['safety_measures'], terms: row['terms'], how_to_redeem: row['how_to_redeem'], additional_information: row['additional_information'] })),
+    Products: products.map((row) => ({ [referenceColumn]: reference(row.product_key), product_name: row['product_name'], type: row['type'], sub_type: String(row['sub_type'] || '').trim().toUpperCase().replace(/[\s-]+/g, '_'), sub_category: 'CITY_TOURS', city: row['city'], state: row['state'], country: row['country'], meeting_model: row['meeting_model'], short_description: row['short_description'], full_description: row['full_description'], meeting_point: row['meeting_point'], address: row['address'], latitude: row['latitude'], longitude: row['longitude'], duration_value: '2', duration_unit: 'HOURS', guide_included: 'WITH_GUIDE', guide_languages: 'English|Hindi', included: 'Guided nature walk|Spice garden visit|Tea tasting', not_included: 'Personal expenses|Meals not listed', end_point: 'Munnar Spice Garden entrance', things_to_know: 'Wear comfortable walking shoes; paths may be uneven.', accessibility: 'Uneven terrain', follow_itinerary: true, itinerary_stops_json: JSON.stringify([{ stopName: 'Spice garden entrance', stopType: 'MEETING_POINT', stayDurationMinutes: 15, travelTimeToNextMinutes: 10, ticketPolicy: 'Included' }, { stopName: 'Tea tasting pavilion', stopType: 'guided', stayDurationMinutes: 25, ticketPolicy: 'Included' }]), voucher_code_source: 'PLATFORM', voucher_accepted_as: 'MOBILE_VOUCHER', voucher_instructions: 'Show the confirmation voucher to the host at the meeting point.', cancellation_preset: 'MODERATE', traveller_details: 'Lead name|Mobile', amendment_policy: 'DATE_CHANGE_24H', labels: row['labels'], highlights: row['highlights'], important_information: row['important_information'], things_to_carry: row['things_to_carry'], safety_measures: row['safety_measures'], terms: row['terms'], how_to_redeem: row['how_to_redeem'], additional_information: row['additional_information'], currency: row['currency'] || '', category: 'DAY_TOURS_SIGHTSEEING' })),
     Options: linked('Options'),
     'Ticket types': linked('Ticket_Types'),
-    Rates: linked('Rate_Plans').map(({ product_code, ...row }) => ({ product_code, ...row })),
+    Rates: linked('Rate_Plans'),
     'Time slots': linked('Availability').flatMap((row) => [
       { ...row, slot_code: row['start_time'], start_time: row['start_time'], end_time: row['end_time'] },
       { ...row, slot_code: '09:00', start_time: '09:00', end_time: '10:00' },
@@ -100,16 +190,108 @@ export function createSampleImportJson() {
       'Edit the demo rows, keep the section names and field names, then upload this JSON from Products.',
       'The upload creates a DRAFT product. Review it in the normal six-step wizard and submit it manually.',
       'List fields use | as the separator. Boolean values use true or false. Dates use YYYY-MM-DD.',
+    'Images require an uploaded, validated image asset. Add images in the product editor after creating the draft, or use an owned file_asset_id.',
     ],
-    ...Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, demoRows[sheet] || []])),
+    ...Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, (demoRows[sheet] || []).map((row) => ({ ...row }))])),
   };
 }
 
-export function createSampleImportCsv() {
-  const workbook = createSampleWorkbook();
-  const rows = PROTOTYPE_IMPORT_SHEETS.flatMap((section) => XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) => ({ section, ...row })));
+function readableSampleRows(workbook: XLSX.WorkBook, section: string) {
+  return XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[section], { defval: '' }).map((row) =>
+    Object.fromEntries(Object.entries(row).map(([header, value]) => [importHeaderLabel(normalizeReadableImportHeader(header)), value])),
+  );
+}
+
+export function createSampleImportCsv(workbook = createSampleWorkbook(true)) {
+  const sheets = workbook.Sheets[PRODUCT_CONTENT_SHEET] ? SPLIT_PRODUCT_SHEETS : PROTOTYPE_IMPORT_SHEETS;
+  const rows = sheets.flatMap((section) => readableSampleRows(workbook, section).map((row) => ({ Section: section, ...row })));
   return XLSX.utils.sheet_to_csv(XLSX.utils.json_to_sheet(rows));
 }
+
+export function createCompletedSampleJson(workbook: XLSX.WorkBook) {
+  const { models, issues } = validateProductWorkbook(workbook);
+  if (issues.length || !models.length) throw new Error('The product sample could not be prepared.');
+  if (workbook.Sheets[PRODUCT_CONTENT_SHEET]) {
+    return {
+      README: [
+        'Products lists P001 before P002. Content & Itinerary lists P002 first.',
+        'Match the rows in each section by Product Reference.',
+        'Link Ticket types, Rates and Time slots by Product Reference and Option Code. Both products use STANDARD with different rates and time slots.',
+        'Replace the examples with your own product details before importing.',
+      ],
+      ...Object.fromEntries(SPLIT_PRODUCT_SHEETS.map((section) => [section, readableSampleRows(workbook, section)])),
+    };
+  }
+  return {
+    README: [
+      'P001 and P002 both use STANDARD, with different adult rates and time slots.',
+      'In each product, use the same Product Key in Basic Info and every linked row. It should match Product Reference.',
+      'Link Ticket Types, Rate Plans and Availability to the matching Option Code within that product.',
+      'Replace the examples with your own product details before importing.',
+    ],
+    products: productImportPayloads(models).map((product) => Object.fromEntries(
+      Object.entries(product).map(([section, rows]) => [
+        jsonSectionLabel(section),
+        rows.map((row) => Object.fromEntries(Object.entries(row).map(([field, value]) => [importHeaderLabel(field), value]))),
+      ]),
+    )),
+  };
+}
+
+const requiredImportFields = PRODUCT_IMPORT_REQUIRED_FIELDS;
+const prototypeSections: Record<string, string> = { Products: 'Basic_Info', Options: 'Options', 'Ticket types': 'Ticket_Types', Rates: 'Rate_Plans', 'Time slots': 'Availability' };
+export const looksLikeProductWorkbook = (names: string[]) => names.some((name) => ['Products', PRODUCT_CONTENT_SHEET, 'Options', 'Ticket types', 'Time slots', 'Basic_Info', 'Experience', 'Rate_Plans', 'Availability'].includes(name));
+
+function workbookStructure(workbook: XLSX.WorkBook): { prototype: boolean; workbookRefs?: boolean; splitContent?: boolean; issues: ImportIssue[] } {
+  const prototype = !workbook.SheetNames.includes('Basic_Info') && workbook.SheetNames.some((name) => ['Products', PRODUCT_CONTENT_SHEET, 'Ticket types', 'Rates', 'Time slots'].includes(name));
+  const legacy = workbook.SheetNames.some((name) => ['Basic_Info', 'Experience', 'Rate_Plans', 'Availability'].includes(name));
+  if (!prototype && !legacy) return { prototype, issues: [{ sheet: 'Workbook', row: 1, message: 'This workbook does not match a product import template.', correction: 'Download a fresh product template. Keep the Products, Options, Ticket types, Rates and Time slots sheet names.', fatal: true }] };
+  const splitContent = prototype && (Boolean(workbook.Sheets[PRODUCT_CONTENT_SHEET])
+    || String(workbook.Sheets.Instructions?.B2?.v ?? '') === PRODUCT_CONTENT_TEMPLATE_VERSION);
+  const prototypeSheets = splitContent ? SPLIT_PRODUCT_SHEETS : PROTOTYPE_IMPORT_SHEETS;
+  const requiredSheets = prototype ? [...prototypeSheets] : ['Basic_Info', 'Experience', 'Options', 'Rate_Plans', 'Availability'];
+  const missing = requiredSheets.filter((name) => !workbook.Sheets[name]);
+  if (missing.length) return { prototype, issues: missing.map((sheet) => ({ sheet, row: 1, message: `Missing required sheet: ${sheet}.`, correction: `Restore the sheet name ${sheet}, or download a fresh template and copy your data into it.`, fatal: true })) };
+  const workbookRefs = prototype && (splitContent || importSheetHeaders(workbook, 'Products', 1, normalizeReadableImportHeader).includes('product_ref'));
+  const template = createSampleWorkbook(workbookRefs);
+  const issues: ImportIssue[] = [];
+  for (const sheet of (prototype ? prototypeSheets : IMPORT_SHEETS)) {
+    if (!workbook.Sheets[sheet]) continue;
+    const headerRow = prototype ? 1 : 3;
+    const columns = importSheetHeaders(workbook, sheet, headerRow, normalizeReadableImportHeader);
+    if (!columns.some(Boolean) && !requiredSheets.includes(sheet)) continue;
+    if (sheet === PRODUCT_CONTENT_SHEET) {
+      issues.push(...inspectImportHeaders(sheet, columns, ['product_ref', ...PRODUCT_CONTENT_FIELDS], PRODUCT_CONTENT_REQUIRED_FIELDS, headerRow));
+      continue;
+    }
+    const section = prototype ? prototypeSections[sheet] : sheet;
+    let allowed = prototype ? importSheetHeaders(template, sheet, 1) : [...new Set((demoRows[sheet] || []).flatMap(Object.keys))];
+    if (!prototype && sheet === 'Basic_Info') allowed = [...new Set([...allowed, ...importSheetHeaders(template, 'Products', 1).filter((field) => field !== 'product_code')])];
+    if (!prototype && sheet === 'Options') allowed.push('dropoff_timings', 'points_of_interest', 'pricing_days', 'meal_type', 'meal_variety', 'menu', 'seo_title', 'seo_description');
+    if (!prototype && sheet === 'Availability') allowed.push('slots_json');
+    if (!prototype && sheet === 'Media') allowed.push('product_key','kind','external_url','file_asset_id','description','rank');
+    const required = [...(requiredImportFields[section] || [])].map((field) => prototype && field === 'product_key' ? (workbookRefs ? 'product_ref' : 'product_code') : field);
+    if (prototype && sheet === 'Products' && !splitContent) required.push('full_description');
+    if (splitContent && sheet === 'Products') {
+      allowed = allowed.filter((field) => !PRODUCT_CONTENT_FIELDS.includes(field));
+      issues.push(...inspectImportHeaders(sheet, columns, allowed, required.filter((field) => !PRODUCT_CONTENT_FIELDS.includes(field)), headerRow));
+      continue;
+    }
+    issues.push(...inspectImportHeaders(sheet, columns, allowed, required, headerRow));
+  }
+  return { prototype, workbookRefs, splitContent, issues };
+}
+
+function csvHeaderIssues(columns: string[]): ImportIssue[] {
+  const template = createSampleWorkbook(columns.includes('product_ref'));
+  const allowed = [...new Set(['section', 'sheet', ...PROTOTYPE_IMPORT_SHEETS.flatMap((name) => importSheetHeaders(template, name, 1)), ...Object.values(demoRows).flatMap((rows) => rows.flatMap(Object.keys)), 'slots_json', 'kind', 'external_url', 'file_asset_id', 'description', 'rank'])];
+  return inspectImportHeaders('CSV', columns, allowed, [], 1);
+}
+
+const rateUpdateHeaders = ['product_code', 'option_code', 'valid_from', 'valid_to', 'adult_sell_inr', 'child_sell_inr', 'senior_sell_inr', 'base_sell_inr', 'mrp_inr'];
+const ratePriceHeaders = ['adult_sell_inr', 'child_sell_inr', 'senior_sell_inr', 'base_sell_inr'];
+const rateFields: Record<string,string> = {productCode:'product_code',optionCode:'option_code',validFrom:'valid_from',validTo:'valid_to',adultSellInr:'adult_sell_inr',childSellInr:'child_sell_inr',seniorSellInr:'senior_sell_inr',baseSellInr:'base_sell_inr',mrpInr:'mrp_inr'};
+const rateOriginalRows = new WeakMap<RateUpdateImportRow, ImportRow>();
 
 export function createRateUpdateWorkbook() {
   const workbook = XLSX.utils.book_new();
@@ -118,16 +300,24 @@ export function createRateUpdateWorkbook() {
     ['Fill one row per existing product option. Use product and option codes from Your products.'],
     ['Rates are preview-validated for all rows before any update is applied.'],
     ['validTo is exclusive. Leave child/senior prices blank to retain the current values.'],
+    [MONEY_AMOUNT_GUIDANCE],
+    ['Blank retains the current price; 0 sets an explicit free price. Other traveller categories and foreign visitor prices are retained.'],
   ]);
   XLSX.utils.book_append_sheet(workbook, readme, 'README');
-  const rates = XLSX.utils.aoa_to_sheet([['product_code', 'option_code', 'valid_from', 'valid_to', 'adult_sell_inr', 'child_sell_inr', 'senior_sell_inr', 'base_sell_inr', 'mrp_inr']]);
+  const rates = XLSX.utils.aoa_to_sheet([rateUpdateHeaders]);
   rates['!cols'] = Array.from({ length: 9 }, () => ({ wch: 22 }));
   XLSX.utils.book_append_sheet(workbook, rates, 'Rates');
   return workbook;
 }
 
 export function createRateUpdateTemplateCsv() {
-  return 'product_code,option_code,valid_from,valid_to,adult_sell_inr,child_sell_inr,senior_sell_inr,base_sell_inr,mrp_inr\r\n';
+  return `${rateUpdateHeaders.map(importHeaderLabel).join(',')}\r\n`;
+}
+
+function rateHeaderIssues(columns: string[], displayName = 'Rates'): ImportIssue[] {
+  const issues = inspectImportHeaders(displayName, columns, rateUpdateHeaders, rateUpdateHeaders.slice(0, 4), 1);
+  if (!columns.some((column) => ratePriceHeaders.includes(column))) issues.push({ sheet: displayName, row: 1, message: 'Missing sell-price column.', correction: `Include at least one of ${ratePriceHeaders.join(', ')} from the rate-update template.`, fatal: true });
+  return issues;
 }
 
 function normalizeRateRows(sourceRows: ImportRow[]): RateUpdateParseResult {
@@ -135,7 +325,7 @@ function normalizeRateRows(sourceRows: ImportRow[]): RateUpdateParseResult {
   const issues: ImportIssue[] = [];
   const seen = new Set<string>();
   sourceRows.forEach((source, index) => {
-    const rowNumber = index + 2;
+    const rowNumber = rowSources.get(source)?.row || index + 2;
     const productCode = text(source, 'product_code');
     const optionCode = text(source, 'option_code');
     const dateText = (value: unknown) => {
@@ -156,69 +346,109 @@ function normalizeRateRows(sourceRows: ImportRow[]): RateUpdateParseResult {
     };
     const identity = `${productCode.toUpperCase()}::${optionCode.toUpperCase()}`;
     let invalid = false;
-    const problem = (message: string) => { issues.push({ sheet: 'Rates', row: rowNumber, message, fatal: false, rowData: source }); invalid = true; };
-    if (!productCode) problem('product_code is required.');
-    if (!optionCode) problem('option_code is required.');
-    if (!validFrom || Number.isNaN(Date.parse(validFrom))) problem('valid_from must be a valid date.');
-    if (!validTo || Number.isNaN(Date.parse(validTo))) problem('valid_to must be a valid date.');
-    if (validFrom && validTo && Date.parse(validTo) <= Date.parse(validFrom)) problem('valid_to must be after valid_from.');
+    const problem = (message: string, field?: string, correction = 'Correct this value in the rate-update template, then upload the file again.') => { issues.push(locatedIssue({sheet:'Rates',row:rowNumber,message,field,value:field?String(source[field] ?? ''):undefined,correction,fatal:false,rowData:source})); invalid = true; };
+    if (!productCode) problem('product_code is required.','product_code','Copy an existing product code from Your products.');
+    if (!optionCode) problem('option_code is required.','option_code','Copy an option code belonging to this product.');
+    if (!isImportDate(validFrom)) problem('valid_from must be a real calendar date in YYYY-MM-DD format.','valid_from','Enter a real date, for example 2026-12-15.');
+    if (!isImportDate(validTo)) problem('valid_to must be a real calendar date in YYYY-MM-DD format.','valid_to','Enter a real date later than valid_from; the end date is exclusive.');
+    if (isImportDate(validFrom) && isImportDate(validTo) && validTo <= validFrom) problem('valid_to must be after valid_from.','valid_to','Choose an end date later than valid_from; the end date is exclusive.');
     if (![row.adultSellInr, row.childSellInr, row.seniorSellInr, row.baseSellInr].some(Boolean)) problem('Provide at least one sell price.');
     for (const field of ['adultSellInr', 'childSellInr', 'seniorSellInr', 'baseSellInr', 'mrpInr'] as const) {
       const value = row[field];
-      if (value !== undefined && (!/^\d+(\.\d{1,4})?$/.test(value) || Number(value) <= 0)) problem(`${field} must be a positive amount with up to four decimals.`);
+      if (value !== undefined && !isMoneyAmount(value)) problem(`${rateFields[field]} must be a non-negative amount within the supported range, with up to four decimals.`,rateFields[field],MONEY_AMOUNT_GUIDANCE);
     }
-    if (seen.has(identity)) problem('Only one row per product option is allowed in this rate batch.');
+    if (seen.has(identity)) problem('Only one row per product option is allowed in this rate batch.','option_code','Keep one rate row for each product and option pair.');
     seen.add(identity);
-    if (!invalid) rows.push(row);
+    if (!invalid) { rateOriginalRows.set(row,source); rows.push(row); }
   });
   if (!rows.length && !issues.length) issues.push({ sheet: 'Rates', row: 1, message: 'Add at least one rate update row.' });
   if (!rows.length && issues.length) issues.push({ sheet: 'Rates', row: 1, message: 'No rate rows passed validation.' });
   return { rows, issues };
 }
 
-export function parseRateUpdateCsv(csv: string): RateUpdateParseResult | null {
+export function parseRateUpdateCsv(csv: string, expectedRateUpdate = false): RateUpdateParseResult | null {
   let workbook: XLSX.WorkBook;
-  try { workbook = XLSX.read(csv, { type: 'string', cellDates: false }); } catch { return null; }
+  try { workbook = XLSX.read(csv, { type: 'string', cellDates: false, raw: true }); } catch { return null; }
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) return null;
-  const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
-  const headers = Array.from({ length: range.e.c - range.s.c + 1 }, (_, offset) => text({ value: sheet[XLSX.utils.encode_cell({ r: range.s.r, c: range.s.c + offset })]?.v }, 'value').toLowerCase());
-  if (!headers.includes('product_code') || !headers.includes('option_code') || !headers.includes('valid_from') || !headers.includes('valid_to') || !headers.some((header) => ['adult_sell_inr', 'child_sell_inr', 'senior_sell_inr', 'base_sell_inr'].includes(header))) return null;
-  const rows = XLSX.utils.sheet_to_json<ImportRow>(sheet, { defval: '' });
+  const columns = importSheetHeaders(workbook, workbook.SheetNames[0], 1, normalizeReadableImportHeader);
+  const headers = columns.map((header) => header.trim().toLowerCase());
+  const isRateUpdate = !headers.includes('section') && !headers.includes('sheet') &&
+    (headers.some((header) => /^(adult|child|senior|base)_sell(?:_|$)/.test(header)) || headers.includes('mrp_inr') || headers.filter((header) => rateUpdateHeaders.slice(0, 4).includes(header)).length >= 2);
+  if (headers.includes('section') || headers.includes('sheet') || (!isRateUpdate && !expectedRateUpdate)) return null;
+  const headerIssues = rateHeaderIssues(columns, 'CSV');
+  if (headerIssues.length) return { rows: [], issues: headerIssues };
+  const rows = workbookRows(workbook, workbook.SheetNames[0]);
+  for (const row of rows) { const source=rowSources.get(row); if(source) rowSources.set(row,{...source,sheet:'CSV'}); }
   const limitIssues = rowLimitIssue('Rates', rows.length);
   return limitIssues.length ? { rows: [], issues: limitIssues } : normalizeRateRows(rows);
 }
 
-export function parseRateUpdateWorkbook(buffer: ArrayBuffer): RateUpdateParseResult | null {
+export function parseRateUpdateWorkbook(buffer: ArrayBuffer, expectedRateUpdate = false): RateUpdateParseResult | null {
   let workbook: XLSX.WorkBook;
   try { workbook = XLSX.read(buffer, { type: 'array', cellDates: false }); } catch { return null; }
   const sheet = workbook.Sheets.Rates;
-  if (!sheet) return null;
-  const rows = XLSX.utils.sheet_to_json<ImportRow>(sheet, { defval: '' });
+  if (!sheet) return expectedRateUpdate ? { rows: [], issues: [{ sheet: 'Rates', row: 1, message: 'Missing required sheet: Rates.', correction: 'Restore the Rates sheet name or copy your data into a fresh rate-update template.', fatal: true }] } : null;
+  const headerIssues = rateHeaderIssues(importSheetHeaders(workbook, 'Rates', 1, normalizeReadableImportHeader));
+  if (headerIssues.length) return { rows: [], issues: headerIssues };
+  const rows = workbookRows(workbook, 'Rates');
   const limitIssues = rowLimitIssue('Rates', rows.length);
   return limitIssues.length ? { rows: [], issues: limitIssues } : normalizeRateRows(rows);
 }
 
 function sheetRows(workbook: XLSX.WorkBook, name: string): ImportRow[] {
-  const sheet = workbook.Sheets[name];
-  if (!sheet) return [];
-  return XLSX.utils.sheet_to_json<ImportRow>(sheet, { range: 2, defval: '' }).filter((row) => Object.values(row).some((value) => String(value ?? '').trim() !== ''));
+  return workbookRows(workbook, name, { headerRow: 2 });
 }
 
-function prototypeRowsToImport(rows: Record<string, ImportRow[]>) {
-  const products = rows.Products.map((row) => ({ product_key: row.product_code, product_name: row.product_name, type: row.type, sub_type: row.sub_type, sub_category: row.sub_category, city: row.city, state: row.state, country: row.country, meeting_model: row.meeting_model, short_description: row.short_description, meeting_point: row.meeting_point, address: row.address, latitude: row.latitude, longitude: row.longitude, duration_value: row.duration_value, duration_unit: row.duration_unit, guide_included: row.guide_included, guide_languages: row.guide_languages, included: row.included, not_included: row.not_included, end_point: row.end_point, things_to_know: row.things_to_know, accessibility: row.accessibility, follow_itinerary: row.follow_itinerary, itinerary_stops_json: row.itinerary_stops_json, voucher_code_source: row.voucher_code_source, voucher_accepted_as: row.voucher_accepted_as, voucher_instructions: row.voucher_instructions, cancellation_preset: row.cancellation_preset, traveller_details: row.traveller_details, amendment_policy: row.amendment_policy, labels: row.labels }));
-  const experience = rows.Products.map((row) => ({ product_key: row.product_code, full_description: row.full_description, highlights: row.highlights, important_information: row.important_information, things_to_carry: row.things_to_carry, safety_measures: row.safety_measures, terms: row.terms, how_to_redeem: row.how_to_redeem, additional_information: row.additional_information }));
-  const mapLinked = (sheet: string, map: (row: ImportRow) => ImportRow = (row) => row) => rows[sheet].map((row) => ({ product_key: row.product_code, ...map(Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'product_code'))) }));
+function prototypeRowsToImport(rows: Record<string, ImportRow[]>, workbookRefs: boolean) {
+  const referenceColumn = workbookRefs ? 'product_ref' : 'product_code';
+  const reference = (row: ImportRow) => workbookRefs ? text(row, referenceColumn).toUpperCase() : row[referenceColumn];
+  const sections: Record<string, string> = { Products: 'Basic_Info', Options: 'Options', 'Ticket types': 'Ticket_Types', Rates: 'Rate_Plans', 'Time slots': 'Availability' };
+  rows = Object.fromEntries(Object.entries(rows).map(([name, values]) => [name, values.map((original) => {
+    const normalized = normalizeImportChoices(sections[name], original);
+    const row = inheritSource(normalized.row, original);
+    rowChoiceIssues.set(row, normalized.issues.map((issue) => ({ ...issue, sheet: sections[name], row: 0, rowData: row })));
+    return row;
+  })]));
+  const products = rows.Products.map((row) => inheritSource({ product_key: reference(row), ...(workbookRefs ? { product_ref: reference(row) } : {}), product_name: row.product_name, currency: row.currency, type: row.type, sub_type: row.sub_type, category: row.category, sub_category: row.sub_category, city: row.city, state: row.state, country: row.country, meeting_model: row.meeting_model, short_description: row.short_description, meeting_point: row.meeting_point, address: row.address, latitude: row.latitude, longitude: row.longitude, duration_value: row.duration_value, duration_unit: row.duration_unit, guide_included: row.guide_included, guide_languages: row.guide_languages, included: row.included, not_included: row.not_included, end_point: row.end_point, things_to_know: row.things_to_know, accessibility: row.accessibility, follow_itinerary: row.follow_itinerary, itinerary_stops_json: row.itinerary_stops_json, voucher_code_source: row.voucher_code_source, voucher_accepted_as: row.voucher_accepted_as, voucher_instructions: row.voucher_instructions, cancellation_preset: row.cancellation_preset, traveller_details: row.traveller_details, amendment_policy: row.amendment_policy, labels: row.labels }, row));
+  const experience = rows.Products.map((row) => inheritSource({ product_key: reference(row), full_description: row.full_description, highlights: row.highlights, important_information: row.important_information, things_to_carry: row.things_to_carry, safety_measures: row.safety_measures, terms: row.terms, how_to_redeem: row.how_to_redeem, additional_information: row.additional_information }, row));
+  const mapLinked = (sheet: string) => rows[sheet].map((original) => {
+    const { [referenceColumn]: _ref, ...row } = original;
+    return inheritSource({ ...row, product_key: reference(original) }, original);
+  });
   const scheduleGroups = new Map<string, ImportRow[]>();
   for (const row of rows['Time slots']) {
-    const identity = [row.product_code, row.option_code, row.schedule_code].map((value) => String(value ?? '').trim().toUpperCase()).join('::');
+    const identity = JSON.stringify([reference(row), row.option_code, row.schedule_code].map((value) => String(value ?? '').trim().toUpperCase()));
     scheduleGroups.set(identity, [...(scheduleGroups.get(identity) || []), row]);
   }
   const schedules = [...scheduleGroups.values()].map((group) => {
     const first = group[0];
-    const { product_code: _productCode, ...schedule } = first;
+    const conflicts: ImportIssue[] = [];
+    const scheduleFields = ['schedule_name', 'operating_model', 'timezone', 'effective_from', 'effective_to', 'operating_days', 'capacity_unit', 'default_capacity', 'materialize'];
+    const comparable = (row: ImportRow, field: string) => {
+      const value = text(row, field);
+      if (field === 'operating_days') return value.split('|').map((day) => day.trim()).filter(Boolean).sort().join('|');
+      if (field === 'default_capacity' && value !== '' && Number.isFinite(Number(value))) return String(Number(value));
+      return value;
+    };
+    for (const row of group.slice(1)) {
+      for (const field of scheduleFields) {
+        // Blank later cells inherit the first row. Explicit differing values
+        // must never disappear while the rows are combined into one schedule.
+        if (!text(row, field) || comparable(row, field) === comparable(first, field)) continue;
+        if ((rowChoiceIssues.get(row) || []).some((issue) => issue.field === field) || (rowChoiceIssues.get(first) || []).some((issue) => issue.field === field)) continue;
+        const reference = locatedIssue({ sheet: 'Availability', row: 3, field, rowData: first, message: '' });
+        const firstLocation = `${reference.sheet}!${reference.cell || `row ${reference.row}`}`;
+        conflicts.push({ sheet: 'Availability', row: 0, field, value: text(row, field), rowData: row, fatal: true,
+          message: `Conflicting ${field} for schedule ${text(first, 'schedule_code')}. The first row at ${firstLocation} uses “${text(first, field) || '(blank)'}”.`,
+          correction: `Use the same ${field} on every row of this product/option/schedule, or use a different schedule_code for a separate schedule.` });
+      }
+    }
+    const { [referenceColumn]: _ref, ...schedule } = first;
     const slots = group.map((slot, index) => ({ slotCode: slot.slot_code || slot.start_time, startTime: slot.start_time, endTime: slot.end_time, rank: index }));
-    return { product_key: first.product_code, ...schedule, slots_json: JSON.stringify(slots) };
+    const result = inheritSource({ ...schedule, product_key: reference(first), slots_json: JSON.stringify(slots) }, first);
+    rowChoiceIssues.set(result, [...group.flatMap((row) => rowChoiceIssues.get(row) || []), ...conflicts]);
+    return result;
   });
   const grouped: Record<string, ImportRow[]> = {
     Basic_Info: products,
@@ -232,10 +462,6 @@ function prototypeRowsToImport(rows: Record<string, ImportRow[]>) {
   return grouped;
 }
 
-function prototypeWorkbookRows(workbook: XLSX.WorkBook) {
-  return prototypeRowsToImport(Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((name) => [name, XLSX.utils.sheet_to_json<ImportRow>(workbook.Sheets[name], { defval: '' }).filter((row) => Object.values(row).some((value) => String(value ?? '').trim() !== ''))])));
-}
-
 function text(row: ImportRow, key: string) { return String(row[key] ?? '').trim(); }
 function list(row: ImportRow, key: string) { return text(row, key).split('|').map((value) => value.trim()).filter(Boolean); }
 function bool(row: ImportRow, key: string, fallback = false) { const value = text(row, key).toLowerCase(); return value ? ['true', 'yes', '1', 'y'].includes(value) : fallback; }
@@ -243,6 +469,14 @@ function number(row: ImportRow, key: string, fallback?: number) { const value = 
 
 function validateImportRows(rows: Record<string, ImportRow[]>): { model: ImportWorkbookModel | null; issues: ImportIssue[] } {
   const issues: ImportIssue[] = [];
+  rows = Object.fromEntries(Object.entries(rows).map(([sheet, values]) => [sheet, values.map((original, index) => {
+    const normalized = normalizeImportChoices(sheet, original);
+    const row = inheritSource(normalized.row, original);
+    const sourceIssues = (rowChoiceIssues.get(row) || []).filter((issue) => issue.sheet === sheet);
+    issues.push(...sourceIssues.map((issue) => ({ ...issue, sheet, row: index + 3 })));
+    issues.push(...normalized.issues.filter((issue) => !sourceIssues.some((source) => source.field === issue.field && source.value === issue.value)).map((issue) => ({ ...issue, sheet, row: index + 3, rowData: row })));
+    return row;
+  })]));
   const basicRows = rows.Basic_Info || [];
   const experienceRows = rows.Experience || [];
   const options = rows.Options || [];
@@ -254,8 +488,11 @@ function validateImportRows(rows: Record<string, ImportRow[]>): { model: ImportW
   const fulfilmentRows = rows.Fulfilment || [];
   if (basicRows.length !== 1) issues.push({ sheet: 'Basic_Info', row: 3, message: 'Provide exactly one product row.' });
   const basic = basicRows[0] || {};
+  const currency = importProductCurrency(basic, ratePlans);
+  if (currency.issue) issues.push({ sheet: 'Basic_Info', row: 3, rowData: basic, ...currency.issue });
+  else basic.currency = currency.currency;
   const key = text(basic, 'product_key');
-  const requiredBasic = ['product_key', 'product_name', 'type', 'sub_type', 'sub_category', 'city', 'state', 'country', 'meeting_model', 'short_description'];
+  const requiredBasic = PRODUCT_IMPORT_REQUIRED_FIELDS.Basic_Info;
   requiredBasic.forEach((field) => { if (!text(basic, field)) issues.push({ sheet: 'Basic_Info', row: 3, message: `${field} is required.` }); });
   if (!experienceRows.length) issues.push({ sheet: 'Experience', row: 3, message: 'Add one Experience row.' });
   if (experienceRows.length > 1) issues.push({ sheet: 'Experience', row: 4, message: 'Provide only one Experience row for this import.' });
@@ -271,7 +508,7 @@ function validateImportRows(rows: Record<string, ImportRow[]>): { model: ImportW
   if (!ratePlans.length) issues.push({ sheet: 'Rate_Plans', row: 3, message: 'Add at least one rate plan.' });
   if (!availability.length) issues.push({ sheet: 'Availability', row: 3, message: 'Add at least one availability schedule.' });
   if (fulfilmentRows.length > 1) issues.push({ sheet: 'Fulfilment', row: 4, message: 'Provide only one Fulfilment row.' });
-  if (key && [...experienceRows, ...options, ...ticketTypes, ...ratePlans, ...availability, ...media, ...bookingQuestions, ...fulfilmentRows].some((row) => text(row, 'product_key') && text(row, 'product_key') !== key)) issues.push({ sheet: 'Workbook', row: 1, message: 'All sheets must use the same product_key.' });
+  if (key && [...experienceRows, ...options, ...ticketTypes, ...ratePlans, ...availability, ...media, ...bookingQuestions, ...fulfilmentRows].some((row) => text(row, 'product_key') && text(row, 'product_key').toUpperCase() !== key.toUpperCase())) issues.push({ sheet: 'Workbook', row: 1, message: 'All sheets must use the same product_key.' });
   const optionCodes = new Set<string>();
   options.forEach((row, index) => { const code = text(row, 'option_code'); if (!code) issues.push({ sheet: 'Options', row: index + 3, message: 'option_code is required.' }); else if (optionCodes.has(code)) issues.push({ sheet: 'Options', row: index + 3, message: `Duplicate option_code: ${code}.` }); else optionCodes.add(code); if (!text(row, 'option_name')) issues.push({ sheet: 'Options', row: index + 3, message: 'option_name is required.' }); });
   const rateCodes = new Set<string>();
@@ -295,18 +532,15 @@ function validateImportRows(rows: Record<string, ImportRow[]>): { model: ImportW
       catch { issues.push({ sheet: 'Availability', row: index + 3, message: 'slots_json must contain one or more valid slots with slotCode, startTime and endTime.' }); }
     } else if (!text(row, 'start_time') || !text(row, 'end_time')) issues.push({ sheet: 'Availability', row: index + 3, message: 'Provide start_time and end_time for the schedule slot.' });
   });
-  media.forEach((row, index) => {
-    const url = text(row, 'external_url');
-    const assetId = text(row, 'file_asset_id');
-    if (!url && !assetId) issues.push({ sheet: 'Media', row: index + 3, message: 'Provide external_url or file_asset_id.' });
-    else if (url && !/^https?:\/\//i.test(url)) issues.push({ sheet: 'Media', row: index + 3, message: 'external_url must be an http or https URL.' });
+  media.forEach((row,index) => {
+    issues.push(...importMediaIssues(row).map(issue => ({...issue,sheet:'Media',row:index+3,rowData:row,fatal:true})));
   });
   ticketTypes.forEach((row, index) => {
     if (!text(row, 'ticket_type') || !optionCodes.has(text(row, 'option_code'))) issues.push({ sheet: 'Ticket_Types', row: index + 3, message: !text(row, 'ticket_type') ? 'ticket_type is required.' : `Unknown option_code: ${text(row, 'option_code')}.` });
     const from = text(row, 'age_from'); const to = text(row, 'age_to');
     if ((from && (!Number.isInteger(Number(from)) || Number(from) < 0)) || (to && (!Number.isInteger(Number(to)) || Number(to) < 0)) || (from && to && Number(to) < Number(from))) issues.push({ sheet: 'Ticket_Types', row: index + 3, message: 'Ticket type age range must contain non-negative integers in ascending order.' });
   });
-  const annotated = issues.map((issue) => ({ ...issue, ...(rows[issue.sheet]?.[issue.row - 3] ? { rowData: rows[issue.sheet][issue.row - 3] } : {}), fatal: issue.sheet === 'Basic_Info' || issue.sheet === 'Experience' || issue.sheet === 'Workbook' || issue.sheet === 'Fulfilment' || (['Options', 'Rate_Plans', 'Availability'].includes(issue.sheet) && issue.message.startsWith('Add at least')) }));
+  const annotated = issues.map((issue) => ({ ...issue, ...(!issue.rowData && rows[issue.sheet]?.[issue.row - 3] ? { rowData: rows[issue.sheet][issue.row - 3] } : {}), fatal: issue.fatal ?? (issue.sheet === 'Basic_Info' || issue.sheet === 'Experience' || issue.sheet === 'Workbook' || issue.sheet === 'Fulfilment' || (['Options', 'Rate_Plans', 'Availability'].includes(issue.sheet) && issue.message.startsWith('Add at least'))) }));
   const invalidRows = new Set(annotated.filter((issue) => !issue.fatal).map((issue) => `${issue.sheet}:${issue.row}`));
   const validOptions = options.filter((_, index) => !invalidRows.has(`Options:${index + 3}`));
   const validOptionCodes = new Set(validOptions.map((row) => text(row, 'option_code')));
@@ -318,28 +552,49 @@ function validateImportRows(rows: Record<string, ImportRow[]>): { model: ImportW
   if (options.length && !validOptions.length) annotated.push({ sheet: 'Options', row: 3, message: 'No valid option rows remain after validation.', fatal: true });
   if (ratePlans.length && !validRatePlans.length) annotated.push({ sheet: 'Rate_Plans', row: 3, message: 'No valid rate-plan rows remain after validation.', fatal: true });
   if (availability.length && !validAvailability.length) annotated.push({ sheet: 'Availability', row: 3, message: 'No valid availability rows remain after validation.', fatal: true });
-  if (annotated.some((issue) => issue.fatal)) return { model: null, issues: annotated };
-  return { model: { basic, experience: experienceRows[0], options: validOptions, ticketTypes: validTicketTypes, ratePlans: validRatePlans, availability: validAvailability, media: validMedia, bookingQuestions: validBookingQuestions, fulfilment: fulfilmentRows[0] || {} }, issues: annotated };
+  if (annotated.some((issue) => issue.fatal)) return { model: null, issues: annotated.map(locatedIssue) };
+  return { model: { basic, experience: experienceRows[0], options: validOptions, ticketTypes: validTicketTypes, ratePlans: validRatePlans, availability: validAvailability, media: validMedia, bookingQuestions: validBookingQuestions, fulfilment: fulfilmentRows[0] || {} }, issues: annotated.map(locatedIssue) };
 }
 
-function validateProductGroups(rows: Record<string, ImportRow[]>): ProductImportParseResult {
+function duplicateContentIssues(rows: ImportRow[]): ImportIssue[] {
+  const seen = new Map<string,number>();
+  return rows.flatMap((row,index) => {
+    const identity = importProductContentKey(row), first=seen.get(identity); seen.set(identity,first ?? index);
+    return first === undefined ? [] : [locatedIssue({sheet:'Basic_Info',row:index+3,rowData:row,field:'product_name',value:text(row,'product_name'),message:`This product has the same name, type and destination as product ${first+1} (${text(rows[first],'product_key')}).`,correction:'Remove the repeated product, or correct its name/type/destination if it is a different experience.',fatal:true})];
+  });
+}
+
+function validateProductGroups(rows: Record<string, ImportRow[]>, workbookRefs = false): ProductImportParseResult {
   const basicRows = rows.Basic_Info || [];
-  if (basicRows.length <= 1) {
+  if ((!workbookRefs && basicRows.length <= 1) || !importRowCount(rows)) {
     const parsed = validateImportRows(rows);
     return { ...parsed, models: parsed.model ? [parsed.model] : [] };
   }
-  const keys = basicRows.map((row) => text(row, 'product_key'));
-  const duplicate = keys.find((key, index) => !key || keys.indexOf(key) !== index);
-  if (duplicate !== undefined) return { model: null, models: [], issues: [{ sheet: 'Basic_Info', row: 3, message: duplicate ? `Duplicate product_key: ${duplicate}.` : 'Every product row needs a product_key.' }] };
+  const keys = basicRows.map((row) => text(row, 'product_key').toUpperCase());
+  const duplicateIndex = keys.findIndex((key, index) => !key || keys.indexOf(key) !== index);
+  if (duplicateIndex >= 0) {
+    const key = keys[duplicateIndex];
+    const first = key ? locatedIssue({ sheet: 'Basic_Info', row: keys.indexOf(key) + 3, field: 'product_key', rowData: basicRows[keys.indexOf(key)], message: '' }) : undefined;
+    const location = first ? `${first.sheet}!${first.cell || `row ${first.row}`}` : '';
+    const noun = workbookRefs ? 'reference' : 'code';
+    const message = key ? `Duplicate product_key: ${key}. This ${noun} is already used at ${location}.` : 'Every product row needs a product_key.';
+    const correction = key
+      ? `Keep one product row per ${noun}. Give a different product its own ${noun}. Repeat the ${noun} on its linked option, rate and time-slot rows.`
+      : `Use a unique product ${noun} and repeat it on related rows.`;
+    const issue = locatedIssue({ sheet: 'Basic_Info', row: duplicateIndex + 3, rowData: basicRows[duplicateIndex], field: 'product_key', value: key, message, correction });
+    return { model: null, models: [], issues: [issue] };
+  }
+  const duplicates = duplicateContentIssues(basicRows);
+  if (duplicates.length) return {model:null,models:[],issues:duplicates};
   const models: ImportWorkbookModel[] = [];
   const issues: ImportIssue[] = [];
   const keyedSheets = IMPORT_SHEETS;
   const unassigned = keyedSheets.flatMap((sheet) => (rows[sheet] || []).flatMap((row, index) => text(row, 'product_key') ? [] : [{ sheet, row: index + 3 }]));
-  if (unassigned.length) return { model: null, models: [], issues: unassigned.map((item) => ({ sheet: item.sheet, row: item.row, message: 'Add product_key to link this row to a product.' })) };
-  const unknownKeys = keyedSheets.flatMap((sheet) => (rows[sheet] || []).flatMap((row, index) => { const key = text(row, 'product_key'); return key && !keys.includes(key) ? [{ sheet, row: index + 3, key }] : []; }));
-  if (unknownKeys.length) return { model: null, models: [], issues: unknownKeys.map((item) => ({ sheet: item.sheet, row: item.row, message: `product_key ${item.key} does not match a Basic_Info product.` })) };
+  if (unassigned.length) return { model: null, models: [], issues: unassigned.map((item) => locatedIssue({ sheet: item.sheet, row: item.row, rowData: rows[item.sheet][item.row - 3], field: 'product_key', message: 'Add product_key to link this row to a product.' })) };
+  const unknownKeys = keyedSheets.flatMap((sheet) => (rows[sheet] || []).flatMap((row, index) => { const key = text(row, 'product_key'); return key && !keys.includes(key.toUpperCase()) ? [{ sheet, row: index + 3, key }] : []; }));
+  if (unknownKeys.length) return { model: null, models: [], issues: unknownKeys.map((item) => locatedIssue({ sheet: item.sheet, row: item.row, rowData: rows[item.sheet][item.row - 3], field: 'product_key', message: `product_key ${item.key} does not match a product row.`, correction: 'Choose the reference of a filled product row on the product sheet.' })) };
   for (const key of keys) {
-    const grouped = Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, (rows[sheet] || []).filter((row) => text(row, 'product_key') === key)]));
+    const grouped = Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, (rows[sheet] || []).filter((row) => text(row, 'product_key').toUpperCase() === key)]));
     const parsed = validateImportRows(grouped);
     if (parsed.model) models.push(parsed.model);
     issues.push(...parsed.issues.map((issue) => ({ ...issue, productKey: key, fatal: false })));
@@ -351,34 +606,125 @@ function validateProductGroups(rows: Record<string, ImportRow[]>): ProductImport
 export function parseProductWorkbook(buffer: ArrayBuffer): ProductImportParseResult {
   let workbook: XLSX.WorkBook;
   try { workbook = XLSX.read(buffer, { type: 'array', cellDates: false }); } catch { return { model: null, models: [], issues: [{ sheet: 'Workbook', row: 1, message: 'The file is not a readable Excel workbook.' }] }; }
-  const prototype = PROTOTYPE_IMPORT_SHEETS.every((sheet) => workbook.SheetNames.includes(sheet));
-  const grouped = prototype ? prototypeWorkbookRows(workbook) : Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, sheetRows(workbook, sheet)]));
-  const rowIssues = rowLimitIssue('Workbook', importRowCount(grouped));
+  return validateProductWorkbook(workbook);
+}
+
+function joinProductContent(products: ImportRow[], contents: ImportRow[]) {
+  const reference = (row: ImportRow) => text(row, 'product_ref').toUpperCase();
+  const productRefs = new Set(products.map(reference));
+  const byReference = new Map<string, ImportRow>();
+  const issues: ImportIssue[] = [];
+  // CSV shares a header across sections, so check populated values only.
+  for (const [sheet, rows, misplaced] of [
+    ['Products', products, (field: string) => PRODUCT_CONTENT_FIELDS.includes(field)],
+    [PRODUCT_CONTENT_SHEET, contents, (field: string) => field !== 'product_ref' && !PRODUCT_CONTENT_FIELDS.includes(field)],
+  ] as const) {
+    for (const row of rows) {
+      for (const field of Object.keys(row)) {
+        if (!misplaced(field) || !text(row, field)) continue;
+        issues.push(locatedIssue({
+          sheet, row: 1, field, value: text(row, field), rowData: row, fatal: true,
+          message: importHeaderLabel(field) + ' does not belong in ' + sheet + '.',
+          correction: 'Use the field in its original section as shown in the completed sample.',
+        }));
+      }
+    }
+  }
+  const contentIssue = (row: ImportRow, message: string, correction: string) =>
+    locatedIssue({ sheet: PRODUCT_CONTENT_SHEET, row: 1, field: 'product_ref', value: text(row, 'product_ref'), rowData: row, message, correction, fatal: true });
+
+  for (const row of contents) {
+    const ref = reference(row);
+    if (!ref || !productRefs.has(ref)) {
+      issues.push(contentIssue(row, ref ? `Product Reference ${ref} does not match a filled Products row.` : 'Product Reference is required.',
+        'Choose the Product Reference of a filled row on Products.'));
+    } else if (byReference.has(ref)) {
+      issues.push(contentIssue(row, `Duplicate Product Reference ${ref} on ${PRODUCT_CONTENT_SHEET}.`, 'Keep one content row per product reference.'));
+    } else {
+      byReference.set(ref, row);
+    }
+  }
+  // Report bad links on the content rows first, before reporting their missing counterparts.
+  if (issues.length) return { products, issues };
+
+  const joined = products.map((product) => {
+    const ref = reference(product);
+    if (!ref) return product; // The product reference validator reports this on Products.
+    const content = byReference.get(ref);
+    if (!content) {
+      issues.push(locatedIssue({
+        sheet: 'Products', row: 1, field: 'product_ref', value: ref, rowData: product, fatal: true,
+        message: `Product Reference ${ref} is missing a ${PRODUCT_CONTENT_SHEET} row.`,
+        correction: `Add a row on ${PRODUCT_CONTENT_SHEET} with Product Reference ${ref}.`,
+      }));
+      return product;
+    }
+    const fields = Object.fromEntries(PRODUCT_CONTENT_FIELDS.map((field) => [field, content[field]]));
+    const row = { ...product, ...fields };
+    rowSources.set(row, { ...rowSources.get(product)!, content: rowSources.get(content) });
+    return row;
+  });
+  return { products: joined, issues };
+}
+
+function validateSplitProductRows(rows: Record<string, ImportRow[]>): ProductImportParseResult {
+  const linked = joinProductContent(rows.Products || [], rows[PRODUCT_CONTENT_SHEET] || []);
+  if (linked.issues.length) return { model: null, models: [], issues: linked.issues };
+  const prototype = Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((section) => [section, rows[section] || []]));
+  prototype.Products = linked.products;
+  const result = validateProductGroups(prototypeRowsToImport(prototype, true), true);
+  const productIssues = productLimitIssue(result.models.length);
+  return productIssues.length ? { model: null, models: [], issues: productIssues } : result;
+}
+
+function validateProductWorkbook(workbook: XLSX.WorkBook): ProductImportParseResult {
+  const { prototype, workbookRefs = false, splitContent = false, issues: structureIssues } = workbookStructure(workbook);
+  if (structureIssues.length) return { model: null, models: [], issues: structureIssues };
+  const rows = prototype
+    ? Object.fromEntries((splitContent ? SPLIT_PRODUCT_SHEETS : PROTOTYPE_IMPORT_SHEETS).map((name) => [name, workbookRows(workbook, name, { ignorePrefilledRef: workbookRefs && name === 'Products' })]))
+    : Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, sheetRows(workbook, sheet)]));
+  const rowIssues = rowLimitIssue('Workbook', Object.values(rows).reduce((count, sheet) => count + sheet.length, 0));
   if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
-  const result = validateProductGroups(grouped);
+  if (splitContent) return validateSplitProductRows(rows);
+  const result = validateProductGroups(prototype ? prototypeRowsToImport(rows, workbookRefs) : rows, workbookRefs);
   const productIssues = productLimitIssue(result.models.length);
   return productIssues.length ? { model: null, models: [], issues: productIssues } : result;
 }
 
 export function parseProductCsv(csv: string): ProductImportParseResult {
   let workbook: XLSX.WorkBook;
-  try { workbook = XLSX.read(csv, { type: 'string', cellDates: false }); } catch { return { model: null, models: [], issues: [{ sheet: 'CSV', row: 1, message: 'The file is not a readable CSV file.' }] }; }
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-  const rows = firstSheet ? XLSX.utils.sheet_to_json<ImportRow>(firstSheet, { defval: '' }) : [];
+  try { workbook = XLSX.read(csv, { type: 'string', cellDates: false, raw: true }); } catch { return { model: null, models: [], issues: [{ sheet: 'CSV', row: 1, message: 'The file is not a readable CSV file.' }] }; }
+  const firstSheet = workbook.SheetNames[0];
+  const columns = importSheetHeaders(workbook, firstSheet, 1, normalizeReadableImportHeader);
+  const headerIssues = csvHeaderIssues(columns);
+  if (headerIssues.length) return { model: null, models: [], issues: headerIssues };
+  const rows = workbookRows(workbook, firstSheet);
   if (!rows.length) return { model: null, models: [], issues: [{ sheet: 'CSV', row: 1, message: 'The CSV file is empty.' }] };
+  rows.forEach((row) => { const source = rowSources.get(row); if (source) source.sheet = 'CSV'; });
   const sections = rows.map((row) => text(row, 'section') || text(row, 'sheet'));
-  if (sections.some((section) => PROTOTYPE_IMPORT_SHEETS.includes(section as typeof PROTOTYPE_IMPORT_SHEETS[number]))) {
-    const prototype = Object.fromEntries(PROTOTYPE_IMPORT_SHEETS.map((section) => [section, [] as ImportRow[]])) as Record<string, ImportRow[]>;
+  const splitContent = sections.includes(PRODUCT_CONTENT_SHEET);
+  const prototypeSheets: readonly string[] = splitContent ? SPLIT_PRODUCT_SHEETS : PROTOTYPE_IMPORT_SHEETS;
+  if (sections.some((section) => prototypeSheets.includes(section))) {
+    if (splitContent && !columns.includes('product_ref')) {
+      const issues = [{ sheet: 'CSV', row: 1, field: 'product_ref', message: 'The split CSV requires a Product Reference column.', fatal: true }];
+      return { model: null, models: [], issues };
+    }
+    const prototype = Object.fromEntries(prototypeSheets.map((section) => [section, [] as ImportRow[]]));
     const issues: ImportIssue[] = [];
     rows.forEach((row, index) => {
       const section = text(row, 'section') || text(row, 'sheet');
-      if (!PROTOTYPE_IMPORT_SHEETS.includes(section as typeof PROTOTYPE_IMPORT_SHEETS[number])) { issues.push({ sheet: 'CSV', row: index + 2, message: `Unknown prototype section: ${section}.` }); return; }
-      const cleaned = { ...row }; delete cleaned.section; delete cleaned.sheet; prototype[section].push(cleaned);
+      if (!prototypeSheets.includes(section)) { issues.push({ sheet: 'CSV', row: index + 2, message: `Unknown prototype section: ${section}.` }); return; }
+      const cleaned = inheritSource({ ...row }, row); delete cleaned.section; delete cleaned.sheet; prototype[section].push(cleaned);
     });
-    const grouped = prototypeRowsToImport(prototype);
-    const parsed = validateProductGroups(grouped);
     const rowIssues = rowLimitIssue('CSV', importRowCount(prototype));
     if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
+    if (splitContent) {
+      const parsed = validateSplitProductRows(prototype);
+      return { ...parsed, issues: [...issues, ...parsed.issues] };
+    }
+    const workbookRefs = columns.includes('product_ref');
+    const grouped = prototypeRowsToImport(prototype, workbookRefs);
+    const parsed = validateProductGroups(grouped, workbookRefs);
     const productIssues = productLimitIssue(parsed.models.length);
     return productIssues.length ? { model: null, models: [], issues: productIssues } : { ...parsed, issues: [...issues, ...parsed.issues] };
   }
@@ -388,7 +734,7 @@ export function parseProductCsv(csv: string): ProductImportParseResult {
     const section = text(row, 'section') || text(row, 'sheet');
     if (!section) { issues.push({ sheet: 'CSV', row: index + 2, message: 'Each CSV row must have a section column containing one of the VOYA import section names.' }); return; }
     if (!IMPORT_SHEETS.includes(section as typeof IMPORT_SHEETS[number])) { issues.push({ sheet: 'CSV', row: index + 2, message: `Unknown section: ${section}.` }); return; }
-    const cleaned = { ...row };
+    const cleaned = inheritSource({ ...row }, row);
     delete cleaned.section; delete cleaned.sheet;
     grouped[section].push(cleaned);
   });
@@ -399,40 +745,113 @@ export function parseProductCsv(csv: string): ProductImportParseResult {
   return productIssues.length ? { model: null, models: [], issues: productIssues } : { ...parsed, issues: [...issues, ...parsed.issues] };
 }
 
-function jsonRows(value: unknown, sheet: string): ImportRow[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((row): row is ImportRow => Boolean(row) && typeof row === 'object' && !Array.isArray(row));
+function isJsonRecord(value: unknown): value is ImportRow {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function jsonPropertyPath(key: string) {
+  return /^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+}
+
+function jsonRowCount(source: ImportRow, sectionNames = jsonSectionNames) {
+  return Object.entries(source).reduce((count, [name, rows]) =>
+    count + (Array.isArray(rows) && sectionNames.has(name) ? rows.length : 0), 0);
+}
+
+function readJsonSections(source: ImportRow, { productIndex, sectionNames = jsonSectionNames }: { productIndex?: number; sectionNames?: Map<string, string> } = {}) {
+  const rows: Record<string, ImportRow[]> = {};
+  const issues: ImportIssue[] = [];
+  const seen = new Set<string>();
+  const productPath = productIndex === undefined ? '' : `products[${productIndex}]`;
+  const correction = 'Use the sample JSON structure. Each section must be an array of row objects; remove empty entries or replace them with complete objects.';
+
+  for (const [name, value] of Object.entries(source)) {
+    if (name === 'README') continue;
+    const section = sectionNames.get(name);
+    if (!section) {
+      issues.push({ sheet: 'JSON', row: 1, field: name, message: `Unknown JSON section: ${name}.`, correction: 'Use the exact section names from the sample JSON.', fatal: true });
+      continue;
+    }
+    const sectionPath = productPath ? productPath + jsonPropertyPath(name) : name;
+    if (seen.has(section)) {
+      issues.push({ sheet: section, row: 1, path: sectionPath, message: `Duplicate JSON section: ${name}.`, correction: 'Keep one key for this section and combine its rows under that key.', fatal: true });
+      continue;
+    }
+    seen.add(section);
+    if (!Array.isArray(value)) {
+      issues.push({ sheet: section, row: 1, path: sectionPath, message: `${name} must be an array of row objects.`, correction, fatal: true });
+      continue;
+    }
+
+    rows[section] = value.flatMap((rawRow, index) => {
+      const path = `${sectionPath}[${index}]`;
+      if (!isJsonRecord(rawRow)) {
+        issues.push({ sheet: section, row: index + 1, path, message: `${name}[${index}] must be a row object.`, correction, value: JSON.stringify(rawRow), fatal: true });
+        return [];
+      }
+      const jsonFieldNames = new Map<string, string>();
+      const values = new Map<string, unknown>();
+      for (const [key, value] of Object.entries(rawRow)) {
+        const canonical = normalizeReadableImportHeader(key);
+        const field = importHeaderLabel(canonical) === key ? canonical : key;
+        if (values.has(field)) {
+          issues.push({ sheet: section, row: index + 1, field, path: path + jsonPropertyPath(key), message: `Duplicate JSON field: ${key}.`, correction: 'Keep one key for this field.', fatal: true });
+          continue;
+        }
+        values.set(field, value);
+        jsonFieldNames.set(field, key);
+      }
+      const row = Object.fromEntries(values);
+      rowSources.set(row, { sheet: section, row: index + 1, columns: [], path, jsonFieldNames });
+      return [row];
+    });
+  }
+  return { rows, issues };
+}
 export function parseProductJson(inputText: string): ProductImportParseResult {
   let parsed: unknown;
-  try { parsed = JSON.parse(inputText); } catch { return { model: null, models: [], issues: [{ sheet: 'JSON', row: 1, message: 'The file is not valid JSON.' }] }; }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { model: null, models: [], issues: [{ sheet: 'JSON', row: 1, message: 'The JSON root must be an object containing the import sections.' }] };
-  const source = parsed as Record<string, unknown>;
-  if (Array.isArray(source.products)) {
-    const dataRows = source.products.reduce((sum, product) => {
-      if (!product || typeof product !== 'object' || Array.isArray(product)) return sum;
-      const item = product as Record<string, unknown>;
-      return sum + IMPORT_SHEETS.reduce((count, sheet) => count + jsonRows(item[sheet], sheet).length, 0);
-    }, 0);
-    const rowIssues = rowLimitIssue('JSON', dataRows);
-    if (rowIssues.length) return { model: null, models: [], issues: rowIssues };
-    const models: ImportWorkbookModel[] = [];
-    const issues: ImportIssue[] = [];
-    source.products.forEach((product, index) => {
-      if (!product || typeof product !== 'object' || Array.isArray(product)) { issues.push({ sheet: 'JSON', row: index + 1, message: 'Each products entry must be a product import object.', fatal: false }); return; }
-      const item = product as Record<string, unknown>;
-      const parsedProduct = validateImportRows(Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, jsonRows(item[sheet], sheet)])));
-      if (parsedProduct.model) models.push(parsedProduct.model);
-      issues.push(...parsedProduct.issues.map((issue) => ({ ...issue, productKey: text((jsonRows(item.Basic_Info, 'Basic_Info')[0] || {}), 'product_key'), fatal: false })));
+  try { parsed = JSON.parse(inputText); } catch { return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'The file is not valid JSON.'}]}; }
+  if(!isJsonRecord(parsed)) return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'The JSON root must be an object containing the import sections.'}]};
+  const source = parsed;
+  if('products' in source) {
+    if(!Array.isArray(source.products)) return {model:null,models:[],issues:[{sheet:'JSON',row:1,message:'products must be an array of product import objects.',fatal:true}]};
+    const limits=[...productLimitIssue(source.products.length),...rowLimitIssue('JSON',source.products.reduce((sum, product) => sum + (isJsonRecord(product) ? jsonRowCount(product) : 0), 0))];
+    if(limits.length) return {model:null,models:[],issues:limits};
+    const models:ImportWorkbookModel[]=[],issues:ImportIssue[]=[];
+    source.products.forEach((product,index) => {
+      if(!isJsonRecord(product)) { issues.push({sheet:'JSON',row:index+1,message:'Each products entry must be a product import object.',correction:'Replace this entry with a product object from the sample JSON.',fatal:false});return; }
+      const { rows, issues: shape } = readJsonSections(product, { productIndex: index });
+      const productKey = text(rows.Basic_Info?.[0] ?? {}, 'product_key');
+      if (shape.length) {
+        issues.push(...shape.map((issue) => ({ ...issue, productKey, fatal: false })));
+        return;
+      }
+      const result = validateImportRows(rows);
+      if (result.model) models.push(result.model);
+      issues.push(...result.issues.map((issue) => ({ ...issue, productKey, fatal: false })));
     });
-    if (!models.length && issues.length) issues.push({ sheet: 'JSON', row: 1, message: 'No product entries passed validation.' });
-    const productIssues = productLimitIssue(models.length);
-    return productIssues.length ? { model: null, models: [], issues: productIssues } : { model: models.length === 1 ? models[0] : null, models, issues };
+    const keys = models.map(model => text(model.basic,'product_key').toUpperCase());
+    const duplicateKeys = new Set(keys.filter((key,index) => key && keys.indexOf(key) !== index));
+    if (duplicateKeys.size) {
+      const duplicateIssues = models.flatMap((model,index) => duplicateKeys.has(keys[index]) ? [locatedIssue({
+        sheet:'Basic_Info',row:1,field:'product_key',productKey:keys[index],value:text(model.basic,'product_key'),rowData:model.basic,fatal:true,
+        message:`Repeated product_key ${keys[index]} identifies more than one product in this JSON file.`,
+        correction:'Give each product a unique product_key and update its linked rows, or remove the repeated product.',
+      })] : []);
+      return {model:null,models:[],issues:[...issues,...duplicateIssues]};
+    }
+    const duplicates=duplicateContentIssues(models.map(model=>model.basic));
+    if(duplicates.length) return {model:null,models:[],issues:[...issues,...duplicates]};
+    if(!models.length)issues.push({sheet:'JSON',row:1,message:'No product entries passed validation.',fatal:true});
+    return {model:models.length===1?models[0]:null,models,issues};
   }
-  const rows = Object.fromEntries(IMPORT_SHEETS.map((sheet) => [sheet, jsonRows(source[sheet], sheet)]));
-  const rowIssues = rowLimitIssue('JSON', importRowCount(rows));
-  return rowIssues.length ? { model: null, models: [], issues: rowIssues } : validateProductGroups(rows);
+  const splitContent = 'Products' in source || PRODUCT_CONTENT_SHEET in source;
+  const sectionNames = splitContent ? splitJsonSectionNames : jsonSectionNames;
+  const limits = rowLimitIssue('JSON', jsonRowCount(source, sectionNames));
+  if (limits.length) return { model: null, models: [], issues: limits };
+  const { rows, issues } = readJsonSections(source, { sectionNames });
+  if (issues.length) return { model: null, models: [], issues };
+  return splitContent ? validateSplitProductRows(rows) : validateProductGroups(rows);
 }
 
 export function normalizeImportRow(row: ImportRow) {
@@ -440,3 +859,38 @@ export function normalizeImportRow(row: ImportRow) {
 }
 
 export { bool, list, number, text };
+
+export function serverImportIssues(details: unknown[], models: ImportWorkbookModel[], rateRows: RateUpdateImportRow[] = []): ImportIssue[] {
+  if(rateRows.length) return details.flatMap((entry:any) => {
+    const nested=Array.isArray(entry.issues)?entry.issues:[entry];
+    return nested.flatMap((detail:any) => {
+      const issue=typeof detail==='object' && detail?detail:{message:String(detail)};
+      const product=String(issue.productCode || entry.productCode || '').toUpperCase(), option=String(issue.optionCode || entry.optionCode || '').toUpperCase();
+      const logical=Number(issue.row || entry.row)-2;
+      const matched=rateRows.filter((row,index)=> (!product || row.productCode.toUpperCase()===product) && (!option || row.optionCode.toUpperCase()===option) && (product || option || index===logical));
+      return matched.map(row=>{
+        const source=rateOriginalRows.get(row) || row as unknown as ImportRow;
+        const field=rateFields[issue.field] || issue.field || 'option_code';
+        return locatedIssue({sheet:'Rates',row:logical+2,productKey:row.productCode,message:issue.message || 'Rate validation failed.',field,value:String(source[field] ?? ''),correction:issue.correction || 'Check the highlighted rate row, correct its product/option codes and prices, then validate again.',rowData:source,fatal:true});
+      });
+    });
+  });
+  const rowsFor = (model: ImportWorkbookModel, section: string): ImportRow[] => ({ Basic_Info: [model.basic], Experience: [model.experience], Options: model.options, Ticket_Types: model.ticketTypes, Rate_Plans: model.ratePlans, Availability: model.availability, Media: model.media, Booking_Questions: model.bookingQuestions, Fulfilment: [model.fulfilment] }[section] || []);
+  return details.flatMap((entry: any) => {
+    const model = (entry.productIndex ? models[entry.productIndex - 1] : undefined) || models.find((item) => text(item.basic, 'product_key').toUpperCase() === String(entry.productKey || '').toUpperCase()) || models[0];
+    const nested = Array.isArray(entry.issues) ? entry.issues : [entry];
+    return nested.map((detail: any) => {
+      const issue = typeof detail === 'object' && detail ? detail : { message: String(detail) };
+      const section = issue.section || issue.sheet || (entry.optionCode ? 'Rates' : 'Basic_Info');
+      const row = issue.row || entry.row || 3;
+      return locatedIssue({ ...issue, sheet: section, row, productKey: entry.productKey || entry.productCode, message: issue.message || String(entry.issues || 'Validation failed.'), rowData: model ? rowsFor(model, section)[row - 3] : undefined });
+    });
+  });
+}
+
+export function importErrorsCsv(issues: ImportIssue[]): string {
+  const rowFields = [...new Set(issues.flatMap((issue) => Object.keys(issue.rowData || {})))];
+  const columns = [...new Set(['sheet', 'row', 'cell', 'field', 'product_key', 'value', 'message', 'correction', 'path', ...rowFields])];
+  const quote = (value: unknown) => { const text = String(value ?? ''); return `"${(/^[\s\u0000-\u001f]*[=+@-]/.test(text) ? "'" : '') + text.replaceAll('"', '""')}"`; };
+  return [columns.map(quote).join(','), ...issues.map((issue) => columns.map((column) => quote(column === 'product_key' ? issue.productKey || issue.rowData?.product_key || issue.rowData?.product_ref || issue.rowData?.product_code : column in issue ? (issue as unknown as ImportRow)[column] : issue.rowData?.[column])).join(','))].join('\r\n');
+}

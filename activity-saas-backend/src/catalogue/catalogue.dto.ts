@@ -1,7 +1,8 @@
 import { BookingMode, BookingQuestionType, CapacityUnit, ChargeType, EvidenceMatchMode, FulfilmentEvidenceKind, FulfilmentMode, MeetingModel, MediaKind, OperatingModel, PricingUnit, ProductRevisionStatus, ProductType, SupplierCommercialModel, TravellerType } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { canonicalDuration, DURATION_UNITS, MONEY_AMOUNT_PATTERN, MONEY_AMOUNT_GUIDANCE } from '../common/product-import-contract';
 import { OmitType, PartialType } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, Matches, Max, Min, MinLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Matches, Max, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 
 export class ProductFulfilmentPolicyDto {
   @IsOptional() @IsEnum(FulfilmentMode) mode?: FulfilmentMode;
@@ -53,7 +54,7 @@ export class ProductRevisionDto {
   @IsString() countryName!: string;
   @IsString() stateName!: string;
   @IsOptional() @IsString() durationValue?: string;
-  @IsOptional() @IsString() durationUnit?: string;
+  @IsOptional() @Transform(({ value }) => canonicalDuration(value)) @IsIn([...DURATION_UNITS, '']) durationUnit?: string;
   @IsOptional() @IsString() guideIncluded?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) guideLanguages?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) included?: string[];
@@ -109,7 +110,7 @@ export class CreateProductDraftDto {
   @IsOptional() @IsEnum(MeetingModel) meetingModel?: MeetingModel;
   @IsOptional() @IsString() meetingPoint?: string;
   @IsOptional() @IsString() durationValue?: string;
-  @IsOptional() @IsString() durationUnit?: string;
+  @IsOptional() @Transform(({ value }) => canonicalDuration(value)) @IsIn([...DURATION_UNITS, '']) durationUnit?: string;
   @IsOptional() @IsString() guideIncluded?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) guideLanguages?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) included?: string[];
@@ -140,7 +141,7 @@ export class UpdateProductCurrencyDto {
  * canonical catalogue APIs, while this DTO still rejects unknown top-level
  * sections through the global ValidationPipe.
  */
-const MONEY = /^\d+(\.\d{1,4})?$/;
+const MONEY = MONEY_AMOUNT_PATTERN;
 
 export class ImportProductJsonDto {
   @IsOptional() @IsArray() @IsString({ each: true }) README?: string[];
@@ -163,21 +164,23 @@ export class ImportProductBatchDto {
 export class VendorBulkRateUpdateRowDto {
   @IsString() productCode!: string;
   @IsString() optionCode!: string;
-  @IsDateString() validFrom!: string;
-  @IsDateString() validTo!: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) @IsDateString({ strict: true }) validFrom!: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) @IsDateString({ strict: true }) validTo!: string;
   @IsOptional() @IsEnum(PricingUnit) pricingUnit?: PricingUnit;
   @IsOptional() @IsString() currency?: string;
   @IsOptional() @IsEnum(BookingMode) bookingMode?: BookingMode;
   @IsOptional() @IsEnum(SupplierCommercialModel) supplierModel?: SupplierCommercialModel;
-  @IsOptional() @IsString() @Matches(MONEY) adultSellInr?: string;
-  @IsOptional() @IsString() @Matches(MONEY) childSellInr?: string;
-  @IsOptional() @IsString() @Matches(MONEY) seniorSellInr?: string;
-  @IsOptional() @IsString() @Matches(MONEY) baseSellInr?: string;
-  @IsOptional() @IsString() @Matches(MONEY) mrpInr?: string;
-  @IsOptional() @IsString() @Matches(MONEY) supplierBaseAmount?: string;
+  @IsOptional() @IsString() @Matches(MONEY, {message: MONEY_AMOUNT_GUIDANCE}) adultSellInr?: string;
+  @IsOptional() @IsString() @Matches(MONEY, {message: MONEY_AMOUNT_GUIDANCE}) childSellInr?: string;
+  @IsOptional() @IsString() @Matches(MONEY, {message: MONEY_AMOUNT_GUIDANCE}) seniorSellInr?: string;
+  @IsOptional() @IsString() @Matches(MONEY, {message: MONEY_AMOUNT_GUIDANCE}) baseSellInr?: string;
+  @IsOptional() @IsString() @Matches(MONEY, {message: MONEY_AMOUNT_GUIDANCE}) mrpInr?: string;
+  @IsOptional() @IsString() @Matches(MONEY, {message: MONEY_AMOUNT_GUIDANCE}) supplierBaseAmount?: string;
 }
 
 export class VendorBulkRateUpdateDto {
+  /** Reuse for response-loss retries; choose a new UUID for an intentional new submission. */
+  @IsOptional() @IsUUID() submissionId?: string;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => VendorBulkRateUpdateRowDto)
   rows!: VendorBulkRateUpdateRowDto[];
 }
@@ -200,6 +203,7 @@ export class BookingQuestionDto {
 export class UpdateBookingQuestionDto extends PartialType(BookingQuestionDto) {}
 
 export class ProductQueryDto {
+  @IsOptional() @IsString() outletId?: string;
   @IsOptional() @IsEnum(ProductRevisionStatus) revisionStatus?: ProductRevisionStatus;
   @IsOptional() @IsString() search?: string;
 }
@@ -207,6 +211,7 @@ export class ProductQueryDto {
 export type ListingStatusFilter = 'LIVE' | 'REVIEW' | 'DRAFT' | 'SUSPENDED' | 'ARCHIVED';
 
 export class ProductListingQueryDto {
+  @IsOptional() @IsString() outletId?: string;
   @IsOptional() @IsString() search?: string;
   @IsOptional() @IsEnum(['LIVE', 'REVIEW', 'DRAFT', 'SUSPENDED', 'ARCHIVED'] as const) status?: ListingStatusFilter;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
@@ -326,7 +331,13 @@ export type VisitorVerificationMode = typeof visitorVerificationModes[number];
 
 export class ActivityPriceOptionDto {
   @IsString() variantId!: string;
-  @IsEnum(PricingUnit) pricingUnit!: PricingUnit;
+  /** Explicit existing offer; ownership and contract protection are checked server-side. */
+  @IsOptional() @IsString() ratePlanId?: string;
+  /** PATCH merges only supplied fields against each existing date segment. */
+  @IsOptional() @IsIn(['PATCH']) updateMode?: 'PATCH';
+  @ValidateIf(option => option.updateMode !== 'PATCH' || option.pricingUnit !== undefined) @IsEnum(PricingUnit) pricingUnit!: PricingUnit;
+  @IsOptional() @IsArray() @IsEnum(TravellerType, { each: true }) removeTravellerTypes?: TravellerType[];
+  @IsOptional() @IsArray() @IsEnum(TravellerType, { each: true }) removeVisitorTypes?: TravellerType[];
   @IsOptional() @IsString() currency?: string;
   @IsOptional() @IsEnum(SupplierCommercialModel) supplierModel?: SupplierCommercialModel;
   @IsOptional() @IsEnum(BookingMode) bookingMode?: BookingMode;

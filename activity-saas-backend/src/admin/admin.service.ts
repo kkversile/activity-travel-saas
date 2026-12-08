@@ -1,7 +1,8 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorVerificationStatus } from '@prisma/client';
+import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
 import { OutboxService } from '../outbox/outbox.service';
@@ -11,8 +12,12 @@ import { ChannelMappingService } from '../distribution/channel-mapping.service';
 import { ChannelDistributionReadinessService } from '../distribution/channel-distribution-readiness.service';
 import { defaultVisitorPricingSettings, normalizeVisitorPricingSettings, VISITOR_PRICING_SETTINGS_KEY, VisitorPricingSettings } from '../common/visitor-pricing-settings';
 import { ACTIVITY_CONTENT_SETTINGS_KEY, ActivityContentSettings, defaultActivityContentSettings, normalizeActivityContentSettings } from '../common/activity-content-settings';
+import { VENDOR_VERIFICATION_SETTINGS_KEY, VendorVerificationSettings, defaultVendorVerificationSettings, normalizeVendorVerificationSettings } from '../common/mobile-verification-settings';
 import { PublicEntity, allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor-metrics';
+import { assertVendorOnboardingDocumentsApproved } from './vendor-onboarding-approval';
+import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
+import { DEFAULT_REGISTRATION_OFFER_TYPES, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -26,7 +31,25 @@ const defaultAgentTiers = [
 
 @Injectable()
 export class AdminService {
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService) {}
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService) {}
+
+  appearance() { return readPlatformTheme(this.prisma); }
+
+  async updateAppearance(actor: AuthUser, theme: PlatformTheme, colors?: Partial<PlatformThemeColors>) {
+    this.assertSuperAdmin(actor);
+    if (!PLATFORM_THEMES.includes(theme)) throw new BadRequestException('Unknown theme');
+    const safeColors = normalizePlatformThemeColors(theme, colors);
+    return this.prisma.$transaction(async (tx) => {
+      // Nullable tenantId is not unique in PostgreSQL; serialize global creation.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(724091)::text`;
+      const before = await tx.globalSetting.findFirst({ where: { tenantId: null, key: PLATFORM_THEME_KEY } });
+      const saved = before
+        ? await tx.globalSetting.update({ where: { id: before.id }, data: { value: { theme, colors: safeColors }, adminId: actor.sub } })
+        : await tx.globalSetting.create({ data: { tenantId: null, key: PLATFORM_THEME_KEY, value: { theme, colors: safeColors }, adminId: actor.sub } });
+      await this.audit.write(tx, { actor, action: 'PLATFORM_THEME_UPDATED', entityType: 'GlobalSetting', entityId: saved.id, beforeState: { theme: normalizePlatformTheme(before?.value), colors: normalizePlatformThemeColors(normalizePlatformTheme(before?.value), (before?.value as any)?.colors) }, afterState: { theme, colors: safeColors } });
+      return { theme, colors: safeColors, updatedAt: saved.updatedAt };
+    });
+  }
 
   private assertSuperAdmin(actor: AuthUser) {
     if (actor.role !== UserRole.SUPER_ADMIN)
@@ -76,6 +99,48 @@ export class AdminService {
     return { ...normalizeVisitorPricingSettings(setting?.value || defaultVisitorPricingSettings), updatedAt: setting?.updatedAt || null, updatedById: setting?.adminId || null };
   }
 
+  async registrationOfferTypes() {
+    const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true, updatedAt: true } });
+    return { items: normalizeRegistrationOfferTypes(setting?.value ?? DEFAULT_REGISTRATION_OFFER_TYPES), updatedAt: setting?.updatedAt || null };
+  }
+
+  private async changeRegistrationOfferTypes(actor: AuthUser, action: string, mutate: (items: RegistrationOfferType[]) => RegistrationOfferType[]) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(1836020834, 1)`;
+      const currentSetting = await tx.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { id: true, value: true } });
+      const before = normalizeRegistrationOfferTypes(currentSetting?.value ?? DEFAULT_REGISTRATION_OFFER_TYPES);
+      const after = normalizeRegistrationOfferTypes(mutate(before));
+      const duplicateLabel = after.find((item, index) => after.findIndex((other) => other.label.toLocaleLowerCase() === item.label.toLocaleLowerCase()) !== index);
+      if (duplicateLabel) throw new ConflictException('An offer type with this name already exists');
+      const saved = currentSetting
+        ? await tx.globalSetting.update({ where: { id: currentSetting.id }, data: { value: after as Prisma.InputJsonValue, adminId: actor.sub }, select: { id: true, updatedAt: true } })
+        : await tx.globalSetting.create({ data: { tenantId: null, adminId: actor.sub, key: REGISTRATION_OFFER_TYPES_SETTING_KEY, value: after as Prisma.InputJsonValue }, select: { id: true, updatedAt: true } });
+      await this.audit.write(tx, { actor, action, entityType: 'GlobalSetting', entityId: saved.id, beforeState: before, afterState: after });
+      return { items: after, updatedAt: saved.updatedAt };
+    });
+  }
+
+  createRegistrationOfferType(actor: AuthUser, input: { label: string; status?: boolean; sortOrder?: number }) {
+    const label = input.label.trim();
+    if (label.length < 2 || label.length > 80) throw new BadRequestException('Offer type name must be between 2 and 80 characters');
+    return this.changeRegistrationOfferTypes(actor, 'REGISTRATION_OFFER_TYPE_CREATED', (items) => [...items, { id: randomUUID(), label, status: input.status ?? true, sortOrder: input.sortOrder ?? (Math.max(0, ...items.map((item) => item.sortOrder)) + 10) }]);
+  }
+
+  updateRegistrationOfferType(actor: AuthUser, id: string, input: { label?: string; status?: boolean; sortOrder?: number }) {
+    if (input.label !== undefined && (input.label.trim().length < 2 || input.label.trim().length > 80)) throw new BadRequestException('Offer type name must be between 2 and 80 characters');
+    return this.changeRegistrationOfferTypes(actor, 'REGISTRATION_OFFER_TYPE_UPDATED', (items) => {
+      if (!items.some((item) => item.id === id)) throw new NotFoundException('Registration offer type not found');
+      return items.map((item) => item.id === id ? { ...item, ...(input.label !== undefined ? { label: input.label.trim() } : {}), ...(input.status !== undefined ? { status: input.status } : {}), ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}) } : item);
+    });
+  }
+
+  deleteRegistrationOfferType(actor: AuthUser, id: string) {
+    return this.changeRegistrationOfferTypes(actor, 'REGISTRATION_OFFER_TYPE_DELETED', (items) => {
+      if (!items.some((item) => item.id === id)) throw new NotFoundException('Registration offer type not found');
+      return items.filter((item) => item.id !== id);
+    });
+  }
+
   async updateVisitorPricingSettings(actor: AuthUser, input: Partial<VisitorPricingSettings>) {
     const before = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: VISITOR_PRICING_SETTINGS_KEY }, select: { id: true, value: true } });
     const next = normalizeVisitorPricingSettings({ ...normalizeVisitorPricingSettings(before?.value), ...input });
@@ -87,6 +152,24 @@ export class AdminService {
       return saved;
     });
     return { ...normalizeVisitorPricingSettings(setting.value), updatedAt: setting.updatedAt, updatedById: setting.adminId };
+  }
+
+  async vendorVerificationSettings() {
+    const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: VENDOR_VERIFICATION_SETTINGS_KEY }, select: { value: true, updatedAt: true, adminId: true } });
+    return { ...normalizeVendorVerificationSettings(setting?.value || defaultVendorVerificationSettings), updatedAt: setting?.updatedAt || null, updatedById: setting?.adminId || null };
+  }
+
+  async updateVendorVerificationSettings(actor: AuthUser, input: Partial<VendorVerificationSettings>) {
+    const before = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: VENDOR_VERIFICATION_SETTINGS_KEY }, select: { id: true, value: true } });
+    const next = normalizeVendorVerificationSettings({ ...normalizeVendorVerificationSettings(before?.value), ...input });
+    const setting = await this.prisma.$transaction(async (tx) => {
+      const saved = before
+        ? await tx.globalSetting.update({ where: { id: before.id }, data: { value: next, adminId: actor.sub }, select: { value: true, updatedAt: true, adminId: true } })
+        : await tx.globalSetting.create({ data: { tenantId: null, adminId: actor.sub, key: VENDOR_VERIFICATION_SETTINGS_KEY, value: next }, select: { value: true, updatedAt: true, adminId: true } });
+      await this.audit.write(tx, { actor, action: 'VENDOR_VERIFICATION_SETTINGS_UPDATED', entityType: 'GlobalSetting', entityId: before?.id || VENDOR_VERIFICATION_SETTINGS_KEY, beforeState: normalizeVendorVerificationSettings(before?.value), afterState: next });
+      return saved;
+    });
+    return { ...normalizeVendorVerificationSettings(setting.value), updatedAt: setting.updatedAt, updatedById: setting.adminId };
   }
 
   async activityContentSettings() {
@@ -247,6 +330,7 @@ export class AdminService {
     const slugBase = vendorName.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'vendor';
     const created = await this.prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.create({ data: { name: vendorName, slug: `${slugBase}-${Date.now().toString(36)}`, kind: TenantKind.VENDOR } });
+      await tx.vendorOutlet.create({ data: { tenantId: tenant.id, outletCode: 'MAIN', name: vendorName, isDefault: true } });
       await ensurePublicIdentifier(tx, PublicEntity.VENDOR, tenant.id, await allocatePublicCode(tx, PublicEntity.VENDOR, 'SUP-', 4));
       const user = await tx.user.create({ data: { tenantId: tenant.id, email, passwordHash, fullName: ownerName, role: UserRole.VENDOR, organizationRole: 'OWNER', active: true, mustChangePassword: true }, select: { id: true, email: true, fullName: true, role: true, tenantId: true, active: true } });
       await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
@@ -309,11 +393,11 @@ export class AdminService {
     if (!reason || reason.length < 5 || reason.length > 500) throw new ConflictException('Provide a reason between 5 and 500 characters.');
     const next = { tiers: tiers.map((tier: any) => ({ name: String(tier.name).trim(), threshold: String(tier.threshold || '').trim(), commissionPercent: Number(tier.commissionPercent), creditLimit: Number(tier.creditLimit), creditDays: Number(tier.creditDays) })) };
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('agent-tier-defaults'))`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('agent-tier-defaults'))::text AS locked`;
       const pending = await tx.globalSetting.findFirst({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, select: { id: true } });
       if (pending) throw new ConflictException('Agent tier defaults already have a pending approval.');
       const request = await tx.globalSetting.create({ data: { key: AGENT_TIERS_PENDING_SETTING_KEY, value: { ...next, reason }, adminId: actor.sub } });
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
       const publicCode = await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
       await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, `AGENT_TIER_DEFAULTS:${request.id}`, publicCode);
       await this.audit.write(tx, { actor, action: 'AGENT_TIER_DEFAULTS_REQUESTED', entityType: 'GlobalSetting', entityId: request.id, reason, afterState: { ...next, status: 'PENDING' } });
@@ -371,7 +455,7 @@ export class AdminService {
       const pending = await tx.agentCommercialChangeRequest.findFirst({ where: { tenantId, status: AgentCommercialChangeStatus.PENDING }, select: { id: true } });
       if (pending) throw new ConflictException('An agent commercial change is already awaiting approval.');
       const request = await tx.agentCommercialChangeRequest.create({ data: { tenantId, proposedConfiguration: data, requestReason: reason, createdById: actor.sub } });
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
       const publicCode = await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
       await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, `AGENT_COMMERCIAL:${request.id}`, publicCode);
       await this.audit.write(tx, { actor, tenantId, action: 'AGENT_COMMERCIAL_CHANGE_REQUESTED', entityType: 'AgentCommercialChangeRequest', entityId: request.id, reason, afterState: { proposedConfiguration: data, status: request.status } });
@@ -421,7 +505,7 @@ export class AdminService {
     if (!tenant) throw new NotFoundException('Travel Agent tenant not found');
     return this.prisma.$transaction(async (tx) => {
       const request = await tx.agentWalletCreditApprovalRequest.create({ data: { agentTenantId: tenantId, amount, paymentMethod: normalizedPaymentMethod, reference: reference?.trim() || null, reason: reason.trim(), requestedById: actor.sub } });
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
       const publicCode = await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
       await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, `AGENT_WALLET_CREDIT:${request.id}`, publicCode);
       await this.audit.write(tx, { actor, tenantId, action: 'AGENT_WALLET_CREDIT_REQUESTED', entityType: 'AgentWalletCreditApprovalRequest', entityId: request.id, reason: reason.trim(), afterState: { amount, paymentMethod: normalizedPaymentMethod, reference: request.reference, status: request.status } });
@@ -491,10 +575,10 @@ export class AdminService {
     const channel = await this.prisma.distributionChannel.upsert({ where: { code: 'VOYA_AGENT' }, update: { active: true, type: 'INTERNAL_MARKETPLACE' }, create: { code: 'VOYA_AGENT', name: 'Voya Travel Agent Marketplace', type: 'INTERNAL_MARKETPLACE' } });
     const plan = await this.prisma.ratePlan.findUnique({ where: { id: ratePlanId }, include: { variant: { include: { product: true } } } });
     if (!plan) throw new NotFoundException('Rate plan not found');
-    const productCurrent = await this.prisma.productChannelMapping.findUnique({ where: { channelId_productId: { channelId: channel.id, productId: plan.variant.product.id } }, select: { version: true } });
-    await this.distributionMappings.product(actor, { channelId: channel.id, productId: plan.variant.product.id, externalProductCode: plan.variant.product.productCode, status: 'ACTIVE' as any, ...(productCurrent ? { expectedVersion: productCurrent.version } : {}) });
-    const variantCurrent = await this.prisma.variantChannelMapping.findUnique({ where: { channelId_variantId: { channelId: channel.id, variantId: plan.variant.id } }, select: { version: true } });
-    await this.distributionMappings.variant(actor, { channelId: channel.id, variantId: plan.variant.id, externalVariantCode: plan.variant.variantCode, status: 'ACTIVE' as any, ...(variantCurrent ? { expectedVersion: variantCurrent.version } : {}) });
+    const productCurrent = await this.prisma.productChannelMapping.findUnique({ where: { channelId_productId: { channelId: channel.id, productId: plan.variant.product.id } }, select: { version: true, externalProductCode: true } });
+    await this.distributionMappings.product(actor, { channelId: channel.id, productId: plan.variant.product.id, externalProductCode: productCurrent?.externalProductCode ?? plan.variant.product.productCode, status: 'ACTIVE' as any, ...(productCurrent ? { expectedVersion: productCurrent.version } : {}) });
+    const variantCurrent = await this.prisma.variantChannelMapping.findUnique({ where: { channelId_variantId: { channelId: channel.id, variantId: plan.variant.id } }, select: { version: true, externalVariantCode: true } });
+    await this.distributionMappings.variant(actor, { channelId: channel.id, variantId: plan.variant.id, externalVariantCode: variantCurrent?.externalVariantCode ?? plan.variant.variantCode, status: 'ACTIVE' as any, ...(variantCurrent ? { expectedVersion: variantCurrent.version } : {}) });
     const current = await this.prisma.ratePlanChannelMapping.findUnique({ where: { ratePlanId_channelId: { ratePlanId, channelId: channel.id } } });
     const mapping = await this.distributionMappings.rate(actor, { channelId: channel.id, ratePlanId, externalRatePlanCode: current?.externalRatePlanCode || plan.ratePlanCode, status: enabled ? 'ACTIVE' as any : 'DISABLED' as any, ...(current ? { expectedVersion: current.version } : {}) });
     return { ...mapping, enabled: mapping.status === 'ACTIVE' };
@@ -562,7 +646,7 @@ export class AdminService {
     ].sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
     if (!(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
       const itemsWithCodes = await Promise.all(items.map(async (item) => {
         const identifierId = `${item.type}:${item.id}`;
         const existing = await tx.publicIdentifier.findUnique({ where: { entityType_entityId: { entityType: PublicEntity.APPROVAL, entityId: identifierId } }, select: { publicCode: true } });
@@ -913,17 +997,33 @@ export class AdminService {
   }
 
   async verification(actor: AuthUser, tenantId: string, status: VendorVerificationStatus, reason?: string) {
-    if (status !== VendorVerificationStatus.VERIFIED && status !== VendorVerificationStatus.SUSPENDED) throw new ConflictException('Only VERIFIED or SUSPENDED vendor verification actions are allowed');
+    if (status !== VendorVerificationStatus.VERIFIED && status !== VendorVerificationStatus.SUSPENDED && status !== VendorVerificationStatus.PENDING) throw new ConflictException('Only PENDING, VERIFIED or SUSPENDED vendor verification actions are allowed');
     if (status === VendorVerificationStatus.SUSPENDED && !reason?.trim()) throw new ConflictException('A reason is required when suspending a vendor');
     const before = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { id: true, verificationStatus: true } });
     if (!before) throw new NotFoundException('Vendor profile not found');
-    await this.prisma.$transaction(async (tx) => { const after = await tx.vendorProfile.update({ where: { tenantId }, data: { verificationStatus: status } }); await this.audit.write(tx, { actor, tenantId, action: status === VendorVerificationStatus.VERIFIED ? 'VENDOR_VERIFIED' : 'VENDOR_SUSPENDED', entityType: 'VendorProfile', entityId: after.id, reason, beforeState: before, afterState: { verificationStatus: status } }); await this.outbox.enqueue(tx, { tenantId, eventType: status === VendorVerificationStatus.VERIFIED ? 'VENDOR_VERIFIED' : 'VENDOR_SUSPENDED', aggregateType: 'VendorProfile', aggregateId: after.id, payload: { status, reason: reason?.trim() || null } }); });
+    if (status === VendorVerificationStatus.PENDING && before.verificationStatus !== VendorVerificationStatus.VERIFIED) throw new ConflictException('Only a verified vendor can be returned to pending verification');
+    await this.prisma.$transaction(async (tx) => {
+      if (status === VendorVerificationStatus.VERIFIED) await assertVendorOnboardingDocumentsApproved(tx, tenantId);
+      const after = await tx.vendorProfile.update({ where: { tenantId }, data: { verificationStatus: status } });
+      const action = status === VendorVerificationStatus.VERIFIED ? 'VENDOR_VERIFIED' : status === VendorVerificationStatus.SUSPENDED ? 'VENDOR_SUSPENDED' : 'VENDOR_UNVERIFIED';
+      await this.audit.write(tx, { actor, tenantId, action, entityType: 'VendorProfile', entityId: after.id, reason, beforeState: before, afterState: { verificationStatus: status } });
+      await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'VendorProfile', aggregateId: after.id, payload: { status, reason: reason?.trim() || null } });
+      if (status === VendorVerificationStatus.PENDING) {
+        const app = await tx.vendorOnboardingApplication.findFirst({ where: { tenantId, status: VendorOnboardingStatus.APPROVED }, select: { id: true, status: true } });
+        if (app) {
+          const reviewReason = reason?.trim() || 'Admin requested reverification';
+          await tx.vendorOnboardingApplication.update({ where: { id: app.id }, data: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reviewedAt: new Date(), reviewedById: actor.sub, reviewReason } });
+          await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', entityType: 'VendorOnboardingApplication', entityId: app.id, reason: reviewReason, beforeState: { status: app.status }, afterState: { status: VendorOnboardingStatus.CHANGES_REQUESTED } });
+          await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', aggregateType: 'VendorOnboardingApplication', aggregateId: app.id, payload: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reason: reviewReason } });
+        }
+      }
+    });
     return this.vendor(tenantId);
   }
   async document(actor: AuthUser, tenantId: string, versionId: string, status: DocumentReviewStatus, reason?: string) {
     if (!new Set<DocumentReviewStatus>([DocumentReviewStatus.VERIFIED, DocumentReviewStatus.REJECTED, DocumentReviewStatus.EXPIRED]).has(status)) throw new ConflictException('Invalid document review status');
     if (new Set<DocumentReviewStatus>([DocumentReviewStatus.REJECTED, DocumentReviewStatus.EXPIRED]).has(status) && !reason?.trim()) throw new ConflictException('A reason is required for a negative document decision');
-    await this.prisma.$transaction(async (tx) => {
+    const requestCorrections = await this.prisma.$transaction(async (tx) => {
       const version = await tx.vendorDocumentVersion.findFirst({
         where: { id: versionId, vendorDocument: { tenantId } },
         include: { vendorDocument: { include: { versions: { orderBy: { versionNumber: 'desc' }, take: 1 } } } },
@@ -939,7 +1039,26 @@ export class AdminService {
       const eventType = status === DocumentReviewStatus.VERIFIED ? 'VENDOR_DOCUMENT_VERIFIED' : status === DocumentReviewStatus.EXPIRED ? 'VENDOR_DOCUMENT_EXPIRED' : 'VENDOR_DOCUMENT_REJECTED';
       await this.audit.write(tx, { actor, tenantId, action, entityType: 'VendorDocumentVersion', entityId: versionId, reason, beforeState: { status: version.status }, afterState: { status, versionNumber: version.versionNumber } });
       await this.outbox.enqueue(tx, { tenantId, eventType, aggregateType: 'VendorDocument', aggregateId: version.vendorDocumentId, payload: { versionId, versionNumber: version.versionNumber, status, reason: reason?.trim() || null } });
+      if (status === DocumentReviewStatus.REJECTED) {
+        const app = await tx.vendorOnboardingApplication.findFirst({ where: { tenantId, status: { in: [VendorOnboardingStatus.SUBMITTED, VendorOnboardingStatus.UNDER_REVIEW] } }, select: { id: true, status: true } });
+        if (app) {
+          await tx.vendorOnboardingApplication.update({ where: { id: app.id }, data: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reviewedAt: new Date(), reviewedById: actor.sub, reviewReason: `${version.vendorDocument.type.replaceAll('_', ' ')} rejected: ${reason!.trim()}` } });
+          await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', entityType: 'VendorOnboardingApplication', entityId: app.id, reason, beforeState: { status: app.status }, afterState: { status: VendorOnboardingStatus.CHANGES_REQUESTED } });
+          await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', aggregateType: 'VendorOnboardingApplication', aggregateId: app.id, payload: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reason: `${version.vendorDocument.type.replaceAll('_', ' ')} rejected: ${reason!.trim()}` } });
+          return true;
+        }
+      }
+      return false;
     });
+    if (requestCorrections) {
+      try {
+        await this.onboardingEmail?.notifyReview(tenantId, 'CHANGES_REQUESTED', VendorOnboardingStatus.CHANGES_REQUESTED, `${reason!.trim()} Please upload a corrected document and resubmit your onboarding.`);
+      } catch (error) {
+        // The document decision and correction request are already committed.
+        // Do not report the review action as failed because SMTP is unavailable.
+        console.error('Vendor document rejection notification failed', error instanceof Error ? error.message : error);
+      }
+    }
     return this.vendor(tenantId);
   }
 }

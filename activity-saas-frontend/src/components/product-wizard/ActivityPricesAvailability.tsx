@@ -1,3 +1,4 @@
+import RatePlanEditor from './RatePlanEditor';
 import {
   useEffect,
   useMemo,
@@ -8,12 +9,13 @@ import {
 import { api, type ProductVariant } from "../../api";
 import { Field } from "../Ui";
 import { SharedDatePicker } from "../SharedDatePicker";
+import { SlotTimePicker } from "./SlotTimePicker";
 import type { WizardStepProps } from "./types";
 
 type PricingUnit = "PER_PERSON" | "PER_BOOKING" | "PER_UNIT" | "GROUP";
 type DayPreset = "ALL_DAYS" | "WEEKDAYS" | "WEEKENDS" | "CUSTOM";
 type SlotScope = "ALL" | "SELECTED";
-type EditorSection = "pricing" | "availability" | "policies";
+type EditorSection = "pricing" | "availability" | "policies" | "simple";
 type CancellationRule = {
   minDaysBefore: string;
   maxDaysBefore: string;
@@ -27,6 +29,10 @@ type PriceRow = {
   adult: string;
   child: string;
   senior: string;
+  additionalTravellerPrices: Array<{ travellerType: string; amount: string }>;
+  additionalVisitorPrices: Array<{ travellerType: string; indian: string; foreign: string }>;
+  enabledTravellerTypes: string[];
+  mrpMode: MRPMode;
   mrp: string;
   base: string;
   maxPassengers: string;
@@ -41,6 +47,7 @@ type PriceRow = {
   cutOffMinutes: string;
   expectedVersion?: number;
 };
+type PriceRowChange = keyof PriceRow | `traveller:${string}`;
 type SlotRow = { slotCode: string; startTime: string; endTime: string };
 type Preview = {
   valid: boolean;
@@ -59,7 +66,12 @@ type VisitorPricingSettings = {
 type SavedPriceResponse = {
   options?: Array<{
     variantId: string;
+    name?: string;
     ratePlans?: Array<{
+      id: string;
+      code?: string;
+      name?: string;
+      selectable?: boolean;
       editable?: boolean;
       advanced?: boolean;
       protected?: boolean;
@@ -70,6 +82,7 @@ type SavedPriceResponse = {
       maxPax?: number;
       cutOffMinutes?: number;
       cancellationRules?: any[];
+      travellerRules?: Array<{ type: string; maxCount: number }>;
       versions?: Array<{ currency?: string; [key: string]: any }>;
       schedules?: any[];
     }>;
@@ -88,7 +101,7 @@ type RatePeriod = {
   adjustmentType: "PERCENT" | "FLAT";
   adjustmentValue: string;
 };
-const cancellationPresetOptions: Array<{
+export const cancellationPresetOptions: Array<{
   value: CancellationPreset;
   label: string;
   rules: CancellationRule[];
@@ -105,7 +118,7 @@ const cancellationPresetOptions: Array<{
       },
       {
         minDaysBefore: "0",
-        maxDaysBefore: "1",
+        maxDaysBefore: "0",
         chargeValue: "100",
         chargeType: "PERCENTAGE",
       },
@@ -123,13 +136,13 @@ const cancellationPresetOptions: Array<{
       },
       {
         minDaysBefore: "1",
-        maxDaysBefore: "2",
+        maxDaysBefore: "1",
         chargeValue: "50",
         chargeType: "PERCENTAGE",
       },
       {
         minDaysBefore: "0",
-        maxDaysBefore: "1",
+        maxDaysBefore: "0",
         chargeValue: "100",
         chargeType: "PERCENTAGE",
       },
@@ -147,13 +160,13 @@ const cancellationPresetOptions: Array<{
       },
       {
         minDaysBefore: "3",
-        maxDaysBefore: "7",
+        maxDaysBefore: "6",
         chargeValue: "50",
         chargeType: "PERCENTAGE",
       },
       {
         minDaysBefore: "0",
-        maxDaysBefore: "3",
+        maxDaysBefore: "2",
         chargeValue: "100",
         chargeType: "PERCENTAGE",
       },
@@ -189,12 +202,15 @@ const today = () => new Date().toISOString().slice(0, 10);
 const nextYear = () =>
   new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
 const text = (value: unknown) => (value == null ? "" : String(value));
-const formatPrice = (value: string, currency: string) => {
-  if (!value) return "Not set";
-  const amount = Number(value);
-  return Number.isFinite(amount)
-    ? `${currency || "INR"} ${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-    : value;
+const formatMoney = (amount: number, currency: string) => {
+  try {
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency", currency: currency || "INR", useGrouping: false,
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(amount);
+  } catch {
+    return `${currency} ${amount.toFixed(2)}`;
+  }
 };
 const emptyRow = (variant: ProductVariant): PriceRow => ({
   variantId: variant.id,
@@ -203,6 +219,10 @@ const emptyRow = (variant: ProductVariant): PriceRow => ({
   adult: "",
   child: "",
   senior: "",
+  additionalTravellerPrices: [],
+  additionalVisitorPrices: [],
+  enabledTravellerTypes: [],
+  mrpMode: "NO",
   mrp: "",
   base: "",
   maxPassengers: "",
@@ -212,9 +232,9 @@ const emptyRow = (variant: ProductVariant): PriceRow => ({
   foreignChild: "",
   indianSenior: "",
   foreignSenior: "",
-  minPax: "1",
-  maxPax: "99",
-  cutOffMinutes: "0",
+  minPax: text(variant.minPax ?? 1),
+  maxPax: text(variant.maxPax ?? 99),
+  cutOffMinutes: text(Number(variant.cutOffMinutes ?? 0) / 60),
 });
 function unitFromSaved(value?: string): PricingUnit {
   const normalized = String(value || "").toLowerCase();
@@ -235,10 +255,14 @@ function latestVersion(plan: any) {
       .sort(
         (a, b) => Number(b.versionNumber || 0) - Number(a.versionNumber || 0),
       )
-      .find((version) => version.status === "DRAFT") ||
-    plan?.versions?.find((version: any) => version.status === "ACTIVE")
+      [0]
   );
 }
+
+const priceBasisLabel: Record<PricingUnit, string> = {
+  PER_PERSON: "per traveller", PER_BOOKING: "per booking", PER_UNIT: "per resource / vehicle", GROUP: "per group",
+};
+const enteredPrice = (value: string) => value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
 
 export default function ActivityPricesAvailability({
   snapshot,
@@ -251,13 +275,23 @@ export default function ActivityPricesAvailability({
   onError,
   onPricingSaved,
   onPricingDirty,
+  onPricingBusyChange,
   onRegisterPricingSave,
+  onAvailabilitySaved,
   section = "pricing",
-}: WizardStepProps & { section?: EditorSection }) {
+}: WizardStepProps & { section?: EditorSection; onAvailabilitySaved?: (variantId: string) => void }) {
   const variants = snapshot.variants;
   const [rows, setRows] = useState<PriceRow[]>(() => variants.map(emptyRow));
-  const isPricing = section === "pricing";
+  const rowChanges = useRef<Record<string, Set<PriceRowChange>>>({});
+  const sharedChanges = useRef(new Set<string>());
+  const savedPriceData = useRef<SavedPriceResponse>({});
+  const [mixedPricingRules, setMixedPricingRules] = useState(false);
+  const [mixedBookingPolicies, setMixedBookingPolicies] = useState(false);
+  const isSimple = section === "simple";
+  const isPricing = section === "pricing" || isSimple;
   const isPolicies = section === "policies";
+  const cancellationPreset = cancellationPresetOptions.find(option => option.value === revisionForm.cancellationPreset);
+  const presetCancellationRules = cancellationPreset?.rules;
   const [dateFrom, setDateFrom] = useState(today());
   const [dateTo, setDateTo] = useState(nextYear());
   const [pricingDayPreset, setPricingDayPreset] =
@@ -268,22 +302,36 @@ export default function ActivityPricesAvailability({
   const [operatingDays, setOperatingDays] = useState(days);
   const [slotScope, setSlotScope] = useState<SlotScope>("ALL");
   const [pricingSlotCodes, setPricingSlotCodes] = useState<string[]>([]);
-  const [operatingModel, setOperatingModel] = useState("MULTIPLE_SLOTS");
+  const [operatingModel, setOperatingModel] = useState(isSimple ? "FIXED_SLOT" : "MULTIPLE_SLOTS");
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [capacityUnit, setCapacityUnit] = useState("PERSON");
   const [capacity, setCapacity] = useState("");
   const [alsoUpdateCapacity, setAlsoUpdateCapacity] = useState(false);
   const [specificDateOverride, setSpecificDateOverride] = useState(false);
   const [overrideDate, setOverrideDate] = useState("");
+  const duration = variants[0]?.durationMinutes;
+  const suggestEnd = (start: string) => {
+    const [hours, minutes] = start.split(":").map(Number);
+    const end = hours * 60 + minutes + (duration || 60);
+    return Number.isInteger(end) && end < 1440
+      ? String(Math.floor(end / 60)).padStart(2, "0") + ":" + String(end % 60).padStart(2, "0")
+      : "";
+  };
   const [slots, setSlots] = useState<SlotRow[]>([
-    { slotCode: "10:00", startTime: "10:00", endTime: "12:00" },
+    isSimple ? { slotCode: "", startTime: "", endTime: "" } : { slotCode: "10:00", startTime: "10:00", endTime: "12:00" },
   ]);
-  const [includeAvailability, setIncludeAvailability] = useState(false);
+  const simpleEndWasChosen = useRef(false);
+  const [includeAvailability, setIncludeAvailability] = useState(isSimple);
   const [availabilityTouched, setAvailabilityTouched] = useState(false);
+  const [simpleSaveAttempted, setSimpleSaveAttempted] = useState(false);
+  const touchAvailability = () => {
+    setIncludeAvailability(true);
+    setAvailabilityTouched(true);
+  };
   const [bookingMode, setBookingMode] = useState("INSTANT");
   const [confirmationSlaMinutes, setConfirmationSlaMinutes] = useState("");
   const [cancellationEnabled, setCancellationEnabled] = useState(false);
-  const [mrpMode, setMrpMode] = useState<MRPMode>("YES");
+  const [mrpMode, setMrpMode] = useState<MRPMode>("NO");
   const [mrpProof, setMrpProof] = useState("");
   const [mrpProofFile, setMrpProofFile] = useState<File | null>(null);
   const [mrpProofUploading, setMrpProofUploading] = useState(false);
@@ -316,7 +364,7 @@ export default function ActivityPricesAvailability({
   const [showExistingRates, setShowExistingRates] = useState(false);
   const [protectedRateCount, setProtectedRateCount] = useState(0);
   const [advancedRateCount, setAdvancedRateCount] = useState(0);
-  const [bookingRulesTouched, setBookingRulesTouched] = useState(false);
+  const savingRef = useRef(false);
   const [visitorPricingSettings, setVisitorPricingSettings] =
     useState<VisitorPricingSettings>({
       showEligibilityBasis: false,
@@ -350,12 +398,12 @@ export default function ActivityPricesAvailability({
     () => variants.map((variant) => variant.id).join(","),
     [variants],
   );
-  const periodAdultSell = (period: RatePeriod) => {
-    const row = rows.find((item) => selectedVariantIds.includes(item.variantId)) || rows[0];
-    if (!row) return null;
-    const base = Number(row.pricingUnit === "PER_PERSON" ? row.adult : row.base);
+  const periodSell = (period: RatePeriod, row: PriceRow) => {
+    const price = row.pricingUnit === "PER_PERSON" ? row.adult : row.base;
+    if (!enteredPrice(price)) return null;
+    const base = Number(price);
     const adjustment = Number(period.adjustmentValue || 0);
-    if (!Number.isFinite(base) || base <= 0 || !Number.isFinite(adjustment)) return null;
+    if (!Number.isFinite(base) || !Number.isFinite(adjustment)) return null;
     const result = period.adjustmentType === "FLAT" ? base + adjustment : base * (1 + adjustment / 100);
     return Number.isFinite(result) ? result : null;
   };
@@ -369,12 +417,14 @@ export default function ActivityPricesAvailability({
     const leading = first.getUTCDay();
     return Array.from({ length: leading + count }, (_, index) => index < leading ? "" : new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), index - leading + 1)).toISOString().slice(0, 10));
   }, [dateFrom]);
-  const dirty = () => {
+  const dirty = (...fields: string[]) => {
+    fields.forEach(field => sharedChanges.current.add(field));
     setSaved(false);
     setPreview(null);
     onPricingDirty?.();
   };
   const updateRow = (id: string, key: keyof PriceRow, value: string) => {
+    (rowChanges.current[id] ||= new Set()).add(key);
     setRows((old) =>
       old.map((row) => (row.variantId === id ? { ...row, [key]: value } : row)),
     );
@@ -389,6 +439,10 @@ export default function ActivityPricesAvailability({
     if (!/[\t\n]/.test(pasted)) return;
     event.preventDefault();
     const row = rows[rowIndex];
+    if (!row || !selectedVariantIds.includes(row.variantId)) {
+      onError("Select this option before pasting prices.");
+      return;
+    }
     const keys: Array<keyof PriceRow> =
       row?.pricingUnit === "PER_PERSON"
         ? ["adult", "child", "senior", "minPax", "maxPax", "cutOffMinutes"]
@@ -396,24 +450,51 @@ export default function ActivityPricesAvailability({
           ? ["base", "maxPassengers", "minPax", "maxPax", "cutOffMinutes"]
           : ["base", "minPax", "maxPax", "cutOffMinutes"];
     const start = keys.indexOf(key);
-    const matrix = pasted
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => line.split("\t").map((value) => value.trim()));
+    const lines = pasted.replace(/\r\n?/g, "\n").split("\n");
+    while (lines.length && !lines.at(-1)?.trim()) lines.pop();
+    const matrix = lines.map((line) => line.split("\t").map((value) => value.trim()));
+    const targets = rows.slice(rowIndex).filter(candidate => selectedVariantIds.includes(candidate.variantId));
+    if (matrix.length > targets.length) {
+      onError(`Pasted ${matrix.length} rows, but only ${targets.length} selected options remain. Select enough options or paste fewer rows.`);
+      return;
+    }
+    if (targets.slice(0, matrix.length).some(target => target.pricingUnit !== row.pricingUnit)) {
+      onError("Paste prices for one pricing basis at a time. Select only traveller, group, booking or resource options with the same pricing basis.");
+      return;
+    }
+    if (start < 0 || matrix.some(values => values.length > keys.length - start)) {
+      onError("There are more pasted columns than editable fields. Use the column order shown above the prices and paste fewer columns.");
+      return;
+    }
+    const pastedById = new Map(targets.slice(0, matrix.length).map((target, index) => [target.variantId, matrix[index]]));
     setRows((old) =>
-      old.map((row, index) => {
-        const values = matrix[index - rowIndex];
+      old.map((row) => {
+        const values = pastedById.get(row.variantId);
         if (!values) return row;
         const next = { ...row };
         values.forEach((value, offset) => {
           const target = keys[start + offset];
-          if (target && value !== "") (next as any)[target] = value;
+          if (target && value !== "") {
+            (next as any)[target] = value;
+            (rowChanges.current[row.variantId] ||= new Set()).add(target);
+          }
         });
         return next;
       }),
     );
     dirty();
   };
+  const updateAdditionalPrice = (id: string, type: string, amount: string) => {
+    (rowChanges.current[id] ||= new Set()).add(`traveller:${type}`);
+    setRows(old => old.map(row => row.variantId === id ? { ...row,
+      additionalTravellerPrices: row.additionalTravellerPrices.map(price => price.travellerType === type ? { ...price, amount } : price),
+    } : row));
+    dirty();
+  };
+  const rowMrpMode = (row: PriceRow): MRPMode =>
+    selectedVariantIds.includes(row.variantId) && (sharedChanges.current.has("mrpMode") || !row.expectedVersion) ? mrpMode : row.mrpMode;
+  const mrpError = (row: PriceRow) => selectedVariantIds.includes(row.variantId) && rowMrpMode(row) === "YES"
+    ? moneyError(row.mrp, "the MRP / gate price when MRP is enabled", true) : "";
   const selectDays = (value: DayPreset, pricing: boolean) => {
     if (pricing) {
       setPricingDayPreset(value);
@@ -426,7 +507,7 @@ export default function ActivityPricesAvailability({
       if (value === "WEEKDAYS") setOperatingDays(weekdays);
       if (value === "WEEKENDS") setOperatingDays(weekends);
     }
-    dirty();
+    dirty(...(pricing ? ["pricingDays"] : []));
   };
   const toggleDay = (day: string, pricing: boolean) => {
     if (pricing) {
@@ -440,7 +521,7 @@ export default function ActivityPricesAvailability({
         old.includes(day) ? old.filter((item) => item !== day) : [...old, day],
       );
     }
-    dirty();
+    dirty(...(pricing ? ["pricingDays"] : []));
   };
   const updateSlot = (index: number, key: keyof SlotRow, value: string) => {
     setSlots((old) =>
@@ -460,24 +541,22 @@ export default function ActivityPricesAvailability({
     setPricingSlotCodes((old) =>
       old.includes(code) ? old.filter((item) => item !== code) : [...old, code],
     );
-    dirty();
+    dirty("pricingSlotCodes");
   };
   const updateCancellation = (index: number, key: string, value: string) => {
     setCancellationRules((old) =>
       old.map((rule, i) => (i === index ? { ...rule, [key]: value } : rule)),
     );
-    dirty();
+    dirty("cancellationRules");
   };
   const selectCancellationPreset = (preset: CancellationPreset) => {
+    const rules = preset === "CUSTOM"
+      ? displayedCancellationRules
+      : cancellationPresetOptions.find(option => option.value === preset)?.rules;
+    if (rules?.length) setCancellationRules(rules.map(rule => ({ ...rule })));
     onRevisionChange("cancellationPreset", preset);
-    const option = cancellationPresetOptions.find(
-      (candidate) => candidate.value === preset,
-    );
-    if (preset !== "CUSTOM" && option)
-      setCancellationRules(option.rules.map((rule) => ({ ...rule })));
     setCancellationEnabled(true);
-    setBookingRulesTouched(true);
-    dirty();
+    dirty("cancellationRules");
   };
   const toggleTravellerDetail = (detail: string) => {
     const selected = new Set(
@@ -505,8 +584,7 @@ export default function ActivityPricesAvailability({
       },
     ]);
     setCancellationEnabled(true);
-    setBookingRulesTouched(true);
-    dirty();
+    dirty("cancellationRules");
   };
   const addRatePeriod = () => {
     setRatePeriods((old) => [
@@ -520,7 +598,7 @@ export default function ActivityPricesAvailability({
         adjustmentValue: "",
       },
     ]);
-    dirty();
+    dirty("ratePeriods");
   };
   const updateRatePeriod = (
     index: number,
@@ -532,14 +610,13 @@ export default function ActivityPricesAvailability({
         periodIndex === index ? { ...period, [key]: value } : period,
       ),
     );
-    dirty();
+    dirty("ratePeriods");
   };
   const removeCancellationRule = (index: number) => {
     setCancellationRules((old) =>
       old.length > 1 ? old.filter((_, i) => i !== index) : old,
     );
-    setBookingRulesTouched(true);
-    dirty();
+    dirty("cancellationRules");
   };
   const moneyError = (value: string, label: string, required = false) => {
     if (!value) return required ? `Enter ${label}.` : "";
@@ -551,6 +628,18 @@ export default function ActivityPricesAvailability({
     row: PriceRow,
     key: "adult" | "child" | "senior" | "base" | "maxPassengers",
   ) => {
+    if (!selectedVariantIds.includes(row.variantId)) return "";
+    if ((key === "child" || key === "senior") && row.pricingUnit === "PER_PERSON" && row[key] === "") {
+      const type = key.toUpperCase();
+      const plans = savedPriceData.current.options?.find(option => option.variantId === row.variantId)?.ratePlans || [];
+      const hasSavedPrice = plans.filter(plan => plan.editable).some(plan => plan.versions?.some(version =>
+        ["DRAFT", "ACTIVE"].includes(version.status) && version.pricingUnit === "PER_PERSON" &&
+        text(version.effectiveFrom).slice(0, 10) < dateTo &&
+        (!version.effectiveTo || text(version.effectiveTo).slice(0, 10) > dateFrom) &&
+        version.travellerPrices?.some((price: any) => price.travellerType === type),
+      ));
+      if (hasSavedPrice || row.enabledTravellerTypes.includes(type)) return `Keep a ${key} price for this selling period, or enter 0 for free admission. Existing ticket types cannot be removed by clearing a rate.`;
+    }
     if (key === "adult")
       return row.pricingUnit === "PER_PERSON"
         ? moneyError(row.adult, "an adult price", true)
@@ -590,9 +679,14 @@ export default function ActivityPricesAvailability({
       );
     if (row.minPax && row.maxPax && Number(row.maxPax) < Number(row.minPax))
       return "Maximum travellers must be at least the minimum.";
-    if (mrpMode === "YES" && row.mrp && !Number.isFinite(Number(row.mrp)))
-      return "Enter a valid MRP / gate price.";
-    if (mrpMode === "YES" && row.mrp) {
+    if (row.pricingUnit === "PER_PERSON") {
+      for (const price of row.additionalTravellerPrices) {
+        const error = moneyError(price.amount, `the ${price.travellerType.toLowerCase()} price (enter 0 for free admission)`, true);
+        if (error) return error;
+      }
+    }
+    if (mrpError(row)) return mrpError(row);
+    if (rowMrpMode(row) === "YES" && row.mrp) {
       const sellPrices = [row.adult, row.child, row.senior, row.base, row.foreign, row.foreignChild, row.foreignSenior]
         .filter(Boolean)
         .map(Number);
@@ -605,9 +699,21 @@ export default function ActivityPricesAvailability({
     dateFrom && dateTo && dateTo <= dateFrom
       ? "Selling end must be after selling start (exclusive)."
       : "";
+  const confirmationSlaError = bookingMode !== "INSTANT" &&
+    (sharedChanges.current.has("bookingMode") || sharedChanges.current.has("confirmationSlaMinutes") ||
+      rows.some(row => selectedVariantIds.includes(row.variantId) && !row.expectedVersion)) &&
+    (!/^[1-9]\d*$/.test(confirmationSlaMinutes) || Number(confirmationSlaMinutes) > 525600)
+    ? "Enter a confirmation SLA from 1 to 525600 whole minutes, or choose Instant confirmation."
+    : "";
+  const simpleCapacityError = isSimple && (!/^[1-9]\d*$/.test(capacity) || !Number.isSafeInteger(Number(capacity)))
+    ? "Enter a whole number of guests per slot." : "";
+  const simpleStartError = isSimple && !slots[0]?.startTime ? "Choose a start time." : "";
+  const simpleEndError = !isSimple ? "" : !slots[0]?.endTime ? "Choose an end time."
+    : slots[0].endTime <= slots[0].startTime ? "Choose an end time after the start time on the same day." : "";
   const validationErrors = () => {
     const optionErrors = isPricing
       ? rows
+          .filter(row => selectedVariantIds.includes(row.variantId))
           .map((row) => {
             const error = rowError(row);
             return error
@@ -616,7 +722,7 @@ export default function ActivityPricesAvailability({
           })
           .filter(Boolean)
       : [];
-    const errors = [...optionErrors, !isPolicies ? dateError : ""].filter(
+    const errors = [...optionErrors, !isPolicies ? dateError : "", confirmationSlaError, simpleCapacityError, simpleStartError, simpleEndError].filter(
       Boolean,
     ) as string[];
     if (!selectedVariantIds.length)
@@ -696,8 +802,15 @@ export default function ActivityPricesAvailability({
       .request<SavedPriceResponse>(`/products/${productId}/prices-availability`)
       .then((data) => {
         if (!active) return;
+        savedPriceData.current = data;
+        rowChanges.current = {};
+        sharedChanges.current.clear();
+        // The product response also contains options from historical revisions.
+        // Populate this editor only from the revision it is currently editing.
+        const currentOptions = (data.options || []).filter((item) => variants.some((variant) => variant.id === item.variantId));
+        setSelectedVariantIds(variants.filter(v => { const plans=currentOptions.find(o=>o.variantId===v.id)?.ratePlans || [];return !plans.length || plans.some(p=>p.editable); }).map(v=>v.id));
         const savedByVariant = new Map(
-          (data.options || []).map((item) => [item.variantId, item]),
+          currentOptions.map((item) => [item.variantId, item]),
         );
         setRows(
           variants.map((variant) => {
@@ -735,7 +848,17 @@ export default function ActivityPricesAvailability({
               adult: text(traveller.get("ADULT")),
               child: text(traveller.get("CHILD")),
               senior: text(traveller.get("SENIOR")),
+              enabledTravellerTypes: (plan?.travellerRules || []).filter(rule => rule.maxCount > 0).map(rule => rule.type),
+              additionalTravellerPrices: [...new Set<string>([
+                ...(version?.travellerPrices || []).map((price: any) => price.travellerType),
+                ...(plan?.travellerRules || []).filter(rule => rule.maxCount > 0).map(rule => rule.type),
+              ])].filter(type => !["ADULT", "CHILD", "SENIOR"].includes(type))
+                .map(travellerType => ({ travellerType, amount: text(traveller.get(travellerType)) })),
+              additionalVisitorPrices: visitor
+                .filter((price) => !["ADULT", "CHILD", "SENIOR"].includes(price.travellerType))
+                .map((price) => ({ travellerType: price.travellerType, indian: text(price.indian), foreign: text(price.foreign) })),
               mrp: text((version?.sourcePayload as any)?.mrpAmount),
+              mrpMode: payload.mrpMode === "YES" || (payload.mrpMode !== "NO" && payload.mrpAmount != null) ? "YES" : "NO",
               base: text(version?.supplierBaseAmount),
               maxPassengers: text(payload.maxPassengersPerResource),
               indian: visitorPrice("ADULT", "indian"),
@@ -744,18 +867,21 @@ export default function ActivityPricesAvailability({
               foreignChild: visitorPrice("CHILD", "foreign"),
               indianSenior: visitorPrice("SENIOR", "indian"),
               foreignSenior: visitorPrice("SENIOR", "foreign"),
-              minPax: text(version?.minPax || plan?.minPax || 1),
-              maxPax: text(version?.maxPax || plan?.maxPax || 99),
+              minPax: text(variant.minPax ?? version?.minPax ?? plan?.minPax ?? 1),
+              maxPax: text(variant.maxPax ?? version?.maxPax ?? plan?.maxPax ?? 99),
               cutOffMinutes: text(
-                Number(version?.cutOffMinutes || plan?.cutOffMinutes || 0) / 60,
+                Number(variant.cutOffMinutes ?? version?.cutOffMinutes ?? plan?.cutOffMinutes ?? 0) / 60,
               ),
               expectedVersion: version?.versionNumber,
             };
           }),
         );
-        const editablePlans = (data.options || [])
+        const editablePlans = currentOptions
           .flatMap((item) => item.ratePlans || [])
           .filter((plan) => plan.editable);
+        setMixedPricingRules(new Set(editablePlans.flatMap(plan => (plan.versions || [])
+          .filter(version => ["DRAFT", "ACTIVE"].includes(version.status))
+          .map(version => { const p = version.sourcePayload || {}; return JSON.stringify([p.pricingDays, p.pricingTimezone, p.pricingSlotCodes, p.ratePeriods]); }))).size > 1);
         const hasExistingRateData = editablePlans.some((plan) =>
           plan.versions?.some(
             (version: any) =>
@@ -763,7 +889,7 @@ export default function ActivityPricesAvailability({
           ),
         );
         setProtectedRateCount(
-          (data.options || []).reduce(
+          currentOptions.reduce(
             (count, item) =>
               count +
               (item.ratePlans || []).filter((plan) => plan.protected).length,
@@ -771,7 +897,7 @@ export default function ActivityPricesAvailability({
           ),
         );
         setAdvancedRateCount(
-          (data.options || []).reduce(
+          currentOptions.reduce(
             (count, item) =>
               count +
               (item.ratePlans || []).filter(
@@ -780,7 +906,13 @@ export default function ActivityPricesAvailability({
             0,
           ),
         );
-        setBookingRulesTouched(!hasExistingRateData);
+        setMixedBookingPolicies(new Set(editablePlans.flatMap(plan => (plan.versions || [])
+          .filter(version => ["DRAFT", "ACTIVE"].includes(version.status))
+          .map(version => JSON.stringify([
+            version.bookingMode, version.confirmationSlaMinutes,
+            (version.sourcePayload?.bookingRules?.cancellationRules ?? plan.cancellationRules ?? [])
+              .map((rule: any) => [rule.minDaysBefore, rule.maxDaysBefore ?? null, text(rule.chargeValue), rule.chargeType]),
+          ])))).size > 1);
         const firstPlan = editablePlans[0];
         const firstVersion = latestVersion(firstPlan);
         if (firstVersion) {
@@ -796,7 +928,7 @@ export default function ActivityPricesAvailability({
               : "RESIDENCY",
           );
           setVisitorVerificationMode(payload.visitorVerificationMode || "NONE");
-          setMrpMode(payload.mrpMode === "NO" ? "NO" : "YES");
+          setMrpMode(payload.mrpMode === "YES" || (payload.mrpMode !== "NO" && payload.mrpAmount != null) ? "YES" : "NO");
           setMrpProof(text(payload.mrpProof));
           setCommissionPercent(text((firstVersion as any).supplierCommissionPercent || payload.supplierCommissionPercent));
           setRatePeriods(
@@ -849,11 +981,12 @@ export default function ActivityPricesAvailability({
             setPricingSlotCodes(payload.pricingSlotCodes);
           }
         }
-        const schedule = data.options?.flatMap(
+        const schedule = currentOptions.flatMap(
           (item) =>
             item.ratePlans?.flatMap((plan) => plan.schedules || []) || [],
         )[0];
         if (schedule) {
+          if (isSimple) simpleEndWasChosen.current = Boolean(schedule.slotTemplates?.[0]?.endTime);
           setIncludeAvailability(true);
           setAvailabilityTouched(false);
           setOperatingModel(
@@ -869,7 +1002,9 @@ export default function ActivityPricesAvailability({
             schedule.operatingDays?.length ? schedule.operatingDays : days,
           );
           setOperatingDayPreset(
-            schedule.operatingDays?.join(",") === weekdays.join(",")
+            schedule.operatingDays?.length === 7
+              ? "ALL_DAYS"
+              : schedule.operatingDays?.join(",") === weekdays.join(",")
               ? "WEEKDAYS"
               : schedule.operatingDays?.join(",") === weekends.join(",")
                 ? "WEEKENDS"
@@ -885,7 +1020,7 @@ export default function ActivityPricesAvailability({
               : [{ slotCode: "10:00", startTime: "10:00", endTime: "12:00" }],
           );
         }
-        const rules = firstPlan?.cancellationRules || [];
+        const rules = firstVersion?.sourcePayload?.bookingRules?.cancellationRules ?? firstPlan?.cancellationRules ?? [];
         if (rules.length) {
           setCancellationEnabled(true);
           setCancellationRules(
@@ -909,6 +1044,37 @@ export default function ActivityPricesAvailability({
     };
   }, [snapshot.product?.id, variantIds]);
 
+  function canEditStandard(variantId: string) {
+    const plans=savedPriceData.current.options?.find(o=>o.variantId===variantId)?.ratePlans || [];
+    return !plans.length || plans.some(p=>p.editable);
+  }
+
+  function showPricesForDate(date: string) {
+    setRows(current => current.map(row => {
+      const plan = savedPriceData.current.options?.find(option => option.variantId === row.variantId)?.ratePlans?.find(plan => plan.editable);
+      const version = [...(plan?.versions || [])].filter(version => ["DRAFT", "ACTIVE"].includes(version.status) && String(version.effectiveFrom).slice(0, 10) <= date && (!version.effectiveTo || String(version.effectiveTo).slice(0, 10) > date))
+        .sort((a, b) => b.versionNumber - a.versionNumber)[0];
+      if (!version) return row;
+      const amounts = new Map<string, string>((version.travellerPrices || []).map((price: any) => [price.travellerType, text(price.amount)]));
+      const source = version.sourcePayload || {};
+      const foreign = (type: string) => text(source.visitorPrices?.find((price: any) => price.travellerType === type)?.foreign);
+      const values = { pricingUnit: unitFromSaved(version.pricingUnit), currency: text(version.currency), adult: amounts.get("ADULT") || "", child: amounts.get("CHILD") || "", senior: amounts.get("SENIOR") || "", base: text(version.supplierBaseAmount), mrp: text(source.mrpAmount), mrpMode: source.mrpMode === "YES" || (source.mrpMode !== "NO" && source.mrpAmount != null) ? "YES" : "NO", foreign: foreign("ADULT"), foreignChild: foreign("CHILD"), foreignSenior: foreign("SENIOR") };
+      return { ...row, ...Object.fromEntries(Object.entries(values).filter(([key]) => !rowChanges.current[row.variantId]?.has(key as keyof PriceRow))),
+        additionalTravellerPrices: row.additionalTravellerPrices.map(price => rowChanges.current[row.variantId]?.has(`traveller:${price.travellerType}`) ? price : { ...price, amount: amounts.get(price.travellerType) || "" }),
+      };
+    }));
+  }
+  const hasSavedCancellationPolicy = isPolicies && savedPriceData.current.options?.some(option =>
+    byId.has(option.variantId) && option.ratePlans?.some(plan =>
+      plan.cancellationRules?.length || plan.versions?.some(version =>
+        ["DRAFT", "ACTIVE"].includes(version.status) && version.sourcePayload?.bookingRules?.cancellationRules?.length,
+      ),
+    ),
+  );
+  const cancellationPolicyPending = isPolicies && !hasSavedCancellationPolicy
+    && !sharedChanges.current.has("cancellationRules") && selectedVariantIds.some(canEditStandard);
+  const displayedCancellationRules = cancellationEnabled ? cancellationRules : presetCancellationRules || [];
+
   function rowPayload(row: PriceRow, proofOverride = mrpProof) {
     const travellerPrices =
       row.pricingUnit === "PER_PERSON"
@@ -916,10 +1082,11 @@ export default function ActivityPricesAvailability({
             row.adult && { travellerType: "ADULT", amount: row.adult },
             row.child && { travellerType: "CHILD", amount: row.child },
             row.senior && { travellerType: "SENIOR", amount: row.senior },
+            ...row.additionalTravellerPrices,
           ].filter(Boolean)
         : [];
-    const visitorPrices = visitorPricing
-      ? (
+    const visitorPrices = visitorPricing && row.pricingUnit === "PER_PERSON"
+      ? [...(
           [
             ["ADULT", row.adult, row.foreign],
             ["CHILD", row.child, row.foreignChild],
@@ -931,27 +1098,27 @@ export default function ActivityPricesAvailability({
             travellerType,
             indian,
             foreign,
-          }))
+          })), ...row.additionalVisitorPrices]
       : [];
     const selectedSlots = slotScope === "SELECTED" ? pricingSlotCodes : [];
-    const bookingRules = bookingRulesTouched
-      ? {
-          bookingMode,
-          ...(confirmationSlaMinutes
-            ? { confirmationSlaMinutes: Number(confirmationSlaMinutes) }
-            : {}),
-          cancellationRules: cancellationEnabled
-            ? cancellationRules.map((rule) => ({
-                minDaysBefore: Number(rule.minDaysBefore),
-                ...(rule.maxDaysBefore
-                  ? { maxDaysBefore: Number(rule.maxDaysBefore) }
-                  : {}),
-                chargeValue: rule.chargeValue,
-                chargeType: rule.chargeType,
-              }))
-            : [],
-        }
-      : {};
+    const rulesToSave = cancellationPolicyPending && presetCancellationRules?.length
+      ? presetCancellationRules
+      : !row.expectedVersion || sharedChanges.current.has("cancellationRules")
+        ? cancellationEnabled ? cancellationRules : []
+        : undefined;
+    const bookingRules = {
+      ...(!row.expectedVersion || sharedChanges.current.has("bookingMode") ? { bookingMode } : {}),
+      ...(bookingMode !== "INSTANT" && confirmationSlaMinutes && (!row.expectedVersion || sharedChanges.current.has("confirmationSlaMinutes"))
+        ? { confirmationSlaMinutes: Number(confirmationSlaMinutes) } : {}),
+      ...(rulesToSave ? {
+        cancellationRules: rulesToSave.map(rule => ({
+          minDaysBefore: Number(rule.minDaysBefore),
+          ...(rule.maxDaysBefore ? { maxDaysBefore: Number(rule.maxDaysBefore) } : {}),
+          chargeValue: rule.chargeValue,
+          chargeType: rule.chargeType,
+        })),
+      } : {}),
+    };
     const availability =
       includeAvailability && (availabilityTouched || alsoUpdateCapacity)
         ? {
@@ -978,7 +1145,7 @@ export default function ActivityPricesAvailability({
               : [],
           }
         : undefined;
-    return {
+    const payload = {
       variantId: row.variantId,
       pricingUnit: row.pricingUnit,
       ...(row.currency ? { currency: row.currency } : {}),
@@ -986,7 +1153,7 @@ export default function ActivityPricesAvailability({
       effectiveFrom: dateFrom,
       effectiveTo: dateTo,
       timezone,
-      mrpMode,
+      mrpMode: rowMrpMode(row),
       mrpProof: proofOverride,
       ratePeriods,
       availabilityBookingType: bookingType,
@@ -1020,11 +1187,42 @@ export default function ActivityPricesAvailability({
         : {}),
       ...(availability ? { availability } : {}),
     };
+    if (!row.expectedVersion) return payload;
+    const changed = rowChanges.current[row.variantId] || new Set<PriceRowChange>();
+    const patch: Record<string, any> = {
+      updateMode: "PATCH", variantId: row.variantId, expectedVersion: row.expectedVersion,
+      effectiveFrom: dateFrom, effectiveTo: dateTo,
+      ...bookingRules, ...(availability ? { availability } : {}),
+    };
+    for (const [key, field] of Object.entries({ pricingUnit: "pricingUnit", currency: "currency", base: "supplierBaseAmount", mrp: "mrpAmount", maxPassengers: "maxPassengersPerResource", minPax: "minPax", maxPax: "maxPax", cutOffMinutes: "cutOffMinutes" })) {
+      if (changed.has(key as keyof PriceRow)) patch[field] = (payload as any)[field];
+    }
+    const allPrices = changed.has("pricingUnit");
+    const types = [["ADULT", "adult", "foreign"], ["CHILD", "child", "foreignChild"], ["SENIOR", "senior", "foreignSenior"]] as const;
+    if (row.pricingUnit === "PER_PERSON") {
+      const prices = types.filter(([, key]) => allPrices || changed.has(key));
+      if (prices.some(([, key]) => row[key] !== "")) patch.travellerPrices = prices.filter(([, key]) => row[key] !== "").map(([travellerType, key]) => ({ travellerType, amount: row[key] }));
+      if (prices.some(([, key]) => row[key] === "")) patch.removeTravellerTypes = prices.filter(([, key]) => row[key] === "").map(([type]) => type);
+      const additional = row.additionalTravellerPrices.filter(price => allPrices || changed.has(`traveller:${price.travellerType}`));
+      if (additional.length) patch.travellerPrices = [...(patch.travellerPrices || []), ...additional];
+      if (visitorPricing) {
+        const visitors = types.filter(([, , key]) => allPrices || sharedChanges.current.has("visitorPricing") || changed.has(key));
+        const pairs = visitors.filter(([, key, foreign]) => row[key] !== "" && row[foreign] !== "");
+        if (pairs.length) patch.visitorPrices = pairs.map(([travellerType, key, foreign]) => ({ travellerType, indian: row[key], foreign: row[foreign] }));
+        if (visitors.length !== pairs.length) patch.removeVisitorTypes = visitors.filter(item => !pairs.includes(item)).map(([type]) => type);
+      }
+    } else if (allPrices) {
+      patch.supplierBaseAmount = row.base;
+      if (row.pricingUnit === "PER_UNIT") patch.maxPassengersPerResource = Number(row.maxPassengers);
+    }
+    for (const field of sharedChanges.current) if (field in payload) patch[field] = (payload as any)[field];
+    if (sharedChanges.current.has("pricingSlotCodes")) patch.pricingSlotCodes = selectedSlots;
+    return patch;
   }
   const requestBody = (proofOverride = mrpProof) => ({
-    hasDifferentialVisitorPricing: visitorPricing,
+    ...(sharedChanges.current.has("visitorPricing") || rows.some(row=>selectedVariantIds.includes(row.variantId) && !row.expectedVersion) ? {hasDifferentialVisitorPricing: visitorPricing} : {}),
     options: rows
-      .filter((row) => selectedVariantIds.includes(row.variantId))
+      .filter((row) => selectedVariantIds.includes(row.variantId) && canEditStandard(row.variantId))
       .map((row) => rowPayload(row, proofOverride)),
   });
   async function runPreview() {
@@ -1046,6 +1244,17 @@ export default function ActivityPricesAvailability({
     }
   }
   async function saveAll(): Promise<boolean> {
+    if (savingRef.current || busy) return false;
+    if (loadingExisting) { onError("Wait for saved rates and availability to finish loading."); return false; }
+    if (onAvailabilitySaved && (!includeAvailability || (!availabilityTouched && !alsoUpdateCapacity))) {
+      return Boolean(await onSaveDraft());
+    }
+    if (!rows.some(row=>canEditStandard(row.variantId))) return Boolean(await onSaveDraft());
+    if (cancellationPolicyPending && !presetCancellationRules?.length) {
+      onError("Choose a cancellation policy or add custom refund rules before continuing.");
+      return false;
+    }
+    if (isSimple) setSimpleSaveAttempted(true);
     const clientErrors = validationErrors();
     if (clientErrors.length) {
       onError(clientErrors.join(" "));
@@ -1066,39 +1275,42 @@ export default function ActivityPricesAvailability({
       );
       return false;
     }
-    const savedDraft = await (onSaveDraftWithId
-      ? onSaveDraftWithId()
-      : onSaveDraft());
-    if (!savedDraft) return false;
-    const productId =
-      snapshot.product?.id ||
-      (typeof savedDraft === "string" ? savedDraft : "");
-    if (!productId) {
-      onError(
-        "The product draft was saved, but its ID was not available for pricing. Reopen the draft and try again.",
-      );
-      return false;
-    }
-    let proofOverride = mrpProof;
-    if (mrpProofFile) {
-      setMrpProofUploading(true);
-      try {
-        const upload = new FormData();
-        upload.append("file", mrpProofFile);
-        const result = await api.request<{ fileAssetId: string }>(`/product-revisions/${snapshot.revision?.id}/rate-proof/upload`, { method: "POST", body: upload });
-        proofOverride = `fileAsset:${result.fileAssetId}`;
-        setMrpProof(proofOverride);
-        setMrpProofFile(null);
-      } catch (error) {
-        onError(error instanceof Error ? error.message : String(error));
-        return false;
-      } finally {
-        setMrpProofUploading(false);
-      }
-    }
-    const body = requestBody(proofOverride);
+    savingRef.current = true;
     setBusy(true);
+    onPricingBusyChange?.(true);
+    let saveSucceeded = false;
     try {
+      const savedDraft = await (onSaveDraftWithId
+        ? onSaveDraftWithId()
+        : onSaveDraft());
+      if (!savedDraft) return false;
+      const productId =
+        snapshot.product?.id ||
+        (typeof savedDraft === "string" ? savedDraft : "");
+      if (!productId) {
+        onError(
+          "The product draft was saved, but its ID was not available for pricing. Reopen the draft and try again.",
+        );
+        return false;
+      }
+      let proofOverride = mrpProof;
+      if (mrpProofFile) {
+        setMrpProofUploading(true);
+        try {
+          const upload = new FormData();
+          upload.append("file", mrpProofFile);
+          const result = await api.request<{ fileAssetId: string }>(`/product-revisions/${snapshot.revision?.id}/rate-proof/upload`, { method: "POST", body: upload });
+          proofOverride = `fileAsset:${result.fileAssetId}`;
+          setMrpProof(proofOverride);
+          setMrpProofFile(null);
+        } catch (error) {
+          onError(error instanceof Error ? error.message : String(error));
+          return false;
+        } finally {
+          setMrpProofUploading(false);
+        }
+      }
+      const body = requestBody(proofOverride);
       const result = await api.request<Preview>(
         `/products/${productId}/prices-availability/preview`,
         { method: "POST", body: JSON.stringify(body) },
@@ -1108,23 +1320,51 @@ export default function ActivityPricesAvailability({
         onError(result.errors.join(" "));
         return false;
       }
-      await api.request(`/products/${productId}/prices-availability/apply`, {
+      const applied = await api.request<{ saved?: Array<{ variantId: string; commercialVersionId: string; commercialVersionIds?: string[] }> }>(`/products/${productId}/prices-availability/apply`, {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKeyRef.current },
         body: JSON.stringify(body),
       });
+      // Retain the version produced by this save, rather than the version that
+      // was loaded when the editor opened. Do not adopt another session's newer
+      // version: the next save must still detect that concurrent change.
+      if (applied.saved?.length) {
+        const persisted = await api.request<SavedPriceResponse>(`/products/${productId}/prices-availability`);
+        savedPriceData.current = persisted;
+        setRows((current) => current.map((row) => {
+          const savedOption = applied.saved?.find((item) => item.variantId === row.variantId);
+          if (!savedOption) return row;
+          const ownIds = new Set([savedOption.commercialVersionId, ...(savedOption.commercialVersionIds || [])]);
+          const ownVersions = persisted.options?.find((item) => item.variantId === row.variantId)?.ratePlans?.flatMap((plan) => plan.versions || []).filter((version) => ownIds.has(version.id)) || [];
+          return ownVersions.length ? { ...row, expectedVersion: Math.max(...ownVersions.map((version) => version.versionNumber)) } : row;
+        }));
+      }
       idempotencyKeyRef.current =
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random()}`;
+      // Commit the accepted per-option mode before clearing shared edits, so
+      // a selected No-MRP save cannot reveal the old preview again.
+      const savedMrpModes = new Map(body.options.filter(option => option.mrpMode).map(option => [option.variantId, option.mrpMode as MRPMode]));
+      setRows(current => current.map(row => savedMrpModes.has(row.variantId) ? { ...row, mrpMode: savedMrpModes.get(row.variantId)! } : row));
       setSaved(true);
+      setAvailabilityTouched(false);
+      setAlsoUpdateCapacity(false);
+      selectedVariantIds.forEach(id => { delete rowChanges.current[id]; });
+      sharedChanges.current.clear();
+      for (const option of body.options) {
+        if (option.availability) onAvailabilitySaved?.(option.variantId);
+      }
       onPricingSaved?.();
+      saveSucceeded = true;
       return true;
     } catch (error) {
       onError(error instanceof Error ? error.message : String(error));
       return false;
     } finally {
+      savingRef.current = false;
       setBusy(false);
+      onPricingBusyChange?.(false, saveSucceeded);
     }
   }
   useEffect(() => {
@@ -1132,8 +1372,57 @@ export default function ActivityPricesAvailability({
     return () => onRegisterPricingSave?.(null);
   }, [onRegisterPricingSave, saveAll]);
 
+  if (loadingExisting) return <div className="experience-step-card" role="status">Loading saved prices, availability and policies…</div>;
+  if (isSimple) {
+    const row = rows[0];
+    const priceError = row && simpleSaveAttempted ? rowError(row) : "";
+    return (
+      <fieldset className="experience-step-stack" disabled={locked || busy} aria-label="Price & availability" aria-busy={busy}
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <section className="experience-step-card">
+          <div className="experience-card-heading">
+            <div><h3>Price &amp; availability</h3><p>Set one adult rate and one recurring time slot for {variants[0]?.name}.</p></div>
+          </div>
+          <div className="experience-form-grid two">
+            <Field label="Adult price" hint={revisionForm.currency + " per traveller"} error={priceError || undefined}>
+              <input aria-label="Adult price" aria-invalid={Boolean(priceError)} type="number" min="0" step="0.0001" value={row?.adult || ""} onChange={event => row && updateRow(row.variantId, "adult", event.target.value)} />
+            </Field>
+            <Field label="Guests per slot" error={simpleSaveAttempted && simpleCapacityError || undefined}>
+              <input aria-label="Guests per slot" aria-invalid={Boolean(simpleSaveAttempted && simpleCapacityError)} type="number" min="1" step="1" value={capacity} onChange={event => { setCapacity(event.target.value); touchAvailability(); setAlsoUpdateCapacity(true); dirty(); }} />
+            </Field>
+            <SlotTimePicker label="Start time" hint={`Time zone · ${timezone}`} value={slots[0]?.startTime || ""}
+              error={simpleSaveAttempted && simpleStartError || undefined} onChange={startTime => {
+                setSlots([{ slotCode: startTime, startTime, endTime: simpleEndWasChosen.current ? slots[0]?.endTime || "" : suggestEnd(startTime) }]);
+                touchAvailability();
+                dirty();
+              }} />
+            <SlotTimePicker label="End time" value={slots[0]?.endTime || ""}
+              error={simpleSaveAttempted && simpleEndError || undefined} onChange={endTime => {
+                simpleEndWasChosen.current = true;
+                touchAvailability();
+                updateSlot(0, "endTime", endTime);
+              }} />
+            <Field label="Operating days">
+              <select value={operatingDayPreset} onChange={event => { touchAvailability(); selectDays(event.target.value as DayPreset, false); }}>
+                <option value="ALL_DAYS">Daily</option><option value="WEEKDAYS">Weekdays</option><option value="WEEKENDS">Weekends</option>
+              </select>
+            </Field>
+            <Field label="Selling starts">
+              <input type="date" value={dateFrom} onChange={event => { setDateFrom(event.target.value); touchAvailability(); dirty(); }} />
+            </Field>
+            <Field label="Selling ends (exclusive)" error={dateError || undefined}>
+              <input type="date" value={dateTo} onChange={event => { setDateTo(event.target.value); touchAvailability(); dirty(); }} />
+            </Field>
+          </div>
+          <p className="experience-help">Next saves the rate and schedule together. Review the selling dates before continuing.</p>
+        </section>
+      </fieldset>
+    );
+  }
   return (
-    <div className={`experience-step-stack activity-editor-section-${section}`}>
+    <fieldset className={`experience-step-stack activity-editor-section-${section}`}
+      disabled={locked || busy} aria-label="Prices, availability and policies" aria-busy={busy}
+      style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div className="experience-step-card activity-prices-card">
         <div className="experience-card-heading">
           <div>
@@ -1154,13 +1443,14 @@ export default function ActivityPricesAvailability({
           </div>
           <span className="experience-pill">{rows.length} options</span>
         </div>
+        {isPricing && snapshot.product && <RatePlanEditor productId={snapshot.product.id} data={savedPriceData.current as any} locked={locked} onBusyChange={onPricingBusyChange} />}
         <div className="experience-notice">
           <b>How this works:</b>{" "}
           {isPricing
-            ? "Rates are saved as versioned commercial records. Existing contracts and booking snapshots remain untouched."
+            ? "Choose the dates these prices apply to. Confirmed bookings retain their agreed prices."
             : isPolicies
               ? "Policies apply to the selected options and remain reviewable before submission."
-              : "Availability is saved as schedule and slot records. Price changes do not reset existing sessions or inventory."}
+              : "Set operating dates, time slots and capacity. Changing prices does not change your saved availability."}
           {protectedRateCount > 0 && (
             <>
               <br />
@@ -1172,8 +1462,7 @@ export default function ActivityPricesAvailability({
             <>
               <br />
               <b>Advanced pricing:</b> {advancedRateCount} rate plan(s) need
-              advanced management and are not editable in this simplified
-              editor.
+              a specific offer selection. Use Individual rate plans above; protected contracts stay read only.
             </>
           )}
         </div>
@@ -1182,12 +1471,12 @@ export default function ActivityPricesAvailability({
             <div className="prototype-commercial-terms">
               <div className="prototype-commercial-heading">
                 <span>🔒 Your commercial terms · set at onboarding</span>
-                <span className="experience-pill success">Agreement signed</span>
+                <span className="experience-pill">Account settings</span>
               </div>
               <div className="prototype-commercial-grid">
                 <div><small>Commission</small><strong>{commissionPercent ? `${commissionPercent}%` : "Set by account"}</strong><em>of sell price</em></div>
-                <div><small>Settlement</small><strong>Weekly</strong><em>T+7 after activity date</em></div>
-                <div><small>Agreement valid</small><strong>{dateFrom} – {dateTo}</strong></div>
+                <div><small>Settlement</small><strong>See commercial terms</strong><em>In Business profile &amp; KYC</em></div>
+                <div><small>Selling period</small><strong>{dateFrom} – {dateTo}</strong></div>
               </div>
               <p>These terms can't be changed here. Contact your account manager to revise them.</p>
             </div>
@@ -1195,12 +1484,12 @@ export default function ActivityPricesAvailability({
               <div className="prototype-rate-control">
                 <b>Is there an MRP or gate price for this activity?</b>
                 <div className="experience-segmented">
-                  <button type="button" className={mrpMode === 'YES' ? 'active' : ''} onClick={() => { setMrpMode('YES'); dirty(); }} disabled={locked}>Yes</button>
-                  <button type="button" className={mrpMode === 'NO' ? 'active' : ''} onClick={() => { setMrpMode('NO'); dirty(); }} disabled={locked}>No</button>
+                  <button type="button" className={mrpMode === 'YES' ? 'active' : ''} onClick={() => { setMrpMode('YES'); dirty("mrpMode"); }} disabled={locked}>Yes</button>
+                  <button type="button" className={mrpMode === 'NO' ? 'active' : ''} onClick={() => { setMrpMode('NO'); dirty("mrpMode"); }} disabled={locked}>No</button>
                 </div>
                 <small>The printed counter price or price on your own website. QC uses it to check the sell price.</small>
               </div>
-              {mrpMode === 'YES' && <div className="mrp-proof-fields"><Field label="MRP proof"><input value={mrpProof.startsWith('fileAsset:') ? 'Uploaded rate-board / ticket proof' : mrpProof} onChange={(event) => { setMrpProof(event.target.value); setMrpProofFile(null); dirty(); }} disabled={locked || mrpProof.startsWith('fileAsset:')} placeholder="Link to your website price, or upload a ticket / rate board photo" /></Field><Field label="Upload proof photo"><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => { setMrpProofFile(event.target.files?.[0] || null); dirty(); }} disabled={locked || mrpProofUploading} /><small className="experience-help">Optional supplier evidence for QC. Saved privately with the draft.</small>{mrpProofFile && <small className="experience-pill success">{mrpProofFile.name}</small>}</Field></div>}
+              {mrpMode === 'YES' && <div className="mrp-proof-fields"><Field label="MRP proof"><input value={mrpProof.startsWith('fileAsset:') ? 'Uploaded rate-board / ticket proof' : mrpProof} onChange={(event) => { setMrpProof(event.target.value); setMrpProofFile(null); dirty("mrpProof"); }} disabled={locked || mrpProof.startsWith('fileAsset:')} placeholder="Link to your website price, or upload a ticket / rate board photo" /></Field><Field label="Upload proof photo"><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => { setMrpProofFile(event.target.files?.[0] || null); dirty("mrpProof"); }} disabled={locked || mrpProofUploading} /><small className="experience-help">Optional supplier evidence for QC. Saved privately with the draft.</small>{mrpProofFile && <small className="experience-pill success">{mrpProofFile.name}</small>}</Field></div>}
             </div>
             <div className="prototype-rate-periods">
               <div className="experience-card-heading"><div><h4>Rate periods</h4><p>Base rate applies outside these periods. Adjust in percentage or flat currency.</p></div><button type="button" className="btn small" onClick={addRatePeriod} disabled={locked}>+ Add period</button></div>
@@ -1209,13 +1498,17 @@ export default function ActivityPricesAvailability({
                 <Field label="From"><SharedDatePicker value={period.from} onChange={(value) => updateRatePeriod(index, 'from', value)} disabled={locked} placeholder="From" /></Field>
                 <Field label="To"><SharedDatePicker value={period.to} onChange={(value) => updateRatePeriod(index, 'to', value)} disabled={locked} placeholder="To" /></Field>
                 <Field label="Days"><select value={period.days} onChange={(event) => updateRatePeriod(index, 'days', event.target.value)} disabled={locked}><option value="ALL">All days</option><option value="WEEKDAYS">Weekdays</option><option value="WEEKENDS">Weekends</option></select></Field>
-                <Field label="Adjustment"><div className="prototype-adjustment"><input value={period.adjustmentValue} onChange={(event) => updateRatePeriod(index, 'adjustmentValue', event.target.value)} disabled={locked} placeholder="0" /><select value={period.adjustmentType} onChange={(event) => updateRatePeriod(index, 'adjustmentType', event.target.value as RatePeriod['adjustmentType'])} disabled={locked}><option value="PERCENT">%</option><option value="FLAT">₹</option></select></div></Field>
-                <div className="prototype-rate-period-preview"><small>Adult sell</small><b>{periodAdultSell(period) == null ? "—" : `₹${periodAdultSell(period)!.toFixed(2)}`}</b></div>
-                {!locked && <button type="button" className="link-button" onClick={() => { setRatePeriods((old) => old.filter((_, periodIndex) => periodIndex !== index)); dirty(); }}>Remove</button>}
+                <Field label="Adjustment"><div className="prototype-adjustment"><input value={period.adjustmentValue} onChange={(event) => updateRatePeriod(index, 'adjustmentValue', event.target.value)} disabled={locked} placeholder="0" /><select aria-label="Adjustment type" value={period.adjustmentType} onChange={(event) => updateRatePeriod(index, 'adjustmentType', event.target.value as RatePeriod['adjustmentType'])} disabled={locked}><option value="PERCENT">%</option><option value="FLAT">Amount</option></select></div></Field>
+                {rows.filter(row => selectedVariantIds.includes(row.variantId)).map(row => {
+                  const sell = periodSell(period, row);
+                  return <div className="prototype-rate-period-preview" key={row.variantId}><small>{byId.get(row.variantId)?.name || "Option"} sell ({row.currency || "INR"})</small><b>{sell == null ? "—" : formatMoney(sell, row.currency)}</b></div>;
+                })}
+                {!locked && <button type="button" className="link-button" onClick={() => { setRatePeriods((old) => old.filter((_, periodIndex) => periodIndex !== index)); dirty("ratePeriods"); }}>Remove</button>}
               </div>)}</div> : <p className="experience-help">No rate periods configured. The base rate applies to the selling dates above.</p>}
             </div>
           </>
         )}
+        {isPricing && mixedPricingRules && <p className="experience-notice" role="status">Mixed pricing settings: options or periods have different rules. Shared controls initially show the first option’s settings. Edit a control only to apply it to all selected options; untouched rules are preserved.</p>}
         <div className="activity-date-toolbar">
           <Field label="Selling starts">
             <SharedDatePicker
@@ -1223,6 +1516,7 @@ export default function ActivityPricesAvailability({
               onChange={(value) => {
                 setSpecificDateOverride(false);
                 setDateFrom(value);
+                showPricesForDate(value);
                 dirty();
               }}
               disabled={locked || specificDateOverride}
@@ -1256,6 +1550,7 @@ export default function ActivityPricesAvailability({
                 if (checked) {
                   setOverrideDate(start);
                   setDateFrom(start);
+                showPricesForDate(start);
                   setDateTo(
                     new Date(
                       new Date(`${start}T00:00:00Z`).getTime() + 86400000,
@@ -1276,6 +1571,7 @@ export default function ActivityPricesAvailability({
               onChange={(value) => {
                 setOverrideDate(value);
                 setDateFrom(value);
+                showPricesForDate(value);
                 setDateTo(
                   new Date(new Date(value + "T00:00:00Z").getTime() + 86400000)
                     .toISOString()
@@ -1319,10 +1615,11 @@ export default function ActivityPricesAvailability({
           <div>
             <b>Options to update</b>
             <p className="experience-help">
-              Choose which options receive these prices and rules. Paste
+              Only edited prices and rules change for the selected options and dates. Other settings keep their existing values. Paste
               tab-separated values into the first selected row: traveller
               pricing uses adult, child, senior, min, max and cutoff; resource
               pricing uses base, passengers per resource, min, max and cutoff.
+              {" "}Pasted rows follow selected options in display order. Select one pricing basis at a time; extra rows or columns are rejected.
             </p>
             <div className="activity-option-checks">
               {variants.map((variant) => (
@@ -1338,9 +1635,9 @@ export default function ActivityPricesAvailability({
                       );
                       dirty();
                     }}
-                    disabled={locked}
+                    disabled={locked || !canEditStandard(variant.id)}
                   />{" "}
-                  {variant.name}
+                  {variant.name}{!canEditStandard(variant.id) ? " · Choose an individual rate plan" : ""}
                 </label>
               ))}
             </div>
@@ -1350,7 +1647,7 @@ export default function ActivityPricesAvailability({
               type="button"
               className="btn secondary"
               onClick={() => {
-                setSelectedVariantIds(variants.map((variant) => variant.id));
+                setSelectedVariantIds(variants.filter(v=>canEditStandard(v.id)).map((variant) => variant.id));
                 dirty();
               }}
               disabled={locked}
@@ -1383,7 +1680,7 @@ export default function ActivityPricesAvailability({
                       "hasDifferentialVisitorPricing",
                       e.target.checked,
                     );
-                    dirty();
+                    dirty("visitorPricing");
                   }}
                   disabled={locked}
                 />{" "}
@@ -1403,7 +1700,7 @@ export default function ActivityPricesAvailability({
                             setVisitorEligibilityBasis(
                               e.target.value as "NATIONALITY" | "RESIDENCY",
                             );
-                            dirty();
+                            dirty("visitorEligibilityBasis");
                           }}
                           disabled={locked}
                         >
@@ -1418,7 +1715,7 @@ export default function ActivityPricesAvailability({
                           value={visitorVerificationMode}
                           onChange={(e) => {
                             setVisitorVerificationMode(e.target.value);
-                            dirty();
+                            dirty("visitorVerificationMode");
                           }}
                           disabled={locked}
                         >
@@ -1445,7 +1742,7 @@ export default function ActivityPricesAvailability({
               <span>Child</span>
               <span>Senior</span>
             </div>
-            {rows.map((row) => {
+            {rows.filter(row=>canEditStandard(row.variantId)).map((row) => {
               const optionName = byId.get(row.variantId)?.name || "Option";
               const foreignError = visitorAdultError(row);
               return (
@@ -1584,6 +1881,14 @@ export default function ActivityPricesAvailability({
                         disabled={locked || row.pricingUnit !== "PER_PERSON"}
                       />
                     </Field>
+                    {row.pricingUnit === "PER_PERSON" && row.additionalTravellerPrices.map(price => {
+                      const label = price.travellerType.charAt(0) + price.travellerType.slice(1).toLowerCase();
+                      const error = selectedVariantIds.includes(row.variantId) ? moneyError(price.amount, `the ${label.toLowerCase()} price (enter 0 for free admission)`, true) : "";
+                      return <Field key={price.travellerType} label={`${label} price`} error={error || undefined}>
+                        <input aria-label={`${optionName} ${label.toLowerCase()} price`} aria-invalid={Boolean(error)} type="number" min="0" step="0.0001"
+                          value={price.amount} onChange={event => updateAdditionalPrice(row.variantId, price.travellerType, event.target.value)} disabled={locked} placeholder="Enter price or 0" />
+                      </Field>;
+                    })}
                     <div className="activity-price-row-extra">
                       <Field label="Min travellers">
                         <input
@@ -1646,9 +1951,10 @@ export default function ActivityPricesAvailability({
                           />
                         </Field>
                       )}
-                      {mrpMode === "YES" && (
-                        <Field label="MRP / gate price">
+                      {rowMrpMode(row) === "YES" && (
+                        <Field label="MRP / gate price" error={mrpError(row) || undefined}>
                           <input
+                            aria-invalid={Boolean(mrpError(row))}
                             type="number"
                             min="0"
                             step="0.01"
@@ -1756,15 +2062,28 @@ export default function ActivityPricesAvailability({
         )}
         {rows.length > 0 && <section className="prototype-rate-preview" aria-label="Customer price preview">
           <div className="experience-card-heading"><div><h4>Commercial price preview</h4><p>Review the customer price, commission and supplier settlement before saving.</p></div><span className="experience-pill">Commission {commissionPercent || "—"}%</span></div>
-          <div className="prototype-rate-breakdown"><div className="prototype-rate-breakdown-head"><span>Option</span><span>MRP</span><span>Your sell price</span><span>Commission</span><span>You receive</span><span>Saving shown</span></div>{rows.map((row) => { const sell = Number(row.pricingUnit === "PER_PERSON" ? row.adult : row.base); const mrp = Number(row.mrp); const commission = Number(commissionPercent || 0); const fee = sell && commission ? sell * commission / 100 : 0; const receive = sell ? sell - fee : 0; const saving = mrp > 0 && sell > 0 ? Math.max(0, (mrp - sell) / mrp * 100) : 0; const name = byId.get(row.variantId)?.name || "Option"; return <div className="prototype-rate-breakdown-row" key={`breakdown-${row.variantId}`}><b>{name}</b><span>{mrp > 0 ? `₹${mrp.toFixed(2)}` : "—"}</span><span>{sell > 0 ? `₹${sell.toFixed(2)}` : "—"}</span><span>{fee > 0 ? `₹${fee.toFixed(2)}` : "—"}</span><span>{receive > 0 ? `₹${receive.toFixed(2)}` : "—"}</span><span>{saving > 0 ? `${saving.toFixed(1)}%` : "—"}</span></div>; })}</div>
-          <div className="prototype-final-price-preview"><b>Final price preview</b>{rows.map((row) => { const sell = Number(row.pricingUnit === "PER_PERSON" ? row.adult : row.base); const name = byId.get(row.variantId)?.name || "Option"; return <span key={`final-${row.variantId}`}>{name}: <strong>{sell > 0 ? `₹${sell.toFixed(2)}` : "Enter a sell price"}</strong> per traveller</span>; })}</div>
+          <div className="prototype-rate-breakdown">
+            <div className="prototype-rate-breakdown-head"><span>Option</span><span>MRP</span><span>Your sell price</span><span>Commission</span><span>You receive</span><span>Saving shown</span></div>
+            {rows.filter(row=>canEditStandard(row.variantId)).map(row => {
+              const value = row.pricingUnit === "PER_PERSON" ? row.adult : row.base;
+              const hasSell = enteredPrice(value), sell = Number(value), mrp = rowMrpMode(row) === "YES" ? Number(row.mrp) : 0;
+              const hasCommission = commissionPercent.trim() !== "" && Number.isFinite(Number(commissionPercent));
+              const fee = sell * Number(commissionPercent || 0) / 100;
+              const saving = mrp > 0 && hasSell ? Math.max(0, (mrp - sell) / mrp * 100) : null;
+              return <div className="prototype-rate-breakdown-row" key={`breakdown-${row.variantId}`}><b>{byId.get(row.variantId)?.name || "Option"} ({row.currency || "INR"})</b><span>{mrp > 0 ? formatMoney(mrp, row.currency) : "—"}</span><span>{hasSell ? formatMoney(sell, row.currency) : "—"}</span><span>{hasSell && hasCommission ? formatMoney(fee, row.currency) : "—"}</span><span>{hasSell && hasCommission ? formatMoney(sell - fee, row.currency) : "—"}</span><span>{saving !== null ? `${saving.toFixed(1)}%` : "—"}</span></div>;
+            })}
+          </div>
+          <div className="prototype-final-price-preview"><b>Final price preview</b>{rows.filter(row=>canEditStandard(row.variantId)).map(row => {
+            const value = row.pricingUnit === "PER_PERSON" ? row.adult : row.base;
+            return <span key={`final-${row.variantId}`}>{byId.get(row.variantId)?.name || "Option"}: <strong>{enteredPrice(value) ? formatMoney(Number(value), row.currency) : "Enter a sell price"}</strong> {row.currency || "INR"} {priceBasisLabel[row.pricingUnit]}</span>;
+          })}</div>
         </section>}
       </div>
       <div className="experience-step-card activity-availability-card">
         <div className="experience-card-heading">
           <div>
             <h4>
-              Availability <span className="experience-pill">Optional</span>
+              Availability <span className="experience-pill">Required before submission</span>
             </h4>
             <p>Price-only saves never reset sessions or inventory.</p>
           </div>
@@ -1774,7 +2093,7 @@ export default function ActivityPricesAvailability({
               checked={includeAvailability}
               onChange={(e) => {
                 setIncludeAvailability(e.target.checked);
-                setAvailabilityTouched(true);
+                setAvailabilityTouched(e.target.checked);
                 dirty();
               }}
               disabled={locked}
@@ -1789,7 +2108,7 @@ export default function ActivityPricesAvailability({
               ["SLOT", "Date + time slot", "Tours, shows, timed entry"],
               ["DATE", "Date only", "Theme parks, day passes"],
               ["OPEN", "Open-dated", "Valid N days from purchase"],
-            ] as const).map(([value, label, description]) => <button type="button" key={value} className={`option-pricing-mode-card ${bookingType === value ? "selected" : ""}`} onClick={() => { setBookingType(value); setOperatingModel(value === "SLOT" ? "MULTIPLE_SLOTS" : value === "DATE" ? "DATE_CAPACITY" : "ALL_DAY"); setIncludeAvailability(true); setAvailabilityTouched(true); dirty(); }} disabled={locked}><b>{label}</b><span>{description}</span></button>)}
+            ] as const).map(([value, label, description]) => <button type="button" key={value} className={`option-pricing-mode-card ${bookingType === value ? "selected" : ""}`} onClick={() => { setBookingType(value); setOperatingModel(value === "SLOT" ? "MULTIPLE_SLOTS" : value === "DATE" ? "DATE_CAPACITY" : "ALL_DAY"); touchAvailability(); dirty("availabilityBookingType"); }} disabled={locked}><b>{label}</b><span>{description}</span></button>)}
           </div>
         </div>
         <div className="experience-form-grid three">
@@ -1798,8 +2117,8 @@ export default function ActivityPricesAvailability({
               value={timezone}
               onChange={(e) => {
                 setTimezone(e.target.value);
-                setAvailabilityTouched(true);
-                dirty();
+                touchAvailability();
+                dirty("timezone");
               }}
               disabled={locked}
             />
@@ -1809,7 +2128,7 @@ export default function ActivityPricesAvailability({
               value={operatingModel}
               onChange={(e) => {
                 setOperatingModel(e.target.value);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -1825,7 +2144,7 @@ export default function ActivityPricesAvailability({
               value={capacityUnit}
               onChange={(e) => {
                 setCapacityUnit(e.target.value);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -1844,7 +2163,8 @@ export default function ActivityPricesAvailability({
               value={capacity}
               onChange={(e) => {
                 setCapacity(e.target.value);
-                setAvailabilityTouched(true);
+                setAlsoUpdateCapacity(Boolean(e.target.value));
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -1852,7 +2172,7 @@ export default function ActivityPricesAvailability({
             />
           </Field>
         </div>
-        {bookingType === "OPEN" && <Field label="Valid days from purchase"><input type="number" min="1" value={openDatedValidityDays} onChange={(e) => { setOpenDatedValidityDays(e.target.value); setAvailabilityTouched(true); dirty(); }} disabled={locked} /></Field>}
+        {bookingType === "OPEN" && <Field label="Valid days from purchase"><input type="number" min="1" value={openDatedValidityDays} onChange={(e) => { setOpenDatedValidityDays(e.target.value); touchAvailability(); dirty("openDatedValidityDays"); }} disabled={locked} /></Field>}
         <p className="experience-help">
           People and booking capacity use one InventoryState per session shared
           across Adult/Child/Senior. Resources / vehicles use the resource pool
@@ -1865,7 +2185,7 @@ export default function ActivityPricesAvailability({
             aria-label="Operating day preset"
             value={operatingDayPreset}
             onChange={(e) => {
-              setAvailabilityTouched(true);
+              touchAvailability();
               selectDays(e.target.value as DayPreset, false);
             }}
             disabled={locked}
@@ -1881,7 +2201,7 @@ export default function ActivityPricesAvailability({
               key={`open-${day}`}
               className={operatingDays.includes(day) ? "selected" : ""}
               onClick={() => {
-                setAvailabilityTouched(true);
+                touchAvailability();
                 toggleDay(day, false);
               }}
               disabled={locked}
@@ -1896,7 +2216,7 @@ export default function ActivityPricesAvailability({
               <div>
                 <b>Time slots</b>
                 <small>
-                  Changing a price does not create a new operating time.
+                  Time zone · {timezone}
                 </small>
               </div>
               <select
@@ -1905,7 +2225,7 @@ export default function ActivityPricesAvailability({
                 onChange={(e) => {
                   setSlotScope(e.target.value as SlotScope);
                   setAvailabilityTouched(true);
-                  dirty();
+                  dirty("pricingSlotCodes");
                 }}
                 disabled={locked}
               >
@@ -1934,36 +2254,22 @@ export default function ActivityPricesAvailability({
             {slots.map((slot, index) => (
               <div
                 className="activity-slot-row"
-                key={`${index}-${slot.slotCode}`}
+                key={index}
               >
-                <Field label={`Slot ${index + 1} start`}>
-                  <input
-                    type="time"
-                    value={slot.startTime}
-                    onChange={(e) => {
-                      setAvailabilityTouched(true);
-                      updateSlot(index, "startTime", e.target.value);
-                    }}
-                    disabled={locked}
-                  />
-                </Field>
-                <Field label="End time">
-                  <input
-                    type="time"
-                    value={slot.endTime}
-                    onChange={(e) => {
-                      setAvailabilityTouched(true);
-                      updateSlot(index, "endTime", e.target.value);
-                    }}
-                    disabled={locked}
-                  />
-                </Field>
+                <SlotTimePicker label={`Slot ${index + 1} start`} value={slot.startTime} onChange={startTime => {
+                  touchAvailability();
+                  updateSlot(index, "startTime", startTime);
+                }} />
+                <SlotTimePicker label={`Slot ${index + 1} end`} value={slot.endTime} onChange={endTime => {
+                  touchAvailability();
+                  updateSlot(index, "endTime", endTime);
+                }} />
                 {!locked && (
                   <button
                     type="button"
                     className="btn small"
                     onClick={() => {
-                      setAvailabilityTouched(true);
+                      touchAvailability();
                       setSlots((old) => old.filter((_, i) => i !== index));
                       dirty();
                     }}
@@ -1980,7 +2286,7 @@ export default function ActivityPricesAvailability({
                 className="btn small"
                 onClick={() => {
                   const n = slots.length + 10;
-                  setAvailabilityTouched(true);
+                  touchAvailability();
                   setSlots((old) => [
                     ...old,
                     {
@@ -1998,9 +2304,9 @@ export default function ActivityPricesAvailability({
           </div>
         )}
         {includeAvailability && <div className="prototype-availability-calendar">
-          <div className="experience-card-heading"><div><h4>{new Date(`${dateFrom || today()}T00:00:00Z`).toLocaleString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })} · {slots[0]?.slotCode || "all day"} slot</h4><p>Saved session inventory determines Open, Under 25% and Sold out. Tap a date only to toggle a manual blackout.</p></div><div className="prototype-calendar-legend"><span><i className="open" />Open</span><span><i className="low" />Under 25%</span><span><i className="sold-out" />Sold out</span><span><i className="blackout" />Blackout</span></div></div>
+          <div className="experience-card-heading"><div><h4>{new Date(`${dateFrom || today()}T00:00:00Z`).toLocaleString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })} · {slots[0]?.slotCode || "all day"} slot</h4><p>Open, Under 25% and Sold out reflect saved inventory. Unconfigured dates have no saved inventory. Save availability to generate sessions. Tap a date to toggle a manual blackout.</p></div><div className="prototype-calendar-legend"><span><i className="open" />Open</span><span><i className="low" />Under 25%</span><span><i className="sold-out" />Sold out</span><span><i className="blackout" />Blackout</span></div></div>
           <div className="prototype-calendar-weekdays">{["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((day) => <span key={day}>{day}</span>)}</div>
-          <div className="prototype-calendar-grid">{calendarDays.map((day, index) => { if (!day) return <span key={`blank-${index}`} aria-hidden="true" />; const derived = inventoryStates[day] || "OPEN"; const state = blackoutDates.includes(day) ? "BLACKOUT" : availabilityStates[day] || derived; const nextState: AvailabilityState = state === "BLACKOUT" ? derived : "BLACKOUT"; return <button type="button" key={day} className={state.toLowerCase().replace("_", "-")} onClick={() => { setAvailabilityStates((old) => ({ ...old, [day]: nextState })); setBlackoutDates((old) => nextState === "BLACKOUT" ? (old.includes(day) ? old : [...old, day]) : old.filter((value) => value !== day)); setAvailabilityTouched(true); dirty(); }} disabled={locked} aria-label={`${day} ${state.toLowerCase().replace("_", " ")}`}>{new Date(`${day}T00:00:00Z`).getUTCDate()}</button>; })}</div>
+          <div className="prototype-calendar-grid">{calendarDays.map((day, index) => { if (!day) return <span key={`blank-${index}`} aria-hidden="true" />; const derived = inventoryStates[day]; const state: string = blackoutDates.includes(day) ? "BLACKOUT" : availabilityStates[day] || derived || "UNSAVED"; const nextState: AvailabilityState = state === "BLACKOUT" ? (derived || "OPEN") : "BLACKOUT"; return <button type="button" key={day} className={state.toLowerCase().replace("_", "-")} onClick={() => { setAvailabilityStates((old) => ({ ...old, [day]: nextState })); setBlackoutDates((old) => nextState === "BLACKOUT" ? (old.includes(day) ? old : [...old, day]) : old.filter((value) => value !== day)); touchAvailability(); dirty("availabilityBlackouts", "availabilityStates"); }} disabled={locked || day < dateFrom || day >= dateTo} aria-label={`${day} ${state === "UNSAVED" ? "unconfigured" : state.toLowerCase().replace("_", " ")}`}>{new Date(`${day}T00:00:00Z`).getUTCDate()}</button>; })}</div>
         </div>}
         {includeAvailability && (
           <label className="wizard-check activity-capacity-check">
@@ -2009,7 +2315,7 @@ export default function ActivityPricesAvailability({
               checked={alsoUpdateCapacity}
               onChange={(e) => {
                 setAlsoUpdateCapacity(e.target.checked);
-                setAvailabilityTouched(true);
+                touchAvailability();
                 dirty();
               }}
               disabled={locked}
@@ -2027,17 +2333,18 @@ export default function ActivityPricesAvailability({
           <span>Confirmation, traveller limits and cancellation policy</span>
         </summary>
         <p className="experience-help">
-          These rules are unchanged for existing options until you edit this
-          section. When changed, they apply to the selected options.
+          {isPolicies
+            ? "Apply a preset or edit custom refund rules to change the selected options' policies."
+            : "Only the controls you edit apply to the selected options. Untouched confirmation and cancellation settings keep each option's saved terms."}
         </p>
+        {mixedBookingPolicies && <p className="experience-notice" role="status">Mixed booking policies: options or selling periods have different confirmation or cancellation terms. Controls initially show the first option's terms. Editing confirmation does not change cancellation; edit a cancellation control only to apply that policy to the selected options.</p>}
         <div className="experience-form-grid three">
           <Field label="Confirmation method">
             <select
               value={bookingMode}
               onChange={(e) => {
                 setBookingMode(e.target.value);
-                setBookingRulesTouched(true);
-                dirty();
+                dirty("bookingMode");
               }}
               disabled={locked}
             >
@@ -2047,34 +2354,35 @@ export default function ActivityPricesAvailability({
             </select>
           </Field>
           {bookingMode !== "INSTANT" && (
-            <Field label="Confirmation SLA (minutes)">
+            <Field label="Confirmation SLA (minutes)" error={confirmationSlaError || undefined}>
               <input
                 type="number"
                 min="1"
+                max="525600"
                 value={confirmationSlaMinutes}
                 onChange={(e) => {
                   setConfirmationSlaMinutes(e.target.value);
-                  setBookingRulesTouched(true);
-                  dirty();
+                  dirty("confirmationSlaMinutes");
                 }}
                 disabled={locked}
                 placeholder="Required"
               />
             </Field>
           )}
-          <label className="wizard-check">
-            <input
-              type="checkbox"
-              checked={cancellationEnabled}
-              onChange={(e) => {
-                setCancellationEnabled(e.target.checked);
-                setBookingRulesTouched(true);
-                dirty();
-              }}
-              disabled={locked}
-            />{" "}
-            Use explicit cancellation policy
-          </label>
+          {!isPolicies && (
+            <label className="wizard-check">
+              <input
+                type="checkbox"
+                checked={cancellationEnabled}
+                onChange={(e) => {
+                  setCancellationEnabled(e.target.checked);
+                  dirty("cancellationRules");
+                }}
+                disabled={locked}
+              />{" "}
+              Use explicit cancellation policy
+            </label>
+          )}
         </div>
         {isPolicies && (
           <>
@@ -2090,6 +2398,7 @@ export default function ActivityPricesAvailability({
                         ? "active"
                         : ""
                     }
+                    aria-pressed={revisionForm.cancellationPreset === option.value}
                     onClick={() => selectCancellationPreset(option.value)}
                     disabled={locked}
                   >
@@ -2098,16 +2407,18 @@ export default function ActivityPricesAvailability({
                 ))}
               </div>
               <small className="experience-help">
-                Shown to the customer as the refund policy. Choose Custom to
-                edit the rules below.
+                {cancellationPolicyPending ? (presetCancellationRules?.length
+                  ? `Continuing saves the ${cancellationPreset?.label} policy for the selected options.`
+                  : "Select a preset or choose Custom to enter refund rules.")
+                  : "Customers see these refund terms. Choose Custom to edit them."}
               </small>
             </div>
-            <div className="policy-summary-table">
+            {displayedCancellationRules.length > 0 && <div className="policy-summary-table">
               <div>
                 <span>If cancelled</span>
                 <span>Refund to customer</span>
               </div>
-              {cancellationRules.map((rule, index) => (
+              {displayedCancellationRules.map((rule, index) => (
                 <div key={"policy-" + index}>
                   <span>
                     {rule.maxDaysBefore
@@ -2124,7 +2435,7 @@ export default function ActivityPricesAvailability({
                   </b>
                 </div>
               ))}
-            </div>
+            </div>}
             <div className="experience-form-grid two">
               <div className="activity-policy-field">
                 <b>Traveller details required</b>
@@ -2176,7 +2487,7 @@ export default function ActivityPricesAvailability({
             </div>
           </>
         )}
-        {cancellationEnabled && (
+        {cancellationEnabled && (!isPolicies || revisionForm.cancellationPreset === "CUSTOM") && (
           <>
             <div className="activity-cancellation-grid">
               {cancellationRules.map((rule, index) => (
@@ -2192,7 +2503,6 @@ export default function ActivityPricesAvailability({
                           "minDaysBefore",
                           e.target.value,
                         );
-                        setBookingRulesTouched(true);
                       }}
                       disabled={locked}
                     />
@@ -2208,7 +2518,6 @@ export default function ActivityPricesAvailability({
                           "maxDaysBefore",
                           e.target.value,
                         );
-                        setBookingRulesTouched(true);
                       }}
                       disabled={locked}
                       placeholder="No upper limit"
@@ -2225,7 +2534,6 @@ export default function ActivityPricesAvailability({
                           "chargeValue",
                           e.target.value,
                         );
-                        setBookingRulesTouched(true);
                       }}
                       disabled={locked}
                     />
@@ -2235,7 +2543,6 @@ export default function ActivityPricesAvailability({
                     value={rule.chargeType}
                     onChange={(e) => {
                       updateCancellation(index, "chargeType", e.target.value);
-                      setBookingRulesTouched(true);
                     }}
                     disabled={locked}
                   >
@@ -2385,6 +2692,6 @@ export default function ActivityPricesAvailability({
           )}
         </div>
       )}
-    </div>
+    </fieldset>
   );
 }

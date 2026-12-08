@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type ProductReadiness } from '../../api';
 import { Badge } from '../Ui';
 import { readinessReasonLabel } from '../readinessLabels';
@@ -7,10 +7,14 @@ import FulfilmentSection from './FulfilmentSection';
 
 const sectionLabels: Array<[keyof ProductReadiness['sections'], string, WizardStep]> = [
   ['basicInfo', 'Basics', 1], ['experience', 'Content & itinerary', 2], ['mediaFulfilment', 'Photos', 3],
-  ['options', 'Options & tickets', 4], ['rates', 'Rates', 5], ['availability', 'Availability', 6], ['policies', 'Policies', 7], ['voucher', 'Voucher', 8], ['distribution', 'Review & submit', 9],
+  ['options', 'Options & tickets', 4], ['rates', 'Rates', 5], ['availability', 'Availability', 6], ['policies', 'Policies', 7], ['voucher', 'Voucher', 8], ['distribution', 'Channel distribution', 9],
 ];
 const reasonLabels: Record<string, string> = {
   PRODUCT_NAME_MISSING: 'Product name is missing', PRODUCT_TYPE_MISSING: 'Product type is missing', PRODUCT_SUBTYPE_MISSING: 'Product type classification is missing',
+  DURATION_MISSING: 'Choose a duration unit: Hours, Days or Flexible',
+  DURATION_INVALID: 'Choose Hours, Days or Flexible for duration',
+  DURATION_VALUE_REQUIRED: 'Enter a positive duration for Hours or Days',
+  DESTINATION_INVALID: 'Choose a supported city belonging to the selected state and country',
   CATEGORY_MISSING: 'Category is missing', DESTINATION_MISSING: 'Complete city, state and country', MEETING_MODEL_MISSING: 'Meeting model is missing',
   EXPERIENCE_DESCRIPTION_MISSING: 'Full description is missing', MEETING_POINT_MISSING: 'Meeting point is missing for this model', OPTIONS_MISSING: 'No option has been created',
   RATE_PLAN_MISSING: 'No active rate plan exists', CANCELLATION_RULES_MISSING: 'Cancellation policy is missing', VISITOR_PRICES_MISSING: 'Indian and foreign visitor prices are incomplete',
@@ -22,10 +26,11 @@ const reasonLabels: Record<string, string> = {
   SHORT_SUMMARY_MISSING: 'Short summary is missing', HIGHLIGHTS_COUNT_INVALID: 'Add between 3 and 6 highlights', INCLUDED_MISSING: 'What is included is missing', NOT_INCLUDED_MISSING: 'What is not included is missing', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Add itinerary stops or choose single-location activity', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'External image quality needs verification; upload a validated image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
 };
 
-export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilment, onFulfilmentChange, onSaveDraft }: WizardStepProps & { onNavigate: (step: WizardStep) => void }) {
+export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh, fulfilmentOnVoucher = false }: WizardStepProps & { onNavigate: (step: WizardStep) => void; fulfilmentOnVoucher?: boolean }) {
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const fulfilmentDetails = useRef<HTMLDetailsElement>(null);
   const revisionStatus = snapshot.revision?.status;
   const reviewDescription = revisionStatus === 'PUBLISHED'
     ? 'This is the published product version. Create a working revision to prepare changes for review.'
@@ -76,14 +81,14 @@ export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilm
                     const displayLabel = key === 'mediaFulfilment'
                       ? hasFulfilmentGap && hasMediaGap ? 'Photos & fulfilment' : hasFulfilmentGap ? 'Fulfilment' : 'Photos'
                       : label;
-                    const fixStep = key === 'mediaFulfilment' && hasFulfilmentGap && !hasMediaGap ? 9 : step;
+                    const fixStep = key === 'mediaFulfilment' && hasFulfilmentGap && !hasMediaGap ? (fulfilmentOnVoucher ? 8 : 9) : step;
                     return <div className={`review-checklist-row ${item.ready ? 'ready' : 'attention'}`} key={key}>
                       <span className={`review-check-icon ${item.ready ? 'ready' : 'attention'}`}>{item.ready ? '✓' : '!'}</span>
                       <div className="review-check-content">
                         <b>{displayLabel}</b>
                         {item.ready ? <p>Configured and available to submit.</p> : <ul>{item.reasonCodes.map((code) => <li key={code}>{reasonLabels[code] || code.replaceAll('_', ' ').toLowerCase()}</li>)}</ul>}
                       </div>
-                      <button type="button" className="link-button" onClick={() => onNavigate(fixStep as WizardStep)}>{item.ready ? 'Review' : 'Fix'}</button>
+                      {key === 'distribution' && !item.ready ? <span className="experience-help">Configured by admin after QC</span> : <button type="button" className="link-button" onClick={() => { if (key === 'mediaFulfilment' && fixStep === 9 && fulfilmentDetails.current) { fulfilmentDetails.current.open = true; fulfilmentDetails.current.scrollIntoView({ block: 'center' }); fulfilmentDetails.current.querySelector('select')?.focus(); } else onNavigate(fixStep as WizardStep); }}>{item.ready ? 'Review' : 'Fix'}</button>}
                     </div>;
                   })}
                 </div>
@@ -95,11 +100,11 @@ export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilm
           </>
         )}
       </div>
-      <details className="experience-step-card advanced-details review-fulfilment-details">
-        <summary>Advanced fulfilment settings</summary>
-        <p className="experience-help">Supplier operations and fulfilment evidence rules are kept here without changing the reference Review &amp; submit flow.</p>
-        <FulfilmentSection value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={onSaveDraft} />
-      </details>
+      {!fulfilmentOnVoucher && <details ref={fulfilmentDetails} className="experience-step-card advanced-details review-fulfilment-details" open={!fulfilment.mode || data?.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_'))}>
+        <summary>Fulfilment settings{!fulfilment.mode ? ' · Required before submission' : ''}</summary>
+        <p className="experience-help">Choose when the booking voucher is issued and provide the supplier contacts guests can reach.</p>
+        <FulfilmentSection value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={async () => { const saved = await onSaveDraft(); if (saved) await onRefresh(); return saved; }} />
+      </details>}
     </div>
   );
 }

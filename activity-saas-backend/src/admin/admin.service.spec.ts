@@ -9,6 +9,21 @@ const lookupPrisma = (value: Record<string, any>) => ({
 });
 
 describe('AdminService governance', () => {
+  it('keeps activated external product and variant identifiers when toggling marketplace availability', async () => {
+    const prisma: any = {
+      distributionChannel: { upsert: jest.fn().mockResolvedValue({ id: 'channel' }) },
+      ratePlan: { findUnique: jest.fn().mockResolvedValue({ id: 'plan', ratePlanCode: 'LOCAL-RATE', variant: { id: 'variant', variantCode: 'LOCAL-VARIANT', product: { id: 'product', productCode: 'LOCAL-PRODUCT' } } }) },
+      productChannelMapping: { findUnique: jest.fn().mockResolvedValue({ version: 4, externalProductCode: 'PARTNER-PRODUCT' }) },
+      variantChannelMapping: { findUnique: jest.fn().mockResolvedValue({ version: 3, externalVariantCode: 'PARTNER-VARIANT' }) },
+      ratePlanChannelMapping: { findUnique: jest.fn().mockResolvedValue({ version: 2, externalRatePlanCode: 'PARTNER-RATE' }) },
+    };
+    const mappings: any = { product: jest.fn(), variant: jest.fn(), rate: jest.fn().mockResolvedValue({ status: 'DISABLED' }) };
+    const service = new AdminService(prisma, {} as any, {} as any, mappings);
+    await expect(service.setRatePlanChannel(actor, 'plan', false)).resolves.toMatchObject({ enabled: false });
+    expect(mappings.product).toHaveBeenCalledWith(actor, expect.objectContaining({ externalProductCode: 'PARTNER-PRODUCT', expectedVersion: 4 }));
+    expect(mappings.variant).toHaveBeenCalledWith(actor, expect.objectContaining({ externalVariantCode: 'PARTNER-VARIANT', expectedVersion: 3 }));
+    expect(mappings.rate).toHaveBeenCalledWith(actor, expect.objectContaining({ externalRatePlanCode: 'PARTNER-RATE', expectedVersion: 2, status: 'DISABLED' }));
+  });
   it('blocks normal Admin from managing platform accounts at the service boundary', async () => {
     const normalAdmin = { ...actor, role: UserRole.ADMIN };
     const prisma: any = { user: { findUnique: jest.fn(), findFirst: jest.fn() } };
@@ -204,7 +219,7 @@ describe('AdminService governance', () => {
 
   it('creates a vendor account with a random password and returns an invite requirement, never the password', async () => {
     const user = { id: 'vendor-user', email: 'vendor@example.com', fullName: 'Demo Vendor', role: UserRole.VENDOR, tenantId: 'tenant-1', active: true };
-    const tx: any = { tenant: { create: jest.fn().mockResolvedValue({ id: 'tenant-1' }) }, user: { create: jest.fn().mockResolvedValue(user) }, vendorProfile: { create: jest.fn().mockResolvedValue({}) }, publicIdentifierSequence: { upsert: jest.fn().mockResolvedValue({ lastValue: 1 }) } };
+    const tx: any = { tenant: { create: jest.fn().mockResolvedValue({ id: 'tenant-1' }) }, vendorOutlet: { create: jest.fn().mockResolvedValue({ id: 'outlet-1' }) }, user: { create: jest.fn().mockResolvedValue(user) }, vendorProfile: { create: jest.fn().mockResolvedValue({}) }, publicIdentifierSequence: { upsert: jest.fn().mockResolvedValue({ lastValue: 1 }) } };
     const prisma: any = { user: { findUnique: jest.fn().mockResolvedValue(null) }, $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new AdminService(prisma, { write: jest.fn() } as any, { enqueue: jest.fn() } as any);
     const result = await service.createVendor(actor, { vendorName: 'Demo Vendor', ownerName: 'Demo Owner', cityName: 'Malvan', mobile: '+919422018833', supplierType: 'DIRECT_OPERATOR', email: 'Vendor@example.com', commercialModel: 'COMMISSIONABLE', commissionPercent: 18, accountManagerName: 'Ops One' });
@@ -272,7 +287,7 @@ describe('AdminService governance', () => {
   });
 
   it('rejects unsupported vendor verification transitions', async () => {
-    const prisma: any = { vendorProfile: { findUnique: jest.fn() } };
+    const prisma: any = { vendorProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'profile-1', verificationStatus: VendorVerificationStatus.PENDING }) } };
     const service = new AdminService(prisma, {} as any, {} as any);
     await expect(service.verification(actor, 't1', VendorVerificationStatus.PENDING)).rejects.toMatchObject({ status: 409 });
   });

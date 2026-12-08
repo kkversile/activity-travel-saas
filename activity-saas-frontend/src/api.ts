@@ -14,6 +14,9 @@ export type User = {
   impersonatorEmail?: string;
 };
 
+export type VendorOutlet = { id: string; tenantId: string; outletCode: string; name: string; location?: string | null; status: 'ACTIVE' | 'INACTIVE'; isDefault: boolean; bankAccount?: { id: string; accountNumberMasked: string; bankName: string; verificationStatus: 'PENDING' | 'VERIFIED' | 'REJECTED'; active: boolean } | null };
+export type VendorOutletList = { access: 'ALL' | 'ASSIGNED'; outlets: VendorOutlet[] };
+
 export type PlatformAdmin = { id: string; publicCode?: string | null; email: string; fullName: string; role: 'SUPER_ADMIN' | 'ADMIN'; active: boolean; createdAt: string; updatedAt: string };
 export type ImpersonationTarget = { id: string; publicCode?: string | null; email: string; fullName: string; role: 'ADMIN' | 'VENDOR' | 'TRAVEL_AGENT'; tenantId: string | null; organizationRole?: User['organizationRole']; active: boolean; createdAt: string };
 
@@ -32,13 +35,13 @@ export type VendorProfile = {
 
 export type VendorOnboardingDocument = { id: string; type: 'GSTIN' | 'PAN' | 'BANK_PROOF' | 'TRADE_LICENSE' | 'LLP_AGREEMENT' | 'LLPIN_CERTIFICATE' | 'AUTH_SIGNATORY_ID' | 'AUTHORIZATION_LETTER' | 'ADDRESS_PROOF' | 'UDYAM_CERTIFICATE' | 'TOURISM_REGISTRATION' | 'VEHICLE_PERMIT' | 'PUBLIC_LIABILITY_INSURANCE' | 'BOAT_LICENSE' | 'ADVENTURE_WATER_SPORTS_LICENSE' | 'FSSAI_LICENSE'; currentStatus: string; latestVersion: { id: string; versionNumber: number; status: string; expiresAt?: string | null; rejectionReason?: string | null; fileAsset: { id: string; originalName: string; mimeType: string; sizeBytes: number; visibility: string } } | null };
 export type VendorOnboardingApplication = {
-  id: string; status: 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'REJECTED'; currentStep: number;
+  id: string; status: 'DRAFT' | 'SUBMITTED' | 'UNDER_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'REJECTED'; currentStep: number; emailVerificationEnabled?: boolean; mobileVerificationEnabled?: boolean;
   firstName?: string | null; lastName?: string | null; contactNumber?: string | null; contactEmail?: string | null; phoneVerifiedAt?: string | null;
   businessDisplayName?: string | null; legalBusinessName?: string | null; panNumber?: string | null; gstStatus?: 'REGISTERED' | 'NOT_REGISTERED' | 'PENDING_REVIEW' | 'REJECTED' | null; gstin?: string | null; gstDeclarationAccepted: boolean;
   addressLine?: string | null; city?: string | null; state?: string | null; pinCode?: string | null; latitude?: string | number | null; longitude?: string | number | null;
   accountHolderName?: string | null; bankName?: string | null; bankAccountMasked?: string | null; ifscCode?: string | null; accountType?: string | null; bankOwnershipConfirmed: boolean; bankVerificationStatus: string;
   agreementVersion?: string | null; agreementAcceptedAt?: string | null; agreementSentAt?: string | null; agreementOpenedAt?: string | null; agreementCountersignedAt?: string | null; authorizedBusinessName?: string | null; authorizedRepresentative?: string | null; signatureData?: string | null; supplementalData?: Record<string, unknown> | null; startedAt?: string | null; submittedAt?: string | null; reviewedAt?: string | null; reviewReason?: string | null; updatedAt: string;
-  hasSignature: boolean; documents: VendorOnboardingDocument[];
+  hasSignature: boolean; documents: VendorOnboardingDocument[]; approvalBlockers?: string[];
 };
 
 export type ProductRevision = {
@@ -92,7 +95,7 @@ export type ProductRevision = {
   sourcePayload?: Record<string, unknown> | null;
 };
 
-export type ProductVariant = { id: string; productId: string; variantCode: string; name: string; description?: string; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; version: number; durationMinutes?: number; minPax?: number | null; maxPax?: number | null; cutOffMinutes?: number | null; privateShared?: string; vehicleType?: string; pickupIncluded: boolean; pickupType?: string; pickupInput?: string; pickupTimings?: string; dropoffIncluded: boolean; dropoffTimings?: string; mealIncluded: boolean; mealType?: string; menu?: string[]; mealVariety?: string; pointsOfInterest?: string[]; inclusions: string[]; exclusions: string[]; suitableFor: string[]; sourcePayload?: Record<string, unknown> | null; ticketTypes?: Array<{ id: string; name: string; ageFrom?: number | null; ageTo?: number | null; needsAdult: boolean; countsCapacity: boolean; rank: number }>; unitRows?: Array<{ id: string; name: string; minPax: number; maxPax: number; paxIncluded: number; extraPerPerson?: number | string | null; unitsPerSlot: number; rank: number }>; ratePlans?: RatePlan[]; schedules?: Array<{ id: string; effectiveFrom: string; effectiveTo?: string | null; timezone?: string; operatingDays?: string[]; capacityUnit?: string; defaultCapacity?: number | null; sessions?: Array<{ serviceDate: string; status: string; inventoryState?: { totalCapacity: number; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number } | null }> }> };
+export type ProductVariant = { id: string; productId: string; variantCode: string; name: string; description?: string; status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; version: number; durationMinutes?: number; minPax?: number | null; maxPax?: number | null; cutOffMinutes?: number | null; privateShared?: string; vehicleType?: string; pickupIncluded: boolean; pickupType?: string; pickupInput?: string; pickupTimings?: string; dropoffIncluded: boolean; dropoffTimings?: string; mealIncluded: boolean; mealType?: string; menu?: string[]; mealVariety?: string; pointsOfInterest?: string[]; inclusions: string[]; exclusions: string[]; suitableFor: string[]; sourcePayload?: Record<string, unknown> | null; ticketTypes?: Array<{ id: string; name: string; ageFrom?: number | null; ageTo?: number | null; needsAdult: boolean; countsCapacity: boolean; rank: number }>; unitRows?: Array<{ id: string; name: string; minPax: number; maxPax: number; paxIncluded: number; extraPerPerson?: number | string | null; unitsPerSlot: number; rank: number }>; ratePlans?: RatePlan[]; schedules?: Array<{ id: string; effectiveFrom: string; effectiveTo?: string | null; timezone?: string; operatingDays?: string[]; capacityUnit?: string; defaultCapacity?: number | null; sessions?: Array<{ serviceDate: string; status: string; localStartTime?: string | null; localEndTime?: string | null; inventoryState?: { totalCapacity: number; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number } | null }> }> };
 export type Product = { id: string; tenantId: string; productCode: string; publicCode?: string | null; currency?: string; status: 'DRAFT' | 'LIVE' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId?: string | null; currentRevision?: ProductRevision | null; revisions?: ProductRevision[]; variants?: ProductVariant[]; _count?: { variants: number; bookings: number } };
 export type ProductDistribution = { channelCode: 'VOYA_AGENT' | string; ready: boolean; status: 'READY' | 'PENDING'; reasonCodes: string[]; details?: Record<string, unknown> };
 export const distributionReasonLabel: Record<string, string> = {
@@ -105,7 +108,7 @@ export const distributionReasonLabel: Record<string, string> = {
   CHANNEL_INVENTORY_NOT_EXPOSED: 'Inventory not available to Agent Marketplace',
 };
 export type ProductLifecycleAction = 'OPEN' | 'FIX' | 'EDIT' | 'SUBMIT' | 'DELETE' | 'WITHDRAW' | 'DEACTIVATE' | 'REACTIVATE' | 'ARCHIVE';
-export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; startingPrice?: number | null; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[] };
+export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; startingPrice?: number | null; startingPriceCurrency?: string | null; startingPrices?: { amount: number; currency: string }[]; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[] };
 export type ProductListingResponse = { items: ProductListingItem[]; summary: { live: number; review: number; draft: number }; pagination: { page: number; limit: number; total: number; totalPages: number } };
 export type ProductReadinessSection = { ready: boolean; reasonCodes: string[]; details?: Record<string, unknown> };
 export type ProductReadiness = { productId: string; revisionId: string | null; ready: boolean; sections: { basicInfo: ProductReadinessSection; experience: ProductReadinessSection; policies: ProductReadinessSection; voucher: ProductReadinessSection; options: ProductReadinessSection; rates: ProductReadinessSection; availability: ProductReadinessSection; mediaFulfilment: ProductReadinessSection; distribution: ProductReadinessSection }; distributionReady: boolean; distributionReasonCodes: string[]; reasonCodes: string[]; evaluatedAt: string };
@@ -147,6 +150,7 @@ export type RatePlan = {
   minAdultRequired: number;
   travellerRules: TravellerRule[];
   cancellationRules: CancellationRule[];
+  commercialVersions?: Array<{ status: string; minPax?: number | null; maxPax?: number | null; cutOffMinutes?: number | null }>;
   commercialReadiness?: { ready: boolean; reasonCodes: string[]; activeVersion?: CommercialVersion | null; draftVersion?: CommercialVersion | null };
 };
 
@@ -198,16 +202,29 @@ export class ApiError extends Error {
 
 class ApiClient {
   token = localStorage.getItem('voya_token');
+  activeOutletId: string | null = null;
+
+  setActiveOutletId(id: string | null) { this.activeOutletId = id; }
+
+  private scopedPath(path: string) {
+    if (!this.token || !this.activeOutletId || !/^\/(vendor(?:\/|$)|dashboard(?:\/|$)|products(?:\/|$)|product-revisions(?:\/|$)|variants(?:\/|$)|rate-plans(?:\/|$)|rate-plan-commercial-versions(?:\/|$)|schedules(?:\/|$)|sessions(?:\/|$)|inventory(?:\/|$)|resources(?:\/|$)|bookings(?:\/|$)|settlements(?:\/|$)|payouts(?:\/|$))/.test(path) || path.startsWith('/vendor/admin/')) return path;
+    const [pathname, hash = ''] = path.split('#', 2);
+    const [base, query = ''] = pathname.split('?', 2);
+    const params = new URLSearchParams(query);
+    if (!params.has('outletId')) params.set('outletId', this.activeOutletId);
+    return `${base}?${params.toString()}${hash ? `#${hash}` : ''}`;
+  }
 
   setToken(token: string | null) {
     this.token = token;
+    this.activeOutletId = null;
     if (token) localStorage.setItem('voya_token', token);
     else localStorage.removeItem('voya_token');
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const bodyIsFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetch(`${API_BASE}${this.scopedPath(path)}`, {
       ...init,
       headers: {
         ...(bodyIsFormData ? {} : { 'Content-Type': 'application/json' }),
@@ -221,7 +238,7 @@ class ApiClient {
         const body = await res.json();
         const payload = body.message && typeof body.message === 'object' ? body.message : body;
         message = Array.isArray(payload.message) ? payload.message.join(', ') : payload.message || message;
-        throw new ApiError(res.status, message, payload.code, payload.details || payload.gates);
+        throw new ApiError(res.status, message, payload.code, payload.details || payload.gates || payload.issues || payload.products);
       } catch (error) {
         if (error instanceof ApiError) throw error;
         throw new ApiError(res.status, message);
@@ -232,19 +249,23 @@ class ApiClient {
   }
 
   async blob(path: string) {
-    const res = await fetch(`${API_BASE}${path}`, { headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
+    const res = await fetch(`${API_BASE}${this.scopedPath(path)}`, { headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   }
 
-  login(email: string, password: string, deviceToken?: string) {
-    return this.request<{ accessToken: string; user: User } | { mfaRequired: true; challengeId: string; message: string; demoOtp?: string }>('/auth/login', {
-      method: 'POST', body: JSON.stringify({ email, password, deviceToken }),
+  login(email: string, password: string) {
+    return this.request<{ accessToken: string; user: User }>('/auth/login', {
+      method: 'POST', body: JSON.stringify({ email, password }),
     });
   }
 
   verifyVendorLoginCode(challengeId: string, code: string, deviceToken: string) {
     return this.request<{ accessToken: string; user: User }>('/auth/vendor/login/verify', { method: 'POST', body: JSON.stringify({ challengeId, code, deviceToken }) });
+  }
+
+  verifyVendorLoginLink(token: string, deviceToken: string) {
+    return this.request<{ accessToken: string; user: User }>('/auth/vendor/login/verify-link', { method: 'POST', body: JSON.stringify({ token, deviceToken }) });
   }
 
   requestVendorLoginCode(email: string) {
