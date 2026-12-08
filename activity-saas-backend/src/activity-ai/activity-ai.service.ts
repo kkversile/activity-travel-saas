@@ -68,6 +68,20 @@ function extractHttpUrls(value: unknown) {
   return typeof value === 'string' ? (value.match(/https?:\/\/[^\s<>"')]+/gi) || []).map((url) => url.replace(/[),.;]+$/g, '')) : [];
 }
 
+function normalizeLocation(value: string) {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function supplierLocationStatements(notes: string) {
+  const label = /^(?:[-*]\s*)?(?:(?:the )?(?:meeting|pick[ -]?up|boarding|departure) (?:point|location|address)(?:\s*:\s*| is (?:at )?)|(?:activity )?address\s*:\s*|(?:we )?meet at |(?:pick[ -]?up|board) at |(?:the (?:tour|trip|boat|cruise) )?(?:starts? at|departs? from) )(.+)$/i;
+  const uncertain = /\b(?:unconfirmed|not|unknown|tbd|tentative|maybe|possibly|likely|confirm|confirmation|or)\b|to be (?:confirmed|decided)/i;
+  // Split into statements without breaking common address abbreviations such as "St. Mary's".
+  return new Set(notes.split(/[\r\n;]+|(?<=[.!?])\s+(?=(?:the |we |activity )?(?:meet|pick|board|depart|start|address))/i)
+    .map(line => line.trim().match(label)?.[1].trim() || '')
+    .filter(value => value && !uncertain.test(value))
+    .map(normalizeLocation));
+}
+
 function fitShortDescription(value: string) {
   if (value.length <= MAX_SHORT_DESCRIPTION_LENGTH) return value;
   const prefix = value.slice(0, MAX_SHORT_DESCRIPTION_LENGTH - 1);
@@ -100,56 +114,44 @@ function ensureContentSuggestions(draft: any, input: { activityName: string; cit
 export class ActivityAiService {
   constructor(private readonly config: ConfigService, private readonly catalogue: CatalogueService, private readonly prisma: PrismaService, @Inject('AI_PROVIDER') private readonly provider: AiProvider, private readonly researchService?: ActivityAiResearchService, @Optional() private readonly productDestinations?: ProductDestinationsService) {}
   private enabled() { return this.config.get<string>('AI_ACTIVITY_ENABLED', 'false').toLowerCase() === 'true'; }
-  private async geocodeBasicLocation(basic: Record<string, any>, context: { activityName?: string; city?: string; state?: string; country?: string } = {}) {
-    if (basic.latitude !== undefined && basic.latitude !== null && basic.longitude !== undefined && basic.longitude !== null) return;
+  private async applySupplierLocation(basic: Record<string, any>, input: { vendorNotes: string; city: string; state: string; country: string }) {
+    const statements = supplierLocationStatements(input.vendorNotes);
+    const destination = [input.city, input.state, input.country].map(normalizeLocation).filter(Boolean);
+    for (const field of ['address', 'meeting_point'] as const) {
+      const value = basic[field];
+      if (typeof value !== 'string' || !statements.has(normalizeLocation(value)) ||
+        value.split(',').every(part => destination.includes(normalizeLocation(part)))) delete basic[field];
+    }
+    delete basic.latitude;
+    delete basic.longitude;
+
+    const address = basic.address as string | undefined;
+    if (!address || !input.city || !input.country) return;
     if (this.config.get<string>('AI_LOCATION_GEOCODING_ENABLED', 'true').toLowerCase() !== 'true') return;
 
-    const address = typeof basic.address === 'string' ? basic.address.trim() : '';
-    const fullQuery = [address, basic.city || context.city, basic.state || context.state, basic.country || context.country]
-      .filter((value) => typeof value === 'string' && value.trim()).join(', ');
-    const namedPlace = [context.activityName, context.city, context.state, context.country]
-      .filter((value) => typeof value === 'string' && value.trim()).join(', ');
-    const queries = [...new Set((address
-      ? [fullQuery, address, address.split(',')[0]?.trim()]
-      : [namedPlace, [context.activityName, context.city].filter(Boolean).join(', '), context.activityName])
-      .filter((value) => typeof value === 'string' && value.trim()))];
-    if (!queries.length) return;
+    const addressParts = address.split(',').map(part => part.trim()).filter(Boolean);
+    const query = [...addressParts, ...[input.city, input.state, input.country]
+      .filter(part => part && !addressParts.some(existing => normalizeLocation(existing) === normalizeLocation(part)))].join(', ');
     const endpoint = this.config.get<string>('LOCATION_GEOCODER_URL', 'https://nominatim.openstreetmap.org/search');
     try {
-      const request = (globalThis as any).fetch;
-      if (typeof request !== 'function') return;
-      const normalize = (value?: string) => (value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-      const contains = (value: string | undefined, phrase: string) => ` ${normalize(value)} `.includes(` ${phrase} `);
-      const name = normalize(context.activityName);
-      const destination = [context.city, context.state, context.country].map(normalize).filter(Boolean);
-      for (const query of queries) {
-        const url = new URL(endpoint);
-        url.search = new URLSearchParams({ format: 'jsonv2', addressdetails: '1', limit: '5', q: query || '' }).toString();
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        try {
-          const response = await request(url.toString(), { headers: { Accept: 'application/json', 'User-Agent': 'VOYA Vendor Console location lookup' }, signal: controller.signal });
-          if (!response.ok) continue;
-          const matches = await response.json() as Array<{ lat?: string; lon?: string; name?: string; display_name?: string }>;
-          const match = matches.find((candidate) => {
-            if (!candidate.lat || !candidate.lon || !Number.isFinite(Number(candidate.lat)) || !Number.isFinite(Number(candidate.lon))) return false;
-            if (!destination.every(part => contains(candidate.display_name, part))) return false;
-            return Boolean(address || (name && contains(candidate.name || candidate.display_name?.split(',')[0], name)));
-          });
-          const latitude = Number(match?.lat);
-          const longitude = Number(match?.lon);
-          if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-            basic.latitude = latitude;
-            basic.longitude = longitude;
-            if (!address && match?.display_name) {
-              basic.address = match.display_name;
-              basic.meeting_point = basic.meeting_point || match.name || context.activityName;
-            }
-            return;
-          }
-        } finally {
-          clearTimeout(timeout);
-        }
+      const url = new URL(endpoint);
+      url.search = new URLSearchParams({ format: 'jsonv2', limit: '5', q: query }).toString();
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json', 'User-Agent': 'VOYA Vendor Console location lookup' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) return;
+      const matches = await response.json() as Array<{ lat?: string; lon?: string; display_name?: string }>;
+      const normalizedAddress = normalizeLocation(address);
+      const confirmedMatches = matches.filter(({ lat, lon, display_name }) => {
+        if (!lat?.trim() || !lon?.trim() || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return false;
+        const components = (display_name || '').split(',').map(normalizeLocation);
+        return destination.every(part => components.includes(part)) &&
+          `${normalizeLocation(display_name || '')} `.startsWith(`${normalizedAddress} `);
+      });
+      if (confirmedMatches.length === 1) {
+        basic.latitude = Number(confirmedMatches[0].lat);
+        basic.longitude = Number(confirmedMatches[0].lon);
       }
     } catch {
       // Geocoding is an enrichment step. The wizard's map search remains available when it is unavailable.
@@ -352,7 +354,7 @@ export class ActivityAiService {
     basic.type = taxonomy.type;
     basic.sub_type = taxonomy.subType;
     basic.sub_category = basic.sub_category || input.category || taxonomy.subType;
-    if (basic.address || this.researchService) await this.geocodeBasicLocation(basic, { activityName: input.activityName, city: input.city, state: input.state, country: input.country });
+    await this.applySupplierLocation(basic, input);
     await this.enrichGoogleMapsMedia(draft, input, research);
     const { draft: _validatedDraft, ...validation } = validateDraft(draft);
     return { ...response, suggestions: draft, draft, ...validation, productTypeSuggestion: taxonomy, ...(matching?.destination ? { destination: { suppliedCity: suppliedLocation.city, ...location } } : {}), requiresVerification: ['Meeting point', 'Safety details', 'Actual supplier options', 'Prices and availability'] };

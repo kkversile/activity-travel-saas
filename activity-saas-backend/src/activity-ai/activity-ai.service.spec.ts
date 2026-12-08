@@ -71,7 +71,7 @@ describe('ActivityAiService', () => {
     expect(result.draft.Options).toHaveLength(1);
     expect(result.draft.Options[0]).toEqual(expect.objectContaining({ option_code: 'STANDARD', option_name: 'Standard experience', product_key: expect.any(String) }));
     expect(result.draft.Experience[0]).toMatchObject({ things_to_carry: [], safety_measures: [] });
-    expect(result.provenance.promptVersion).toBe('v8-activity-specific-preparation');
+    expect(result.provenance.promptVersion).toBe('v9-supplier-meeting-location');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Basic_Info": [{ "type": "ACTIVITY", "sub_type": "", "short_description": ""');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Experience": [{ "full_description": "", "highlights": []');
     expect(provider.generate.mock.calls[0][0].system).toContain('at most 160 characters');
@@ -101,38 +101,52 @@ describe('ActivityAiService', () => {
     }
   });
 
-  it('geocodes an AI-researched address before returning the draft', async () => {
-    const catalogue = {};
-    const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
-    const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => key === 'AI_ACTIVITY_ENABLED' ? 'true' : key === 'AI_IMAGE_SEARCH_ENABLED' ? 'false' : fallback) };
-    const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: { Basic_Info: [{ product_name: 'Harbour Walk', city: 'Gokarna', state: 'Karnataka', country: 'India', address: 'Tadadi Port, Gokarna' }], Experience: [{ full_description: 'A harbour walk.' }], Options: [{ option_code: 'STANDARD', option_name: 'Standard experience' }] } }) };
-    const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({ ok: true, json: async () => [{ display_name: 'Tadadi Port, Gokarna, Karnataka, India', lat: '14.5441', lon: '74.3187' }] } as any);
-    const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
-    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Harbour Walk', city: 'Gokarna', state: 'Karnataka', country: 'India', category: 'Nature walk' } as any);
+  it('geocodes an explicit supplier address using an exact match in the selected destination', async () => {
+    const config = { get: (key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false', AI_IMAGE_SEARCH_ENABLED: 'false' }[key] ?? fallback) };
+    const { provider } = generateHarness();
+    provider.generate.mockResolvedValue({ model: 'test', content: { Basic_Info: [{ address: 'Tadadi Port, Gokarna', latitude: 1, longitude: 2 }] } });
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, json: async () => [
+      { display_name: 'Tadadi Port, Gokarna Road, Unknown Village, Karnataka, India', lat: '13.5441', lon: '70.3187' },
+      { display_name: 'Tadadi Port, Gokarna, Karnataka, India', lat: '14.5441', lon: '74.3187' },
+    ] } as Response);
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider);
+    const result = await service.generate(actor, { activityName: 'Harbour Walk', city: 'Gokarna', state: 'Karnataka', country: 'India', category: 'Nature walk', vendorNotes: 'Meet at Tadadi Port, Gokarna.' });
     expect(String(fetchMock.mock.calls[0][0])).toContain('Tadadi+Port');
-    expect(fetchMock.mock.calls[0][1]).toEqual(expect.objectContaining({ headers: expect.objectContaining({ 'User-Agent': expect.stringContaining('VOYA') }) }));
-    expect(result.draft.Basic_Info[0]).toEqual(expect.objectContaining({ latitude: 14.5441, longitude: 74.3187 }));
+    expect(result.draft.Basic_Info[0]).toMatchObject({ address: 'Tadadi Port, Gokarna', latitude: 14.5441, longitude: 74.3187 });
   });
 
-  it('searches the supplied location context and fills a confident named-place address', async () => {
-    const catalogue = {};
-    const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
-    const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => key === 'AI_ACTIVITY_ENABLED' ? 'true' : key === 'AI_IMAGE_SEARCH_ENABLED' ? 'false' : fallback) };
-    const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: { Basic_Info: [{ product_name: 'Goa Water Sports Activities and Boat Tours', city: 'Goa', state: 'Goa', country: 'India' }], Experience: [{ full_description: 'Water activities and boat tours.' }], Options: [{ option_code: 'STANDARD', option_name: 'Standard experience' }] } }) };
-    const researchService = { search: jest.fn().mockResolvedValue({ query: '"Goa Water Sports Activities and Boat Tours" Water sports & activities Goa Goa India', sources: [], imageCandidates: [] }) };
-    const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({ ok: true, json: async () => [{ name: 'Goa Water Sports Activities and Boat Tours', display_name: 'Goa Water Sports Activities and Boat Tours, Panaji, Goa, India', lat: '15.4909', lon: '73.8278' }] } as any);
-    const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any, researchService as any);
+  it.each([
+    ['Travel by jeep.'],
+    ['Meeting point: Jeep Safari (unconfirmed).'],
+    ['We do not meet at Jeep Safari.'],
+  ])('keeps location fields empty for Jeep Safari with the notes %s', async (vendorNotes) => {
+    const config = { get: (key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false', AI_IMAGE_SEARCH_ENABLED: 'false' }[key] ?? fallback) };
+    const { provider } = generateHarness();
+    const address = 'Jeep Safari, Munnar - Kumily Road, Rajappara, Idukki, Kerala, India';
+    provider.generate.mockResolvedValue({ model: 'test', content: { Basic_Info: [{ address, meeting_point: 'Jeep Safari', latitude: 9.8908593, longitude: 77.2196616 }] } });
+    const researchService = { search: jest.fn().mockResolvedValue({
+      query: 'Jeep Safari Munnar',
+      sources: [{ title: 'Jeep Safari', url: 'https://example.com/jeep-safari', snippet: address }],
+      imageCandidates: [],
+    }) };
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, json: async () => [{ display_name: address, lat: '9.8908593', lon: '77.2196616' }] } as Response);
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider, researchService as any);
+    const result = await service.generate(actor, { activityName: 'Jeep Safari', city: 'Munnar', state: 'Kerala', country: 'India', vendorNotes });
+    expect(researchService.search).toHaveBeenCalledWith('Jeep Safari', expect.objectContaining({ city: 'Munnar', country: 'India' }));
+    const basic = result.draft.Basic_Info[0];
+    expect(basic.city).toBe('Munnar');
+    for (const field of ['address', 'meeting_point', 'latitude', 'longitude']) expect(basic).not.toHaveProperty(field);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
-    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Goa Water Sports Activities and Boat Tours', city: 'Panaji', state: 'Goa', country: 'India', category: 'Water sports & activities' } as any);
-
-    expect(researchService.search).toHaveBeenCalledWith('Goa Water Sports Activities and Boat Tours', expect.objectContaining({ city: 'Panaji', state: 'Goa', country: 'India', category: 'Water sports & activities' }));
-    expect(String(fetchMock.mock.calls[0][0])).toContain('Goa+Water+Sports+Activities+and+Boat+Tours');
-    expect(result.draft.Basic_Info[0]).toEqual(expect.objectContaining({
-      address: 'Goa Water Sports Activities and Boat Tours, Panaji, Goa, India',
-      meeting_point: 'Goa Water Sports Activities and Boat Tours',
-      latitude: 15.4909,
-      longitude: 73.8278,
-    }));
+  it('retains the named meeting point that appears in the supplier notes without adding an address or coordinates', async () => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockResolvedValue({ model: 'test', content: { Basic_Info: [{ meeting_point: "St. Mary's Church Gate", address: 'Munnar', latitude: 1, longitude: 2 }] } });
+    const result = await service.generate(actor, { activityName: 'Jeep Safari', city: 'Munnar', state: 'Kerala', country: 'India',
+      vendorNotes: "Travel by jeep. Meeting point: St. Mary's Church Gate. Address: Munnar." });
+    const basic = result.draft.Basic_Info[0];
+    expect(basic.meeting_point).toBe("St. Mary's Church Gate");
+    for (const field of ['address', 'latitude', 'longitude']) expect(basic).not.toHaveProperty(field);
   });
 
   it('leaves a generic ferry location blank when only a foreign match or a local partial match is available', async () => {
@@ -145,7 +159,9 @@ describe('ActivityAiService', () => {
     ] } as Response);
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider, researchService as any);
     const result = await service.generate(actor, { activityName: 'Point-to-point ferry', city: 'Cochin', state: 'Kerala', country: 'India', category: 'Transfers' });
-    expect(result.draft.Basic_Info[0]).toMatchObject({ city: 'Kochi', address: undefined, meeting_point: undefined, latitude: undefined, longitude: undefined });
+    const basic = result.draft.Basic_Info[0];
+    expect(basic.city).toBe('Kochi');
+    for (const field of ['address', 'meeting_point', 'latitude', 'longitude']) expect(basic).not.toHaveProperty(field);
   });
 
   it('filters Google placeholder avatars and uses reviewable images from an AI-retrieved source page', async () => {
