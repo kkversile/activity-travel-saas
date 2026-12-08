@@ -35,7 +35,7 @@ describe('vendor import data hygiene', () => {
         expect(rule.getAttribute('sqref')).toMatch(/^[A-Z]+2:[A-Z]+2001$/);
         expect(rule.querySelector('formula1')?.textContent?.length).toBeLessThan(255);
       }
-      if (sheet === 'Products') expect(rules.some((rule) => rule.textContent === '"HOURS,DAYS,FLEXIBLE"')).toBe(true);
+      if (sheet === 'Products') expect(rules.some((rule) => rule.textContent === '"MINUTES,HOURS,DAYS,FLEXIBLE"')).toBe(true);
       if (sheet === PRODUCT_CONTENT_SHEET) expect(rules.some((rule) => rule.textContent === '"true,false"')).toBe(true);
     });
     expect(XLSX.read(bytes, { type: 'array' }).SheetNames).toContain('Instructions');
@@ -53,18 +53,18 @@ describe('vendor import data hygiene', () => {
     expect(issue.rowData).toHaveProperty('product_key');
   });
 
-  it.each(['hour', 'Hour', 'hOur', 'HRS'])('normalizes %s in Excel and JSON', (unit) => {
+  it.each([['hour', 'HOURS'], ['Hour', 'HOURS'], ['hOur', 'HOURS'], ['HRS', 'HOURS'], ['min', 'MINUTES']])('normalizes %s in Excel and JSON', (unit, expected) => {
     const workbook = createSampleWorkbook(); change(workbook, 'Products', 'duration_unit', 2, unit);
-    expect(parse(workbook).model?.basic.duration_unit).toBe('HOURS');
+    expect(parse(workbook).model?.basic.duration_unit).toBe(expected);
     const json: any = createSampleImportJson(); json.Basic_Info[0].duration_unit = unit;
-    expect(parseProductJson(JSON.stringify(json)).model?.basic.duration_unit).toBe('HOURS');
+    expect(parseProductJson(JSON.stringify(json)).model?.basic.duration_unit).toBe(expected);
   });
 
   it('rejects arbitrary units in Excel, CSV and JSON with correction guidance', () => {
     const workbook = createSampleWorkbook(); const cell = change(workbook, 'Products', 'duration_unit', 2, 'BANANAS');
     const result = parse(workbook);
     expect(result.models).toHaveLength(0);
-    expect(result.issues[0]).toMatchObject({ sheet: 'Products', row: 2, cell, field: 'duration_unit', value: 'BANANAS', correction: 'Choose HOURS, DAYS, FLEXIBLE.' });
+    expect(result.issues[0]).toMatchObject({ sheet: 'Products', row: 2, cell, field: 'duration_unit', value: 'BANANAS', correction: 'Choose MINUTES, HOURS, DAYS, FLEXIBLE.' });
     expect(parseProductCsv(createSampleImportCsv().replaceAll('HOURS', 'BANANAS')).models).toHaveLength(0);
     const json: any = createSampleImportJson(); json.Basic_Info[0].duration_unit = 'BANANAS';
     expect(parseProductJson(JSON.stringify(json)).models).toHaveLength(0);
@@ -80,10 +80,10 @@ describe('vendor import data hygiene', () => {
 
   it('maps server errors to original workbook cells and exports actionable, formula-safe error rows', () => {
     const result = parse(createSampleWorkbook());
-    const issues = serverImportIssues([{ productKey: 'MUNNAR_SUNRISE_SPICE', issues: [{ section: 'Basic_Info', row: 3, field: 'duration_unit', value: '=1+1', message: 'Invalid duration unit', correction: 'Choose HOURS, DAYS, FLEXIBLE.' }] }], result.models);
+    const issues = serverImportIssues([{ productKey: 'MUNNAR_SUNRISE_SPICE', issues: [{ section: 'Basic_Info', row: 3, field: 'duration_unit', value: '=1+1', message: 'Invalid duration unit', correction: 'Choose MINUTES, HOURS, DAYS, FLEXIBLE.' }] }], result.models);
     expect(issues[0]).toMatchObject({ sheet: 'Products', row: 2, field: 'duration_unit' });
     const csv = importErrorsCsv(issues);
     expect(csv).toContain('"cell"'); expect(csv).toContain('"correction"'); expect(csv).toContain("'=1+1");
-    expect(csv).toContain('Choose HOURS, DAYS, FLEXIBLE.');
+    expect(csv).toContain('Choose MINUTES, HOURS, DAYS, FLEXIBLE.');
   });
 });

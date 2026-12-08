@@ -15,6 +15,42 @@ function service() {
 }
 
 describe('catalogue hierarchy and revision state machine', () => {
+  it('does not seed default booking questions when the revision only has archived questions', async () => {
+    const s = service();
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.productBookingQuestion = {
+      findMany: jest.fn().mockResolvedValue([{ code: 'lead_name', archivedAt: new Date() }]),
+      createManyAndReturn: jest.fn(),
+    };
+
+    await expect(s.service.seedBookingQuestionDefaults(vendor, 'r1')).resolves.toEqual([]);
+    expect(s.tx.productBookingQuestion.createManyAndReturn).not.toHaveBeenCalled();
+    expect(s.audit.write).not.toHaveBeenCalled();
+  });
+
+  it('seeds booking question defaults once and returns the saved rows on retry', async () => {
+    const s = service();
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    s.tx.globalSetting = { findFirst: jest.fn().mockResolvedValue(null) };
+    const question = { id: 'q1', code: 'lead_name', rank: 0, archivedAt: null };
+    s.tx.productBookingQuestion = {
+      findMany: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([question]),
+      createManyAndReturn: jest.fn().mockResolvedValue([question]),
+    };
+
+    await expect(s.service.seedBookingQuestionDefaults(vendor, 'r1')).resolves.toEqual([question]);
+    await expect(s.service.seedBookingQuestionDefaults(vendor, 'r1')).resolves.toEqual([question]);
+    expect(s.tx.productBookingQuestion.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(s.tx.productBookingQuestion.createManyAndReturn).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({ productRevisionId: 'r1', code: 'lead_name', rank: 0 }),
+        expect.objectContaining({ productRevisionId: 'r1', code: 'lead_phone', rank: 1 }),
+      ],
+      skipDuplicates: true,
+    });
+    expect(s.audit.write).toHaveBeenCalledTimes(1);
+  });
+
   it('queues rejected-review email in the same transaction as the decision', async () => {
     const s = service();
     s.tx.productRevision.findFirst.mockResolvedValue({ ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { tenantId: 't1' } });

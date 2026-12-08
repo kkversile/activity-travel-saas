@@ -1,11 +1,11 @@
 import DestinationPicker from './DestinationPicker';
-import { PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
-import { useEffect, useState } from 'react';
+import { DURATION_UNITS, PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
+import { useEffect, useId, useState } from 'react';
 import { api } from '../../api';
 import { Badge, Field } from '../Ui';
 import type { WizardStepProps } from './types';
+import { productTypeCards } from './productTypeChoices';
 
-const productTypeCards: Array<[string, string, string, string, string]> = [['ATTRACTION', 'Attraction ticket', 'Theme park, museum, ASI monument', 'ACTIVITY', 'ATTRACTION'], ['GUIDED_TOUR', 'Guided tour', 'Day tour, walking tour, city tour', 'ACTIVITY', 'GUIDED_TOUR'], ['EXPERIENCE', 'Activity', 'Scuba, paragliding, trek, workshop', 'ACTIVITY', 'EXPERIENCE'], ['TRANSFER', 'Transfer / ferry', 'Point-to-point, seat map, sectors', 'TRANSFER', 'POINT_TO_POINT'], ['COMBO', 'Combo', 'Two or more products sold together', 'PACKAGE_ADDON', 'EXCURSION']];
 const subTypeOptions = PRODUCT_SUBTYPES;
 const meetingOptions = [['FIXED_MEETING_POINT', 'Fixed meeting point'], ['PICKUP_AVAILABLE', 'Pickup available'], ['FLEXIBLE_ENTRY', 'Flexible entry']];
 type Taxonomy = { id: string; code: string; name: string; subcategories: Array<{ id: string; code: string; name: string }> };
@@ -22,7 +22,8 @@ function productTypeSelected(cardKey: string, type: string, subType: string) {
   return false;
 }
 
-export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, locked, snapshot, vendorNameOverride, adminContext = false, viewOnly = false }: WizardStepProps & { vendorNameOverride?: string }) {
+export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, locked, snapshot, vendorNameOverride, adminContext = false, viewOnly = false, fieldErrors = {} }: WizardStepProps & { fieldErrors?: Record<string, string> } & { vendorNameOverride?: string }) {
+  const durationErrorId = useId();
   const [taxonomy, setTaxonomy] = useState<Taxonomy[]>([]);
   const [vendorName, setVendorName] = useState(vendorNameOverride || 'Current vendor account');
   useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); if (vendorNameOverride) { setVendorName(vendorNameOverride); return; } void api.request<{ displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then((profile) => setVendorName(profile.displayName || profile.legalBusinessName || profile.tenant?.name || 'Current vendor account')).catch(() => undefined); }, [vendorNameOverride]);
@@ -49,9 +50,28 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
       <Field label="Operated by" hint="🔒 Your business, shown on the listing."><input value={vendorName} readOnly /></Field>
       <Field label="Product code" hint="🔒 Generated automatically when the draft is created. Can't be edited."><input className="mono-input" value={snapshot.product?.publicCode || snapshot.product?.productCode || 'Generated when the draft is created'} readOnly /></Field>
       <Field label="Category *"><select value={form.category} onChange={(e) => { set('category', e.target.value); set('subCategory', ''); set('subCategories', []); }} disabled={locked}><option value="">Select a category</option>{taxonomy.map((item) => <option key={item.id} value={item.code}>{item.name}</option>)}</select></Field>
-      <Field label="Sub-category tags"><div className="product-tags">{selectedCategory?.subcategories.map((item) => { const selected = form.subCategories.includes(item.code); return <button type="button" className={`product-tag ${selected ? 'selected' : ''}`} key={item.id} onClick={() => { const next = selected ? form.subCategories.filter((value) => value !== item.code) : [...form.subCategories, item.code]; set('subCategories', next); set('subCategory', next[0] || ''); }} disabled={locked}>{item.name}</button>; }) || <small className="experience-help">Choose a category first.</small>}</div><small className="experience-help">Select all that apply.</small></Field>
+      <Field label="Sub-category tags"><div className="product-tags">{selectedCategory?.subcategories.map((item) => {
+        const selected = form.subCategories.includes(item.code);
+        return <button type="button" className={`product-tag ${selected ? 'selected' : ''}`} key={item.id} aria-pressed={selected} onClick={() => {
+          const next = selected ? form.subCategories.filter(value => value !== item.code) : [...form.subCategories, item.code];
+          set('subCategories', next);
+          set('subCategory', next[0] || '');
+        }} disabled={locked}>{item.name}</button>;
+      }) || <small className="experience-help">Choose a category first.</small>}</div><small className="experience-help">Select all that apply.</small></Field>
       <DestinationPicker form={form} locked={locked} onChange={set} />
-      <Field label="Duration *" hint="Required before submission. Hours / Days need a positive number; Flexible does not need a number."><div className="inline-fields"><input aria-label="Duration value" type="number" min="0.01" step="any" value={form.durationUnit === 'FLEXIBLE' ? '' : form.durationValue} onChange={(e) => set('durationValue', e.target.value)} disabled={locked || form.durationUnit === 'FLEXIBLE'} placeholder={form.durationUnit === 'FLEXIBLE' ? 'Not needed' : 'Duration'} /><select aria-label="Duration unit" value={form.durationUnit} onChange={(e) => { set('durationUnit', e.target.value as typeof form.durationUnit); if(e.target.value === 'FLEXIBLE') set('durationValue', ''); }} disabled={locked}><option value="">Select</option><option value="HOURS">Hours</option><option value="DAYS">Days</option><option value="FLEXIBLE">Flexible</option></select></div></Field>
+      <Field label="Duration *" hint="Enter a positive number for Minutes, Hours or Days. Choose Flexible if the duration varies.">
+        <div className="inline-fields">
+          <input data-entry-field="durationValue" aria-invalid={Boolean(fieldErrors.durationValue)} aria-describedby={fieldErrors.durationValue ? durationErrorId : undefined} aria-label="Duration value" type="number" min="0.01" step="any" value={form.durationUnit === 'FLEXIBLE' ? '' : form.durationValue} onChange={e => set('durationValue', e.target.value)} disabled={locked || form.durationUnit === 'FLEXIBLE'} placeholder={form.durationUnit === 'FLEXIBLE' ? 'Not needed' : 'Duration'} />
+          <select data-entry-field="durationUnit" aria-invalid={Boolean(fieldErrors.durationUnit)} aria-describedby={fieldErrors.durationUnit ? durationErrorId : undefined} aria-label="Duration unit" value={form.durationUnit} onChange={e => {
+            set('durationUnit', e.target.value as typeof form.durationUnit);
+            if (e.target.value === 'FLEXIBLE') set('durationValue', '');
+          }} disabled={locked}>
+            <option value="">Select</option>
+            {DURATION_UNITS.map(unit => <option key={unit} value={unit}>{unit[0] + unit.slice(1).toLowerCase()}</option>)}
+          </select>
+        </div>
+        {(fieldErrors.durationValue || fieldErrors.durationUnit) && <small id={durationErrorId} className="field-error" role="alert">{fieldErrors.durationValue || fieldErrors.durationUnit}</small>}
+      </Field>
       <div className="form-full"><Field label="Guide"><div className="prototype-segmented-control" role="group" aria-label="Guide availability"><button type="button" className={form.guideIncluded === 'WITH_GUIDE' ? 'selected' : ''} onClick={() => set('guideIncluded', 'WITH_GUIDE')} disabled={locked}>With guide</button><button type="button" className={form.guideIncluded === 'WITHOUT_GUIDE' ? 'selected' : ''} onClick={() => set('guideIncluded', 'WITHOUT_GUIDE')} disabled={locked}>Without guide</button></div>{form.guideIncluded !== 'WITHOUT_GUIDE' && <div className="guide-language-picker"><span className="experience-help">Guide languages (select all that apply)</span><div className="product-tags">{guideLanguageOptions.map((language) => <button type="button" className={`product-tag ${guideLanguages.includes(language) ? 'selected' : ''}`} key={language} onClick={() => toggleGuideLanguage(language)} disabled={locked}>{language}</button>)}</div></div>}</Field></div>
       <details className="advanced-details form-full" open>
         <summary>Listing settings &amp; location</summary>

@@ -8,6 +8,65 @@ const revision = (id: string, status: string) => ({ id, status } as ProductRevis
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); });
 
+it.each([true, false])('saves content while booking question defaults load (new questions: %s)', async (newQuestions) => {
+  const draft = {
+    ...revision('content-draft', 'DRAFT'),
+    productName: 'Backwater cruise',
+    type: 'ACTIVITY',
+    subType: 'GUIDED_TOUR',
+    meetingModel: 'FIXED_MEETING_POINT',
+    shortDescription: 'Half-day cruise',
+    description: 'A guided cruise through the backwaters.',
+    highlights: ['Canals', 'Wildlife', 'Lunch'],
+    included: ['Lunch'],
+    notIncluded: ['Transfers'],
+    meetingPoint: 'Harbour',
+    endPoint: 'Harbour',
+    followItinerary: false,
+  } as ProductRevision;
+  const product: Product = { id: 'cruise', tenantId: 'vendor', productCode: 'CRUISE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
+  const question = { id: 'q1', code: 'lead_name', label: 'Lead traveller name', type: 'TEXT', required: true, rank: 0, appliesPerTraveller: false };
+  let finishSeeding!: () => void;
+  const seeding = new Promise<void>((resolve) => { finishSeeding = resolve; });
+  const questionPath = '/product-revisions/content-draft/booking-questions';
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
+    if (path === '/products/cruise') return product as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [question] } as never;
+    if (path === questionPath) return [] as never;
+    if (path === `${questionPath}/defaults`) {
+      await seeding;
+      return (newQuestions ? [question] : []) as never;
+    }
+    return {} as never;
+  });
+  render(<ExperienceWizardModal product={product} initialStep={2} onDone={vi.fn()} onChanged={vi.fn()} />);
+  const summary = await screen.findByLabelText(/Short summary/);
+  expect(screen.getByRole('button', { name: 'Add question' })).toBeDisabled();
+  fireEvent.change(summary, { target: { value: 'Half-day cruise with lunch' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith('/product-revisions/content-draft', expect.objectContaining({
+    method: 'PATCH',
+    body: expect.stringContaining('Half-day cruise with lunch'),
+  }));
+
+  await act(async () => finishSeeding());
+  expect(request.mock.calls.filter(([path]) => path === `${questionPath}/defaults`)).toHaveLength(1);
+  expect(summary).toHaveValue('Half-day cruise with lunch');
+  expect(screen.getByLabelText('Code')).toHaveValue('');
+  if (newQuestions) {
+    expect(screen.getByText('Lead traveller name')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'lead_name' } });
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'Another lead name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add question' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Question code already exists on this revision');
+  }
+  expect(request.mock.calls.some(([path, init]) => path === questionPath && init?.method === 'POST')).toBe(false);
+  expect(screen.queryByText(/Not saved/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
+  expect(await screen.findByRole('heading', { name: 'Photos & video' })).toBeInTheDocument();
+});
+
 it('restores a saved Simple draft and remembers an explicit switch to Advanced', async () => {
   const draft = { ...revision('simple-draft', 'DRAFT'), productName: 'Studio walk', type: 'ACTIVITY', subType: 'GUIDED_TOUR' } as ProductRevision;
   const product: Product = { id: 'simple-product', tenantId: 'vendor', productCode: 'QA-SIMPLE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };

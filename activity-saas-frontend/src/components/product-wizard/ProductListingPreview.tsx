@@ -10,7 +10,10 @@ export default function ProductListingPreview({ form, snapshot }: { form: Revisi
   const highlights = splitList(form.highlights).slice(0,3);
   const previewState = snapshot.revision?.status === 'UNDER_REVIEW' ? 'In QC · read-only' : snapshot.revision?.status === 'PUBLISHED' ? 'Published revision' : snapshot.revision?.status === 'REJECTED' ? 'Rejected revision' : 'Working draft';
   const options = snapshot.variants.filter(v => v.status !== 'ARCHIVED' && v.status !== 'INACTIVE');
-  const duration = form.durationUnit === 'FLEXIBLE' ? 'Flexible duration' : form.durationValue && form.durationUnit ? `${form.durationValue} ${form.durationUnit === 'HOURS' ? Number(form.durationValue) === 1 ? 'hour' : 'hours' : Number(form.durationValue) === 1 ? 'day' : 'days'}` : '';
+  const unit = form.durationUnit.toLowerCase();
+  const duration = unit === 'flexible'
+    ? 'Flexible duration'
+    : form.durationValue && unit ? `${form.durationValue} ${Number(form.durationValue) === 1 ? unit.slice(0, -1) : unit}` : '';
   return <aside id="experience-listing-preview" className="experience-listing-preview" aria-label="Your experience preview">
     <div className="listing-preview-heading"><h3>Your experience preview</h3><span>{previewState}</span></div>
     <div className="listing-preview-cover">{source && source !== failedSource ? <img src={source} alt={cover?.description || 'Saved experience cover'} onError={() => setFailedSource(source)} /> : <div><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 10h36v28H6zM6 32l10-10 8 7 7-9 11 12M32 17h.01" /></svg><span>{source ? 'Cover preview unavailable' : 'Your cover photo goes here'}</span><small>{source ? 'Your saved photo is retained.' : 'Add a photo in Photos to bring this to life.'}</small></div>}</div>

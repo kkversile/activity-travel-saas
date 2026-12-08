@@ -36,6 +36,11 @@ describe('Voya working listing preview',()=>{
     expect(screen.getByRole('img',{name:'Updated cover'})).toHaveAttribute('src',expect.stringContaining('/files/public/new-cover/content'));
   });
 
+  it.each([['1', '1 minute'], ['45', '45 minutes']])('previews %s with the minute unit', (durationValue, label) => {
+    render(<ProductListingPreview form={{ ...emptyRevisionForm, durationValue, durationUnit: 'MINUTES' }} snapshot={snapshot()} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+
   it('counts only active bookable options and treats entered markup as plain text',()=>{
     const current=snapshot();current.variants=[{id:'a',name:'Shared walk',status:'ACTIVE'},{id:'b',name:'Old private walk',status:'ARCHIVED'}] as never;
     render(<ProductListingPreview form={{...emptyRevisionForm,productName:'<img src=x onerror=alert(1)>',durationUnit:'FLEXIBLE'}} snapshot={current} />);

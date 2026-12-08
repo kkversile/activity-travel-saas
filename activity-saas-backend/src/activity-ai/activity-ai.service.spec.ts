@@ -3,6 +3,48 @@ import { ActivityAiService } from './activity-ai.service';
 describe('ActivityAiService', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  const actor = { sub: 'u1', tenantId: 't1' } as any;
+  function generateHarness() {
+    const config = { get: (key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false', AI_IMAGE_SEARCH_ENABLED: 'false', AI_LOCATION_GEOCODING_ENABLED: 'false' }[key] ?? fallback) };
+    const provider = { generate: jest.fn().mockResolvedValue({ model: 'test', content: { Experience: [{ full_description: 'New description', highlights: ['Unrequested highlights'] }] } }) };
+    return { provider, service: new ActivityAiService(config as any, {} as any, {} as any, provider) };
+  }
+
+  it('sends the current selected text and ignores unrequested provider fields', async () => {
+    const { provider, service } = generateHarness();
+    const result = await service.generate(actor, { activityName: 'Cruise', mode: 'REFRESH_DESCRIPTION', selectedFields: ['description'], currentFields: { description: 'Prior wording', highlights: 'Private unselected text' } });
+    const request = JSON.parse(provider.generate.mock.calls[0][0].user);
+    expect(request).toMatchObject({ mode: 'REFRESH_DESCRIPTION', selectedFields: [{ key: 'description', section: 'Experience', source: 'full_description' }], currentFields: { description: 'Prior wording' } });
+    expect(request.currentFields).not.toHaveProperty('highlights');
+    expect(result.draft.Experience).toEqual([{ full_description: 'New description' }]);
+  });
+
+  it.each([['Alapuzha', 'Alappuzha'], ['Kcohi', 'Kochi']])('asks the vendor to confirm %s before generating', async (city, canonical) => {
+    const { provider, service } = generateHarness();
+    await expect(service.generate(actor, { activityName: 'Cruise', city, state: 'Kerala', country: 'India' })).rejects.toMatchObject({
+      response: { code: 'AI_DESTINATION_NEEDS_REVIEW', details: [{ city: canonical, state: 'Kerala', country: 'India' }] },
+    });
+    expect(provider.generate).not.toHaveBeenCalled();
+  });
+
+  it.each([['Alleppey', 'Alappuzha'], ['Cochin', 'Kochi']])('uses the canonical city for %s in both the prompt and draft', async (city, canonical) => {
+    const { provider, service } = generateHarness();
+    const result = await service.generate(actor, { activityName: 'Cruise', city, state: 'Kerala', country: 'India' });
+    expect(JSON.parse(provider.generate.mock.calls[0][0].user).city).toBe(canonical);
+    expect(result.draft.Basic_Info[0]).toMatchObject({ city: canonical, state: 'Kerala', country: 'India' });
+  });
+
+  it.each([
+    ['Half-day guided backwater cruise', 'Sightseeing & guided tours', 'ACTIVITY', 'GUIDED_TOUR'],
+    ['Half-day backwater cruise', 'Sightseeing & guided tours', 'ACTIVITY', 'EXPERIENCE'],
+    ['Point-to-point ferry', 'Transfers', 'TRANSFER', 'POINT_TO_POINT'],
+  ])('recommends a product type for %s', async (activityName, category, type, subType) => {
+    const { service } = generateHarness();
+    const result = await service.generate(actor, { activityName, category });
+    expect(result).toMatchObject({ productTypeSuggestion: { type, subType, reason: expect.any(String) } });
+    expect(result.draft.Basic_Info[0]).toMatchObject({ type, sub_type: subType });
+  });
+
   it('returns useful conservative suggestions when the provider omits descriptive content', async () => {
     const catalogue = {};
     const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
@@ -15,7 +57,7 @@ describe('ActivityAiService', () => {
     expect(result.draft.Experience[0].highlights.length).toBeGreaterThanOrEqual(2);
     expect(result.draft.Options).toHaveLength(1);
     expect(result.draft.Options[0]).toEqual(expect.objectContaining({ option_code: 'STANDARD', option_name: 'Standard experience', product_key: expect.any(String) }));
-    expect(result.provenance.promptVersion).toBe('v5-google-maps-photo-assets');
+    expect(result.provenance.promptVersion).toBe('v6-activity-review');
     expect(provider.generate.mock.calls[0][0].system).toContain('Do not leave the descriptive suggestion fields blank');
     expect(provider.generate.mock.calls[0][0].system).toContain('exact Google Maps listing');
     expect(provider.generate.mock.calls[0][0].system).toContain('direct HTTPS image asset URL');
@@ -47,9 +89,9 @@ describe('ActivityAiService', () => {
     const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({ ok: true, json: async () => [{ name: 'Goa Water Sports Activities and Boat Tours', display_name: 'Goa Water Sports Activities and Boat Tours, Panaji, Goa, India', lat: '15.4909', lon: '73.8278' }] } as any);
     const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any, researchService as any);
 
-    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Goa Water Sports Activities and Boat Tours', city: 'Goa', state: 'Goa', country: 'India', category: 'Water sports & activities' } as any);
+    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Goa Water Sports Activities and Boat Tours', city: 'Panaji', state: 'Goa', country: 'India', category: 'Water sports & activities' } as any);
 
-    expect(researchService.search).toHaveBeenCalledWith('Goa Water Sports Activities and Boat Tours', expect.objectContaining({ city: 'Goa', state: 'Goa', country: 'India', category: 'Water sports & activities' }));
+    expect(researchService.search).toHaveBeenCalledWith('Goa Water Sports Activities and Boat Tours', expect.objectContaining({ city: 'Panaji', state: 'Goa', country: 'India', category: 'Water sports & activities' }));
     expect(String(fetchMock.mock.calls[0][0])).toContain('Goa+Water+Sports+Activities+and+Boat+Tours');
     expect(result.draft.Basic_Info[0]).toEqual(expect.objectContaining({
       address: 'Goa Water Sports Activities and Boat Tours, Panaji, Goa, India',
@@ -134,8 +176,8 @@ describe('ActivityAiService', () => {
     const config = { get: jest.fn().mockImplementation((_key: string, fallback?: string) => fallback) };
     const provider = { generate: jest.fn() };
     const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
-    const result = await service.saveDraft({ sub: 'u1', tenantId: 't1' } as any, { generationId: 'AI-1', provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' }, draft: { Basic_Info: [{ product_name: 'Walk', type: 'ACTIVITY', sub_type: 'Tour', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Confirmed description', highlights: ['Family activity'] }], Options: [{ option_code: 'STD', option_name: 'Standard' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/walk.jpg', description: 'A guided walk' }] }, acceptedChanges: [] });
-    expect(result).toMatchObject({ stage: 'DRAFT_SAVED', productId: 'p1', duplicate: false }); expect(catalogue.createDraft).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ importMode: true, sourceImportKey: 'AI-AI-1' })); expect(catalogue.updateRevision).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ description: 'Confirmed description', type: 'ACTIVITY', subType: 'GUIDED_TOUR', sourcePayload: expect.objectContaining({ ai: expect.objectContaining({ provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' } }) }) })); expect(catalogue.addMedia).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ kind: 'IMAGE', externalUrl: 'https://images.example.com/walk.jpg', description: 'A guided walk', rank: 1 })); expect(catalogue.createVariant).toHaveBeenCalledTimes(1);
+    const result = await service.saveDraft({ sub: 'u1', tenantId: 't1' } as any, { generationId: 'AI-1', provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' }, draft: { Basic_Info: [{ product_name: 'Walk', type: 'ACTIVITY', sub_type: 'Tour', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Confirmed description', highlights: ['Family activity'] }], Options: [{ option_code: 'STD', option_name: 'Standard' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/walk.jpg', description: 'A guided walk' }] }, acceptedChanges: [] }, 'outlet-1');
+    expect(result).toMatchObject({ stage: 'DRAFT_SAVED', productId: 'p1', duplicate: false }); expect(catalogue.createDraft).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ importMode: true, sourceImportKey: 'AI-AI-1' }), undefined, 'outlet-1'); expect(catalogue.updateRevision).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ description: 'Confirmed description', type: 'ACTIVITY', subType: 'GUIDED_TOUR', sourcePayload: expect.objectContaining({ ai: expect.objectContaining({ provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' } }) }) })); expect(catalogue.addMedia).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ kind: 'IMAGE', externalUrl: 'https://images.example.com/walk.jpg', description: 'A guided walk', rank: 1 })); expect(catalogue.createVariant).toHaveBeenCalledTimes(1);
   });
 
   it('passes a complete supplier payload through the canonical JSON importer', async () => {

@@ -12,6 +12,7 @@ import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, 
 import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
 import { ProductDestinationsService } from './product-destinations.service';
 import { fingerprint } from "../bookings/booking-fingerprint";
+import { ACTIVITY_CONTENT_SETTINGS_KEY, defaultActivityContentSettings, normalizeActivityContentSettings } from "../common/activity-content-settings";
 import {
   BookingMode,
   BookingQuestionType,
@@ -3272,6 +3273,58 @@ export class CatalogueService {
       where: { productRevisionId: revisionId, archivedAt: null },
       orderBy: [{ rank: "asc" }, { code: "asc" }],
     });
+  }
+
+  async seedBookingQuestionDefaults(user: AuthUser, revisionId: string) {
+    const tenantId = await this.tenantForRevision(user, revisionId);
+    const { questions, created } = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${revisionId} FOR UPDATE`,
+      );
+      const revision = await tx.productRevision.findFirst({
+        where: { id: revisionId, product: { tenantId } },
+        select: { productId: true, status: true },
+      });
+      if (!revision) throw new NotFoundException("Product revision not found");
+      this.assertMutableRevision(revision);
+
+      const existing = await tx.productBookingQuestion.findMany({
+        where: { productRevisionId: revisionId },
+        orderBy: [{ rank: "asc" }, { code: "asc" }],
+      });
+      // Archived rows also record that this revision has already had questions.
+      if (existing.length) {
+        return { questions: existing.filter((question) => !question.archivedAt), created: false };
+      }
+
+      const setting = await tx.globalSetting.findFirst({
+        where: { tenantId: null, key: ACTIVITY_CONTENT_SETTINGS_KEY },
+        select: { value: true },
+      });
+      const { bookingQuestions } = normalizeActivityContentSettings(setting?.value || defaultActivityContentSettings);
+      if (!bookingQuestions.length) return { questions: [], created: false };
+      const questions = await tx.productBookingQuestion.createManyAndReturn({
+        data: bookingQuestions.map((question, rank) => ({ ...question, productRevisionId: revisionId, rank })),
+        skipDuplicates: true,
+      });
+      questions.sort((left, right) => left.rank - right.rank);
+      for (const question of questions) {
+        await this.audit.write(tx, {
+          actor: user,
+          tenantId,
+          action: "BOOKING_QUESTION_CREATED",
+          entityType: "ProductBookingQuestion",
+          entityId: question.id,
+          metadata: { productId: revision.productId, revisionId, questionId: question.id, code: question.code },
+        });
+      }
+      if (questions.length) {
+        await this.tagAdminRevisionEdit(tx, revisionId, user, questions.map((question) => `bookingQuestions.${question.code}`));
+      }
+      return { questions, created: questions.length > 0 };
+    });
+    if (created) await this.notifyAdminRevisionEdited(revisionId, user);
+    return questions;
   }
 
   async createBookingQuestion(

@@ -1,6 +1,7 @@
 import type { Product, ProductRevision, ProductVariant, Schedule } from '../../api';
 import { optionBookingDefaults } from './bookingDefaults';
 import { DEFAULT_VOUCHER_INSTRUCTIONS, usesDefaultVoucherInstructions } from '../../../../activity-saas-backend/src/common/voucher-instructions';
+import type { DURATION_UNITS } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 
 export type WizardStep = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 export type WizardMode = 'CREATE' | 'EDIT';
@@ -41,7 +42,7 @@ export type RevisionForm = {
   labels: string;
   hasDifferentialVisitorPricing: boolean;
   durationValue: string;
-  durationUnit: 'HOURS' | 'DAYS' | 'FLEXIBLE' | '';
+  durationUnit: typeof DURATION_UNITS[number] | '';
   guideIncluded: 'WITH_GUIDE' | 'WITHOUT_GUIDE' | '';
   guideLanguages: string;
   included: string;
@@ -127,6 +128,8 @@ export type WizardSnapshot = {
   schedules: Schedule[];
 };
 
+export type ContentSaveHandler = (intent: 'draft' | 'continue') => Promise<'saved' | 'incomplete' | 'failed'>;
+
 export type WizardStepProps = {
   snapshot: WizardSnapshot;
   locked: boolean;
@@ -145,7 +148,7 @@ export type WizardStepProps = {
   onPricingDirty?: () => void;
   onPricingBusyChange?: (busy: boolean, saved?: boolean) => void;
   onContentDirty?: () => void;
-  onRegisterContentSave?: (handler: (() => Promise<boolean>) | null) => void;
+  onRegisterContentSave?: (handler: ContentSaveHandler | null) => void;
   onRegisterPricingSave?: (handler: (() => Promise<boolean>) | null) => void;
 };
 

@@ -23,8 +23,8 @@ const DEFAULT_TAXONOMY = [
   ['THEME_WATER_PARKS', 'Theme & water parks', ['WATER_PARK', 'THEME_PARK']],
   ['AMUSEMENT_PARKS', 'Amusement parks', ['AMUSEMENT_PARK', 'FAMILY_ENTERTAINMENT']],
   ['MONUMENTS_MUSEUMS', 'Monuments & museums', ['MONUMENT', 'MUSEUM']],
-  ['ADVENTURE_WATER_SPORTS', 'Adventure & water sports', ['ADVENTURE', 'WATER_SPORTS']],
-  ['CRUISES_FERRIES', 'Cruises & ferries', ['CRUISE', 'FERRY']],
+  ['ADVENTURE_WATER_SPORTS', 'Adventure & water sports', ['ADVENTURE', 'WATER_SPORTS', 'JEEP_SAFARI']],
+  ['CRUISES_FERRIES', 'Cruises & ferries', ['CRUISE', 'FERRY', 'BACKWATER_CRUISE']],
   ['CAMPING_TREKS', 'Camping & treks', ['CAMPING', 'TREKKING']],
 ] as const;
 

@@ -21,6 +21,8 @@ describe('product entry boundaries',()=>{
   it('requires duration on working submissions without changing published readiness',async()=>{
     expect((await readiness('DRAFT')).sections.basicInfo.reasonCodes).toContain('DURATION_MISSING');
     expect((await readiness('DRAFT','HOURS','0')).sections.basicInfo.reasonCodes).toContain('DURATION_VALUE_REQUIRED');
+    expect((await readiness('DRAFT','MINUTES','0')).sections.basicInfo.reasonCodes).toContain('DURATION_VALUE_REQUIRED');
+    expect((await readiness('DRAFT','MINUTES','45')).sections.basicInfo.reasonCodes.join()).not.toContain('DURATION_');
     expect((await readiness('DRAFT','FLEXIBLE')).sections.basicInfo.reasonCodes.join()).not.toContain('DURATION_');
     expect((await readiness('PUBLISHED')).sections.basicInfo.reasonCodes.join()).not.toContain('DURATION_');
   });

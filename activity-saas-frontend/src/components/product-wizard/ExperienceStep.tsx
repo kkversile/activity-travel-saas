@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { API_BASE, api } from '../../api';
+import { API_BASE, api, type ProductRevision } from '../../api';
 import { OnboardingLocationMap, type ReverseGeocodeDetails } from '../OnboardingLocationMap';
 import { Badge, Field } from '../Ui';
 import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../../../../activity-saas-backend/src/common/product-photo';
 import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT, PRODUCT_PHOTO_SOURCE_MAX_MB } from './prepareProductPhoto';
-import { splitList, type ActivityBookingQuestionDefault, type WizardStepProps } from './types';
+import { splitList, type WizardStepProps } from './types';
+
+type BookingQuestions = NonNullable<ProductRevision['bookingQuestions']>;
+type BookingQuestionsChange = (revisionId: string, questions: BookingQuestions) => void;
 
 function listField(value: string, set: (value: string) => void, label: string, disabled: boolean, hint = 'One item per line') {
   return <Field label={label} hint={hint}><textarea rows={2} value={value} onChange={(e) => set(e.target.value)} disabled={disabled} /></Field>;
 }
 
-export default function ExperienceStep({ snapshot, locked, adminContext = false, revisionForm: form, onRevisionChange: set, onError, onRefresh, contentSettings, onRegisterContentSave, onContentDirty }: WizardStepProps & { adminContext?: boolean }) {
+export default function ExperienceStep({ snapshot, locked, adminContext = false, revisionForm: form, onRevisionChange: set, onError, onRefresh, contentSettings, onRegisterContentSave, onContentDirty, onBookingQuestionsChange }: WizardStepProps & { onBookingQuestionsChange: BookingQuestionsChange }) {
   const revision = snapshot.revision;
   const accessibilityOptions = ['Wheelchair accessible', 'Stroller friendly', 'Infant seats available', 'Not for back problems'];
   const accessibility = new Set(splitList(form.accessibility));
@@ -36,7 +39,7 @@ export default function ExperienceStep({ snapshot, locked, adminContext = false,
         <summary>Additional details and booking questions</summary>
         <section className="experience-subcard product-location-section"><h4>Location &amp; meeting instructions</h4><div className="product-location-layout"><div className="experience-form-grid two"><Field label="Address"><input value={form.address} onChange={(e) => set('address', e.target.value)} disabled={locked} placeholder="Full address" /></Field><Field label="Latitude"><input type="number" step="any" value={form.lat} onChange={(e) => set('lat', e.target.value)} disabled={locked} /></Field><Field label="Longitude"><input type="number" step="any" value={form.lon} onChange={(e) => set('lon', e.target.value)} disabled={locked} /></Field></div><OnboardingLocationMap address={form.address} city={form.cityName} state={form.stateName} country={form.countryName} autoGeocodeAddress={!locked} interactive={!locked} latitude={form.lat} longitude={form.lon} searchId="product-location-search" mapLabel="Product meeting location map" onChange={(latitude, longitude) => { set('lat', latitude); set('lon', longitude); }} onReverseGeocode={(details: ReverseGeocodeDetails) => { if (details.address) set('address', details.address); if (details.city) set('cityName', details.city); if (details.state) set('stateName', details.state); if (details.country) set('countryName', details.country); }} /></div><small className="experience-help">Search or select a result, then adjust the pin if needed. The selected location fills the address and coordinates.</small></section>
         <section className="experience-subcard"><h4>Additional content</h4><div className="experience-form-grid two">{listField(form.importantInfo, (v) => set('importantInfo', v), 'Important information', locked)}{listField(form.thingsToCarry, (v) => set('thingsToCarry', v), 'Things to carry', locked)}{listField(form.safetyMeasures, (v) => set('safetyMeasures', v), 'Safety measures', locked)}{listField(form.terms, (v) => set('terms', v), 'Terms and conditions', locked)}{listField(form.howToRedeem, (v) => set('howToRedeem', v), 'How to redeem', locked)}{listField(form.additionalInfo, (v) => set('additionalInfo', v), 'Additional information', locked)}{listField(form.labels, (v) => set('labels', v), 'Internal labels', locked)}</div></section>
-        {revision && <BookingQuestionsSection revision={revision} locked={locked} defaults={contentSettings?.bookingQuestions || []} onRefresh={async () => { await onRefresh(); }} onError={onError} />}
+        {revision && <BookingQuestionsSection key={revision.id} revision={revision} locked={locked} hasDefaults={Boolean(contentSettings?.bookingQuestions.length)} onRefresh={onRefresh} onQuestionsChange={onBookingQuestionsChange} />}
       </details>
     </div>
   </div>;
@@ -48,10 +51,53 @@ function emptyItineraryStop(): ItineraryStop { return { stopName: '', stopType: 
 
 export function ItinerarySection({ revisionId, locked, adminContext = false, onRefresh, onError, onRegisterContentSave, onContentDirty }: { onRegisterContentSave?: WizardStepProps['onRegisterContentSave']; onContentDirty?: () => void; revisionId: string; locked: boolean; adminContext?: boolean; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
   const [stops, setStops] = useState<ItineraryStop[]>([]); const [busy, setBusy] = useState(false); const [loaded, setLoaded] = useState(false);
-  useEffect(() => { let active = true; const path = adminContext ? `/admin/product-revisions/${revisionId}/itinerary` : `/vendor/itinerary/${revisionId}`; api.request<Array<Record<string, unknown>>>(path).then((items) => { if (active) { setStops(items.map((item) => ({ id: String(item.id), stopName: String(item.stopName || ''), stopType: String(item.stopType || 'ACTIVITY'), stayDurationMinutes: item.stayDurationMinutes == null ? '' : String(item.stayDurationMinutes), travelTimeToNextMinutes: item.travelTimeToNextMinutes == null ? '' : String(item.travelTimeToNextMinutes), ticketPolicy: String(item.ticketPolicy || ''), replacementStop: String(item.replacementStop || '') }))); setLoaded(true); } }).catch((e) => onError(e instanceof Error ? e.message : String(e))); return () => { active = false; }; }, [revisionId, adminContext, onError]);
+  const savedStops = useRef<ItineraryStop[]>([]);
+  const path = adminContext ? `/admin/product-revisions/${revisionId}/itinerary` : `/vendor/itinerary/${revisionId}`;
+  useEffect(() => {
+    let active = true;
+    setLoaded(false);
+    api.request<Array<Record<string, unknown>>>(path).then((items) => {
+      if (!active) return;
+      const loadedStops = items.map((item) => ({ id: String(item.id), stopName: String(item.stopName || ''), stopType: String(item.stopType || 'ACTIVITY'), stayDurationMinutes: item.stayDurationMinutes == null ? '' : String(item.stayDurationMinutes), travelTimeToNextMinutes: item.travelTimeToNextMinutes == null ? '' : String(item.travelTimeToNextMinutes), ticketPolicy: String(item.ticketPolicy || ''), replacementStop: String(item.replacementStop || '') }));
+      savedStops.current = loadedStops;
+      setStops(loadedStops);
+      setLoaded(true);
+    }).catch((e) => { if (active) onError(e instanceof Error ? e.message : String(e)); });
+    return () => { active = false; };
+  }, [path, onError]);
   function update(index: number, key: keyof ItineraryStop, value: string) { onContentDirty?.(); setStops((current) => current.map((stop, stopIndex) => stopIndex === index ? { ...stop, [key]: value } : stop)); }
-  async function save(refresh = true): Promise<boolean> { if (!loaded) { onError('Wait for the itinerary to finish loading.'); return false; } if (!stops.length || stops.some((stop) => !stop.stopName.trim())) { onError('Add at least one named itinerary stop before continuing.'); return false; } setBusy(true); try { const path = adminContext ? `/admin/product-revisions/${revisionId}/itinerary` : `/vendor/itinerary/${revisionId}`; await api.request(path, { method: 'PUT', body: JSON.stringify({ stops: stops.map(({ id: _id, ...stop }) => ({ ...stop, stayDurationMinutes: stop.stayDurationMinutes || undefined, travelTimeToNextMinutes: stop.travelTimeToNextMinutes || undefined })) }) }); if (refresh) await onRefresh(); return true; } catch (e) { onError(e instanceof Error ? e.message : String(e)); return false; } finally { setBusy(false); } }
-  useEffect(() => { onRegisterContentSave?.(() => save(false)); return () => onRegisterContentSave?.(null); }, [onRegisterContentSave, stops, loaded, revisionId, adminContext]);
+  async function save(intent: 'draft' | 'continue' = 'continue', refresh = true) {
+    if (!loaded && intent === 'draft') return 'saved';
+
+    const unnamedIndex = stops.findIndex((stop) => !stop.stopName.trim());
+    if (unnamedIndex !== -1 && intent === 'draft') return 'incomplete';
+
+    const validationError = !loaded ? 'Wait for the itinerary to finish loading.'
+      : !stops.length && intent === 'continue' ? 'Add at least one named itinerary stop before continuing.'
+      : unnamedIndex !== -1 ? `Name itinerary stop ${unnamedIndex + 1} before continuing.` : '';
+    if (validationError) {
+      onError(validationError);
+      return 'failed';
+    }
+    if (stops === savedStops.current) return 'saved';
+
+    setBusy(true);
+    try {
+      await api.request(path, { method: 'PUT', body: JSON.stringify({ stops: stops.map(({ id: _id, ...stop }) => ({ ...stop, stayDurationMinutes: stop.stayDurationMinutes || undefined, travelTimeToNextMinutes: stop.travelTimeToNextMinutes || undefined })) }) });
+      savedStops.current = stops;
+      if (refresh) await onRefresh();
+      return 'saved';
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+      return 'failed';
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    onRegisterContentSave?.((intent) => save(intent, false));
+    return () => onRegisterContentSave?.(null);
+  }, [onRegisterContentSave, stops, loaded, path, onError]);
   return <section className="experience-subcard itinerary-section"><div className="experience-card-heading"><div><h4>Itinerary stops</h4><p>In visiting order.</p></div>{!locked && <button type="button" className="btn small" disabled={busy || !loaded} onClick={() => { onContentDirty?.(); setStops((current) => [...current, emptyItineraryStop()]); }}>+ Add stop</button>}</div>{loaded && <div className="itinerary-table-wrap"><table className="itinerary-table"><thead><tr><th>#</th><th>Stop</th><th>Nature of stop</th><th>Time at stop</th><th>Travel to next</th><th>Ticket</th><th /></tr></thead><tbody>{stops.map((stop, index) => <tr key={stop.id || index}><td>{index + 1}</td><td><input value={stop.stopName} disabled={locked} onChange={(e) => update(index, 'stopName', e.target.value)} placeholder="Meeting point or attraction" /></td><td><select value={stop.stopType} disabled={locked} onChange={(e) => update(index, 'stopType', e.target.value)}><option value="entry">Entry</option><option value="guided">Guided</option><option value="free_time">Free time</option><option value="photo">Photo stop</option><option value="pass_by">Pass by</option><option value="MEETING_POINT">Meeting point (legacy)</option><option value="ACTIVITY">Activity (legacy)</option><option value="MEAL">Meal (legacy)</option><option value="TRANSFER">Transfer (legacy)</option><option value="ATTRACTION">Attraction (legacy)</option><option value="FREE_TIME">Free time (legacy)</option></select></td><td><input type="number" min="0" value={stop.stayDurationMinutes} disabled={locked} onChange={(e) => update(index, 'stayDurationMinutes', e.target.value)} placeholder="min" /></td><td><input type="number" min="0" value={stop.travelTimeToNextMinutes} disabled={locked} onChange={(e) => update(index, 'travelTimeToNextMinutes', e.target.value)} placeholder="min" /></td><td><input value={stop.ticketPolicy} disabled={locked} onChange={(e) => update(index, 'ticketPolicy', e.target.value)} placeholder="Included / own expense" /></td><td>{!locked && <button type="button" className="link-button" onClick={() => { onContentDirty?.(); setStops((current) => current.filter((_, stopIndex) => stopIndex !== index)); }}>Remove</button>}</td></tr>)}</tbody></table></div>}{loaded && !stops.length && <p className="experience-help">No itinerary stops yet. Add only supplier-confirmed stops.</p>}{loaded && <details className="advanced-details"><summary>Replacement stops (optional)</summary><div className="experience-advanced-content">{stops.map((stop, index) => <Field key={stop.id || index} label={`${index + 1}. ${stop.stopName || 'Unnamed stop'}`} hint="Use only a supplier-confirmed replacement."><input value={stop.replacementStop} disabled={locked} onChange={(e) => update(index, 'replacementStop', e.target.value)} placeholder="If unavailable" /></Field>)}</div></details>}{!locked && <div className="experience-footer-actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save itinerary'}</button></div>}<p className="experience-help">Replacement stop if one is closed: <b>Enter a supplier-confirmed replacement.</b></p></section>;
 }
 
@@ -131,23 +177,84 @@ export function MediaSection({ revision, locked, onRefresh, onError }: { revisio
   </section>;
 }
 
-export function BookingQuestionsSection({ revision, locked, defaults, onRefresh, onError }: { revision: NonNullable<WizardStepProps['snapshot']['revision']>; locked: boolean; defaults: ActivityBookingQuestionDefault[]; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
-  const [code, setCode] = useState(''); const [label, setLabel] = useState(''); const [type, setType] = useState('TEXT'); const [required, setRequired] = useState(false); const [busy, setBusy] = useState(false);
-  const seededRevision = useRef<string | null>(null);
+function BookingQuestionsSection({ revision, locked, hasDefaults, onRefresh, onQuestionsChange }: {
+  revision: ProductRevision;
+  locked: boolean;
+  hasDefaults: boolean;
+  onRefresh: () => Promise<void>;
+  onQuestionsChange: BookingQuestionsChange;
+}) {
+  const [code, setCode] = useState('');
+  const [label, setLabel] = useState('');
+  const [type, setType] = useState('TEXT');
+  const [required, setRequired] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const seedRequested = useRef(false);
+  const questions = revision.bookingQuestions || [];
+  const path = `/product-revisions/${revision.id}/booking-questions`;
+
   useEffect(() => {
-    if (locked || !defaults.length || revision.bookingQuestions?.length || seededRevision.current === revision.id) return;
-    seededRevision.current = revision.id;
-    void (async () => {
-      try {
-        await Promise.all(defaults.map((question, index) => api.request(`/product-revisions/${revision.id}/booking-questions`, { method: 'POST', body: JSON.stringify({ code: question.code, label: question.label, type: question.type, required: question.required, rank: index }) })));
-        await onRefresh();
-      } catch (e) {
-        seededRevision.current = null;
-        onError(e instanceof Error ? e.message : String(e));
-      }
-    })();
-  }, [defaults, locked, onError, onRefresh, revision.bookingQuestions?.length, revision.id]);
-  useEffect(() => { const first = defaults[0]; if (first && !code && !label) { setCode(first.code); setLabel(first.label); setType(first.type); setRequired(first.required); } }, [defaults, code, label]);
-  async function add() { if (!code.trim() || !label.trim()) return; setBusy(true); try { await api.request(`/product-revisions/${revision.id}/booking-questions`, { method: 'POST', body: JSON.stringify({ code: code.trim(), label: label.trim(), type, required, rank: revision.bookingQuestions?.length || 0 }) }); setCode(''); setLabel(''); await onRefresh(); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
-  return <section className="experience-step-card"><div className="experience-card-heading"><div><h3>Booking questions</h3><p>Capture structured traveller information at booking time. The add form starts with the platform defaults.</p></div><span className="experience-pill">{revision.bookingQuestions?.length || 0} questions</span></div>{revision.bookingQuestions?.map((question) => <div className="question-row" key={question.id}><div><b>{question.label}</b><small>{question.code} · {question.type} · {question.required ? 'Required' : 'Optional'}</small></div>{!locked && <button type="button" className="link-button" onClick={() => void (async () => { try { await api.request(`/booking-questions/${question.id}`, { method: 'DELETE' }); await onRefresh(); } catch (e) { onError(e instanceof Error ? e.message : String(e)); } })()}>Archive</button>}</div>)}{!locked && <div className="experience-subcard"><div className="experience-form-grid three"><Field label="Code"><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="lead_phone" /></Field><Field label="Label"><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Lead traveller phone" /></Field><Field label="Type"><select value={type} onChange={(e) => setType(e.target.value)}><option>TEXT</option><option>NUMBER</option><option>BOOLEAN</option><option>SELECT</option></select></Field></div><label className="wizard-check"><input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} /> Required</label><button type="button" className="btn" disabled={busy || !code || !label} onClick={() => void add()}>Add question</button></div>}</section>;
+    if (locked || !hasDefaults || questions.length || seedRequested.current) return;
+    seedRequested.current = true;
+    setBusy(true);
+    void api.request<BookingQuestions>(`${path}/defaults`, { method: 'POST' })
+      .then((saved) => onQuestionsChange(revision.id, saved))
+      .catch((e) => setError(`Could not add the default booking questions. ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => setBusy(false));
+  }, [hasDefaults, locked, onQuestionsChange, path, questions.length, revision.id]);
+
+  async function saveQuestion(action: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+      await onRefresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function add() {
+    const newCode = code.trim();
+    const newLabel = label.trim();
+    if (!newCode || !newLabel) return;
+    if (questions.some((question) => question.code === newCode)) {
+      setError('Question code already exists on this revision');
+      return;
+    }
+    await saveQuestion(async () => {
+      await api.request(path, {
+        method: 'POST',
+        body: JSON.stringify({ code: newCode, label: newLabel, type, required, rank: questions.length }),
+      });
+      setCode('');
+      setLabel('');
+    });
+  }
+
+  return <section className="experience-step-card">
+    <div className="experience-card-heading">
+      <div><h3>Booking questions</h3><p>Capture structured traveller information at booking time.</p></div>
+      <span className="experience-pill">{questions.length} questions</span>
+    </div>
+    {error && <div className="alert error" role="alert">{error}</div>}
+    {questions.map((question) => <div className="question-row" key={question.id}>
+      <div><b>{question.label}</b><small>{question.code} · {question.type} · {question.required ? 'Required' : 'Optional'}</small></div>
+      {!locked && <button type="button" className="link-button" disabled={busy} onClick={() => void saveQuestion(async () => {
+        await api.request(`/booking-questions/${question.id}`, { method: 'DELETE' });
+      })}>Archive</button>}
+    </div>)}
+    {!locked && <div className="experience-subcard">
+      <div className="experience-form-grid three">
+        <Field label="Code"><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="hotel_name" /></Field>
+        <Field label="Label"><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Hotel name" /></Field>
+        <Field label="Type"><select value={type} onChange={(e) => setType(e.target.value)}><option>TEXT</option><option>NUMBER</option><option>BOOLEAN</option><option>SELECT</option></select></Field>
+      </div>
+      <label className="wizard-check"><input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} /> Required</label>
+      <button type="button" className="btn" disabled={busy || !code.trim() || !label.trim()} onClick={() => void add()}>Add question</button>
+    </div>}
+  </section>;
 }
