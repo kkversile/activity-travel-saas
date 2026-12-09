@@ -1,4 +1,4 @@
-import { Body, Controller, Headers, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Headers, Post, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
@@ -16,6 +16,6 @@ export class ActivityAiController {
   @Post('validate') validate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiValidateDto) { return this.service.validate(user, dto); }
   @Post('prepare-import') prepare(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiPrepareImportDto) { return this.service.prepare(user, dto); }
   @Post('review') review(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiReviewDto) { return this.service.review(user, dto); }
-  @Post('save-draft') saveDraft(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiSaveDraftDto) { return this.service.saveDraft(user, dto); }
+  @Post('save-draft') saveDraft(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiSaveDraftDto, @Query('outletId') outletId?: string) { return this.service.saveDraft(user, dto, outletId); }
   @Post('complete-import') completeImport(@CurrentUser() user: AuthUser, @Headers('idempotency-key') idempotencyKey: string | undefined, @Body() dto: ActivityAiCompleteImportDto) { return this.service.completeImport(user, dto, idempotencyKey); }
 }

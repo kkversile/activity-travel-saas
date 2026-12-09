@@ -40,6 +40,23 @@ export function normalizeTaxonomy(rawType: unknown, rawSubType: unknown, rawCate
   return { type: safeType, subType: 'OTHER' };
 }
 
+export function suggestProductType(input: { activityName: string; category: string; vendorNotes: string }, basic: Row) {
+  const supplied = `${input.activityName} ${input.vendorNotes}`.toLowerCase();
+  const category = input.category.trim().toLowerCase();
+  if (category === 'transfers' || /\b(point[ -]to[ -]point|one[ -]way ferry|airport transfer|ferry service)\b/.test(supplied)) {
+    return { ...normalizeTaxonomy('TRANSFER', basic.sub_type, supplied), reason: 'This listing is primarily transport between points.' };
+  }
+  if (/\bcruise\b/.test(supplied)) {
+    if (/\b(guided|with a guide|sightseeing)\b/.test(supplied) && !/\b(unguided|self[ -]guided|no guide|without a guide)\b/.test(supplied)) {
+      return { type: 'ACTIVITY', subType: 'GUIDED_TOUR', reason: 'Guided tour fits a cruise sold as guided sightseeing. Choose Transfer / ferry for transport between points.' };
+    }
+    return { type: 'ACTIVITY', subType: 'EXPERIENCE', reason: 'Activity fits a cruise sold as an experience. Choose Guided tour if a guide leads it, or Transfer / ferry if it transports guests between points.' };
+  }
+  const type = category === 'attractions' || /\b(adventure|amusement) park\b/.test(category) ? 'ACTIVITY' : basic.type;
+  const subType = category === 'attractions' || /\b(adventure|amusement) park\b/.test(category) ? 'ATTRACTION' : basic.sub_type;
+  return { ...normalizeTaxonomy(type, subType, `${input.category} ${input.activityName}`), reason: 'Based on the activity name, category and supplier details. Choose the type that matches what guests will book.' };
+}
+
 /**
  * The AI module deliberately keeps this validator next to the mapper, but it
  * mirrors the canonical JSON importer contract rather than creating a second

@@ -1,7 +1,7 @@
-import { PRODUCT_SUBTYPES } from './product-entry-contract';
+import { DURATION_UNITS, PRODUCT_SUBTYPES } from './product-entry-contract';
 // Pure contract shared with the browser's Excel/CSV/JSON importer.
 // Keep this module free of server dependencies so templates and API checks agree.
-export const DURATION_UNITS = ['HOURS', 'DAYS', 'FLEXIBLE'] as const;
+export { DURATION_UNITS } from './product-entry-contract';
 // PostgreSQL decimal(18,4). Compare the decimal string, not a rounded JS number.
 export const MONEY_AMOUNT_PATTERN = /^0*\d{1,14}(\.\d{1,4})?$/;
 export const MAX_MONEY_AMOUNT = '99999999999999.9999';
@@ -39,7 +39,7 @@ const token = (value: unknown) => String(value ?? '').trim().toUpperCase().repla
 export function canonicalDuration(value: unknown): unknown {
   if (value === undefined || value === null || value === '') return value;
   const key = token(value);
-  return ({ HOUR: 'HOURS', HR: 'HOURS', HRS: 'HOURS', DAY: 'DAYS' } as Record<string, string>)[key] || key;
+  return ({ MINUTE: 'MINUTES', MIN: 'MINUTES', MINS: 'MINUTES', HOUR: 'HOURS', HR: 'HOURS', HRS: 'HOURS', DAY: 'DAYS' } as Record<string, string>)[key] || key;
 }
 
 export type ChoiceIssue = { field: string; value: string; allowedValues?: readonly string[]; message: string; correction: string };

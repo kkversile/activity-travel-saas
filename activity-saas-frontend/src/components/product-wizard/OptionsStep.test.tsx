@@ -22,6 +22,44 @@ function OptionsHarness({ onError }: { onError: (message: string) => void }) {
   />;
 }
 
+it('keeps the Infant input focused while typing and persists the ticket settings', async () => {
+  const request = vi.spyOn(api, 'request').mockResolvedValue({ id: 'variant-1' } as never);
+  render(<OptionsHarness onError={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText('OPT-SHARED'), { target: { value: 'OPT-SHARED' } });
+  fireEvent.change(screen.getByPlaceholderText('Standard shared'), { target: { value: 'Standard shared' } });
+  fireEvent.click(screen.getByRole('button', { name: '+ Add ticket type' }));
+  const input = screen.getAllByLabelText('Ticket type')[1];
+  input.focus();
+  fireEvent.change(input, { target: { value: 'I' } });
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'Infant' } });
+  fireEvent.change(screen.getAllByLabelText('Age from')[1], { target: { value: '0' } });
+  fireEvent.change(screen.getAllByLabelText('Age to')[1], { target: { value: '1' } });
+  fireEvent.click(screen.getAllByLabelText('Needs adult')[1]);
+  fireEvent.click(screen.getAllByLabelText('Counts capacity')[1]);
+  fireEvent.click(screen.getByRole('button', { name: 'Add option' }));
+
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/variants/variant-1/blueprint', expect.objectContaining({ method: 'PUT' })));
+  const blueprint = JSON.parse(String(request.mock.calls.find(([path]) => path.endsWith('/blueprint'))?.[1]?.body));
+  expect(blueprint.ticketTypes[1]).toEqual({ name: 'Infant', ageFrom: '0', ageTo: '1', needsAdult: true, countsCapacity: false });
+});
+
+it('marks one pricing choice as selected and changes the default unit when choosing Boat', () => {
+  render(<OptionsHarness onError={vi.fn()} />);
+  const person = screen.getByRole('button', { name: /Per person/ });
+  const unit = screen.getByRole('button', { name: /Per unit/ });
+  expect(person).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(unit);
+  expect(unit).toHaveAttribute('aria-pressed', 'true');
+  expect(person).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(screen.getByRole('button', { name: 'Boat' }));
+  expect(screen.getByLabelText('Unit 1', { exact: true })).toHaveValue('BOAT');
+  fireEvent.click(person);
+  expect(person).toHaveAttribute('aria-pressed', 'true');
+  expect(unit).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByText('Units and capacity')).toBeNull();
+});
+
 describe('OptionsStep blueprint persistence recovery', () => {
   function showLegacy(plans: any[]) {
     const onError = vi.fn();

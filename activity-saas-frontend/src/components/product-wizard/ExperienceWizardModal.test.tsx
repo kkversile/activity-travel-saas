@@ -8,6 +8,120 @@ const revision = (id: string, status: string) => ({ id, status } as ProductRevis
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); });
 
+it.each([true, false])('saves content while booking question defaults load (new questions: %s)', async (newQuestions) => {
+  const draft = {
+    ...revision('content-draft', 'DRAFT'),
+    productName: 'Backwater cruise',
+    type: 'ACTIVITY',
+    subType: 'GUIDED_TOUR',
+    meetingModel: 'FIXED_MEETING_POINT',
+    shortDescription: 'Half-day cruise',
+    description: 'A guided cruise through the backwaters.',
+    highlights: ['Canals', 'Wildlife', 'Lunch'],
+    included: ['Lunch'],
+    notIncluded: ['Transfers'],
+    meetingPoint: 'Harbour',
+    endPoint: 'Harbour',
+    followItinerary: false,
+  } as ProductRevision;
+  const product: Product = { id: 'cruise', tenantId: 'vendor', productCode: 'CRUISE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
+  const question = { id: 'q1', code: 'lead_name', label: 'Lead traveller name', type: 'TEXT', required: true, rank: 0, appliesPerTraveller: false };
+  let finishSeeding!: () => void;
+  const seeding = new Promise<void>((resolve) => { finishSeeding = resolve; });
+  const questionPath = '/product-revisions/content-draft/booking-questions';
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
+    if (path === '/products/cruise') return product as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [question] } as never;
+    if (path === questionPath) return [] as never;
+    if (path === `${questionPath}/defaults`) {
+      await seeding;
+      return (newQuestions ? [question] : []) as never;
+    }
+    return {} as never;
+  });
+  render(<ExperienceWizardModal product={product} initialStep={2} onDone={vi.fn()} onChanged={vi.fn()} />);
+  const summary = await screen.findByLabelText(/Short summary/);
+  expect(screen.getByRole('button', { name: 'Add question' })).toBeDisabled();
+  fireEvent.change(summary, { target: { value: 'Half-day cruise with lunch' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith('/product-revisions/content-draft', expect.objectContaining({
+    method: 'PATCH',
+    body: expect.stringContaining('Half-day cruise with lunch'),
+  }));
+
+  await act(async () => finishSeeding());
+  expect(request.mock.calls.filter(([path]) => path === `${questionPath}/defaults`)).toHaveLength(1);
+  expect(summary).toHaveValue('Half-day cruise with lunch');
+  expect(screen.getByLabelText('Code')).toHaveValue('');
+  if (newQuestions) {
+    expect(screen.getByText('Lead traveller name')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'lead_name' } });
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'Another lead name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add question' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Question code already exists on this revision');
+  }
+  expect(request.mock.calls.some(([path, init]) => path === questionPath && init?.method === 'POST')).toBe(false);
+  expect(screen.queryByText(/Not saved/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
+  expect(await screen.findByRole('heading', { name: 'Photos & video' })).toBeInTheDocument();
+});
+
+it.each([true, false])('persists cleared coordinates with clearAddress = %s', async (clearAddress) => {
+  const draft = {
+    ...revision('location-draft', 'DRAFT'),
+    productName: 'Jeep Safari', type: 'ACTIVITY', subType: 'GUIDED_TOUR', meetingModel: 'FIXED_MEETING_POINT',
+    description: 'Travel by jeep.', cityName: 'Munnar', address: 'Munnar bus stand', lat: 10.07288,
+    lon: 77.062019, meetingPoint: 'Main gate', followItinerary: false,
+  } as ProductRevision;
+  const product: Product = { id: 'jeep', tenantId: 'vendor', productCode: 'JEEP', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+    if (path === '/products/jeep') return product as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    if (path === '/product-revisions/location-draft' && init?.method === 'PATCH') {
+      Object.assign(draft, JSON.parse(String(init.body)));
+      return draft as never;
+    }
+    if (path.startsWith('/vendor/locations/search')) return [{ id: 'gate', name: 'Bus stand entrance', address: 'Bus stand entrance, Munnar', lat: 10.073, lon: 77.062 }] as never;
+    return [] as never;
+  });
+  const props = { product, initialStep: 2 as const, onDone: vi.fn(), onChanged: vi.fn() };
+  const editor = render(<ExperienceWizardModal {...props} />);
+  const address = await screen.findByPlaceholderText('Full address');
+  expect(address).toHaveValue('Munnar bus stand');
+  const meetingPoint = screen.getByPlaceholderText('Landmark, venue or pickup instructions');
+  const clearFields = [screen.getByLabelText('Latitude'), screen.getByLabelText('Longitude')];
+  if (clearAddress) clearFields.push(meetingPoint, address);
+  for (const field of clearFields) {
+    fireEvent.change(field, { target: { value: '' } });
+  }
+  if (!clearAddress) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(request.mock.calls.some(([path]) => path.startsWith('/vendor/locations/search'))).toBe(false);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  const update = request.mock.calls.find(([path, init]) => path === '/product-revisions/location-draft' && init?.method === 'PATCH');
+  expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({
+    meetingPoint: clearAddress ? null : 'Main gate', address: clearAddress ? null : 'Munnar bus stand',
+    lat: null, lon: null, cityName: 'Munnar',
+  });
+  expect(request.mock.calls.some(([path]) => path === '/vendor/locations/verify')).toBe(false);
+  if (!clearAddress) {
+    editor.unmount();
+    render(<ExperienceWizardModal {...props} />);
+    const reopenedAddress = await screen.findByPlaceholderText('Full address');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(reopenedAddress).toHaveValue('Munnar bus stand');
+    expect(screen.getByLabelText('Latitude')).toHaveValue(null);
+    expect(screen.getByLabelText('Longitude')).toHaveValue(null);
+    expect(request.mock.calls.some(([path]) => path.startsWith('/vendor/locations/search'))).toBe(false);
+    fireEvent.change(reopenedAddress, { target: { value: 'Bus stand entrance' } });
+    await waitFor(() => expect(screen.getByLabelText('Latitude')).toHaveValue(10.073));
+    expect(screen.getByLabelText('Longitude')).toHaveValue(77.062);
+  }
+});
+
 it('restores a saved Simple draft and remembers an explicit switch to Advanced', async () => {
   const draft = { ...revision('simple-draft', 'DRAFT'), productName: 'Studio walk', type: 'ACTIVITY', subType: 'GUIDED_TOUR' } as ProductRevision;
   const product: Product = { id: 'simple-product', tenantId: 'vendor', productCode: 'QA-SIMPLE', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };

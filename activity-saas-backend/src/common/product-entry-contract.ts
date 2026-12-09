@@ -44,7 +44,36 @@ export const locationToken = (value: unknown) => String(value ?? '').trim().norm
 const aliases: Record<string, string> = { india: 'India', in: 'India', uae: 'United Arab Emirates', uk: 'United Kingdom', usa: 'United States', 'united states of america': 'United States', cochin: 'Kochi', alleppey: 'Alappuzha', bangalore: 'Bengaluru', mysore: 'Mysuru', bombay: 'Mumbai', calcutta: 'Kolkata', 'new york': 'New York City' };
 const aliasToken = (value: unknown, field: 'country'|'state'|'city') => field === 'state' ? locationToken(value) : locationToken(aliases[locationToken(value)] || value);
 export function resolveProductDestination(input: ProductDestination, destinations = DEFAULT_PRODUCT_DESTINATIONS): ProductDestination | null {
-  return destinations.find(row => (['country', 'state', 'city'] as const).every(field => aliasToken(row[field],field) === aliasToken(input[field],field))) || null;
+  const matches = destinations.filter(row => (['country', 'state', 'city'] as const).every(field => aliasToken(row[field],field) === aliasToken(input[field],field)));
+  return matches.find(row => locationToken(row.city) === aliasToken(input.city, 'city') && locationToken(row.country) === aliasToken(input.country, 'country')) || matches[0] || null;
+}
+
+function oneCityEdit(input: string, city: string) {
+  if (input.length < 4 || Math.abs(input.length - city.length) > 1) return false;
+  let index = 0;
+  while (index < input.length && input[index] === city[index]) index += 1;
+  if (input.length < city.length) return input.slice(index) === city.slice(index + 1);
+  if (input.length > city.length) return input.slice(index + 1) === city.slice(index);
+  return input.slice(index + 1) === city.slice(index + 1)
+    || (input[index] === city[index + 1] && input[index + 1] === city[index] && input.slice(index + 2) === city.slice(index + 2));
+}
+
+/** Look up a city in the supplied region. Close matches always require confirmation. */
+export function matchProductDestination(input: ProductDestination, destinations = DEFAULT_PRODUCT_DESTINATIONS) {
+  const regional = destinations.filter(row => (['country', 'state'] as const).every(field =>
+    !locationToken(input[field]) || aliasToken(row[field], field) === aliasToken(input[field], field)));
+  const city = aliasToken(input.city, 'city');
+  const exact = regional.filter(row => aliasToken(row.city, 'city') === city);
+  const candidates = exact.length ? exact : regional.filter(row => oneCityEdit(city, aliasToken(row.city, 'city')));
+  const unique = new Map<string, ProductDestination>();
+  for (const row of candidates) {
+    const canonical = resolveProductDestination(row, regional) || row;
+    unique.set(JSON.stringify(canonical), canonical);
+  }
+  const suggestions = [...unique.values()];
+  return exact.length && suggestions.length === 1
+    ? { destination: suggestions[0], suggestions: [] }
+    : { destination: null, suggestions: suggestions.slice(0, 5) };
 }
 export function destinationIssue(input: ProductDestination, destinations = DEFAULT_PRODUCT_DESTINATIONS) {
   if (!input.country?.trim() || !input.state?.trim() || !input.city?.trim()) return null; // Incomplete drafts are valid.
@@ -54,10 +83,12 @@ export function destinationIssue(input: ProductDestination, destinations = DEFAU
   const field = !country.length ? 'country' : !state.length ? 'state' : 'city';
   return { field, value: input[field], message: `The destination ${field} does not match the supported country, state and city combination.`, correction: 'Choose Country, then State / region, then City from the supported destinations. Ask an administrator to add a missing destination in Configuration.' };
 }
+export const DURATION_UNITS = ['MINUTES', 'HOURS', 'DAYS', 'FLEXIBLE'] as const;
+
 export function durationReadiness(value: unknown, unit: unknown): string | null {
   const normalized = String(unit ?? '').trim().toUpperCase();
   if (!normalized) return 'DURATION_MISSING';
-  if (!['HOURS', 'DAYS', 'FLEXIBLE'].includes(normalized)) return 'DURATION_INVALID';
+  if (!DURATION_UNITS.some(allowed => allowed === normalized)) return 'DURATION_INVALID';
   if (normalized === 'FLEXIBLE') return null;
   const raw = String(value ?? '').trim();
   return /^\d+(\.\d+)?$/.test(raw) && Number.isFinite(Number(raw)) && Number(raw) > 0 ? null : 'DURATION_VALUE_REQUIRED';
@@ -68,8 +99,8 @@ export const REQUIRED_FOR_REVIEW: Record<string, string[]> = {
 export const FIELD_GUIDANCE: Record<string, string> = {
   product_ref: 'Reference within this file. Keep the prefilled value on Products and use the same reference on related rows. Voya generates the official product code when it saves the draft.',
   product_code: 'Use the existing Voya product code from Your products.',
-  duration_value: 'Required for review with HOURS or DAYS: enter a positive number. Leave blank with FLEXIBLE.',
-  duration_unit: 'Required for review: HOURS, DAYS or FLEXIBLE. Incomplete products can be saved as drafts.',
+  duration_value: 'Enter a positive number with MINUTES, HOURS or DAYS. Leave blank with FLEXIBLE.',
+  duration_unit: 'Choose MINUTES, HOURS, DAYS or FLEXIBLE before review. Incomplete products can be saved as drafts.',
   country: 'Choose the country first. Supported destinations are listed on Destinations.',
   state: 'Choose a state / region belonging to the selected country.', city: 'Choose a city belonging to the selected country and state / region. Ask admin to add missing destinations.',
   category: 'Choose a category code from Categories. Sub-category tags must belong to that category.',

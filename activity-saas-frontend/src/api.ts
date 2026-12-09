@@ -207,7 +207,8 @@ class ApiClient {
   setActiveOutletId(id: string | null) { this.activeOutletId = id; }
 
   private scopedPath(path: string) {
-    if (!this.token || !this.activeOutletId || !/^\/(vendor(?:\/|$)|dashboard(?:\/|$)|products(?:\/|$)|product-revisions(?:\/|$)|variants(?:\/|$)|rate-plans(?:\/|$)|rate-plan-commercial-versions(?:\/|$)|schedules(?:\/|$)|sessions(?:\/|$)|inventory(?:\/|$)|resources(?:\/|$)|bookings(?:\/|$)|settlements(?:\/|$)|payouts(?:\/|$))/.test(path) || path.startsWith('/vendor/admin/')) return path;
+    const aiDraftSave = /^\/activity-ai\/save-draft(?:[?#]|$)/.test(path);
+    if (!this.token || !this.activeOutletId || !(aiDraftSave || /^\/(vendor(?:\/|$)|dashboard(?:\/|$)|products(?:\/|$)|product-revisions(?:\/|$)|variants(?:\/|$)|rate-plans(?:\/|$)|rate-plan-commercial-versions(?:\/|$)|schedules(?:\/|$)|sessions(?:\/|$)|inventory(?:\/|$)|resources(?:\/|$)|bookings(?:\/|$)|settlements(?:\/|$)|payouts(?:\/|$))/.test(path)) || path.startsWith('/vendor/admin/')) return path;
     const [pathname, hash = ''] = path.split('#', 2);
     const [base, query = ''] = pathname.split('?', 2);
     const params = new URLSearchParams(query);

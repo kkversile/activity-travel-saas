@@ -5,6 +5,13 @@ import type { VariantForm, WizardStepProps } from './types';
 import { emptyVariantForm, splitList, toVariantForm } from './types';
 import { formatBookingCutoff, optionBookingDefaults } from './bookingDefaults';
 
+type Ticket = VariantForm['ticketTypes'][number];
+type OptionForm = Omit<VariantForm, 'ticketTypes'> & { ticketTypes: Array<Ticket & { rowKey: string }> };
+
+function optionForm(form: VariantForm): OptionForm {
+  return { ...form, ticketTypes: form.ticketTypes.map((ticket, index) => ({ ...ticket, rowKey: `saved-${index}` })) };
+}
+
 function bookingSummary(variant: ProductVariant) {
   const limits = optionBookingDefaults(variant);
   if (Object.values(limits).some(value => value == null)) return 'Booking limits vary by rate plan. Review Rates for the applicable dates.';
@@ -34,22 +41,35 @@ function payload(form: VariantForm) {
 
 export default function OptionsStep({ snapshot, locked, onRefresh, onError, revisionForm, simple = false }: WizardStepProps & { simple?: boolean }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const duration = revisionForm.durationUnit === 'HOURS' ? Number(revisionForm.durationValue) * 60 : 0;
-  const [form, setForm] = useState<VariantForm>(() => simple
-    ? { ...emptyVariantForm, name: 'Standard guided walk', variantCode: 'STANDARD', durationMinutes: duration > 0 ? String(Math.round(duration)) : '' }
-    : { ...emptyVariantForm });
+  const durationFactors = { MINUTES: 1, HOURS: 60, DAYS: 0, FLEXIBLE: 0, '': 0 };
+  const duration = Math.round(Number(revisionForm.durationValue) * durationFactors[revisionForm.durationUnit]);
+  const [form, setForm] = useState<OptionForm>(() => optionForm(simple
+    ? { ...emptyVariantForm, name: 'Standard guided walk', variantCode: 'STANDARD', durationMinutes: duration > 0 ? String(duration) : '' }
+    : emptyVariantForm));
   const [busy, setBusy] = useState(false);
   const addOptionRef = useRef<HTMLDivElement | null>(null);
+  const nextTicketKey = useRef(0);
   const variants = snapshot.variants;
-  const update = <K extends keyof VariantForm>(key: K, value: VariantForm[K]) => setForm((old) => ({ ...old, [key]: value }));
-  function edit(variant: ProductVariant) { setEditing(variant.id); setForm(toVariantForm(variant)); }
-  function reset() { setEditing(null); setForm({ ...emptyVariantForm }); }
-  function updateTicket(index: number, key: keyof VariantForm['ticketTypes'][number], value: string | boolean) { setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.map((ticket, ticketIndex) => ticketIndex === index ? { ...ticket, [key]: value } : ticket) })); }
+  const update = <K extends keyof OptionForm>(key: K, value: OptionForm[K]) => setForm((old) => ({ ...old, [key]: value }));
+  function edit(variant: ProductVariant) { setEditing(variant.id); setForm(optionForm(toVariantForm(variant))); }
+  function reset() { setEditing(null); setForm(optionForm(emptyVariantForm)); }
+  function addTicket() {
+    const rowKey = `new-${nextTicketKey.current++}`;
+    setForm((old) => ({ ...old, ticketTypes: [...old.ticketTypes, { rowKey, name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }));
+  }
+  function updateTicket<K extends keyof Ticket>(rowKey: string, key: K, value: Ticket[K]) {
+    setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.map((ticket) => ticket.rowKey === rowKey ? { ...ticket, [key]: value } : ticket) }));
+  }
   function updateUnit(index: number, key: keyof VariantForm['unitRows'][number], value: string) { setForm((old) => ({ ...old, unitRows: old.unitRows.map((unit, unitIndex) => unitIndex === index ? { ...unit, [key]: value } : unit) })); }
   function addUnit(name?: string) { setForm((old) => { const unitName = name || old.unitType || 'CAR'; return { ...old, unitType: old.unitType || unitName, unitRows: [...old.unitRows, { name: unitName, minPax: '1', maxPax: '4', paxIncluded: '4', extraPerPerson: '', unitsPerSlot: '1' }] }; }); }
-  function selectUnitType(value: string) { setForm((old) => ({ ...old, unitType: value, unitRows: old.unitRows.length ? old.unitRows : [{ name: value, minPax: '1', maxPax: '4', paxIncluded: '4', extraPerPerson: '', unitsPerSlot: '1' }] })); }
-  async function saveBlueprint(variantId: string) {
-    await api.request(`/variants/${variantId}/blueprint`, { method: 'PUT', body: JSON.stringify({ ticketTypes: form.ticketTypes, unitRows: form.unitRows }) });
+  function selectUnitType(value: string) {
+    setForm((old) => ({
+      ...old,
+      unitType: value,
+      unitRows: old.unitRows.length
+        ? old.unitRows.map((unit) => unit.name === old.unitType ? { ...unit, name: value } : unit)
+        : [{ name: value, minPax: '1', maxPax: '4', paxIncluded: '4', extraPerPerson: '', unitsPerSlot: '1' }],
+    }));
   }
 
   async function save() {
@@ -58,12 +78,15 @@ export default function OptionsStep({ snapshot, locked, onRefresh, onError, revi
     if ((!editing || form.minPax !== '') && (!Number.isInteger(minPax) || minPax < 1)) return onError('Minimum travellers must be a whole number of 1 or more.');
     if ((!editing || form.maxPax !== '') && (!Number.isInteger(maxPax) || maxPax < (form.minPax === '' ? 1 : minPax))) return onError('Maximum travellers must be a whole number and at least the minimum.');
     if ((!editing || form.cutOffMinutes !== '') && (!Number.isFinite(cutOffHours) || cutOffHours < 0 || Math.abs(cutOffHours * 60 - Math.round(cutOffHours * 60)) > 0.000001)) return onError('Booking cutoff must be 0 hours or more, in whole-minute increments.');
+    if (form.unitType && !form.unitRows.some((unit) => unit.name.trim())) return onError('Add a named unit before saving a per-unit option.');
     setBusy(true);
     let persistedVariantId = editing;
     try {
-      const next = payload(form);
-      if (editing) { const { variantCode: _variantCode, ...editable } = next; const current = variants.find((variant) => variant.id === editing); await api.request(`/variants/${editing}`, { method: 'PATCH', body: JSON.stringify({ ...editable, expectedVersion: current?.version }) }); await saveBlueprint(editing); }
-      else { const created = await api.request<ProductVariant>(`/products/${snapshot.product.id}/variants`, { method: 'POST', body: JSON.stringify(next) }); persistedVariantId = created.id; setEditing(created.id); await saveBlueprint(created.id); }
+      const ticketTypes = form.ticketTypes.map(({ rowKey: _rowKey, ...ticket }) => ticket);
+      const next = payload({ ...form, ticketTypes });
+      if (editing) { const { variantCode: _variantCode, ...editable } = next; const current = variants.find((variant) => variant.id === editing); await api.request(`/variants/${editing}`, { method: 'PATCH', body: JSON.stringify({ ...editable, expectedVersion: current?.version }) }); }
+      else { const created = await api.request<ProductVariant>(`/products/${snapshot.product.id}/variants`, { method: 'POST', body: JSON.stringify(next) }); persistedVariantId = created.id; setEditing(created.id); }
+      await api.request(`/variants/${persistedVariantId}/blueprint`, { method: 'PUT', body: JSON.stringify({ ticketTypes, unitRows: form.unitRows }) });
       reset(); await onRefresh();
     } catch (e) {
       // The variant and its ticket/unit blueprint are separate writes. If the
@@ -100,7 +123,7 @@ export default function OptionsStep({ snapshot, locked, onRefresh, onError, revi
     </div>
     {!locked && snapshot.product && <div ref={addOptionRef} className="experience-step-card"><div className="experience-card-heading"><div><h4>{editing ? 'Edit option' : 'Add option'}</h4><p>Operational and booking defaults belong to the option, not to an individual price.</p></div>{editing && <button type="button" className="link-button" onClick={reset}>Cancel edit</button>}</div>
       <div className="experience-form-grid two"><Field label="Option code *"><input value={form.variantCode} onChange={(e) => update('variantCode', e.target.value)} readOnly={Boolean(editing)} placeholder="OPT-SHARED" /></Field><Field label="Option name *"><input value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="Standard shared" /></Field><Field label="Duration (minutes)"><input type="number" min="0" value={form.durationMinutes} onChange={(e) => update('durationMinutes', e.target.value)} /></Field><Field label="Shared or private"><select value={form.privateShared} onChange={(e) => update('privateShared', e.target.value)}><option>Shared</option><option>Private</option></select></Field></div>
-      <section className="option-pricing-mode"><div className="experience-card-heading"><div><h4>How is this option priced?</h4><p>Choose whether the price is per traveller or for a car, boat, yacht, tent or room.</p></div></div><div className="option-pricing-mode-cards"><button type="button" className={`option-pricing-mode-card ${!form.unitType ? 'selected' : ''}`} onClick={() => setForm((old) => ({ ...old, unitType: '', unitRows: [] }))}><b>Per person</b><span>Price per traveller, split by age band</span></button><button type="button" className={`option-pricing-mode-card ${form.unitType ? 'selected' : ''}`} onClick={() => selectUnitType(form.unitType || 'CAR')}><b>Per unit</b><span>One price for a car, boat, yacht, tent or room</span></button></div></section>
+      <section className="option-pricing-mode"><div className="experience-card-heading"><div><h4>How is this option priced?</h4><p>Choose whether the price is per traveller or for a car, boat, yacht, tent or room.</p></div></div><div className="option-pricing-mode-cards" role="group" aria-label="Option pricing basis"><button type="button" className={`option-pricing-mode-card ${!form.unitType ? 'selected' : ''}`} aria-pressed={!form.unitType} onClick={() => setForm((old) => ({ ...old, unitType: '', unitRows: [] }))}><b>Per person</b><span>Price per traveller, split by age band</span></button><button type="button" className={`option-pricing-mode-card ${form.unitType ? 'selected' : ''}`} aria-pressed={Boolean(form.unitType)} onClick={() => selectUnitType(form.unitType || 'CAR')}><b>Per unit</b><span>One price for a car, boat, yacht, tent or room</span></button></div></section>
       <div className="experience-form-grid three option-booking-defaults"><Field label="Minimum travellers" hint={editing ? "Leave blank to keep existing or rate-specific limits" : "Smallest group size this option accepts"}><input type="number" min="1" value={form.minPax} onChange={(e) => update('minPax', e.target.value)} /></Field><Field label="Maximum travellers" hint={editing ? "Leave blank to keep existing or rate-specific limits" : "Largest group size this option accepts"}><input type="number" min="1" value={form.maxPax} onChange={(e) => update('maxPax', e.target.value)} /></Field><Field label="Booking cutoff (hours)" hint={editing ? "Leave blank to keep existing or rate-specific cutoff" : "Bookings close this many hours before start"}><input type="number" min="0" step="any" value={form.cutOffMinutes} onChange={(e) => update('cutOffMinutes', e.target.value)} /></Field></div>
       <details className="advanced-details option-advanced-details"><summary>Advanced option details</summary>
         <div className="experience-form-grid two"><Field label="Vehicle / guide type"><input value={form.vehicleType} onChange={(e) => update('vehicleType', e.target.value)} placeholder="Optional" /></Field><Field label="Description"><textarea rows={2} value={form.description} onChange={(e) => update('description', e.target.value)} /></Field></div>
@@ -110,7 +133,7 @@ export default function OptionsStep({ snapshot, locked, onRefresh, onError, revi
         {form.mealIncluded && <div className="experience-form-grid three"><Field label="Meal type"><input value={form.mealType} onChange={(e) => update('mealType', e.target.value)} /></Field><Field label="Menu"><input value={form.menu} onChange={(e) => update('menu', e.target.value)} placeholder="Tea, snack" /></Field><Field label="Meal variety"><input value={form.mealVariety} onChange={(e) => update('mealVariety', e.target.value)} /></Field></div>}
         <div className="experience-form-grid three">{(['inclusions', 'exclusions', 'suitableFor'] as const).map((key) => <Field key={key} label={key === 'suitableFor' ? 'Suitable for' : key[0].toUpperCase() + key.slice(1)} hint="Separate items with commas"><input value={form[key]} onChange={(e) => update(key, e.target.value)} /></Field>)}</div>
       </details>
-      <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Ticket types</h4><p>Define age bands and whether each ticket consumes capacity.</p></div><button type="button" className="btn small" onClick={() => setForm((old) => ({ ...old, ticketTypes: [...old.ticketTypes, { name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }))}>+ Add ticket type</button></div>{form.ticketTypes.map((ticket, index) => <div className="experience-form-grid five option-ticket-row" key={`${index}-${ticket.name}`}><Field label="Ticket type"><input value={ticket.name} onChange={(e) => updateTicket(index, 'name', e.target.value)} placeholder="Child" /></Field><Field label="Age from"><input type="number" min="0" value={ticket.ageFrom} onChange={(e) => updateTicket(index, 'ageFrom', e.target.value)} placeholder="0" /></Field><Field label="Age to"><input type="number" min="0" value={ticket.ageTo} onChange={(e) => updateTicket(index, 'ageTo', e.target.value)} placeholder="12" /></Field><label className="wizard-check"><input type="checkbox" checked={ticket.needsAdult} onChange={(e) => updateTicket(index, 'needsAdult', e.target.checked)} /> Needs adult</label><label className="wizard-check"><input type="checkbox" checked={ticket.countsCapacity} onChange={(e) => updateTicket(index, 'countsCapacity', e.target.checked)} /> Counts capacity</label>{form.ticketTypes.length > 1 && <button type="button" className="link-button" onClick={() => setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.filter((_, ticketIndex) => ticketIndex !== index) }))}>Remove</button>}</div>)}</section>
+      <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Ticket types</h4><p>Define age bands and whether each ticket consumes capacity.</p></div><button type="button" className="btn small" onClick={addTicket}>+ Add ticket type</button></div>{form.ticketTypes.map((ticket) => <div className="experience-form-grid five option-ticket-row" key={ticket.rowKey}><Field label="Ticket type"><input value={ticket.name} onChange={(e) => updateTicket(ticket.rowKey, 'name', e.target.value)} placeholder="Child" /></Field><Field label="Age from"><input type="number" min="0" value={ticket.ageFrom} onChange={(e) => updateTicket(ticket.rowKey, 'ageFrom', e.target.value)} placeholder="0" /></Field><Field label="Age to"><input type="number" min="0" value={ticket.ageTo} onChange={(e) => updateTicket(ticket.rowKey, 'ageTo', e.target.value)} placeholder="12" /></Field><label className="wizard-check"><input type="checkbox" checked={ticket.needsAdult} onChange={(e) => updateTicket(ticket.rowKey, 'needsAdult', e.target.checked)} /> Needs adult</label><label className="wizard-check"><input type="checkbox" checked={ticket.countsCapacity} onChange={(e) => updateTicket(ticket.rowKey, 'countsCapacity', e.target.checked)} /> Counts capacity</label>{form.ticketTypes.length > 1 && <button type="button" className="link-button" onClick={() => setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.filter((row) => row.rowKey !== ticket.rowKey) }))}>Remove</button>}</div>)}</section>
       {form.unitType && <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Units and capacity</h4><p>Add each unit size separately. Each one gets its own price in Rates.</p></div><button type="button" className="btn small" onClick={() => addUnit()}>+ Add unit</button></div><div className="unit-type-chips">{[['CAR','Car / cab'], ['BOAT','Boat'], ['YACHT','Yacht'], ['TENT','Tent / room'], ['CUSTOM','Other']].map(([value, label]) => <button type="button" key={value} className={`chip ${form.unitType === value ? 'selected' : ''}`} onClick={() => selectUnitType(value)}>{label}</button>)}</div>{form.unitRows.length ? <div className="unit-capacity-table"><div className="unit-capacity-head"><span>Unit</span><span>Min pax</span><span>Max pax</span><span>Pax included</span><span>Extra / person</span><span>Units / slot</span><span /></div>{form.unitRows.map((unit, index) => <div className="unit-capacity-row" key={`${index}-${unit.name}`}><input aria-label={`Unit ${index + 1}`} value={unit.name} onChange={(e) => updateUnit(index, 'name', e.target.value)} /><input aria-label={`Unit ${index + 1} minimum pax`} type="number" min="1" value={unit.minPax} onChange={(e) => updateUnit(index, 'minPax', e.target.value)} /><input aria-label={`Unit ${index + 1} maximum pax`} type="number" min="1" value={unit.maxPax} onChange={(e) => updateUnit(index, 'maxPax', e.target.value)} /><input aria-label={`Unit ${index + 1} pax included`} type="number" min="1" value={unit.paxIncluded} onChange={(e) => updateUnit(index, 'paxIncluded', e.target.value)} /><input aria-label={`Unit ${index + 1} extra per person`} type="number" min="0" value={unit.extraPerPerson} onChange={(e) => updateUnit(index, 'extraPerPerson', e.target.value)} /><input aria-label={`Unit ${index + 1} units per slot`} type="number" min="1" value={unit.unitsPerSlot} onChange={(e) => updateUnit(index, 'unitsPerSlot', e.target.value)} />{!locked && <button type="button" className="link-button" onClick={() => setForm((old) => ({ ...old, unitRows: old.unitRows.filter((_, unitIndex) => unitIndex !== index) }))}>Remove</button>}</div>)}</div> : <p className="experience-help">Choose a unit type and add a unit when this option is priced per unit.</p>}</section>}
       <button type="button" className="btn accent" disabled={busy || !form.name.trim() || (!editing && !form.variantCode.trim())} onClick={() => void save()}>{busy ? 'Saving…' : editing ? 'Save option' : 'Add option'}</button>
     </div>}
