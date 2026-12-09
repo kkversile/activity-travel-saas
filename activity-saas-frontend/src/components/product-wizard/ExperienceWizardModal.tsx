@@ -275,11 +275,11 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           await reload(created.id); onChanged(); if (!pricingBusyRef.current) setNotice('Draft saved successfully.'); return created.id;
         } else if (revision?.status === 'DRAFT' && (dirty || !revision.meetingModel || (!revision.terms?.length && Boolean(form.terms.trim())) || (!revision.howToRedeem?.length && Boolean(form.howToRedeem.trim())))) {
           await api.request(`/product-revisions/${revision.id}`, { method: 'PATCH', body: JSON.stringify(revisionPayload()) });
-           if (form.address.trim() || form.lat || form.lon || form.meetingPoint.trim()) {
-             const locationPath = adminContext ? `/admin/product-revisions/${revision.id}/location` : '/vendor/locations/verify';
-             const locationBody = { ...(adminContext ? {} : { productRevisionId: revision.id }), address: form.address.trim(), lat: form.lat || undefined, lon: form.lon || undefined, meetingPoint: form.meetingPoint.trim(), provider: form.address.trim() ? 'MAP_SEARCH' : undefined };
-             await api.request(locationPath, { method: adminContext ? 'PUT' : 'POST', body: JSON.stringify(locationBody) });
-           }
+          if (form.lat && form.lon) {
+            const locationPath = adminContext ? `/admin/product-revisions/${revision.id}/location` : '/vendor/locations/verify';
+            const locationBody = { ...(adminContext ? {} : { productRevisionId: revision.id }), address: form.address.trim(), lat: form.lat, lon: form.lon, meetingPoint: form.meetingPoint.trim(), provider: form.address.trim() ? 'MAP_SEARCH' : undefined };
+            await api.request(locationPath, { method: adminContext ? 'PUT' : 'POST', body: JSON.stringify(locationBody) });
+          }
           if (form.currency !== snapshot.product.currency) await api.request(`/products/${snapshot.product.id}/currency`, { method: 'PATCH', body: JSON.stringify({ currency: form.currency }) });
           onChanged();
         }

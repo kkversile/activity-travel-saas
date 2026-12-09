@@ -15,6 +15,7 @@ function listField(value: string, set: (value: string) => void, label: string, d
 
 export default function ExperienceStep({ snapshot, locked, adminContext = false, revisionForm: form, onRevisionChange: set, onError, onRefresh, contentSettings, onRegisterContentSave, onContentDirty, onBookingQuestionsChange }: WizardStepProps & { onBookingQuestionsChange: BookingQuestionsChange }) {
   const revision = snapshot.revision;
+  const [addressToLookUp, setAddressToLookUp] = useState<string>();
   const accessibilityOptions = ['Wheelchair accessible', 'Stroller friendly', 'Infant seats available', 'Not for back problems'];
   const accessibility = new Set(splitList(form.accessibility));
   const toggleAccessibility = (value: string) => set('accessibility', [...accessibility].includes(value) ? [...accessibility].filter((item) => item !== value).join(', ') : [...accessibility, value].join(', '));
@@ -37,7 +38,27 @@ export default function ExperienceStep({ snapshot, locked, adminContext = false,
       {revision && form.followItinerary && <ItinerarySection revisionId={revision.id} locked={locked} adminContext={adminContext} onRefresh={onRefresh} onError={onError} onRegisterContentSave={onRegisterContentSave} onContentDirty={onContentDirty} />}
       <details open className="advanced-details experience-advanced-content">
         <summary>Additional details and booking questions</summary>
-        <section className="experience-subcard product-location-section"><h4>Location &amp; meeting instructions</h4><div className="product-location-layout"><div className="experience-form-grid two"><Field label="Address"><input value={form.address} onChange={(e) => set('address', e.target.value)} disabled={locked} placeholder="Full address" /></Field><Field label="Latitude"><input type="number" step="any" value={form.lat} onChange={(e) => set('lat', e.target.value)} disabled={locked} /></Field><Field label="Longitude"><input type="number" step="any" value={form.lon} onChange={(e) => set('lon', e.target.value)} disabled={locked} /></Field></div><OnboardingLocationMap address={form.address} city={form.cityName} state={form.stateName} country={form.countryName} autoGeocodeAddress={!locked} interactive={!locked} latitude={form.lat} longitude={form.lon} searchId="product-location-search" mapLabel="Product meeting location map" onChange={(latitude, longitude) => { set('lat', latitude); set('lon', longitude); }} onReverseGeocode={(details: ReverseGeocodeDetails) => { if (details.address) set('address', details.address); if (details.city) set('cityName', details.city); if (details.state) set('stateName', details.state); if (details.country) set('countryName', details.country); }} /></div><small className="experience-help">Search or select a result, then adjust the pin if needed. The selected location fills the address and coordinates.</small></section>
+        <section className="experience-subcard product-location-section">
+          <h4>Location &amp; meeting instructions</h4>
+          <div className="product-location-layout">
+            <div className="experience-form-grid two">
+              <Field label="Address"><input value={form.address} onChange={(e) => { setAddressToLookUp(e.target.value); set('address', e.target.value); }} disabled={locked} placeholder="Full address" /></Field>
+              <Field label="Latitude"><input type="number" step="any" value={form.lat} onChange={(e) => { setAddressToLookUp(undefined); set('lat', e.target.value); }} disabled={locked} /></Field>
+              <Field label="Longitude"><input type="number" step="any" value={form.lon} onChange={(e) => { setAddressToLookUp(undefined); set('lon', e.target.value); }} disabled={locked} /></Field>
+            </div>
+            <OnboardingLocationMap address={form.address} city={form.cityName} state={form.stateName} country={form.countryName}
+              autoGeocodeAddress={!locked && addressToLookUp === form.address} interactive={!locked}
+              latitude={form.lat} longitude={form.lon} searchId="product-location-search" mapLabel="Product meeting location map"
+              onChange={(latitude, longitude) => { setAddressToLookUp(undefined); set('lat', latitude); set('lon', longitude); }}
+              onReverseGeocode={(details: ReverseGeocodeDetails) => {
+                if (details.address) set('address', details.address);
+                if (details.city) set('cityName', details.city);
+                if (details.state) set('stateName', details.state);
+                if (details.country) set('countryName', details.country);
+              }} />
+          </div>
+          <small className="experience-help">Search or select a result, then adjust the pin if needed. The selected location fills the address and coordinates.</small>
+        </section>
         <section className="experience-subcard"><h4>Additional content</h4><div className="experience-form-grid two">{listField(form.importantInfo, (v) => set('importantInfo', v), 'Important information', locked)}{listField(form.thingsToCarry, (v) => set('thingsToCarry', v), 'Things to carry', locked)}{listField(form.safetyMeasures, (v) => set('safetyMeasures', v), 'Safety measures', locked)}{listField(form.terms, (v) => set('terms', v), 'Terms and conditions', locked)}{listField(form.howToRedeem, (v) => set('howToRedeem', v), 'How to redeem', locked)}{listField(form.additionalInfo, (v) => set('additionalInfo', v), 'Additional information', locked)}{listField(form.labels, (v) => set('labels', v), 'Internal labels', locked)}</div></section>
         {revision && <BookingQuestionsSection key={revision.id} revision={revision} locked={locked} hasDefaults={Boolean(contentSettings?.bookingQuestions.length)} onRefresh={onRefresh} onQuestionsChange={onBookingQuestionsChange} />}
       </details>

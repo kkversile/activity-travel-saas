@@ -67,7 +67,7 @@ it.each([true, false])('saves content while booking question defaults load (new 
   expect(await screen.findByRole('heading', { name: 'Photos & video' })).toBeInTheDocument();
 });
 
-it('sends explicit nulls when previously saved meeting location fields are cleared', async () => {
+it.each([true, false])('persists cleared coordinates with clearAddress = %s', async (clearAddress) => {
   const draft = {
     ...revision('location-draft', 'DRAFT'),
     productName: 'Jeep Safari', type: 'ACTIVITY', subType: 'GUIDED_TOUR', meetingModel: 'FIXED_MEETING_POINT',
@@ -75,23 +75,51 @@ it('sends explicit nulls when previously saved meeting location fields are clear
     lon: 77.062019, meetingPoint: 'Main gate', followItinerary: false,
   } as ProductRevision;
   const product: Product = { id: 'jeep', tenantId: 'vendor', productCode: 'JEEP', currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
-  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
     if (path === '/products/jeep') return product as never;
     if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    if (path === '/product-revisions/location-draft' && init?.method === 'PATCH') {
+      Object.assign(draft, JSON.parse(String(init.body)));
+      return draft as never;
+    }
+    if (path.startsWith('/vendor/locations/search')) return [{ id: 'gate', name: 'Bus stand entrance', address: 'Bus stand entrance, Munnar', lat: 10.073, lon: 77.062 }] as never;
     return [] as never;
   });
-  render(<ExperienceWizardModal product={product} initialStep={2} onDone={vi.fn()} onChanged={vi.fn()} />);
+  const props = { product, initialStep: 2 as const, onDone: vi.fn(), onChanged: vi.fn() };
+  const editor = render(<ExperienceWizardModal {...props} />);
   const address = await screen.findByPlaceholderText('Full address');
   expect(address).toHaveValue('Munnar bus stand');
-  for (const field of [screen.getByPlaceholderText('Landmark, venue or pickup instructions'), address,
-    screen.getByLabelText('Latitude'), screen.getByLabelText('Longitude')]) {
+  const meetingPoint = screen.getByPlaceholderText('Landmark, venue or pickup instructions');
+  const clearFields = [screen.getByLabelText('Latitude'), screen.getByLabelText('Longitude')];
+  if (clearAddress) clearFields.push(meetingPoint, address);
+  for (const field of clearFields) {
     fireEvent.change(field, { target: { value: '' } });
+  }
+  if (!clearAddress) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(request.mock.calls.some(([path]) => path.startsWith('/vendor/locations/search'))).toBe(false);
   }
   fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
   expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
   const update = request.mock.calls.find(([path, init]) => path === '/product-revisions/location-draft' && init?.method === 'PATCH');
-  expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({ meetingPoint: null, address: null, lat: null, lon: null, cityName: 'Munnar' });
+  expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({
+    meetingPoint: clearAddress ? null : 'Main gate', address: clearAddress ? null : 'Munnar bus stand',
+    lat: null, lon: null, cityName: 'Munnar',
+  });
   expect(request.mock.calls.some(([path]) => path === '/vendor/locations/verify')).toBe(false);
+  if (!clearAddress) {
+    editor.unmount();
+    render(<ExperienceWizardModal {...props} />);
+    const reopenedAddress = await screen.findByPlaceholderText('Full address');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(reopenedAddress).toHaveValue('Munnar bus stand');
+    expect(screen.getByLabelText('Latitude')).toHaveValue(null);
+    expect(screen.getByLabelText('Longitude')).toHaveValue(null);
+    expect(request.mock.calls.some(([path]) => path.startsWith('/vendor/locations/search'))).toBe(false);
+    fireEvent.change(reopenedAddress, { target: { value: 'Bus stand entrance' } });
+    await waitFor(() => expect(screen.getByLabelText('Latitude')).toHaveValue(10.073));
+    expect(screen.getByLabelText('Longitude')).toHaveValue(77.062);
+  }
 });
 
 it('restores a saved Simple draft and remembers an explicit switch to Advanced', async () => {
