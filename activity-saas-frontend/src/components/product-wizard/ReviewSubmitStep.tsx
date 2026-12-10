@@ -38,7 +38,7 @@ const reasonLabels: Record<string, string> = {
   SHORT_SUMMARY_MISSING: 'Short summary is missing', HIGHLIGHTS_COUNT_INVALID: 'Add between 3 and 6 highlights', INCLUDED_MISSING: 'What is included is missing', NOT_INCLUDED_MISSING: 'What is not included is missing', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Add itinerary stops or choose single-location activity', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'External image quality needs verification; upload a validated image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
 };
 
-export default function ReviewSubmitStep({ snapshot, locked, singleProduct, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
+export default function ReviewSubmitStep({ snapshot, locked, singleProduct, adminContext, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -143,6 +143,7 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, agre
                   <button type="button" className="link-button" onClick={focusFulfilment}>Fix operations and fulfilment</button>
                 </div>}
                 {singleProduct && <p><b>Commercial terms</b> · {showAgreement(agreement)}</p>}
+                {singleProduct && !adminContext && <OptionSpecialTerms productId={snapshot.product.id} summary />}
                 {!locked && <div className="review-prototype-note">{data.ready ? 'All required sections are complete. Submit the draft for QC when you are ready.' : `${data.reasonCodes.length || 'Some'} item(s) block submission. Fix them before sending to QC.`}</div>}
               </>
             )}
@@ -159,3 +160,4 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, agre
     </div>
   );
 }
+import OptionSpecialTerms from './OptionSpecialTerms';

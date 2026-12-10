@@ -65,6 +65,7 @@ describe('Admin approvals activity review', () => {
 
     await screen.findByRole('dialog', { name: 'Activity review wizard' });
     expect(request.mock.calls).toEqual([
+      ['/admin/special-terms'],
       ['/admin/approvals'],
       ['/admin/product-revisions/review'],
     ]);

@@ -63,6 +63,10 @@ async function main() {
     await req(admin,'/admin/distribution/contracts/'+contract.id+'/activate',{});
   }
   await req(admin,'/admin/distribution/products/'+productId+'/activate-agent',{});
+  if (process.env.VOYA_NEW_SETUP_ONLY === 'true') {
+    console.log('Verified published fixture and agent-channel activation');
+    return;
+  }
   const session = await db.serviceSession.findFirstOrThrow({where:{scheduleTemplate:{variantId:plan.variantId},serviceDate:{gte:new Date(Date.now()+86400000)},status:'OPEN'},orderBy:{serviceDate:'asc'}});
   async function placeBooking(bookingSession, name) {
     const attempt = 'voya-new-qa-'+productId+(name ? '-'+name : '');

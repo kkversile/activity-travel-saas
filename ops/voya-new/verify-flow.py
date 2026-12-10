@@ -86,7 +86,7 @@ def test(page):
     next_step()
     expect(page.get_by_text("Cancellation thresholds must be unique.",exact=False).first).to_be_visible()
     field("Rule 2 cutoff").fill("1")
-    field("If you cancel because of weather").select_option("FULL_REFUND")
+    field("If you cancel because of weather").select_option(os.environ.get("VOYA_NEW_TEST_WEATHER_POLICY", "FULL_REFUND"))
     next_step()
     active(labels[4])
     expect(page.get_by_role("button",name="Submit for QC")).to_be_disabled()

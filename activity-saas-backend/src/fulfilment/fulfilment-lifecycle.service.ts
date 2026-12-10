@@ -31,6 +31,18 @@ export class FulfilmentLifecycleService {
     return this.voidForTerminalOutcomeInTransaction(tx, bookingId, actor, reason, 'CANCELLED');
   }
 
+  async prepareReplacementInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser) {
+    const fulfilment = await tx.bookingFulfilment.findUnique({ where: { bookingId: booking.id } });
+    if (!fulfilment) throw new ConflictException('FULFILMENT_NOT_FOUND');
+    await tx.$queryRaw`SELECT "id" FROM "BookingFulfilment" WHERE "id" = ${fulfilment.id} FOR UPDATE`;
+    await tx.fulfilmentEvidence.updateMany({ where: { fulfilmentId: fulfilment.id, status: 'CURRENT' },
+      data: { status: 'SUPERSEDED', supersededAt: new Date() } });
+    await tx.bookingFulfilment.update({ where: { id: fulfilment.id }, data: {
+      status: 'AWAITING_CONFIRMATION', generationAttempts: 0, generatedAt: null, lastGenerationError: null,
+    } });
+    return this.confirmInTransaction(tx, booking, actor);
+  }
+
   async voidForTerminalOutcomeInTransaction(tx: Prisma.TransactionClient, bookingId: string, actor: AuthUser | null, reason: string, outcome: string) {
     const fulfilment: any = await tx.bookingFulfilment.findUnique({ where: { bookingId }, include: { booking: { select: { id: true, vendorTenantId: true, bookingCode: true } }, vouchers: { where: { status: VoucherVersionStatus.CURRENT } } } });
     if (!fulfilment) return null;

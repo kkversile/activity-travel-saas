@@ -268,6 +268,7 @@ enum MediaKind {
 }
 
 enum BookingStatus {
+  WEATHER_RESCHEDULING
   NEW
   PENDING
   PENDING_VENDOR_CONFIRMATION
@@ -1346,6 +1347,7 @@ model VendorDocumentVersion {
 
 model Product {
   id                         String                      @id @default(uuid())
+  optionSpecialTerms         OptionSpecialTerms[]
   tenantId                   String
   tenant                     Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   outletId                   String?
@@ -2649,6 +2651,7 @@ model PricingRule {
 
 model Booking {
   id                                      String                                   @id @default(uuid())
+  weatherReschedules                      BookingWeatherReschedule[]
   recordType                              BookingRecordType                        @default(LEGACY)
   bookingCode                             String                                   @unique
   vendorTenantId                          String
@@ -2718,6 +2721,64 @@ model Booking {
   @@index([sessionId, status])
   @@index([confirmationDueAt, status])
   @@index([vendorTenantId, serviceDate])
+}
+
+enum WeatherRescheduleStatus {
+  PENDING
+  RESCHEDULED
+  REFUNDED
+}
+
+model BookingWeatherReschedule {
+  id                  String                  @id @default(uuid())
+  bookingId           String
+  booking             Booking                 @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  originalSessionId   String
+  originalSession     Json
+  replacementSessionId String?
+  status              WeatherRescheduleStatus @default(PENDING)
+  refundAllowed       Boolean
+  reason              String
+  openedById          String
+  resolvedById        String?
+  resolvedAt          DateTime?
+  createdAt           DateTime                @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+enum OptionSpecialTermsStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+model OptionSpecialTerms {
+  id                String                   @id @default(uuid())
+  productId         String
+  product           Product                  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  optionCode        String
+  optionName        String
+  model             SupplierCommercialModel
+  pricingUnit       PricingUnit
+  commissionPercent Decimal?                 @db.Decimal(5, 2)
+  activityFrom      DateTime                 @db.Date
+  activityTo        DateTime                 @db.Date
+  rates             Json
+  reason            String
+  status            OptionSpecialTermsStatus @default(PENDING)
+  requestedById     String
+  decidedById       String?
+  decisionComment   String?
+  decidedAt         DateTime?
+  approvedFrom      DateTime?                @db.Date
+  withdrawnFrom     DateTime?                @db.Date
+  withdrawnAt       DateTime?
+  createdAt         DateTime                 @default(now())
+
+  @@index([productId, optionCode, activityFrom, activityTo], map: "OptionSpecialTerms_option_date_idx")
+  @@index([status, createdAt])
 }
 
 model BookingSnapshot {

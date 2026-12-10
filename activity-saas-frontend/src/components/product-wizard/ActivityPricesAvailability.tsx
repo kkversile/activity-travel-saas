@@ -1,5 +1,6 @@
 import ActivityRefundEditor, { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { AgreementPricing } from './AgreementPricing';
+import OptionSpecialTerms from './OptionSpecialTerms';
 import { normaliseRefundPolicy, type ActivityRefundPolicy } from '../../../../activity-saas-backend/src/common/activity-refund-policy';
 import RatePlanEditor from './RatePlanEditor';
 import {
@@ -282,6 +283,7 @@ export default function ActivityPricesAvailability({
   agreement,
   locked,
   viewOnly,
+  adminContext,
   revisionForm,
   onSaveDraft,
   onSaveDraftWithId,
@@ -1370,7 +1372,7 @@ export default function ActivityPricesAvailability({
   }, [onRegisterPricingSave, saveAll]);
 
   if (loadingExisting) return <div className="experience-step-card" role="status">Loading saved prices, availability and policies…</div>;
-  return (
+  return (<>
     <fieldset className={`experience-step-stack activity-editor-section-${section}`}
       disabled={locked || busy} aria-label="Prices, availability and policies" aria-busy={busy}
       style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
@@ -2022,6 +2024,7 @@ export default function ActivityPricesAvailability({
             name: option + " · " + label, amount, currency: row.currency || "INR",
           }));
         })} />}
+
         {!singleProduct && rows.length > 0 && <section className="prototype-rate-preview" aria-label="Customer price preview">
           <div className="experience-card-heading"><div><h4>Commercial price preview</h4><p>Review the customer price, commission and supplier settlement before saving.</p></div><span className="experience-pill">Commission {commissionPercent || "—"}%</span></div>
           <div className="prototype-rate-breakdown">
@@ -2672,5 +2675,17 @@ export default function ActivityPricesAvailability({
         </div>
       )}
     </fieldset>
-  );
+        {isPricing && singleProduct && snapshot.product && !adminContext && <OptionSpecialTerms
+          productId={snapshot.product.id} agreement={agreement}
+          canRequest={!viewOnly && (!locked || snapshot.revision?.status === "PUBLISHED")}
+          options={rows.flatMap(row => {
+            const option = byId.get(row.variantId);
+            const plan = displayedRatePlan(savedPriceData.current.options?.find(saved => saved.variantId === row.variantId)?.ratePlans || [], readOnlyRevision);
+            const version = latestVersion(plan);
+            if (!option || !version || version.currency !== "INR") return [];
+            const priceKeys = version.pricingUnit === "PER_PERSON"
+              ? (version.travellerPrices || []).map((price: { travellerType: string }) => price.travellerType) : ["BASE"];
+            return priceKeys.length ? [{ id: option.id, code: option.variantCode, name: option.name, priceKeys }] : [];
+          })} />}
+  </>);
 }
