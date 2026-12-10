@@ -16,6 +16,7 @@ export function activityPricePatchSegments(versions: BulkRateVersion[], plan: Bu
     const option: ActivityPriceOptionDto = {
       ...inherited,
       ratePeriods: source.ratePeriods,
+      refundPolicy: source.bookingRules?.refundPolicy,
       availabilityBookingType: source.availabilityBookingType,
       openDatedValidityDays: source.openDatedValidityDays,
       availabilityBlackouts: source.availabilityBlackouts,

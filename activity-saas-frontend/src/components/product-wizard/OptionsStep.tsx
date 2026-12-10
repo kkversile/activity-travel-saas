@@ -32,16 +32,16 @@ function payload(form: VariantForm) {
   };
 }
 
-export default function OptionsStep({ snapshot, locked, onRefresh, onError, onRegisterOptionSave, beforeOptionSave }: WizardStepProps & { beforeOptionSave?: () => Promise<boolean>; onRegisterOptionSave?: (handler: (() => Promise<boolean>) | null) => void }) {
+export default function OptionsStep({ snapshot, locked, singleProduct, revisionForm, onRefresh, onError, onRegisterOptionSave, beforeOptionSave }: WizardStepProps & { beforeOptionSave?: () => Promise<boolean>; onRegisterOptionSave?: (handler: (() => Promise<boolean>) | null) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const baseline = useRef<VariantForm>({ ...emptyVariantForm });
+  const baseline = useRef<VariantForm>({ ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) });
   const [form, setForm] = useState<VariantForm>(baseline.current);
   const [busy, setBusy] = useState(false);
   const addOptionRef = useRef<HTMLDivElement | null>(null);
   const variants = snapshot.variants;
   const update = <K extends keyof VariantForm>(key: K, value: VariantForm[K]) => setForm((old) => ({ ...old, [key]: value }));
   function edit(variant: ProductVariant) { setEditing(variant.id); baseline.current = toVariantForm(variant); setForm(baseline.current); }
-  function reset() { setEditing(null); baseline.current = { ...emptyVariantForm }; setForm(baseline.current); }
+  function reset() { setEditing(null); baseline.current = { ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) }; setForm(baseline.current); }
   function updateTicket(index: number, key: keyof VariantForm['ticketTypes'][number], value: string | boolean) { setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.map((ticket, ticketIndex) => ticketIndex === index ? { ...ticket, [key]: value } : ticket) })); }
   function updateUnit(index: number, key: keyof VariantForm['unitRows'][number], value: string) { setForm((old) => ({ ...old, unitRows: old.unitRows.map((unit, unitIndex) => unitIndex === index ? { ...unit, [key]: value } : unit) })); }
   function addUnit(name?: string) { setForm((old) => { const unitName = name || old.unitType || 'CAR'; return { ...old, unitType: old.unitType || unitName, unitRows: [...old.unitRows, { name: unitName, minPax: '1', maxPax: '4', paxIncluded: '4', extraPerPerson: '', unitsPerSlot: '1' }] }; }); }
@@ -63,10 +63,15 @@ export default function OptionsStep({ snapshot, locked, onRefresh, onError, onRe
   });
   async function save() {
     if (!snapshot.product || !form.name.trim() || (!editing && !optionCode.trim())) { onError('Enter an option name and code before saving.'); return false; }
+    if (singleProduct && (form.name.trim().length > 60 || !Number.isInteger(Number(form.durationMinutes)) || Number(form.durationMinutes) < 1)) {
+      onError('Enter an option name up to 60 characters and a positive duration in whole minutes.');
+      return false;
+    }
     const minPax = Number(form.minPax); const maxPax = Number(form.maxPax); const cutOffHours = Number(form.cutOffMinutes);
     if ((!editing || form.minPax !== '') && (!Number.isInteger(minPax) || minPax < 1)) return onError('Minimum travellers must be a whole number of 1 or more.');
     if ((!editing || form.maxPax !== '') && (!Number.isInteger(maxPax) || maxPax < (form.minPax === '' ? 1 : minPax))) return onError('Maximum travellers must be a whole number and at least the minimum.');
     if ((!editing || form.cutOffMinutes !== '') && (!Number.isFinite(cutOffHours) || cutOffHours < 0 || Math.abs(cutOffHours * 60 - Math.round(cutOffHours * 60)) > 0.000001)) return onError('Booking cutoff must be 0 hours or more, in whole-minute increments.');
+    if (singleProduct && cutOffHours > 720) { onError('Booking cutoff must be at most 720 hours.'); return false; }
     setBusy(true);
     let persistedVariantId = editing;
     try {
@@ -96,7 +101,7 @@ export default function OptionsStep({ snapshot, locked, onRefresh, onError, onRe
       {variants.length ? <div className="option-card-grid">{variants.map((variant) => <div className="option-card" key={variant.id}><div className="experience-card-heading"><div><b>{variant.name}</b><small>{variant.variantCode} · {variant.durationMinutes ? `${variant.durationMinutes} min` : 'Duration not set'} · {variant.privateShared || 'Shared'}</small></div><Badge value={variant.status} /></div><p>{[variant.vehicleType, variant.pickupIncluded ? 'Pickup included' : 'No pickup', variant.mealIncluded ? 'Meal included' : 'No meal'].filter(Boolean).join(' · ')}</p><small>{bookingSummary(variant)}</small><small>{variant.ratePlans?.length || 0} rate plan{variant.ratePlans?.length === 1 ? '' : 's'}</small>{!locked && <div className="experience-footer-actions"><button type="button" className="btn small" onClick={() => edit(variant)}>Edit</button><button type="button" className="btn small" onClick={() => void archive(variant)} disabled={busy}>Archive</button></div>}</div>)}</div> : <div className="experience-empty">No options yet. Add at least one real option before submitting.</div>}
     </div>
     {!locked && snapshot.product && <div ref={addOptionRef} className="experience-step-card"><div className="experience-card-heading"><div><h4>{editing ? 'Edit option' : 'Add option'}</h4><p>Operational and booking defaults belong to the option, not to an individual price.</p></div>{editing && <button type="button" className="link-button" onClick={reset}>Cancel edit</button>}</div>
-      <div className="experience-form-grid two"><Field label="Option code *"><input value={optionCode} onChange={(e) => update('variantCode', e.target.value)} readOnly={Boolean(editing || onRegisterOptionSave)} placeholder="OPT-SHARED" /></Field><Field label="Option name *"><input value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="Standard shared" /></Field><Field label="Duration (minutes)"><input type="number" min="0" value={form.durationMinutes} onChange={(e) => update('durationMinutes', e.target.value)} /></Field><Field label="Shared or private"><select value={form.privateShared} onChange={(e) => update('privateShared', e.target.value)}><option>Shared</option><option>Private</option></select></Field></div>
+      <div className="experience-form-grid two"><Field label="Option code *"><input value={optionCode} onChange={(e) => update('variantCode', e.target.value)} readOnly={Boolean(editing || onRegisterOptionSave)} placeholder="OPT-SHARED" /></Field><Field label="Option name *"><input value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="Standard shared" /></Field><Field label={singleProduct ? "Duration (minutes) *" : "Duration (minutes)"}><input type="number" min="0" value={form.durationMinutes} onChange={(e) => update('durationMinutes', e.target.value)} /></Field><Field label="Shared or private"><select value={form.privateShared} onChange={(e) => update('privateShared', e.target.value)}><option>Shared</option><option>Private</option></select></Field></div>
       <section className="option-pricing-mode"><div className="experience-card-heading"><div><h4>How is this option priced?</h4><p>Choose whether the price is per traveller or for a car, boat, yacht, tent or room.</p></div></div><div className="option-pricing-mode-cards"><button type="button" className={`option-pricing-mode-card ${!form.unitType ? 'selected' : ''}`} onClick={() => setForm((old) => ({ ...old, unitType: '', unitRows: [] }))}><b>Per person</b><span>Price per traveller, split by age band</span></button><button type="button" className={`option-pricing-mode-card ${form.unitType ? 'selected' : ''}`} onClick={() => selectUnitType(form.unitType || 'CAR')}><b>Per unit</b><span>One price for a car, boat, yacht, tent or room</span></button></div></section>
       <div className="experience-form-grid three option-booking-defaults"><Field label="Minimum travellers" hint={editing ? "Leave blank to keep existing or rate-specific limits" : "Smallest group size this option accepts"}><input type="number" min="1" value={form.minPax} onChange={(e) => update('minPax', e.target.value)} /></Field><Field label="Maximum travellers" hint={editing ? "Leave blank to keep existing or rate-specific limits" : "Largest group size this option accepts"}><input type="number" min="1" value={form.maxPax} onChange={(e) => update('maxPax', e.target.value)} /></Field><Field label="Booking cutoff (hours)" hint={editing ? "Leave blank to keep existing or rate-specific cutoff" : "Bookings close this many hours before start"}><input type="number" min="0" step="any" value={form.cutOffMinutes} onChange={(e) => update('cutOffMinutes', e.target.value)} /></Field></div>
       <details className="advanced-details option-advanced-details"><summary>Advanced option details</summary>

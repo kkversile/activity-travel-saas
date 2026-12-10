@@ -331,6 +331,8 @@ export type VisitorEligibilityBasis = typeof visitorEligibilityBases[number];
 export type VisitorVerificationMode = typeof visitorVerificationModes[number];
 
 export class ActivityPriceOptionDto {
+  @IsOptional() @IsObject() refundPolicy?: import('../common/activity-refund-policy').ActivityRefundPolicy;
+  @IsOptional() @IsBoolean() agreementPricing?: boolean;
   @IsString() variantId!: string;
   /** Explicit existing offer; ownership and contract protection are checked server-side. */
   @IsOptional() @IsString() ratePlanId?: string;

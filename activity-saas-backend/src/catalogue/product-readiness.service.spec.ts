@@ -27,7 +27,7 @@ describe('ProductReadinessService', () => {
     expect(result.sections.basicInfo.ready).toBe(false);
   });
 
-  it('evaluates admin product readiness with a vendor-scoped commercial actor', async () => {
+  it('evaluates admin product readiness with the vendor tenant and admin access', async () => {
     const s = fixture();
     s.prisma.product.findFirst.mockResolvedValue({
       id: 'p1', tenantId: 'vendor-1', currentRevisionId: 'r1',
@@ -39,7 +39,7 @@ describe('ProductReadinessService', () => {
     await s.service.evaluate({ sub: 'admin-1', role: UserRole.ADMIN } as any, 'p1');
 
     expect(s.prisma.product.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'p1', tenant: { kind: 'VENDOR' } } }));
-    expect(s.commercial.readiness).toHaveBeenCalledWith(expect.objectContaining({ role: UserRole.VENDOR, tenantId: 'vendor-1' }), 'rp1', expect.any(Date), undefined, s.prisma);
+    expect(s.commercial.readiness).toHaveBeenCalledWith(expect.objectContaining({ role: UserRole.ADMIN, tenantId: 'vendor-1' }), 'rp1', expect.any(Date), undefined, s.prisma);
   });
 
   it('returns ready only when the canonical hierarchy is commercially and operationally complete', async () => {

@@ -14,6 +14,7 @@ import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentif
 
 const profileSelect = {
   id: true, tenantId: true, displayName: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, voucherShortCode: true, gstin: true, category: true,
+  defaultSupplierModel: true, defaultSupplierCommissionPercent: true,
   verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true,
   payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true,
   tenant: { select: { name: true, slug: true, vendorDocuments: { orderBy: { type: 'asc' as const }, include: { versions: { orderBy: { versionNumber: 'desc' as const }, select: { id: true, versionNumber: true, status: true, expiresAt: true, rejectionReason: true, submittedAt: true, reviewedAt: true, fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true, createdAt: true } } } } } } } },

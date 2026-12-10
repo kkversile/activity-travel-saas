@@ -1,3 +1,4 @@
+import { showAgreement } from './AgreementPricing';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ProductReadiness } from '../../api';
 import { Badge } from '../Ui';
@@ -10,6 +11,17 @@ const sectionLabels: Array<[keyof ProductReadiness['sections'], string, WizardSt
   ['options', 'Options & tickets', 4], ['rates', 'Rates', 5], ['availability', 'Availability', 6], ['policies', 'Policies', 7], ['voucher', 'Voucher', 8], ['distribution', 'Channel distribution', 9],
 ];
 const reasonLabels: Record<string, string> = {
+  PRODUCT_TITLE_INVALID: 'Use a title of 10–80 characters in sentence case, without emoji.',
+  PRODUCT_SUBCATEGORIES_INVALID: 'Choose one to three sub-categories.',
+  SHORT_SUMMARY_LENGTH: 'Write a short summary of 20–160 characters.',
+  DESCRIPTION_LENGTH: 'Write a full description of at least 100 characters.',
+  MEETING_PIN_REQUIRED: 'Confirm the meeting pin in Details & photos.',
+  ITINERARY_STOP_TIMES_REQUIRED: 'Enter the time at each stop.',
+  OPTION_DETAILS_INVALID: 'Give each option a name of up to 60 characters and a positive duration.',
+  EACH_OPTION_NEEDS_BOOKABLE_OFFER: 'Each option needs a ready price, refund policy and future bookable capacity.',
+  VENDOR_AGREEMENT_RATE_REQUIRED: 'Save rates using your configured pricing agreement.',
+  REFUND_POLICY_REQUIRED: 'Save a refund policy for every option.',
+  FULFILMENT_CONTACT_INVALID: 'Enter a contact name, email, and valid operations and emergency phone numbers.',
   PRODUCT_NAME_MISSING: 'Product name is missing', PRODUCT_TYPE_MISSING: 'Product type is missing', PRODUCT_SUBTYPE_MISSING: 'Product type classification is missing',
   DURATION_MISSING: 'Choose a duration unit: Hours, Days or Flexible',
   DURATION_INVALID: 'Choose Hours, Days or Flexible for duration',
@@ -26,11 +38,12 @@ const reasonLabels: Record<string, string> = {
   SHORT_SUMMARY_MISSING: 'Short summary is missing', HIGHLIGHTS_COUNT_INVALID: 'Add between 3 and 6 highlights', INCLUDED_MISSING: 'What is included is missing', NOT_INCLUDED_MISSING: 'What is not included is missing', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Add itinerary stops or choose single-location activity', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'External image quality needs verification; upload a validated image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
 };
 
-export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void }) {
+export default function ReviewSubmitStep({ snapshot, locked, singleProduct, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const fulfilmentDetails = useRef<HTMLDetailsElement>(null);
+  const loadSequence = useRef(0);
   const revisionStatus = snapshot.revision?.status;
   const reviewDescription = revisionStatus === 'PUBLISHED'
     ? 'This is the published product version. Create a working revision to prepare changes for review.'
@@ -39,13 +52,37 @@ export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilm
       : 'Submitting sends the product to QC. It goes live only after QC approves.';
   async function load() {
     if (!snapshot.product) return;
+    const sequence = ++loadSequence.current;
     setLoading(true);
+    onReadyChange?.(false);
     setLoadError('');
-    try { setData(await api.request<ProductReadiness>(`/products/${snapshot.product.id}/readiness`)); }
-    catch (error) { setLoadError(error instanceof Error ? error.message : String(error)); }
-    finally { setLoading(false); }
+    try {
+      const result = await api.request<ProductReadiness>('/products/' + snapshot.product.id + '/readiness');
+      if (sequence !== loadSequence.current) return;
+      setData(result);
+      onReadyChange?.(result.ready);
+    } catch (error) {
+      if (sequence !== loadSequence.current) return;
+      setLoadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
+    }
   }
-  useEffect(() => { void load(); }, [snapshot.product?.id, snapshot.revision?.id, snapshot.revision?.status, snapshot.variants.length, snapshot.schedules.length]);
+  useEffect(() => { void load(); }, [snapshot.product?.id, snapshot.revision?.id, snapshot.revision?.status, snapshot.variants.length, snapshot.schedules.length, savedRevisionTick]);
+  const groups: Array<{ label: string; step: WizardStep; keys: Array<keyof ProductReadiness['sections']> }> = [
+    {label: 'Basics', step: 1, keys: ['basicInfo']},
+    {label: 'Details & photos', step: 2, keys: ['experience','mediaFulfilment']},
+    {label: 'Options & pricing', step: 4, keys: ['options','rates']},
+    {label: 'Availability & policies', step: 6, keys: ['availability','policies','voucher']},
+  ];
+  const focusFulfilment = () => {
+    const details = fulfilmentDetails.current;
+    if (!details) return;
+    details.open = true;
+    details.scrollIntoView({block: 'center'});
+    details.querySelector('select')?.focus();
+  };
+
   return (
     <div className="experience-step-stack">
       <div className="experience-step-card">
@@ -74,7 +111,16 @@ export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilm
                   QC will also check spelling, image rights, and rate parity.
                 </div>
                 <div className="review-checklist">
-                  {sectionLabels.map(([key, label, step]) => {
+                  {singleProduct ? groups.map(group => {
+                    const codes = [...new Set(group.keys.flatMap(key => data.sections[key].reasonCodes).filter(code => !code.startsWith('FULFILMENT_')))];
+                    return <div className={'review-checklist-row ' + (codes.length ? 'attention' : 'ready')} key={group.label}>
+                      <span className="review-check-icon" aria-hidden="true">{codes.length ? '!' : '✓'}</span>
+                      <div className="review-check-content"><b>{group.label}</b>
+                        {codes.length > 0 && <ul>{codes.map(code => <li key={code}>{reasonLabels[code] || code.replaceAll('_',' ').toLowerCase()}</li>)}</ul>}
+                      </div>
+                      <button type="button" className="link-button" aria-label={(codes.length ? 'Fix ' : 'Review ') + group.label} onClick={() => onNavigate(group.step)}>{codes.length ? 'Fix' : 'Review'}</button>
+                    </div>;
+                  }) : sectionLabels.map(([key, label, step]) => {
                     const item = data.sections[key];
                     const hasFulfilmentGap = item.reasonCodes.some((code) => code.startsWith('FULFILMENT_'));
                     const hasMediaGap = item.reasonCodes.some((code) => !code.startsWith('FULFILMENT_'));
@@ -92,6 +138,11 @@ export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilm
                     </div>;
                   })}
                 </div>
+                {singleProduct && data.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_')) && <div className="alert info">
+                  <ul>{data.sections.mediaFulfilment.reasonCodes.filter(code => code.startsWith('FULFILMENT_')).map(code => <li key={code}>{reasonLabels[code] || code}</li>)}</ul>
+                  <button type="button" className="link-button" onClick={focusFulfilment}>Fix operations and fulfilment</button>
+                </div>}
+                {singleProduct && <p><b>Commercial terms</b> · {showAgreement(agreement)}</p>}
                 <div className="review-prototype-note">{data.ready ? 'All required sections are complete. Submit the draft for QC when you are ready.' : `${data.reasonCodes.length || 'Some'} item(s) block submission. Fix them before sending to QC.`}</div>
               </>
             )}
@@ -103,7 +154,7 @@ export default function ReviewSubmitStep({ snapshot, locked, onNavigate, fulfilm
       <details ref={fulfilmentDetails} className="experience-step-card advanced-details review-fulfilment-details" open={!fulfilment.mode || data?.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_'))}>
         <summary>Fulfilment settings{!fulfilment.mode ? ' · Required before submission' : ''}</summary>
         <p className="experience-help">Choose when the booking voucher is issued and provide the supplier contacts guests can reach.</p>
-        <FulfilmentSection value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={async () => { const saved = await onSaveDraft(); if (saved) await onRefresh(); return saved; }} />
+        <FulfilmentSection value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={async () => { const saved = await onSaveDraft(); if (saved) { await onRefresh(); await load(); } return saved; }} />
       </details>
     </div>
   );

@@ -1,3 +1,4 @@
+import { refundPolicySummary } from '../../../activity-saas-backend/src/common/activity-refund-policy';
 import { useMemo, useState } from 'react';
 import { api, ApiError } from '../api';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
@@ -15,8 +16,8 @@ function createAttemptId() {
     return value.toString(16);
   });
 }
-function policyRange(rule: any) { const min = Number(rule.minDaysBefore); const max = rule.maxDaysBefore == null ? null : Number(rule.maxDaysBefore); if (min === 0 && max === 0) return 'On the service day'; if (max == null) return `${min}+ days before service`; return `${min}-${max} days before service`; }
-function policyCharge(rule: any, currency?: string) { return rule.chargeType === 'PERCENTAGE' ? `${rule.chargeValue}% cancellation charge` : `${currency || ''}${rule.chargeValue} cancellation charge`; }
+function policyRange(rule: any) { if (rule.kind === 'THRESHOLD_REFUND') return 'Refund before activity start'; const min = Number(rule.minDaysBefore); const max = rule.maxDaysBefore == null ? null : Number(rule.maxDaysBefore); if (min === 0 && max === 0) return 'On the service day'; if (max == null) return `${min}+ days before service`; return `${min}-${max} days before service`; }
+function policyCharge(rule: any, currency?: string) { if (rule.kind === 'THRESHOLD_REFUND') return refundPolicySummary(rule); return rule.chargeType === 'PERCENTAGE' ? `${rule.chargeValue}% cancellation charge` : `${currency || ''}${rule.chargeValue} cancellation charge`; }
 
 export default function BookingWizard({ product, offer, context, onDone }: { product: any; offer: Offer; context: Context; onDone: () => void }) {
   const initial = useMemo(() => expandTravellers(context).map((t, index) => ({ ...t, fullName: index === 0 ? 'Lead traveller' : '', age: '', email: '', phone: '', isLead: index === 0, answers: {} as Record<string, unknown> })), [context]);

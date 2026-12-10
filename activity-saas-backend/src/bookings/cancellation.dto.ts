@@ -15,6 +15,7 @@ export class AgentCancellationDto {
 }
 
 export class OperationalCancellationDto {
+  @IsOptional() @IsBoolean() noShow?: boolean;
   @IsEnum(CancellationReasonCategory) reasonCategory!: CancellationReasonCategory;
   @IsString() reason!: string;
 }

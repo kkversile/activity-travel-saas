@@ -1,3 +1,4 @@
+import { normaliseRefundPolicy } from '../common/activity-refund-policy';
 import {
   BadRequestException,
   ConflictException,
@@ -378,7 +379,12 @@ export const buildActivityEditorSourcePayload = (
     ...(option.availabilityStates
       ? { availabilityStates: option.availabilityStates }
       : {}),
-    ...(bookingRulesSnapshot ? { bookingRules: bookingRulesSnapshot } : {}),
+    ...(bookingRulesSnapshot || option.refundPolicy ? { bookingRules: {
+      ...(sourcePayload.bookingRules || {}),
+      ...bookingRulesSnapshot,
+      ...(option.refundPolicy ? { refundPolicy: normaliseRefundPolicy(option.refundPolicy) } : {}),
+    } } : {}),
+    ...(option.agreementPricing ? { agreementPricing: true } : {}),
   };
 };
 
@@ -3454,6 +3460,8 @@ export class CatalogueService {
           submittedPayload.admin = currentPayload.admin;
         if (currentPayload.adminEdit !== undefined)
           submittedPayload.adminEdit = currentPayload.adminEdit;
+        if (currentPayload.singleProductSpec === true)
+          submittedPayload.singleProductSpec = true;
         updateData.sourcePayload = submittedPayload as Prisma.InputJsonValue;
       }
       const adminActor = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
@@ -4179,6 +4187,10 @@ export class CatalogueService {
           },
         });
       } else {
+        if ((candidate.sourcePayload as any)?.singleProductSpec === true && this.readinessService) {
+          const result = await this.readinessService.evaluate(user, candidate.productId, tx);
+          if (!result.ready) throw new ConflictException({ code: 'PRODUCT_NOT_READY', message: 'Product is not ready to publish.', details: result });
+        }
         await this.activateActivityEditorVersions(
           tx,
           candidate.productId,
@@ -4658,6 +4670,17 @@ export class CatalogueService {
       if (ranges.some((rule, i) => i > 0 && rule.minDaysBefore <= (ranges[i - 1].maxDaysBefore ?? Infinity))) {
         errors.push('Option ' + (index + 1) + ': cancellation day ranges overlap. Use a distinct range for each charge.');
       }
+      if (option.agreementPricing && (option.currency == null || option.currency === 'INR')) {
+        const invalid = option.pricingUnit === PricingUnit.PER_PERSON
+          ? (option.travellerPrices || []).some(price => !Number.isInteger(Number(price.amount)) || Number(price.amount) < (price.travellerType === TravellerType.INFANT ? 0 : 1))
+          : !Number.isInteger(Number(option.supplierBaseAmount)) || Number(option.supplierBaseAmount) < 1;
+        if (invalid || option.visitorPrices?.some(price => [price.indian, price.foreign].some(amount => !Number.isInteger(Number(amount)) || Number(amount) < (price.travellerType === TravellerType.INFANT ? 0 : 1))))
+          errors.push('Enter positive prices in whole rupees. Infant tickets can be free.');
+      }
+      if (option.refundPolicy) {
+        try { normaliseRefundPolicy(option.refundPolicy); }
+        catch (error) { errors.push((error as Error).message); }
+      }
       for (const rule of ranges) {
         if (
           rule.maxDaysBefore != null &&
@@ -4833,6 +4856,7 @@ export class CatalogueService {
       supplierBaseAmount: option.supplierBaseAmount || null,
       bookingMode: option.bookingMode || BookingMode.INSTANT,
       cancellationRules: option.cancellationRules || [],
+      refundPolicy: option.refundPolicy ? normaliseRefundPolicy(option.refundPolicy) : null,
       travellerPrices: option.travellerPrices || [],
       visitorPrices: option.visitorPrices || [],
       pricingDays: normalizedDays(option.pricingDays),
@@ -5134,6 +5158,19 @@ export class CatalogueService {
           },
         });
         const byId = new Map(variants.map((variant) => [variant.id, variant]));
+        const agreement = dto.options.some(option => option.agreementPricing) ? await tx.vendorProfile.findUnique({
+          where: { tenantId }, select: { defaultSupplierModel: true, defaultSupplierCommissionPercent: true },
+        }) : null;
+        if (dto.options.some(option => option.agreementPricing) && (!agreement || !['NET_RATE','COMMISSIONABLE'].includes(agreement.defaultSupplierModel || '') ||
+          (agreement.defaultSupplierModel === 'COMMISSIONABLE' && (agreement.defaultSupplierCommissionPercent == null ||
+            Number(agreement.defaultSupplierCommissionPercent) < 0 || Number(agreement.defaultSupplierCommissionPercent) > 50)))) {
+          throw new ConflictException('Ask your account manager to configure the vendor pricing agreement before saving rates.');
+        }
+        const agreementTerms = (option: ActivityPriceOptionDto) => option.agreementPricing ? {
+          supplierModel: agreement!.defaultSupplierModel!,
+          supplierCommissionPercent: agreement!.defaultSupplierModel === 'COMMISSIONABLE' ? agreement!.defaultSupplierCommissionPercent : null,
+        } : {};
+
         if (dto.hasDifferentialVisitorPricing !== undefined) {
           const draftRevision = await tx.productRevision.findFirst({
             where: { productId, status: ProductRevisionStatus.DRAFT },
@@ -5464,6 +5501,7 @@ export class CatalogueService {
                     latestEditable?.confirmationSlaMinutes ??
                     null,
                   cancellationRules: option.cancellationRules || [],
+                  ...(option.refundPolicy ? { refundPolicy: normaliseRefundPolicy(option.refundPolicy) } : {}),
                 }
               : undefined;
           const latestSourcePayload = {
@@ -5502,6 +5540,7 @@ export class CatalogueService {
               bookingRulesSnapshot,
             ),
           };
+          Object.assign(candidateData, agreementTerms(option));
           const history: ActivityPriceHistoryRange<any>[] = (bulk || option.updateMode === 'PATCH' ? bulkRateHistory(editableVersions).map(range => ({...range.value,effectiveFrom:range.effectiveFrom,effectiveTo:range.effectiveTo})) : editorHistory).map(
             (version) => ({
               effectiveFrom: version.effectiveFrom,
@@ -5546,6 +5585,7 @@ export class CatalogueService {
                 supplierModel: value.supplierModel, currency: value.currency, pricingUnit: value.pricingUnit,
                 supplierBaseAmount: value.supplierBaseAmount,
                 supplierCommissionPercent: value.supplierCommissionPercent,
+                ...agreementTerms(option),
                 bookingMode: value.bookingMode, confirmationSlaMinutes: value.confirmationSlaMinutes,
                 sourcePayload: buildActivityEditorSourcePayload({ ...saved.sourcePayload }, dto.hasDifferentialVisitorPricing, value, {
                   bookingMode: value.bookingMode, confirmationSlaMinutes: value.confirmationSlaMinutes ?? null,

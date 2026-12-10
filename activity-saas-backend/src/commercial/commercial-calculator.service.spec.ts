@@ -28,6 +28,16 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
     expect(result.ready).toBe(false);
   });
   it('calculates commissionable supplier terms', () => expect(calculator.calculate(input(), version({ supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '10' }), []).supplier).toMatchObject({ commission: '20.00', vendorPayable: '180.00' }));
+  it('rounds commission per whole-rupee ticket and keeps the GST-inclusive guest price', () => {
+    const result = calculator.calculate(input(), version({
+      supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '10',
+      travellerPrices:[{ travellerType:'ADULT', amount:'855' }], sourcePayload:{agreementPricing:true},
+    }), [voya({model:'MARKUP_FIXED',fixedAmount:'120'}),tax('EXCLUSIVE','10')]);
+    expect(result.supplier).toMatchObject({grossBasis:'1710.00',commission:'172.00',vendorPayable:'1538.00'});
+    expect(result.voya?.revenue).toBe('172.00');
+    expect(result.finalAmount).toBe('1710.00');
+  });
+
   it('rejects unsupported supplier models at calculation', () => expect(calculator.calculate(input(), version({ supplierModel: 'HYBRID' }), []).reasonCodes).toContain('SUPPLIER_MODEL_UNSUPPORTED'));
   it('keeps Voya revenue when applying NET_PLUS_MARKUP', () => { const result = calculator.calculate(input({ agentTenantId: 'a1', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), version({ supplierBaseAmount: '1000', travellerPrices: [{ travellerType: 'ADULT', amount: '1000' }] }), [voya({ model: 'MARKUP_FIXED', fixedAmount: '150' }), { rule: { id: 'agent', kind: 'AGENT_COMMERCIAL', scopeType: 'AGENT', versions: [{ id: 'av1', priority: 1, stackingMode: 'EXCLUSIVE', effectiveFrom: '2026-09-01' }] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: '100' } }, tax()]); expect(result.voya?.revenue).toBe('150.00'); expect(result.agent).toMatchObject({ markup: '100.00', facingAmount: '1250.00' }); });
   it('does not add selling-price commission twice', () => { const result = calculator.calculate(input({ agentTenantId: 'a1' }), version(), [voya(), { rule: { id: 'agent', kind: 'AGENT_COMMERCIAL', scopeType: 'AGENT', versions: [{ id: 'av1', priority: 1, stackingMode: 'EXCLUSIVE', effectiveFrom: '2026-09-01' }] }, config: { model: 'SELLING_PRICE_COMMISSION', commissionPercent: '10' } }, tax()]); expect(result.agent).toMatchObject({ commission: '20.00', facingAmount: '200.00' }); expect(result.finalAmount).toBe('200.00'); });

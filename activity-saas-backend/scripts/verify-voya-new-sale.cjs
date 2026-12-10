@@ -1,6 +1,6 @@
 // Continue a browser-created QA product through review, booking and voucher check-in.
 const assert = require('node:assert/strict');
-const { PrismaClient } = require('@prisma/client');
+const { PrismaClient, Prisma } = require('@prisma/client');
 const db = new PrismaClient();
 const target = new URL(process.env.DATABASE_URL);
 assert.equal(target.hostname, '127.0.0.1');
@@ -50,6 +50,13 @@ async function main() {
   assert.equal((await revisions())[0].status,'PUBLISHED');
   console.log('Verified QC return, correction, resubmission and publication');
   const plan = await db.ratePlan.findFirstOrThrow({where:{variant:{revisionId:rev.id}}});
+  const expectedModel = process.env.VOYA_NEW_EXPECT_MODEL;
+  if (expectedModel) {
+    const version = await db.ratePlanCommercialVersion.findFirstOrThrow({where:{ratePlanId:plan.id,status:'ACTIVE'}});
+    assert.equal(version.supplierModel,expectedModel);
+    assert.equal(version.sourcePayload.agreementPricing,true);
+    assert.equal(version.sourcePayload.bookingRules.refundPolicy.kind,'THRESHOLD_REFUND');
+  }
   const channel = await db.distributionChannel.findUniqueOrThrow({where:{code:'VOYA_AGENT'}});
   if (!await db.channelContract.count({where:{channelId:channel.id,status:'ACTIVE'}})) {
     const contract=await req(admin,'/admin/distribution/channels/'+channel.id+'/contracts',{name:'Voya New demo agent agreement',effectiveFrom:new Date().toISOString().slice(0,10),capabilities:['CATALOG_READ','AVAILABILITY_READ','PRICING_READ','EVENT_READ'],allowedCurrencies:['INR'],availabilityHorizonDays:365});
@@ -57,14 +64,40 @@ async function main() {
   }
   await req(admin,'/admin/distribution/products/'+productId+'/activate-agent',{});
   const session = await db.serviceSession.findFirstOrThrow({where:{scheduleTemplate:{variantId:plan.variantId},serviceDate:{gte:new Date(Date.now()+86400000)},status:'OPEN'},orderBy:{serviceDate:'asc'}});
-  const attempt = 'voya-new-qa-'+productId;
-  let booking = await db.booking.findFirst({where:{idempotencyKey:attempt}});
-  if (!booking) {
-    const dto = {ratePlanId:plan.id,sessionId:session.id,travellers:[{travellerType:'ADULT',quantity:1}],travellerDetails:[{travellerType:'ADULT',quantity:1,fullName:'QA guest',isLead:true}],bookingAnswers:{lead_name:'QA guest',mobile:'+919000000001',pickup_hotel:'Main gate'}};
+  async function placeBooking(bookingSession, name) {
+    const attempt = 'voya-new-qa-'+productId+(name ? '-'+name : '');
+    const existing = await db.booking.findFirst({where:{idempotencyKey:attempt}});
+    if (existing) return existing;
+    const dto = {ratePlanId:plan.id,sessionId:bookingSession.id,travellers:[{travellerType:'ADULT',quantity:1}],travellerDetails:[{travellerType:'ADULT',quantity:1,fullName:'QA guest',isLead:true}],bookingAnswers:{lead_name:'QA guest',mobile:'+919000000001',pickup_hotel:'Main gate'}};
     const preview = await req(agent,'/agent/bookings/preview',dto);
     assert(preview.eligible,JSON.stringify(preview.gates.filter(g=>g.status==='FAIL')));
-    booking = await req(agent,'/agent/bookings',{...dto,customerName:'QA guest',customerEmail:'qa@example.invalid',expectedQuoteFingerprint:preview.quoteFingerprint,expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,expectedContextFingerprint:preview.contextFingerprint,cancellationPolicyAcknowledged:true,priceChangeAcknowledged:true},'POST',{'Idempotency-Key':attempt});
+    if (expectedModel === 'COMMISSIONABLE') assert.equal(Number(preview.price.finalAmount),850);
+    if (expectedModel === 'NET_RATE') assert.equal(Number(preview.price.finalAmount),935);
+    return req(agent,'/agent/bookings',{...dto,customerName:'QA guest',customerEmail:'qa@example.invalid',expectedQuoteFingerprint:preview.quoteFingerprint,expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,expectedContextFingerprint:preview.contextFingerprint,cancellationPolicyAcknowledged:true,priceChangeAcknowledged:true},'POST',{'Idempotency-Key':attempt});
   }
+
+  if (process.env.VOYA_NEW_VERIFY_REFUNDS === 'true') {
+    const tomorrowInIndia = new Date(Date.now()+ (24+5.5)*3600000).toISOString().slice(0,10);
+    const partialSession = await db.serviceSession.findFirstOrThrow({where:{scheduleTemplate:{variantId:plan.variantId},serviceDate:new Date(tomorrowInIndia),status:'OPEN'}});
+    const agentBooking = await placeBooking(partialSession,'partial');
+    const cancellationPath = '/agent/bookings/'+agentBooking.id+'/cancellation';
+    const view = await req(agent,cancellationPath+'/preview',{});
+    const exactHalf = new Prisma.Decimal(agentBooking.amount).mul(0.5).toFixed(2);
+    assert.equal(Number(view.refundEntitlement),Number(exactHalf),'Moderate should refund 50% within 24–48h');
+    const cancelBody = {expectedCancellationFingerprint:view.cancellationFingerprint,acknowledged:true,reasonCategory:'CUSTOMER_REQUEST',reason:'Voya New synthetic partial refund'};
+    const headers = {'Idempotency-Key':'voya-new-refund-'+agentBooking.id};
+    const committed = await req(agent,cancellationPath,cancelBody,'POST',headers);
+    assert.equal(committed.refund.status,'PENDING');
+    assert.equal(Number(committed.refund.amount),Number(exactHalf));
+    const repeat = await req(agent,cancellationPath,cancelBody,'POST',headers);
+    assert.equal(repeat.refund.id,committed.refund.id);
+    const weatherBooking = await placeBooking(session,'weather');
+    const weather = await vendorReq('/vendor/bookings/'+weatherBooking.id+'/cancellation',{reasonCategory:'WEATHER',reason:'Voya New synthetic weather refund'});
+    assert.equal(Number(weather.refund.amount),Number(weatherBooking.amount));
+    assert.equal(weather.refund.status,'PENDING');
+    console.log('Verified hourly cancellation, an idempotent 50% refund, and a full weather refund');
+  }
+  const booking = await placeBooking(session);
   assert(booking.id);
   console.log('Verified agent booking '+booking.id);
   let voucher;

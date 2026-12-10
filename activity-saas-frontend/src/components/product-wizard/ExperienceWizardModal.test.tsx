@@ -50,6 +50,7 @@ describe('pricing save coordination', () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {
       if (path === '/products/product-lock') return product as never;
       if (path.endsWith('/booking-questions')) return [] as never;
+      if (path === '/vendor/profile') return { defaultSupplierModel: 'NET_RATE' } as never;
       if (path === '/vendor/activity-content-settings') return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
       if (path.endsWith('/prices-availability')) return { options: [{ variantId: option.id, ratePlans: [{ editable: true, currency: 'INR', versions: [{ status: 'DRAFT', versionNumber: 1, pricingUnit: 'PER_PERSON', effectiveFrom: '2026-12-01', effectiveTo: '2027-03-01', travellerPrices: [{ travellerType: 'ADULT', amount: '1800' }] }] }] }] } as never;
       if (path.endsWith('/preview')) return { valid: true, errors: [] } as never;
