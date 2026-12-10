@@ -6,7 +6,7 @@ import AdminSpecialTerms from '../components/AdminSpecialTerms';
 import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
 
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST'; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST'; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
 
 export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: { hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean; onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements') => void }) {
   const [rows, setRows] = useState<Approval[]>([]);
@@ -43,9 +43,12 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     } catch (error) { setError((error as Error).message); }
     finally { setBusyId(''); }
   }
-  async function acknowledge(id: string) {
-    try { await api.request('/admin/work-queue/commission-boost/' + id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
+  async function acknowledge(row: Approval) {
+    const action = row.type === 'VENDOR_CHANNEL_REQUEST' ? 'vendor-channel-request' : 'commission-boost';
+    setBusyId(row.id);
+    try { await api.request('/admin/work-queue/' + action + '/' + row.id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
     catch (error) { setError((error as Error).message); }
+    finally { setBusyId(''); }
   }
   async function changeRole(id: string, staffRole: string, staffSlaLead?: boolean) {
     if (!staffRole) return;
@@ -155,7 +158,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
     <StaffSlaAlerts onShowOverdue={() => { setType(''); setQueueView('OVERDUE'); }} />
     <Panel title={`${visible.length} waiting`}>
-      <div className="form-grid three"><label className="field"><span>Approval type</span><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option><option value="VENDOR">Vendor</option><option value="PRODUCT">Activity</option><option value="AGENT">Travel agent</option><option value="AGENT_COMMERCIAL">Agent commercial terms</option><option value="AGENT_TIER_DEFAULTS">Agent tier defaults</option><option value="REFUND">Refund</option><option value="PAYOUT">Payout</option><option value="AGENT_WALLET_CREDIT">Agent wallet credit</option><option value="COMMISSION_BOOST">Commission boosts</option></select></label>
+      <div className="form-grid three"><label className="field"><span>Approval type</span><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option><option value="VENDOR">Vendor</option><option value="PRODUCT">Activity</option><option value="AGENT">Travel agent</option><option value="AGENT_COMMERCIAL">Agent commercial terms</option><option value="AGENT_TIER_DEFAULTS">Agent tier defaults</option><option value="REFUND">Refund</option><option value="PAYOUT">Payout</option><option value="AGENT_WALLET_CREDIT">Agent wallet credit</option><option value="COMMISSION_BOOST">Commission boosts</option><option value="VENDOR_CHANNEL_REQUEST">Channel requests</option></select></label>
         <label className="field"><span>Queue</span><select value={queueView} onChange={event => setQueueView(event.target.value)}><option value="ALL">All waiting</option><option value="MINE">Assigned to me</option><option value="OVERDUE">Overdue</option></select></label></div>
       {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
         <thead><tr><th>Work item</th><th>Submitted by</th><th>Working age</th><th>Assignee</th><th>Review</th></tr></thead>
@@ -175,8 +178,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       {decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
       {decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
       {decisionRow.canDecide === false && <p>Another staff member must review your request.</p>}
-      <div className="modal-actions">{decisionRow.type === 'COMMISSION_BOOST'
-        ? <button type="button" className="btn primary" onClick={() => void acknowledge(decisionRow.id)}>Acknowledge</button>
+      <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
+        ? <button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
         : <><button type="button" className="btn primary" disabled={Boolean(busyId) || decisionRow.canDecide === false} onClick={() => void decide(decisionRow, 'approve')}>Approve</button>
           {decisionRow.type !== 'AGENT' && <button type="button" className="btn" disabled={Boolean(busyId) || decisionRow.canDecide === false} onClick={() => void decide(decisionRow, 'reject')}>Reject</button>}</>}
       </div>

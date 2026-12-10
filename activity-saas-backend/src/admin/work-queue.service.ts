@@ -8,10 +8,10 @@ import { AuthUser } from '../common/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminService } from './admin.service';
 
-const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'] as const;
-const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72 };
+const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'] as const;
+const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72 };
 const roleQueues: Record<string, string[]> = {
-  SUPPLY: ['VENDOR', 'COMMISSION_BOOST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
+  SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
   FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
   AGENT_MANAGER: ['AGENT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'],
 };
@@ -53,13 +53,23 @@ export class WorkQueueService {
 
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type === 'COMMISSION_BOOST' ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
+    const ordinary = type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
     const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
       select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
       orderBy: { updatedAt: 'desc' }, take: forEscalation ? undefined : 100,
     }) : [];
-    const items = [...ordinary, ...boosts.map(row => ({
+    const channelRequests = (!type || type === 'VENDOR_CHANNEL_REQUEST') && allowed(user, 'VENDOR_CHANNEL_REQUEST') ? await this.db.adminWorkItem.findMany({
+      where: { type: 'VENDOR_CHANNEL_REQUEST', decidedAt: null }, select: { referenceId: true },
+    }) : [];
+    const channelEvents = channelRequests.length ? await this.db.auditLog.findMany({
+      where: { id: { in: channelRequests.map(row => row.referenceId) }, action: 'VENDOR_CHANNEL_CHANGE_REQUESTED' },
+      select: { id: true, reason: true, createdAt: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } },
+    }) : [];
+    const requests = channelEvents.map(event => ({ id: event.id, type: 'VENDOR_CHANNEL_REQUEST', title: 'Channel change request',
+      ownerName: event.tenant?.vendorProfile?.legalBusinessName || event.tenant?.name, updatedAt: event.createdAt,
+      status: 'PENDING', publicCode: null, requestReason: event.reason }));
+    const items = [...ordinary, ...requests, ...boosts.map(row => ({
       id: row.id, type: 'COMMISSION_BOOST', title: row.ratePlan.variant.name, ownerName: row.ratePlan.variant.product.tenant.name,
       updatedAt: row.updatedAt, status: 'FYI', publicCode: null, proposedConfiguration: (row.sourcePayload as any)?.commissionBoost,
     }))];
@@ -150,6 +160,18 @@ export class WorkQueueService {
       const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type, referenceId } }, create: { type, referenceId, assigneeId }, update: { assigneeId: assigneeId ?? null } });
       await this.audit.write(tx, { actor: user, action: 'ADMIN_WORK_ASSIGNED', entityType: 'AdminWorkItem', entityId: item.id, afterState: { type, referenceId, assigneeId: assigneeId ?? null } });
       return item;
+    });
+  }
+
+  async acknowledgeChannelRequest(user: AuthUser, id: string) {
+    if (!allowed(user, 'VENDOR_CHANNEL_REQUEST')) throw new ForbiddenException('Only Supply can review a channel request.');
+    return this.db.$transaction(async tx => {
+      const updated = await tx.adminWorkItem.updateMany({ where: { type: 'VENDOR_CHANNEL_REQUEST', referenceId: id, decidedAt: null },
+        data: { decision: 'ACKNOWLEDGED', decidedAt: new Date(), decidedById: user.sub } });
+      if (!updated.count) throw new NotFoundException('The request is no longer in the queue.');
+      const event = await tx.auditLog.findUnique({ where: { id }, select: { tenantId: true } });
+      await this.audit.write(tx, { actor: user, tenantId: event?.tenantId, action: 'VENDOR_CHANNEL_CHANGE_REVIEWED', entityType: 'VendorAgreement', entityId: id });
+      return { acknowledged: true };
     });
   }
 

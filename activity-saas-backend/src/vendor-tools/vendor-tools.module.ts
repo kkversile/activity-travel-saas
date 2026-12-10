@@ -4,5 +4,8 @@ import { VendorToolsController } from './vendor-tools.controller';
 import { VendorToolsService } from './vendor-tools.service';
 import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
 
-@Module({ imports: [AuthModule, VendorOutletsModule], controllers: [VendorToolsController], providers: [VendorToolsService] })
+import { AuditModule } from '../audit/audit.module';
+import { VendorAgreementService } from './vendor-agreement.service';
+
+@Module({ imports: [AuthModule, VendorOutletsModule, AuditModule], controllers: [VendorToolsController], providers: [VendorToolsService, VendorAgreementService] })
 export class VendorToolsModule {}

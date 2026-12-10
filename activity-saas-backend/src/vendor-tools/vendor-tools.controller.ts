@@ -11,12 +11,16 @@ import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { VendorToolsService } from './vendor-tools.service';
 
+import { VendorAgreementService } from './vendor-agreement.service';
+
 @Controller('vendor')
 @ApiTags('Vendor Partner Hub')
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 @Roles(UserRole.VENDOR)
 export class VendorToolsController {
-  constructor(private readonly service: VendorToolsService) {}
+  constructor(private readonly service: VendorToolsService, private readonly agreement: VendorAgreementService) {}
+  @Get('agreement') getAgreement(@CurrentUser() user: AuthUser) { return this.agreement.read(user); }
+  @Post('agreement/channel-request') @Permissions('vendor.profile.edit') requestChannelChange(@CurrentUser() user: AuthUser, @Body() body: { reason?: string }) { return this.agreement.requestChange(user, body?.reason); }
   @Get('activity-categories') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions('product.view') listActivityCategories() { return this.service.listActivityCategories(); }
   @Get('locations/search') @Permissions('product.view') searchLocations(@CurrentUser() user: AuthUser, @Query('q') query: string) { return this.service.searchLocations(user, query); }
   @Post('locations/verify') @Permissions('product.edit') saveLocation(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.saveLocation(user, body, outletId); }

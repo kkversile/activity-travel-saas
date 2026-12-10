@@ -16,7 +16,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 base = os.getenv("VOYA_NEW_URL", "http://127.0.0.1:3307/voya-new").rstrip("/")
-assert base in ("http://127.0.0.1:3307/voya-new", "https://demo.dhisoft.in/voya-new")
+assert base in ("http://127.0.0.1:3307/voya-new", "http://127.0.0.1:3309/voya-new", "https://demo.dhisoft.in/voya-new")
 staff_file = os.getenv("VOYA_NEW_FOLLOWUP_STAFF")
 staff = json.loads(Path(staff_file).read_text(encoding="utf-8")) if staff_file else None
 heic_file = os.getenv("VOYA_NEW_HEIC")
@@ -29,6 +29,8 @@ def authenticator_code(key):
     return str((int.from_bytes(digest[offset:offset + 4], 'big') & 0x7fffffff) % 1_000_000).zfill(6)
 
 timed = os.getenv("VOYA_NEW_V2_TIMED") == "true"
+verify_agreement = os.getenv("VOYA_NEW_VERIFY_AGREEMENT") == "true"
+assert not verify_agreement or base.startswith("http://127.0.0.1:")
 title = f"QA Munnar museum visit {'with transfers ' if timed else ''}{int(time.time())}"
 india = timezone(timedelta(hours=5, minutes=30))
 day = (datetime.now(india) + timedelta(days=3)).date()
@@ -165,6 +167,15 @@ with sync_playwright() as playwright:
         else:
             expect(page.get_by_label("Use time slots")).not_to_be_checked()
             field("Spots per day").fill("12")
+        if verify_agreement:
+            field("Adult MRP").fill("800")
+            page.get_by_role("button", name="Save rate and schedule").click()
+            expect(page.get_by_text("Selling price cannot exceed the ticket MRP", exact=False).first).to_be_visible()
+            field("Adult MRP").fill("1200")
+            page.get_by_text("Offer higher commission", exact=True).click()
+            field("Offered commission %").fill("15")
+            expect(page.locator(".vendor-price-summary")).to_contain_text("29% off")
+            expect(page.locator(".vendor-price-summary")).to_contain_text("Commission 15%")
         if with_extras:
             page.get_by_text("Add-ons guests can buy", exact=True).click()
             page.get_by_role("button", name="Add an extra").click()
@@ -178,13 +189,24 @@ with sync_playwright() as playwright:
             page.get_by_role("button", name="Next month").click()
         date_button = page.locator(f'.vendor-calendar-day[data-date="{day.isoformat()}"]')
         date_button.click()
+        slot_label = "09:00–10:00" if timed else "Day"
+        page.get_by_role("table").get_by_label("Spots · " + slot_label, exact=True).fill("9")
+        page.get_by_role("table").get_by_label("Adult price · " + slot_label, exact=True).fill("920")
         if timed:
-            field("Apply to").select_option(label="09:00")
-        field("Spots override").fill("9")
-        field("Adult price override").fill("920")
-        page.get_by_role("button", name="Save overrides").click()
+            page.get_by_role("table").get_by_label("Adult price · 10:00–11:00", exact=True).fill("980")
+            page.get_by_role("table").get_by_label("Open · 10:00–11:00", exact=True).uncheck()
+        page.get_by_role("button", name="Apply to selected dates").click()
         expect(page.get_by_text("Calendar overrides saved.")).to_be_visible()
-        expect(date_button).to_contain_text("16 spots" if timed else "9 spots")
+        expect(date_button).to_contain_text("9 spots")
+        expect(date_button).to_contain_text("920")
+        if timed:
+            expect(page.get_by_role("table").get_by_label("Adult price · 10:00–11:00", exact=True)).to_have_value("980")
+            expect(page.get_by_role("table").get_by_label("Open · 10:00–11:00", exact=True)).not_to_be_checked()
+            page.get_by_role("button", name=re.compile(r"^Reset .*10:00$")).click()
+            expect(page.get_by_text("Selected overrides cleared.")).to_be_visible()
+            expect(date_button).to_contain_text("16 spots")
+            expect(page.get_by_role("table").get_by_label("Open · 10:00–11:00", exact=True)).to_be_checked()
+            expect(page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True)).to_have_value("920")
         for width in (1440, 768, 390):
             page.set_viewport_size({"width": width, "height": 920})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2"), f"Horizontal overflow at {width}px"
@@ -222,6 +244,70 @@ with sync_playwright() as playwright:
         response = page.request.get(base + "/api/products/" + product_id, headers=vendor)
         assert response.ok and response.json()["status"] == "LIVE"
         print("Verified QC checklist and published product " + product_id, flush=True)
+        if verify_agreement:
+            api = base + "/api"
+            activated = admin_page.request.post(api + "/admin/distribution/products/" + product_id + "/activate-agent", headers=admin, data={})
+            assert activated.ok, activated.text()
+            outlet = re.search(r"outletId=([^&]+)", page.url).group(1)
+            suffix = "?outletId=" + outlet
+            rate = page.request.get(api + "/products/" + product_id + "/prices-availability" + suffix, headers=vendor).json()["options"][0]["ratePlans"][0]
+            schedule = rate["schedules"][0]
+            cal = api + "/products/" + product_id + "/rate-plans/" + rate["id"] + "/calendar/" + schedule["id"]
+            invalid = page.request.patch(cal + suffix, headers=vendor, data={"edits":[{"date":day.isoformat(),"slot": "09:00" if timed else "DATE","pricePatch":{"ADULT":"1201"}}]})
+            assert invalid.status == 400
+            stock = page.request.get(cal + suffix + "&from=" + day.isoformat() + "&to=" + day.isoformat(), headers=vendor).json()
+            session = next(item for item in stock["sessions"] if item["sessionKey"] == ("09:00" if timed else "DATE"))
+            assert session["inventoryState"]["totalCapacity"] == 9
+            buyer = browser.new_page()
+            agent = login(buyer, "agent")
+            ctx = {"serviceDate":day.isoformat(), "travellers":[{"travellerType":"ADULT","quantity":1}]}
+            listing = buyer.request.post(api + "/marketplace/products/" + product_id + "/view", headers=agent, data=ctx)
+            assert listing.ok, listing.text()
+            offer = next(row for variant in listing.json()["variants"] for row in variant["offers"] if row["sessionId"] and row.get("localStartTime") == session.get("localStartTime"))
+            assert offer["price"]["ticketMrp"] == "1200.00", offer["price"]
+            request = {"ratePlanId": rate["id"], "sessionId": offer["sessionId"], "travellers": ctx["travellers"],
+                "travellerDetails": [{"travellerType":"ADULT","quantity":1,"fullName":"Test guest","age":30,"isLead":True}],
+                "bookingAnswers": {"lead_name":"Test guest","mobile":"+919000000001","pickup_hotel":"Main gate"}}
+            normal = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request)
+            assert normal.ok and float(normal.json()["price"]["finalAmount"]) == 920
+            promotion = page.request.post(api + "/vendor/promotions" + suffix, headers=vendor, data={
+                "productIds":[product_id], "name":"QA discounted commission", "promotionType":"PERCENTAGE_OFF",
+                "discountPercent":10, "startsAt":day.isoformat(), "endsAt":day.isoformat()})
+            assert promotion.ok, promotion.text()
+            quote = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request).json()
+            assert quote["eligible"] and quote["price"]["finalAmount"] == "828.00", quote
+            assert quote["price"]["ticketMrp"] == "1200.00"
+            request.update({"customerName":"Test guest","expectedQuoteFingerprint":quote["quoteFingerprint"],
+                "expectedCancellationPolicyFingerprint":quote["cancellationPolicyFingerprint"],"expectedContextFingerprint":quote["contextFingerprint"],
+                "cancellationPolicyAcknowledged":True,"priceChangeAcknowledged":True})
+            if quote["requiresPickup"]:
+                request["pickupDetails"] = {"address":"QA hotel","landmark":"Gate","phone":"+919000000001"}
+            booked = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
+            assert booked.ok, booked.text()
+            if os.getenv("VOYA_NEW_VERIFY_BOOKING"):
+                Path(os.environ["VOYA_NEW_VERIFY_BOOKING"]).write_text(booked.json()["id"], encoding="utf-8")
+            print("Verified MRP rejection, customer comparison price, discounted quote and booking", flush=True)
+            page.goto(base + "/vendor/agreement")
+            expect(page.get_by_role("heading", name="Agreement", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Where your products are sold")).to_be_visible()
+            expect(page.get_by_text("MakeMyTrip", exact=True)).to_be_visible()
+            expect(page.locator(".agreement-terms > div").filter(has_text="Travel agents").get_by_text("ON", exact=True)).to_be_visible()
+            expect(page.get_by_role("row").filter(has_text=title)).to_contain_text("15%")
+            note = "QA channel request " + str(int(time.time()))
+            page.get_by_role("button", name="Ask to change channels").click()
+            page.get_by_label("Which channels would you like to change?").fill(note)
+            page.get_by_role("button", name="Send request").click()
+            expect(page.get_by_text("Request awaiting Supply review")).to_be_visible()
+            admin_page.reload()
+            row = admin_page.get_by_role("row").filter(has_text="Channel change request")
+            expect(row).to_have_count(1)
+            row.get_by_role("button", name=re.compile("^Review")).click()
+            expect(admin_page.get_by_role("dialog").get_by_text(note, exact=True)).to_be_visible()
+            admin_page.get_by_role("button", name="Mark reviewed").click()
+            expect(row).to_have_count(0)
+            page.reload()
+            expect(page.get_by_text("Request reviewed", exact=True)).to_be_visible()
+            print("Verified vendor Agreement and Supply review of channel request", flush=True)
         if staff and os.getenv("VOYA_NEW_TEST_STAFF_SESSION"):
             Path(os.environ["VOYA_NEW_TEST_STAFF_SESSION"]).write_text(admin["Authorization"].removeprefix("Bearer "), encoding="utf-8")
         if os.getenv("VOYA_NEW_RESULT"):

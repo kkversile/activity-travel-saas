@@ -359,3 +359,10 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 @media(max-width:760px) {
   .partner-experience-ribbon { margin:44px 0 28px; }
 }
+
+.vendor-agreement { display: grid; gap: 1rem; }
+.vendor-agreement .agreement-terms { margin: 0 0 .75rem; }
+.agreement-terms > div { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(6rem, 2fr); gap: 1rem; padding: .65rem 0; border-bottom: 1px solid var(--line, #dce4e0); }
+.agreement-terms dd { margin: 0; }
+.agreement-terms small, .vendor-agreement td small { display: block; color: var(--muted); }
+.agreement-request { max-width: 35rem; }

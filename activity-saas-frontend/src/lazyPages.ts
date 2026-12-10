@@ -46,6 +46,7 @@ export const PartnerEditProductPage = lazy(() => import('./pages/PartnerHubPages
 export const PartnerOnboardingPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerOnboardingPage })));
 export const PartnerPaymentsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerPaymentsPage })));
 export const PartnerProductsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerProductsPage })));
+export const PartnerAgreementPage = lazy(() => import('./pages/PartnerAgreement'));
 export const PartnerPromotionsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerPromotionsPage })));
 export const PartnerReportsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerReportsPage })));
 export const PartnerSettingsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerSettingsPage })));

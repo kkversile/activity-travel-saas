@@ -5675,7 +5675,6 @@ export class CatalogueService {
               throw new BadRequestException('A boost must exceed the agreement commission, stay at or below 40%, and use a complete date and weekday range.');
             }
           }
-          if (option.ticketMrp && candidateData.supplierModel !== 'NET_RATE') throw new BadRequestException('Ticket MRP is for net-rate agreements.');
           if (option.ticketMrp && Object.values(option.ticketMrp).some(amount => typeof amount !== 'string' || !/^\d{1,9}(\.\d{1,2})?$/.test(amount))) throw new BadRequestException('Enter a valid MRP for each priced ticket.');
           const history: ActivityPriceHistoryRange<any>[] = (bulk || option.updateMode === 'PATCH' ? bulkRateHistory(editableVersions).map(range => ({...range.value,effectiveFrom:range.effectiveFrom,effectiveTo:range.effectiveTo})) : editorHistory).map(
             (version) => ({
@@ -5781,13 +5780,16 @@ export class CatalogueService {
                   effectiveFrom: range.effectiveFrom,
                   effectiveTo: range.effectiveTo,
                 };
-            if (!value && data.sourcePayload?.editorV2 && data.supplierModel === 'NET_RATE') {
+            if (!value && data.sourcePayload?.editorV2) {
               const prices = data.pricingUnit === 'PER_PERSON' ? (range.value?.option?.travellerPrices || travellerPrices) : [{ travellerType: 'GROUP', amount: data.supplierBaseAmount }];
+              const caps = data.sourcePayload.ticketMrp || {};
+              if (option.ticketMrp && Object.keys(caps).some(key => !prices.some((price: any) => price.travellerType === key))) throw new BadRequestException('Enter MRP only for tickets sold on this rate plan.');
               for (const price of prices) {
-                const cap = data.sourcePayload.ticketMrp?.[price.travellerType];
+                const cap = caps[price.travellerType];
                 const bands = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === price.travellerType);
                 const maxNet = Math.max(Number(price.amount), Number(bands?.indian || 0), Number(bands?.foreign || 0), Number(bands?.saarc || 0));
-                if (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet).times(1.05))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least 105% of its highest net rate.`);
+                if (data.supplierModel === 'NET_RATE' && (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet).times(1.05)))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least 105% of its highest net rate.`);
+                if (data.supplierModel === 'COMMISSIONABLE' && cap != null && (Number(cap) <= 0 || Number(cap) < maxNet)) throw new BadRequestException(`Selling price for ${price.travellerType.toLowerCase()} cannot exceed MRP.`);
               }
             }
             let version: any;

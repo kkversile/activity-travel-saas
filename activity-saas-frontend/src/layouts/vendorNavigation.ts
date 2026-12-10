@@ -10,6 +10,7 @@ export const partnerHubNavigation: VendorShellNavItem[] = [
   { key: 'payouts', label: 'Payments', section: 'main' },
   { key: 'reports', label: 'Reports', section: 'main' },
   { key: 'onboarding', label: 'Business profile & KYC', section: 'account' },
+  { key: 'agreement', label: 'Agreement', section: 'account' },
   { key: 'settings', label: 'Team & settings', section: 'account' },
   { key: 'developer-notes', label: 'Developer notes', section: 'internal' },
 ];

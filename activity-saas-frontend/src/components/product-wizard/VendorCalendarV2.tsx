@@ -1,134 +1,212 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
-import { ErrorBox, Field, Loading } from '../Ui';
+import { ErrorBox, Loading } from '../Ui';
 import { activityDate, type PriceOptions } from './VendorRatePlanV2';
 
 type Stock = { serviceDate: string; slotKey: string; capacity: number | null; closed: boolean };
 type Price = { serviceDate: string; slotKey: string; prices: Record<string, string> };
 type Session = {
-  serviceDate: string; sessionKey: string; localStartTime?: string; status: string;
+  serviceDate: string; sessionKey: string; localStartTime?: string; localEndTime?: string; status: string;
   inventoryState?: { totalCapacity: number; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number };
 };
-type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[] };
+type Version = { effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
+  travellerPrices: { travellerType: string; amount: string }[] };
+type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[] };
+type Draft = { prices?: Record<string, string>; capacity?: string; open?: boolean };
+type Edit = { date: string; slot?: string; prices?: Record<string, string>; pricePatch?: Record<string, string | null>; capacity?: number | null; closed?: boolean };
+
 const iso = (day: Date) => day.toISOString().slice(0, 10);
-const amount = (value: string | undefined) => Number(value || 0);
-const remaining = (session: Session) => {
-  const stock = session.inventoryState;
-  return session.status === 'OPEN' && stock ? Math.max(0, stock.totalCapacity - stock.heldCapacity - stock.confirmedCapacity - stock.blockedCapacity) : 0;
+const dateOnly = (value: string) => value.slice(0, 10);
+const dayName = (value: string) => new Intl.DateTimeFormat('en-IN', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(value + 'T00:00:00Z'));
+const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
+const ticketTitle = (key: string) => key[0] + key.slice(1).toLowerCase();
+const slotTitle = (row: Session) => row.sessionKey === 'DATE' ? 'Day' : [row.localStartTime, row.localEndTime].filter(Boolean).join('–') || row.sessionKey;
+const remaining = (row: Session) => {
+  const stock = row.inventoryState;
+  return row.status === 'OPEN' && stock ? Math.max(0, stock.totalCapacity - stock.heldCapacity - stock.confirmedCapacity - stock.blockedCapacity) : 0;
 };
-const weekday = new Intl.DateTimeFormat('en-IN', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
-const dayName = (value: string) => weekday.format(new Date(value + 'T00:00:00Z'));
-const money = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
-const openStatus = (status: string) => status === 'BLACKOUT' ? 'Blackout' : status === 'OPEN' ? 'Open' : 'Closed';
-const title = (key: string) => key[0] + key.slice(1).toLowerCase();
 
 function CalendarGrid({ path, defaults, locked }: { path: string; defaults: Record<string, string>; locked: boolean }) {
   const today = activityDate();
   const [month, setMonth] = useState(new Date(today.slice(0, 7) + '-01T00:00:00Z'));
   const [calendar, setCalendar] = useState<Calendar>();
   const [dates, setDates] = useState<string[]>([]);
-  const [slot, setSlot] = useState('');
-  const [capacity, setCapacity] = useState('');
-  const [status, setStatus] = useState('');
-  const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
-  const [percent, setPercent] = useState('');
+  const [draft, setDraft] = useState<Record<string, Draft>>({});
+  const [percent, setPercent] = useState('20');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const last = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0));
   const range = '?from=' + iso(month) + '&to=' + iso(last);
+
   useEffect(() => {
     let active = true;
-    setCalendar(undefined);
-    setDates([]); setSlot(''); setCapacity(''); setStatus(''); setPriceInputs({}); setError(''); setNotice('');
+    setCalendar(undefined); setDates([]); setDraft({}); setError(''); setNotice('');
     api.request<Calendar>(path + range).then(value => { if (active) setCalendar(value); }).catch(error => { if (active) setError(error.message); });
     return () => { active = false; };
   }, [path, range]);
-  const sessions = calendar?.sessions || [];
+
   const days = new Map<string, Session[]>();
-  for (const session of sessions) {
-    const key = session.serviceDate.slice(0, 10);
-    days.set(key, [...(days.get(key) || []), session]);
+  for (const row of calendar?.sessions ?? []) {
+    const date = dateOnly(row.serviceDate);
+    const dayRows = days.get(date) ?? [];
+    dayRows.push(row);
+    days.set(date, dayRows);
   }
-  const selected = dates.length === 1 ? days.get(dates[0]) || [] : [];
-  const selectable = [...days.keys()].filter(date => date >= today);
-  const sharedSlots = dates.length ? (days.get(dates[0]) || []).filter(row => row.sessionKey !== 'DATE' && dates.every(date => days.get(date)?.some(session => session.sessionKey === row.sessionKey))) : [];
-  function setSelection(next: string[], newSlot = '') {
-    setDates(next); setSlot(newSlot); setNotice(''); setError('');
-    const matchingPrice = next.length === 1 && calendar?.prices.find(row => row.serviceDate.startsWith(next[0]) && row.slotKey === (newSlot || '*'));
-    const matchingStock = next.length === 1 && calendar?.stock.find(row => row.serviceDate.startsWith(next[0]) && row.slotKey === (newSlot || '*'));
-    setPriceInputs(matchingPrice ? matchingPrice.prices : {});
-    setCapacity(matchingStock && matchingStock.capacity != null ? String(matchingStock.capacity) : '');
-    setStatus(matchingStock && matchingStock.closed ? 'CLOSE' : '');
+  const priceRows = new Map((calendar?.prices ?? []).map(row => [dateOnly(row.serviceDate) + '|' + row.slotKey, row]));
+  const stockRows = new Map((calendar?.stock ?? []).map(row => [dateOnly(row.serviceDate) + '|' + row.slotKey, row]));
+  const changedDates = new Set([...priceRows.keys(), ...stockRows.keys()].map(key => key.split('|')[0]));
+  const changes = [...new Set([...priceRows.keys(), ...stockRows.keys()])].sort();
+  const baseFor = (date: string) => {
+    const version = calendar?.versions?.find(row => dateOnly(row.effectiveFrom) <= date && (!row.effectiveTo || date < dateOnly(row.effectiveTo)));
+    if (!version) return defaults;
+    return version.pricingUnit === 'PER_PERSON' ? Object.fromEntries(version.travellerPrices.map(item => [item.travellerType, item.amount]))
+      : { GROUP: version.supplierBaseAmount ?? '' };
+  };
+  const pricesFor = (date: string, slot: string) => ({ ...baseFor(date), ...priceRows.get(date + '|*')?.prices, ...priceRows.get(date + '|' + slot)?.prices });
+  const slots = (days.get(dates[0]) ?? []).filter(row => dates.every(date => days.get(date)?.some(slot => slot.sessionKey === row.sessionKey)));
+  const ticketKeys = Object.keys(baseFor(dates[0])).filter(key => dates.every(date => key in baseFor(date)));
+  const openDates = [...days.keys()].filter(date => date >= today && days.get(date)?.some(row => row.status === 'OPEN'));
+
+  function discardEdits() {
+    return !Object.keys(draft).length || window.confirm('Discard the unsaved slot changes?');
   }
-  async function save(reset = false) {
-    setError(''); setNotice('');
-    if (!dates.length || saving || locked) return;
-    const prices = Object.fromEntries(Object.entries(priceInputs).filter(([, value]) => value !== ''));
-    if (!reset && (Object.values(prices).some(value => !/^\d{1,9}(\.\d{1,2})?$/.test(value)) || (capacity !== '' && !/^\d+$/.test(capacity)))) {
-      setError('Enter prices with up to two decimal places and a whole number of spots.'); return;
-    }
-    const edits = dates.map(date => ({
-      date, ...(slot ? { slot } : {}),
-      ...(reset ? { capacity: null, closed: false, prices: {} } : {
-        ...(capacity !== '' ? { capacity: Number(capacity) } : {}),
-        ...(status ? { closed: status === 'CLOSE' } : {}),
-        ...(Object.keys(prices).length ? { prices: { ...(calendar?.prices.find(row => row.serviceDate.startsWith(date) && row.slotKey === (slot || '*'))?.prices || {}), ...prices } } : {}),
-      }),
-    }));
-    setSaving(true);
+  function selectDates(value: string[]) {
+    if (!discardEdits()) return;
+    setDates(value.sort()); setDraft({}); setNotice(''); setError('');
+  }
+  function changeMonth(offset: number) {
+    if (discardEdits()) setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1)));
+  }
+  function changeSlot(key: string, fields: Partial<Draft>) {
+    setDraft(previous => ({ ...previous, [key]: { ...previous[key], ...fields } }));
+  }
+  function fillPrices() {
+    const multiplier = 1 + Number(percent) / 100;
+    if (!percent.trim() || !Number.isFinite(multiplier) || multiplier < 0) { setError('Enter a percentage of −100 or more.'); return; }
+    setError('');
+    setDraft(previous => Object.fromEntries(slots.map(slot => {
+      const prior = previous[slot.sessionKey];
+      const base = pricesFor(dates[0], slot.sessionKey);
+      return [slot.sessionKey, { ...prior, prices: Object.fromEntries(ticketKeys.map(key => [key, (Number(prior?.prices?.[key] || base[key]) * multiplier).toFixed(2)])) }];
+    })));
+  }
+  async function save(edits: Edit[], message: string) {
+    if (!edits.length || saving || locked) return;
+    setSaving(true); setError(''); setNotice('');
     try {
       await api.request(path, { method: 'PATCH', body: JSON.stringify({ edits }) });
-      setCalendar(await api.request<Calendar>(path + range));
-      if (reset) { setPriceInputs({}); setCapacity(''); setStatus(''); }
-      setNotice(reset ? 'Selected overrides cleared.' : 'Calendar overrides saved.');
+      setCalendar(await api.request<Calendar>(path + range)); setDraft({}); setNotice(message);
     } catch (error) { setError((error as Error).message); }
     finally { setSaving(false); }
   }
+  function apply() {
+    if (Object.values(draft).some(row => row.capacity !== undefined && row.capacity !== '' && !/^\d+$/.test(row.capacity) ||
+      Object.values(row.prices ?? {}).some(price => price !== '' && !/^\d{1,9}(\.\d{1,2})?$/.test(price)))) {
+      setError('Enter prices with up to two decimal places and a whole number of spots.'); return;
+    }
+    const edits = dates.flatMap(date => slots.flatMap(({ sessionKey: slot }) => {
+      const row = draft[slot];
+      if (!row) return [];
+      return [{
+        date, slot, ...(row.prices ? { pricePatch: Object.fromEntries(Object.entries(row.prices).map(([ticket, amount]) => [ticket, amount || null])) } : {}),
+        ...(row.capacity !== undefined ? { capacity: row.capacity === '' ? null : Number(row.capacity) } : {}),
+        ...(row.open !== undefined ? { closed: !row.open } : {}),
+      }];
+    }));
+    void save(edits, 'Calendar overrides saved.');
+  }
+  function reset(keys: string[]) {
+    if (!discardEdits()) return;
+    void save(keys.map(key => {
+      const [date, slot] = key.split('|');
+      return { date, slot, prices: {}, capacity: null, closed: false };
+    }), 'Selected overrides cleared.');
+  }
   const monthText = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(month);
   return <section className="experience-step-card vendor-v2-calendar">
-    <div className="experience-card-heading"><div><h3>{monthText}</h3><p>Select dates to change rates or available spots. Dates outside the plan’s schedule are dimmed.</p></div>
-      <div className="inline-fields"><button type="button" className="btn small" disabled={saving} aria-label="Previous month" onClick={() => setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() - 1, 1)))}>‹</button>
-        <button type="button" className="btn small" disabled={saving} aria-label="Next month" onClick={() => setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1)))}>›</button></div>
+    <div className="experience-card-heading"><div><h3>{monthText}</h3><p>Select one or more dates to edit each slot’s price, capacity and availability.</p></div>
+      <div className="inline-fields"><button type="button" className="btn small" disabled={saving} aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
+        <button type="button" className="btn small" disabled={saving} aria-label="Next month" onClick={() => changeMonth(1)}>›</button></div>
     </div>
+    {calendar?.operatingDays?.length ? <p className="muted">Valid on {calendar.operatingDays.map(day => day.charAt(0) + day.slice(1).toLowerCase()).join(', ')}. Blackouts are marked on the calendar.</p> : null}
     {error && <ErrorBox error={error} />}
     {!calendar && !error && <Loading text="Loading selling calendar…" />}
-    {calendar && <><div className="inline-fields vendor-calendar-actions">
-      <button type="button" className="btn small" disabled={saving || locked} onClick={() => setSelection(selectable.filter(date => [0, 6].includes(new Date(date + 'T00:00:00Z').getUTCDay())))}>Select weekends</button>
-      <button type="button" className="btn small" disabled={saving || locked} onClick={() => setSelection(selectable.filter(date => days.get(date)?.some(session => session.status === 'OPEN')))}>Select open dates</button>
-      <button type="button" className="btn small" disabled={saving || !dates.length} onClick={() => setSelection([])}>Clear selection</button>
-    </div>
-    <div className="vendor-calendar-grid">
-      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(value => <span key={value} className="calendar-weekday">{value}</span>)}
-      {Array.from({ length: (month.getUTCDay() + 6) % 7 }, (_, i) => <span key={'blank-' + i} />)}
-      {Array.from({ length: last.getUTCDate() }, (_, index) => {
-        const date = iso(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), index + 1)));
-        const rows = days.get(date) || [];
-        const isSelected = dates.includes(date);
-        const info = rows.some(row => row.status === 'OPEN') ? rows.reduce((sum, row) => sum + remaining(row), 0) + ' spots'
-          : rows.some(row => row.status === 'BLACKOUT') ? 'Blackout' : rows.length ? 'Closed' : '—';
-        const price = calendar.prices.find(row => row.serviceDate.startsWith(date) && row.slotKey === '*');
-        return <button type="button" className="vendor-calendar-day" data-date={date} aria-pressed={isSelected} aria-label={dayName(date) + ', ' + info}
-          disabled={!rows.length || date < today || saving} key={date} onClick={() => setSelection(isSelected ? dates.filter(item => item !== date) : [...dates, date])}>
-          <b>{index + 1}</b><small>{info}</small>{price && <small>{Object.keys(price.prices).length} rate changes</small>}
-        </button>;
-      })}
-    </div>
-    {dates.length > 0 && <div className="vendor-calendar-editor">
-      <h4>{dates.length === 1 ? dayName(dates[0]) : dates.length + ' dates selected'}</h4>
-      {selected.length > 0 && <ul className="vendor-calendar-sessions">{selected.map(session => <li key={session.sessionKey}>{session.localStartTime || 'All day'} · {openStatus(session.status)} · {remaining(session)} available</li>)}</ul>}
-      {!locked && <fieldset disabled={saving}>
-        <div className="experience-form-grid four">
-          <Field label="Apply to"><select value={slot} onChange={event => setSelection(dates, event.target.value)}><option value="">Entire day</option>{sharedSlots.map(session => <option key={session.sessionKey} value={session.sessionKey}>{session.localStartTime || session.sessionKey}</option>)}</select></Field>
-          <Field label="Spots override"><input type="number" min="0" value={capacity} placeholder="Plan default" onChange={event => setCapacity(event.target.value)} /></Field>
-          <Field label="Availability"><select value={status} onChange={event => setStatus(event.target.value)}><option value="">Keep current</option><option value="CLOSE">Close sales</option><option value="OPEN">Clear closure</option></select></Field>
-          <Field label="Fill prices by %"><div className="inline-fields"><input type="number" min="-100" value={percent} onChange={event => setPercent(event.target.value)} aria-label="Percentage change" /><button type="button" className="btn small" disabled={!percent || Number(percent) < -100} onClick={() => setPriceInputs(Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, (amount(value) * (1 + Number(percent) / 100)).toFixed(2)])))}>Fill</button></div></Field>
-        </div>
-        <div className="experience-form-grid four">{Object.entries(defaults).map(([key, value]) => <Field key={key} label={title(key) + ' price override'}><input inputMode="decimal" placeholder={money.format(amount(value))} value={priceInputs[key] || ''} onChange={event => setPriceInputs(old => ({ ...old, [key]: event.target.value }))} /></Field>)}</div>
-        <div className="inline-fields"><button type="button" className="btn primary" onClick={() => void save()}>Save overrides</button>
-          <button type="button" className="btn" onClick={() => void save(true)}>Reset to plan defaults</button></div>
-      </fieldset>}
-    </div>}
+    {calendar && <>
+      <div className="inline-fields vendor-calendar-actions">
+        <button type="button" className="btn small" disabled={saving || !openDates.length} onClick={() => selectDates(openDates.filter(date => [0, 6].includes(new Date(date + 'T00:00:00Z').getUTCDay())))}>Select weekends</button>
+        <button type="button" className="btn small" disabled={saving || !openDates.length} onClick={() => selectDates(openDates)}>Select open dates</button>
+        <button type="button" className="btn small" disabled={saving || !dates.length} onClick={() => selectDates([])}>Clear selection</button>
+      </div>
+      <div className="vendor-calendar-grid">
+        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <span key={day} className="calendar-weekday">{day}</span>)}
+        {Array.from({ length: (month.getUTCDay() + 6) % 7 }, (_, i) => <span key={'blank-' + i} />)}
+        {Array.from({ length: last.getUTCDate() }, (_, index) => {
+          const date = iso(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), index + 1)));
+          const rows = days.get(date) ?? [];
+          const open = rows.filter(row => row.status === 'OPEN');
+          const selected = dates.includes(date);
+          const firstTicket = Object.keys(baseFor(date))[0];
+          const prices = open.map(row => pricesFor(date, row.sessionKey)[firstTicket]).filter(value => value != null && value !== '');
+          const from = date >= today && prices.length ? Math.min(...prices.map(Number)) : null;
+          const base = Number(baseFor(date)[firstTicket]);
+          const info = date < today ? 'Past' : open.length ? open.reduce((sum, row) => sum + remaining(row), 0) + ' spots' : rows.some(row => row.status === 'BLACKOUT') ? 'Blackout' : 'Closed';
+          return <button type="button" className="vendor-calendar-day" data-date={date} aria-pressed={selected} aria-label={dayName(date) + ', ' + info}
+            disabled={!rows.length || date < today || saving} key={date} onClick={() => selectDates(selected ? dates.filter(item => item !== date) : [...dates, date])}>
+            <b>{index + 1}{changedDates.has(date) && <span className="vendor-calendar-changed" aria-label="Overrides"> •</span>}</b><small>{info}</small>
+            {from !== null && <small>From {rupees.format(from)}{from !== base ? (from > base ? ' ↑' : ' ↓') : ''}</small>}
+          </button>;
+        })}
+      </div>
+      {dates.length > 0 && <div className="vendor-calendar-editor">
+        <h4>{dates.length === 1 ? dayName(dates[0]) : dates.length + ' dates selected'}</h4>
+        {!slots.length && <p>No slots are shared by all selected dates. Choose dates with the same slot schedule.</p>}
+        {dates.length > 1 && <p className="muted">Only edited fields apply across the selection. Percentage fill uses the first selected date’s prices.</p>}
+        <fieldset disabled={saving || locked}>
+          {slots.length > 0 && <><div className="inline-fields vendor-calendar-actions">
+            <label>Quick price change (%) <input type="number" min="-100" value={percent} onChange={event => setPercent(event.target.value)} /></label>
+            <button type="button" className="btn small" onClick={fillPrices}>Fill below</button>
+          </div>
+          <div className="table-wrap vendor-slot-table"><table>
+            <thead><tr><th scope="col">Slot</th>{ticketKeys.map(key => <th key={key} scope="col">{ticketTitle(key)} price</th>)}<th scope="col">Spots</th><th scope="col">Open</th></tr></thead>
+            <tbody>{slots.map(slot => {
+              const label = slotTitle(slot);
+              const savedPrices = priceRows.get(dates[0] + '|' + slot.sessionKey)?.prices;
+              const inherited = { ...baseFor(dates[0]), ...priceRows.get(dates[0] + '|*')?.prices };
+              const row = draft[slot.sessionKey];
+              const dayClosed = stockRows.get(dates[0] + '|*')?.closed;
+              return <tr key={slot.sessionKey}><th scope="row">{label}{dates.length === 1 && <small>{remaining(slot)} left{slot.status === 'BLACKOUT' ? ' · Blackout' : ''}</small>}</th>
+                {ticketKeys.map(ticket => <td key={ticket}><input inputMode="decimal" aria-label={ticketTitle(ticket) + ' price · ' + label}
+                  value={row?.prices?.[ticket] ?? (dates.length === 1 ? savedPrices?.[ticket] ?? '' : '')}
+                  placeholder={dates.length === 1 ? inherited[ticket] : 'Keep current'}
+                  onChange={event => changeSlot(slot.sessionKey, { prices: { ...row?.prices, [ticket]: event.target.value } })} /></td>)}
+                <td><input type="number" min="0" aria-label={'Spots · ' + label} value={row?.capacity ?? (dates.length === 1 ? stockRows.get(dates[0] + '|' + slot.sessionKey)?.capacity ?? '' : '')}
+                  placeholder={dates.length === 1 ? String(slot.inventoryState?.totalCapacity ?? '') : 'Keep current'} onChange={event => changeSlot(slot.sessionKey, { capacity: event.target.value })} /></td>
+                <td>{dates.length === 1
+                  ? <input type="checkbox" aria-label={'Open · ' + label} disabled={slot.status === 'BLACKOUT' || dayClosed} checked={row?.open ?? (slot.status === 'OPEN')} onChange={event => changeSlot(slot.sessionKey, { open: event.target.checked })} />
+                  : <select aria-label={'Open · ' + label} value={row?.open === undefined ? '' : row.open ? 'OPEN' : 'CLOSED'}
+                    onChange={event => changeSlot(slot.sessionKey, { open: event.target.value ? event.target.value === 'OPEN' : undefined })}><option value="">Keep current</option><option value="OPEN">Open</option><option value="CLOSED">Closed</option></select>}</td>
+              </tr>;
+            })}</tbody>
+          </table></div></>}
+          <div className="inline-fields vendor-calendar-actions">
+            <button type="button" className="btn primary" disabled={!Object.keys(draft).length} onClick={apply}>Apply to selected dates</button>
+            <button type="button" className="btn" onClick={() => { if (discardEdits()) void save(dates.map(date => ({ date, closed: true })), 'Selected dates closed.'); }}>Close selected dates</button>
+            <button type="button" className="btn" disabled={!dates.some(date => changedDates.has(date))} onClick={() => reset(changes.filter(key => dates.includes(key.split('|')[0])))}>Reset to normal</button>
+          </div>
+        </fieldset>
+      </div>}
+      {changes.length > 0 && <div className="vendor-calendar-editor">
+        <h4>Upcoming changes</h4>
+        <div className="table-wrap"><table><thead><tr><th scope="col">Date</th><th scope="col">Slot</th><th scope="col">Change</th><th scope="col">Actions</th></tr></thead><tbody>{changes.map(key => {
+          const [date, slot] = key.split('|');
+          const stock = stockRows.get(key);
+          const prices = priceRows.get(key)?.prices ?? {};
+          const summary = [...Object.entries(prices).map(([ticket, value]) => ticketTitle(ticket) + ' ' + rupees.format(Number(value))), ...(stock?.capacity != null ? [stock.capacity + ' spots'] : []), ...(stock?.closed ? ['Closed'] : [])];
+          const label = slot === '*' || slot === 'DATE' ? 'Day' : slot;
+          return <tr key={key}><td>{dayName(date)}</td><td>{label}</td><td>{summary.join(' · ')}</td><td><button type="button" className="btn small" disabled={locked || saving} aria-label={'Reset ' + dayName(date) + ' · ' + label} onClick={() => reset([key])}>Reset</button></td></tr>;
+        })}</tbody></table></div>
+      </div>}
     </>}
     {notice && <p role="status" className="alert success">{notice}</p>}
   </section>;
@@ -155,6 +233,8 @@ export default function VendorCalendarV2({ productId, locked }: { productId?: st
   const defaults = version?.pricingUnit === 'PER_PERSON'
     ? Object.fromEntries((version.travellerPrices || []).map(row => [row.travellerType, row.amount]))
     : version?.supplierBaseAmount != null ? { GROUP: version.supplierBaseAmount } : {};
-  return <><Field label="Rate plan"><select value={plan.id} onChange={event => setOfferId(event.target.value)}>{plans.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
+  return <><div className="product-tags" role="group" aria-label="Calendar rate plans">{plans.map(item =>
+    <button key={item.id} type="button" className={'product-tag' + (item.id === plan.id ? ' selected' : '')} aria-pressed={item.id === plan.id}
+      onClick={() => setOfferId(item.id)}>{item.name}</button>)}</div>
     <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} locked={locked} /></>;
 }

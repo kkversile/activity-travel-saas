@@ -119,6 +119,11 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       onError('Enter a valid amount for every ticket, including the selected visitor bands and MRP when required.');
       return false;
     }
+    if (!net && keys.some(key => mrps[key] && (!money.test(mrps[key]) || Number(mrps[key]) <= 0 ||
+      Number(mrps[key]) < Math.max(Number(amounts[key]), Number(different ? visitorPrices[key]?.foreign || 0 : 0), Number(different ? visitorPrices[key]?.saarc || 0 : 0))))) {
+      onError('Selling price cannot exceed the ticket MRP, including visitor prices.');
+      return false;
+    }
     const commissionBoost = !net && boost !== '' ? { percent: Number(boost),
       ...(boostPeriod === 'DATES' ? { from: boostFrom, to: boostTo, weekdays: boostDays } : {}) } : null;
     if (commissionBoost && (!Number.isFinite(commissionBoost.percent) || commissionBoost.percent <= Number(agreement.commissionPercent) || commissionBoost.percent > 40 ||
@@ -139,7 +144,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
         body: JSON.stringify({ hasDifferentialVisitorPricing: different && basis === 'PER_PERSON', options: [{
           variantId: variant.id, ...(offer && version ? { ratePlanId: offer.id, expectedVersion: version.versionNumber, updateMode: 'PATCH' } : {}),
           agreementPricing: true, editorV2: true, commissionBoost, pricingUnit, ...priceFields,
-          ...(net ? { ticketMrp: Object.fromEntries(keys.map(key => [key, mrps[key]])) } : {}),
+          ticketMrp: Object.fromEntries(keys.filter(key => net || mrps[key]).map(key => [key, mrps[key]])),
           ...(different && basis === 'PER_PERSON' ? { visitorPrices: keys.map(travellerType => ({
             travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
           })) } : {}),
@@ -170,6 +175,9 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     return () => onRegisterPricingSave?.(null);
   });
   const disabled = Boolean(locked || saving);
+  const commissionPercent = boostPeriod === 'ALWAYS' && Number(boost) > Number(agreement?.commissionPercent) && Number(boost) <= 40
+    ? Number(boost) : Number(agreement?.commissionPercent ?? 0);
+  const rupees = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
   return <fieldset className="experience-step-card vendor-rate-form" disabled={disabled}>
     <h3>{variant.name} · pricing and operating hours</h3>
     {agreement?.model && <p>{net ? 'Net rates and public MRP' : 'Commission agreement · ' + agreement.commissionPercent + '%'}</p>}
@@ -182,7 +190,12 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     {keys.map(key => <div key={key} className="experience-form-grid four">
       <Field label={ticketName(key) + (net ? ' net rate' : ' guest price') + (different && key !== 'GROUP' ? ' · Indian' : '')}><input inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></Field>
       {different && key !== 'GROUP' && (['foreign','saarc'] as const).map(band => <Field key={band} label={ticketName(key) + (band === 'saarc' ? ' · SAARC' : ' · Foreign')}><input inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></Field>)}
-      {net && <Field label={ticketName(key) + ' MRP'} hint="At least 105% of the highest net rate"><input inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></Field>}
+      <Field label={ticketName(key) + ' MRP'} hint={net ? 'At least 105% of the highest net rate' : 'Optional. Maximum selling price.'}><input inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></Field>
+      {!net && Number(amounts[key]) > 0 && <div className="form-full vendor-price-summary">
+        {Number(mrps[key]) > Number(amounts[key]) && <span><del>{rupees(Number(mrps[key]))}</del> · {Math.round((1 - Number(amounts[key]) / Number(mrps[key])) * 100)}% off</span>}
+        <span>Commission {commissionPercent}% · {rupees(Math.round(Number(amounts[key]) * commissionPercent / 100))}</span>
+        <span>You receive <b>{rupees(Number(amounts[key]) - Math.round(Number(amounts[key]) * commissionPercent / 100))}</b>{different && key !== 'GROUP' ? ' · Indian rate' : ''}</span>
+      </div>}
     </div>)}
     {!net && agreement?.model === 'COMMISSIONABLE' && <details className="advanced-details"><summary>Offer higher commission</summary><div className="experience-form-grid three">
       <Field label="Offered commission %" hint="Optional. Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
