@@ -6753,35 +6753,16 @@ export class CatalogueService {
     dto: ProductMediaUploadDto,
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
+    const detected = this.validateMediaFile(file, dto.kind, true);
     const revision = await this.prisma.productRevision.findFirst({
       where: { id: revisionId, product: { tenantId } },
     });
     if (!revision) throw new NotFoundException("Product revision not found");
     this.assertMutableRevision(revision);
-    this.validateMediaFile(file, dto.kind, (revision.sourcePayload as any)?.editorVersion === 2);
-    if (dto.kind !== "IMAGE")
-      throw new ConflictException(
-        "Only image uploads are supported; add video as an external URL",
-      );
-    const detected =
-      file.buffer[0] === 0xff &&
-      file.buffer[1] === 0xd8 &&
-      file.buffer[2] === 0xff
-        ? { mimeType: "image/jpeg", extension: ".jpg" }
-        : file.buffer
-              .subarray(0, 8)
-              .equals(
-                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-              )
-          ? { mimeType: "image/png", extension: ".png" }
-          : file.buffer.subarray(0, 4).toString() === "RIFF" &&
-              file.buffer.subarray(8, 12).toString() === "WEBP"
-            ? { mimeType: "image/webp", extension: ".webp" }
-            : null;
-    if (!detected)
-      throw new ConflictException(
-        "Unsupported or invalid image signature; JPEG, PNG, or WebP required",
-      );
+    if ((revision.sourcePayload as any)?.editorVersion !== 2) {
+      if (file.size < 1024 * 1024) throw new ConflictException("Product images must be at least 1 MB");
+      if (file.size > 10 * 1024 * 1024) throw new ConflictException("Product images must be 10 MB or smaller");
+    }
     const saved = await this.storage.save(
       file.buffer,
       FilePurpose.PRODUCT_MEDIA,
