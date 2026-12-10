@@ -79,8 +79,8 @@ export default function AdminAgents({ canImpersonate = false }: { canImpersonate
   async function loginAs(agent: TravelAgent) {
     const target = agent.users?.find((user) => user.active && user.id); if (!target || !api.token) return;
     setImpersonatingId(target.id); setError('');
-    try { sessionStorage.setItem('voya_impersonation_original_token', api.token); const result = await api.request<{ accessToken: string }>('/auth/impersonation/start', { method: 'POST', body: JSON.stringify({ targetUserId: target.id, reason: 'Support session started from Travel Agents' }) }); api.setToken(result.accessToken); window.location.assign(import.meta.env.BASE_URL); }
-    catch (e) { sessionStorage.removeItem('voya_impersonation_original_token'); setError(e instanceof Error ? e.message : String(e)); setImpersonatingId(null); }
+    try { sessionStorage.setItem('voya-new_impersonation_original_token', api.token); const result = await api.request<{ accessToken: string }>('/auth/impersonation/start', { method: 'POST', body: JSON.stringify({ targetUserId: target.id, reason: 'Support session started from Travel Agents' }) }); api.setToken(result.accessToken); window.location.assign(import.meta.env.BASE_URL); }
+    catch (e) { sessionStorage.removeItem('voya-new_impersonation_original_token'); setError(e instanceof Error ? e.message : String(e)); setImpersonatingId(null); }
   }
 
   async function resetPasswordForAgent(event: FormEvent, userId: string) {

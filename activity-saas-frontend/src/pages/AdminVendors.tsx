@@ -76,12 +76,12 @@ export default function AdminVendors({ canImpersonate = false, canCreateVendor =
     const target = vendor.users?.find((item: any) => item.active && item.id) as ImpersonationTarget | undefined;
     if (!target || !api.token) return;
     try {
-      sessionStorage.setItem('voya_impersonation_original_token', api.token);
+      sessionStorage.setItem('voya-new_impersonation_original_token', api.token);
       const result = await api.request<{ accessToken: string }>('/auth/impersonation/start', { method: 'POST', body: JSON.stringify({ targetUserId: target.id, reason: 'Support session started from Vendors' }) });
       api.setToken(result.accessToken);
       window.location.assign(import.meta.env.BASE_URL);
     } catch (e) {
-      sessionStorage.removeItem('voya_impersonation_original_token');
+      sessionStorage.removeItem('voya-new_impersonation_original_token');
       setError((e as Error).message);
     }
   }

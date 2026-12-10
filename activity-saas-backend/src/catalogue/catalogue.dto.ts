@@ -295,6 +295,7 @@ export class ActivityAvailabilitySlotDto {
 }
 
 export class ActivityAvailabilityDto {
+  @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) dateLevelCutoffTime?: string;
   @IsOptional() @IsString() scheduleCode?: string;
   @IsOptional() @IsString() name?: string;
   @IsOptional() @IsEnum(OperatingModel) operatingModel?: OperatingModel;

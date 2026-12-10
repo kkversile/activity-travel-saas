@@ -10,7 +10,7 @@ import { CorrelationIdMiddleware } from './common/correlation-id.middleware';
 import { PrismaService } from './prisma/prisma.service';
 import { createSwaggerDemoUiScript } from './common/swagger-demo-ui';
 
-const swaggerDemoStorageKey = 'voya_swagger_demo_context';
+const swaggerDemoStorageKey = 'voya-new_swagger_demo_context';
 
 function swaggerDemoReplacements(context: Record<string, string>) {
   return {
@@ -140,8 +140,8 @@ async function hydrateSwaggerDocument(document: any, app: any) {
 }
 
 function swaggerRequestInterceptor(request: any) {
-  const token = window.localStorage.getItem('voya_swagger_access_token');
-  const storageKey = 'voya_swagger_demo_context';
+  const token = window.localStorage.getItem('voya-new_swagger_access_token');
+  const storageKey = 'voya-new_swagger_demo_context';
   let context: Record<string, string> = {};
   try { context = JSON.parse(window.localStorage.getItem(storageKey) || '{}'); } catch { context = {}; }
   const replacements: Record<string, string | undefined> = {
@@ -209,7 +209,7 @@ function swaggerRequestInterceptor(request: any) {
 }
 
 function swaggerResponseInterceptor(response: any) {
-  const storageKey = 'voya_swagger_demo_context';
+  const storageKey = 'voya-new_swagger_demo_context';
   let context: Record<string, string> = {};
   try { context = JSON.parse(window.localStorage.getItem(storageKey) || '{}'); } catch { context = {}; }
   const isLoginResponse = typeof response?.url === 'string' && response.url.includes('/api/auth/login');
@@ -218,7 +218,7 @@ function swaggerResponseInterceptor(response: any) {
       const raw = response.data ?? response.body;
       const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
       const token = payload?.accessToken;
-      if (token) window.localStorage.setItem('voya_swagger_access_token', token);
+      if (token) window.localStorage.setItem('voya-new_swagger_access_token', token);
     } catch {
       // Leave the response untouched if Swagger returns a non-JSON body.
     }
@@ -304,6 +304,6 @@ async function bootstrap() {
     },
   });
 
-  await app.listen(port, '0.0.0.0');
+  await app.listen(port, config.get<string>('HOST') || '127.0.0.1');
 }
 bootstrap();

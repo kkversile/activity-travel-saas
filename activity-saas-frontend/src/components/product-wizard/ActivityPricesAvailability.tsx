@@ -14,7 +14,7 @@ import type { WizardStepProps } from "./types";
 type PricingUnit = "PER_PERSON" | "PER_BOOKING" | "PER_UNIT" | "GROUP";
 type DayPreset = "ALL_DAYS" | "WEEKDAYS" | "WEEKENDS" | "CUSTOM";
 type SlotScope = "ALL" | "SELECTED";
-type EditorSection = "pricing" | "availability" | "policies";
+type EditorSection = "pricing" | "availability" | "policies" | "operations";
 type CancellationRule = {
   minDaysBefore: string;
   maxDaysBefore: string;
@@ -80,6 +80,7 @@ type SavedPriceResponse = {
       minPax?: number;
       maxPax?: number;
       cutOffMinutes?: number;
+      dateLevelCutoffTime?: string;
       cancellationRules?: any[];
       travellerRules?: Array<{ type: string; maxCount: number }>;
       versions?: Array<{ currency?: string; [key: string]: any }>;
@@ -286,7 +287,7 @@ export default function ActivityPricesAvailability({
   const [mixedPricingRules, setMixedPricingRules] = useState(false);
   const [mixedBookingPolicies, setMixedBookingPolicies] = useState(false);
   const isPricing = section === "pricing";
-  const isPolicies = section === "policies";
+  const isPolicies = section === "policies" || section === "operations";
   const [dateFrom, setDateFrom] = useState(today());
   const [dateTo, setDateTo] = useState(nextYear());
   const [pricingDayPreset, setPricingDayPreset] =
@@ -319,6 +320,7 @@ export default function ActivityPricesAvailability({
   const [commissionPercent, setCommissionPercent] = useState("");
   const [ratePeriods, setRatePeriods] = useState<RatePeriod[]>([]);
   const [bookingType, setBookingType] = useState<BookingType>("SLOT");
+  const [dateLevelCutoffTime, setDateLevelCutoffTime] = useState("23:59");
   const [openDatedValidityDays, setOpenDatedValidityDays] = useState("30");
   const [blackoutDates, setBlackoutDates] = useState<string[]>([]);
   const [availabilityStates, setAvailabilityStates] = useState<Record<string, AvailabilityState>>({});
@@ -699,9 +701,10 @@ export default function ActivityPricesAvailability({
           })
           .filter(Boolean)
       : [];
-    const errors = [...optionErrors, !isPolicies ? dateError : "", confirmationSlaError].filter(
+    const errors = [...optionErrors, section !== "policies" ? dateError : "", confirmationSlaError].filter(
       Boolean,
     ) as string[];
+    if (includeAvailability && !timed && !dateLevelCutoffTime) errors.push("Choose a local cutoff reference time.");
     if (!selectedVariantIds.length)
       errors.push("Select at least one option to update.");
     const missingVisitorPrices = isPricing
@@ -891,6 +894,7 @@ export default function ActivityPricesAvailability({
               .map((rule: any) => [rule.minDaysBefore, rule.maxDaysBefore ?? null, text(rule.chargeValue), rule.chargeType]),
           ])))).size > 1);
         const firstPlan = editablePlans[0];
+        setDateLevelCutoffTime(firstPlan?.dateLevelCutoffTime || "23:59");
         const firstVersion = latestVersion(firstPlan);
         if (firstVersion) {
           setDateFrom(text(firstVersion.effectiveFrom).slice(0, 10) || today());
@@ -1094,6 +1098,8 @@ export default function ActivityPricesAvailability({
             effectiveTo: dateTo,
             operatingDays,
             capacityUnit,
+            ...(!timed ? { dateLevelCutoffTime: sharedChanges.current.has("dateLevelCutoffTime") ? dateLevelCutoffTime :
+              savedPriceData.current?.options?.find(o => o.variantId === row.variantId)?.ratePlans?.find(plan => plan.editable)?.dateLevelCutoffTime || dateLevelCutoffTime } : {}),
             capacityScope:
               capacityUnit === "UNIT" ? "RESOURCE_POOL" : "SESSION_SHARED",
             updateCapacity: alsoUpdateCapacity,
@@ -1225,7 +1231,7 @@ export default function ActivityPricesAvailability({
       onError("Enter a capacity before selecting Also update capacity.");
       return false;
     }
-    if (!isPolicies && dateTo <= dateFrom) {
+    if (section !== "policies" && dateTo <= dateFrom) {
       onError(
         "Selling end date must be after the selling start date; the end date is exclusive.",
       );
@@ -2063,6 +2069,9 @@ export default function ActivityPricesAvailability({
               </option>
             </select>
           </Field>
+          {!timed && <Field label="Date-level cutoff reference" hint="Local time on the service date. The option booking cutoff is counted back from this time.">
+            <input type="time" value={dateLevelCutoffTime} onChange={event => { setDateLevelCutoffTime(event.target.value); setAvailabilityTouched(true); dirty("dateLevelCutoffTime"); }} required />
+          </Field>}
           <Field label="Default capacity">
             <input
               type="number"

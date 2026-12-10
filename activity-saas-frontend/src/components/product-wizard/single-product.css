@@ -1,0 +1,5 @@
+.single-product .experience-wizard-step[aria-current="step"] { border-inline-start: 3px solid #007c72; }
+.single-product .experience-wizard-content > .experience-step-stack + .experience-step-stack { margin-top: 1.5rem; }
+.single-product .activity-editor-section-operations > .activity-prices-card,
+.single-product .activity-editor-section-operations > .activity-prices-actions { display: none; }
+.single-product .experience-step-context { border-inline-start: 3px solid #007c72; }

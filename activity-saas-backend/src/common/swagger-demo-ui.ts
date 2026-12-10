@@ -17,8 +17,8 @@ export function createSwaggerDemoUiScript(serverUrl: string, accounts: SwaggerDe
   return `(function () {
   'use strict';
   var config = ${config};
-  var tokenKey = 'voya_swagger_access_token';
-  var userKey = 'voya_swagger_demo_user';
+  var tokenKey = 'voya-new_swagger_access_token';
+  var userKey = 'voya-new_swagger_demo_user';
 
   function addStyles() {
     if (document.getElementById('voya-swagger-demo-style')) return;

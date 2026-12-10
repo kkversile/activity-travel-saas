@@ -4654,7 +4654,11 @@ export class CatalogueService {
         errors.push(
           `options[${index}]: add a confirmation SLA for non-instant booking`,
         );
-      for (const rule of option.cancellationRules || []) {
+      const ranges = [...(option.cancellationRules || [])].sort((a, b) => a.minDaysBefore - b.minDaysBefore);
+      if (ranges.some((rule, i) => i > 0 && rule.minDaysBefore <= (ranges[i - 1].maxDaysBefore ?? Infinity))) {
+        errors.push('Option ' + (index + 1) + ': cancellation day ranges overlap. Use a distinct range for each charge.');
+      }
+      for (const rule of ranges) {
         if (
           rule.maxDaysBefore != null &&
           rule.maxDaysBefore < rule.minDaysBefore
@@ -5005,6 +5009,7 @@ export class CatalogueService {
           return ordered.map((plan: any) => ({
             id: plan.id,
             code: plan.ratePlanCode,
+            dateLevelCutoffTime: plan.dateLevelCutoffTime,
             name: plan.name,
             selectable: !isProtectedLegacyRatePlan(plan),
             editable: plan.id === compatiblePlan?.id,
@@ -5320,6 +5325,7 @@ export class CatalogueService {
             currency:
               option.currency || plan?.currency || product.currency || "INR",
             unitType: option.updateMode === 'PATCH' && !option.pricingUnit && plan ? plan.unitType : unitType,
+            ...(option.availability?.dateLevelCutoffTime ? { dateLevelCutoffTime: option.availability.dateLevelCutoffTime } : {}),
             basePrice: (bulk || option.updateMode === 'PATCH') && plan ? plan.basePrice : baseAmount || plan?.basePrice || 0,
             minPax: option.minPax ?? (option.updateMode === 'PATCH' ? plan?.minPax : variant.minPax) ?? plan?.minPax ?? 1,
             maxPax: option.maxPax ?? (option.updateMode === 'PATCH' ? plan?.maxPax : variant.maxPax) ?? plan?.maxPax ?? 99,

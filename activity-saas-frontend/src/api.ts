@@ -191,7 +191,7 @@ export type InventoryRow = {
 export type InventoryResource = { id: string; resourceCode: string; name: string; type: string; allocationMode: string; capacity?: number | null; active: boolean; version?: number; archivedAt?: string | null };
 export type Schedule = { id: string; variantId: string; scheduleCode: string; name: string; status: 'DRAFT'|'ACTIVE'|'INACTIVE'|'ARCHIVED'; operatingModel?: string|null; timezone: string; effectiveFrom: string; effectiveTo?: string|null; operatingDays: string[]; capacityUnit: string; capacityUnitReviewRequired?: boolean; defaultCapacity?: number|null; version: number; slotTemplates: Array<{ id:string; slotCode:string; label?:string|null; startTime:string; endTime?:string|null; active:boolean; archivedAt?:string|null }>; ratePlanMappings: Array<{ id:string; active:boolean; ratePlan:{id:string;ratePlanCode:string;name:string} }>; exceptions?: Array<{id:string;serviceDate:string;slotTemplateId?:string|null;type:string;reason:string}>; resourceRequirements?: Array<{id:string;resourceType:string;quantity:number;required:boolean;version:number;active:boolean;archivedAt?:string|null}>; variant?: ProductVariant };
 
-export const API_BASE = import.meta.env.PROD ? '/voya/api' : (import.meta.env.VITE_API_BASE_URL || '/api');
+export const API_BASE = import.meta.env.VITE_API_BASE_URL || import.meta.env.BASE_URL.replace(/\/$/, '') + '/api';
 
 export class ApiError extends Error {
   status: number;
@@ -201,7 +201,7 @@ export class ApiError extends Error {
 }
 
 class ApiClient {
-  token = localStorage.getItem('voya_token');
+  token = localStorage.getItem('voya-new_token');
   activeOutletId: string | null = null;
 
   setActiveOutletId(id: string | null) { this.activeOutletId = id; }
@@ -218,8 +218,8 @@ class ApiClient {
   setToken(token: string | null) {
     this.token = token;
     this.activeOutletId = null;
-    if (token) localStorage.setItem('voya_token', token);
-    else localStorage.removeItem('voya_token');
+    if (token) localStorage.setItem('voya-new_token', token);
+    else localStorage.removeItem('voya-new_token');
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {

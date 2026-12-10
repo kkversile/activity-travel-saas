@@ -88,7 +88,7 @@ export default function App() {
     proceed();
     return true;
   }
-  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
+  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya-new_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
   function navigatePublic(path: string) {
     const accountAnchor = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches ? '#partner-account' : '';
     window.history.pushState({}, '', `${appPath(path)}${accountAnchor}`);
@@ -224,7 +224,7 @@ export function Login({ onLogin, onRegister }: { onLogin: (user: User) => void |
   const [busy, setBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [deviceToken] = useState(() => {
-    const key = 'voya_vendor_trusted_device';
+    const key = 'voya-new_vendor_trusted_device';
     const saved = window.localStorage.getItem(key);
     if (saved) return saved;
     const created = window.crypto.randomUUID();
@@ -338,7 +338,7 @@ export function Register({ onRegistered, onBack }: { onRegistered: (user: User) 
   const [invitePreview, setInvitePreview] = useState<{ email: string; role: string; workspaceName: string; expiresAt: string } | null>(null);
   const [inviteLoading, setInviteLoading] = useState(Boolean(teamInviteToken));
   const [deviceToken] = useState(() => {
-    const key = 'voya_vendor_trusted_device';
+    const key = 'voya-new_vendor_trusted_device';
     const saved = window.localStorage.getItem(key);
     if (saved) return saved;
     const created = window.crypto.randomUUID();

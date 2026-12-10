@@ -30,7 +30,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
   const selectedCategory = taxonomy.find((item) => item.code === form.category);
   const guideLanguages = form.guideLanguages.split(',').map((value) => value.trim()).filter(Boolean);
-  const guideLanguageOptions = ['English', 'Hindi', 'Marathi', 'Konkani', 'Kannada', 'Tamil'];
+  const guideLanguageOptions = ["English", "Hindi", "Bengali", "Marathi", "Telugu", "Tamil", "Gujarati", "Kannada", "Malayalam", "Odia", "Punjabi", "Assamese", "Urdu", "Konkani", "Nepali", "Kashmiri"];
   function selectProductType(subType: string, type: typeof form.type) { set('type', type); set('subType', subType); }
   function toggleGuideLanguage(language: string) {
     const next = guideLanguages.includes(language) ? guideLanguages.filter((value) => value !== language) : [...guideLanguages, language];
