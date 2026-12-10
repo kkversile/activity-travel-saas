@@ -106,10 +106,10 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, agre
                   <span>Live<small>Sellable on all channels</small></span><i>⇄</i>
                   <span>Paused<small>Hidden, data kept</small></span>
                 </div>
-                <div className="experience-notice">
+                {!locked && <div className="experience-notice">
                   <b>{data.ready ? 'Ready for submission.' : 'Items need attention before submission.'}</b><br />
                   QC will also check spelling, image rights, and rate parity.
-                </div>
+                </div>}
                 <div className="review-checklist">
                   {singleProduct ? groups.map(group => {
                     const codes = [...new Set(group.keys.flatMap(key => data.sections[key].reasonCodes).filter(code => !code.startsWith('FULFILMENT_')))];
@@ -143,7 +143,7 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, agre
                   <button type="button" className="link-button" onClick={focusFulfilment}>Fix operations and fulfilment</button>
                 </div>}
                 {singleProduct && <p><b>Commercial terms</b> · {showAgreement(agreement)}</p>}
-                <div className="review-prototype-note">{data.ready ? 'All required sections are complete. Submit the draft for QC when you are ready.' : `${data.reasonCodes.length || 'Some'} item(s) block submission. Fix them before sending to QC.`}</div>
+                {!locked && <div className="review-prototype-note">{data.ready ? 'All required sections are complete. Submit the draft for QC when you are ready.' : `${data.reasonCodes.length || 'Some'} item(s) block submission. Fix them before sending to QC.`}</div>}
               </>
             )}
             <button type="button" className="btn" onClick={() => void load()} disabled={loading}>Refresh readiness</button>

@@ -262,6 +262,15 @@ function latestVersion(plan: any) {
   );
 }
 
+type SavedRatePlan = NonNullable<NonNullable<SavedPriceResponse["options"]>[number]["ratePlans"]>[number];
+
+function displayedRatePlan(plans: SavedRatePlan[], locked: boolean) {
+  const editable = plans.find(plan => plan.editable);
+  if (editable || !locked) return editable;
+  const available = plans.filter(plan => latestVersion(plan));
+  return available.find(plan => plan.code?.startsWith("ACTIVITY-")) ?? available[0];
+}
+
 const priceBasisLabel: Record<PricingUnit, string> = {
   PER_PERSON: "per traveller", PER_BOOKING: "per booking", PER_UNIT: "per resource / vehicle", GROUP: "per group",
 };
@@ -272,6 +281,7 @@ export default function ActivityPricesAvailability({
   singleProduct,
   agreement,
   locked,
+  viewOnly,
   revisionForm,
   onSaveDraft,
   onSaveDraftWithId,
@@ -285,6 +295,7 @@ export default function ActivityPricesAvailability({
   section = "pricing",
 }: WizardStepProps & { section?: EditorSection }) {
   const variants = snapshot.variants;
+  const readOnlyRevision = Boolean(viewOnly || (snapshot.revision && snapshot.revision.status !== "DRAFT"));
   const [rows, setRows] = useState<PriceRow[]>(() => variants.map(emptyRow));
   const rowChanges = useRef<Record<string, Set<PriceRowChange>>>({});
   const sharedChanges = useRef(new Set<string>());
@@ -804,14 +815,21 @@ export default function ActivityPricesAvailability({
         // The product response also contains options from historical revisions.
         // Populate this editor only from the revision it is currently editing.
         const currentOptions = (data.options || []).filter((item) => variants.some((variant) => variant.id === item.variantId));
-        setSelectedVariantIds(variants.filter(v => { const plans=currentOptions.find(o=>o.variantId===v.id)?.ratePlans || [];return !plans.length || plans.some(p=>p.editable); }).map(v=>v.id));
         const savedByVariant = new Map(
           currentOptions.map((item) => [item.variantId, item]),
         );
+        const displayedPlans = currentOptions.flatMap(option => {
+          const plan = displayedRatePlan(option.ratePlans || [], readOnlyRevision);
+          return plan ? [plan] : [];
+        });
+        setSelectedVariantIds(variants.filter(variant => {
+          const plans = savedByVariant.get(variant.id)?.ratePlans || [];
+          return !plans.length || displayedRatePlan(plans, readOnlyRevision);
+        }).map(variant => variant.id));
         setRows(
           variants.map((variant) => {
             const plans = savedByVariant.get(variant.id)?.ratePlans || [];
-            const plan = plans.find((candidate) => candidate.editable);
+            const plan = displayedRatePlan(plans, readOnlyRevision);
             const version = latestVersion(plan);
             const traveller = new Map(
               (version?.travellerPrices || []).map((price: any) => [
@@ -872,13 +890,10 @@ export default function ActivityPricesAvailability({
             };
           }),
         );
-        const editablePlans = currentOptions
-          .flatMap((item) => item.ratePlans || [])
-          .filter((plan) => plan.editable);
-        setMixedPricingRules(new Set(editablePlans.flatMap(plan => (plan.versions || [])
+        setMixedPricingRules(new Set(displayedPlans.flatMap(plan => (plan.versions || [])
           .filter(version => ["DRAFT", "ACTIVE"].includes(version.status))
           .map(version => { const p = version.sourcePayload || {}; return JSON.stringify([p.pricingDays, p.pricingTimezone, p.pricingSlotCodes, p.ratePeriods]); }))).size > 1);
-        const hasExistingRateData = editablePlans.some((plan) =>
+        const hasExistingRateData = displayedPlans.some((plan) =>
           plan.versions?.some(
             (version: any) =>
               version.status === "DRAFT" || version.status === "ACTIVE",
@@ -902,18 +917,19 @@ export default function ActivityPricesAvailability({
             0,
           ),
         );
-        setMixedBookingPolicies(new Set(editablePlans.flatMap(plan => (plan.versions || [])
+        setMixedBookingPolicies(new Set(displayedPlans.flatMap(plan => (plan.versions || [])
           .filter(version => ["DRAFT", "ACTIVE"].includes(version.status))
           .map(version => JSON.stringify([
             version.bookingMode, version.confirmationSlaMinutes,
+            version.sourcePayload?.bookingRules?.refundPolicy,
             (version.sourcePayload?.bookingRules?.cancellationRules ?? plan.cancellationRules ?? [])
               .map((rule: any) => [rule.minDaysBefore, rule.maxDaysBefore ?? null, text(rule.chargeValue), rule.chargeType]),
           ])))).size > 1);
-        const firstPlan = editablePlans[0];
-        const savedRefund = firstPlan?.versions?.find(version => version.status === "DRAFT" || version.status === "ACTIVE")?.sourcePayload?.bookingRules?.refundPolicy;
+        const firstPlan = displayedPlans[0];
+        const firstVersion = latestVersion(firstPlan);
+        const savedRefund = firstVersion?.sourcePayload?.bookingRules?.refundPolicy;
         if (savedRefund && !sharedChanges.current.has("refundPolicy")) setRefund(savedRefund);
         setDateLevelCutoffTime(firstPlan?.dateLevelCutoffTime || "23:59");
-        const firstVersion = latestVersion(firstPlan);
         if (firstVersion) {
           setDateFrom(text(firstVersion.effectiveFrom).slice(0, 10) || today());
           setDateTo(text(firstVersion.effectiveTo).slice(0, 10) || nextYear());
@@ -1040,7 +1056,7 @@ export default function ActivityPricesAvailability({
     return () => {
       active = false;
     };
-  }, [snapshot.product?.id, variantIds]);
+  }, [snapshot.product?.id, variantIds, readOnlyRevision]);
 
   function canEditStandard(variantId: string) {
     const plans=savedPriceData.current.options?.find(o=>o.variantId===variantId)?.ratePlans || [];

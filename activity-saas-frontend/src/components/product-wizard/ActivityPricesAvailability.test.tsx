@@ -18,9 +18,9 @@ const saved = {
   })),
 };
 
-function EditorHarness({ onError, editorVariants = variants, section = 'pricing', onSaveDraft = async () => true }: { onError: ReturnType<typeof vi.fn>; editorVariants?: typeof variants; section?: 'pricing' | 'availability' | 'policies'; onSaveDraft?: () => Promise<boolean> }) {
+function EditorHarness({ onError, editorVariants = variants, section = 'pricing', locked = false, singleProduct = false, onSaveDraft = async () => true }: { onError: ReturnType<typeof vi.fn>; editorVariants?: typeof variants; section?: 'pricing' | 'availability' | 'policies' | 'operations'; locked?: boolean; singleProduct?: boolean; onSaveDraft?: () => Promise<boolean> }) {
   const [revisionForm, setRevisionForm] = useState({ ...emptyRevisionForm });
-  return <ActivityPricesAvailability section={section} snapshot={{ product: { id: 'p1' } as any, revision: null, variants: editorVariants, schedules: [] }} locked={false} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
+  return <ActivityPricesAvailability section={section} snapshot={{ product: { id: 'p1' } as any, revision: locked ? { status: 'PUBLISHED' } as any : null, variants: editorVariants, schedules: [] }} locked={locked} singleProduct={singleProduct} revisionForm={revisionForm} fulfilment={{ ...emptyFulfilmentForm }} onSaveDraft={onSaveDraft} onRevisionChange={(key, value) => setRevisionForm((current) => ({ ...current, [key]: value }))} onFulfilmentChange={vi.fn()} onRefresh={async () => undefined} onError={onError as unknown as (message: string) => void} />;
 }
 
 function renderEditor(onError = vi.fn(), response: { options: unknown[] } = saved, editorVariants = variants, onSaveDraft?: () => Promise<boolean>) {
@@ -36,6 +36,25 @@ function renderEditor(onError = vi.fn(), response: { options: unknown[] } = save
 afterEach(() => vi.restoreAllMocks());
 
 describe('ActivityPricesAvailability basis, MRP and selected paste regressions', () => {
+  it('shows the saved refund policy when the published rate cannot be edited', async () => {
+    const refundPolicy = {
+      kind: 'THRESHOLD_REFUND',
+      rules: [{ value: 48, unit: 'hours', refundPct: 100 }, { value: 24, unit: 'hours', refundPct: 50 }],
+      finalRefundPct: 0,
+      weather: 'FULL_REFUND',
+    };
+    const sourcePayload = { bookingRules: { refundPolicy } };
+    const plan = { ...saved.options[0].ratePlans[0], code: 'ACTIVITY-PUBLISHED', editable: false, protected: true };
+    const version = { ...plan.versions[0], status: 'ACTIVE', sourcePayload };
+    const response = { options: [{ variantId: 'v1', ratePlans: [{ ...plan, versions: [version] }] }] };
+    vi.spyOn(api, 'request').mockImplementation(async path => path.endsWith('/prices-availability') ? response as never : {} as never);
+    render(<EditorHarness onError={vi.fn()} editorVariants={variants.slice(0, 1)} section="operations" locked singleProduct />);
+    const weather = await screen.findByLabelText('If you cancel because of weather');
+    await waitFor(() => expect(weather).toHaveDisplayValue('Full refund'));
+    expect(weather).toBeDisabled();
+    expect(screen.getByText(/50% refund/)).toBeInTheDocument();
+  });
+
   it('routes multi-offer options to individual plans and excludes them from standard saves', async () => {
     const response: any = structuredClone(saved); response.options = response.options.slice(0,2);
     Object.assign(response.options[0].ratePlans[0], {id:'offer-usd',name:'January offer',advanced:true,editable:false,selectable:true});
