@@ -30,10 +30,13 @@ with sync_playwright() as pw:
           const nav = document.querySelector('[aria-label="Experience setup steps"]');
           const form = document.querySelector('.experience-wizard-content').getBoundingClientRect();
           const preview = document.querySelector('#experience-listing-preview').getBoundingClientRect();
+          const column = document.querySelector('.single-product-preview').getBoundingClientRect();
+          const readiness = document.querySelector('.single-product-preview .experience-score-card').getBoundingClientRect();
           const buttons = Array.from(nav.querySelectorAll('button'), button => button.getBoundingClientRect());
           return {
             form: { x: form.x, y: form.y, bottom: form.bottom, right: form.right },
-            preview: { x: preview.x, y: preview.y },
+            preview: { x: preview.x, y: preview.y, width: preview.width, bottom: preview.bottom },
+            previewColumnWidth: column.width, readinessTop: readiness.top,
             starts: buttons.map(button => button.x), tops: buttons.map(button => button.y),
             navBottom: nav.getBoundingClientRect().bottom,
             navWidth: nav.clientWidth, navScrollWidth: nav.scrollWidth,
@@ -52,6 +55,8 @@ with sync_playwright() as pw:
             assert geometry["starts"] == sorted(set(geometry["starts"])), geometry
             assert geometry["navBottom"] <= geometry["form"]["y"], geometry
             assert geometry["preview"]["x"] > geometry["form"]["right"], geometry
+            assert abs(geometry["preview"]["width"] - geometry["previewColumnWidth"]) < 1, geometry
+            assert geometry["preview"]["bottom"] <= geometry["readinessTop"], geometry
             assert geometry["pageWidth"] <= geometry["viewport"] + 2, geometry
         print(f"Desktop {width}px: all five steps in a row above the form, preview to the right.", flush=True)
 
@@ -68,6 +73,8 @@ with sync_playwright() as pw:
             geometry = layout()
             assert len(set(geometry["tops"])) == 1, geometry
             assert geometry["preview"]["y"] >= geometry["form"]["bottom"], geometry
+            assert abs(geometry["preview"]["width"] - geometry["previewColumnWidth"]) < 1, geometry
+            assert geometry["preview"]["bottom"] <= geometry["readinessTop"], geometry
             assert geometry["pageWidth"] <= geometry["viewport"] + 2, geometry
             if width <= 390:
                 assert geometry["navScrollWidth"] > geometry["navWidth"], geometry

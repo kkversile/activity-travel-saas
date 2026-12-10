@@ -62,11 +62,13 @@
   top: 20px;
   align-self: start;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
 
 .single-product .voya-experience-ux .single-product-preview .experience-listing-preview {
+  grid-area: auto;
   position: static;
   margin: 0;
   scroll-margin-top: 24px;
@@ -130,7 +132,6 @@
 .single-product .experience-wizard-content > .experience-step-stack + .experience-step-stack { margin-top: 1.5rem; }
 .single-product .activity-editor-section-operations > .activity-prices-card,
 .single-product .activity-editor-section-operations > .activity-prices-actions { display: none; }
-.single-product .experience-step-context { border-inline-start: 3px solid #007c72; }
 
 .activity-refund-rules { display:grid; gap:8px; margin-block:12px; }
 .activity-refund-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end; gap:8px; }
