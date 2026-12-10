@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { adminPageForRole, agentCanBook, agentPageFromPath } from './App';
 import { api } from './api';
@@ -12,30 +12,167 @@ describe('account navigation', () => {
     api.setToken(null); window.history.replaceState({}, '', '/');
   });
 
-  it.each([true, false])('takes mobile account links directly to the form while preserving desktop navigation (%s)', mobile => {
-    api.setToken(null); window.history.replaceState({}, '', '/');
+  it('keeps the standalone registration link and its route back to sign-in', async () => {
+    api.setToken(null); window.history.replaceState({}, '', '/register#partner-account');
     const scroll = vi.fn(); HTMLElement.prototype.scrollIntoView = scroll;
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: mobile })));
-    vi.spyOn(api, 'request').mockResolvedValue({ items: [] } as never);
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    vi.spyOn(api, 'request').mockResolvedValue({ items: [{ id: 'day-tours', label: 'Day tours', sortOrder: 1 }] } as never);
     const login = vi.spyOn(api, 'login');
     render(<App />);
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Create account' })[0]);
     expect(window.location.pathname).toBe('/register');
     expect(screen.getByRole('heading', { name: 'Become a Voya partner' })).toBeInTheDocument();
-    expect(window.location.hash).toBe(mobile ? '#partner-account' : '');
-    if (mobile) {
-      expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
-      expect(document.activeElement).toBe(document.getElementById('partner-account'));
-    } else expect(scroll).not.toHaveBeenCalled();
+    expect(await screen.findByRole('option', { name: 'Day tours' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Go to registration' })).toHaveAttribute('href', '#partner-account');
+    expect(window.location.hash).toBe('#partner-account');
+    expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
+    expect(document.activeElement).toBe(document.getElementById('partner-account'));
 
     scroll.mockClear();
     fireEvent.click(screen.getAllByRole('button', { name: 'Log in' })[0]);
     expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('dialog', { name: 'Welcome to Partner Hub' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
-    expect(window.location.hash).toBe(mobile ? '#partner-account' : '');
-    expect(scroll).toHaveBeenCalledTimes(mobile ? 1 : 0);
+    expect(window.location.hash).toBe('#partner-account');
+    expect(scroll).not.toHaveBeenCalled();
     expect(login).not.toHaveBeenCalled();
+  });
+
+  it('opens one registration popup from the hero and fixed header without changing the page', async () => {
+    window.history.replaceState({}, '', '/#activity-safaris');
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    vi.spyOn(api, 'request').mockResolvedValue({ items: [{ id: 'day-tours', label: 'Day tours', sortOrder: 1 }] } as never);
+    render(<App />);
+    scroll.mockClear();
+
+    const header = within(screen.getByRole('link', { name: 'Voya Partner Hub home' }).closest('header')!);
+    const createAccount = header.getByRole('button', { name: 'Create account' });
+    const listActivity = screen.getByRole('button', { name: 'List your activity' });
+    for (const trigger of [listActivity, createAccount]) {
+      expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+      expect(trigger).toHaveAttribute('aria-controls', 'partner-registration');
+    }
+    fireEvent.click(listActivity);
+    const registration = screen.getByRole('dialog', { name: 'Become a Voya partner' });
+    expect(await within(registration).findByRole('option', { name: 'Day tours' })).toBeInTheDocument();
+    fireEvent.change(within(registration).getByLabelText('Your full name'), { target: { value: 'Tour Operator' } });
+    fireEvent.click(within(registration).getByRole('button', { name: 'Close registration' }));
+    expect(registration).not.toBeVisible();
+
+    fireEvent.click(createAccount);
+    expect(screen.getByRole('dialog', { name: 'Become a Voya partner' })).toBe(registration);
+    expect(within(registration).getByLabelText('Your full name')).toHaveValue('Tour Operator');
+    fireEvent.click(within(registration).getByRole('button', { name: 'Log in' }));
+    expect(registration).not.toBeVisible();
+    const signIn = screen.getByRole('dialog', { name: 'Welcome to Partner Hub' });
+    fireEvent.click(within(signIn).getByRole('button', { name: 'Create account' }));
+    expect(signIn).not.toBeVisible();
+    expect(registration).toBeVisible();
+    fireEvent(registration, new Event('cancel', { cancelable: true }));
+    expect(registration).not.toBeVisible();
+    expect(window.location.pathname).toBe('/');
+    expect(window.location.hash).toBe('#activity-safaris');
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('opens the public category guide directly and keeps the vendor action available', () => {
+    api.setToken(null);
+    window.history.replaceState({}, '', '/#explore-activities');
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    expect(screen.getByRole('link', { name: 'Explore Activities' })).toHaveAttribute('href', '#explore-activities');
+    const activityGuide = screen.getByRole('region', { name: 'Explore activities' });
+    expect(document.activeElement).toBe(activityGuide);
+    for (const name of ['Water sports', 'Ziplining', 'Paragliding', 'Safaris', 'Kayaking', 'Off-road rides', 'Trekking']) {
+      expect(screen.getByRole('heading', { name })).toBeInTheDocument();
+    }
+    expect(within(activityGuide).getByText('Whitewater rafting')).toBeVisible();
+    expect(within(activityGuide).getByText('Walking safaris')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'List your activity' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Go to sign-in' })).not.toBeInTheDocument();
+    const slideshow = screen.getByRole('region', { name: 'Find your next adventure' });
+    expect(activityGuide.previousElementSibling).toBe(screen.getByRole('heading', { level: 1 }).closest('section'));
+    expect(slideshow.previousElementSibling).toBe(activityGuide);
+  });
+
+  it('matches the hero copy to playback and restores the opening copy as the reel loops', () => {
+    api.setToken(null);
+    window.history.replaceState({}, '', '/');
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    const { container } = render(<App />);
+    const video = container.querySelector('video')!;
+    const headline = () => screen.getByRole('heading', { level: 1 });
+
+    expect(headline()).toHaveTextContent('Go paragliding.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 4 } });
+    expect(headline()).toHaveTextContent('Ride the rapids.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 8 } });
+    expect(headline()).toHaveTextContent('Zipline through the trees.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 12 } });
+    expect(headline()).toHaveTextContent('Take the off-road route.');
+    fireEvent.timeUpdate(video, { target: { currentTime: 15 } });
+    expect(headline()).toHaveTextContent('Go on a wildlife safari.');
+    fireEvent.seeked(video, { target: { currentTime: 0 } });
+    expect(headline()).toHaveTextContent('Go paragliding.');
+  });
+
+  it('focuses the matching activity when the homepage opens from a slideshow deep link', () => {
+    window.history.replaceState({}, '', '/#activity-rafting');
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    const activity = screen.getByRole('article', { name: 'Water sports' });
+    expect(document.activeElement).toBe(activity);
+    expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' });
+    expect(within(activity).getByText('Whitewater rafting')).toBeVisible();
+  });
+
+  it('switches the fixed header appearance as the hero passes underneath it', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    const header = screen.getByRole('link', { name: 'Voya Partner Hub home' }).closest('header')!;
+    const hero = screen.getByRole('heading', { level: 1 }).closest('section')!;
+    const bounds = vi.spyOn(hero, 'getBoundingClientRect');
+    vi.spyOn(header, 'offsetHeight', 'get').mockReturnValue(96);
+
+    bounds.mockReturnValue({ bottom: 700 } as DOMRect);
+    fireEvent.scroll(window);
+    expect(header).toHaveAttribute('data-past-hero', 'false');
+
+    bounds.mockReturnValue({ bottom: 90 } as DOMRect);
+    fireEvent.scroll(window);
+    expect(header).toHaveAttribute('data-past-hero', 'true');
+
+    bounds.mockReturnValue({ bottom: 700 } as DOMRect);
+    fireEvent.scroll(window);
+    expect(header).toHaveAttribute('data-past-hero', 'false');
+  });
+
+  it('opens the shared sign-in dialog from the header without changing the activity link', () => {
+    window.history.replaceState({}, '', '/#activity-safaris');
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    render(<App />);
+
+    const header = within(screen.getByRole('link', { name: 'Voya Partner Hub home' }).closest('header')!);
+    const login = header.getByRole('button', { name: 'Log in' });
+    expect(login).toHaveAttribute('aria-controls', 'partner-account');
+    expect(header.getByRole('button', { name: 'Create account' })).toBeVisible();
+    fireEvent.click(login);
+
+    const popup = screen.getByRole('dialog', { name: 'Welcome to Partner Hub' });
+    expect(within(popup).getByRole('button', { name: 'Log in with OTP instead' })).toBeVisible();
+    expect(window.location.hash).toBe('#activity-safaris');
+    fireEvent.click(within(popup).getByRole('button', { name: 'Close sign-in' }));
+    expect(popup).not.toBeVisible();
+    expect(window.location.hash).toBe('#activity-safaris');
   });
 });
 
