@@ -1,3 +1,4 @@
+import { normaliseGuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
 import { titleIssue, summaryIssue, validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import './single-product.css';
 import ProductListingPreview from './ProductListingPreview';
@@ -225,7 +226,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     const mode = fulfilment.mode; const evidence = mode === 'AUTO' ? [] : mode === 'PNR_ONLY' ? ['PNR_REFERENCE'] : mode === 'TICKET_QR' ? (fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)).length ? fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)) : ['TICKET_FILE']) : fulfilment.requiredEvidenceKinds;
     const sourcePayload: Record<string, unknown> = {
       ...(snapshot.revision?.sourcePayload || {}),
-      ...(singleProduct ? { singleProductSpec: true, meetingPinConfirmed: form.meetingPinConfirmed, sameEnd: form.sameEnd } : {}),
+      ...(singleProduct ? { singleProductSpec: true, meetingPinConfirmed: form.meetingPinConfirmed, sameEnd: form.sameEnd, guestEligibility: normaliseGuestEligibility(form.guestEligibility) } : {}),
       hasDifferentialVisitorPricing: form.hasDifferentialVisitorPricing,
       prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: form.travellerDetails, amendmentPolicy: form.amendmentPolicy },
     };
@@ -307,6 +308,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       if (!form.meetingModel) errors.meetingModel = 'Choose a meeting arrangement.';
     }
     if (activeStep === 2) {
+      try { normaliseGuestEligibility(form.guestEligibility); }
+      catch (error) { errors.guestEligibility = (error as Error).message; }
       errors.shortDescription = summaryIssue(form.shortDescription);
       if (form.description.trim().length < 100) errors.description = 'Write at least 100 characters.';
       const highlights = splitList(form.highlights);

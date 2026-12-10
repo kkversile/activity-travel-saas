@@ -294,7 +294,14 @@ export class ActivityAvailabilitySlotDto {
   @IsOptional() @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) endTime?: string;
 }
 
+export class ActivitySlotPatternDto {
+  @IsString() from!: string;
+  @IsString() to!: string;
+  @IsInt() @Min(5) @Max(240) interval!: number;
+}
 export class ActivityAvailabilityDto {
+  @IsOptional() @ValidateNested() @Type(() => ActivitySlotPatternDto) slotPattern?: ActivitySlotPatternDto;
+  @IsOptional() @IsBoolean() durationFromOption?: boolean;
   @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) dateLevelCutoffTime?: string;
   @IsOptional() @IsString() scheduleCode?: string;
   @IsOptional() @IsString() name?: string;
@@ -370,7 +377,7 @@ export class ActivityPriceOptionDto {
   @IsOptional() @IsString() mrpProof?: string;
   @IsOptional() @IsArray() @IsObject({ each: true }) ratePeriods?: Array<Record<string, unknown>>;
   @IsOptional() @IsIn(['SLOT', 'DATE', 'OPEN']) availabilityBookingType?: 'SLOT' | 'DATE' | 'OPEN';
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) openDatedValidityDays?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(365) openDatedValidityDays?: number;
   @IsOptional() @IsArray() @IsDateString({}, { each: true }) availabilityBlackouts?: string[];
   /** Calendar status by ISO date, persisted with the version so the builder can restore Open/Low/Sold out/Blackout. */
   @IsOptional() @IsObject() availabilityStates?: Record<string, 'OPEN' | 'LOW' | 'SOLD_OUT' | 'BLACKOUT'>;

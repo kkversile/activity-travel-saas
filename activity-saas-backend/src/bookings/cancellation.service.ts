@@ -64,12 +64,12 @@ export class CancellationService {
         if (!calculation.eligible && booking.status === BookingStatus.CONFIRMED) throw new ConflictException(calculation.reasonCodes[0]);
         if (dto.expectedCancellationFingerprint !== calculation.cancellationFingerprint) throw new ConflictException('CANCELLATION_TERMS_CHANGED');
         let allocationCount = 0;
-        if (booking.status === BookingStatus.CONFIRMED) {
+        if (booking.status === BookingStatus.CONFIRMED && !(booking.openValidFrom && !booking.sessionId)) {
           const allocations = await tx.inventoryAllocation.findMany({ where: { bookingId, status: 'CONFIRMED' } });
           if (!allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
           if (allocations.length > 1) throw new ConflictException('CANCELLATION_ALLOCATION_AMBIGUOUS');
           await this.inventory.releaseAllocationInTransaction(tx, allocations[0].id, 'agent cancellation', user); allocationCount = 1;
-        } else {
+        } else if (!booking.openValidFrom) {
           const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } });
           const hold = this.requirePendingHold(holds);
           await this.inventory.releaseHoldInTransaction(tx, hold.id, 'pending booking withdrawal', user); allocationCount = 0;
@@ -143,7 +143,7 @@ export class CancellationService {
       }
       const allocations = booking.status === BookingStatus.CONFIRMED ? await tx.inventoryAllocation.findMany({ where: { bookingId, status: 'CONFIRMED' } }) : [];
       if (allocations.length > 1) throw new ConflictException('CANCELLATION_ALLOCATION_AMBIGUOUS');
-      if (booking.status === BookingStatus.CONFIRMED && !allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
+      if (booking.status === BookingStatus.CONFIRMED && !booking.openValidFrom && !allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
       if (allocations.length) await this.inventory.releaseAllocationInTransaction(tx, allocations[0].id, `${initiator.toLowerCase()} cancellation`, user);
       else if (!weatherOffer) { const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } }); const hold = this.requirePendingHold(holds); await this.inventory.releaseHoldInTransaction(tx, hold.id, `${initiator.toLowerCase()} cancellation`, user); }
       const provenance = this.operationalProvenance(booking, now);
@@ -267,10 +267,12 @@ export class CancellationService {
     const session = snapshot.sessionSnapshot as any; const timezone = snapshot.serviceTimezone ?? session.timezone ?? booking.serviceTimezone ?? 'UTC'; const serviceDateLocal = dateOnly(session.serviceDate ?? booking.serviceDate, timezone); const cancellationDateLocal = localDate(now, timezone); const daysBeforeService = dateDifference(serviceDateLocal, cancellationDateLocal); const startsAt = session.startsAt ? new Date(session.startsAt) : null;
     const policy = this.thresholdPolicy(snapshot);
     const serviceStart = policy ? this.refundServiceStart(snapshot) : startsAt;
-    if (policy && !serviceStart) return { eligible: false, reasonCodes: ['CANCELLATION_START_TIME_MISSING'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
+    const unassigned = Boolean(booking.openValidFrom && !booking.sessionId);
+    if (unassigned && cancellationDateLocal > dateOnly(booking.openValidTo, 'UTC')) return { eligible: false, reasonCodes: ['OPEN_TICKET_EXPIRED'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
+    if (policy && !serviceStart && !unassigned) return { eligible: false, reasonCodes: ['CANCELLATION_START_TIME_MISSING'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
     if (serviceStart && now >= serviceStart) return { eligible: false, reasonCodes: ['SERVICE_ALREADY_STARTED'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
     const rules = Array.isArray(snapshot.cancellationPolicySnapshot) ? snapshot.cancellationPolicySnapshot : []; const hoursBeforeStart = serviceStart ? (serviceStart.valueOf() - now.valueOf()) / 3600000 : null;
-    const refundPct = policy && hoursBeforeStart != null ? refundAt(policy, hoursBeforeStart) : null;
+    const refundPct = policy ? (unassigned ? policy.finalRefundPct : hoursBeforeStart != null ? refundAt(policy, hoursBeforeStart) : null) : null;
     const matches = refundPct != null
       ? [{ chargeType: 'PERCENTAGE', chargeValue: 100 - refundPct, refundPct }]
       : rules.filter((rule: any) => daysBeforeService >= Number(rule.minDaysBefore) && (rule.maxDaysBefore == null || daysBeforeService <= Number(rule.maxDaysBefore))); if (!matches.length) return { eligible: false, reasonCodes: ['CANCELLATION_POLICY_NO_MATCH'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService }; if (matches.length > 1) return { eligible: false, reasonCodes: ['CANCELLATION_POLICY_AMBIGUOUS'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };

@@ -2670,6 +2670,8 @@ model Booking {
   variant                                 ProductVariant?                          @relation(fields: [variantId], references: [id], onDelete: Restrict)
   ratePlanId                              String?
   ratePlan                                RatePlan?                                @relation(fields: [ratePlanId], references: [id], onDelete: SetNull)
+  openValidFrom                           DateTime?                                @db.Date
+  openValidTo                             DateTime?                                @db.Date
   sessionId                               String?
   session                                 ServiceSession?                          @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   distributionChannelId                   String?
@@ -2787,7 +2789,7 @@ model BookingSnapshot {
   booking                       Booking      @relation(fields: [bookingId], references: [id], onDelete: Restrict)
   productRevisionId             String
   scheduleTemplateId            String
-  sessionId                     String
+  sessionId                     String?
   productSnapshot               Json
   variantSnapshot               Json
   ratePlanSnapshot              Json

@@ -1,3 +1,4 @@
+import { guestEligibilityOf } from "../common/guest-eligibility";
 import { Injectable } from '@nestjs/common';
 import { BookingMode, Prisma } from '@prisma/client';
 
@@ -22,10 +23,12 @@ export class BookingSnapshotService {
       productRevisionId: revision.id,
       scheduleTemplateId: schedule.id,
       sessionId: session.id,
-      productSnapshot: { productId: plan.variant.product.id, productCode: plan.variant.product.productCode, productRevisionId: revision.id, versionNumber: revision.versionNumber, productName: revision.productName, type: revision.type, subType: revision.subType, subCategory: revision.subCategory, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, address: revision.address, travellerDetails: revision.travellerDetails, amendmentPolicy: revision.amendmentPolicy, ...(quote.qaOnlyTestFixture ? { qaOnlyTestFixture: true, insuranceDocumentStatus: 'UNVERIFIED_TEST_FIXTURE' } : {}) },
+      productSnapshot: { productId: plan.variant.product.id, productCode: plan.variant.product.productCode, productRevisionId: revision.id, versionNumber: revision.versionNumber, productName: revision.productName, type: revision.type, subType: revision.subType, subCategory: revision.subCategory, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, address: revision.address, travellerDetails: revision.travellerDetails, guestEligibility: guestEligibilityOf(revision.sourcePayload), amendmentPolicy: revision.amendmentPolicy, ...(quote.qaOnlyTestFixture ? { qaOnlyTestFixture: true, insuranceDocumentStatus: 'UNVERIFIED_TEST_FIXTURE' } : {}) },
       variantSnapshot: { variantId: variant.id, variantCode: variant.variantCode, version: variant.version, name: variant.name, description: variant.description, durationMinutes: variant.durationMinutes, privateShared: variant.privateShared, vehicleType: variant.vehicleType, pickupIncluded: variant.pickupIncluded, pickupType: variant.pickupType, pickupInput: variant.pickupInput, pickupTimings: variant.pickupTimings, dropoffIncluded: variant.dropoffIncluded, dropoffTimings: variant.dropoffTimings, mealIncluded: variant.mealIncluded, mealType: variant.mealType, inclusions: variant.inclusions, exclusions: variant.exclusions },
       ratePlanSnapshot: { ratePlanId: plan.id, ratePlanCode: plan.ratePlanCode, name: plan.name, validFrom: plan.validFrom, validTo: plan.validTo, cutOffMinutes: plan.cutOffMinutes, dateLevelCutoffTime: plan.dateLevelCutoffTime, bookingMode: booking.bookingMode },
-      sessionSnapshot: bookingSessionSnapshot(session),
+      sessionSnapshot: session.openDated
+        ? { ...bookingSessionSnapshot(session), serviceDate: null, openValidFrom: booking.openValidFrom, openValidTo: booking.openValidTo }
+        : bookingSessionSnapshot(session),
       travellerSummary: booking.paxBreakdown,
       capacityUnit: schedule.capacityUnit,
       capacityConsumption: booking.capacityConsumption,

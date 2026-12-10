@@ -1,3 +1,5 @@
+import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
+import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
 import {
   BadRequestException,
@@ -421,6 +423,13 @@ export class CatalogueService {
   /** Validate supplied/changed fields; incomplete drafts and unchanged legacy values remain supported. */
   private async normalizeEntry<T extends Record<string, any>>(input: T, previous?: Record<string, any>): Promise<T> {
     const dto = { ...input };
+    if (input.sourcePayload && Object.hasOwn(input.sourcePayload, 'guestEligibility')) {
+      try {
+        (dto as any).sourcePayload = { ...input.sourcePayload, guestEligibility: normaliseGuestEligibility(input.sourcePayload.guestEligibility) };
+      } catch (error) {
+        throw new BadRequestException((error as Error).message);
+      }
+    }
     const fields: Record<string, string> = { type: 'type', subType: 'sub_type', durationValue: 'duration_value', durationUnit: 'duration_unit', guideIncluded: 'guide_included', meetingModel: 'meeting_model', voucherCodeSource: 'voucher_code_source', voucherAcceptedAs: 'voucher_accepted_as' };
     const row: Record<string, unknown> = { type: input.type ?? previous?.type };
     for (const [field, column] of Object.entries(fields)) if (input[field] !== undefined && (!previous || input[field] !== previous[field])) row[column] = input[field];
@@ -947,6 +956,7 @@ export class CatalogueService {
           id: true,
           status: true,
           revisionId: true,
+          durationMinutes: true,
           ratePlans: {
             where: { status: "ACTIVE" },
             select: {
@@ -1133,6 +1143,19 @@ export class CatalogueService {
     };
   }
 
+  async listingPreviewPrice(user: AuthUser, productId: string, revisionId: string) {
+    await this.product(user, productId);
+    const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, productId }, select: { sourcePayload: true } });
+    if (!revision) throw new NotFoundException('Product revision not found');
+    const variants = await this.prisma.productVariant.findMany({
+      where: { productId, revisionId, status: { notIn: [VariantStatus.INACTIVE, VariantStatus.ARCHIVED] }, archivedAt: null },
+      include: { ratePlans: { where: { status: 'ACTIVE' }, include: { commercialVersions: {
+        where: { status: { in: ['DRAFT', 'ACTIVE'] } }, orderBy: { versionNumber: 'desc' }, take: 1, include: { travellerPrices: true },
+      } } } },
+    });
+    return this.commercial?.listingPrices(variants, guestEligibilityOf(revision.sourcePayload)?.minAge) ?? [];
+  }
+
   private async toListingItem(user: AuthUser, product: any) {
     const revisions = product.revisions || [];
     const published =
@@ -1173,8 +1196,9 @@ export class CatalogueService {
           (variant: any) => variant.revisionId === working.id,
         )
       : [];
-    const displayVariants =
-      working && workingVariants.length ? workingVariants : publishedVariants;
+    const displayVariants = (working && workingVariants.length ? workingVariants : publishedVariants)
+      .filter((variant: any) => variant.status !== VariantStatus.INACTIVE);
+    const durations = displayVariants.map((variant: any) => variant.durationMinutes).filter((duration: any) => Number.isInteger(duration) && duration > 0);
     // Amounts are comparable only within a currency. Keep each minimum paired
     // with the commercial version that supplied it, including draft versions.
     const minimumByCurrency = new Map<string, number>();
@@ -1183,7 +1207,7 @@ export class CatalogueService {
         const version = plan.commercialVersions?.[0];
         const currency = String(version?.currency || plan.currency || "INR").trim().toUpperCase() || "INR";
         for (const price of version?.travellerPrices || []) {
-          if (price.amount == null || String(price.amount).trim() === "") continue;
+          if (version?.supplierModel === "NET_RATE" || price.amount == null || String(price.amount).trim() === "") continue;
           const amount = Number(price.amount);
           if (!Number.isFinite(amount)) continue;
           const minimum = minimumByCurrency.get(currency);
@@ -1191,7 +1215,9 @@ export class CatalogueService {
         }
       }
     }
-    const startingPrices = [...minimumByCurrency]
+    const startingPrices = this.commercial
+      ? await this.commercial.listingPrices(displayVariants, guestEligibilityOf((working || display)?.sourcePayload)?.minAge)
+      : [...minimumByCurrency]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([currency, amount]) => ({ currency, amount }));
     const singlePrice = startingPrices.length === 1 ? startingPrices[0] : null;
@@ -1249,6 +1275,8 @@ export class CatalogueService {
       startingPrice: singlePrice?.amount ?? null,
       startingPriceCurrency: singlePrice?.currency ?? null,
       startingPrices,
+      minDurationMinutes: durations.length ? Math.min(...durations) : null,
+      maxDurationMinutes: durations.length ? Math.max(...durations) : null,
       bookability: readiness,
       distribution,
       quality: this.contentScore(display),
@@ -4747,6 +4775,25 @@ export class CatalogueService {
     return errors;
   }
 
+  private prepareActivitySlots(dto: ActivityPricesAvailabilityDto) {
+    const errors: string[] = [];
+    for (const option of dto.options ?? []) {
+      const availability = option.availability;
+      if (!availability) continue;
+      try {
+        if (availability.slotPattern) {
+          if (availability.operatingModel !== 'MULTIPLE_SLOTS') throw new Error('Interval generation requires timed slots.');
+          availability.slots = generateActivitySlots(availability.slotPattern);
+        }
+        if (availability.durationFromOption && availability.slots?.length) {
+          assertActivitySlots(availability.slots);
+          availability.slots = availability.slots.map(({ endTime, ...slot }) => slot);
+        }
+      } catch (error) { errors.push((error as Error).message); }
+    }
+    return errors;
+  }
+
   async previewActivityPricesAvailability(
     user: AuthUser,
     productId: string,
@@ -4759,12 +4806,14 @@ export class CatalogueService {
         status: { not: VariantStatus.ARCHIVED },
         archivedAt: null,
       },
-      select: { id: true, variantCode: true, name: true },
+      select: { id: true, variantCode: true, name: true, revision: { select: { sourcePayload: true } } },
     });
+    const slotErrors = this.prepareActivitySlots(dto);
     const errors = this.activityPriceInput(
       dto,
       new Map(variants.map((variant) => [variant.id, variant.name])),
     );
+    errors.push(...slotErrors);
     const allowed = new Set(variants.map((variant) => variant.id));
     for (const option of dto.options || [])
       if (!allowed.has(option.variantId))
@@ -4817,7 +4866,7 @@ export class CatalogueService {
         (plan.sourcePayload?.createdFromActivityEditor || plan.ratePlanCode?.startsWith('ACTIVITY-')))
         || (plans.length === 1 && !isProtectedLegacyRatePlan(plans[0]) ? plans[0] : undefined);
       try {
-        for (const segment of activityPricePatchSegments(plan?.commercialVersions || [], plan || {}, option)) {
+        for (const segment of activityPricePatchSegments(plan?.commercialVersions || [], plan || {}, option, (guestEligibilityOf(variants.find(variant => variant.id === option.variantId)?.revision?.sourcePayload)?.minAge ?? 0) >= 3)) {
           resolvedOptions.push(segment.option);
           errors.push(...this.activityPriceInput({ ...dto, options: [{ ...segment.option, ratePlanId: undefined }] }, new Map(variants.map(variant => [variant.id, variant.name]))));
         }
@@ -5086,6 +5135,8 @@ export class CatalogueService {
     bulk?: BulkRateApplyContext,
   ) {
     const product = await this.product(user, productId);
+    const errorsInSlots = this.prepareActivitySlots(dto);
+    if (errorsInSlots.length) throw new BadRequestException(errorsInSlots);
     const tenantId = product.tenantId;
     // Platform admins may edit vendor activities from the admin wizard. The
     // schedule service intentionally requires tenant scoping, so retain the
@@ -5104,8 +5155,9 @@ export class CatalogueService {
         status: { not: VariantStatus.ARCHIVED },
         archivedAt: null,
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, revision: { select: { sourcePayload: true } } },
     });
+    const excludedInfants = new Set(validationVariants.filter(variant => (guestEligibilityOf(variant.revision?.sourcePayload)?.minAge ?? 0) >= 3).map(variant => variant.id));
     const errors = this.activityPriceInput(
       dto,
       new Map(validationVariants.map((variant) => [variant.id, variant.name])),
@@ -5316,6 +5368,7 @@ export class CatalogueService {
           }));
           // Prisma's subsequent plan update returns scalar fields only. Keep
           // the locked rule snapshot for validation inside this transaction.
+          const excludeInfants = !bulk && excludedInfants.has(option.variantId);
           const enabledTravellerRules = plan?.travellerRules || [];
           const previousCancellationRules = (plan?.cancellationRules || []).map(
             (rule: any) => ({
@@ -5425,10 +5478,13 @@ export class CatalogueService {
             if (!bulk && option.updateMode !== 'PATCH') await tx.travellerRule.deleteMany({
               where: { ratePlanId: plan.id },
             });
+            if (excludeInfants && option.updateMode === 'PATCH') await tx.travellerRule.deleteMany({
+              where: { ratePlanId: plan.id, type: TravellerType.INFANT },
+            });
             if (!bulk && travellerRules.length)
               await tx.travellerRule.createMany({
                 ...(option.updateMode === 'PATCH' ? { skipDuplicates: true } : {}),
-                data: travellerRules.map((rule) => ({
+                data: travellerRules.filter(rule => !excludeInfants || rule.type !== TravellerType.INFANT).map((rule) => ({
                   ...rule,
                   ratePlanId: plan.id,
                 })),
@@ -5576,7 +5632,7 @@ export class CatalogueService {
             }
           } else if (option.updateMode === 'PATCH') {
             desired = history;
-            for (const segment of activityPricePatchSegments(editableVersions, { ...plan, travellerRules: enabledTravellerRules }, option)) {
+            for (const segment of activityPricePatchSegments(editableVersions, { ...plan, travellerRules: enabledTravellerRules }, option, excludeInfants)) {
               const value = segment.option, saved = segment.version;
               const errors = this.activityPriceInput({ ...dto, options: [{ ...value, ratePlanId: undefined }] });
               if (errors.length) throw new BadRequestException({ code: 'ACTIVITY_PRICES_INVALID', message: 'Fix the highlighted prices and availability fields.', details: errors });
@@ -5779,6 +5835,7 @@ export class CatalogueService {
             const capacitySourcePayload = {
               createdFromActivityEditor: true,
               capacityScope,
+              ...(availability.durationFromOption ? { slotPattern: availability.slotPattern ?? null } : {}),
               capacitySemantics:
                 capacityScope === "RESOURCE_POOL"
                   ? "Capacity is a resource/vehicle pool; passenger limits are enforced per resource."
@@ -5861,6 +5918,11 @@ export class CatalogueService {
                 where: { id: schedule.id },
                 data: { ...scheduleData, version: { increment: 1 } },
               });
+              if (availability.durationFromOption && availability.slots?.length) {
+                await tx.scheduleSlotTemplate.updateMany({ where: { scheduleTemplateId: schedule.id,
+                  slotCode: { notIn: availability.slots.map((slot: any) => slot.slotCode.trim()) }, archivedAt: null },
+                  data: { active: false, archivedAt: new Date() } });
+              }
               if (availability.slots?.length && tx.scheduleSlotTemplate) {
                 for (const [index, slot] of availability.slots.entries())
                   await tx.scheduleSlotTemplate.upsert({

@@ -1,12 +1,15 @@
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, ValidateNested } from 'class-validator';
 
 export class BookingTravellerDetailDto {
   @IsEnum(TravellerType) travellerType!: TravellerType;
   @Type(() => Number) @IsInt() @Min(1) quantity = 1;
   @IsOptional() @IsString() fullName?: string;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) age?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(130) age?: number;
+  @IsOptional() @IsNumber() @Min(0.1) @Max(500) weightKg?: number;
+  @IsOptional() @IsNumber() @Min(1) @Max(300) heightCm?: number;
+  @IsOptional() @IsBoolean() canSwim?: boolean;
   @IsOptional() @IsEmail() email?: string;
   @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsBoolean() isLead?: boolean;
@@ -15,7 +18,9 @@ export class BookingTravellerDetailDto {
 
 export class BookingPreviewDto {
   @IsString() ratePlanId!: string;
-  @IsString() sessionId!: string;
+  @IsOptional() @IsString() sessionId?: string;
+  @IsOptional() @IsBoolean() openDated?: boolean;
+  @IsOptional() @IsBoolean() guestRestrictionsAcknowledged?: boolean;
   @IsOptional() @IsString() experienceMasterId?: string;
   @IsOptional() @IsUUID('4') searchAttemptId?: string;
   @IsArray() @ValidateNested({ each: true }) @Type(() => BookingTravellerDetailDto) travellers!: BookingTravellerDetailDto[];

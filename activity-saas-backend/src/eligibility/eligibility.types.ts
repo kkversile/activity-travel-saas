@@ -4,7 +4,8 @@ export type TravellerRequest = { travellerType: TravellerType; quantity: number 
 export type EligibilityInput = {
   agentTenantId?: string;
   ratePlanId: string;
-  sessionId: string;
+  sessionId?: string;
+  openDated?: boolean;
   travellers: TravellerRequest[];
   units?: number;
   channelCode?: string;
@@ -29,11 +30,12 @@ export type EligibilityResult = {
   productId?: string;
   variantId?: string;
   ratePlanId: string;
-  sessionId: string;
+  sessionId?: string;
   qaOnlyTestFixture?: boolean;
 };
 
 export const REASON_MESSAGES: Record<string, string> = {
+  INFANT_NOT_ELIGIBLE: 'Infant tickets are unavailable because of the minimum guest age.',
   AGENT_PROFILE_MISSING: 'The agent has no governance profile.',
   AGENT_NOT_APPROVED: 'The agent profile is not approved for marketplace access.',
   AGENT_SUSPENDED: 'The agent profile is suspended.',

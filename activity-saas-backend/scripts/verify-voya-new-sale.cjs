@@ -26,7 +26,7 @@ async function main() {
   const revisions = () => db.productRevision.findMany({where:{productId},orderBy:{versionNumber:'desc'}});
   let [rev] = await revisions();
   assert(rev.productName.startsWith('QA · Munnar garden walk '),'Only the browser QA fixture may be reviewed');
-  if (rev.versionNumber === 1 && rev.status === 'UNDER_REVIEW') await req(admin,'/admin/product-revisions/'+rev.id+'/reject',{reason:'Add the meeting gate to the short description.'});
+  if (process.env.VOYA_NEW_REVIEW_APPROVE_FIRST !== 'true' && rev.versionNumber === 1 && rev.status === 'UNDER_REVIEW') await req(admin,'/admin/product-revisions/'+rev.id+'/reject',{reason:'Add the meeting gate to the short description.'});
   [rev] = await revisions();
   if (rev.status === 'REJECTED') {
     await vendorReq('/products/'+productId+'/revisions',{sourceRevisionId:rev.id});
@@ -72,7 +72,7 @@ async function main() {
     const attempt = 'voya-new-qa-'+productId+(name ? '-'+name : '');
     const existing = await db.booking.findFirst({where:{idempotencyKey:attempt}});
     if (existing) return existing;
-    const dto = {ratePlanId:plan.id,sessionId:bookingSession.id,travellers:[{travellerType:'ADULT',quantity:1}],travellerDetails:[{travellerType:'ADULT',quantity:1,fullName:'QA guest',isLead:true}],bookingAnswers:{lead_name:'QA guest',mobile:'+919000000001',pickup_hotel:'Main gate'}};
+    const dto = {ratePlanId:plan.id,sessionId:bookingSession.id,travellers:[{travellerType:'ADULT',quantity:1}],travellerDetails:[{travellerType:'ADULT',quantity:1,fullName:'QA guest',age:30,isLead:true}],bookingAnswers:{lead_name:'QA guest',mobile:'+919000000001',pickup_hotel:'Main gate'}};
     const preview = await req(agent,'/agent/bookings/preview',dto);
     assert(preview.eligible,JSON.stringify(preview.gates.filter(g=>g.status==='FAIL')));
     if (expectedModel === 'COMMISSIONABLE') assert.equal(Number(preview.price.finalAmount),850);

@@ -1,3 +1,4 @@
+import { openDatedValidity } from "../bookings/open-dated";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, Prisma, TenantKind } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
@@ -193,23 +194,62 @@ export class CommercialService {
     return selected;
   }
 
+  async listingPrices(variants: Array<{ id: string; ratePlans?: any[] }>, minimumAge = 0) {
+    const candidates = variants.flatMap(variant => (variant.ratePlans ?? []).flatMap(plan =>
+      (plan.commercialVersions ?? []).map((version: any) => ({ plan, version }))));
+    const now = new Date();
+    const prices = await Promise.all(candidates.map(async ({ plan, version }) => {
+      const currency = String(version.currency || plan.currency || 'INR').toUpperCase();
+      const people = (version.travellerPrices ?? []).filter((price: any) => price.amount != null &&
+        (minimumAge < 3 || price.travellerType !== 'INFANT'));
+      const raw = version.pricingUnit === 'PER_PERSON' || version.pricingUnit == null
+        ? people.map((price: any) => Number(price.amount))
+        : version.supplierBaseAmount != null ? [Number(version.supplierBaseAmount)] : [];
+      if (!raw.length) return null;
+      if (version.supplierModel !== 'NET_RATE') return { currency, amount: Math.min(...raw) };
+      const serviceDate = new Date(Math.max(now.getTime(), new Date(version.effectiveFrom).getTime()));
+      if (!Number.isFinite(serviceDate.getTime())) return null;
+      let rules;
+      try {
+        rules = (await this.resolveRules({ ratePlanId: plan.id, serviceDate: serviceDate.toISOString(), channel: 'VOYA_AGENT' } as QuoteDto))
+          .filter(item => item.rule.kind === 'VOYA_REVENUE');
+      } catch (error) {
+        if (error instanceof ConflictException) return null;
+        throw error;
+      }
+      if (!rules.length) return null;
+      const listingVersion = { ...version, sourcePayload: {}, ratePeriods: [] };
+      const selections = version.pricingUnit === 'PER_PERSON'
+        ? people.map((price: any) => [{ travellerType: price.travellerType, quantity: 1 }]) : [[]];
+      const amounts = selections.map((travellers: any) => this.calculator.calculate({
+        ratePlanId: plan.id, serviceDate, units: 1, travellers, agentFacingRequired: false,
+      }, listingVersion, rules).agentFacingAmount);
+      return { currency, amount: Math.min(...amounts.map(Number)) };
+    }));
+    const minima = new Map<string, number>();
+    for (const price of prices) if (price && Number.isFinite(price.amount))
+      minima.set(price.currency, Math.min(minima.get(price.currency) ?? Infinity, price.amount));
+    return Array.from(minima, ([currency, amount]) => ({ currency, amount }))
+      .sort((left, right) => left.currency.localeCompare(right.currency));
+  }
+
   /** Trusted server-side calculation seam for marketplace and Phase 6.
    * The caller has already established the agent context; this method never
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; visitorCategory?: 'INDIAN' | 'FOREIGN'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; visitorCategory?: 'INDIAN' | 'FOREIGN'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
     const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
     if (!plan) throw new NotFoundException('Rate plan not found');
     const versions = await client.ratePlanCommercialVersion.findMany({ where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect });
-    const applicableVersions = versions.filter((version: any) => { const payload = version.sourcePayload as any; const dayCode = localDayCode(input.serviceDate, payload?.pricingTimezone); const pricingDays: string[] = Array.isArray(payload?.pricingDays) ? payload.pricingDays : []; const pricingSlots: string[] = Array.isArray(payload?.pricingSlotCodes) ? payload.pricingSlotCodes : []; return (!pricingDays.length || pricingDays.includes(dayCode)) && (!pricingSlots.length || (input.slotCode && pricingSlots.includes(input.slotCode))); });
+    const applicableVersions = versions.filter((version: any) => { const payload = version.sourcePayload as any; if (input.openDated ? openDatedValidity(payload) == null : input.openDated === false && payload?.availabilityBookingType === "OPEN") return false; if (input.openDated) return true; const dayCode = localDayCode(input.serviceDate, payload?.pricingTimezone); const pricingDays: string[] = Array.isArray(payload?.pricingDays) ? payload.pricingDays : []; const pricingSlots: string[] = Array.isArray(payload?.pricingSlotCodes) ? payload.pricingSlotCodes : []; return (!pricingDays.length || pricingDays.includes(dayCode)) && (!pricingSlots.length || (input.slotCode && pricingSlots.includes(input.slotCode))); });
     const specificity = (version: any) => { const payload = version.sourcePayload as any; return (Array.isArray(payload?.pricingSlotCodes) && payload.pricingSlotCodes.length ? 2 : 0) + (Array.isArray(payload?.pricingDays) && payload.pricingDays.length && payload.pricingDays.length < 7 ? 1 : 0); };
     const maxSpecificity = applicableVersions.length ? Math.max(...applicableVersions.map(specificity)) : 0;
     const selectedVersions = applicableVersions.filter((version: any) => specificity(version) === maxSpecificity);
     let version: any = null;
     let ambiguousVersion = false;
     try { version = selectEffectiveVersion(selectedVersions as any, input.serviceDate); } catch { ambiguousVersion = true; }
-    if (this.specialTerms && version) version = await this.specialTerms.versionForDate(client, plan, version, input.serviceDate);
+    if (!input.openDated && this.specialTerms && version) version = await this.specialTerms.versionForDate(client, plan, version, input.serviceDate);
     let rules = await this.resolveRules({ ...input, serviceDate: input.serviceDate.toISOString() } as QuoteDto, client);
     const qaOverride = await getQaOnlyEligibilityOverride(client, plan.variant.productId, input.agentTenantId, new Date(), plan.id);
     if (qaOverride && input.channel === 'VOYA_AGENT') {
@@ -221,6 +261,7 @@ export class CommercialService {
     await this.appendVendorPromotion(rules, plan.variant.productId, input, client);
     const result = this.calculator.calculate(input, version, rules);
     this.attachSpecialTerms(result, version);
+    if (input.openDated) Object.assign(result, { openDatedValidityDays: openDatedValidity(version?.sourcePayload) });
     if (qaOverride && input.channel === 'VOYA_AGENT') (result as any).qaOnlyTestFixture = true;
     if (ambiguousVersion && !result.reasonCodes.includes('AMBIGUOUS_RULE')) { result.reasonCodes.push('AMBIGUOUS_RULE'); result.ready = false; }
     const availabilityPayload = version?.sourcePayload as any;
@@ -276,6 +317,7 @@ export class CommercialService {
 
   projectForAgent(result: any) {
     return {
+      ...(result.openDatedValidityDays ? { openDatedValidityDays: result.openDatedValidityDays } : {}),
       currency: result.currency,
       pricingUnit: result.pricingUnit,
       bookingMode: result.bookingMode,

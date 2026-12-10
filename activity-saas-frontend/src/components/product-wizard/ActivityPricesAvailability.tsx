@@ -1,3 +1,4 @@
+import { assertActivitySlots, defaultSlotPattern, generateActivitySlots, slotTime, type SlotPattern } from "../../../../activity-saas-backend/src/common/activity-slots";
 import ActivityRefundEditor, { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { AgreementPricing } from './AgreementPricing';
 import OptionSpecialTerms from './OptionSpecialTerms';
@@ -297,6 +298,7 @@ export default function ActivityPricesAvailability({
   section = "pricing",
 }: WizardStepProps & { section?: EditorSection }) {
   const variants = snapshot.variants;
+  const infantsExcluded = singleProduct && Number(revisionForm.guestEligibility?.minAge ?? 0) >= 3;
   const readOnlyRevision = Boolean(viewOnly || (snapshot.revision && snapshot.revision.status !== "DRAFT"));
   const [rows, setRows] = useState<PriceRow[]>(() => variants.map(emptyRow));
   const rowChanges = useRef<Record<string, Set<PriceRowChange>>>({});
@@ -331,6 +333,7 @@ export default function ActivityPricesAvailability({
   const [slots, setSlots] = useState<SlotRow[]>([
     { slotCode: "10:00", startTime: "10:00", endTime: "12:00" },
   ]);
+  const [slotPattern, setSlotPattern] = useState<SlotPattern | null>(null);
   const [includeAvailability, setIncludeAvailability] = useState(false);
   const [availabilityTouched, setAvailabilityTouched] = useState(false);
   const [bookingMode, setBookingMode] = useState("INSTANT");
@@ -687,7 +690,7 @@ export default function ActivityPricesAvailability({
     if (row.minPax && row.maxPax && Number(row.maxPax) < Number(row.minPax))
       return "Maximum travellers must be at least the minimum.";
     if (row.pricingUnit === "PER_PERSON") {
-      for (const price of row.additionalTravellerPrices) {
+      for (const price of row.additionalTravellerPrices.filter(price => !infantsExcluded || price.travellerType !== "INFANT")) {
         const error = moneyError(price.amount, `the ${price.travellerType.toLowerCase()} price (enter 0 for free admission)`, true);
         if (error) return error;
       }
@@ -727,6 +730,11 @@ export default function ActivityPricesAvailability({
     const errors = [...optionErrors, section !== "policies" ? dateError : "", confirmationSlaError].filter(
       Boolean,
     ) as string[];
+    if (includeAvailability && bookingType === "OPEN" && (!Number.isInteger(Number(openDatedValidityDays)) || Number(openDatedValidityDays) < 1 || Number(openDatedValidityDays) > 365)) errors.push("Ticket validity must be between 1 and 365 days.");
+    if (singleProduct && includeAvailability && timed) {
+      try { assertActivitySlots(slotPattern ? generateActivitySlots(slotPattern) : slots); }
+      catch (error) { errors.push((error as Error).message); }
+    }
     if (includeAvailability && !timed && !dateLevelCutoffTime) errors.push("Choose a local cutoff reference time.");
     if (singleProduct && isPricing && (!agreement || (agreement.model === "COMMISSIONABLE" && agreement.commissionPercent == null)))
       errors.push("Ask your account manager to configure your pricing agreement.");
@@ -1026,6 +1034,7 @@ export default function ActivityPricesAvailability({
                 ? "WEEKENDS"
                 : "CUSTOM",
           );
+          setSlotPattern(schedule.sourcePayload?.slotPattern ?? null);
           setSlots(
             schedule.slotTemplates?.length
               ? schedule.slotTemplates.map((slot: any) => ({
@@ -1087,7 +1096,7 @@ export default function ActivityPricesAvailability({
             row.adult && { travellerType: "ADULT", amount: row.adult },
             row.child && { travellerType: "CHILD", amount: row.child },
             row.senior && { travellerType: "SENIOR", amount: row.senior },
-            ...row.additionalTravellerPrices,
+            ...row.additionalTravellerPrices.filter(price => !infantsExcluded || price.travellerType !== "INFANT"),
           ].filter(Boolean)
         : [];
     const visitorPrices = visitorPricing && row.pricingUnit === "PER_PERSON"
@@ -1141,11 +1150,13 @@ export default function ActivityPricesAvailability({
             updateCapacity: alsoUpdateCapacity,
             ...(capacity ? { defaultCapacity: Number(capacity) } : {}),
             ...(selectedSlots.length ? { slotCodes: selectedSlots } : {}),
+            ...(singleProduct && timed ? { durationFromOption: true, ...(slotPattern ? { slotPattern } : {}) } : {}),
             slots: timed
               ? slots
                   .filter((slot) => slot.startTime)
                   .map((slot) => ({
                     ...slot,
+                    ...(singleProduct ? { endTime: undefined } : {}),
                     slotCode: slot.slotCode || slot.startTime,
                   }))
               : [],
@@ -1214,12 +1225,17 @@ export default function ActivityPricesAvailability({
       if (prices.some(([, key]) => row[key] !== "")) patch.travellerPrices = prices.filter(([, key]) => row[key] !== "").map(([travellerType, key]) => ({ travellerType, amount: row[key] }));
       if (prices.some(([, key]) => row[key] === "")) patch.removeTravellerTypes = prices.filter(([, key]) => row[key] === "").map(([type]) => type);
       const additional = row.additionalTravellerPrices.filter(price => allPrices || changed.has(`traveller:${price.travellerType}`));
-      if (additional.length) patch.travellerPrices = [...(patch.travellerPrices || []), ...additional];
+      const eligiblePrices = additional.filter(price => !infantsExcluded || price.travellerType !== "INFANT");
+      if (eligiblePrices.length) patch.travellerPrices = [...(patch.travellerPrices || []), ...eligiblePrices];
+      if (infantsExcluded && row.enabledTravellerTypes.includes("INFANT")) {
+        patch.removeTravellerTypes = [...(patch.removeTravellerTypes || []), "INFANT"];
+        patch.removeVisitorTypes = [...(patch.removeVisitorTypes || []), "INFANT"];
+      }
       if (visitorPricing) {
         const visitors = types.filter(([, , key]) => allPrices || sharedChanges.current.has("visitorPricing") || changed.has(key));
         const pairs = visitors.filter(([, key, foreign]) => row[key] !== "" && row[foreign] !== "");
         if (pairs.length) patch.visitorPrices = pairs.map(([travellerType, key, foreign]) => ({ travellerType, indian: row[key], foreign: row[foreign] }));
-        if (visitors.length !== pairs.length) patch.removeVisitorTypes = visitors.filter(item => !pairs.includes(item)).map(([type]) => type);
+        if (visitors.length !== pairs.length) patch.removeVisitorTypes = [...(patch.removeVisitorTypes || []), ...visitors.filter(item => !pairs.includes(item)).map(([type]) => type)];
       }
     } else if (allPrices) {
       patch.supplierBaseAmount = row.base;
@@ -1834,7 +1850,7 @@ export default function ActivityPricesAvailability({
                         disabled={locked || row.pricingUnit !== "PER_PERSON"}
                       />
                     </Field>
-                    {row.pricingUnit === "PER_PERSON" && row.additionalTravellerPrices.map(price => {
+                    {row.pricingUnit === "PER_PERSON" && row.additionalTravellerPrices.filter(price => !infantsExcluded || price.travellerType !== "INFANT").map(price => {
                       const label = price.travellerType.charAt(0) + price.travellerType.slice(1).toLowerCase();
                       const error = selectedVariantIds.includes(row.variantId) ? moneyError(price.amount, `the ${label.toLowerCase()} price (enter 0 for free admission)`, true) : "";
                       return <Field key={price.travellerType} label={`${label} price`} error={error || undefined}>
@@ -2073,7 +2089,7 @@ export default function ActivityPricesAvailability({
               ["SLOT", "Date + time slot", "Tours, shows, timed entry"],
               ["DATE", "Date only", "Theme parks, day passes"],
               ["OPEN", "Open-dated", "Valid N days from purchase"],
-            ] as const).map(([value, label, description]) => <button type="button" key={value} className={`option-pricing-mode-card ${bookingType === value ? "selected" : ""}`} onClick={() => { setBookingType(value); setOperatingModel(value === "SLOT" ? "MULTIPLE_SLOTS" : value === "DATE" ? "DATE_CAPACITY" : "ALL_DAY"); setIncludeAvailability(true); setAvailabilityTouched(true); dirty("availabilityBookingType"); }} disabled={locked}><b>{label}</b><span>{description}</span></button>)}
+            ] as const).map(([value, label, description]) => <button type="button" key={value} className={`option-pricing-mode-card ${bookingType === value ? "selected" : ""}`} onClick={() => { setBookingType(value); setOperatingModel(value === "SLOT" ? "MULTIPLE_SLOTS" : value === "DATE" ? "DATE_CAPACITY" : "ALL_DAY"); setIncludeAvailability(true); setAvailabilityTouched(true); dirty("availabilityBookingType", "openDatedValidityDays"); }} disabled={locked}><b>{label}</b><span>{description}</span></button>)}
           </div>
         </div>
         <div className="experience-form-grid three">
@@ -2139,7 +2155,7 @@ export default function ActivityPricesAvailability({
             />
           </Field>
         </div>
-        {bookingType === "OPEN" && <Field label="Valid days from purchase"><input type="number" min="1" value={openDatedValidityDays} onChange={(e) => { setOpenDatedValidityDays(e.target.value); setAvailabilityTouched(true); dirty("openDatedValidityDays"); }} disabled={locked} /></Field>}
+        {bookingType === "OPEN" && <Field label="Valid days from purchase"><input type="number" min="1" max="365" value={openDatedValidityDays} onChange={(e) => { setOpenDatedValidityDays(e.target.value); setAvailabilityTouched(true); dirty("openDatedValidityDays"); }} disabled={locked} /></Field>}
         <p className="experience-help">
           People and booking capacity use one InventoryState per session shared
           across Adult/Child/Senior. Resources / vehicles use the resource pool
@@ -2218,6 +2234,22 @@ export default function ActivityPricesAvailability({
                 ))}
               </div>
             )}
+            {singleProduct && <div className="experience-form-grid three">
+              <Field label="Create time slots"><select value={slotPattern ? "interval" : "manual"} disabled={locked} onChange={event => {
+                setSlotPattern(event.target.value === "interval" ? defaultSlotPattern : null);
+                setAvailabilityTouched(true); dirty();
+              }}><option value="manual">Manual start times</option><option value="interval">Every X minutes</option></select></Field>
+              {slotPattern && <>
+                <Field label="First start"><input type="time" value={slotPattern.from} disabled={locked} onChange={event => { setSlotPattern({ ...slotPattern, from: event.target.value }); setAvailabilityTouched(true); dirty(); }} /></Field>
+                <Field label="Last start"><input type="time" value={slotPattern.to} disabled={locked} onChange={event => { setSlotPattern({ ...slotPattern, to: event.target.value }); setAvailabilityTouched(true); dirty(); }} /></Field>
+                <Field label="Interval in minutes"><input type="number" min="5" max="240" value={slotPattern.interval || ""} disabled={locked} onChange={event => { setSlotPattern({ ...slotPattern, interval: Number(event.target.value) }); setAvailabilityTouched(true); dirty(); }} /></Field>
+                <button type="button" className="btn small" disabled={locked} onClick={() => {
+                  try { setSlots(generateActivitySlots(slotPattern).map(slot => ({ ...slot, endTime: "" }))); }
+                  catch (error) { onError((error as Error).message); }
+                }}>Preview generated slots</button>
+              </>}
+              <small>Each option’s duration sets the end time automatically.</small>
+            </div>}
             {slots.map((slot, index) => (
               <div
                 className="activity-slot-row"
@@ -2231,10 +2263,10 @@ export default function ActivityPricesAvailability({
                       setAvailabilityTouched(true);
                       updateSlot(index, "startTime", e.target.value);
                     }}
-                    disabled={locked}
+                    disabled={locked || !!slotPattern}
                   />
                 </Field>
-                <Field label="End time">
+                {!singleProduct && <Field label="End time">
                   <input
                     type="time"
                     value={slot.endTime}
@@ -2244,8 +2276,8 @@ export default function ActivityPricesAvailability({
                     }}
                     disabled={locked}
                   />
-                </Field>
-                {!locked && (
+                </Field>}
+                {!locked && !slotPattern && (
                   <button
                     type="button"
                     className="btn small"
@@ -2261,19 +2293,20 @@ export default function ActivityPricesAvailability({
                 )}
               </div>
             ))}
-            {!locked && (
+            {!locked && !slotPattern && (
               <button
                 type="button"
                 className="btn small"
+                disabled={singleProduct && slots.length >= 60}
                 onClick={() => {
-                  const n = slots.length + 10;
+                  const nextTime = Array.from({ length: 1440 }, (_, index) => slotTime((600 + index * 30 + Math.floor(index / 48)) % 1440)).find(time => !slots.some(slot => slot.startTime === time)) || "";
                   setAvailabilityTouched(true);
                   setSlots((old) => [
                     ...old,
                     {
-                      slotCode: `${String(n).padStart(2, "0")}:00`,
-                      startTime: `${String(n).padStart(2, "0")}:00`,
-                      endTime: `${String(n + 2).padStart(2, "0")}:00`,
+                      slotCode: nextTime,
+                      startTime: nextTime,
+                      endTime: "",
                     },
                   ]);
                   dirty();

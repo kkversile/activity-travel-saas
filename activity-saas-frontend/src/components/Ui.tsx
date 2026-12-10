@@ -20,4 +20,9 @@ export const money = (value: number | string, currency = 'INR') => {
     throw error;
   }
 };
+export function bookingVisitLabel(booking: { serviceDate?: string | Date | null; openValidFrom?: string; openValidTo?: string }) {
+  if (!booking.serviceDate && booking.openValidFrom && booking.openValidTo)
+    return 'Valid ' + shortDate(booking.openValidFrom) + ' – ' + shortDate(booking.openValidTo);
+  return booking.serviceDate ? shortDate(booking.serviceDate) : '—';
+}
 export const shortDate = (value: string | Date) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(value));

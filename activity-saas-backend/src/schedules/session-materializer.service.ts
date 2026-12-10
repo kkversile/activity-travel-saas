@@ -1,3 +1,4 @@
+import { slotTime, timeMinutes } from "../common/activity-slots";
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { OperatingModel, SessionStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -21,8 +22,15 @@ export class SessionMaterializerService {
         const timed = schedule.operatingModel === OperatingModel.FIXED_SLOT || schedule.operatingModel === OperatingModel.MULTIPLE_SLOTS; const slots = timed ? schedule.slotTemplates : [null];
         for (const slot of slots) {
           const exception = exceptionMap.get(`${dateKey(cursor)}|${slot?.id ?? '*'}`) ?? exceptionMap.get(`${dateKey(cursor)}|*`); const localStartTime = slot?.startTime ?? null; let localEndTime = slot?.endTime ?? null;
-          if (localStartTime && !localEndTime && schedule.variant.durationMinutes != null) { const minutes = Number(localStartTime.slice(0, 2)) * 60 + Number(localStartTime.slice(3)) + schedule.variant.durationMinutes; localEndTime = `${String(Math.floor((minutes % 1440) / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`; }
-          const startsAt = localStartTime ? zonedTimeToUtc(cursor, localStartTime, schedule.timezone) : null; let endsAt = localEndTime ? zonedTimeToUtc(cursor, localEndTime, schedule.timezone) : null; if (startsAt && endsAt && endsAt <= startsAt) endsAt = new Date(endsAt.getTime() + 86400000); if (localStartTime && !endsAt) throw new ConflictException('SESSION_DURATION_MISSING');
+          let endDay = cursor;
+          if (localStartTime && !localEndTime && schedule.variant.durationMinutes != null) {
+            const minutes = timeMinutes(localStartTime) + schedule.variant.durationMinutes;
+            localEndTime = slotTime(minutes);
+            endDay = addDays(cursor, Math.floor(minutes / 1440));
+          } else if (localStartTime && localEndTime && localEndTime <= localStartTime) {
+            endDay = addDays(cursor, 1);
+          }
+          const startsAt = localStartTime ? zonedTimeToUtc(cursor, localStartTime, schedule.timezone) : null; const endsAt = localEndTime ? zonedTimeToUtc(endDay, localEndTime, schedule.timezone) : null; if (localStartTime && !endsAt) throw new ConflictException('SESSION_DURATION_MISSING');
           const sessionKey = slot?.slotCode ?? 'DATE'; const existing = await tx.serviceSession.findUnique({ where: { scheduleTemplateId_serviceDate_sessionKey: { scheduleTemplateId, serviceDate: cursor, sessionKey } }, include: { inventoryState: true } }); const desired = (exception?.type as SessionStatus | undefined) ?? SessionStatus.OPEN;
           if (existing?.status === SessionStatus.ARCHIVED) { sessionIds.push(existing.id); continue; }
           if (existing) {

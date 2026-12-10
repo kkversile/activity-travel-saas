@@ -1,3 +1,4 @@
+import GuestEligibilityFields from "./GuestEligibilityFields";
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { useEffect, useRef, useState } from 'react';
 import { API_BASE, api } from '../../api';
@@ -29,6 +30,7 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, fieldE
         {listField(form.thingsToKnow, (v) => set('thingsToKnow', v), 'Things to know before the activity', locked, 'Dress code, fitness level, what to carry, weather impact.')}
         <Field label="Accessibility"><div className="experience-chip-list">{accessibilityOptions.map((option) => <button type="button" key={option} className={`experience-chip ${accessibility.has(option) ? 'active' : ''}`} onClick={() => toggleAccessibility(option)} disabled={locked}>{option}</button>)}</div></Field>
       </div>
+      {singleProduct && <GuestEligibilityFields value={form.guestEligibility} onChange={value => set("guestEligibility", value)} locked={locked} error={fieldErrors?.guestEligibility} />}
       <section className="experience-itinerary-toggle"><Field label="Does this activity follow an itinerary?"><div className="experience-segmented"><button type="button" className={form.followItinerary ? 'active' : ''} onClick={() => set('followItinerary', true)} disabled={locked}>Yes, multiple stops</button><button type="button" className={!form.followItinerary ? 'active' : ''} onClick={() => set('followItinerary', false)} disabled={locked}>No, single location</button></div><small>Choose No for park tickets, monuments or single-spot activities. The stops section is then hidden.</small></Field></section>
       {revision && form.followItinerary && <ItinerarySection revisionId={revision.id} locked={locked} singleProduct={singleProduct} adminContext={adminContext} onRefresh={onRefresh} onError={onError} onRegisterContentSave={onRegisterContentSave} onContentDirty={onContentDirty} />}
       <details open className="advanced-details experience-advanced-content">

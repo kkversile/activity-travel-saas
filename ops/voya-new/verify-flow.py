@@ -12,6 +12,7 @@ base = os.environ.get("VOYA_NEW_URL", "http://127.0.0.1:3307/voya-new").rstrip("
 assert base in ("http://127.0.0.1:3307/voya-new", "https://demo.dhisoft.in/voya-new")
 password = os.environ["VOYA_NEW_VENDOR_PASSWORD"]
 title = "QA · Munnar garden walk " + str(int(time.time()))
+availability_mode = os.environ.get("VOYA_NEW_TEST_AVAILABILITY", "Date only")
 labels = ["Basics", "Details & photos", "Options & pricing", "Availability & policies", "Review & submit"]
 
 def test(page):
@@ -57,6 +58,13 @@ def test(page):
     page.get_by_role("button", name="No, single location", exact=True).click()
     for name, value in [("Short summary", "A guided walk through the tea garden."), ("Highlights", "Tea terraces, Garden paths, Hill views"), ("What's included", "Guide"), ("What's not included", "Meals"), ("Pickup / meeting point", "Garden main gate"), ("Full description", "Follow the garden paths with a guide and visit three tea terraces. The guide explains how tea is grown, picked and prepared before you return to the gate.")]:
         field(name).fill(value)
+    if os.environ.get("VOYA_NEW_TEST_ELIGIBILITY"):
+        page.get_by_role("button", name=re.compile("Add age & health limits")).click()
+        for label, value in [("Minimum age", "8"), ("Maximum age", "70"), ("Minimum weight", "20"), ("Maximum weight", "110"), ("Minimum height", "110")]:
+            field(label).fill(value)
+        field("Fitness level").select_option("Moderate")
+        page.get_by_label("Guests must know how to swim").check()
+        page.get_by_role("button", name="Pregnancy", exact=True).click()
     field("Latitude").fill("10.0889")
     field("Longitude").fill("77.0595")
     page.get_by_role("button",name="Confirm meeting pin",exact=True).click()
@@ -73,13 +81,25 @@ def test(page):
     active(labels[2])
     expect(field("Option code")).to_have_value("OPT-1")
     field("Option name").fill("Garden walk")
-    field("Duration (minutes)").fill("120")
+    field("Duration unit").select_option("Hours")
+    page.get_by_label("Duration *", exact=True).fill("2")
     page.get_by_role("button", name="Add option", exact=True).click()
     price = field("Garden walk adult or base price")
     price.fill("850")
     next_step()
     active(labels[3])
-    page.get_by_role("button", name=re.compile("^Date only")).click()
+    def set_availability():
+        page.get_by_role("button", name=re.compile("^" + re.escape(availability_mode))).click()
+        if availability_mode == "Open-dated":
+            expect(field("Valid days from purchase")).to_have_value("90")
+        elif availability_mode == "Date + time slot":
+            field("Create time slots").select_option("interval")
+            field("First start").fill("21:30")
+            field("Last start").fill("23:30")
+            field("Interval in minutes").fill("60")
+            page.get_by_role("button", name="Preview generated slots").click()
+            expect(field("Slot 3 start")).to_have_value("23:30")
+    set_availability()
     field("Default capacity").fill("12")
     page.get_by_role("button", name="Moderate", exact=True).click()
     field("Rule 2 cutoff").fill("2")
@@ -105,6 +125,8 @@ def test(page):
     page.get_by_role("button", name="Submit for QC").click()
     expect(page.locator(".experience-readonly-banner")).to_contain_text("Under review")
     print("Submitted product " + page.url.split("/edit")[0].split("/")[-1],flush=True)
+    if os.environ.get("VOYA_NEW_TEST_AVAILABILITY"):
+        return page.url.split("/edit")[0].split("/")[-1]
     # QC returns the first revision. The supplier works from the returned draft in the browser.
     product_id = page.url.split("/edit")[0].split("/")[-1]
     vendor_headers = {"Authorization":"Bearer "+page.evaluate("localStorage.getItem('voya-new_token')")}

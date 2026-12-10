@@ -1,3 +1,4 @@
+import { bookingVisitLabel } from "../components/Ui";
 import { useEffect, useState } from 'react';
 import { api, type VendorBooking } from '../api';
 import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components/Ui';
@@ -64,7 +65,7 @@ export default function Bookings() {
         <button type="button" className="btn accent" disabled={voucherBusy || !voucherCode.trim()} onClick={() => void checkVoucher()}>{voucherBusy ? 'Checking…' : 'Check code'}</button>
       </div>
       {voucherResult && <div className="booking-voucher-result" role="status">
-        <div><b>{voucherResult.productName}</b><span>{voucherResult.bookingCode} · {shortDate(voucherResult.serviceDate)} · {voucherResult.guestName || 'Guest'}</span></div>
+        <div><b>{voucherResult.productName}</b><span>{voucherResult.bookingCode} · {bookingVisitLabel(voucherResult)} · {voucherResult.guestName || 'Guest'}</span></div>
         {voucherResult.status === 'COMPLETED' ? <Badge value="COMPLETED" /> : voucherResult.redeemed ? <Badge value="REDEEMED" /> : voucherResult.status === 'CONFIRMED' ? <button type="button" className="btn accent small" disabled={voucherBusy} onClick={() => void redeemVoucher()}>Redeem voucher</button> : <Badge value={voucherResult.status} />}
       </div>}
     </Panel>
@@ -82,7 +83,7 @@ export default function Bookings() {
         <thead><tr><th>Booking</th><th>Activity date</th><th>Product · option</th><th>Lead guest</th><th className="r">Guests</th><th className="r">You receive</th><th>Status</th><th aria-label="Actions" /></tr></thead>
         <tbody>{visible.map((row) => <tr key={row.id}>
           <td className="mono">{row.publicCode || row.bookingCode}<br /><small>{row.agent?.name || 'Direct booking'}{row.confirmationDueAt ? ` · due ${new Date(row.confirmationDueAt).toLocaleString()}` : ''}</small></td>
-          <td>{shortDate(row.serviceDate)}</td>
+          <td>{bookingVisitLabel(row)}</td>
           <td>{row.snapshot?.productSnapshot?.productName || 'Legacy'}<br /><small>{row.snapshot?.variantSnapshot?.name || '—'}</small></td>
           <td>{row.customerName || row.travellers.find((traveller) => traveller.isLead)?.fullName || '—'}</td>
           <td className="r">{guestCount(row) || '—'}</td>
@@ -118,7 +119,7 @@ export default function Bookings() {
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" aria-labelledby="booking-detail-title" onClick={(e) => e.stopPropagation()}>
       <div className="modal-head"><h3 id="booking-detail-title">{selected.publicCode || selected.bookingCode}</h3><button className="btn small" onClick={() => setSelected(null)}>Close</button></div>
       <p className="muted">Booking reference: {selected.bookingCode}</p><p><Badge value={selected.status} /> · {selected.bookingMode?.replaceAll('_', ' ') || 'Legacy'}</p>
-      <h4>{selected.snapshot?.productSnapshot?.productName} · {selected.snapshot?.variantSnapshot?.name}</h4><p>{shortDate(selected.serviceDate)} · {selected.snapshot?.sessionSnapshot?.localStartTime || ''}</p>
+      <h4>{selected.snapshot?.productSnapshot?.productName} · {selected.snapshot?.variantSnapshot?.name}</h4><p>{bookingVisitLabel(selected)} · {selected.snapshot?.sessionSnapshot?.localStartTime || ''}</p>
       <p><b>Agent:</b> {selected.agent?.name || '—'} · <b>{selected.status === 'CANCELLED' ? 'Original vendor amount:' : 'Vendor amount:'}</b> {money(selected.economics?.vendorPayable || 0)}</p>
       {selected.cancellation && <section><h4>Cancellation</h4><p>{selected.cancellation.reason}</p>{selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p> : <p>Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)} · Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)}</p>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p><p className="muted">The original vendor amount is retained for reference. Cancellation settlement is handled separately in Finance.</p></section>}
       <h4>Travellers</h4>{selected.travellers.map((t, i) => <div key={i}>{t.fullName || `Traveller ${i + 1}`} · {t.travellerType}</div>)}

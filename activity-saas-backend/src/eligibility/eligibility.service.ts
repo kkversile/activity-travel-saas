@@ -1,3 +1,5 @@
+import { findOpenAdmission } from "../bookings/open-dated";
+import { guestEligibilityOf } from "../common/guest-eligibility";
 import { Injectable } from '@nestjs/common';
 import { CapacityUnit, Prisma, ProductRevisionStatus, ProductStatus, RatePlanStatus, SessionStatus, TenantKind, VariantStatus, VendorVerificationStatus } from '@prisma/client';
 import { CommercialService } from '../commercial/commercial.service';
@@ -32,7 +34,7 @@ export class EligibilityService {
     const notEvaluated = (gate: string) => add(gate, 'NOT_EVALUATED');
 
     const plan: any = await db.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { travellerRules: true, scheduleMappings: { where: { active: true } }, channelMappings: { include: { channel: true } }, variant: { include: { product: { include: productInclude } } } } } as any);
-    const session: any = await db.serviceSession.findUnique({ where: { id: input.sessionId }, include: { inventoryState: true, scheduleTemplate: { include: { variant: { include: { product: { include: productInclude } } } } } } } as any);
+    const session: any = input.openDated ? await findOpenAdmission(db, input.ratePlanId, now) : input.sessionId && await db.serviceSession.findUnique({ where: { id: input.sessionId }, include: { inventoryState: true, slotTemplate: true, scheduleTemplate: { include: { variant: { include: { product: { include: productInclude } } } } } } } as any);
     const agent: any = input.skipAgentGovernance || !input.agentTenantId ? null : await db.tenant.findUnique({ where: { id: input.agentTenantId }, include: { agentProfile: true } });
 
     if (input.skipAgentGovernance) notEvaluated('AGENT_GOVERNANCE');
@@ -59,18 +61,23 @@ export class EligibilityService {
     if (input.skipChannelGovernance) notEvaluated('CHANNEL');
     else { const channelMapping = plan.channelMappings.find((item: any) => item.channel.code === (input.channelCode ?? 'VOYA_AGENT')); if (qaOverride && (input.channelCode ?? 'VOYA_AGENT') === 'VOYA_AGENT' && (!channelMapping || channelMapping.status !== 'ACTIVE' || !channelMapping.enabled)) add('CHANNEL', 'PASS', undefined, { channelCode: 'VOYA_AGENT', qaOnlyTestFixture: true }); else if (!channelMapping) add('CHANNEL', 'FAIL', 'MARKETPLACE_CHANNEL_NOT_CONFIGURED'); else if ((channelMapping.status && channelMapping.status !== 'ACTIVE') || !channelMapping.enabled || !channelMapping.channel.active) add('CHANNEL', 'FAIL', 'MARKETPLACE_CHANNEL_DISABLED'); else add('CHANNEL', 'PASS', undefined, { channelCode: channelMapping.channel.code }); }
     const mapped = session && plan.scheduleMappings?.some((item: any) => item.scheduleTemplateId === session.scheduleTemplateId && item.active);
-    if (!session || !mapped || session.scheduleTemplate.variantId !== plan.variantId) add('SCHEDULE', 'FAIL', 'RATEPLAN_SCHEDULE_NOT_ELIGIBLE'); else if (session.scheduleTemplate.status !== 'ACTIVE' || session.scheduleTemplate.archivedAt) add('SCHEDULE', 'FAIL', 'SCHEDULE_NOT_ACTIVE'); else if (date < new Date(session.scheduleTemplate.effectiveFrom) || (session.scheduleTemplate.effectiveTo && date >= new Date(session.scheduleTemplate.effectiveTo))) add('SCHEDULE', 'FAIL', 'SCHEDULE_OUTSIDE_EFFECTIVE_RANGE'); else if (session.scheduleTemplate.capacityUnitReviewRequired) add('SCHEDULE', 'FAIL', 'CAPACITY_UNIT_REVIEW_REQUIRED'); else add('SCHEDULE', 'PASS', undefined, { scheduleId: session.scheduleTemplateId });
-    if (!session) add('SESSION', 'FAIL', 'SESSION_NOT_FOUND'); else if (session.archivedAt || session.status === SessionStatus.ARCHIVED) add('SESSION', 'FAIL', 'SESSION_ARCHIVED'); else if (session.status === SessionStatus.BLACKOUT) add('SESSION', 'FAIL', 'SESSION_BLACKOUT'); else if (session.status !== SessionStatus.OPEN) add('SESSION', 'FAIL', 'SESSION_CLOSED'); else add('SESSION', 'PASS', undefined, { sessionId: session.id });
+    if (!session || !mapped || session.scheduleTemplate.variantId !== plan.variantId) add('SCHEDULE', 'FAIL', 'RATEPLAN_SCHEDULE_NOT_ELIGIBLE'); else if (session.scheduleTemplate.status !== 'ACTIVE' || session.scheduleTemplate.archivedAt) add('SCHEDULE', 'FAIL', 'SCHEDULE_NOT_ACTIVE'); else if (date < new Date(session.scheduleTemplate.effectiveFrom) || (session.scheduleTemplate.effectiveTo && (session.openDated ? date > new Date(session.scheduleTemplate.effectiveTo) : date >= new Date(session.scheduleTemplate.effectiveTo)))) add('SCHEDULE', 'FAIL', 'SCHEDULE_OUTSIDE_EFFECTIVE_RANGE'); else if (session.scheduleTemplate.capacityUnitReviewRequired) add('SCHEDULE', 'FAIL', 'CAPACITY_UNIT_REVIEW_REQUIRED'); else add('SCHEDULE', 'PASS', undefined, { scheduleId: session.scheduleTemplateId });
+    if (!session) add('SESSION', 'FAIL', 'SESSION_NOT_FOUND'); else if (session.openDated) notEvaluated("SESSION"); else if (session.slotTemplate && (!session.slotTemplate.active || session.slotTemplate.archivedAt)) add('SESSION', 'FAIL', 'SESSION_ARCHIVED'); else if (session.archivedAt || session.status === SessionStatus.ARCHIVED) add('SESSION', 'FAIL', 'SESSION_ARCHIVED'); else if (session.status === SessionStatus.BLACKOUT) add('SESSION', 'FAIL', 'SESSION_BLACKOUT'); else if (session.status !== SessionStatus.OPEN) add('SESSION', 'FAIL', 'SESSION_CLOSED'); else add('SESSION', 'PASS', undefined, { sessionId: session.id });
 
     let bookingMode: any; let capacityConsumption: number | undefined; let travellerPass = false;
     if (session) {
-      const cut = this.cutoff.evaluate(session, plan.cutOffMinutes, plan.dateLevelCutoffTime, now);
-      add('CUTOFF', cut.eligible ? 'PASS' : 'FAIL', cut.code, { cutoffAt: cut.cutoffAt?.toISOString() ?? null });
+      if (session.openDated) notEvaluated('CUTOFF');
+      else {
+        const cut = this.cutoff.evaluate(session, plan.cutOffMinutes, plan.dateLevelCutoffTime, now);
+        add('CUTOFF', cut.eligible ? 'PASS' : 'FAIL', cut.code, { cutoffAt: cut.cutoffAt?.toISOString() ?? null });
+      }
       const ruleMap = new Map<string, any>(plan.travellerRules.map((rule: any) => [rule.type, rule]));
       let travellerCode: string | undefined;
       if (travellers.totalPax < plan.minPax) travellerCode = 'PAX_BELOW_MINIMUM'; else if (travellers.totalPax > plan.maxPax) travellerCode = 'PAX_ABOVE_MAXIMUM'; else if (plan.adultRequired && travellers.adultCount < 1) travellerCode = 'ADULT_REQUIRED'; else if (travellers.adultCount < plan.minAdultRequired) travellerCode = 'MINIMUM_ADULTS_NOT_MET';
       for (const rule of plan.travellerRules) { const quantity = (travellers.quantitiesByType as any)[rule.type] ?? 0; if (quantity < rule.minCount || quantity > rule.maxCount) travellerCode ??= 'TRAVELLER_COUNT_INVALID'; }
       for (const item of travellers.normalizedTravellers) if (!ruleMap.has(item.travellerType)) travellerCode ??= 'TRAVELLER_COUNT_INVALID';
+      if (travellers.quantitiesByType.INFANT && (guestEligibilityOf(revision?.sourcePayload)?.minAge ?? 0) >= 3)
+        travellerCode = 'INFANT_NOT_ELIGIBLE';
       travellerPass = !travellerCode;
       add('TRAVELLER', travellerPass ? 'PASS' : 'FAIL', travellerCode, { pax: travellers.totalPax, adultCount: travellers.adultCount, quantitiesByType: travellers.quantitiesByType, normalizedTravellers: travellers.normalizedTravellers });
       try {
@@ -83,7 +90,7 @@ export class EligibilityService {
     let selectionMetrics: { netMarginAmount: number; netMarginPercent: number } | undefined;
     if (session && capacityConsumption != null && travellerPass) {
       try {
-        commercial = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: date, activityStartsAt: session.startsAt, units: input.units ?? 1, travellers: travellers.normalizedTravellers, agentTenantId: input.agentTenantId, channel: input.channelCode ?? 'VOYA_AGENT', agentFacingRequired: !input.skipAgentGovernance, visitorCategory: input.visitorCategory, visitorEligibilityVerified: input.visitorEligibilityVerified }, db);
+        commercial = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: date, activityStartsAt: session.startsAt, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, openDated: input.openDated, units: input.units ?? 1, travellers: travellers.normalizedTravellers, agentTenantId: input.agentTenantId, channel: input.channelCode ?? 'VOYA_AGENT', agentFacingRequired: !input.skipAgentGovernance, visitorCategory: input.visitorCategory, visitorEligibilityVerified: input.visitorEligibilityVerified }, db);
         bookingMode = commercial.bookingMode;
         const amount = Number(commercial.finalAmount); let code: string | undefined;
         if (!Number.isFinite(amount)) code = 'PRICE_NOT_CALCULABLE'; else if (!commercial.ready || (commercial.commercialEligibility !== 'ALLOWED' && !(input.skipAgentGovernance && commercial.commercialEligibility === 'NOT_APPLICABLE'))) code = commercial.reasonCodes?.find((item: string) => ['AGENT_COMMERCIAL_DENIED', 'AGENT_ELIGIBILITY_UNCONFIGURED', 'AGENT_COMMERCIAL_UNCONFIGURED', 'VOYA_REVENUE_RULE_MISSING', 'TAX_CONFIGURATION_MISSING'].includes(item)) ?? 'COMMERCIAL_NOT_READY';
@@ -113,11 +120,11 @@ export class EligibilityService {
         } else notEvaluated('MARGIN_FLOOR');
       } catch (error: any) { add('COMMERCIAL', 'FAIL', error?.response?.code ?? 'COMMERCIAL_NOT_READY'); }
     } else notEvaluated('COMMERCIAL');
-    if (session && capacityConsumption != null && travellerPass) {
+    if (session && !session.openDated && capacityConsumption != null && travellerPass) {
       const state = session.inventoryState; const available = calculatedAvailable(state?.totalCapacity ?? 0, state?.blockedCapacity ?? 0, state?.heldCapacity ?? 0, state?.confirmedCapacity ?? 0, session.status);
       if (!state) add('INVENTORY', 'FAIL', 'INVENTORY_STATE_MISSING'); else if (available < capacityConsumption) add('INVENTORY', 'FAIL', 'INSUFFICIENT_INVENTORY', { availableCapacity: available, requiredCapacity: capacityConsumption }); else add('INVENTORY', 'PASS', undefined, { availableCapacity: available, requiredCapacity: capacityConsumption, capacityUnit: session.scheduleTemplate.capacityUnit, inventoryVersion: state.version, sessionVersion: session.version });
     } else if (session) notEvaluated('INVENTORY');
-    if (session) { const readiness = await this.resources.resourceReadiness(session.id, db); add('RESOURCES', readiness.ready ? 'PASS' : 'FAIL', readiness.ready ? undefined : 'RESOURCE_NOT_READY', { reasonCodes: readiness.reasonCodes }); } else notEvaluated('RESOURCES');
+    if (session && !session.openDated) { const readiness = await this.resources.resourceReadiness(session.id, db); add('RESOURCES', readiness.ready ? 'PASS' : 'FAIL', readiness.ready ? undefined : 'RESOURCE_NOT_READY', { reasonCodes: readiness.reasonCodes }); } else notEvaluated('RESOURCES');
     const failed = gates.filter((gate) => gate.status === 'FAIL');
     return { eligible: failed.length === 0, bookingMode, evaluatedAt: now.toISOString(), capacityConsumption, gates, commercial: commercial ? { ...this.commercial.projectForAgent(commercial), ...(qaOverride ? { qaOnlyTestFixture: true, insuranceDocumentStatus: qaOverride.documentStatus } : {}) } : undefined, selectionMetrics, inventory: gates.find((g) => g.gate === 'INVENTORY')?.details, resource: gates.find((g) => g.gate === 'RESOURCES')?.details, productId: product.id, variantId: plan.variantId, ratePlanId: plan.id, sessionId: input.sessionId, ...(qaOverride ? { qaOnlyTestFixture: true } : {}) };
   }
