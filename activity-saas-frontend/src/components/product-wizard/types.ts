@@ -154,6 +154,7 @@ export type WizardStepProps = {
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onPricingSaved?: () => void;
+  onReviewCalendarConflict?: (focus: { planId: string; date: string }) => void;
   onPricingDirty?: () => void;
   onPricingBusyChange?: (busy: boolean, saved?: boolean) => void;
   onContentDirty?: () => void;

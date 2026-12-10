@@ -188,7 +188,34 @@ export class CommercialCalculatorService {
     const promotions = rules.filter((r) => r.rule.kind === 'PROMOTION');
     let promotionPreTax = D(0); let promotionPostTax = D(0); let totalPromotionDiscount = D(0); const funding: Record<string, Prisma.Decimal> = { SUPPLIER: D(0), VOYA: D(0), AGENT: D(0) }; let promotionFunder: string | null = null; let promotionStage: string | null = null;
     for (const promotion of promotions) {
-      const c: any = promotion.config; const rawAmount = c.discountType === 'PERCENT' ? agentFacingPreTax.times(D(c.value)).div(100) : D(c.value); const remainingDiscount = agentFacingPreTax.minus(totalPromotionDiscount); const amount = rawAmount.greaterThan(remainingDiscount) ? remainingDiscount : rawAmount;
+      const c: any = promotion.config;
+      const channelDiscount = c.discountType === 'PERCENT' ? agentFacingPreTax.times(D(c.value)).div(100) : D(c.value);
+      const supplierShare = c.funder === 'SUPPLIER' ? D(1) : c.funder === 'SHARED' ? D(c.funding.vendorPercent).div(100) : D(0);
+      if (editorV2 && agreementCommission && supplierShare.gt(0)) {
+        // A vendor funds the promotion against its ticket rate. Channel markups and coupon stacking
+        // never change that commitment or the commission on the resulting vendor sale.
+        const vendorDiscount = c.discountType === 'PERCENT' ? supplierBasis.times(D(c.value)).div(100) : D(c.value);
+        const commitment = Prisma.Decimal.min(Prisma.Decimal.max(0, supplierBasis.minus(funding.SUPPLIER)), vendorDiscount.times(supplierShare)).toDecimalPlaces(2);
+        const room = Prisma.Decimal.max(0, agentFacingPreTax.minus(totalPromotionDiscount));
+        if (commitment.gt(room)) add('SELLING_PRICE_FLOOR');
+        const supplier = Prisma.Decimal.min(commitment, room).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+        const channelShare = c.funder === 'SHARED' ? channelDiscount.times(D(1).minus(supplierShare)) : D(0);
+        const other = Prisma.Decimal.min(room.minus(supplier), channelShare).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+        const discount = supplier.plus(other);
+        if (!discount.gt(0)) continue;
+        funding.SUPPLIER = funding.SUPPLIER.plus(supplier);
+        if (channelShare.gt(0)) {
+          const voyaShare = other.times(D(c.funding.voyaPercent)).div(D(100).minus(supplierShare.times(100))).toDecimalPlaces(2);
+          funding.VOYA = funding.VOYA.plus(voyaShare);
+          funding.AGENT = funding.AGENT.plus(other.minus(voyaShare));
+        }
+        totalPromotionDiscount = totalPromotionDiscount.plus(discount);
+        if (c.applicationStage === 'PRE_TAX') promotionPreTax = promotionPreTax.plus(discount); else promotionPostTax = promotionPostTax.plus(discount);
+        promotionFunder = promotionFunder && promotionFunder !== c.funder ? 'MULTIPLE' : c.funder;
+        promotionStage = promotionStage && promotionStage !== c.applicationStage ? 'MIXED' : c.applicationStage;
+        continue;
+      }
+      const amount = Prisma.Decimal.min(channelDiscount, agentFacingPreTax.minus(totalPromotionDiscount));
       if (!amount.greaterThan(0)) continue;
       totalPromotionDiscount = totalPromotionDiscount.plus(amount);
       if (c.applicationStage === 'PRE_TAX') promotionPreTax = promotionPreTax.plus(amount); else promotionPostTax = promotionPostTax.plus(amount);

@@ -69,7 +69,7 @@ export default function PartnerAgreement() {
       <div><dt>Booking acceptance</dt><dd>On-request bookings have up to 24 hours, according to the rate plan.</dd></div>
     </dl></Panel>
     <Panel title="Where your products are sold">
-      <p className="muted">Voya manages channel access. Status is based on the active mappings for your live products. Channel pricing rules may affect guest prices.</p>
+      <p className="muted">Voya manages channel access. Status reflects active mappings for your live products. Channel pricing can affect guest prices. Your ticket rate, commission and vendor-funded discount determine your payout.</p>
       <dl className="agreement-terms">{agreement.channels.map(channel => <div key={channel.key}><dt>{channel.name}{channel.active && <small> · {channel.products} live {channel.products === 1 ? 'product' : 'products'}</small>}</dt>
         <dd><Badge value={channel.active ? 'ON' : 'OFF'} /></dd></div>)}</dl>
       {agreement.request && <p role="status"><b>{pending ? 'Request awaiting Supply review' : 'Request reviewed'}</b> · {date(agreement.request.reviewedAt || agreement.request.createdAt)} · {agreement.request.reason}</p>}

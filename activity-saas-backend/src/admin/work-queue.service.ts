@@ -8,8 +8,18 @@ import { AuthUser } from '../common/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminService } from './admin.service';
 
-const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'] as const;
-const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72 };
+import { CommercialService } from '../commercial/commercial.service';
+import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
+import { canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
+import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
+
+const proposer: Record<RoutedApprovalType, string[]> = {
+  VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
+};
+const routed = (type: string): type is RoutedApprovalType => routedApprovalTypes.some(key => key === type);
+
+const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', ...routedApprovalTypes] as const;
+const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
   FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
@@ -42,6 +52,7 @@ export class StaffRoleDto {
 }
 
 function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
+  if (routed(type)) return canReviewApproval(actor, type) || actor.role === 'ADMIN' && proposer[type].includes(actor.staffRole || '');
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
 
@@ -49,11 +60,11 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
 export class WorkQueueService {
   private readonly logger = new Logger(WorkQueueService.name);
   private runningEscalation = false;
-  constructor(private readonly db: PrismaService, private readonly admin: AdminService, private readonly audit: AuditService) {}
+  constructor(private readonly db: PrismaService, private readonly admin: AdminService, private readonly audit: AuditService, private readonly commercial: CommercialService, private readonly matching: ExperienceMatchingService) {}
 
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
+    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
     const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
       select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
@@ -69,7 +80,8 @@ export class WorkQueueService {
     const requests = channelEvents.map(event => ({ id: event.id, type: 'VENDOR_CHANNEL_REQUEST', title: 'Channel change request',
       ownerName: event.tenant?.vendorProfile?.legalBusinessName || event.tenant?.name, updatedAt: event.createdAt,
       status: 'PENDING', publicCode: null, requestReason: event.reason }));
-    const items = [...ordinary, ...requests, ...boosts.map(row => ({
+    const routedItems = await this.routedItems(user, type, forEscalation);
+    const items = [...ordinary, ...routedItems, ...requests, ...boosts.map(row => ({
       id: row.id, type: 'COMMISSION_BOOST', title: row.ratePlan.variant.name, ownerName: row.ratePlan.variant.product.tenant.name,
       updatedAt: row.updatedAt, status: 'FYI', publicCode: null, proposedConfiguration: (row.sourcePayload as any)?.commissionBoost,
     }))];
@@ -86,6 +98,105 @@ export class WorkQueueService {
         ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
       }];
     }).sort((a, b) => b.ageMinutes / b.slaHours - a.ageMinutes / a.slaHours);
+  }
+
+  private async routedItems(user: AuthUser, type?: string, forEscalation = false) {
+    const show = (key: RoutedApprovalType) => (!type || type === key) && allowed(user, key);
+    const take = forEscalation ? undefined : 100;
+    const staff = { select: { fullName: true, email: true } };
+    const product = { select: { productCode: true, tenant: { select: { name: true } },
+      currentRevision: { select: { productName: true, cityName: true, category: true } } } };
+    const [vendors, rules, coupons, matches] = await Promise.all([
+      show('VENDOR_COMMERCIAL') ? this.db.vendorCommercialChangeRequest.findMany({ where: { status: 'PENDING' },
+        include: { createdBy: staff, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true } } } } },
+        orderBy: { createdAt: 'asc' }, take }) : [],
+      show('PRICING_RULE') ? this.db.commercialRuleVersion.findMany({ where: { status: 'DRAFT', rule: { archivedAt: null } },
+        include: { createdBy: staff, rule: { select: { name: true, code: true, kind: true, scopeType: true,
+          product: { select: { currentRevision: { select: { productName: true } } } },
+          vendorTenant: { select: { name: true } }, agentTenant: { select: { name: true } }, distributionChannel: { select: { name: true } } } } },
+        orderBy: { createdAt: 'asc' }, take }) : [],
+      show('PLATFORM_COUPON') ? this.db.platformCoupon.findMany({ where: { status: 'PENDING_APPROVAL' }, orderBy: { createdAt: 'asc' }, take }) : [],
+      show('PRODUCT_MATCH') ? this.db.productMatchSuggestion.findMany({
+        where: { status: 'PENDING', sourceProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } },
+          candidateProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } } },
+        include: { sourceProduct: product, candidateProduct: product }, orderBy: { createdAt: 'asc' }, take }) : [],
+    ]);
+    const couponCreators = coupons.length ? await this.db.user.findMany({
+      where: { id: { in: [...new Set(coupons.map(row => row.createdById))] } },
+      select: { id: true, fullName: true, email: true },
+    }) : [];
+    const creators = new Map(couponCreators.map(row => [row.id, row.fullName || row.email]));
+    const term = (model: string | null | undefined, commission: unknown) =>
+      model === 'COMMISSIONABLE' ? Number(commission) + '% commission' : model === 'NET_RATE' ? 'Net rate' : 'Not configured';
+    const date = (value: Date | null) => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(value) : 'Open-ended';
+    const productLabel = (value: typeof matches[number]['sourceProduct']) => [
+      value.currentRevision?.productName || value.productCode, value.tenant.name, value.currentRevision?.cityName, value.currentRevision?.category,
+    ].filter(Boolean).join(' · ');
+    const make = (type: RoutedApprovalType, row: { id: string; createdAt: Date }, title: string,
+      details: Record<string, string>, options: { maker?: string; requesterName?: string | null; ownerName?: string; requestReason?: string; superOnly?: boolean } = {}) => ({
+      type, id: row.id, title, details, status: 'PENDING', updatedAt: row.createdAt, publicCode: null as string | null,
+      requesterName: options.requesterName ?? (type === 'PRODUCT_MATCH' ? 'Product matching' : null), ownerName: options.ownerName,
+      requestReason: options.requestReason, superOnly: options.superOnly ?? false,
+      canDecide: user.sub !== options.maker && canReviewApproval(user, type, options.superOnly),
+    });
+    const rows = [
+      ...vendors.map(row => {
+        const profile = row.tenant.vendorProfile;
+        return make('VENDOR_COMMERCIAL', row, 'Vendor commercial change',
+          { 'Current terms': term(profile?.defaultSupplierModel, profile?.defaultSupplierCommissionPercent), 'Proposed terms': term(row.proposedSupplierModel, row.proposedCommissionPercent) },
+          { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email, ownerName: profile?.legalBusinessName || row.tenant.name,
+            requestReason: row.requestReason, superOnly: requiresSuperAdminForVendorChange(profile?.defaultSupplierCommissionPercent, row.proposedCommissionPercent) });
+      }),
+      ...rules.map(row => {
+        const config = row.config as Record<string, unknown>;
+        const name = row.rule.kind.split('_').map(word => word[0] + word.slice(1).toLowerCase()).join(' ');
+        const configDetails = Object.fromEntries(Object.entries(config)
+          .filter(([, value]) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
+          .map(([key, value]) => [key[0].toUpperCase() + key.slice(1).replace(/[A-Z]/g, c => ' ' + c.toLowerCase()), String(value).replaceAll('_', ' ')]));
+        return make('PRICING_RULE', row, row.rule.name, { Rule: row.rule.code + ' · ' + name, Version: String(row.versionNumber),
+          Scope: row.rule.product?.currentRevision?.productName || row.rule.vendorTenant?.name || row.rule.agentTenant?.name || row.rule.distributionChannel?.name || row.rule.scopeType.replaceAll('_', ' '),
+          'Starts': date(row.effectiveFrom), 'Ends': date(row.effectiveTo), ...configDetails },
+          { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email });
+      }),
+      ...coupons.map(row => make('PLATFORM_COUPON', row, row.name, { Code: row.code,
+        Discount: row.discountType === 'PERCENT' ? row.discountValue + '%' : '₹' + row.discountValue,
+        Starts: date(row.startsAt), Ends: date(row.endsAt), 'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited' },
+        { maker: row.createdById, requesterName: creators.get(row.createdById) })),
+      ...matches.map(row => make('PRODUCT_MATCH', row, 'Product match', { 'Vendor product': productLabel(row.sourceProduct),
+        'Candidate': productLabel(row.candidateProduct), Similarity: row.confidence + '%' })),
+    ];
+    if (rows.length && !forEscalation) {
+      await this.db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
+        for (const row of rows) {
+          const key = row.type + ':' + row.id;
+          const existing = await tx.publicIdentifier.findUnique({ where: { entityType_entityId: { entityType: PublicEntity.APPROVAL, entityId: key } }, select: { publicCode: true } });
+          row.publicCode = existing?.publicCode ?? await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
+          if (!existing) await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, key, row.publicCode);
+        }
+      }, { timeout: 30000 });
+    }
+    return rows;
+  }
+
+  async decideRoutedApproval(user: AuthUser, type: string, id: string, decision: 'approve' | 'reject', note?: string) {
+    if (!routed(type)) throw new NotFoundException('Unknown approval type.');
+    requireApprovalReviewer(user, type);
+    const reason = note?.trim() ?? '';
+    if (decision === 'reject' && !reason) throw new BadRequestException('Enter a reason before rejecting.');
+    if (type === 'VENDOR_COMMERCIAL') {
+      const request = await this.db.vendorCommercialChangeRequest.findUnique({ where: { id }, select: { tenantId: true } });
+      if (!request) throw new NotFoundException('Pending vendor commercial change not found.');
+      await this.admin.reviewVendorCommercialChange(user, request.tenantId, id, decision === 'approve' ? 'APPROVED' : 'REJECTED', reason);
+    } else if (type === 'PRICING_RULE') {
+      if (decision === 'approve') await this.commercial.activateRuleVersion(user, id);
+      else await this.commercial.rejectRuleVersion(user, id, reason);
+    } else if (type === 'PLATFORM_COUPON') {
+      await this.admin.decidePlatformCoupon(user, id, decision === 'approve' ? 'APPROVE' : 'REJECT', reason);
+    } else {
+      await this.matching.decideSuggestion(user, id, { decision: decision === 'approve' ? 'ACCEPT' : 'REJECT', reason });
+    }
+    return { decided: true };
   }
 
   @Cron('15 * * * * *', { name: 'staff-sla-notifications', timeZone: 'Asia/Kolkata' })
@@ -106,7 +217,7 @@ export class WorkQueueService {
     const businessDate = new Date(new Date(now.getTime() + indiaOffset).toISOString().slice(0, 10));
     const items = (await this.list({ sub: '', role: UserRole.SUPER_ADMIN, email: '', tenantId: null }, undefined, now, true))
       .filter(item => item.sla === 'OVERDUE');
-    const alerts = items.flatMap(item => staff.filter(person => allowed(person, item.type)).map(person => ({
+    const alerts = items.flatMap(item => staff.filter(person => routed(item.type) ? canReviewApproval(person, item.type, 'superOnly' in item && item.superOnly === true) : allowed(person, item.type)).map(person => ({
       recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
       businessDate, workingMinutes: item.ageMinutes,
     })));
@@ -151,10 +262,13 @@ export class WorkQueueService {
 
   async assign(user: AuthUser, type: string, referenceId: string, assigneeId?: string | null) {
     if (!allowed(user, type)) throw new ForbiddenException('Your staff role cannot act on this work.');
-    if (!(await this.list(user, type)).some(row => row.id === referenceId)) throw new NotFoundException('Work item is no longer in the queue.');
+    const work = (await this.list(user, type)).find(row => row.id === referenceId);
+    if (!work) throw new NotFoundException('Work item is no longer in the queue.');
+    const superOnly = 'superOnly' in work && work.superOnly === true;
+    if (routed(type)) requireApprovalReviewer(user, type, superOnly);
     if (assigneeId) {
       const assignee = await this.db.user.findFirst({ where: { id: assigneeId, active: true }, select: { role: true, staffRole: true } });
-      if (!assignee || !allowed(assignee, type)) throw new BadRequestException('Choose an active staff member who can review this work.');
+      if (!assignee || (routed(type) ? !canReviewApproval(assignee, type, superOnly) : !allowed(assignee, type))) throw new BadRequestException('Choose an active staff member who can review this work.');
     }
     return this.db.$transaction(async tx => {
       const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type, referenceId } }, create: { type, referenceId, assigneeId }, update: { assigneeId: assigneeId ?? null } });

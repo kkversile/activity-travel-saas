@@ -16,7 +16,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 base = os.getenv("VOYA_NEW_URL", "http://127.0.0.1:3307/voya-new").rstrip("/")
-assert base in ("http://127.0.0.1:3307/voya-new", "http://127.0.0.1:3309/voya-new", "https://demo.dhisoft.in/voya-new")
+assert base in ("http://127.0.0.1:3307/voya-new", "http://127.0.0.1:3309/voya-new", "http://127.0.0.1:3311/voya-new", "https://demo.dhisoft.in/voya-new")
 staff_file = os.getenv("VOYA_NEW_FOLLOWUP_STAFF")
 staff = json.loads(Path(staff_file).read_text(encoding="utf-8")) if staff_file else None
 heic_file = os.getenv("VOYA_NEW_HEIC")
@@ -207,6 +207,32 @@ with sync_playwright() as playwright:
             expect(date_button).to_contain_text("16 spots")
             expect(page.get_by_role("table").get_by_label("Open · 10:00–11:00", exact=True)).to_be_checked()
             expect(page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True)).to_have_value("920")
+        if verify_agreement and timed:
+            nav.get_by_role("button", name=re.compile("Rate plans & pricing")).click()
+            expect(field("Adult MRP")).to_have_value("1200")
+            field("Adult MRP").fill("900")
+            page.get_by_role("button", name="Save rate and schedule").click()
+            expect(page.get_by_text(re.compile("MRP is too low for the adult override")).first).to_be_visible()
+            page.get_by_role("button", name="Discard rate edits and review calendar").click()
+            expect(nav.locator("[aria-current=step]")).to_contain_text("Rate & availability calendar")
+            expect(page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True)).to_have_value("920")
+            page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True).fill("890")
+            page.get_by_role("button", name="Apply to selected dates").click()
+            expect(page.get_by_text("Calendar overrides saved.")).to_be_visible()
+            nav.get_by_role("button", name=re.compile("Rate plans & pricing")).click()
+            expect(field("Adult MRP")).to_have_value("1200")
+            field("Adult MRP").fill("900")
+            page.get_by_role("button", name="Save rate and schedule").click()
+            expect(page.get_by_text(re.compile("Pricing and availability saved")).first).to_be_visible()
+            field("Adult MRP").fill("1200")
+            page.get_by_role("button", name="Save rate and schedule").click()
+            expect(page.get_by_text(re.compile("Pricing and availability saved")).first).to_be_visible()
+            next_step()
+            date_button.click()
+            page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True).fill("920")
+            page.get_by_role("button", name="Apply to selected dates").click()
+            expect(page.get_by_text("Calendar overrides saved.")).to_be_visible()
+            print("Verified MRP reduction is blocked until the existing slot override is corrected", flush=True)
         for width in (1440, 768, 390):
             page.set_viewport_size({"width": width, "height": 920})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2"), f"Horizontal overflow at {width}px"

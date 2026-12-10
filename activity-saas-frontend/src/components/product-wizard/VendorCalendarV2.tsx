@@ -26,9 +26,9 @@ const remaining = (row: Session) => {
   return row.status === 'OPEN' && stock ? Math.max(0, stock.totalCapacity - stock.heldCapacity - stock.confirmedCapacity - stock.blockedCapacity) : 0;
 };
 
-function CalendarGrid({ path, defaults, locked }: { path: string; defaults: Record<string, string>; locked: boolean }) {
+function CalendarGrid({ path, defaults, locked, initialDate }: { path: string; defaults: Record<string, string>; locked: boolean; initialDate?: string }) {
   const today = activityDate();
-  const [month, setMonth] = useState(new Date(today.slice(0, 7) + '-01T00:00:00Z'));
+  const [month, setMonth] = useState(new Date((initialDate || today).slice(0, 7) + '-01T00:00:00Z'));
   const [calendar, setCalendar] = useState<Calendar>();
   const [dates, setDates] = useState<string[]>([]);
   const [draft, setDraft] = useState<Record<string, Draft>>({});
@@ -37,14 +37,15 @@ function CalendarGrid({ path, defaults, locked }: { path: string; defaults: Reco
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const last = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0));
+  const monthKey = iso(month).slice(0, 7);
   const range = '?from=' + iso(month) + '&to=' + iso(last);
 
   useEffect(() => {
     let active = true;
     setCalendar(undefined); setDates([]); setDraft({}); setError(''); setNotice('');
-    api.request<Calendar>(path + range).then(value => { if (active) setCalendar(value); }).catch(error => { if (active) setError(error.message); });
+    api.request<Calendar>(path + range).then(value => { if (active) { setCalendar(value); if (initialDate?.startsWith(monthKey) && value.sessions.some(row => dateOnly(row.serviceDate) === initialDate)) setDates([initialDate]); } }).catch(error => { if (active) setError(error.message); });
     return () => { active = false; };
-  }, [path, range]);
+  }, [path, range, initialDate, monthKey]);
 
   const days = new Map<string, Session[]>();
   for (const row of calendar?.sessions ?? []) {
@@ -212,9 +213,9 @@ function CalendarGrid({ path, defaults, locked }: { path: string; defaults: Reco
   </section>;
 }
 
-export default function VendorCalendarV2({ productId, locked }: { productId?: string; locked: boolean }) {
+export default function VendorCalendarV2({ productId, locked, focus }: { productId?: string; locked: boolean; focus?: { planId: string; date: string } }) {
   const [options, setOptions] = useState<PriceOptions['options']>();
-  const [offerId, setOfferId] = useState('');
+  const [offerId, setOfferId] = useState(focus?.planId || '');
   const [error, setError] = useState('');
   useEffect(() => {
     if (!productId) return;
@@ -236,5 +237,5 @@ export default function VendorCalendarV2({ productId, locked }: { productId?: st
   return <><div className="product-tags" role="group" aria-label="Calendar rate plans">{plans.map(item =>
     <button key={item.id} type="button" className={'product-tag' + (item.id === plan.id ? ' selected' : '')} aria-pressed={item.id === plan.id}
       onClick={() => setOfferId(item.id)}>{item.name}</button>)}</div>
-    <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} locked={locked} /></>;
+    <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} locked={locked} initialDate={focus?.planId === plan.id ? focus.date : undefined} /></>;
 }

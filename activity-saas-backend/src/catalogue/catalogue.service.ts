@@ -1,3 +1,4 @@
+import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
 import { productQcChecks } from './product-qc-checklist';
@@ -5790,6 +5791,37 @@ export class CatalogueService {
                 const maxNet = Math.max(Number(price.amount), Number(bands?.indian || 0), Number(bands?.foreign || 0), Number(bands?.saarc || 0));
                 if (data.supplierModel === 'NET_RATE' && (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet).times(1.05)))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least 105% of its highest net rate.`);
                 if (data.supplierModel === 'COMMISSIONABLE' && cap != null && (Number(cap) <= 0 || Number(cap) < maxNet)) throw new BadRequestException(`Selling price for ${price.travellerType.toLowerCase()} cannot exceed MRP.`);
+              }
+            }
+            if (!value && data.sourcePayload?.editorV2 && Object.keys(data.sourcePayload.ticketMrp || {}).length) {
+              const nowDate = new Date(new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(new Date()) + 'T00:00:00Z');
+              const from = data.effectiveFrom > nowDate ? data.effectiveFrom : nowDate;
+              const overrides = await tx.ratePlanCalendarPrice.findMany({
+                where: { ratePlanId: plan.id, serviceDate: { gte: from, ...(data.effectiveTo ? { lt: data.effectiveTo } : {}) },
+                  scheduleTemplate: { archivedAt: null, ratePlanMappings: { some: { ratePlanId: plan.id, active: true } } } },
+                select: { serviceDate: true, slotKey: true, prices: true,
+                  scheduleTemplate: { select: { operatingModel: true, slotTemplates: {
+                    where: { active: true, archivedAt: null }, select: { slotCode: true },
+                  } } } },
+                orderBy: [{ serviceDate: 'asc' }, { slotKey: 'asc' }],
+              });
+              for (const row of overrides) {
+                const schedule = row.scheduleTemplate;
+                if (row.slotKey !== '*' && (row.slotKey === 'DATE' ? schedule.operatingModel !== 'DATE_CAPACITY' :
+                  !schedule.slotTemplates.some(slot => slot.slotCode === row.slotKey))) continue;
+                for (const [ticket, amount] of Object.entries(row.prices as Record<string, string>)) {
+                  const cap = data.sourcePayload.ticketMrp[ticket];
+                  const visitor = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === ticket);
+                  if (cap != null && minimumMrpForOverride(amount, data.supplierModel, visitor).greaterThan(cap)) {
+                    const date = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(row.serviceDate);
+                    const slot = row.slotKey === '*' || row.slotKey === 'DATE' ? 'all day' : row.slotKey;
+                    throw new ConflictException({
+                      code: 'MRP_BELOW_CALENDAR_OVERRIDE',
+                      details: { planId: plan.id, date: row.serviceDate.toISOString().slice(0, 10), slot: row.slotKey },
+                      message: 'MRP is too low for the ' + ticket.toLowerCase() + ' override on ' + date + ' (' + slot + '). Lower or reset that override in the calendar, then save the MRP.',
+                    });
+                  }
+                }
               }
             }
             let version: any;

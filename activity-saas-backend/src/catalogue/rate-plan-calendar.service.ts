@@ -6,6 +6,7 @@ import { AuthUser } from '../common/auth.types';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { dateKey, isoDate } from '../schedules/schedule-utils';
+import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { CatalogueService } from './catalogue.service';
 
 const DAY = '*';
@@ -127,10 +128,7 @@ export class RatePlanCalendarService {
               const cap = payload.ticketMrp?.[type];
               if (cap) {
                 const visitor = payload.visitorPrices?.find(item => item.travellerType === type);
-                const factor = visitor && Number(visitor.indian) > 0
-                  ? Math.max(1, Number(visitor.foreign) / Number(visitor.indian), Number(visitor.saarc || 0) / Number(visitor.indian)) : 1;
-                const floor = version.supplierModel === 'NET_RATE' ? 1.05 : 1;
-                if (new Prisma.Decimal(amount).times(factor).times(floor).toDecimalPlaces(2).greaterThan(cap)) throw new BadRequestException('The price override must fit within the ticket MRP.');
+                if (minimumMrpForOverride(amount, version.supplierModel, visitor).greaterThan(cap)) throw new BadRequestException('The price override must fit within the ticket MRP.');
               }
             }
           }

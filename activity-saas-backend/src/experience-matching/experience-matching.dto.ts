@@ -38,6 +38,7 @@ export class MapMasterOptionDto {
 export class DecideExperienceSuggestionDto {
   @IsIn(['ACCEPT', 'REJECT']) decision!: 'ACCEPT' | 'REJECT';
   @IsOptional() @IsString() canonicalName?: string;
+  @IsOptional() @IsString() reason?: string;
 }
 
 export class UpdateExperienceMasterDto {

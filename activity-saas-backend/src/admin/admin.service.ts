@@ -2,6 +2,7 @@ import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
+import { requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
 import { randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -271,23 +272,45 @@ export class AdminService {
   }
 
   async createPlatformCoupon(actor: AuthUser, input: { code: string; name: string; discountType: string; discountValue: string; startsAt: string; endsAt: string; maxRedemptions?: number }) {
+    if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || !['REVENUE', 'AGENT_MANAGER'].includes(actor.staffRole || '')))
+      throw new ForbiddenException('Only Revenue or Agent Management can propose a platform coupon.');
     const code = input.code.trim().toUpperCase(); const name = input.name.trim(); const discountType = input.discountType.trim().toUpperCase(); const discountValue = Number(input.discountValue); const startsAt = new Date(input.startsAt); const endsAt = new Date(input.endsAt);
     if (!/^[A-Z0-9_-]{3,40}$/.test(code) || !name || !['PERCENT', 'FIXED'].includes(discountType) || !Number.isFinite(discountValue) || discountValue <= 0 || (discountType === 'PERCENT' && discountValue > 100) || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt) throw new ConflictException('Provide a valid coupon code, discount and date window.');
     return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.create({ data: { code, name, discountType, discountValue, startsAt, endsAt, maxRedemptions: input.maxRedemptions ?? null, createdById: actor.sub } }); const publicCode = await allocatePublicCode(tx, PublicEntity.PLATFORM_COUPON, 'CPN-', 4); await ensurePublicIdentifier(tx, PublicEntity.PLATFORM_COUPON, row.id, publicCode); await this.audit.write(tx, { actor, action: 'PLATFORM_COUPON_CREATED', entityType: 'PlatformCoupon', entityId: row.id, afterState: { publicCode, code, name, discountType, discountValue, startsAt, endsAt, status: row.status } }); return { ...row, publicCode }; });
   }
 
   async decidePlatformCoupon(actor: AuthUser, id: string, decision: 'APPROVE' | 'REJECT', reason?: string) {
-    const existing = await this.prisma.platformCoupon.findUnique({ where: { id } }); if (!existing) throw new NotFoundException('Platform coupon not found.');
-    if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException(`Coupon is already ${existing.status}.`);
+    requireApprovalReviewer(actor, 'PLATFORM_COUPON');
     if (decision === 'REJECT' && !reason?.trim()) throw new ConflictException('A rejection reason is required.');
-    if (decision === 'APPROVE' && existing.createdById === actor.sub) throw new ConflictException('A second Admin must approve a coupon created by this account.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.update({ where: { id }, data: { status: decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED, approvedById: decision === 'APPROVE' ? actor.sub : null, decisionReason: reason?.trim() || null } }); const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id); await this.audit.write(tx, { actor, action: decision === 'APPROVE' ? 'PLATFORM_COUPON_APPROVED' : 'PLATFORM_COUPON_REJECTED', entityType: 'PlatformCoupon', entityId: id, beforeState: { status: existing.status }, afterState: { publicCode, status: row.status, reason: row.decisionReason } }); return { ...row, publicCode }; });
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.platformCoupon.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundException('Platform coupon not found.');
+      if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException('This coupon is no longer awaiting approval.');
+      if (existing.createdById === actor.sub) throw new ConflictException('A different Super Admin must review this coupon.');
+      const status = decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED;
+      const update = await tx.platformCoupon.updateMany({ where: { id, status: PlatformCouponStatus.PENDING_APPROVAL },
+        data: { status, approvedById: decision === 'APPROVE' ? actor.sub : null, decisionReason: reason?.trim() || null } });
+      if (!update.count) throw new ConflictException('This coupon has already been reviewed.');
+      const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
+      const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id);
+      await this.audit.write(tx, { actor, action: decision === 'APPROVE' ? 'PLATFORM_COUPON_APPROVED' : 'PLATFORM_COUPON_REJECTED',
+        entityType: 'PlatformCoupon', entityId: id, reason, beforeState: { status: existing.status }, afterState: { publicCode, status } });
+      return { ...row, publicCode };
+    });
   }
 
   async setPlatformCouponStatus(actor: AuthUser, id: string, status: 'ACTIVE' | 'PAUSED') {
-    const existing = await this.prisma.platformCoupon.findUnique({ where: { id }, select: { id: true, status: true } }); if (!existing) throw new NotFoundException('Platform coupon not found.');
-    if (status === 'PAUSED' && existing.status !== PlatformCouponStatus.ACTIVE) throw new ConflictException('Only an active coupon can be paused.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.update({ where: { id }, data: { status } }); const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id); await this.audit.write(tx, { actor, action: status === 'ACTIVE' ? 'PLATFORM_COUPON_ACTIVATED' : 'PLATFORM_COUPON_PAUSED', entityType: 'PlatformCoupon', entityId: id, beforeState: existing, afterState: { ...row, publicCode } }); return { ...row, publicCode }; });
+    requireApprovalReviewer(actor, 'PLATFORM_COUPON');
+    return this.prisma.$transaction(async tx => {
+      const before = status === 'PAUSED' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.PAUSED;
+      const update = await tx.platformCoupon.updateMany({ where: { id, status: before, approvedById: { not: null } }, data: { status } });
+      if (!update.count) throw new ConflictException('Only an approved coupon can be paused or resumed.');
+      const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
+      const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id);
+      await this.audit.write(tx, { actor, action: status === 'ACTIVE' ? 'PLATFORM_COUPON_ACTIVATED' : 'PLATFORM_COUPON_PAUSED',
+        entityType: 'PlatformCoupon', entityId: id, beforeState: { status: before }, afterState: { ...row, publicCode } });
+      return { ...row, publicCode };
+    });
   }
 
   async impersonationTargets() {
@@ -963,6 +986,8 @@ export class AdminService {
     };
   }
   async requestVendorCommercialChange(actor: AuthUser, tenantId: string, input: { supplierModel: string; commissionPercent?: number; reason: string }) {
+    if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || actor.staffRole && actor.staffRole !== 'SUPPLY'))
+      throw new ForbiddenException('Only Supply can propose a vendor commercial change.');
     const model = input.supplierModel as SupplierCommercialModel;
     const commissionPercent = model === SupplierCommercialModel.COMMISSIONABLE ? Number(input.commissionPercent) : null;
     if (model !== SupplierCommercialModel.NET_RATE && model !== SupplierCommercialModel.COMMISSIONABLE) throw new ConflictException('Only net-rate and commission-on-sell-price models are supported');
@@ -987,6 +1012,8 @@ export class AdminService {
       await tx.$queryRaw`SELECT "id" FROM "VendorCommercialChangeRequest" WHERE "id" = ${requestId} AND "tenantId" = ${tenantId} FOR UPDATE`;
       const request = await tx.vendorCommercialChangeRequest.findFirst({ where: { id: requestId, tenantId, status: VendorCommercialChangeStatus.PENDING } });
       if (!request) throw new NotFoundException('Pending vendor commercial change not found');
+      const profile = await tx.vendorProfile.findUniqueOrThrow({ where: { tenantId }, select: { defaultSupplierCommissionPercent: true } });
+      requireApprovalReviewer(actor, 'VENDOR_COMMERCIAL', requiresSuperAdminForVendorChange(profile.defaultSupplierCommissionPercent, request.proposedCommissionPercent));
       if (request.createdById === actor.sub) throw new ConflictException('A different Admin must review this commercial change');
       if (decision === 'APPROVED') await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: request.proposedSupplierModel, defaultSupplierCommissionPercent: request.proposedCommissionPercent } });
       const updated = await tx.vendorCommercialChangeRequest.update({ where: { id: requestId }, data: { status: decision === 'APPROVED' ? VendorCommercialChangeStatus.APPROVED : VendorCommercialChangeStatus.REJECTED, reviewedById: actor.sub, reviewedAt: new Date(), reviewReason: reason?.trim() || null } });

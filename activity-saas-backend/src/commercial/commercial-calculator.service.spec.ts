@@ -64,9 +64,21 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
     expect(result.supplier).toMatchObject({ commission: '124.00', vendorPayable: '704.00' });
     expect(result.calculationOutputs).toMatchObject({ ticketMrp: '1200.00' });
     expect(result.voya?.revenue).toBe('124.00');
+    const agent = { rule: { kind: 'AGENT_COMMERCIAL', versions: [{ id: 'agent-v1' }] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: '200' } };
+    const agentQuote = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, [...rules, agent]);
+    expect(agentQuote.finalAmount).toBe('1028.00');
+    expect(agentQuote.supplier).toMatchObject({ commission: '124.00', vendorPayable: '704.00' });
+    expect(agentQuote.promotionAmount).toBe('92.00');
+
     rules[2].config.funder = 'VOYA';
     const platformDiscount = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, rules);
     expect(platformDiscount.supplier).toMatchObject({ commission: '138.00', vendorPayable: '782.00' });
+    const fullPlatformCoupon = { ...rules[2], config: { ...rules[2].config, value: '100' } };
+    const vendorCoupon = { ...rules[2], config: { ...rules[2].config, funder: 'SUPPLIER' } };
+    const exhausted = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, [voya(), tax(), fullPlatformCoupon, vendorCoupon]);
+    expect(exhausted.finalAmount).toBe('0.00');
+    expect(exhausted.reasonCodes).toContain('SELLING_PRICE_FLOOR');
+
   });
 
   it('rejects unsupported supplier models at calculation', () => expect(calculator.calculate(input(), version({ supplierModel: 'HYBRID' }), []).reasonCodes).toContain('SUPPLIER_MODEL_UNSUPPORTED'));

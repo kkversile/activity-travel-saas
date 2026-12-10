@@ -4,6 +4,17 @@ import { PrismaService } from '../prisma/prisma.service';
 type Input = { serviceDate: Date; scheduleTemplateId?: string; slotCode?: string };
 const weekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
+export function minimumMrpForOverride(
+  amount: string,
+  model: string | null,
+  visitor?: { indian: string; foreign: string; saarc?: string },
+) {
+  const price = new Prisma.Decimal(amount);
+  const scale = visitor && new Prisma.Decimal(visitor.indian).gt(0) ? price.div(visitor.indian) : null;
+  const band = (value?: string) => value == null ? new Prisma.Decimal(0) : (scale ? scale.times(value).toDecimalPlaces(2) : new Prisma.Decimal(value));
+  return Prisma.Decimal.max(price, band(visitor?.foreign), band(visitor?.saarc)).times(model === 'NET_RATE' ? 1.05 : 1);
+}
+
 export async function applyDateRateTerms(db: PrismaService | Prisma.TransactionClient, ratePlanId: string, version: any, input: Input) {
   const serviceDate = new Date(input.serviceDate.toISOString().slice(0, 10) + 'T00:00:00Z');
   const override = input.scheduleTemplateId ? await db.ratePlanCalendarPrice.findMany({

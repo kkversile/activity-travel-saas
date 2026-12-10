@@ -101,6 +101,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [savedRevisionTick, setSavedRevisionTick] = useState(0);
   const unifiedInitialStep = singleProduct ? mappedSection(initialStep) : initialStep;
   const ratesEdited = useRef(false);
+  const [calendarFocus, setCalendarFocus] = useState<{ planId: string; date: string }>();
   const optionSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const registerOptionSave = useCallback((handler: (() => Promise<boolean>) | null) => { optionSaveRef.current = handler; }, []);
 
@@ -356,6 +357,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }
   async function selectStep(step: WizardStep) {
     if (step === activeStep || busyRef.current) return;
+    if (step !== 4 && calendarFocus) setCalendarFocus(undefined);
     if (!locked && (!snapshot.product || dirty || (shows(4) && optionSaveRef.current))) {
       if (!snapshot.product && (!form.productName.trim() || !form.subType)) { setError('Enter a title and choose a product type to start the draft.'); return; }
       if (!await persistStep()) return;
@@ -434,9 +436,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           {shows(2) && <ExperienceStep {...stepProps} />}
           {shows(3) && <PhotosStep {...stepProps} />}
           {shows(4) && <OptionsStep {...stepProps} beforeOptionSave={singleProduct ? async () => !ratesEdited.current || Boolean(await pricingSaveRef.current?.()) : undefined} onRegisterOptionSave={singleProduct ? registerOptionSave : undefined} />}
-          {shows(5) && (editorV2 ? <VendorRatePlanV2 {...stepProps} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : (!singleProduct || snapshot.variants.length > 0) && <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
+          {shows(5) && (editorV2 ? <VendorRatePlanV2 {...stepProps} onReviewCalendarConflict={focus => { ratesEdited.current = false; setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : (!singleProduct || snapshot.variants.length > 0) && <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
           {editorV2 && shows(5) && <ProductAddOnsEditor value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked} />}
-          {shows(6) && (editorV2 ? <VendorCalendarV2 productId={snapshot.product?.id} locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section={singleProduct ? "operations" : "availability"} />)}
+          {shows(6) && (editorV2 ? <VendorCalendarV2 productId={snapshot.product?.id} focus={calendarFocus} locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section={singleProduct ? "operations" : "availability"} />)}
           {shows(7) && (!singleProduct || editorV2) && <ActivityPricesAvailability {...stepProps} section={editorV2 ? "operations" : "policies"} />}
           {shows(8) && <VoucherStep {...stepProps} />}
           {shows(9) && <ReviewSubmitStep {...stepProps} savedRevisionTick={savedRevisionTick} onReadyChange={setReadyForQc} onNavigate={field => void selectStep(singleProduct ? mappedSection(field) : field)} />}

@@ -366,3 +366,6 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .agreement-terms dd { margin: 0; }
 .agreement-terms small, .vendor-agreement td small { display: block; color: var(--muted); }
 .agreement-request { max-width: 35rem; }
+
+.queue-review-details > div { display: grid; grid-template-columns: minmax(8rem,1fr) minmax(0,2fr); gap: .75rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.queue-review-details dd { margin: 0; overflow-wrap: anywhere; }

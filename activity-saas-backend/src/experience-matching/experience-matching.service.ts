@@ -1,3 +1,5 @@
+import { Cron } from '@nestjs/schedule';
+import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import {
   ConflictException,
   Injectable,
@@ -638,6 +640,7 @@ export class ExperienceMatchingService {
     return value;
   }
 
+  @Cron('0 30 2 * * *', { name: 'refresh-product-match-suggestions', timeZone: 'Asia/Kolkata', waitForCompletion: true })
   private async refreshSuggestions() {
     const products: any[] = await this.prisma.product.findMany({
       where: {
@@ -1199,22 +1202,20 @@ export class ExperienceMatchingService {
     return updated;
   }
 
-  async rejectSuggestion(actor: AuthUser, id: string) {
-    const row = await this.prisma.productMatchSuggestion.update({
-      where: { id },
-      data: { status: ProductMatchSuggestionStatus.REJECTED },
+  async rejectSuggestion(actor: AuthUser, id: string, reason?: string) {
+    requireApprovalReviewer(actor, 'PRODUCT_MATCH');
+    return this.prisma.$transaction(async tx => {
+      const changed = await tx.productMatchSuggestion.updateMany({ where: { id, status: ProductMatchSuggestionStatus.PENDING },
+        data: { status: ProductMatchSuggestionStatus.REJECTED } });
+      if (!changed.count) throw new ConflictException('Mapping suggestion is no longer pending');
+      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_REJECTED', entityType: 'ProductMatchSuggestion', entityId: id, reason });
+      return tx.productMatchSuggestion.findUniqueOrThrow({ where: { id } });
     });
-    await this.audit.write(this.prisma, {
-      actor,
-      action: "EXPERIENCE_MATCH_REJECTED",
-      entityType: "ProductMatchSuggestion",
-      entityId: id,
-    });
-    return row;
   }
 
   async decideSuggestion(actor: AuthUser, id: string, dto: DecideExperienceSuggestionDto) {
-    if (dto.decision === 'REJECT') return this.rejectSuggestion(actor, id);
+    requireApprovalReviewer(actor, 'PRODUCT_MATCH');
+    if (dto.decision === 'REJECT') return this.rejectSuggestion(actor, id, dto.reason);
     const masterId = await this.prisma.$transaction(async (tx: any) => {
       await tx.$queryRawUnsafe('SELECT "id" FROM "public"."ProductMatchSuggestion" WHERE "id" = $1 FOR UPDATE', id);
       const suggestion = await tx.productMatchSuggestion.findUnique({

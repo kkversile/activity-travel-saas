@@ -1,3 +1,4 @@
+import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
 import type { BookingAddOn } from '../common/add-on-selections.dto';
 import { applyDateRateTerms } from './rate-plan-calendar-pricing';
@@ -465,6 +466,7 @@ export class CommercialService {
     }).catch((error) => { if (error?.code === 'P2002') throw new ConflictException('Commercial rule version number was allocated concurrently; retry'); throw error; });
   }
   async activateRuleVersion(user: AuthUser, id: string) {
+    requireApprovalReviewer(user, 'PRICING_RULE');
     const version = await this.prisma.commercialRuleVersion.findUnique({ where: { id }, include: { rule: true } }); if (!version) throw new NotFoundException('Commercial rule version not found');
     if (version.status !== CommercialRuleVersionStatus.DRAFT) throw new ConflictException('Only draft rule versions can be activated');
     return this.prisma.$transaction(async (tx) => {
@@ -483,6 +485,21 @@ export class CommercialService {
       await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_ACTIVATED', entityType: 'CommercialRuleVersion', entityId: id, afterState: { ruleId: candidate.ruleId, previousVersionId: overlapping[0]?.id, previousEffectiveTo: overlapping[0]?.effectiveTo, newVersionId: id, cutoverAt: new Date().toISOString() } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_VERSION_ACTIVATED', aggregateType: 'CommercialRuleVersion', aggregateId: id, payload: { ruleId: candidate.ruleId, versionNumber: active.versionNumber } });
       return active;
+    });
+  }
+  async rejectRuleVersion(user: AuthUser, id: string, reason: string) {
+    requireApprovalReviewer(user, 'PRICING_RULE');
+    if (!reason.trim()) throw new ConflictException('A rejection reason is required.');
+    return this.prisma.$transaction(async tx => {
+      const version = await tx.commercialRuleVersion.findUnique({ where: { id } });
+      if (!version) throw new NotFoundException('Commercial rule version not found');
+      if (version.createdById === user.sub) throw new ConflictException('A different staff member must review the pricing rule.');
+      const changed = await tx.commercialRuleVersion.updateMany({ where: { id, status: CommercialRuleVersionStatus.DRAFT },
+        data: { status: CommercialRuleVersionStatus.RETIRED } });
+      if (!changed.count) throw new ConflictException('This pricing rule version has already been reviewed.');
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_REJECTED', entityType: 'CommercialRuleVersion', entityId: id,
+        reason, beforeState: { status: 'DRAFT' }, afterState: { status: 'RETIRED', ruleId: version.ruleId } });
+      return { rejected: true };
     });
   }
   async archiveRule(user: AuthUser, id: string) { return this.prisma.$transaction(async (tx) => { const rule = await tx.commercialRule.findUnique({ where: { id } }); if (!rule) throw new NotFoundException('Commercial rule not found'); const result = await tx.commercialRule.update({ where: { id }, data: { archivedAt: new Date() } }); await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_ARCHIVED', entityType: 'CommercialRule', entityId: id }); await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_ARCHIVED', aggregateType: 'CommercialRule', aggregateId: id, payload: { code: rule.code } }); return result; }); }

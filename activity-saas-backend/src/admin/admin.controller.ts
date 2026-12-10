@@ -445,10 +445,10 @@ export class AdminController {
   ) {
     return this.service.updatePromotion(user, id, dto);
   }
-  @Get("platform-coupons") @Permissions("product.view") platformCoupons() {
+  @Get("platform-coupons") @Permissions("workQueue.view") platformCoupons() {
     return this.service.platformCoupons();
   }
-  @Post("platform-coupons") @Permissions("product.edit") createPlatformCoupon(
+  @Post("platform-coupons") @Permissions("workQueue.view") createPlatformCoupon(
     @CurrentUser() user: AuthUser,
     @Body() dto: CreatePlatformCouponDto,
   ) {
@@ -742,7 +742,7 @@ export class AdminController {
     return this.service.vendor(tenantId);
   }
   @Patch("vendors/:tenantId/commercials")
-  @Permissions("commercial.internal.edit")
+  @Permissions("workQueue.view")
   requestVendorCommercialChange(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: VendorCommercialChangeDto) {
     return this.service.requestVendorCommercialChange(user, tenantId, dto);
   }

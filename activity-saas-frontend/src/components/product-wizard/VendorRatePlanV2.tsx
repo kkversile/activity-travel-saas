@@ -1,6 +1,6 @@
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { useEffect, useState } from 'react';
-import { api, type ProductVariant } from '../../api';
+import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, Loading } from '../Ui';
 import type { WizardStepProps } from './types';
 
@@ -37,7 +37,7 @@ const money = /^\d{1,9}(\.\d{1,2})?$/;
 const ticketName = (key: string) => key.slice(0, 1) + key.slice(1).toLowerCase();
 
 type Props = WizardStepProps & { variant: ProductVariant; offer?: Offer; reloadOffers: () => Promise<void>; };
-function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locked, onError, onPricingSaved, onPricingDirty, onRegisterPricingSave, onPricingBusyChange, onSaveDraft }: Props) {
+function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locked, onError, onPricingSaved, onPricingDirty, onRegisterPricingSave, onPricingBusyChange, onSaveDraft, onReviewCalendarConflict }: Props) {
   const version = offer?.versions?.find(item => item.status === 'DRAFT') ?? offer?.versions?.find(item => item.status === 'ACTIVE');
   const schedule = offer?.schedules?.[0];
   const today = activityDate();
@@ -75,13 +75,19 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [boostFrom, setBoostFrom] = useState(source?.commissionBoost?.from || '');
   const [boostTo, setBoostTo] = useState(source?.commissionBoost?.to || '');
   const [boostDays, setBoostDays] = useState(source?.commissionBoost?.weekdays || weekdays);
+  const [conflict, setConflict] = useState<{ planId: string; date: string }>();
   const [dirty, setDirty] = useState(false);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const net = agreement?.model === 'NET_RATE';
   const ticketKeys = (variant.ticketTypes || []).map(ticket => ticket.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')).filter(key =>
     ['ADULT', 'CHILD', 'INFANT', 'SENIOR', 'YOUTH'].includes(key));
   const keys = basis === 'PER_PERSON' ? [...new Set(ticketKeys.length ? ticketKeys : ['ADULT'])] : ['GROUP'];
-  function change<T>(setter: (value: T) => void, value: T) { setter(value); setDirty(true); onPricingDirty?.(); }
+  function change<T>(setter: (value: T) => void, value: T) { setter(value); setConflict(undefined); setDirty(true); onPricingDirty?.(); }
+  function changeSchedule<T>(setter: (value: T) => void, value: T) {
+    setScheduleDirty(true);
+    change(setter, value);
+  }
   function generate() {
     if (!start || !end || minutes(start) + slotLength > minutes(end)) return onError('The operating window must fit at least one full slot.');
     if (slots.length && !window.confirm('Replace the current slot rows?')) return;
@@ -89,7 +95,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     for (let cursor = minutes(start); cursor + slotLength <= minutes(end) && generated.length < 60; cursor += slotLength) {
       generated.push({ slotCode: clock(cursor), startTime: clock(cursor), endTime: clock(cursor + slotLength) });
     }
-    change(setSlots, generated);
+    changeSchedule(setSlots, generated);
   }
   function addBlackouts() {
     if (!blackoutStart || (blackoutEnd && blackoutEnd < blackoutStart) || !blackoutReason.trim()) return onError('Enter a valid blackout range and a reason.');
@@ -99,7 +105,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     for (let day = new Date(blackoutStart + 'T00:00:00Z'); day.toISOString().slice(0, 10) <= last; day.setUTCDate(day.getUTCDate() + 1)) {
       dates[day.toISOString().slice(0, 10)] = blackoutReason.trim();
     }
-    change(setBlackouts, dates);
+    changeSchedule(setBlackouts, dates);
     setBlackoutStart(''); setBlackoutEnd(''); setBlackoutReason('');
   }
   async function save() {
@@ -152,22 +158,28 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
           bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: sla }),
           effectiveFrom: from, effectiveTo: exclusiveEnd, availabilityBookingType: timed ? 'SLOT' : 'DATE',
           availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts,
-          availability: {
+          ...(!schedule || scheduleDirty ? { availability: {
             operatingModel: timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
             operatingStart: start, operatingEnd: end, effectiveFrom: from, effectiveTo: exclusiveEnd, operatingDays: days,
             defaultCapacity: Number(capacity), updateCapacity: true,
             capacityUnit: basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
             ...(!timed ? { dateLevelCutoffTime: end } : {}),
-            slots: timed ? slots.map(slot => ({ ...slot, slotCode: slot.startTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
-          },
+            slots: timed ? slots.map(slot => ({ slotCode: slot.startTime, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
+          } } : {}),
         }] }),
       });
-      setDirty(false);
+      setDirty(false); setScheduleDirty(false);
       saved = true;
       await reloadOffers();
       onPricingSaved?.();
       return true;
-    } catch (error) { onError((error as Error).message); return false; }
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'MRP_BELOW_CALENDAR_OVERRIDE') {
+        const focus = error.details as { planId?: string; date?: string } | undefined;
+        if (focus?.planId && focus.date) setConflict({ planId: focus.planId, date: focus.date });
+      }
+      onError((error as Error).message); return false;
+    }
     finally { setSaving(false); onPricingBusyChange?.(false, saved); }
   }
   useEffect(() => {
@@ -182,7 +194,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     <h3>{variant.name} · pricing and operating hours</h3>
     {agreement?.model && <p>{net ? 'Net rates and public MRP' : 'Commission agreement · ' + agreement.commissionPercent + '%'}</p>}
     <div className="experience-form-grid three">
-      <Field label="Pricing basis"><select value={basis} onChange={event => change(setBasis, event.target.value)}><option value="PER_PERSON">Per ticket</option><option value="PER_BOOKING">Per group</option>{basis === 'PER_UNIT' && <option value="PER_UNIT">Per unit</option>}</select></Field>
+      <Field label="Pricing basis"><select value={basis} onChange={event => changeSchedule(setBasis, event.target.value)}><option value="PER_PERSON">Per ticket</option><option value="PER_BOOKING">Per group</option>{basis === 'PER_UNIT' && <option value="PER_UNIT">Per unit</option>}</select></Field>
       <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">On request</option></select></Field>
       {bookingMode !== 'INSTANT' && <Field label="Confirmation deadline (hours)"><input type="number" min="1" max="24" value={sla / 60} onChange={event => change(setSla, Number(event.target.value) * 60)} /></Field>}
     </div>
@@ -205,34 +217,35 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     </div></details>}
     <h4>Operating hours &amp; slots</h4>
     <div className="experience-form-grid four">
-      <Field label="Sell from"><input type="date" value={from} onChange={event => change(setFrom, event.target.value)} /></Field>
-      <Field label="Sell through"><input type="date" value={to} onChange={event => change(setTo, event.target.value)} /></Field>
-      <Field label="Opens at"><input type="time" value={start} onChange={event => change(setStart, event.target.value)} /></Field>
-      <Field label="Closes at"><input type="time" value={end} onChange={event => change(setEnd, event.target.value)} /></Field>
-      <Field label={timed ? 'Default spots per slot' : 'Spots per day'}><input type="number" min="0" value={capacity} onChange={event => change(setCapacity, event.target.value)} /></Field>
+      <Field label="Sell from"><input type="date" value={from} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
+      <Field label="Sell through"><input type="date" value={to} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
+      <Field label="Opens at"><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
+      <Field label="Closes at"><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
+      <Field label={timed ? 'Default spots per slot' : 'Spots per day'}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
     </div>
-    <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => change(setTimed, event.target.checked)} /> Use time slots</label>
+    <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => changeSchedule(setTimed, event.target.checked)} /> Use time slots</label>
     {timed && <><div className="inline-fields">
       <Field label="Generate slots of"><select value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>{[15,30,45,60,90,120].map(value => <option key={value} value={value}>{value} minutes</option>)}</select></Field>
       <button type="button" className="btn" onClick={generate}>Generate slots</button>
       <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
         const lastEnd = slots.at(-1)?.endTime || start;
         if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
-        change(setSlots, [...slots, { ...defaultSlot, startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
+        changeSchedule(setSlots, [...slots, { ...defaultSlot, startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
       }}>Add slot</button>
     </div>{slots.map((slot, index) => <div className="experience-form-grid four" key={index}>
-      <Field label={`Slot ${index + 1} starts`}><input type="time" value={slot.startTime} onChange={event => change(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} ends`}><input type="time" value={slot.endTime} onChange={event => change(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} spots`}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => change(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
-      <button type="button" className="btn small" onClick={() => change(setSlots, slots.filter((_, i) => i !== index))}>Remove slot {index + 1}</button>
+      <Field label={`Slot ${index + 1} starts`}><input type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>
+      <Field label={`Slot ${index + 1} ends`}><input type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></Field>
+      <Field label={`Slot ${index + 1} spots`}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
+      <button type="button" className="btn small" onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove slot {index + 1}</button>
     </div>)}</>}
-    <Field label="Valid on"><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => change(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
+    <Field label="Valid on"><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
     <details className="advanced-details"><summary>Blackout dates</summary><div className="experience-form-grid four">
       <Field label="Blackout starts"><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
       <Field label="Blackout ends"><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
       <Field label="Blackout reason"><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
       <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
-    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => change(setBlackouts, Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}</details>
+    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeSchedule(setBlackouts, Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}</details>
+    {conflict && onReviewCalendarConflict && <button type="button" className="btn" onClick={() => onReviewCalendarConflict(conflict)}>Discard rate edits and review calendar</button>}
     <button type="button" className="btn primary" onClick={() => void save()}>{saving ? 'Saving…' : 'Save rate and schedule'}</button>
   </fieldset>;
 }
