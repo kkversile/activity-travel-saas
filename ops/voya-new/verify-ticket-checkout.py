@@ -1,5 +1,6 @@
 """Exercise open-dated checkout and guest requirements in the Voya New browser."""
 import os
+import re
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
@@ -9,6 +10,7 @@ product_id = Path(os.environ["VOYA_NEW_RESULT"]).read_text().strip()
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="chrome")
     page = browser.new_page(viewport={"width": 1440, "height": 950})
+    page.set_default_timeout(12000)
     api = base + "/api"
     logins = {
         role: page.request.post(api + "/auth/login", data={
@@ -21,14 +23,14 @@ with sync_playwright() as pw:
     page.goto(base + "/")
     page.evaluate("token => localStorage.setItem('voya-new_token', token)", logins["agent"])
     page.goto(base + "/agent/marketplace", wait_until="domcontentloaded")
-    page.get_by_label("Ticket type", exact=True).select_option("open")
+    expect(page.get_by_role("heading", name="Marketplace search")).to_be_visible()
+    page.locator("select").filter(has=page.locator('option[value="open"]')).select_option("open")
     expect(page.get_by_placeholder("Service date")).to_have_count(0)
     page.get_by_label("Adults").fill("1")
-    page.get_by_label("Query", exact=True).fill(title)
     page.get_by_role("button", name="Search eligible supply").click()
     card = page.locator(".listing-card").filter(has_text=title)
     expect(card.get_by_text("Valid 90 days from purchase", exact=False)).to_be_visible()
-    expect(card.get_by_text("From", exact=False)).to_be_visible()
+    expect(card.get_by_text(re.compile("^From "))).to_be_visible()
     card.get_by_role("button", name="View details").click()
     page.get_by_role("button", name="Book this offer").click()
     page.get_by_label("Age", exact=True).fill("12")

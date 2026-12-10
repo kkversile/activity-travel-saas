@@ -97,6 +97,29 @@ async function main() {
     const found = await request('vendor', vendorPath('/vendor/fulfilment/voucher-lookup/' + voucher.voucherCode));
     assert.equal(found.openValidTo.slice(0, 10), day(89));
     const id = vendorPath('/vendor/manifest/bookings/' + booking.id + '/check-in');
+    if (target.pathname === '/voya_new_local' && process.env.VOYA_NEW_TEST_OPEN_REJECTIONS === 'true') {
+      const fixture = await db.booking.findUniqueOrThrow({ where: { id: booking.id }, include: { operationalSnapshot: true } });
+      // Change only the synthetic booking to exercise the expired-ticket path.
+      await db.booking.update({ where: { id: booking.id }, data: { openValidFrom: new Date(day(-90)), openValidTo: new Date(day(-1)) } });
+      try {
+        const expired = await request('vendor', id, {}, 409);
+        assert.match(expired.message, /OPEN_TICKET_EXPIRED/);
+      } finally {
+        await db.booking.update({ where: { id: booking.id }, data: { openValidFrom: fixture.openValidFrom, openValidTo: fixture.openValidTo } });
+      }
+      const today = await db.serviceSession.findFirstOrThrow({ where: {
+        scheduleTemplateId: fixture.operationalSnapshot.scheduleTemplateId, serviceDate: new Date(day()), sessionKey: 'DATE',
+      } });
+      await db.serviceSession.update({ where: { id: today.id }, data: { status: 'BLACKOUT' } });
+      try {
+        const blackout = await request('vendor', id, {}, 409);
+        assert.match(blackout.message, /OPEN_TICKET_ADMISSION_UNAVAILABLE_TODAY/);
+        assert.equal(await db.inventoryAllocation.count({ where: { bookingId: booking.id } }), 0);
+      } finally {
+        await db.serviceSession.update({ where: { id: today.id }, data: { status: today.status } });
+      }
+      console.log('Verified expired and blackout-day check-in rejections.');
+    }
     const checked = await request('vendor', id, {});
     const repeated = await request('vendor', id, {});
     assert.equal(checked.id, repeated.id);
