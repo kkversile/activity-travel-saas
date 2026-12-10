@@ -1,6 +1,12 @@
 """Browser acceptance for the Voya New vendor editor, calendar, and QC."""
+import base64
+import hashlib
+import hmac
 import io
+import json
 import os
+import struct
+import uuid
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,6 +17,17 @@ from playwright.sync_api import expect, sync_playwright
 
 base = os.getenv("VOYA_NEW_URL", "http://127.0.0.1:3307/voya-new").rstrip("/")
 assert base in ("http://127.0.0.1:3307/voya-new", "https://demo.dhisoft.in/voya-new")
+staff_file = os.getenv("VOYA_NEW_FOLLOWUP_STAFF")
+staff = json.loads(Path(staff_file).read_text(encoding="utf-8")) if staff_file else None
+heic_file = os.getenv("VOYA_NEW_HEIC")
+with_extras = os.getenv("VOYA_NEW_WITH_ADD_ONS") == "true"
+
+def authenticator_code(key):
+    message = struct.pack('>Q', int(time.time()) // 30)
+    digest = hmac.new(base64.b32decode(key), message, hashlib.sha1).digest()
+    offset = digest[-1] & 15
+    return str((int.from_bytes(digest[offset:offset + 4], 'big') & 0x7fffffff) % 1_000_000).zfill(6)
+
 timed = os.getenv("VOYA_NEW_V2_TIMED") == "true"
 title = f"QA Munnar museum visit {'with transfers ' if timed else ''}{int(time.time())}"
 india = timezone(timedelta(hours=5, minutes=30))
@@ -21,9 +38,27 @@ def login(page, role):
     page.goto(base + "/", wait_until="domcontentloaded")
     page.get_by_role("button", name="Log in", exact=True).click()
     dialog = page.get_by_role("dialog", name="Welcome to Partner Hub")
-    dialog.get_by_placeholder("Email or mobile number").fill(role + "@voya.demo")
-    dialog.locator("input[type=password]").fill(os.environ[f"VOYA_NEW_{role.upper()}_PASSWORD"])
+    account = staff if role == 'admin' and staff else None
+    dialog.get_by_placeholder("Email or mobile number").fill(account["email"] if account else role + "@voya.demo")
+    dialog.locator("input[type=password]").fill(account["password"] if account else os.environ[f"VOYA_NEW_{role.upper()}_PASSWORD"])
     dialog.locator("input[type=password]").press("Enter")
+    if account:
+        expect(dialog.get_by_role("heading", name="Staff two-step sign-in")).to_be_visible()
+        assert page.evaluate("localStorage.getItem('voya-new_token')") is None
+        dialog.get_by_label("Staff setup code").fill(account["setupCode"])
+        dialog.get_by_role("button", name="Continue to authenticator").click()
+        setup = dialog.get_by_label("Authenticator setup key")
+        expect(setup).to_be_visible()
+        key = setup.input_value()
+        test_code = authenticator_code(key)
+        dialog.get_by_label("6-digit authenticator code").fill(test_code)
+        dialog.get_by_role("button", name="Verify and sign in").click()
+        page.wait_for_url("**/admin/**")
+        challenge = page.request.post(base + "/api/auth/login", data={"email": account["email"], "password": account["password"]})
+        assert challenge.ok and challenge.json()["staffChallenge"]["step"] == "verify" and "accessToken" not in challenge.json()
+        replay = page.request.post(base + "/api/auth/staff/verify", data={"challengeId": challenge.json()["staffChallenge"]["id"], "code": test_code})
+        assert replay.status == 401
+        print("Verified browser staff enrollment, sign-in and one-time code replay protection", flush=True)
     page.wait_for_url("**/" + role + "/**")
     return {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('voya-new_token')")}
 
@@ -32,9 +67,34 @@ def fill_fixture(page):
     fixture = Path(__file__).resolve().parents[2] / "activity-saas-frontend/src/assets/partner-experiences/munnar-jpg.jpg"
     buffer = io.BytesIO()
     Image.open(fixture).convert("RGB").resize((1800, 1200)).save(buffer, format="PNG")
-    page.locator(".media-entry input[type=file]").set_input_files({
-        "name": "museum-fixture.png", "mimeType": "image/png", "buffer": buffer.getvalue(),
-    })
+    png = {"name": "museum-fixture.png", "mimeType": "image/png", "buffer": buffer.getvalue()}
+    if heic_file:
+        page.locator(".media-entry input[type=file]").set_input_files([
+            png, {"name": "gallery-fixture.heic", "mimeType": "image/heic", "buffer": Path(heic_file).read_bytes()},
+            {"name": "invalid-fixture.heic", "mimeType": "image/heic", "buffer": b"invalid photo"},
+        ])
+        page.get_by_role("button", name="Upload photos", exact=True).click(timeout=15000)
+        expect(page.get_by_text("2 uploaded · 1 need attention.", exact=True)).to_be_visible(timeout=35000)
+        expect(page.locator(".media-preview-card")).to_have_count(2)
+        page.get_by_role("button", name="Remove invalid-fixture.heic from upload").click()
+        page.get_by_role("button", name="Move gallery-fixture up").click()
+        expect(page.locator(".media-preview-card").first.get_by_text("gallery-fixture", exact=False)).to_be_visible()
+        expect(page.locator(".media-preview-card").first.locator("img")).to_have_js_property("complete", True)
+        upload_id = str(uuid.uuid4())
+        draft_path = re.search(r"/products/([^/]+)/edit", page.url).group(1)
+        bearer = {"Authorization": "Bearer " + page.evaluate("localStorage.getItem('voya-new_token')")}
+        product = page.request.get(base + "/api/products/" + draft_path, headers=bearer).json()
+        revision = next(item for item in product["revisions"] if item["status"] == "DRAFT")
+        upload_path = base + "/api/product-revisions/" + revision["id"] + "/media/upload"
+        for _ in range(2):
+            uploaded = page.request.post(upload_path, headers=bearer, multipart={"file": png, "kind": "IMAGE", "uploadId": upload_id})
+            assert uploaded.ok and uploaded.json()["id"] == upload_id, uploaded.status
+        updated = page.request.get(base + "/api/products/" + draft_path, headers=bearer).json()
+        updated = next(item for item in updated["revisions"] if item["id"] == revision["id"])
+        assert len(updated["media"]) == 3
+        print("Verified mixed HEIC/PNG batch, per-file failure, cover reorder and safe upload retries", flush=True)
+        return
+    page.locator(".media-entry input[type=file]").set_input_files(png)
     page.locator(".media-entry").get_by_label("Description").fill("QA cover photo for test product.")
     page.get_by_role("button", name="Upload image", exact=True).click()
     expect(page.locator(".media-preview-card")).to_have_count(1)
@@ -105,6 +165,11 @@ with sync_playwright() as playwright:
         else:
             expect(page.get_by_label("Use time slots")).not_to_be_checked()
             field("Spots per day").fill("12")
+        if with_extras:
+            page.get_by_text("Add-ons guests can buy", exact=True).click()
+            page.get_by_role("button", name="Add an extra").click()
+            field("Add-on 1 name").fill("GoPro video")
+            field("Add-on 1 price").fill("180")
         page.get_by_role("button", name="Save rate and schedule").click()
         expect(page.get_by_text(re.compile("Pricing and availability saved")).first).to_be_visible()
         next_step()
@@ -150,11 +215,15 @@ with sync_playwright() as playwright:
         expect(qc.get_by_role("button", name="Publish")).to_be_disabled()
         for checkbox in qc.get_by_role("checkbox").all():
             checkbox.check()
+        if with_extras:
+            expect(qc.get_by_text("GoPro video · 180.00")).to_be_visible()
         qc.get_by_role("button", name="Publish").click()
         expect(qc).to_have_count(0)
         response = page.request.get(base + "/api/products/" + product_id, headers=vendor)
         assert response.ok and response.json()["status"] == "LIVE"
         print("Verified QC checklist and published product " + product_id, flush=True)
+        if staff and os.getenv("VOYA_NEW_TEST_STAFF_SESSION"):
+            Path(os.environ["VOYA_NEW_TEST_STAFF_SESSION"]).write_text(admin["Authorization"].removeprefix("Bearer "), encoding="utf-8")
         if os.getenv("VOYA_NEW_RESULT"):
             Path(os.environ["VOYA_NEW_RESULT"]).write_text(product_id + "\n" + day.isoformat() + ("\n09:00" if timed else ""), encoding="utf-8")
     except Exception:

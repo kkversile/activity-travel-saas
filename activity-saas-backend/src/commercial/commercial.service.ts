@@ -1,3 +1,5 @@
+import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
+import type { BookingAddOn } from '../common/add-on-selections.dto';
 import { applyDateRateTerms } from './rate-plan-calendar-pricing';
 import { openDatedValidity } from "../bookings/open-dated";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -240,7 +242,7 @@ export class CommercialService {
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
     const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
     if (!plan) throw new NotFoundException('Rate plan not found');
     const versions = await client.ratePlanCommercialVersion.findMany({ where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect });
@@ -263,7 +265,13 @@ export class CommercialService {
       rules.push({ rule: { id: `qa-only-agent-commercial:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.AGENT_COMMERCIAL, scopeType: CommercialScopeType.AGENT, versions: [qaVersion] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: String(qaOverride.agentMarkupAmount) } });
     }
     await this.appendVendorPromotion(rules, plan.variant.productId, input, client);
-    const result = this.calculator.calculate(input, version, rules);
+    const revision = (input.includeProductAddOns || input.addOns?.length) && plan.variant.product.currentRevisionId
+      ? await client.productRevision.findUnique({ where: { id: plan.variant.product.currentRevisionId }, select: { sourcePayload: true } }) : null;
+    const availableAddOns = availableProductAddOns(revision?.sourcePayload);
+    const pricedAddOns = resolveProductAddOns(availableAddOns, input.addOns);
+    const result = this.calculator.calculate({ ...input, ...(pricedAddOns?.length ? { pricedAddOns } : {}) }, version, rules);
+    if (!pricedAddOns) { result.ready = false; result.reasonCodes.push('ADD_ON_NO_LONGER_AVAILABLE'); }
+    Object.assign(result, { availableAddOns });
     Object.assign(result, { visitorPricingAvailable: Array.isArray(version?.sourcePayload?.visitorPrices) && version.sourcePayload.visitorPrices.length > 0, saarcPricingAvailable: Boolean(version?.sourcePayload?.visitorPrices?.some((row: any) => row.saarc != null)) });
     this.attachSpecialTerms(result, version);
     if (dated?.trace) result.calculationInputs = { ...result.calculationInputs as object, ...dated.trace };
@@ -329,6 +337,7 @@ export class CommercialService {
       bookingMode: result.bookingMode,
       finalAmount: result.finalAmount,
       agentFacingAmount: result.agentFacingAmount,
+      ...((result.calculationOutputs?.addOns?.length) ? { ticketAmount: result.calculationOutputs.ticketAmount, addOns: result.calculationOutputs.addOns.map(({ id, name, price, quantity, amount }: any) => ({ id, name, price, quantity, amount })) } : {}),
       tax: result.tax ? { mode: result.tax.mode, amount: result.tax.amount } : null,
       promotion: { amount: result.promotionAmount, funder: result.promotionFunder },
       commercialEligibility: result.commercialEligibility,
@@ -342,7 +351,7 @@ export class CommercialService {
 
   quoteFingerprint(result: any) {
     const inputs = (result.calculationInputs || {}) as any;
-    return fingerprint({ ratePlanCommercialVersionId: result.ratePlanCommercialVersionId ?? null, currency: result.currency ?? null, pricingUnit: result.pricingUnit ?? null, bookingMode: result.bookingMode ?? null, finalAmount: result.finalAmount ?? null, tax: result.tax ?? null, promotion: result.promotion ?? { amount: result.promotionAmount ?? null, funder: result.promotionFunder ?? null }, foc: result.foc ?? { amount: result.focAmount ?? null }, commercialEligibility: result.commercialEligibility ?? null, visitorCategory: inputs.visitorCategory ?? null, visitorEligibilityVerified: inputs.visitorEligibilityVerified === true, ruleVersionIds: (result.appliedRules ?? []).map((rule: any) => rule.ruleVersionId).sort(), ...(inputs.specialTermsId ? { specialTermsId: inputs.specialTermsId } : {}), calendarPrices: inputs.calendarPrices ?? null, commissionBoost: inputs.commissionBoost ?? null });
+    return fingerprint({ ratePlanCommercialVersionId: result.ratePlanCommercialVersionId ?? null, currency: result.currency ?? null, pricingUnit: result.pricingUnit ?? null, bookingMode: result.bookingMode ?? null, finalAmount: result.finalAmount ?? null, tax: result.tax ?? null, promotion: result.promotion ?? { amount: result.promotionAmount ?? null, funder: result.promotionFunder ?? null }, foc: result.foc ?? { amount: result.focAmount ?? null }, commercialEligibility: result.commercialEligibility ?? null, visitorCategory: inputs.visitorCategory ?? null, visitorEligibilityVerified: inputs.visitorEligibilityVerified === true, ruleVersionIds: (result.appliedRules ?? []).map((rule: any) => rule.ruleVersionId).sort(), ...(inputs.specialTermsId ? { specialTermsId: inputs.specialTermsId } : {}), calendarPrices: inputs.calendarPrices ?? null, commissionBoost: inputs.commissionBoost ?? null, ...(inputs.pricedAddOns?.length ? { addOns: inputs.pricedAddOns } : {}) });
   }
 
   private attachSpecialTerms(result: { calculationInputs: unknown }, version: any) {

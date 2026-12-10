@@ -1,3 +1,7 @@
+.staff-sla-alerts { margin-bottom: 1rem; }
+.staff-sla-list { padding: 0; list-style: none; }
+.staff-sla-list li { display: flex; justify-content: space-between; gap: .75rem; align-items: center; padding: .6rem 0; border-bottom: 1px solid #d9e1df; }
+.staff-sla-list small { display: block; }
 /* Vendor editor and staff queue share the Partner Hub's existing typography and buttons. */
 .vendor-editor-v2 .vendor-details-v2 { grid-template-columns: minmax(0, 1fr); }
 .vendor-rate-form, .vendor-calendar-editor fieldset, .product-qc-body fieldset { min-width: 0; }

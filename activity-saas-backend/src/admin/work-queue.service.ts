@@ -1,6 +1,9 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { UserRole } from '@prisma/client';
+import { IsBoolean, IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
+import { availableProductAddOns } from '../common/product-add-ons';
 import { AuthUser } from '../common/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminService } from './admin.service';
@@ -34,6 +37,7 @@ export class AssignWorkDto {
   @IsOptional() @IsUUID() assigneeId?: string | null;
 }
 export class StaffRoleDto {
+  @IsOptional() @IsBoolean() staffSlaLead?: boolean;
   @IsOptional() @IsString() @IsIn(Object.keys(roleQueues)) staffRole?: string | null;
 }
 
@@ -43,15 +47,17 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
 
 @Injectable()
 export class WorkQueueService {
+  private readonly logger = new Logger(WorkQueueService.name);
+  private runningEscalation = false;
   constructor(private readonly db: PrismaService, private readonly admin: AdminService, private readonly audit: AuditService) {}
 
-  async list(user: AuthUser, type?: string) {
+  async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type === 'COMMISSION_BOOST' ? [] : (await this.admin.approvals(type, user.sub)).filter(row => allowed(user, row.type));
+    const ordinary = type === 'COMMISSION_BOOST' ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
     const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
       select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
-      orderBy: { updatedAt: 'desc' }, take: 100,
+      orderBy: { updatedAt: 'desc' }, take: forEscalation ? undefined : 100,
     }) : [];
     const items = [...ordinary, ...boosts.map(row => ({
       id: row.id, type: 'COMMISSION_BOOST', title: row.ratePlan.variant.name, ownerName: row.ratePlan.variant.product.tenant.name,
@@ -61,7 +67,6 @@ export class WorkQueueService {
     const registered = new Map(meta.map(row => [row.type + ':' + row.referenceId, row]));
     const staffIds = meta.flatMap(row => row.assigneeId ? [row.assigneeId] : []);
     const names = new Map((await this.db.user.findMany({ where: { id: { in: staffIds } }, select: { id: true, fullName: true } })).map(row => [row.id, row.fullName]));
-    const now = new Date();
     return items.flatMap(row => {
       const registeredItem = registered.get(row.type + ':' + row.id);
       if (row.type === 'COMMISSION_BOOST' && registeredItem?.decision === 'ACKNOWLEDGED') return [];
@@ -73,19 +78,63 @@ export class WorkQueueService {
     }).sort((a, b) => b.ageMinutes / b.slaHours - a.ageMinutes / a.slaHours);
   }
 
+  @Cron('15 * * * * *', { name: 'staff-sla-notifications', timeZone: 'Asia/Kolkata' })
+  async reportOverdue() {
+    if (this.runningEscalation) return;
+    this.runningEscalation = true;
+    try { await this.escalate(); }
+    catch (error) { this.logger.error('Could not create overdue work-queue alerts', error instanceof Error ? error.message : undefined); }
+    finally { this.runningEscalation = false; }
+  }
+
+  async escalate(now = new Date()) {
+    const staff = await this.db.user.findMany({
+      where: { active: true, OR: [{ role: 'SUPER_ADMIN' }, { role: 'ADMIN', staffSlaLead: true, staffRole: { not: null } }] },
+      select: { id: true, role: true, staffRole: true },
+    });
+    if (!staff.length) return { created: 0 };
+    const businessDate = new Date(new Date(now.getTime() + indiaOffset).toISOString().slice(0, 10));
+    const items = (await this.list({ sub: '', role: UserRole.SUPER_ADMIN, email: '', tenantId: null }, undefined, now, true))
+      .filter(item => item.sla === 'OVERDUE');
+    const alerts = items.flatMap(item => staff.filter(person => allowed(person, item.type)).map(person => ({
+      recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
+      businessDate, workingMinutes: item.ageMinutes,
+    })));
+    let created = 0;
+    for (let index = 0; index < alerts.length; index += 500) {
+      const batch = await this.db.staffSlaAlert.createMany({ data: alerts.slice(index, index + 500), skipDuplicates: true });
+      created += batch.count;
+    }
+    return { created };
+  }
+
+  async alerts(user: AuthUser) {
+    const where = { recipientId: user.sub };
+    const [items, unread] = await Promise.all([
+      this.db.staffSlaAlert.findMany({ where, orderBy: [{ readAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'desc' }, { id: 'asc' }], take: 100 }),
+      this.db.staffSlaAlert.count({ where: { ...where, readAt: null } }),
+    ]);
+    return { items, unread };
+  }
+
+  async readAlerts(user: AuthUser, id?: string) {
+    return this.db.staffSlaAlert.updateMany({ where: { recipientId: user.sub, readAt: null, ...(id ? { id } : {}) }, data: { readAt: new Date() } });
+  }
+
   async staff() {
     return this.db.user.findMany({ where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] }, active: true },
-      select: { id: true, fullName: true, role: true, staffRole: true }, orderBy: { fullName: 'asc' } });
+      select: { id: true, fullName: true, role: true, staffRole: true, staffSlaLead: true, authenticator: { select: { enabledAt: true } } }, orderBy: { fullName: 'asc' } });
   }
 
   async setStaffRole(user: AuthUser, id: string, dto: StaffRoleDto) {
-    const target = await this.db.user.findFirst({ where: { id, role: 'ADMIN', active: true }, select: { id: true, staffRole: true } });
+    const target = await this.db.user.findFirst({ where: { id, role: 'ADMIN', active: true }, select: { id: true, staffRole: true, staffSlaLead: true } });
     if (!target) throw new NotFoundException('Active admin account not found.');
     if (!dto.staffRole) throw new BadRequestException('Select a staff role.');
     const role = dto.staffRole;
+    const staffSlaLead = dto.staffSlaLead ?? target.staffSlaLead;
     return this.db.$transaction(async tx => {
-      await tx.user.update({ where: { id }, data: { staffRole: role } });
-      await this.audit.write(tx, { actor: user, action: 'STAFF_ROLE_UPDATED', entityType: 'User', entityId: id, beforeState: { staffRole: target.staffRole }, afterState: { staffRole: role } });
+      await tx.user.update({ where: { id }, data: { staffRole: role, staffSlaLead } });
+      await this.audit.write(tx, { actor: user, action: 'STAFF_ROLE_UPDATED', entityType: 'User', entityId: id, beforeState: { staffRole: target.staffRole, staffSlaLead: target.staffSlaLead }, afterState: { staffRole: role, staffSlaLead } });
       return { id, staffRole: role };
     });
   }
@@ -117,7 +166,7 @@ export class WorkQueueService {
 
   async productReview(id: string) {
     const view = { id: true, versionNumber: true, productName: true, shortDescription: true, description: true, highlights: true,
-      category: true, subCategory: true, cityName: true, included: true, notIncluded: true, voucherInstructions: true,
+      category: true, subCategory: true, cityName: true, included: true, notIncluded: true, voucherInstructions: true, sourcePayload: true,
       media: { where: { archivedAt: null }, orderBy: { rank: 'asc' as const } },
       variants: { where: { archivedAt: null }, orderBy: { variantCode: 'asc' as const }, select: { variantCode: true, name: true, durationMinutes: true, pickupIncluded: true, pickupInput: true, sourcePayload: true } },
     } as const;
@@ -129,6 +178,7 @@ export class WorkQueueService {
     const { product, ...revision } = candidate;
     const previous = product.currentRevision?.id === id ? null : product.currentRevision;
     const variants = previous ? [...previous.variants.filter(prior => !revision.variants.some(next => next.variantCode === prior.variantCode)), ...revision.variants] : revision.variants;
-    return { productId: product.id, vendorName: product.tenant.name, revision: { ...revision, variants }, previous };
+    const reviewView = <T extends { sourcePayload: unknown }>(value: T) => { const { sourcePayload, ...rest } = value; return { ...rest, addOns: availableProductAddOns(sourcePayload) }; };
+    return { productId: product.id, vendorName: product.tenant.name, revision: reviewView({ ...revision, variants }), previous: previous ? reviewView(previous) : null };
   }
 }

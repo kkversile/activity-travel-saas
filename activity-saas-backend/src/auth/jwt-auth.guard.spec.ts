@@ -13,13 +13,31 @@ describe('JwtAuthGuard trusted user reload', () => {
     expect(request.user.active).toBe(true);
   });
 
+  it('requires a session tied to the current staff authenticator', async () => {
+    const enabledAt = new Date();
+    const payload = { sub: 'staff', role: UserRole.ADMIN, tenantId: null };
+    const jwt = { verifyAsync: jest.fn().mockResolvedValue(payload) };
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue({ ...payload, id: 'staff', active: true }) },
+      staffAuthenticator: { findUnique: jest.fn().mockResolvedValue({ enabledAt }) },
+    };
+    const context: any = { switchToHttp: () => ({ getRequest: () => ({ headers: { authorization: 'Bearer token' } }) }) };
+    const guard = new JwtAuthGuard(jwt as any, prisma as any);
+    await expect(guard.canActivate(context)).rejects.toMatchObject({ status: 401 });
+    jwt.verifyAsync.mockResolvedValue({ ...payload, staffFactorVersion: enabledAt.getTime() - 1 });
+    await expect(guard.canActivate(context)).rejects.toMatchObject({ status: 401 });
+    jwt.verifyAsync.mockResolvedValue({ ...payload, staffFactorVersion: enabledAt.getTime() });
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+  });
+
   it('keeps impersonation read-only while allowing the session to end', async () => {
     const expiresAt = new Date(Date.now() + 60_000);
-    const jwt = { verifyAsync: jest.fn().mockResolvedValue({ sub: 'vendor-1', role: UserRole.VENDOR, tenantId: 'tenant-1', isImpersonating: true, impersonationSessionId: 'session-1', impersonatorId: 'super-1' }) };
+    const enabledAt = new Date();
+    const jwt = { verifyAsync: jest.fn().mockResolvedValue({ sub: 'vendor-1', role: UserRole.VENDOR, tenantId: 'tenant-1', isImpersonating: true, impersonationSessionId: 'session-1', impersonatorId: 'super-1', impersonatorStaffFactorVersion: enabledAt.getTime() }) };
     const prisma = {
       user: {
         findUnique: jest.fn().mockResolvedValue({ id: 'vendor-1', email: 'v@example.com', fullName: 'Vendor', role: UserRole.VENDOR, tenantId: 'tenant-1', organizationRole: OrganizationRole.OWNER, active: true }),
-        findFirst: jest.fn().mockResolvedValue({ id: 'super-1', email: 'super@example.com' }),
+        findFirst: jest.fn().mockResolvedValue({ id: 'super-1', email: 'super@example.com', authenticator: { enabledAt } }),
       },
       impersonationSession: { findUnique: jest.fn().mockResolvedValue({ id: 'session-1', originalAdminId: 'super-1', targetUserId: 'vendor-1', status: ImpersonationSessionStatus.ACTIVE, expiresAt }) },
     };

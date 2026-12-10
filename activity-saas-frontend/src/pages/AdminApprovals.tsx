@@ -3,6 +3,7 @@ import { api, type VendorOnboardingApplication } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
 import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
+import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
 
 type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST'; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
@@ -11,7 +12,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [rows, setRows] = useState<Approval[]>([]);
   const [type, setType] = useState('');
   const [queueView, setQueueView] = useState('ALL');
-  const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string }>>([]);
+  const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
   const [loading, setLoading] = useState(true);
@@ -46,9 +47,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     try { await api.request('/admin/work-queue/commission-boost/' + id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
     catch (error) { setError((error as Error).message); }
   }
-  async function changeRole(id: string, staffRole: string) {
+  async function changeRole(id: string, staffRole: string, staffSlaLead?: boolean) {
     if (!staffRole) return;
-    try { await api.request('/admin/work-queue/staff/' + id, { method: 'PATCH', body: JSON.stringify({ staffRole }) }); setStaff(await api.request<typeof staff>('/admin/work-queue/staff')); }
+    try { await api.request('/admin/work-queue/staff/' + id, { method: 'PATCH', body: JSON.stringify({ staffRole, staffSlaLead }) }); setStaff(await api.request<typeof staff>('/admin/work-queue/staff')); }
     catch (error) { setError((error as Error).message); }
   }
 
@@ -152,6 +153,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   return <div className="admin-products-page">
     {error && <ErrorBox error={error} />}
     <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
+    <StaffSlaAlerts onShowOverdue={() => { setType(''); setQueueView('OVERDUE'); }} />
     <Panel title={`${visible.length} waiting`}>
       <div className="form-grid three"><label className="field"><span>Approval type</span><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option><option value="VENDOR">Vendor</option><option value="PRODUCT">Activity</option><option value="AGENT">Travel agent</option><option value="AGENT_COMMERCIAL">Agent commercial terms</option><option value="AGENT_TIER_DEFAULTS">Agent tier defaults</option><option value="REFUND">Refund</option><option value="PAYOUT">Payout</option><option value="AGENT_WALLET_CREDIT">Agent wallet credit</option><option value="COMMISSION_BOOST">Commission boosts</option></select></label>
         <label className="field"><span>Queue</span><select value={queueView} onChange={event => setQueueView(event.target.value)}><option value="ALL">All waiting</option><option value="MINE">Assigned to me</option><option value="OVERDUE">Overdue</option></select></label></div>
@@ -180,10 +182,13 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       </div>
     </section></div>}
     {canManageStaff && <details className="advanced-details"><summary>Staff roles</summary><div className="form-grid three">
-      {staff.filter(user => user.role === 'ADMIN').map(user => <label className="field" key={user.id}><span>{user.fullName}</span>
-        <select value={user.staffRole || ''} onChange={event => void changeRole(user.id, event.target.value)}><option value="" disabled>Legacy admin</option>
+      {staff.map(user => <div key={user.id}><label className="field"><span>{user.fullName}</span>
+        {user.role === 'SUPER_ADMIN' ? <small>Super Admin</small> : <select value={user.staffRole || ''} onChange={event => void changeRole(user.id, event.target.value)}><option value="" disabled>Legacy admin</option>
           <option value="QC">QC / Content</option><option value="SUPPLY">Supply</option><option value="OPERATIONS">Ops &amp; Support</option><option value="FINANCE">Finance</option><option value="REVENUE">Revenue</option><option value="AGENT_MANAGER">Agent Manager</option>
-        </select></label>)}
+        </select>}</label>
+        <small>{user.authenticator ? 'Authenticator enrolled' : 'Authenticator setup required'}</small>
+        {user.role === 'ADMIN' && <label className="wizard-check"><input type="checkbox" disabled={!user.staffRole} checked={user.staffSlaLead === true} onChange={event => void changeRole(user.id, user.staffRole || '', event.target.checked)} /> SLA role lead</label>}
+      </div>)}
     </div></details>}
     {!hideLegacyTerms && <details className="advanced-details"><summary>Dated terms already in use</summary><AdminSpecialTerms /></details>}
     {vendorReview && (vendorReview.application

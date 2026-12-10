@@ -5,7 +5,7 @@ import { CurrentUser } from '../common/current-user.decorator';
 import { AuthUser } from '../common/auth.types';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
-import { LoginDto, RequestVendorLoginCodeDto, VerifyVendorLoginDto, VerifyVendorLoginLinkDto } from './login.dto';
+import { LoginDto, StaffEnrollmentDto, StaffVerificationDto, RequestVendorLoginCodeDto, VerifyVendorLoginDto, VerifyVendorLoginLinkDto } from './login.dto';
 import { ChangePasswordDto, RegisterDto, RequestVendorEmailCodeDto, SetVendorPasswordDto, VerifyVendorEmailCodeDto } from './register.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 import { Roles } from '../common/roles.decorator';
@@ -31,6 +31,12 @@ export class AuthController {
   login(@Body() dto: LoginDto) {
     return this.auth.login(dto);
   }
+
+  @Post('staff/enroll')
+  enrollStaff(@Body() dto: StaffEnrollmentDto) { return this.auth.enrollStaff(dto.challengeId, dto.setupCode); }
+
+  @Post('staff/verify')
+  verifyStaff(@Body() dto: StaffVerificationDto) { return this.auth.verifyStaff(dto.challengeId, dto.code); }
 
   @Post('vendor/login/request')
   requestVendorLoginCode(@Body() dto: RequestVendorLoginCodeDto) {

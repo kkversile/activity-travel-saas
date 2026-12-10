@@ -16,6 +16,7 @@ import WizardFooter from './WizardFooter';
 import WizardNavigation, { WizardProgress } from './WizardNavigation';
 import { BEFORE_OUTLET_CHANGE, type OutletChangeDetail } from './outletNavigation';
 import type { ActivityContentSettings, FulfilmentForm, VendorAgreement, RevisionForm, WizardSnapshot, WizardStep } from './types';
+import ProductAddOnsEditor, { type ProductAddOn } from './ProductAddOnsEditor';
 import VendorRatePlanV2 from './VendorRatePlanV2';
 import VendorCalendarV2 from './VendorCalendarV2';
 import { emptyFulfilmentForm, emptyRevisionForm, splitList, toFulfilmentForm, toRevisionForm, vendorProductEditPath } from './types';
@@ -160,7 +161,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       }
       if (!preserveEditor) {
         const overnight = revisionWithQuestions?.sourcePayload?.overnight as { nights?: number; stayType?: string; meals?: string[] } | undefined;
-        setForm({ ...toRevisionForm(revisionWithQuestions, loaded), ...(overnight ? { overnight: { nights: String(overnight.nights ?? 0), stayType: overnight.stayType || '', meals: overnight.meals || [] } } : {}) });
+        const addOns = Array.isArray(revisionWithQuestions?.sourcePayload?.addOns) ? revisionWithQuestions.sourcePayload.addOns as ProductAddOn[] : [];
+        setForm({ ...toRevisionForm(revisionWithQuestions, loaded), addOns, ...(overnight ? { overnight: { nights: String(overnight.nights ?? 0), stayType: overnight.stayType || '', meals: overnight.meals || [] } } : {}) });
         setFulfilment(toFulfilmentForm(revisionWithQuestions?.fulfilmentPolicy));
         setDirty(false);
       }
@@ -243,7 +245,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     const mode = fulfilment.mode; const evidence = mode === 'AUTO' ? [] : mode === 'PNR_ONLY' ? ['PNR_REFERENCE'] : mode === 'TICKET_QR' ? (fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)).length ? fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)) : ['TICKET_FILE']) : fulfilment.requiredEvidenceKinds;
     const sourcePayload: Record<string, unknown> = {
       ...(snapshot.revision?.sourcePayload || {}),
-      ...(editorV2 ? { editorVersion: 2, overnight: form.overnight ? { ...form.overnight, nights: Number(form.overnight.nights) } : null } : {}),
+      ...(editorV2 ? { editorVersion: 2, addOns: form.addOns || [], overnight: form.overnight ? { ...form.overnight, nights: Number(form.overnight.nights) } : null } : {}),
       ...(singleProduct ? { singleProductSpec: true, meetingPinConfirmed: form.meetingPinConfirmed, sameEnd: form.sameEnd, guestEligibility: normaliseGuestEligibility(form.guestEligibility) } : {}),
       hasDifferentialVisitorPricing: form.hasDifferentialVisitorPricing,
       prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: form.travellerDetails, amendmentPolicy: form.amendmentPolicy },
@@ -433,6 +435,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           {shows(3) && <PhotosStep {...stepProps} />}
           {shows(4) && <OptionsStep {...stepProps} beforeOptionSave={singleProduct ? async () => !ratesEdited.current || Boolean(await pricingSaveRef.current?.()) : undefined} onRegisterOptionSave={singleProduct ? registerOptionSave : undefined} />}
           {shows(5) && (editorV2 ? <VendorRatePlanV2 {...stepProps} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : (!singleProduct || snapshot.variants.length > 0) && <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
+          {editorV2 && shows(5) && <ProductAddOnsEditor value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked} />}
           {shows(6) && (editorV2 ? <VendorCalendarV2 productId={snapshot.product?.id} locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section={singleProduct ? "operations" : "availability"} />)}
           {shows(7) && (!singleProduct || editorV2) && <ActivityPricesAvailability {...stepProps} section={editorV2 ? "operations" : "policies"} />}
           {shows(8) && <VoucherStep {...stepProps} />}

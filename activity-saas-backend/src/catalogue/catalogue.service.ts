@@ -1,3 +1,5 @@
+import { normalizeProductAddOns } from '../common/product-add-ons';
+import { convertHeic, isHeic } from './heic-photo';
 import { productQcChecks } from './product-qc-checklist';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
@@ -434,6 +436,10 @@ export class CatalogueService {
       } catch (error) {
         throw new BadRequestException((error as Error).message);
       }
+    }
+    if (input.sourcePayload && Object.hasOwn(input.sourcePayload, 'addOns')) {
+      try { (dto as any).sourcePayload = { ...dto.sourcePayload, addOns: normalizeProductAddOns(input.sourcePayload.addOns) }; }
+      catch (error) { throw new BadRequestException((error as Error).message); }
     }
     const fields: Record<string, string> = { type: 'type', subType: 'sub_type', durationValue: 'duration_value', durationUnit: 'duration_unit', guideIncluded: 'guide_included', meetingModel: 'meeting_model', voucherCodeSource: 'voucher_code_source', voucherAcceptedAs: 'voucher_accepted_as' };
     const row: Record<string, unknown> = { type: input.type ?? previous?.type };
@@ -6753,13 +6759,30 @@ export class CatalogueService {
     dto: ProductMediaUploadDto,
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
-    const detected = this.validateMediaFile(file, dto.kind, true);
+    const heic = isHeic(file?.buffer);
+    let detected = heic ? undefined : this.validateMediaFile(file, dto.kind, true);
     const revision = await this.prisma.productRevision.findFirst({
       where: { id: revisionId, product: { tenantId } },
     });
     if (!revision) throw new NotFoundException("Product revision not found");
+    const editorV2 = (revision.sourcePayload as any)?.editorVersion === 2;
+    const uploadId = editorV2 ? dto.uploadId : undefined;
+    if (uploadId) {
+      const previous = await this.prisma.productMedia.findUnique({ where: { id: uploadId } });
+      if (previous) {
+        if (previous.revisionId !== revisionId || previous.archivedAt) throw new ConflictException('This upload reference is already in use. Select the photo again.');
+        return previous;
+      }
+    }
     this.assertMutableRevision(revision);
-    if ((revision.sourcePayload as any)?.editorVersion !== 2) {
+    if (heic) {
+      if (!editorV2 || dto.kind !== 'IMAGE') throw new ConflictException('HEIC uploads are available for photos in the new editor.');
+      const buffer = await convertHeic(file.buffer);
+      file = { ...file, buffer, size: buffer.length, originalname: String(file.originalname || 'photo.heic').replace(/\.[^.]+$/, '') + '.jpg' };
+      detected = this.validateMediaFile(file, dto.kind, true);
+    }
+    if (!detected) throw new ConflictException('This photo could not be read.');
+    if (!editorV2) {
       if (file.size < 1024 * 1024) throw new ConflictException("Product images must be at least 1 MB");
       if (file.size > 10 * 1024 * 1024) throw new ConflictException("Product images must be 10 MB or smaller");
     }
@@ -6768,8 +6791,17 @@ export class CatalogueService {
       FilePurpose.PRODUCT_MEDIA,
       detected.extension,
     );
+    let outcome;
     try {
-      const media = await this.prisma.$transaction(async (tx) => {
+      outcome = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${revisionId} FOR UPDATE`;
+        if (uploadId) {
+          const previous = await tx.productMedia.findUnique({ where: { id: uploadId } });
+          if (previous) {
+            if (previous.revisionId !== revisionId || previous.archivedAt) throw new ConflictException('This upload reference is already in use. Select the photo again.');
+            return { media: previous, replay: true };
+          }
+        }
         const current = await tx.productRevision.findFirst({
           where: { id: revisionId, productId: revision.productId },
         });
@@ -6803,6 +6835,7 @@ export class CatalogueService {
             revisionId,
             kind: dto.kind,
             fileAssetId: asset.id,
+            ...(uploadId ? { id: uploadId } : {}),
             description: dto.description,
             seoTitle: dto.seoTitle,
             seoDescription: dto.seoDescription,
@@ -6823,14 +6856,15 @@ export class CatalogueService {
           },
         });
         await this.tagAdminRevisionEdit(tx, revisionId, user, [`photos.${media.id}`]);
-        return media;
+        return { media, replay: false };
       });
-      await this.notifyAdminRevisionEdited(revisionId, user);
-      return media;
     } catch (error) {
       await this.storage.remove(saved.storageKey);
       throw error;
     }
+    if (outcome.replay) await this.storage.remove(saved.storageKey);
+    else await this.notifyAdminRevisionEdited(revisionId, user);
+    return outcome.media;
   }
   async uploadRateProof(user: AuthUser, revisionId: string, file: any) {
     const tenantId = await this.tenantForRevision(user, revisionId);

@@ -1,5 +1,5 @@
 import { readPlatformTheme } from '../common/platform-theme';
-import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
 import { createHash, randomBytes, randomInt } from 'crypto';
@@ -11,12 +11,14 @@ import { renderVoyaVendorEmailCodeHtml } from '../common/voya-email-template';
 import { allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
 import { publicIdentifier } from '../common/public-identifiers';
 import { normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
+import { StaffSignInService } from './staff-sign-in.service';
+import { isPlatformStaff } from './staff-totp';
 import { LoginDto } from './login.dto';
 import { ChangePasswordDto, RegisterDto, SetVendorPasswordDto } from './register.dto';
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService) {}
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, @Optional() private readonly staff?: StaffSignInService) {}
 
   appearance() { return readPlatformTheme(this.prisma); }
 
@@ -49,8 +51,23 @@ export class AuthService {
     if (!user || !user.active || !(await compare(dto.password, user.passwordHash))) {
       throw new UnauthorizedException('Invalid email/mobile or password');
     }
+    if (isPlatformStaff(user.role)) {
+      if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
+      return this.staff.start(user);
+    }
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     return this.issueToken(user);
+  }
+
+  async enrollStaff(challengeId: string, setupCode: string) {
+    if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
+    return this.staff.beginEnrollment(challengeId, setupCode);
+  }
+
+  async verifyStaff(challengeId: string, code: string) {
+    if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
+    const { user, factorVersion } = await this.staff.verify(challengeId, code);
+    return this.issueToken(user, factorVersion);
   }
 
   async verifyVendorLoginCode(challengeId: string, code: string, deviceToken: string) {
@@ -268,8 +285,8 @@ export class AuthService {
     return { email: invitation.email, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
   }
 
-  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }) {
-    const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword };
+  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, staffFactorVersion?: number) {
+    const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword, ...(staffFactorVersion ? { staffFactorVersion } : {}) };
     return { accessToken: await this.jwt.signAsync(payload), user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, staffRole: user.staffRole, active: user.active, mustChangePassword: user.mustChangePassword } };
   }
 

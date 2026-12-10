@@ -37,7 +37,7 @@ const money = /^\d{1,9}(\.\d{1,2})?$/;
 const ticketName = (key: string) => key.slice(0, 1) + key.slice(1).toLowerCase();
 
 type Props = WizardStepProps & { variant: ProductVariant; offer?: Offer; reloadOffers: () => Promise<void>; };
-function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locked, onError, onPricingSaved, onPricingDirty, onRegisterPricingSave, onPricingBusyChange }: Props) {
+function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locked, onError, onPricingSaved, onPricingDirty, onRegisterPricingSave, onPricingBusyChange, onSaveDraft }: Props) {
   const version = offer?.versions?.find(item => item.status === 'DRAFT') ?? offer?.versions?.find(item => item.status === 'ACTIVE');
   const schedule = offer?.schedules?.[0];
   const today = activityDate();
@@ -133,6 +133,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     onPricingBusyChange?.(true);
     let saved = false;
     try {
+      if (snapshot.revision?.status === 'DRAFT' && !await onSaveDraft()) return false;
       await api.request(`/products/${snapshot.product.id}/prices-availability/apply`, {
         method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({ hasDifferentialVisitorPricing: different && basis === 'PER_PERSON', options: [{

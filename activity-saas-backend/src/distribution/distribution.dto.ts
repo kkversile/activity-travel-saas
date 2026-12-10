@@ -1,3 +1,4 @@
+import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
 import { ChannelContractStatus, ChannelInventoryExposureMode, ChannelMappingStatus, DistributionCapability, DistributionChannelType, DistributionEventType, TravellerType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, Min, ValidateNested } from 'class-validator';
@@ -14,5 +15,5 @@ export class CreateCredentialDto { @IsUUID() channelId!: string; @IsString() nam
 export class EventsQueryDto { @IsOptional() @IsString() cursor?: string; @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 50; }
 export class AvailabilityQueryDto { @IsString() externalProductCode!: string; @IsOptional() @IsString() externalVariantCode?: string; @IsString() externalRatePlanCode!: string; @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'dateFrom must use YYYY-MM-DD' }) dateFrom!: string; @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'dateTo must use YYYY-MM-DD' }) dateTo!: string; }
 export class QuoteTravellerDto { @IsEnum(TravellerType) type!: TravellerType; @Type(() => Number) @IsInt() @Min(0) quantity!: number; }
-export class QuoteDto { @IsString() externalRatePlanCode!: string; @IsUUID() sessionId!: string; @ValidateNested({ each: true }) @Type(() => QuoteTravellerDto) travellers!: QuoteTravellerDto[]; @Type(() => Number) @IsInt() @Min(1) units = 1; @IsOptional() @IsString() currency?: string; @IsOptional() @IsIn(['INDIAN', 'FOREIGN', 'SAARC']) visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; @IsOptional() @IsBoolean() visitorEligibilityVerified?: boolean; }
+export class QuoteDto extends AddOnSelectionsDto { @IsString() externalRatePlanCode!: string; @IsUUID() sessionId!: string; @ValidateNested({ each: true }) @Type(() => QuoteTravellerDto) travellers!: QuoteTravellerDto[]; @Type(() => Number) @IsInt() @Min(1) units = 1; @IsOptional() @IsString() currency?: string; @IsOptional() @IsIn(['INDIAN', 'FOREIGN', 'SAARC']) visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; @IsOptional() @IsBoolean() visitorEligibilityVerified?: boolean; }
 export const capabilityValues = Object.values(DistributionCapability);

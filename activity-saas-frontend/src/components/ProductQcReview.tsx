@@ -12,12 +12,13 @@ const checklist = {
 const labels: Record<string, string> = {
   productName: 'Title', shortDescription: 'Summary', description: 'Description', highlights: 'Highlights',
   category: 'Category', subCategory: 'Sub-category', cityName: 'Location', included: 'Included',
-  notIncluded: 'Excluded', voucherInstructions: 'Voucher instructions', variants: 'Rate plans', media: 'Photos',
+  notIncluded: 'Excluded', voucherInstructions: 'Voucher instructions', addOns: 'Paid add-ons', variants: 'Rate plans', media: 'Photos',
 };
 type Value = string | string[] | Array<Record<string, any>> | null;
 type Review = { productId: string; vendorName: string; revision: Record<string, Value>; previous?: Record<string, Value> | null };
 const normalize = (key: string, value: Value) => {
   if (key === 'media' && Array.isArray(value)) return (value as Array<Record<string, any>>).map(item => item.publicUrl || item.url || item.fileAssetId).join('\n');
+  if (key === 'addOns' && Array.isArray(value)) return (value as Array<Record<string, any>>).map(item => item.name + ' · ' + item.price).join('\n');
   if (key === 'variants' && Array.isArray(value)) return (value as Array<Record<string, any>>).map(item => {
     const logistics = item.sourcePayload?.editorLogistics;
     return [item.name, item.durationMinutes != null ? item.durationMinutes + ' minutes' : null,

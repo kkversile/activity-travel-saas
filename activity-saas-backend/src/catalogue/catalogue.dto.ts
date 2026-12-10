@@ -234,6 +234,7 @@ export class ProductMediaDto {
 }
 
 export class ProductMediaUploadDto {
+  @IsOptional() @IsUUID('4') uploadId?: string;
   @IsEnum(MediaKind) kind!: MediaKind;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsString() seoTitle?: string;

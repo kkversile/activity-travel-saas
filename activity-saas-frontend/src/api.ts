@@ -1,3 +1,4 @@
+export type StaffChallenge = { id: string; step: 'verify' | 'enroll' };
 export type User = {
   staffRole?: string | null;
   id?: string;
@@ -175,7 +176,7 @@ export type Booking = {
 };
 
 export type BookingTimelineEvent = { eventType: string; fromStatus?: string | null; toStatus?: string | null; createdAt: string; reason?: string | null; metadata?: Record<string, unknown> | null; actorRole?: string | null };
-export type BookingSnapshot = { productSnapshot: Record<string, any>; variantSnapshot: Record<string, any>; ratePlanSnapshot: Record<string, any>; sessionSnapshot: Record<string, any>; travellerSummary: Record<string, any>; cancellationPolicySnapshot: Array<Record<string, any>>; pickupSnapshot?: Record<string, any> | null; questionsSnapshot: Array<Record<string, any>>; agentSnapshot: { tenantId: string; tenantName: string; userId: string; userName?: string; email?: string }; channelSnapshot?: { id?: string; code?: string; name?: string; type?: string; publicCode?: string | null } | null };
+export type BookingSnapshot = { addOns?: import('./components/BookingAddOnLines').BookingAddOnLine[]; productSnapshot: Record<string, any>; variantSnapshot: Record<string, any>; ratePlanSnapshot: Record<string, any>; sessionSnapshot: Record<string, any>; travellerSummary: Record<string, any>; cancellationPolicySnapshot: Array<Record<string, any>>; pickupSnapshot?: Record<string, any> | null; questionsSnapshot: Array<Record<string, any>>; agentSnapshot: { tenantId: string; tenantName: string; userId: string; userName?: string; email?: string }; channelSnapshot?: { id?: string; code?: string; name?: string; type?: string; publicCode?: string | null } | null };
 export type BookingCancellation = { id: string; initiator: string; reasonCategory: string; reason: string; financialState: string; cancellationCharge: string | number; refundEntitlement: string | number; refund?: { id: string; amount: string | number; currency: string; status: string; externalReference?: string | null } | null };
 export type WeatherReschedule = { id: string; status: 'PENDING' | 'RESCHEDULED' | 'REFUNDED'; reason: string; refundAllowed: boolean; createdAt: string; resolvedAt?: string | null };
 export type CanonicalBooking = { id: string; bookingCode: string; publicCode?: string | null; recordType: 'CANONICAL' | 'LEGACY'; status: string; bookingMode?: string | null; channel?: string | null; serviceDate: string; openValidFrom?: string; openValidTo?: string; serviceTimezone?: string | null; confirmationDueAt?: string | null; confirmedAt?: string | null; rejectedAt?: string | null; expiredAt?: string | null; customerName: string; customerEmail?: string | null; customerPhone?: string | null; voucherCode?: string | null; amount?: number; currency?: string; snapshot?: BookingSnapshot | null; travellers: Array<Record<string, any>>; timeline: BookingTimelineEvent[]; weatherReschedule?: WeatherReschedule | null; cancellation?: BookingCancellation | null };
@@ -257,9 +258,17 @@ class ApiClient {
   }
 
   login(email: string, password: string) {
-    return this.request<{ accessToken: string; user: User }>('/auth/login', {
+    return this.request<{ accessToken: string; user: User } | { staffChallenge: StaffChallenge }>('/auth/login', {
       method: 'POST', body: JSON.stringify({ email, password }),
     });
+  }
+
+  enrollStaff(challengeId: string, setupCode: string) {
+    return this.request<{ setupKey: string; account: string }>('/auth/staff/enroll', { method: 'POST', body: JSON.stringify({ challengeId, setupCode }) });
+  }
+
+  verifyStaff(challengeId: string, code: string) {
+    return this.request<{ accessToken: string; user: User }>('/auth/staff/verify', { method: 'POST', body: JSON.stringify({ challengeId, code }) });
   }
 
   verifyVendorLoginCode(challengeId: string, code: string, deviceToken: string) {

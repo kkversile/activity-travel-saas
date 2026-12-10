@@ -18,6 +18,9 @@ import { AssignWorkDto, StaffRoleDto, WorkQueueService } from './work-queue.serv
 export class WorkQueueController {
   constructor(private readonly queue: WorkQueueService, private readonly catalogue: CatalogueService) {}
   @Get() list(@CurrentUser() user: AuthUser, @Query('type') type?: string) { return this.queue.list(user, type); }
+  @Get('alerts') alerts(@CurrentUser() user: AuthUser) { return this.queue.alerts(user); }
+  @Patch('alerts/read') readAll(@CurrentUser() user: AuthUser) { return this.queue.readAlerts(user); }
+  @Patch('alerts/:id/read') readAlert(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.readAlerts(user, id); }
   @Get('staff') staff() { return this.queue.staff(); }
   @Patch('staff/:id') @Roles(UserRole.SUPER_ADMIN) setRole(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: StaffRoleDto) { return this.queue.setStaffRole(user, id, dto); }
   @Get('product/:id') @Permissions('product.publish') productReview(@Param('id') id: string) { return this.queue.productReview(id); }

@@ -1,3 +1,4 @@
+import type { BookingAddOn } from '../common/add-on-selections.dto';
 import { BookingMode, CapacityUnit, TravellerType } from '@prisma/client';
 
 export type TravellerRequest = { travellerType: TravellerType; quantity: number };
@@ -12,6 +13,8 @@ export type EligibilityInput = {
   skipAgentGovernance?: boolean;
   skipChannelGovernance?: boolean;
   now?: Date;
+  addOns?: BookingAddOn[];
+  includeProductAddOns?: boolean;
   visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC';
   visitorEligibilityVerified?: boolean;
 };
@@ -94,6 +97,7 @@ export const REASON_MESSAGES: Record<string, string> = {
   CHANNEL_PRODUCT_STATE_NOT_DISTRIBUTABLE: 'The product is not distributable through this channel.',
   CHANNEL_VARIANT_STATE_NOT_DISTRIBUTABLE: 'The variant is not distributable through this channel.',
   CHANNEL_RATE_PLAN_STATE_NOT_DISTRIBUTABLE: 'The rate plan is not distributable through this channel.',
+  ADD_ON_NO_LONGER_AVAILABLE: 'A selected add-on is no longer available. Review the current extras and quote again.',
   CHANNEL_RATE_PLAN_OUTSIDE_EFFECTIVE_RANGE: 'The rate plan is outside its effective range.',
   CHANNEL_INVENTORY_NOT_EXPOSED: 'No channel inventory exposure rule is configured.',
   CHANNEL_MAX_UNITS_EXCEEDED: 'The requested units exceed the channel quote limit.',

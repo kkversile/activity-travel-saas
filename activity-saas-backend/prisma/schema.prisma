@@ -863,6 +863,11 @@ model Tenant {
 }
 
 model User {
+  staffSlaLead Boolean @default(false)
+  authenticator StaffAuthenticator?
+  staffEnrollmentTicket StaffEnrollmentTicket?
+  staffLoginChallenges StaffLoginChallenge[]
+  staffSlaAlerts StaffSlaAlert[]
   staffRole String?
   id                              String                             @id @default(uuid())
   tenantId                        String?
@@ -2380,6 +2385,53 @@ model ScheduleCalendarOverride {
   @@id([scheduleTemplateId, serviceDate, slotKey])
 }
 
+model StaffAuthenticator {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  secret String
+  enabledAt DateTime @default(now())
+  lastCounter Int
+}
+
+model StaffEnrollmentTicket {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String
+  expiresAt DateTime
+}
+
+model StaffLoginChallenge {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  passwordProof String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  consumedAt DateTime?
+  attempts Int @default(0)
+  enrollmentProof String?
+  pendingSecret String?
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+model StaffSlaAlert {
+  id String @id @default(uuid())
+  recipientId String
+  recipient User @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  workType String
+  referenceId String
+  title String
+  businessDate DateTime @db.Date
+  workingMinutes Int
+  createdAt DateTime @default(now())
+  readAt DateTime?
+
+  @@unique([recipientId, workType, referenceId, businessDate])
+  @@index([recipientId, readAt, createdAt])
+}
+
 model AdminWorkItem {
   id          String   @id @default(uuid())
   type        String
@@ -2828,6 +2880,7 @@ model OptionSpecialTerms {
 }
 
 model BookingSnapshot {
+  addOns Json @default("[]")
   id                            String       @id @default(uuid())
   bookingId                     String       @unique
   booking                       Booking      @relation(fields: [bookingId], references: [id], onDelete: Restrict)

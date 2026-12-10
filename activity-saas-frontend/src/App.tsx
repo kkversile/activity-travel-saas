@@ -255,6 +255,9 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   const registrationDialog = useRef<HTMLDialogElement>(null);
   const [registrationVisited, setRegistrationVisited] = useState(false);
   const [mode, setMode] = useState<'password' | 'email' | 'otp'>('password');
+  const [staffChallenge, setStaffChallenge] = useState<{ id: string; step: 'verify' | 'enroll' }>();
+  const [staffSetupCode, setStaffSetupCode] = useState('');
+  const [staffSetup, setStaffSetup] = useState<{ setupKey: string; account: string }>();
   const [email, setEmail] = useState(demoCredentials.vendor.email);
   const [password, setPassword] = useState(demoCredentials.vendor.password);
   const [code, setCode] = useState('');
@@ -287,6 +290,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   }
 
   function closeSignIn() {
+    resetStaffSignIn();
     if (window.location.hash === '#partner-account') {
       const url = new URL(window.location.href);
       url.hash = '';
@@ -322,8 +326,38 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
     e.preventDefault(); setBusy(true); setError(''); setNotice('');
     try {
       const result = await api.login(email, password);
+      if ('staffChallenge' in result) { setStaffChallenge(result.staffChallenge); setPassword(''); setCode(''); return; }
       api.setToken(result.accessToken); await onLogin(result.user);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  function resetStaffSignIn() {
+    if (!staffChallenge) return;
+    setStaffChallenge(undefined);
+    setStaffSetup(undefined);
+    setStaffSetupCode('');
+    setCode('');
+    setError('');
+  }
+
+  async function completeStaffStep(event: FormEvent) {
+    event.preventDefault();
+    if (!staffChallenge) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (staffChallenge.step === 'enroll' && !staffSetup) {
+        setStaffSetup(await api.enrollStaff(staffChallenge.id, staffSetupCode.trim()));
+        setStaffSetupCode('');
+        return;
+      }
+      const result = await api.verifyStaff(staffChallenge.id, code);
+      resetStaffSignIn();
+      api.setToken(result.accessToken);
+      await onLogin(result.user);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally { setBusy(false); }
   }
 
   async function requestLoginCode(e?: FormEvent) {
@@ -387,8 +421,19 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
         <button type="button" className="auth-dialog-close" aria-label="Close sign-in" onClick={closeSignIn}>
           <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m5 5 10 10M15 5 5 15" /></svg>
         </button>
-      </div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
-    {mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
+      </div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' && !staffChallenge ? 'login-password-view' : ''}`} onSubmit={staffChallenge ? completeStaffStep : mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
+    {staffChallenge ? <>
+      <h2>Staff two-step sign-in</h2>
+      {staffChallenge.step === 'enroll' && !staffSetup ? <>
+        <p>Enter the private one-time setup code supplied by your Voya administrator.</p>
+        <label className="field"><span>Staff setup code</span><input required autoFocus type="password" autoComplete="off" value={staffSetupCode} onChange={event => setStaffSetupCode(event.target.value)} /></label>
+      </> : <>
+        {staffSetup && <div><p>Add a time-based account in your authenticator app for {staffSetup.account}. Enter this setup key in the app.</p><label className="field"><span>Authenticator setup key</span><input readOnly value={staffSetup.setupKey} onFocus={event => event.target.select()} /></label></div>}
+        <label className="field"><span>6-digit authenticator code</span><input required autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={event => setCode(event.target.value.replace(/\D/g, ''))} /></label>
+      </>}
+      <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : staffChallenge.step === 'enroll' && !staffSetup ? 'Continue to authenticator' : 'Verify and sign in'}</button>
+      <button type="button" className="link-button" disabled={busy} onClick={resetStaffSignIn}>Start sign-in again</button>
+    </> : mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
       {showDemoRoleButtons && <div className="login-role-buttons">{loginKinds.map(([kind, label]) => <button type="button" className="btn" key={kind} onClick={() => { setEmail(demoCredentials[kind].email); setPassword(demoCredentials[kind].password); }}>{label} Login</button>)}</div>}<button type="button" className="link-button login-switch" onClick={() => { setMode('email'); setPassword(''); setError(''); setNotice(''); }}>First-time access or reset password</button><label className="field"><span>Email or mobile</span><input required type="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or mobile number" /></label><label className="field"><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button type="button" className="link-button login-switch" onClick={() => { setMode('otp'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>Log in with OTP instead</button>
       <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : 'Sign in'}</button>
       <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>

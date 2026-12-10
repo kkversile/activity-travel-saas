@@ -1,4 +1,5 @@
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
+import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, ValidateNested } from 'class-validator';
 
@@ -16,7 +17,7 @@ export class BookingTravellerDetailDto {
   @IsOptional() @IsObject() answers?: Record<string, unknown>;
 }
 
-export class BookingPreviewDto {
+export class BookingPreviewDto extends AddOnSelectionsDto {
   @IsString() ratePlanId!: string;
   @IsOptional() @IsString() sessionId?: string;
   @IsOptional() @IsBoolean() openDated?: boolean;
