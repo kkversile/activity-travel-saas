@@ -1,0 +1,39 @@
+/* Vendor editor and staff queue share the Partner Hub's existing typography and buttons. */
+.vendor-editor-v2 .vendor-details-v2 { grid-template-columns: minmax(0, 1fr); }
+.vendor-rate-form, .vendor-calendar-editor fieldset, .product-qc-body fieldset { min-width: 0; }
+.vendor-rate-form > :is(h3, h4, details, .experience-form-grid, .wizard-check) { margin-bottom: 1rem; }
+.vendor-rate-form .inline-fields, .vendor-calendar-actions { flex-wrap: wrap; }
+.vendor-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; margin-block: 1rem; }
+.calendar-weekday { text-align: center; font-size: .8rem; color: var(--muted, #536c67); }
+.vendor-calendar-day {
+  background: var(--panel, #fff); min-height: 4rem; border: 1px solid #cbd8d4; border-radius: .45rem;
+  padding: .35rem; display: grid; place-content: center; gap: .15rem; color: inherit; cursor: pointer;
+}
+.vendor-calendar-day small { font-size: .7rem; line-height: 1.15; }
+.vendor-calendar-day[aria-pressed="true"] { background: #e3f2ed; border-color: #247e72; outline: 1px solid #247e72; }
+.vendor-calendar-day:disabled { background: #f4f5f4; color: #626c67; cursor: default; }
+.vendor-calendar-editor { border-top: 1px solid #d9e1df; padding-top: .8rem; }
+.vendor-calendar-editor fieldset, .product-qc-body fieldset { border: 0; padding: 0; margin: 0; }
+.vendor-calendar-editor .experience-form-grid { margin-block: .7rem; }
+.vendor-calendar-sessions { padding-inline-start: 1.25rem; margin-block: .5rem; }
+.queue-sla { display: inline-block; border-radius: .25rem; padding: .15rem .4rem; background: #e4f0e8; color: #24543a; white-space: nowrap; }
+.queue-sla.due_soon { background: #fcf0cd; color: #714c01; }
+.queue-sla.overdue { background: #f7e5e2; color: #8a2420; }
+.admin-products-page .table-wrap td > b { display: block; }
+.queue-proposal { white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal-card.product-qc-review { width: min(100% - 2rem, 65rem); margin-inline: auto; max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.product-qc-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.25rem; }
+.product-qc-body legend { font-weight: 700; margin-bottom: .5rem; }
+.product-qc-check { display: flex; margin-bottom: .65rem; }
+.product-qc-diff > div { padding: .65rem 0; border-bottom: 1px solid #d9e1df; }
+.product-qc-diff dt { font-weight: 700; }
+.product-qc-diff dd { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.product-qc-diff p { margin: 0; }
+.product-qc-images { display: flex; flex-wrap: wrap; gap: .4rem; }
+.product-qc-images img { width: 8rem; aspect-ratio: 3 / 2; object-fit: cover; border-radius: .3rem; }
+@media (max-width: 640px) {
+  .product-qc-body { grid-template-columns: minmax(0, 1fr); }
+  .vendor-calendar-day { min-height: 3rem; padding: .2rem 0; }
+  .vendor-calendar-day small { font-size: .625rem; }
+  .vendor-calendar-grid { gap: .25rem; }
+}

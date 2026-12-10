@@ -636,7 +636,7 @@ export class AdminService {
     ]);
     const items = [
       ...vendors.map((row) => ({ id: row.id, type: 'VENDOR', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
-      ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId, ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, updatedAt: row.updatedAt })),
+      ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId, ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, updatedAt: row.submittedAt || row.updatedAt })),
       ...agents.map((row) => ({ id: row.id, type: 'AGENT', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
       ...refunds.map((row) => ({ id: row.id, type: 'REFUND', title: `Refund for ${row.bookingId}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId, updatedAt: row.requestedAt })),
       ...payouts.map((row) => ({ id: row.id, type: 'PAYOUT', title: `Payout ${row.id.slice(0, 8)}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, updatedAt: row.createdAt })),

@@ -863,6 +863,7 @@ model Tenant {
 }
 
 model User {
+  staffRole String?
   id                              String                             @id @default(uuid())
   tenantId                        String?
   tenant                          Tenant?                            @relation(fields: [tenantId], references: [id], onDelete: SetNull)
@@ -1997,6 +1998,7 @@ model ProductVariantUnit {
 }
 
 model RatePlan {
+  calendarPrices RatePlanCalendarPrice[]
   id                  String                      @id @default(uuid())
   variantId           String
   variant             ProductVariant              @relation(fields: [variantId], references: [id], onDelete: Restrict)
@@ -2355,7 +2357,48 @@ model CancellationRule {
   @@index([ratePlanId, minDaysBefore])
 }
 
+model RatePlanCalendarPrice {
+  ratePlanId         String
+  ratePlan           RatePlan         @relation(fields: [ratePlanId], references: [id], onDelete: Cascade)
+  scheduleTemplateId String
+  scheduleTemplate   ScheduleTemplate @relation(fields: [scheduleTemplateId], references: [id], onDelete: Cascade)
+  serviceDate        DateTime         @db.Date
+  slotKey            String
+  prices             Json
+
+  @@id([ratePlanId, scheduleTemplateId, serviceDate, slotKey])
+}
+
+model ScheduleCalendarOverride {
+  scheduleTemplateId String
+  scheduleTemplate   ScheduleTemplate @relation(fields: [scheduleTemplateId], references: [id], onDelete: Cascade)
+  serviceDate        DateTime         @db.Date
+  slotKey            String
+  capacity           Int?
+  closed             Boolean          @default(false)
+
+  @@id([scheduleTemplateId, serviceDate, slotKey])
+}
+
+model AdminWorkItem {
+  id          String   @id @default(uuid())
+  type        String
+  referenceId String
+  assigneeId  String?
+  checklist   Json?
+  decision    String?
+  decidedAt   DateTime?
+  decidedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([type, referenceId])
+  @@index([assigneeId])
+}
+
 model ScheduleTemplate {
+  calendarPrices    RatePlanCalendarPrice[]
+  calendarOverrides ScheduleCalendarOverride[]
   id                         String                        @id @default(uuid())
   variantId                  String
   variant                    ProductVariant                @relation(fields: [variantId], references: [id], onDelete: Restrict)
@@ -2387,6 +2430,7 @@ model ScheduleTemplate {
 }
 
 model ScheduleSlotTemplate {
+  defaultCapacity Int?
   id                 String              @id @default(uuid())
   scheduleTemplateId String
   scheduleTemplate   ScheduleTemplate    @relation(fields: [scheduleTemplateId], references: [id], onDelete: Restrict)

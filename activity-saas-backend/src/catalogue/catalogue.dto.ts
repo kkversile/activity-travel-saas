@@ -280,6 +280,11 @@ export class ArchiveVariantDto {
   @IsDefined() @Type(() => Number) @IsInt() @Min(1) expectedVersion!: number;
 }
 
+export class ProductQcDecisionDto {
+  @IsIn(['publish', 'request-changes', 'reject']) decision!: 'publish' | 'request-changes' | 'reject';
+  @IsOptional() @IsString() reason?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsString({ each: true }) checklist?: string[];
+}
 export class RejectProductRevisionDto { @IsString() @MinLength(5) reason!: string; }
 
 export class ActivityTravellerPriceDto {
@@ -290,6 +295,7 @@ export class ActivityTravellerPriceDto {
 export class ActivityAvailabilitySlotDto {
   @IsString() slotCode!: string;
   @IsOptional() @IsString() label?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(100000) defaultCapacity?: number | null;
   @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) startTime!: string;
   @IsOptional() @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) endTime?: string;
 }
@@ -302,6 +308,8 @@ export class ActivitySlotPatternDto {
 export class ActivityAvailabilityDto {
   @IsOptional() @ValidateNested() @Type(() => ActivitySlotPatternDto) slotPattern?: ActivitySlotPatternDto;
   @IsOptional() @IsBoolean() durationFromOption?: boolean;
+  @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) operatingStart?: string;
+  @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) operatingEnd?: string;
   @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) dateLevelCutoffTime?: string;
   @IsOptional() @IsString() scheduleCode?: string;
   @IsOptional() @IsString() name?: string;
@@ -330,6 +338,7 @@ export class ActivityVisitorPriceDto {
   @IsEnum(TravellerType) travellerType!: TravellerType;
   @IsString() @Matches(MONEY) indian!: string;
   @IsString() @Matches(MONEY) foreign!: string;
+  @IsOptional() @IsString() @Matches(MONEY) saarc?: string;
 }
 
 export const visitorEligibilityBases = ['NATIONALITY', 'RESIDENCY'] as const;
@@ -337,7 +346,17 @@ export const visitorVerificationModes = ['NONE', 'DOCUMENT_AT_BOOKING', 'CHECK_I
 export type VisitorEligibilityBasis = typeof visitorEligibilityBases[number];
 export type VisitorVerificationMode = typeof visitorVerificationModes[number];
 
+export class ActivityCommissionBoostDto {
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(40) percent!: number;
+  @IsOptional() @IsDateString({ strict: true }) from?: string;
+  @IsOptional() @IsDateString({ strict: true }) to?: string;
+  @IsOptional() @IsArray() @IsIn(['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'], { each: true }) weekdays?: string[];
+}
+
 export class ActivityPriceOptionDto {
+  @IsOptional() @IsBoolean() editorV2?: boolean;
+  @IsOptional() @IsObject() ticketMrp?: Record<string, string>;
+  @IsOptional() @ValidateNested() @Type(() => ActivityCommissionBoostDto) commissionBoost?: ActivityCommissionBoostDto | null;
   @IsOptional() @IsObject() refundPolicy?: import('../common/activity-refund-policy').ActivityRefundPolicy;
   @IsOptional() @IsBoolean() agreementPricing?: boolean;
   @IsString() variantId!: string;
@@ -379,6 +398,7 @@ export class ActivityPriceOptionDto {
   @IsOptional() @IsIn(['SLOT', 'DATE', 'OPEN']) availabilityBookingType?: 'SLOT' | 'DATE' | 'OPEN';
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(365) openDatedValidityDays?: number;
   @IsOptional() @IsArray() @IsDateString({}, { each: true }) availabilityBlackouts?: string[];
+  @IsOptional() @IsObject() availabilityBlackoutReasons?: Record<string, string>;
   /** Calendar status by ISO date, persisted with the version so the builder can restore Open/Low/Sold out/Blackout. */
   @IsOptional() @IsObject() availabilityStates?: Record<string, 'OPEN' | 'LOW' | 'SOLD_OUT' | 'BLACKOUT'>;
   @IsOptional() @ValidateNested() @Type(() => ActivityAvailabilityDto) availability?: ActivityAvailabilityDto;

@@ -30,7 +30,7 @@ export class BookingPreviewDto {
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => BookingTravellerDetailDto) travellerDetails?: BookingTravellerDetailDto[];
   @IsOptional() @IsObject() pickupDetails?: Record<string, unknown>;
   @IsOptional() @IsObject() bookingAnswers?: Record<string, unknown>;
-  @IsOptional() @IsIn(['INDIAN', 'FOREIGN']) visitorCategory?: 'INDIAN' | 'FOREIGN';
+  @IsOptional() @IsIn(['INDIAN', 'FOREIGN', 'SAARC']) visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC';
   @IsOptional() @IsBoolean() visitorEligibilityVerified?: boolean;
 }
 

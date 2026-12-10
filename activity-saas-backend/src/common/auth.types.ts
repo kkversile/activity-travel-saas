@@ -6,6 +6,7 @@ export interface AuthUser {
   fullName?: string;
   role: UserRole;
   tenantId: string | null;
+  staffRole?: string | null;
   organizationRole?: OrganizationRole | null;
   active?: boolean;
   mustChangePassword?: boolean;

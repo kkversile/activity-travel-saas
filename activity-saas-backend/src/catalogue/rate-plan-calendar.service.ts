@@ -1,0 +1,172 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma, SessionStatus, TravellerType } from '@prisma/client';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsInt, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
+import { AuthUser } from '../common/auth.types';
+import { AuditService } from '../audit/audit.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { dateKey, isoDate } from '../schedules/schedule-utils';
+import { CatalogueService } from './catalogue.service';
+
+const DAY = '*';
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const amountPattern = /^\d{1,9}(\.\d{1,2})?$/;
+const priceTypes = new Set<string>([...Object.values(TravellerType), 'GROUP']);
+
+class CalendarEdit {
+  @Matches(datePattern) date!: string;
+  @IsOptional() @IsString() @MaxLength(80) slot?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(100000) capacity?: number | null;
+  @IsOptional() @IsBoolean() closed?: boolean;
+  @IsOptional() @IsObject() prices?: Record<string, string>;
+}
+
+export class SaveRatePlanCalendarDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(400)
+  @ValidateNested({ each: true }) @Type(() => CalendarEdit) edits!: CalendarEdit[];
+}
+
+@Injectable()
+export class RatePlanCalendarService {
+  constructor(private readonly db: PrismaService, private readonly catalogue: CatalogueService, private readonly audit: AuditService) {}
+
+  private async authorize(user: AuthUser, productId: string, planId: string, scheduleId: string) {
+    const product = await this.catalogue.product(user, productId);
+    const mapping = await this.db.ratePlanSchedule.findFirst({
+      where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
+        ratePlan: { status: 'ACTIVE', variant: { productId, archivedAt: null } },
+        scheduleTemplate: { archivedAt: null } },
+      include: { scheduleTemplate: true },
+    });
+    if (!mapping) throw new NotFoundException('Schedule is not linked to this rate plan.');
+    return { tenantId: product.tenantId, schedule: mapping.scheduleTemplate };
+  }
+
+  async get(user: AuthUser, productId: string, planId: string, scheduleId: string, from: string, to: string) {
+    const { schedule } = await this.authorize(user, productId, planId, scheduleId);
+    const dates = { gte: isoDate(from), lte: isoDate(to) };
+    const days = (dates.lte.getTime() - dates.gte.getTime()) / 86400000;
+    if (days < 0 || days > 62) throw new BadRequestException('Choose a range of up to 63 days.');
+    const where = { scheduleTemplateId: scheduleId, serviceDate: dates };
+    const [sessions, stock, prices] = await Promise.all([
+      this.db.serviceSession.findMany({
+        where: { ...where, archivedAt: null },
+        select: { serviceDate: true, sessionKey: true, localStartTime: true, localEndTime: true, status: true,
+          inventoryState: { select: { totalCapacity: true, blockedCapacity: true, heldCapacity: true, confirmedCapacity: true } } },
+        orderBy: [{ serviceDate: 'asc' }, { localStartTime: 'asc' }],
+      }),
+      this.db.scheduleCalendarOverride.findMany({ where }),
+      this.db.ratePlanCalendarPrice.findMany({ where: { ...where, ratePlanId: planId } }),
+    ]);
+    return { timezone: schedule.timezone, sessions, stock, prices };
+  }
+
+  async save(user: AuthUser, productId: string, planId: string, scheduleId: string, dto: SaveRatePlanCalendarDto) {
+    const { schedule, tenantId } = await this.authorize(user, productId, planId, scheduleId);
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: schedule.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const keys = new Set<string>();
+    for (const edit of dto.edits) {
+      const key = edit.date + '|' + (edit.slot || DAY);
+      if (keys.has(key)) throw new BadRequestException('A date or slot may appear only once per save.');
+      keys.add(key);
+      if (edit.date < today) throw new BadRequestException('Calendar edits must be for today or a future date.');
+      if (edit.closed === null || edit.prices === null || (edit.prices && Object.entries(edit.prices).some(([key, value]) => !priceTypes.has(key) || typeof value !== 'string' || !amountPattern.test(value)))) {
+        throw new BadRequestException('Set a valid ticket price with up to two decimal places.');
+      }
+    }
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
+      const dates = [...new Set(dto.edits.map(edit => edit.date))].map(isoDate);
+      const where = { scheduleTemplateId: scheduleId, serviceDate: { in: dates } };
+      const sessions = await tx.serviceSession.findMany({
+        where: { ...where, archivedAt: null, status: { not: 'ARCHIVED' } },
+        include: { slotTemplate: true }, orderBy: { id: 'asc' },
+      });
+      const exceptions = await tx.scheduleException.findMany({ where: { ...where, archivedAt: null } });
+      const stock = await tx.scheduleCalendarOverride.findMany({ where });
+      const lookup = new Map(stock.map(row => [dateKey(row.serviceDate) + '|' + row.slotKey, row]));
+      const before = new Map(lookup);
+      const stockKeys = new Set<string>();
+      for (const edit of dto.edits) {
+        const slotKey = edit.slot || DAY;
+        const targets = sessions.filter(session => dateKey(session.serviceDate) === edit.date && (slotKey === DAY || session.sessionKey === slotKey));
+        if (!targets.length) throw new BadRequestException('Choose a date on the selling calendar and an existing slot.');
+        const key = { scheduleTemplateId: scheduleId, serviceDate: isoDate(edit.date), slotKey };
+        if (edit.prices !== undefined) {
+          if (Object.keys(edit.prices).length) {
+            const version = await tx.ratePlanCommercialVersion.findFirst({
+              where: { ratePlanId: planId, status: { in: ['DRAFT', 'ACTIVE'] }, effectiveFrom: { lte: key.serviceDate },
+                OR: [{ effectiveTo: null }, { effectiveTo: { gt: key.serviceDate } }] },
+              orderBy: { versionNumber: 'desc' }, include: { travellerPrices: true },
+            });
+            if (!version) throw new BadRequestException('There is no plan price for this date.');
+            const payload = (version.sourcePayload ?? {}) as { ticketMrp?: Record<string, string>; visitorPrices?: { travellerType: string; indian: string; foreign: string; saarc?: string }[] };
+            for (const [type, amount] of Object.entries(edit.prices)) {
+              const declared = version.pricingUnit === 'PER_PERSON' ? version.travellerPrices.some(item => item.travellerType === type) : type === 'GROUP';
+              if (!declared) throw new BadRequestException('Choose a ticket that is sold on this rate plan.');
+              const cap = payload.ticketMrp?.[type];
+              if (version.supplierModel === 'NET_RATE' && cap) {
+                const visitor = payload.visitorPrices?.find(item => item.travellerType === type);
+                const factor = visitor && Number(visitor.indian) > 0
+                  ? Math.max(1, Number(visitor.foreign) / Number(visitor.indian), Number(visitor.saarc || 0) / Number(visitor.indian)) : 1;
+                if (new Prisma.Decimal(amount).times(factor).times(1.05).greaterThan(cap)) throw new BadRequestException('The override and selling-price floor must fit within the ticket MRP.');
+              }
+            }
+          }
+          const where = { ratePlanId_scheduleTemplateId_serviceDate_slotKey: { ...key, ratePlanId: planId } };
+          if (Object.keys(edit.prices).length) await tx.ratePlanCalendarPrice.upsert({ where, create: { ...key, ratePlanId: planId, prices: edit.prices }, update: { prices: edit.prices } });
+          else await tx.ratePlanCalendarPrice.deleteMany({ where: { ...key, ratePlanId: planId } });
+        }
+        if (edit.capacity !== undefined || edit.closed !== undefined) {
+          const mapKey = edit.date + '|' + slotKey;
+          const current = lookup.get(mapKey);
+          const next = {
+            ...key,
+            capacity: edit.capacity === undefined ? current?.capacity ?? null : edit.capacity,
+            closed: edit.closed ?? current?.closed ?? false,
+          };
+          if (next.capacity !== null || next.closed) {
+            await tx.scheduleCalendarOverride.upsert({ where: { scheduleTemplateId_serviceDate_slotKey: key }, create: next, update: { capacity: next.capacity, closed: next.closed } });
+            lookup.set(mapKey, next);
+          } else {
+            await tx.scheduleCalendarOverride.deleteMany({ where: key });
+            lookup.delete(mapKey);
+          }
+          for (const target of targets) stockKeys.add(target.id);
+        }
+      }
+      for (const session of sessions.filter(item => stockKeys.has(item.id))) {
+        const locked = await tx.$queryRaw<Array<{ id: string; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number; totalCapacity: number }>>
+          `SELECT "id", "blockedCapacity", "heldCapacity", "confirmedCapacity", "totalCapacity" FROM "InventoryState" WHERE "sessionId" = ${session.id} FOR UPDATE`;
+        const dayKey = dateKey(session.serviceDate) + '|';
+        const day = lookup.get(dayKey + DAY);
+        const slot = lookup.get(dayKey + session.sessionKey);
+        const priorDay = before.get(dayKey + DAY);
+        const priorSlot = before.get(dayKey + session.sessionKey);
+        const applies = exceptions.filter(item => dateKey(item.serviceDate) === dateKey(session.serviceDate) && (!item.slotTemplateId || item.slotTemplateId === session.slotTemplateId));
+        const override = slot?.capacity ?? day?.capacity;
+        const baseline = session.slotTemplate?.defaultCapacity ?? schedule.defaultCapacity;
+        const recalculateCapacity = override !== undefined && override !== null || priorSlot?.capacity != null || priorDay?.capacity != null;
+        if (recalculateCapacity) {
+          const capacity = override ?? baseline;
+          const state = locked[0];
+          if (capacity == null) throw new ConflictException('Set a default capacity before clearing this override.');
+          if (state && capacity < state.blockedCapacity + state.heldCapacity + state.confirmedCapacity) {
+            throw new ConflictException(`Capacity on ${dateKey(session.serviceDate)} is below held or booked stock.`);
+          }
+          if (!state || state.totalCapacity !== capacity) await tx.inventoryState.upsert({
+            where: { sessionId: session.id }, create: { sessionId: session.id, totalCapacity: capacity },
+            update: { totalCapacity: capacity, version: { increment: 1 } },
+          });
+        }
+        const status = applies.some(item => item.type === 'BLACKOUT') || session.status === 'BLACKOUT' ? SessionStatus.BLACKOUT
+          : applies.some(item => item.type === 'CLOSED') || day?.closed || slot?.closed ? SessionStatus.CLOSED
+          : priorDay?.closed || priorSlot?.closed ? SessionStatus.OPEN : session.status;
+        if (status !== session.status) await tx.serviceSession.update({ where: { id: session.id }, data: { status, version: { increment: 1 } } });
+      }
+      await this.audit.write(tx, { actor: user, tenantId, action: 'RATE_PLAN_CALENDAR_UPDATED', entityType: 'RatePlan', entityId: planId, afterState: { scheduleId, edits: dto.edits } as unknown as Prisma.InputJsonValue });
+      return { saved: dto.edits.length };
+    }, { timeout: 30000 });
+  }
+}

@@ -8,6 +8,9 @@ assert.equal(target.port, '55437');
 assert(['/voya_new', '/voya_new_local'].includes(target.pathname));
 const base = target.pathname === '/voya_new' ? 'https://demo.dhisoft.in/voya-new/api' : 'http://127.0.0.1:3307/voya-new/api';
 const productId = process.argv[2];
+const calendarDate = process.argv[3];
+const calendarSlot = process.argv[4];
+if (calendarDate) assert(/^\d{4}-\d{2}-\d{2}$/.test(calendarDate));
 async function req(token, path, body, method = body ? 'POST' : 'GET', headers = {}) {
   const res = await fetch(base + path, { method, headers: { 'Content-Type':'application/json', ...(token ? { Authorization:'Bearer '+token } : {}), ...headers }, body:body ? JSON.stringify(body) : undefined });
   const result = await res.json();
@@ -25,7 +28,7 @@ async function main() {
   const vendorReq = (path, body, method, headers) => req(vendor,path+'?outletId='+outletId,body,method,headers);
   const revisions = () => db.productRevision.findMany({where:{productId},orderBy:{versionNumber:'desc'}});
   let [rev] = await revisions();
-  assert(rev.productName.startsWith('QA · Munnar garden walk '),'Only the browser QA fixture may be reviewed');
+  assert(rev.productName.startsWith(calendarDate ? 'QA Munnar museum visit ' : 'QA · Munnar garden walk '),'Only the browser QA fixture may be reviewed');
   if (process.env.VOYA_NEW_REVIEW_APPROVE_FIRST !== 'true' && rev.versionNumber === 1 && rev.status === 'UNDER_REVIEW') await req(admin,'/admin/product-revisions/'+rev.id+'/reject',{reason:'Add the meeting gate to the short description.'});
   [rev] = await revisions();
   if (rev.status === 'REJECTED') {
@@ -67,7 +70,7 @@ async function main() {
     console.log('Verified published fixture and agent-channel activation');
     return;
   }
-  const session = await db.serviceSession.findFirstOrThrow({where:{scheduleTemplate:{variantId:plan.variantId},serviceDate:{gte:new Date(Date.now()+86400000)},status:'OPEN'},orderBy:{serviceDate:'asc'}});
+  const session = await db.serviceSession.findFirstOrThrow({where:{scheduleTemplate:{variantId:plan.variantId},serviceDate: calendarDate ? new Date(calendarDate) : {gte:new Date(Date.now()+86400000)},status:'OPEN', ...(calendarSlot ? { sessionKey: calendarSlot } : {})},orderBy:{serviceDate:'asc'}});
   async function placeBooking(bookingSession, name) {
     const attempt = 'voya-new-qa-'+productId+(name ? '-'+name : '');
     const existing = await db.booking.findFirst({where:{idempotencyKey:attempt}});
@@ -77,7 +80,12 @@ async function main() {
     assert(preview.eligible,JSON.stringify(preview.gates.filter(g=>g.status==='FAIL')));
     if (expectedModel === 'COMMISSIONABLE') assert.equal(Number(preview.price.finalAmount),850);
     if (expectedModel === 'NET_RATE') assert.equal(Number(preview.price.finalAmount),935);
-    return req(agent,'/agent/bookings',{...dto,customerName:'QA guest',customerEmail:'qa@example.invalid',expectedQuoteFingerprint:preview.quoteFingerprint,expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,expectedContextFingerprint:preview.contextFingerprint,cancellationPolicyAcknowledged:true,priceChangeAcknowledged:true},'POST',{'Idempotency-Key':attempt});
+    const pickupDetails = preview.requiresPickup ? { address: 'Hotel in Munnar', landmark: 'Main gate', phone: '+919000000001' } : undefined;
+    if (preview.requiresPickup) await assert.rejects(req(agent,'/agent/bookings',{
+      ...dto, customerName:'QA guest', expectedQuoteFingerprint:preview.quoteFingerprint, expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,
+      expectedContextFingerprint:preview.contextFingerprint, cancellationPolicyAcknowledged:true, priceChangeAcknowledged:true,
+    },'POST',{'Idempotency-Key':attempt}), /400.*pickup address/);
+    return req(agent,'/agent/bookings',{...dto,pickupDetails,customerName:'QA guest',customerEmail:'qa@example.invalid',expectedQuoteFingerprint:preview.quoteFingerprint,expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,expectedContextFingerprint:preview.contextFingerprint,cancellationPolicyAcknowledged:true,priceChangeAcknowledged:true},'POST',{'Idempotency-Key':attempt});
   }
 
   if (process.env.VOYA_NEW_VERIFY_REFUNDS === 'true') {
@@ -118,5 +126,31 @@ async function main() {
   assert.equal(repeated.id,checkIn.id);
   assert.equal((await req(agent,'/agent/bookings/'+booking.id)).status,'REDEEMED');
   console.log('Verified issued voucher, supplier lookup and idempotent redemption in '+target.pathname.slice(1));
+  if (calendarDate) {
+    const economics = await db.bookingEconomicsSnapshot.findUniqueOrThrow({ where: { bookingId: booking.id } });
+    assert.equal(Number(economics.supplierGrossBasis), 920);
+    assert.equal(economics.calculationInputs.calendarPrices.ADULT, '920');
+    assert(Number(economics.finalAmount) <= 1200);
+    const inventory = await db.inventoryState.findUniqueOrThrow({ where: { sessionId: session.id } });
+    assert.equal(inventory.totalCapacity, 9);
+    assert.equal(inventory.confirmedCapacity, 1);
+    const calendarPath = '/products/'+productId+'/rate-plans/'+plan.id+'/calendar/'+session.scheduleTemplateId;
+    await assert.rejects(vendorReq(calendarPath, { edits: [{date: calendarDate, ...(calendarSlot ? {slot:calendarSlot} : {}), capacity: 0}] }, 'PATCH'), /409.*held or booked stock/);
+    const draft = await vendorReq('/products/'+productId+'/revisions', {});
+    await vendorReq('/product-revisions/'+draft.id, {shortDescription: 'Visit the museum and take the accessible gallery route on your selected date.'}, 'PATCH');
+    await vendorReq('/product-revisions/'+draft.id+'/submit', {});
+    assert.equal((await db.product.findUniqueOrThrow({where:{id:productId}})).currentRevisionId, rev.id);
+    const detail = await req(admin, '/admin/work-queue/product/'+draft.id);
+    assert.notEqual(detail.previous.shortDescription, detail.revision.shortDescription);
+    await req(admin,'/admin/work-queue/product/'+draft.id+'/decision', {decision:'publish',checklist:['CONTENT','IMAGES','RATE_AND_STOCK','VENUE_AND_TRANSFERS','POLICIES_AND_VOUCHER']});
+    assert.equal((await db.productVariant.findUniqueOrThrow({where:{id:plan.variantId}})).revisionId, draft.id);
+    const after = await db.inventoryState.findUniqueOrThrow({where:{sessionId:session.id}});
+    assert.equal(after.confirmedCapacity, 1);
+    assert.equal(after.totalCapacity, 9);
+    await vendorReq(calendarPath, {edits:[{date:calendarDate,...(calendarSlot ? {slot:calendarSlot} : {}),capacity:null,closed:false,prices:{}}]}, 'PATCH');
+    assert.equal((await db.inventoryState.findUniqueOrThrow({where:{sessionId:session.id}})).totalCapacity, 12);
+    assert.equal(await db.ratePlanCalendarPrice.count({where:{ratePlanId:plan.id,serviceDate:new Date(calendarDate)}}), 0);
+    console.log('Verified override pricing at checkout, stock floor, stable booked inventory through content QC, and reset to plan defaults');
+  }
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1}).finally(()=>db.$disconnect());

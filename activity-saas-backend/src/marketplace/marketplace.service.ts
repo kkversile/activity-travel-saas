@@ -118,7 +118,7 @@ export class MarketplaceService {
         if (!result.eligible) { for (const gate of (result.gates ?? []).filter((entry) => entry.status === 'FAIL')) { countFailure(gate.code); if (gate.code === 'INSUFFICIENT_INVENTORY') soldOutSessionIds.add(session.id); } continue; }
         let exposedInventory = result.inventory;
         if (this.channelEligibility) {
-          const channelResult = await this.channelEligibility.evaluate({ channelCode: 'VOYA_AGENT', productId: plan.variant.product.id, variantId: plan.variant.id, ratePlanId: plan.id, currency: (result.commercial as any)?.currency, units: s.units, agentTenantId });
+          const channelResult = await this.channelEligibility.evaluate({ channelCode: 'VOYA_AGENT', productId: plan.variant.product.id, variantId: plan.variant.id, ratePlanId: plan.id, serviceDate: session.serviceDate ?? undefined, currency: (result.commercial as any)?.currency, units: s.units, agentTenantId });
           if (!channelResult.eligible) {
             for (const gate of (channelResult.gates ?? []).filter((entry: any) => entry.status === 'FAIL')) countFailure(gate.code);
             continue;

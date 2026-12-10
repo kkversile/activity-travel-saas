@@ -469,6 +469,7 @@ export class ExperienceMatchingService {
                 productId: product.id,
                 variantId: variant.id,
                 ratePlanId: plan.id,
+                serviceDate: availableSession.serviceDate,
                 currency: quote?.currency || commercial?.currency || plan.currency,
                 units: 1,
               })

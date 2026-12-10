@@ -1,3 +1,4 @@
+import { applyDateRateTerms } from './rate-plan-calendar-pricing';
 import { openDatedValidity } from "../bookings/open-dated";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, Prisma, TenantKind } from '@prisma/client';
@@ -218,7 +219,8 @@ export class CommercialService {
         throw error;
       }
       if (!rules.length) return null;
-      const listingVersion = { ...version, sourcePayload: {}, ratePeriods: [] };
+      const isEditorV2 = version.sourcePayload?.editorV2 === true;
+      const listingVersion = { ...version, sourcePayload: isEditorV2 ? { editorV2: true, ticketMrp: version.sourcePayload.ticketMrp } : {}, ratePeriods: [] };
       const selections = version.pricingUnit === 'PER_PERSON'
         ? people.map((price: any) => [{ travellerType: price.travellerType, quantity: 1 }]) : [[]];
       const amounts = selections.map((travellers: any) => this.calculator.calculate({
@@ -238,7 +240,7 @@ export class CommercialService {
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; visitorCategory?: 'INDIAN' | 'FOREIGN'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
     const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
     if (!plan) throw new NotFoundException('Rate plan not found');
     const versions = await client.ratePlanCommercialVersion.findMany({ where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect });
@@ -250,6 +252,8 @@ export class CommercialService {
     let ambiguousVersion = false;
     try { version = selectEffectiveVersion(selectedVersions as any, input.serviceDate); } catch { ambiguousVersion = true; }
     if (!input.openDated && this.specialTerms && version) version = await this.specialTerms.versionForDate(client, plan, version, input.serviceDate);
+    const dated = version && !input.openDated ? await applyDateRateTerms(client, plan.id, version, input) : null;
+    if (dated) version = dated.version;
     let rules = await this.resolveRules({ ...input, serviceDate: input.serviceDate.toISOString() } as QuoteDto, client);
     const qaOverride = await getQaOnlyEligibilityOverride(client, plan.variant.productId, input.agentTenantId, new Date(), plan.id);
     if (qaOverride && input.channel === 'VOYA_AGENT') {
@@ -260,7 +264,9 @@ export class CommercialService {
     }
     await this.appendVendorPromotion(rules, plan.variant.productId, input, client);
     const result = this.calculator.calculate(input, version, rules);
+    Object.assign(result, { visitorPricingAvailable: Array.isArray(version?.sourcePayload?.visitorPrices) && version.sourcePayload.visitorPrices.length > 0, saarcPricingAvailable: Boolean(version?.sourcePayload?.visitorPrices?.some((row: any) => row.saarc != null)) });
     this.attachSpecialTerms(result, version);
+    if (dated?.trace) result.calculationInputs = { ...result.calculationInputs as object, ...dated.trace };
     if (input.openDated) Object.assign(result, { openDatedValidityDays: openDatedValidity(version?.sourcePayload) });
     if (qaOverride && input.channel === 'VOYA_AGENT') (result as any).qaOnlyTestFixture = true;
     if (ambiguousVersion && !result.reasonCodes.includes('AMBIGUOUS_RULE')) { result.reasonCodes.push('AMBIGUOUS_RULE'); result.ready = false; }
@@ -336,7 +342,7 @@ export class CommercialService {
 
   quoteFingerprint(result: any) {
     const inputs = (result.calculationInputs || {}) as any;
-    return fingerprint({ ratePlanCommercialVersionId: result.ratePlanCommercialVersionId ?? null, currency: result.currency ?? null, pricingUnit: result.pricingUnit ?? null, bookingMode: result.bookingMode ?? null, finalAmount: result.finalAmount ?? null, tax: result.tax ?? null, promotion: result.promotion ?? { amount: result.promotionAmount ?? null, funder: result.promotionFunder ?? null }, foc: result.foc ?? { amount: result.focAmount ?? null }, commercialEligibility: result.commercialEligibility ?? null, visitorCategory: inputs.visitorCategory ?? null, visitorEligibilityVerified: inputs.visitorEligibilityVerified === true, ruleVersionIds: (result.appliedRules ?? []).map((rule: any) => rule.ruleVersionId).sort(), ...(inputs.specialTermsId ? { specialTermsId: inputs.specialTermsId } : {}) });
+    return fingerprint({ ratePlanCommercialVersionId: result.ratePlanCommercialVersionId ?? null, currency: result.currency ?? null, pricingUnit: result.pricingUnit ?? null, bookingMode: result.bookingMode ?? null, finalAmount: result.finalAmount ?? null, tax: result.tax ?? null, promotion: result.promotion ?? { amount: result.promotionAmount ?? null, funder: result.promotionFunder ?? null }, foc: result.foc ?? { amount: result.focAmount ?? null }, commercialEligibility: result.commercialEligibility ?? null, visitorCategory: inputs.visitorCategory ?? null, visitorEligibilityVerified: inputs.visitorEligibilityVerified === true, ruleVersionIds: (result.appliedRules ?? []).map((rule: any) => rule.ruleVersionId).sort(), ...(inputs.specialTermsId ? { specialTermsId: inputs.specialTermsId } : {}), calendarPrices: inputs.calendarPrices ?? null, commissionBoost: inputs.commissionBoost ?? null });
   }
 
   private attachSpecialTerms(result: { calculationInputs: unknown }, version: any) {
@@ -354,7 +360,11 @@ export class CommercialService {
     const maxSpecificity = applicableVersions.length ? Math.max(...applicableVersions.map(specificity)) : 0;
     try { version = selectEffectiveVersion(applicableVersions.filter((item: any) => specificity(item) === maxSpecificity) as any, new Date(dto.serviceDate)); } catch { ambiguousVersion = true; }
     if (this.specialTerms && version) version = await this.specialTerms.versionForDate(this.prisma, plan, version, new Date(dto.serviceDate));
-    const result = this.calculator.calculate({ ...dto, serviceDate: new Date(dto.serviceDate) }, version, await this.resolveRules(dto));
+    const input = { ...dto, serviceDate: new Date(dto.serviceDate) };
+    const dated = version ? await applyDateRateTerms(this.prisma, plan.id, version, input) : null;
+    if (dated) version = dated.version;
+    const result = this.calculator.calculate(input, version, await this.resolveRules(dto));
+    if (dated?.trace) result.calculationInputs = { ...result.calculationInputs as object, ...dated.trace };
     this.attachSpecialTerms(result, version);
     if (ambiguousVersion && !result.reasonCodes.includes('AMBIGUOUS_RULE')) { result.reasonCodes.push('AMBIGUOUS_RULE'); result.ready = false; }
     return { ...result, projection: 'INTERNAL', confidential: { supplier: result.supplier, voya: result.voya, agent: result.agent } };

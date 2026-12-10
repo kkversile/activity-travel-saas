@@ -1,3 +1,4 @@
+import { productQcChecks } from './product-qc-checklist';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
@@ -333,9 +334,9 @@ const isProtectedLegacyRatePlan = (plan: any) => {
     payload.agentSpecific ||
     payload.promotional ||
     payload.protectedFromActivityEditor ||
-    (plan?.channelMappings || []).some(
+    (payload.vendorEditorV2 !== true && (plan?.channelMappings || []).some(
       (mapping: any) => mapping.status === "ACTIVE" || mapping.enabled === true,
-    ),
+    )),
   );
 };
 export const buildActivityEditorSourcePayload = (
@@ -359,6 +360,10 @@ export const buildActivityEditorSourcePayload = (
   return {
     ...sourcePayload,
     createdFromActivityEditor: true,
+    ...(option.editorV2 ? { editorV2: true } : {}),
+    ...(option.ticketMrp ? { ticketMrp: option.ticketMrp } : {}),
+    ...(option.availabilityBlackoutReasons ? { availabilityBlackoutReasons: option.availabilityBlackoutReasons } : {}),
+    ...(option.commissionBoost !== undefined ? { commissionBoost: option.commissionBoost } : {}),
     pricingTimezone: option.timezone || sourcePayload.pricingTimezone || "UTC",
     pricingDays: normalizedDays(option.pricingDays ?? sourcePayload.pricingDays),
     pricingSlotCodes: normalizedSlotCodes(option.pricingSlotCodes ?? sourcePayload.pricingSlotCodes),
@@ -458,13 +463,14 @@ export class CatalogueService {
   }
 
   /** Validate the prototype's image quality contract before an asset reaches storage. */
-  validateMediaFile(file: any, kind: string) {
+  validateMediaFile(file: any, kind: string, editorV2 = false) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (file.size < 1 * 1024 * 1024)
+    if (!editorV2 && file.size < 1024 * 1024)
       throw new ConflictException("Product images must be at least 1 MB");
-    if (file.size > 10 * 1024 * 1024)
-      throw new ConflictException("Product images must be 10 MB or smaller");
+    const maxMiB = editorV2 ? 30 : 10;
+    if (file.size > maxMiB * 1024 * 1024)
+      throw new ConflictException(`Product images must be ${maxMiB} MB or smaller`);
     if (kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",
@@ -611,7 +617,7 @@ export class CatalogueService {
     }
   }
 
-  private async product(user: AuthUser, id: string) {
+  async product(user: AuthUser, id: string) {
     const found = await this.prisma.product.findFirst({
       where: {
         id,
@@ -1467,10 +1473,12 @@ export class CatalogueService {
         (revision: any) => revision.status === ProductRevisionStatus.REJECTED,
       );
     const allVariants = result.variants || [];
+    const sharesLivePlans = selectedRevision?.sourcePayload?.editorVersion === 2 && result.currentRevision?.status === ProductRevisionStatus.PUBLISHED;
     const revisionVariants = allVariants.filter(
       (variant: any) =>
         !selectedRevision ||
         variant.revisionId === selectedRevision.id ||
+        (sharesLivePlans && variant.revisionId === result.currentRevisionId) ||
         (!variant.revisionId &&
           result.currentRevisionId === selectedRevision.id),
     );
@@ -2946,6 +2954,7 @@ export class CatalogueService {
     dto: CreateProductRevisionDto = {},
   ) {
     const product = await this.product(user, productId);
+    const clonedSchedules: Array<{ id: string; effectiveFrom: Date; effectiveTo: Date | null }> = [];
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`,
@@ -3113,7 +3122,8 @@ export class CatalogueService {
         return copy;
       };
       const ratePlanIdMap = new Map<string, string>();
-      for (const sourceVariant of (sourceVariants || []) as any[]) {
+      const reusesLivePlans = source.status === ProductRevisionStatus.PUBLISHED && (source.sourcePayload as any)?.editorVersion === 2;
+      for (const sourceVariant of (reusesLivePlans ? [] : sourceVariants || []) as any[]) {
         const sourcePlans = sourceVariant.ratePlans || [];
         const sourceSchedules = sourceVariant.schedules || [];
         const sourceTicketTypes = sourceVariant.ticketTypes || [];
@@ -3251,6 +3261,29 @@ export class CatalogueService {
                 : undefined,
             },
           } as any);
+          if ((source.sourcePayload as any)?.editorVersion === 2) {
+            clonedSchedules.push(clonedSchedule);
+            const [stock, prices, exceptions] = await Promise.all([
+              tx.scheduleCalendarOverride.findMany({ where: { scheduleTemplateId: sourceSchedule.id } }),
+              tx.ratePlanCalendarPrice.findMany({ where: { scheduleTemplateId: sourceSchedule.id } }),
+              tx.scheduleException.findMany({ where: { scheduleTemplateId: sourceSchedule.id, archivedAt: null } }),
+            ]);
+            if (stock.length) await tx.scheduleCalendarOverride.createMany({ data: stock.map(row => ({ ...row, scheduleTemplateId: clonedSchedule.id })) });
+            const planPrices = prices.flatMap(row => {
+              const ratePlanId = ratePlanIdMap.get(row.ratePlanId);
+              return ratePlanId ? [{ ...row, ratePlanId, scheduleTemplateId: clonedSchedule.id, prices: row.prices as Prisma.InputJsonValue }] : [];
+            });
+            if (planPrices.length) await tx.ratePlanCalendarPrice.createMany({ data: planPrices });
+            const newSlots = await tx.scheduleSlotTemplate.findMany({ where: { scheduleTemplateId: clonedSchedule.id } });
+            for (const exception of exceptions) {
+              const code = slotTemplates.find((slot: any) => slot.id === exception.slotTemplateId)?.slotCode;
+              const slotTemplateId = newSlots.find(slot => slot.slotCode === code)?.id;
+              if (exception.slotTemplateId && !slotTemplateId) continue;
+              await tx.scheduleException.create({ data: { scheduleTemplateId: clonedSchedule.id, slotTemplateId,
+                serviceDate: exception.serviceDate, type: exception.type, reason: exception.reason,
+                exceptionKey: clonedSchedule.id + ':' + exception.serviceDate.toISOString().slice(0, 10) + ':' + (slotTemplateId || 'ALL') } });
+            }
+          }
           for (const mapping of ratePlanMappings as any[]) {
             const clonedRatePlanId = ratePlanIdMap.get(mapping.ratePlanId);
             if (clonedRatePlanId)
@@ -3279,6 +3312,19 @@ export class CatalogueService {
       });
       return revision;
     });
+    if (this.schedules && this.materializer) {
+      const actor = user.tenantId ? user : { ...user, tenantId: product.tenantId };
+      for (const schedule of clonedSchedules) {
+        const current = await this.prisma.scheduleTemplate.findUniqueOrThrow({ where: { id: schedule.id } });
+        const active = await this.schedules.activate(actor, current.id, current.version);
+        const from = new Date(Math.max(schedule.effectiveFrom.getTime(), Date.parse(new Date().toISOString().slice(0, 10))));
+        const to = schedule.effectiveTo || new Date(from.getTime() + 90 * 86400000);
+        if (from <= to) await this.materializer.materialize(schedule.id, {
+          expectedVersion: active.version, dateFrom: from.toISOString().slice(0, 10),
+          dateTo: new Date(Math.min(to.getTime(), from.getTime() + 365 * 86400000)).toISOString().slice(0, 10),
+        });
+      }
+    }
     return result;
   }
 
@@ -4032,10 +4078,11 @@ export class CatalogueService {
     productId: string,
     actorId: string,
     tenantId: string,
+    plans?: string[],
   ) {
     if (!tx.ratePlanCommercialVersion?.findMany) return;
     const pending: any[] = await tx.ratePlanCommercialVersion.findMany({
-      where: { status: "DRAFT", ratePlan: { variant: { productId } } },
+      where: { status: "DRAFT", ratePlan: { variant: { productId }, ...(plans ? { id: { in: plans } } : {}) } },
       include: { travellerPrices: true },
       orderBy: [
         { ratePlanId: "asc" },
@@ -4149,15 +4196,15 @@ export class CatalogueService {
   async review(
     user: AuthUser,
     id: string,
-    decision: "publish" | "reject",
-    dto?: RejectProductRevisionDto,
+    decision: "publish" | "reject" | "request-changes",
+    dto?: Partial<RejectProductRevisionDto> & { checklist?: string[] },
   ) {
     if (user.role !== UserRole.SUPER_ADMIN && user.role !== UserRole.ADMIN)
       throw new ConflictException(
         "Only platform reviewers can review product revisions",
       );
     if (
-      decision === "reject" &&
+      decision !== "publish" &&
       (!dto?.reason?.trim() || dto.reason.trim().length < 5)
     )
       throw new ConflictException(
@@ -4180,12 +4227,22 @@ export class CatalogueService {
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${candidate.productId} FOR UPDATE`,
       );
-      if (decision === "reject") {
+      const editorV2 = (candidate.sourcePayload as any)?.editorVersion === 2;
+      const checklist = productQcChecks.filter(check => dto?.checklist?.includes(check));
+      if (decision === "publish" && editorV2 && checklist.length !== productQcChecks.length) {
+        throw new ConflictException('Complete the product QC checklist in the Work queue before publishing.');
+      }
+      if (editorV2 || dto?.checklist || decision === "request-changes") {
+        const reviewState = { checklist, decision, decidedById: user.sub, decidedAt: new Date() };
+        await tx.adminWorkItem.upsert({ where: { type_referenceId: { type: 'PRODUCT', referenceId: id } },
+          create: { type: 'PRODUCT', referenceId: id, ...reviewState }, update: reviewState });
+      }
+      if (decision !== "publish") {
         const changed = await tx.productRevision.updateMany({
           where: { id, status: ProductRevisionStatus.UNDER_REVIEW },
           data: {
             status: ProductRevisionStatus.REJECTED,
-            rejectionReason: dto!.reason.trim(),
+            rejectionReason: dto!.reason!.trim(),
             reviewedAt: new Date(),
             reviewedById: user.sub,
           },
@@ -4197,7 +4254,7 @@ export class CatalogueService {
         await this.audit.write(tx, {
           actor: user,
           tenantId: candidate.product.tenantId,
-          action: "PRODUCT_REVISION_REJECTED",
+          action: decision === "request-changes" ? "PRODUCT_CHANGES_REQUESTED" : "PRODUCT_REVISION_REJECTED",
           entityType: "ProductRevision",
           entityId: id,
           reason: dto!.reason,
@@ -4211,7 +4268,7 @@ export class CatalogueService {
           aggregateId: id,
           payload: {
             productId: candidate.productId,
-            reason: dto!.reason.trim(),
+            reason: dto!.reason!.trim(),
           },
         });
       } else {
@@ -4234,6 +4291,10 @@ export class CatalogueService {
           select: { id: true },
         });
         if (currentPublished) {
+          if (editorV2) await tx.productVariant.updateMany({
+            where: { productId: candidate.productId, revisionId: currentPublished.id, archivedAt: null },
+            data: { revisionId: id },
+          });
           const superseded = await tx.productRevision.updateMany({
             where: {
               id: currentPublished.id,
@@ -5182,7 +5243,7 @@ export class CatalogueService {
       async (tx) => {
         // Serialize bulk saves for this product: concurrent identical retries
         // must see the committed result before checking mutable version numbers.
-        if (bulk || dto.options.some(option => option.updateMode === 'PATCH')) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
+        if (bulk || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
         const prior = await tx.activityPriceApplyRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } },
         });
@@ -5245,6 +5306,7 @@ export class CatalogueService {
             });
           }
         }
+        const immediatePlanIds: string[] = [];
         const result: Array<{
           variantId: string;
           ratePlanId: string;
@@ -5433,6 +5495,7 @@ export class CatalogueService {
             sourcePayload: {
               ...((plan?.sourcePayload as any) || {}),
               ...(!option.ratePlanId ? { createdFromActivityEditor: true } : {}),
+              ...(option.editorV2 ? { vendorEditorV2: true } : {}),
             },
           };
           if (!plan) {
@@ -5597,6 +5660,17 @@ export class CatalogueService {
             ),
           };
           Object.assign(candidateData, agreementTerms(option));
+          if (option.editorV2 && option.availabilityBookingType === 'OPEN') throw new BadRequestException('Choose a ticket for a specific date or time.');
+          if (option.commissionBoost) {
+            const boost = option.commissionBoost;
+            const validWindow = (!boost.from && !boost.to && !boost.weekdays?.length) ||
+              (boost.from && boost.to && boost.from <= boost.to && boost.weekdays?.length);
+            if (candidateData.supplierModel !== 'COMMISSIONABLE' || boost.percent <= Number(candidateData.supplierCommissionPercent) || !validWindow) {
+              throw new BadRequestException('A boost must exceed the agreement commission, stay at or below 40%, and use a complete date and weekday range.');
+            }
+          }
+          if (option.ticketMrp && candidateData.supplierModel !== 'NET_RATE') throw new BadRequestException('Ticket MRP is for net-rate agreements.');
+          if (option.ticketMrp && Object.values(option.ticketMrp).some(amount => typeof amount !== 'string' || !/^\d{1,9}(\.\d{1,2})?$/.test(amount))) throw new BadRequestException('Enter a valid MRP for each priced ticket.');
           const history: ActivityPriceHistoryRange<any>[] = (bulk || option.updateMode === 'PATCH' ? bulkRateHistory(editableVersions).map(range => ({...range.value,effectiveFrom:range.effectiveFrom,effectiveTo:range.effectiveTo})) : editorHistory).map(
             (version) => ({
               effectiveFrom: version.effectiveFrom,
@@ -5701,6 +5775,15 @@ export class CatalogueService {
                   effectiveFrom: range.effectiveFrom,
                   effectiveTo: range.effectiveTo,
                 };
+            if (!value && data.sourcePayload?.editorV2 && data.supplierModel === 'NET_RATE') {
+              const prices = data.pricingUnit === 'PER_PERSON' ? (range.value?.option?.travellerPrices || travellerPrices) : [{ travellerType: 'GROUP', amount: data.supplierBaseAmount }];
+              for (const price of prices) {
+                const cap = data.sourcePayload.ticketMrp?.[price.travellerType];
+                const bands = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === price.travellerType);
+                const maxNet = Math.max(Number(price.amount), Number(bands?.indian || 0), Number(bands?.foreign || 0), Number(bands?.saarc || 0));
+                if (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet).times(1.05))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least 105% of its highest net rate.`);
+              }
+            }
             let version: any;
             if (existing) {
               used.add(existing.id);
@@ -5766,6 +5849,7 @@ export class CatalogueService {
               where: { id: version.id },
               data: { status: "RETIRED" },
             });
+          if (option.editorV2 && product.status === ProductStatus.LIVE && variant.revisionId === product.currentRevisionId) immediatePlanIds.push(plan.id);
           const version =
             candidateVersion ||
             (await tx.ratePlanCommercialVersion.findFirstOrThrow({
@@ -5834,6 +5918,7 @@ export class CatalogueService {
                 : "SESSION_SHARED");
             const capacitySourcePayload = {
               createdFromActivityEditor: true,
+              ...(availability.operatingStart && availability.operatingEnd ? { operatingStart: availability.operatingStart, operatingEnd: availability.operatingEnd } : {}),
               capacityScope,
               ...(availability.durationFromOption ? { slotPattern: availability.slotPattern ?? null } : {}),
               capacitySemantics:
@@ -5873,6 +5958,7 @@ export class CatalogueService {
                             label: slot.label?.trim() || null,
                             startTime: slot.startTime,
                             endTime: slot.endTime || null,
+                            defaultCapacity: slot.defaultCapacity,
                             rank: index,
                           }),
                         ),
@@ -5936,6 +6022,7 @@ export class CatalogueService {
                       label: slot.label?.trim() || null,
                       startTime: slot.startTime,
                       endTime: slot.endTime || null,
+                      defaultCapacity: slot.defaultCapacity,
                       rank: index,
                       active: true,
                       archivedAt: null,
@@ -5946,6 +6033,7 @@ export class CatalogueService {
                       label: slot.label?.trim() || null,
                       startTime: slot.startTime,
                       endTime: slot.endTime || null,
+                      defaultCapacity: slot.defaultCapacity,
                       rank: index,
                     },
                   });
@@ -5999,7 +6087,7 @@ export class CatalogueService {
                   where: { exceptionKey },
                   update: {
                     type: "BLACKOUT",
-                    reason: "Configured in the activity builder",
+                    reason: String(option.availabilityBlackoutReasons?.[serviceDate] || "Configured in the activity builder").slice(0, 300),
                     archivedAt: null,
                   },
                   create: {
@@ -6007,7 +6095,7 @@ export class CatalogueService {
                     serviceDate: date,
                     slotTemplateId: null,
                     type: "BLACKOUT",
-                    reason: "Configured in the activity builder",
+                    reason: String(option.availabilityBlackoutReasons?.[serviceDate] || "Configured in the activity builder").slice(0, 300),
                     exceptionKey,
                   },
                 });
@@ -6027,15 +6115,21 @@ export class CatalogueService {
                   slot.trim(),
                 ),
               );
-              for (const session of sessions) {
+              const overrides = option.editorV2 ? await tx.scheduleCalendarOverride.findMany({
+                where: { scheduleTemplateId: schedule.id, serviceDate: { gte: scheduleFrom, lt: scheduleTo } },
+              }) : [];
+              const stock = new Map(overrides.map(row => [row.serviceDate.toISOString().slice(0, 10) + '|' + row.slotKey, row.capacity]));
+              for (const session of sessions.sort((a, b) => a.id.localeCompare(b.id))) {
                 if (
                   allowedSlots.size &&
                   (!session.slotTemplate ||
                     !allowedSlots.has(session.slotTemplate.slotCode))
                 )
                   continue;
-                const state = session.inventoryState;
-                const total = Number(availability.defaultCapacity);
+                const day = session.serviceDate.toISOString().slice(0, 10);
+                const total = Number(stock.get(day + '|' + session.sessionKey) ?? stock.get(day + '|*') ?? session.slotTemplate?.defaultCapacity ?? availability.defaultCapacity);
+                const state = session.inventoryState && (await tx.$queryRaw<Array<{ id: string; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number }>>
+                  `SELECT "id", "blockedCapacity", "heldCapacity", "confirmedCapacity" FROM "InventoryState" WHERE "id" = ${session.inventoryState.id} FOR UPDATE`)[0];
                 if (
                   state &&
                   total <
@@ -6079,6 +6173,7 @@ export class CatalogueService {
             ...(scheduleId ? { scheduleId } : {}),
           });
         }
+        if (immediatePlanIds.length) await this.activateActivityEditorVersions(tx, productId, user.sub, tenantId, immediatePlanIds);
         const response: any = {
           productId,
           saved: result,
@@ -6658,10 +6753,12 @@ export class CatalogueService {
     dto: ProductMediaUploadDto,
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
-    if (!file?.buffer?.length)
-      throw new ConflictException("An image file is required");
-    if (file.size > 10 * 1024 * 1024)
-      throw new ConflictException("Product images must be 10 MB or smaller");
+    const revision = await this.prisma.productRevision.findFirst({
+      where: { id: revisionId, product: { tenantId } },
+    });
+    if (!revision) throw new NotFoundException("Product revision not found");
+    this.assertMutableRevision(revision);
+    this.validateMediaFile(file, dto.kind, (revision.sourcePayload as any)?.editorVersion === 2);
     if (dto.kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",
@@ -6685,11 +6782,6 @@ export class CatalogueService {
       throw new ConflictException(
         "Unsupported or invalid image signature; JPEG, PNG, or WebP required",
       );
-    const revision = await this.prisma.productRevision.findFirst({
-      where: { id: revisionId, product: { tenantId } },
-    });
-    if (!revision) throw new NotFoundException("Product revision not found");
-    this.assertMutableRevision(revision);
     const saved = await this.storage.save(
       file.buffer,
       FilePurpose.PRODUCT_MEDIA,

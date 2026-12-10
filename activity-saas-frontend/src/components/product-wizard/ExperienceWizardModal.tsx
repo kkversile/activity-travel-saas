@@ -16,6 +16,8 @@ import WizardFooter from './WizardFooter';
 import WizardNavigation, { WizardProgress } from './WizardNavigation';
 import { BEFORE_OUTLET_CHANGE, type OutletChangeDetail } from './outletNavigation';
 import type { ActivityContentSettings, FulfilmentForm, VendorAgreement, RevisionForm, WizardSnapshot, WizardStep } from './types';
+import VendorRatePlanV2 from './VendorRatePlanV2';
+import VendorCalendarV2 from './VendorCalendarV2';
 import { emptyFulfilmentForm, emptyRevisionForm, splitList, toFulfilmentForm, toRevisionForm, vendorProductEditPath } from './types';
 
 type Props = { product?: Product | null; initialStep?: WizardStep; preferredRevisionId?: string | null; onDone: () => void; onChanged: () => void; fullPage?: boolean; viewOnly?: boolean; adminContext?: boolean; vendorNameOverride?: string; reviewActions?: { onPublish: () => void; onReject: () => void } };
@@ -26,6 +28,11 @@ const vendorSections: { label: string; fields: WizardStep[] }[] = [
   { label: 'Options & pricing', fields: [4, 5] },
   { label: 'Availability & policies', fields: [6, 7, 8] },
   { label: 'Review & submit', fields: [9] },
+];
+const vendorV2Sections: typeof vendorSections = [
+  { label: 'Basics', fields: [1] }, { label: 'Details & photos', fields: [2, 3] },
+  { label: 'Rate plans & pricing', fields: [4, 5] }, { label: 'Rate & availability calendar', fields: [6] },
+  { label: 'Policies & submit', fields: [7, 8, 9] },
 ];
 const sectionOf = (field: WizardStep) => (vendorSections.findIndex(section => section.fields.includes(field)) + 1) as WizardStep;
 
@@ -83,17 +90,21 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [fulfilment, setFulfilment] = useState<FulfilmentForm>({ ...emptyFulfilmentForm });
   const [contentSettings, setContentSettings] = useState<ActivityContentSettings>({ terms: [], howToRedeem: [], bookingQuestions: [] });
   const singleProduct = fullPage && !adminContext && !viewOnly;
+  const [editorMode] = useState(() => new URLSearchParams(window.location.search).get('editor'));
+  const editorV2 = singleProduct && editorMode !== 'classic' && (editorMode === 'v2' || !product || snapshot.revision?.sourcePayload?.editorVersion === 2);
+  const sections = editorV2 ? vendorV2Sections : vendorSections;
+  const mappedSection = (field: WizardStep) => (sections.findIndex(section => section.fields.includes(field)) + 1) as WizardStep;
   const [agreement, setAgreement] = useState<VendorAgreement | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [readyForQc, setReadyForQc] = useState(false);
   const [savedRevisionTick, setSavedRevisionTick] = useState(0);
-  const unifiedInitialStep = singleProduct ? sectionOf(initialStep) : initialStep;
+  const unifiedInitialStep = singleProduct ? mappedSection(initialStep) : initialStep;
   const ratesEdited = useRef(false);
   const optionSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const registerOptionSave = useCallback((handler: (() => Promise<boolean>) | null) => { optionSaveRef.current = handler; }, []);
 
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
-  const fields = singleProduct ? vendorSections[activeStep - 1].fields : [activeStep];
+  const fields = singleProduct ? sections[activeStep - 1].fields : [activeStep];
   const shows = (field: WizardStep) => fields.includes(field);
   const [previewOpen, setPreviewOpen] = useState(singleProduct);
   const [fulfilmentReady, setFulfilmentReady] = useState<boolean | null>(null);
@@ -148,7 +159,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         setCompletedSteps(existing);
       }
       if (!preserveEditor) {
-        setForm(toRevisionForm(revisionWithQuestions, loaded));
+        const overnight = revisionWithQuestions?.sourcePayload?.overnight as { nights?: number; stayType?: string; meals?: string[] } | undefined;
+        setForm({ ...toRevisionForm(revisionWithQuestions, loaded), ...(overnight ? { overnight: { nights: String(overnight.nights ?? 0), stayType: overnight.stayType || '', meals: overnight.meals || [] } } : {}) });
         setFulfilment(toFulfilmentForm(revisionWithQuestions?.fulfilmentPolicy));
         setDirty(false);
       }
@@ -161,11 +173,16 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   useEffect(() => { setActiveStep(unifiedInitialStep); if (product?.id) void reload(product.id); else { closeRef.current?.focus(); } }, [product?.id, initialStep, preferredRevisionId]);
   useEffect(() => {
     if (!singleProduct) return;
-    void api.request<{defaultSupplierModel?: string; defaultSupplierCommissionPercent?: string | null}>('/vendor/profile').then(profile => {
+    void api.request<{defaultSupplierModel?: string; defaultSupplierCommissionPercent?: string | null; operatingCity?: string; operatingRegion?: string; registrationMobile?: string; languages?: string[]}>('/vendor/profile').then(profile => {
+      if (editorV2 && !product?.id) {
+        setForm(current => ({ ...current, cityName: current.cityName || profile.operatingCity || '', stateName: current.stateName || profile.operatingRegion || '',
+          countryName: current.countryName || (profile.operatingCity ? 'India' : ''), guideLanguages: current.guideLanguages || profile.languages?.join(', ') || '' }));
+        if (profile.registrationMobile) setFulfilment(current => ({ ...current, operationsContactPhone: current.operationsContactPhone || profile.registrationMobile! }));
+      }
       if (profile.defaultSupplierModel === 'NET_RATE' || profile.defaultSupplierModel === 'COMMISSIONABLE')
         setAgreement({ model: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent == null ? null : Number(profile.defaultSupplierCommissionPercent) });
     }).catch(() => setAgreement(null));
-  }, [singleProduct]);
+  }, [singleProduct, editorV2, product?.id]);
   useEffect(() => { if (!viewOnly) void api.request<ActivityContentSettings>(activityContentSettingsPath(adminContext)).then(setContentSettings).catch(() => undefined); }, [viewOnly, adminContext]);
   useEffect(() => {
     if (!contentSettings.terms.length && !contentSettings.howToRedeem.length) return;
@@ -226,6 +243,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     const mode = fulfilment.mode; const evidence = mode === 'AUTO' ? [] : mode === 'PNR_ONLY' ? ['PNR_REFERENCE'] : mode === 'TICKET_QR' ? (fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)).length ? fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)) : ['TICKET_FILE']) : fulfilment.requiredEvidenceKinds;
     const sourcePayload: Record<string, unknown> = {
       ...(snapshot.revision?.sourcePayload || {}),
+      ...(editorV2 ? { editorVersion: 2, overnight: form.overnight ? { ...form.overnight, nights: Number(form.overnight.nights) } : null } : {}),
       ...(singleProduct ? { singleProductSpec: true, meetingPinConfirmed: form.meetingPinConfirmed, sameEnd: form.sameEnd, guestEligibility: normaliseGuestEligibility(form.guestEligibility) } : {}),
       hasDifferentialVisitorPricing: form.hasDifferentialVisitorPricing,
       prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: form.travellerDetails, amendmentPolicy: form.amendmentPolicy },
@@ -249,7 +267,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           // A full-page create flow must become a stable edit route after the
           // first save. Without this, refreshing /vendor/products/new starts a
           // second blank draft even though the original draft was persisted.
-          if (fullPage && created.id) window.history.replaceState({}, '', vendorProductEditPath(created.id, undefined, api.activeOutletId));
+          if (fullPage && created.id) window.history.replaceState({}, '', vendorProductEditPath(created.id, undefined, api.activeOutletId) + (editorV2 ? (api.activeOutletId ? '&' : '?') + 'editor=v2' : ''));
           await reload(created.id); onChanged(); if (!pricingBusyRef.current) setNotice('Draft saved successfully.'); return created.id;
         } else if (revision?.status === 'DRAFT' && (dirty || (singleProduct && revision.sourcePayload?.singleProductSpec !== true) || !revision.meetingModel || (!revision.terms?.length && Boolean(form.terms.trim())) || (!revision.howToRedeem?.length && Boolean(form.howToRedeem.trim())))) {
           await api.request(`/product-revisions/${revision.id}`, { method: 'PATCH', body: JSON.stringify(revisionPayload()) });
@@ -305,20 +323,21 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       if (!form.category) errors.category = 'Choose a category.';
       if (form.subCategories.length < 1 || form.subCategories.length > 3) errors.subCategories = 'Choose one to three sub-categories.';
       if (!form.cityName || !form.stateName || !form.countryName) errors.destination = 'Choose a country, state and city.';
-      if (!form.meetingModel) errors.meetingModel = 'Choose a meeting arrangement.';
+      if (!editorV2 && !form.meetingModel) errors.meetingModel = 'Choose a meeting arrangement.';
     }
     if (activeStep === 2) {
       try { normaliseGuestEligibility(form.guestEligibility); }
       catch (error) { errors.guestEligibility = (error as Error).message; }
+      if (editorV2 && form.overnight?.nights && (!/^\d+$/.test(form.overnight.nights) || Number(form.overnight.nights) > 30)) errors.overnight = 'Enter between 0 and 30 nights.';
       errors.shortDescription = summaryIssue(form.shortDescription);
       if (form.description.trim().length < 100) errors.description = 'Write at least 100 characters.';
       const highlights = splitList(form.highlights);
       if (highlights.length < 3 || highlights.length > 6 || highlights.some(value => value.length > 100)) errors.highlights = 'Enter three to six highlights, each up to 100 characters.';
       if (!splitList(form.included).length) errors.included = 'Add at least one inclusion.';
       if (!splitList(form.notIncluded).length) errors.notIncluded = 'Add at least one exclusion.';
-      if (!form.meetingPoint.trim()) errors.meetingPoint = 'Enter where guests meet.';
-      if (!form.meetingPinConfirmed || !validMeetingPin(form.lat, form.lon)) errors.meetingPinConfirmed = 'Confirm the meeting pin.';
-      if (!form.sameEnd && !form.endPoint.trim()) errors.endPoint = 'Enter the end point.';
+      if (!editorV2 && !form.meetingPoint.trim()) errors.meetingPoint = 'Enter where guests meet.';
+      if (!editorV2 && (!form.meetingPinConfirmed || !validMeetingPin(form.lat, form.lon))) errors.meetingPinConfirmed = 'Confirm the meeting pin.';
+      if (!editorV2 && !form.sameEnd && !form.endPoint.trim()) errors.endPoint = 'Enter the end point.';
       if (!snapshot.revision?.media?.some(media => media.kind === 'IMAGE')) errors.photos = 'Add a cover photo.';
     }
     const activeErrors = Object.fromEntries(Object.entries(errors).filter(([, message]) => message));
@@ -328,6 +347,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }
 
   async function next() {
+    if (editorV2 && activeStep === 4) { setActiveStep(5); return; }
     if (locked || (singleProduct && activeStep <= 2 ? !validateSingleSection() : !fields.every(validateStep))) return;
     if (!await persistStep()) return;
     setActiveStep(step => Math.min(singleProduct ? 5 : 9, step + 1) as WizardStep);
@@ -352,12 +372,12 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const completed = new Set<number>(completedSteps);
   if (pricingSaved || snapshot.variants.some((variant) => (variant.ratePlans || []).length)) completed.add(5);
   const contentScore = productSetupProgress(completed, fulfilmentReady);
-  const stepProps = { snapshot, singleProduct, agreement, fieldErrors, locked: locked || pricingBusy, adminContext, viewOnly, vendorNameOverride, revisionForm: form, fulfilment, contentSettings, onPricingBusyChange, onSaveDraft: async () => Boolean(await saveDraft()), onSaveDraftWithId: saveDraft, onContentDirty: () => { setDirty(true); setNotice(''); }, onRegisterContentSave: (handler: (() => Promise<boolean>) | null) => { contentSaveRef.current = handler; }, onRegisterPricingSave: (handler: (() => Promise<boolean>) | null) => { pricingSaveRef.current = handler; }, onRevisionChange, onFulfilmentChange: (nextValue: FulfilmentForm) => { setReadyForQc(false); setFulfilment(nextValue); setFulfilmentReady(false); setDirty(true); setError(''); setNotice(''); }, onRefresh: refresh, onError, onPricingDirty: () => { ratesEdited.current = true; setDirty(true); setError(''); setNotice(''); }, onPricingSaved: () => { ratesEdited.current = false; setPricingSaved(true); setDirty(false); setError(''); setNotice('Draft saved successfully. Pricing and availability saved.'); } };
+  const stepProps = { snapshot, singleProduct, editorV2, agreement, fieldErrors, locked: locked || pricingBusy, adminContext, viewOnly, vendorNameOverride, revisionForm: form, fulfilment, contentSettings, onPricingBusyChange, onSaveDraft: async () => Boolean(await saveDraft()), onSaveDraftWithId: saveDraft, onContentDirty: () => { setDirty(true); setNotice(''); }, onRegisterContentSave: (handler: (() => Promise<boolean>) | null) => { contentSaveRef.current = handler; }, onRegisterPricingSave: (handler: (() => Promise<boolean>) | null) => { pricingSaveRef.current = handler; }, onRevisionChange, onFulfilmentChange: (nextValue: FulfilmentForm) => { setReadyForQc(false); setFulfilment(nextValue); setFulfilmentReady(false); setDirty(true); setError(''); setNotice(''); }, onRefresh: refresh, onError, onPricingDirty: () => { ratesEdited.current = true; setDirty(true); setError(''); setNotice(''); }, onPricingSaved: () => { ratesEdited.current = false; setPricingSaved(true); setDirty(false); setError(''); setNotice('Draft saved successfully. Pricing and availability saved.'); } };
   // Keep the navigation wording identical to the Partner Hub prototype.
-  const unifiedLabels = singleProduct ? vendorSections.map(section => section.label) : ['Basics', 'Content & itinerary', 'Photos', 'Options & tickets', 'Rates', 'Availability', 'Policies', 'Voucher', 'Review & submit'];
+  const unifiedLabels = singleProduct ? sections.map(section => section.label) : ['Basics', 'Content & itinerary', 'Photos', 'Options & tickets', 'Rates', 'Availability', 'Policies', 'Voucher', 'Review & submit'];
   async function saveActiveStep() { const saved = await persistStep(); if (saved && !singleProduct) setCompletedSteps((current) => new Set(current).add(activeStep)); }
   const needsPhotoBeforeNext = shows(3) && !snapshot.revision?.media?.some((media) => media.kind === 'IMAGE');
-  const footer = viewOnly && reviewActions ? <footer className="experience-step-footer"><div><button type="button" className="btn" onClick={() => void close()}>Close</button></div><div className="experience-footer-actions"><button type="button" className="btn" onClick={reviewActions.onReject}>Reject</button><button type="button" className="btn primary" onClick={reviewActions.onPublish}>Publish</button></div></footer> : viewOnly ? <footer className="experience-step-footer"><div><button type="button" className="btn" onClick={() => void close()}>Close</button></div></footer> : <WizardFooter step={activeStep} busy={busy || pricingBusy} locked={locked} totalSteps={unifiedLabels.length} submitDisabled={singleProduct && (dirty || !readyForQc)} submitLabel={publishDirectly ? 'Publish directly' : 'Submit for QC'} nextLabels={['Content & itinerary', 'Photos', 'Options & tickets', 'Rates', 'Availability', 'Policies', 'Voucher', 'Review & submit']} nextDisabled={needsPhotoBeforeNext} nextHintId={needsPhotoBeforeNext ? 'photo-step-next-hint' : undefined} onBack={() => void selectStep((activeStep - 1) as WizardStep)} onSave={saveActiveStep} onNext={() => void next()} onSubmit={() => void submit()} />;
+  const footer = viewOnly && reviewActions ? <footer className="experience-step-footer"><div><button type="button" className="btn" onClick={() => void close()}>Close</button></div><div className="experience-footer-actions"><button type="button" className="btn" onClick={reviewActions.onReject}>Reject</button><button type="button" className="btn primary" onClick={reviewActions.onPublish}>Publish</button></div></footer> : viewOnly ? <footer className="experience-step-footer"><div><button type="button" className="btn" onClick={() => void close()}>Close</button></div></footer> : <WizardFooter step={activeStep} busy={busy || pricingBusy} locked={locked} totalSteps={unifiedLabels.length} submitDisabled={singleProduct && (dirty || !readyForQc)} submitLabel={publishDirectly ? 'Publish directly' : 'Submit for QC'} nextLabels={editorV2 ? sections.slice(1).map(section => section.label) : ['Content & itinerary', 'Photos', 'Options & tickets', 'Rates', 'Availability', 'Policies', 'Voucher', 'Review & submit']} nextDisabled={needsPhotoBeforeNext} nextHintId={needsPhotoBeforeNext ? 'photo-step-next-hint' : undefined} onBack={() => void selectStep((activeStep - 1) as WizardStep)} onSave={saveActiveStep} onNext={() => void next()} onSubmit={() => void submit()} />;
   const status = productBuilderStatus(snapshot.product?.status, revision?.status);
   const previewControl = <button type="button" className="btn" aria-expanded={previewOpen} aria-controls="experience-listing-preview" onClick={() => setPreviewOpen(open => !open)}>{previewOpen ? 'Hide preview' : 'Preview listing'}</button>;
   function showListingPreview() {
@@ -368,13 +388,25 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       preview?.focus({ preventScroll: true });
     });
   }
-  const headerPreview = singleProduct ? <>
+  const headerPreview = editorV2 ? null : singleProduct ? <>
     <div className="single-product-preview-toggle">{previewControl}</div>
     <button type="button" className="btn single-product-preview-jump" onClick={showListingPreview}>Preview listing</button>
   </> : previewControl;
-  const pageHeader = fullPage && !loading ? <div className="partner-product-builder-header"><div><div className="partner-product-builder-crumb">Products / {snapshot.product ? 'Edit product' : 'New product'}{snapshot.product?.productCode ? ` · ${snapshot.product.productCode}` : ''}</div><h1>{form.productName || (snapshot.product ? 'Edit marketplace experience' : 'Create marketplace experience')}</h1><p>{snapshot.product ? status.description : 'Build your listing, set prices and availability, then submit it for review.'}</p></div><div className="partner-product-builder-header-actions">{headerPreview}<span className={`partner-product-builder-status ${status.live ? 'live' : ''}`}><span className="partner-product-builder-status-dot" />{status.label}</span><button type="button" className="btn" onClick={() => void saveActiveStep()} disabled={busy || pricingBusy || locked}>Save draft</button></div></div> : null;
+  const pageHeader = fullPage && !loading ? <div className="partner-product-builder-header"><div><div className="partner-product-builder-crumb">Products / {snapshot.product ? 'Edit product' : 'New product'}{snapshot.product?.productCode ? ` · ${snapshot.product.productCode}` : ''}</div><h1>{form.productName || (snapshot.product ? 'Edit marketplace experience' : 'Create marketplace experience')}</h1><p>{snapshot.product ? status.description : 'Build your listing, set prices and availability, then submit it for review.'}</p></div><div className="partner-product-builder-header-actions">{headerPreview}{(!snapshot.product || editorV2) && <button type="button" className="btn small" onClick={() => changeEditor(editorV2 ? 'classic' : 'v2')}>{editorV2 ? 'Classic editor' : 'New editor'}</button>}<span className={`partner-product-builder-status ${status.live ? 'live' : ''}`}><span className="partner-product-builder-status-dot" />{status.label}</span><button type="button" className="btn" onClick={() => void saveActiveStep()} disabled={busy || pricingBusy || locked}>Save draft</button></div></div> : null;
   const adminEditorClass = adminContext && !fullPage ? ' admin-product-editor' : '';
-  const stepGuidance = singleProduct ? [
+  const changeEditor = (mode: string) => {
+    if (dirtyRef.current && !window.confirm('Switch editors and discard unsaved changes?')) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('editor', mode);
+    window.location.assign(url.toString());
+  };
+  const stepGuidance = editorV2 ? [
+    ['Basics', 'Set the title, category and location.'],
+    ['Details & photos', 'Write the listing and choose a cover photo.'],
+    ['Rate plans & pricing', 'Set tickets, venue or transfers, rates and operating hours for each plan.'],
+    ['Rate & availability calendar', 'Override a date or slot, or continue with standard rates.'],
+    ['Policies & submit', 'Set confirmation and cancellation policies, check the voucher, and submit for QC.'],
+  ] : singleProduct ? [
     ['Basics', 'Choose the product type, category and destination.'],
     ['Details & photos', 'Describe the experience and add the photos guests will see.'],
     ['Options & pricing', 'Save a bookable option, then set the price for each ticket or unit.'],
@@ -391,8 +423,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     ['Voucher and redemption', 'Tell guests what to bring and how to redeem their booking when they arrive.'],
     ['Final review', 'Check required content, rates, inventory and policies before sending this activity for review.'],
   ];
-  const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${viewOnly && vendorNameOverride ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit marketplace experience') : 'Create marketplace experience'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Build your listing, set prices and availability, then submit it for review.'}</p></div>{!fullPage && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{error && <ErrorBox error={error} />}{Object.keys(fieldErrors).length > 0 && <div className="alert error qc-field-summary" role="alert"><b>Complete the following fields</b><ul>{Object.entries(fieldErrors).filter(([, message]) => message).map(([field, message]) => <li key={field}>{message}</li>)}</ul></div>}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${new Date(adminEdit.lastEditedAt).toLocaleString()}` : ''}. Please review the latest activity details.</div>}{rejected && (!revision || revision.id === rejected.id) && <div className="alert error"><b>QC requested changes.</b> {rejected.rejectionReason || 'No reason supplied.'} {!viewOnly && <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button>}</div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && revision.status !== 'REJECTED' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={['experience-wizard', singleProduct && 'single-product-wizard', previewOpen && 'has-listing-preview'].filter(Boolean).join(' ')}>
-      <WizardNavigation activeStep={activeStep} completed={singleProduct ? new Set(vendorSections.flatMap((section, index) => section.fields.every(field => completed.has(field)) ? [index + 1] : [])) : completed} onSelect={selectStep} locked={false} busy={busy || pricingBusy} labels={unifiedLabels} score={contentScore} fulfilmentReady={fulfilmentReady} horizontal={singleProduct} />
+  const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${viewOnly && vendorNameOverride ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit marketplace experience') : 'Create marketplace experience'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Build your listing, set prices and availability, then submit it for review.'}</p></div>{!fullPage && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{error && <ErrorBox error={error} />}{Object.keys(fieldErrors).length > 0 && <div className="alert error qc-field-summary" role="alert"><b>Complete the following fields</b><ul>{Object.entries(fieldErrors).filter(([, message]) => message).map(([field, message]) => <li key={field}>{message}</li>)}</ul></div>}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${new Date(adminEdit.lastEditedAt).toLocaleString()}` : ''}. Please review the latest activity details.</div>}{rejected && (!revision || revision.id === rejected.id) && <div className="alert error"><b>QC requested changes.</b> {rejected.rejectionReason || 'No reason supplied.'} {!viewOnly && <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button>}</div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && revision.status !== 'REJECTED' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={['experience-wizard', singleProduct && 'single-product-wizard', previewOpen && !editorV2 && 'has-listing-preview', editorV2 && 'vendor-editor-v2'].filter(Boolean).join(' ')}>
+      <WizardNavigation activeStep={activeStep} completed={singleProduct ? new Set(sections.flatMap((section, index) => section.fields.every(field => completed.has(field)) ? [index + 1] : [])) : completed} onSelect={selectStep} locked={false} busy={busy || pricingBusy} labels={unifiedLabels} score={contentScore} fulfilmentReady={fulfilmentReady} horizontal={singleProduct} />
       {!singleProduct && previewOpen && <ProductListingPreview form={form} snapshot={snapshot} />}
       <main className="experience-wizard-content">
         {!singleProduct && <label className="experience-wizard-mobile-step">Step {activeStep} of {unifiedLabels.length}<select aria-label="Go to activity section" disabled={busy || pricingBusy} value={activeStep} onChange={(event) => void selectStep(Number(event.target.value) as WizardStep)}>{unifiedLabels.map((label, i) => <option key={label} value={i + 1}>{i + 1}. {label}</option>)}</select></label>}<div className="experience-step-context" role="note"><b>{stepGuidance[activeStep - 1][0]}</b><p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>
@@ -400,15 +432,15 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           {shows(2) && <ExperienceStep {...stepProps} />}
           {shows(3) && <PhotosStep {...stepProps} />}
           {shows(4) && <OptionsStep {...stepProps} beforeOptionSave={singleProduct ? async () => !ratesEdited.current || Boolean(await pricingSaveRef.current?.()) : undefined} onRegisterOptionSave={singleProduct ? registerOptionSave : undefined} />}
-          {shows(5) && (!singleProduct || snapshot.variants.length > 0) && <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />}
-          {shows(6) && <ActivityPricesAvailability {...stepProps} key="availability" section={singleProduct ? "operations" : "availability"} />}
-          {shows(7) && !singleProduct && <ActivityPricesAvailability {...stepProps} section="policies" />}
+          {shows(5) && (editorV2 ? <VendorRatePlanV2 {...stepProps} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : (!singleProduct || snapshot.variants.length > 0) && <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
+          {shows(6) && (editorV2 ? <VendorCalendarV2 productId={snapshot.product?.id} locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section={singleProduct ? "operations" : "availability"} />)}
+          {shows(7) && (!singleProduct || editorV2) && <ActivityPricesAvailability {...stepProps} section={editorV2 ? "operations" : "policies"} />}
           {shows(8) && <VoucherStep {...stepProps} />}
-          {shows(9) && <ReviewSubmitStep {...stepProps} savedRevisionTick={savedRevisionTick} onReadyChange={setReadyForQc} onNavigate={field => void selectStep(singleProduct ? sectionOf(field) : field)} />}
+          {shows(9) && <ReviewSubmitStep {...stepProps} savedRevisionTick={savedRevisionTick} onReadyChange={setReadyForQc} onNavigate={field => void selectStep(singleProduct ? mappedSection(field) : field)} />}
         </>
         {fullPage && footer}
       </main>
-      {singleProduct && previewOpen && (
+      {singleProduct && !editorV2 && previewOpen && (
         <div className="single-product-preview">
           <ProductListingPreview form={form} snapshot={snapshot} />
           <WizardProgress score={contentScore} fulfilmentReady={fulfilmentReady} />

@@ -6,11 +6,12 @@ import { BEFORE_OUTLET_CHANGE } from './outletNavigation';
 
 const revision = (id: string, status: string) => ({ id, status } as ProductRevision);
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); window.history.replaceState({}, '', '/'); });
 
 describe('pricing save coordination', () => {
   it('keeps the selected outlet on the stable edit route after creating a full-page draft',async()=>{
     api.setActiveOutletId('fort-kochi');
+    window.history.replaceState({}, '', '?editor=classic');
     const draft={...revision('new-draft','DRAFT'),productName:'Waterfront discovery',type:'ACTIVITY',subType:'EXPERIENCE'} as ProductRevision;
     const product:Product={id:'new-product',tenantId:'vendor',productCode:'PRD-NEW',currency:'INR',status:'DRAFT',revisions:[draft],variants:[]};
     vi.spyOn(api,'request').mockImplementation(async path=>path==='/products/drafts'||path==='/products/new-product'?product as never:path.endsWith('/activity-content-settings')?{terms:[],howToRedeem:[],bookingQuestions:[]} as never:path.endsWith('/booking-questions')||path.endsWith('/activity-categories')?[] as never:{} as never);
@@ -34,7 +35,7 @@ describe('pricing save coordination', () => {
     const preview=screen.getByRole('complementary',{name:'Your experience preview'});
     expect(within(preview).getByRole('heading',{name:'Kochi with a local storyteller'})).toBeInTheDocument();
     expect(within(preview).getByText('Working draft')).toBeInTheDocument();
-    expect(screen.getByRole('combobox',{name:'Go to activity section'})).toHaveValue('1');
+    expect(within(screen.getByRole('navigation', { name: 'Experience setup steps' })).getByRole('button', { name: /Basics/ })).toHaveAttribute('aria-current', 'step');
     expect(request.mock.calls.some(([,options])=>['POST','PATCH','DELETE'].includes(String(options?.method)))).toBe(false);
     fireEvent.click(screen.getByRole('button',{name:'Hide preview'}));
     expect(screen.queryByRole('complementary',{name:'Your experience preview'})).not.toBeInTheDocument();
@@ -64,7 +65,6 @@ describe('pricing save coordination', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.endsWith('/apply'))).toBe(true));
     expect(price).toBeDisabled();
-    expect(screen.getByRole('combobox', { name: 'Go to activity section' })).toBeDisabled();
     for (const button of within(screen.getByRole('navigation', { name: 'Experience setup steps' })).getAllByRole('button')) expect(button).toBeDisabled();
     expect(screen.queryByText('Draft saved successfully.')).not.toBeInTheDocument();
     const pending = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(pending); expect(pending.defaultPrevented).toBe(true);

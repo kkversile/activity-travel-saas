@@ -1,4 +1,5 @@
 export type User = {
+  staffRole?: string | null;
   id?: string;
   sub?: string;
   email: string;

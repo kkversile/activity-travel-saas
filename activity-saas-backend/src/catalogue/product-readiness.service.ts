@@ -89,6 +89,7 @@ export class ProductReadinessService {
     const section = (reasonCodes: string[], details?: Record<string, unknown>): ReadinessSection => ({ ready: reasonCodes.length === 0, reasonCodes, ...(details ? { details } : {}) });
     const strict = (revision?.sourcePayload as any)?.singleProductSpec === true &&
       ['DRAFT', 'UNDER_REVIEW'].includes(revision.status);
+    const editorV2 = (revision?.sourcePayload as any)?.editorVersion === 2;
     const basicReasons: string[] = [];
     if (strict && titleIssue(revision.productName || '')) basicReasons.push('PRODUCT_TITLE_INVALID');
     if (strict && revision.category) {
@@ -118,7 +119,7 @@ export class ProductReadinessService {
     const experienceReasons: string[] = [];
     if (strict && summaryIssue(revision.shortDescription || '')) experienceReasons.push('SHORT_SUMMARY_LENGTH');
     if (strict && (revision.description || '').trim().length < 100) experienceReasons.push('DESCRIPTION_LENGTH');
-    if (strict && ((revision.sourcePayload as any)?.meetingPinConfirmed !== true || !validMeetingPin(revision.lat, revision.lon)))
+    if (strict && !editorV2 && ((revision.sourcePayload as any)?.meetingPinConfirmed !== true || !validMeetingPin(revision.lat, revision.lon)))
       experienceReasons.push('MEETING_PIN_REQUIRED');
     if (!revision?.shortDescription?.trim()) experienceReasons.push('SHORT_SUMMARY_MISSING');
     if (!revision?.description?.trim()) experienceReasons.push('EXPERIENCE_DESCRIPTION_MISSING');
@@ -126,8 +127,8 @@ export class ProductReadinessService {
     if (highlights.length < 3 || highlights.length > 6 || (strict && highlights.some((highlight: string) => highlight.trim().length > 100))) experienceReasons.push('HIGHLIGHTS_COUNT_INVALID');
     if (!Array.isArray(revision?.included) || !revision.included.some((item: unknown) => String(item || '').trim())) experienceReasons.push('INCLUDED_MISSING');
     if (!Array.isArray(revision?.notIncluded) || !revision.notIncluded.some((item: unknown) => String(item || '').trim())) experienceReasons.push('NOT_INCLUDED_MISSING');
-    if (revision?.meetingModel === 'FIXED_MEETING_POINT' && !revision.meetingPoint?.trim()) experienceReasons.push('MEETING_POINT_MISSING');
-    if (!revision?.endPoint?.trim()) experienceReasons.push('END_POINT_MISSING');
+    if (!editorV2 && revision?.meetingModel === 'FIXED_MEETING_POINT' && !revision.meetingPoint?.trim()) experienceReasons.push('MEETING_POINT_MISSING');
+    if (!editorV2 && !revision?.endPoint?.trim()) experienceReasons.push('END_POINT_MISSING');
     const prototype = (revision?.sourcePayload as any)?.prototype;
     const followItinerary = revision?.followItinerary !== false && prototype?.followItinerary !== false;
     if (followItinerary && (revision?.itineraryStops?.length || 0) < (strict ? 2 : 1)) experienceReasons.push('ITINERARY_STOPS_MISSING');
@@ -143,7 +144,7 @@ export class ProductReadinessService {
     if (!revision?.voucherInstructions?.trim() && !prototype?.voucherInstructions) voucherReasons.push('VOUCHER_INSTRUCTIONS_MISSING');
 
     const optionsReasons: string[] = [];
-    const variants = (product.variants as any[]).filter((variant: any) => !revision || variant.revisionId === revision.id || (!variant.revisionId && product.currentRevisionId === revision.id));
+    const variants = (product.variants as any[]).filter((variant: any) => !revision || variant.revisionId === revision.id || (editorV2 && Boolean(product.currentRevisionId) && variant.revisionId === product.currentRevisionId) || (!variant.revisionId && product.currentRevisionId === revision.id));
     if (!variants.length) optionsReasons.push('OPTIONS_MISSING');
     if (strict && variants.some((option: any) => !option.durationMinutes || option.durationMinutes < 1 || !option.name?.trim() || option.name.trim().length > 60))
       optionsReasons.push('OPTION_DETAILS_INVALID');
@@ -152,7 +153,7 @@ export class ProductReadinessService {
     const activePlans = variants.flatMap((variant) => variant.ratePlans || []);
     if (!activePlans.length) ratesReasons.push('RATE_PLAN_MISSING');
     const visitorPricingEnabled = Boolean((revision?.sourcePayload as any)?.hasDifferentialVisitorPricing);
-    if (visitorPricingEnabled && activePlans.some((plan: any) => {
+    if (!editorV2 && visitorPricingEnabled && activePlans.some((plan: any) => {
       const version = plan.commercialVersions?.[0];
       const visitorPrices = (version?.sourcePayload as any)?.visitorPrices;
       return !Array.isArray(visitorPrices) || visitorPrices.length === 0;
@@ -162,7 +163,16 @@ export class ProductReadinessService {
     const availabilityReasons: string[] = [];
     const activeSchedules = variants.flatMap((variant) => variant.schedules || []);
     if (!activeSchedules.length) availabilityReasons.push('SCHEDULE_MISSING');
-    const commercialResults = await Promise.all(activePlans.map((plan) => this.commercial.readiness(commercialActor, plan.id, new Date(), undefined, client)));
+    const commercialResults = await Promise.all(activePlans.map(plan => {
+      const variant = variants.find(candidate => candidate.ratePlans?.some((item: any) => item.id === plan.id));
+      const version = plan.commercialVersions?.[0];
+      const dates: Date[] = editorV2 ? (variant?.schedules || [])
+        .filter((schedule: any) => schedule.ratePlanMappings?.some((mapping: any) => mapping.ratePlanId === plan.id))
+        .flatMap((schedule: any) => (schedule.sessions || []).map((session: any) => session.serviceDate as Date))
+        .filter((date: Date) => !version || (date >= version.effectiveFrom && (!version.effectiveTo || date < version.effectiveTo))) : [];
+      const firstDate = dates.sort((a, b) => a.getTime() - b.getTime())[0];
+      return this.commercial.readiness(commercialActor, plan.id, firstDate || new Date(), undefined, client);
+    }));
     const offerChecks = activePlans.map((plan: any, index) => {
       const variant = variants.find((candidate: any) => candidate.ratePlans?.some((item: any) => item.id === plan.id));
       const mappedSchedules = (variant?.schedules || []).filter((schedule: any) => schedule.ratePlanMappings?.some((mapping: any) => mapping.ratePlanId === plan.id));

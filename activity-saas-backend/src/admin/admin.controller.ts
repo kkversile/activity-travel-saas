@@ -42,6 +42,7 @@ import {
   VendorVerificationDto,
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
+import { WorkQueueService } from './work-queue.service';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
@@ -78,6 +79,7 @@ import { CatalogueService } from "../catalogue/catalogue.service";
 export class AdminController {
   constructor(
     private readonly service: AdminService,
+    private readonly workQueue: WorkQueueService,
     private readonly eligibility: EligibilityService,
     private readonly bookings: BookingsService,
     private readonly expiry: BookingExpiryService,
@@ -270,11 +272,11 @@ export class AdminController {
   ) {
     return this.service.dashboard(period);
   }
-  @Get("approvals") @Permissions("audit.view") approvals(
+  @Get("approvals") @Permissions("workQueue.view") approvals(
     @Query("type") type?: string,
     @CurrentUser() user?: AuthUser,
   ) {
-    return this.service.approvals(type, user?.sub);
+    return user?.staffRole ? this.workQueue.list(user, type) : this.service.approvals(type, user?.sub);
   }
   @Get("audit-log") @Permissions("audit.view") auditLog(
     @Query("action") action?: string,

@@ -12,7 +12,7 @@ export type EligibilityInput = {
   skipAgentGovernance?: boolean;
   skipChannelGovernance?: boolean;
   now?: Date;
-  visitorCategory?: 'INDIAN' | 'FOREIGN';
+  visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC';
   visitorEligibilityVerified?: boolean;
 };
 export type GateStatus = 'PASS' | 'FAIL' | 'NOT_EVALUATED';

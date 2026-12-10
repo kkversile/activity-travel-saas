@@ -24,7 +24,7 @@ def test(page):
     login.locator('input[type=password]').fill(password)
     login.locator('input[type=password]').press("Enter")
     page.wait_for_url("**/vendor/**")
-    page.goto(base + "/vendor/products/new", wait_until="domcontentloaded")
+    page.goto(base + "/vendor/products/new?editor=classic", wait_until="domcontentloaded")
     page.get_by_label("Outlet for new product").select_option(label="Main outlet")
     page.get_by_role("button",name="Continue to product details").click()
     nav = page.get_by_role("navigation", name="Experience setup steps")

@@ -12,6 +12,7 @@ export function vendorProductEditPath(productId: string, baseUrl = import.meta.e
 import { guestEligibilityOf, type GuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
 
 export type RevisionForm = {
+  overnight?: { nights: string; stayType: string; meals: string[] };
   guestEligibility: (Omit<GuestEligibility, 'minAge' | 'maxAge' | 'weightMin' | 'weightMax' | 'heightMin'> & Record<'minAge' | 'maxAge' | 'weightMin' | 'weightMax' | 'heightMin', string>) | null;
   productName: string;
   currency: string;
@@ -134,6 +135,7 @@ export type WizardSnapshot = {
 export type VendorAgreement = { model: 'NET_RATE' | 'COMMISSIONABLE'; commissionPercent: number | null };
 
 export type WizardStepProps = {
+  editorV2?: boolean;
   singleProduct?: boolean;
   agreement?: VendorAgreement | null;
   fieldErrors?: Record<string, string>;

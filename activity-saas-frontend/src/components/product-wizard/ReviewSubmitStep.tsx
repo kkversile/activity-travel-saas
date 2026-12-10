@@ -38,7 +38,7 @@ const reasonLabels: Record<string, string> = {
   SHORT_SUMMARY_MISSING: 'Short summary is missing', HIGHLIGHTS_COUNT_INVALID: 'Add between 3 and 6 highlights', INCLUDED_MISSING: 'What is included is missing', NOT_INCLUDED_MISSING: 'What is not included is missing', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Add itinerary stops or choose single-location activity', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'External image quality needs verification; upload a validated image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
 };
 
-export default function ReviewSubmitStep({ snapshot, locked, singleProduct, adminContext, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
+export default function ReviewSubmitStep({ snapshot, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -72,8 +72,8 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, admi
   const groups: Array<{ label: string; step: WizardStep; keys: Array<keyof ProductReadiness['sections']> }> = [
     {label: 'Basics', step: 1, keys: ['basicInfo']},
     {label: 'Details & photos', step: 2, keys: ['experience','mediaFulfilment']},
-    {label: 'Options & pricing', step: 4, keys: ['options','rates']},
-    {label: 'Availability & policies', step: 6, keys: ['availability','policies','voucher']},
+    {label: editorV2 ? 'Rate plans & pricing' : 'Options & pricing', step: 4, keys: ['options','rates']},
+    ...(editorV2 ? [{ label: 'Calendar', step: 6 as const, keys: ['availability'] as Array<keyof ProductReadiness['sections']> }, { label: 'Policies & submit', step: 7 as const, keys: ['policies','voucher'] as Array<keyof ProductReadiness['sections']> }] : [{ label: 'Availability & policies', step: 6 as const, keys: ['availability','policies','voucher'] as Array<keyof ProductReadiness['sections']> }]),
   ];
   const focusFulfilment = () => {
     const details = fulfilmentDetails.current;
