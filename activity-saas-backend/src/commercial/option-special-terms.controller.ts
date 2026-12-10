@@ -14,6 +14,13 @@ import { OptionSpecialTermsDecisionDto, OptionSpecialTermsRequestDto, OptionSpec
 export class OptionSpecialTermsController {
   constructor(private readonly terms: OptionSpecialTermsService) {}
 
+  @Get('vendor/special-terms/decisions')
+  @Roles(UserRole.VENDOR)
+  @Permissions('commercial.vendor.view')
+  decisions(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
+    return this.terms.vendorDecisions(user, outletId);
+  }
+
   @Get('products/:productId/special-terms')
   @Roles(UserRole.VENDOR)
   @Permissions('commercial.vendor.view')

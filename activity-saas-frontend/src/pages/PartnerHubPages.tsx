@@ -14,6 +14,7 @@ import VendorOutletsPanel from '../components/VendorOutletsPanel';
 type Departure = { id: string; bookingCode: string; serviceDate: string; time: string; pax: number; status: string; product: string; option: string; meetingPoint: string; manifestUrl: string };
 type DashboardSummary = { bookingsToday: number; guestsToday: number; nextSevenDays: number; guestsNextSevenDays?: number; vendorNetEarningsMtd: number; vendorNetEarningsMtdChangePercent?: number | null; nextPayout: { amount: number; heldAmount?: number; dueDate: string; currency?: string } | null; payoutAccount?: { masked: string | null; bankName: string | null; currency: string | null; verificationStatus: string }; pendingBookings: number; cancellationRate: number; listings: number; liveListings: number; draftListings: number; rejectedListings: number; expiredDocuments?: number; documentsExpiring: number; nearestExpiringDocument?: { type: string; expiresAt: string } | null; responseTimeMinutes: number | null; readinessScore: number; vendorActionRequiredBookings?: number; manualReviewPendingBookings?: number; legacyPendingBookings?: number; qualityIssueCount?: number; reviewsToReply?: number; averageReviewRatingMtd?: number | null; recentBookings: Array<Record<string, any>>; upcomingDepartures: Array<Record<string, any>>; todayDepartures: Departure[] };
 type Trend = { days: Array<{ date: string; bookings: number; guests: number; revenue: number }> };
+type SpecialTermsDecision = { id: string; productId: string; productName: string; optionName: string; decision: 'APPROVED' | 'REJECTED'; decisionComment: string; decidedAt: string };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const VENDOR_BASE = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
 const vendorHref = (path: string) => `${VENDOR_BASE}${path}`;
@@ -24,7 +25,14 @@ function PageHeader({ eyebrow = '', title, description, action }: { eyebrow?: st
 
 export function PartnerDashboard({ onAddProduct, greetingName, businessName }: { onAddProduct?: () => void; greetingName?: string; businessName?: string }) {
   const [summary, setSummary] = useState<DashboardSummary | null>(null); const [trend, setTrend] = useState<Trend | null>(null); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [manifestDownloading, setManifestDownloading] = useState(false);
+  const [termsDecisions, setTermsDecisions] = useState<SpecialTermsDecision[]>([]);
   useEffect(() => { let active = true; Promise.all([api.request<DashboardSummary>('/dashboard/summary'), api.request<Trend>('/dashboard/bookings-trend')]).then(([s, t]) => { if (active) { setSummary(s); setTrend(t); } }).catch((e) => { if (active) setError(errorText(e)); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, []);
+  useEffect(() => {
+    let active = true;
+    api.request<SpecialTermsDecision[]>('/vendor/special-terms/decisions')
+      .then(rows => { if (active && Array.isArray(rows)) setTermsDecisions(rows); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   async function downloadManifest(departure: Departure) {
     setManifestDownloading(true);
     setError('');
@@ -53,6 +61,13 @@ export function PartnerDashboard({ onAddProduct, greetingName, businessName }: {
   const expiringDocumentName: Record<string, string> = { PUBLIC_LIABILITY_INSURANCE: 'Public liability insurance', GSTIN: 'GST registration', PAN: 'PAN document', TRADE_LICENSE: 'Trade licence', TOURISM_REGISTRATION: 'Tourism registration', VEHICLE_PERMIT: 'Vehicle permit', BOAT_LICENSE: 'Boat licence', ADVENTURE_WATER_SPORTS_LICENSE: 'Adventure or water sports licence', FSSAI_LICENSE: 'FSSAI licence' };
   return <div className="partner-dashboard-page"><PageHeader eyebrow="" title={dashboardTitle} description={dashboardDescription} action={<div className="partner-page-actions"><a className="btn" href={vendorHref('/vendor/bookings')}>Redeem voucher</a><button className="btn primary" onClick={onAddProduct}>+ Add product</button></div>} />
     {summary.nearestExpiringDocument && <a className="partner-note warning partner-expiry-note" href={vendorHref('/vendor/onboarding')}><strong>{expiringDocumentName[summary.nearestExpiringDocument.type] || summary.nearestExpiringDocument.type.replaceAll('_', ' ')} expires on {shortDate(summary.nearestExpiringDocument.expiresAt)}.</strong><span>Upload a renewed document in Business profile &amp; KYC.</span></a>}
+    {termsDecisions.length > 0 && <Panel title="Recent special terms decisions"><div className="partner-task-list">
+      {termsDecisions.map(row => <a key={row.id} className="partner-task"
+        href={vendorHref(`/vendor/products/${encodeURIComponent(row.productId)}/edit`)}>
+        <b>{row.productName} · {row.optionName} <Badge value={row.decision} /></b>
+        <span>{shortDate(row.decidedAt)} · {row.decisionComment}</span>
+      </a>)}
+    </div></Panel>}
     <div className="kpi-row four"><div className="kpi-card"><span>Guests today</span><strong>{summary.guestsToday}</strong><small>{summary.bookingsToday} bookings · {summary.todayDepartures.length} departures</small></div><div className="kpi-card"><span>Next 7 days</span><strong>{summary.guestsNextSevenDays ?? summary.nextSevenDays}</strong><small>guests booked</small></div><div className="kpi-card"><span>You receive · {earningsMonth}</span><strong>{money(summary.vendorNetEarningsMtd)}</strong><small>{summary.vendorNetEarningsMtdChangePercent == null ? 'Vendor payable on confirmed and completed bookings · prior-period comparison unavailable' : `${summary.vendorNetEarningsMtdChangePercent > 0 ? '+' : ''}${summary.vendorNetEarningsMtdChangePercent.toFixed(0)}% vs same period last month`}</small></div><div className="kpi-card"><span>Next payout</span><strong>{summary.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{summary.nextPayout ? `Due ${shortDate(summary.nextPayout.dueDate)}${summary.nextPayout.heldAmount ? ` · ${money(summary.nextPayout.heldAmount, summary.nextPayout.currency)} on hold` : ''}${summary.payoutAccount?.masked ? ` · to ${[summary.payoutAccount.bankName, summary.payoutAccount.masked].filter(Boolean).join(' ')}` : ''}` : 'No payout scheduled'}</small></div></div>
     <div className="partner-dashboard-grid"><Panel title="Needs your action"><div className="partner-task-list">
       {(summary.vendorActionRequiredBookings || 0) > 0 && <a className="partner-task urgent" href={vendorHref('/vendor/bookings')}><b>{summary.vendorActionRequiredBookings} bookings waiting for you to accept</b><span>Review and respond before the confirmation deadline.</span></a>}

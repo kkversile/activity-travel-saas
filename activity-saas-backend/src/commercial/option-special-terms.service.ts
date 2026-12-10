@@ -63,6 +63,21 @@ export class OptionSpecialTermsService {
     return rows.map(row => this.decorate(row));
   }
 
+  async vendorDecisions(user: AuthUser, outletId?: string) {
+    const tenantId = requireTenant(user);
+    const scope = await this.outlets.resolve(user, outletId, { aggregateRead: true });
+    const rows = await this.prisma.optionSpecialTerms.findMany({
+      where: { decidedAt: { gte: new Date(Date.now() - 14 * day) },
+        product: { tenantId, deletedAt: null, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } },
+      orderBy: { decidedAt: 'desc' }, take: 5,
+      select: { id: true, productId: true, optionName: true, decisionComment: true, decidedAt: true,
+        approvedFrom: true, product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } },
+    });
+    return rows.map(({ approvedFrom, product, ...row }) => ({
+      ...row, decision: approvedFrom ? 'APPROVED' : 'REJECTED', productName: product.currentRevision?.productName || product.productCode,
+    }));
+  }
+
   async submit(user: AuthUser, productId: string, dto: OptionSpecialTermsRequestDto, outletId?: string) {
     const scope = await this.vendorScope(user, productId, outletId, true);
     return this.prisma.$transaction(async tx => {
