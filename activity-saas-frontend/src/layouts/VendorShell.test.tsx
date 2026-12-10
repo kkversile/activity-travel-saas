@@ -14,7 +14,7 @@ describe('VendorShell navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Products' }));
     expect(navigate).toHaveBeenCalledWith('products');
   });
-  it('keeps Add product active while editing a product', () => {
+  it('keeps Products active while editing a product', () => {
     render(
       <VendorShell
         activeKey="edit-product"
@@ -29,7 +29,7 @@ describe('VendorShell navigation', () => {
       </VendorShell>,
     );
 
-    expect(screen.getByRole('button', { name: 'Add product' })).toHaveClass('active');
-    expect(screen.getByRole('button', { name: 'Products' })).not.toHaveClass('active');
+    expect(screen.getByRole('button', { name: 'Products' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('button', { name: 'Add product' })).not.toBeInTheDocument();
   });
 });

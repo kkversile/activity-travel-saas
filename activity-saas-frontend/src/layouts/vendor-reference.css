@@ -1,0 +1,406 @@
+/* Authenticated Partner Hub follows the vendor reference palette and layout. */
+.vendor-reference-shell.partner-app-shell {
+  --voya-page: light-dark(#eef5f3, #0d1514);
+  --voya-surface: light-dark(#fff, #15211f);
+  --voya-raised: light-dark(#d9eee9, #1c3531);
+  --voya-text: light-dark(#14201e, #e3eeeb);
+  --voya-muted: light-dark(#566663, #9db1ad);
+  --voya-border: light-dark(#d3e2de, #2a3b38);
+  --voya-control: light-dark(#72938c, #637f78);
+  --voya-primary: light-dark(#0d5e55, #4fc2b1);
+  --voya-primary-soft: var(--voya-raised);
+  --voya-on-primary: light-dark(#fff, #08201c);
+  --voya-primary-text: var(--voya-on-primary);
+  --voya-action-gradient: var(--voya-primary);
+  --voya-action-border: var(--voya-primary);
+  --voya-action-text: var(--voya-on-primary);
+  --voya-page-text: var(--voya-text);
+  --voya-surface-text: var(--voya-text);
+  --voya-raised-text: var(--voya-text);
+  --voya-page-muted: var(--voya-muted);
+  --voya-surface-muted: var(--voya-muted);
+  --voya-raised-muted: var(--voya-muted);
+  --voya-success: light-dark(#176c3d, #7ddba3);
+  --voya-success-soft: light-dark(#e5f4ea, #173226);
+  --voya-warning: light-dark(#7a4b00, #f5c77a);
+  --voya-warning-soft: light-dark(#fff1d9, #3a2c12);
+  --voya-error: light-dark(#b8371f, #ff8f7a);
+  --voya-error-soft: light-dark(#fdecea, #3a1a15);
+  --partner-side: light-dark(#0d3f39, #0a1c19);
+  --partner-font: "IBM Plex Sans", system-ui, sans-serif;
+  grid-template-columns: 240px minmax(0, 1fr);
+  font: 15px/1.5 var(--partner-font);
+  background: var(--voya-page);
+}
+.vendor-reference-shell .partner-sidebar,
+.vendor-reference-shell .partner-drawer-body {
+  background: var(--partner-side);
+  color: #d6ebe6;
+  gap: 2px;
+  border: 0;
+  padding: 16px 12px;
+}
+.vendor-reference-shell .partner-brand { padding: 4px 8px 16px; }
+.vendor-reference-shell .partner-brand b { color: #fff; font: 700 15px/1.1 var(--partner-font); }
+.vendor-reference-shell .partner-brand small { color: #9cc9c0; font: 400 12px/1.5 var(--partner-font); }
+.vendor-reference-shell .partner-brand .partner-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  font: 700 15px/1 var(--partner-font);
+  color: #06231f;
+  background: #4fc2b1;
+}
+.vendor-reference-shell .partner-nav { gap: 2px; min-width: 0; }
+.vendor-reference-shell .partner-nav-label {
+  padding: 14px 10px 4px;
+  color: #86b3aa;
+  font: 600 12px/1.5 var(--partner-font);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.vendor-reference-shell .partner-nav button,
+.vendor-reference-shell .partner-nav button[aria-disabled=true] {
+  min-height: 40px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: none;
+  background: transparent;
+  color: #d6ebe6;
+  font: 400 14.5px/1.5 var(--partner-font);
+}
+.vendor-reference-shell .partner-nav button:hover { background: rgb(255 255 255 / 7%); }
+.vendor-reference-shell .partner-nav button[aria-disabled=true] { opacity: .76; }
+.vendor-reference-shell .partner-nav .partner-access-hint { color: inherit; }
+.vendor-reference-shell .partner-sidebar .partner-nav button.active,
+.vendor-reference-shell .partner-nav button.active { background: #4fc2b1; color: #06231f; font-weight: 600; }
+.vendor-reference-shell .partner-nav-icon { width: 20px; flex-shrink: 0; text-align: center; }
+.vendor-reference-shell .partner-nav-count { min-width: 0; padding: 0 7px; background: #ffb44d; color: #3a2400; font-size: 11.5px; }
+.vendor-reference-shell .partner-nav .active .partner-nav-count { background: #06231f; color: #fff; }
+.vendor-reference-shell .partner-sidebar-help {
+  flex: none;
+  text-align: start;
+  margin-top: auto;
+  background: rgb(255 255 255 / 6%);
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: 400 13px/1.5 var(--partner-font);
+  color: #cfe5e0;
+  box-shadow: none;
+}
+.vendor-reference-shell .partner-sidebar-help b { display: block; color: #fff; }
+
+.vendor-reference-shell .partner-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  gap: 10px;
+  min-height: 61px;
+  padding: 10px max(3vw, 16px);
+  background: var(--voya-surface);
+  border-color: var(--voya-border);
+  color: var(--voya-text);
+  z-index: 20;
+}
+.vendor-reference-shell .partner-hub-outlet {
+  max-width: 260px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--voya-border);
+  border-radius: 8px;
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  font: 400 14px/1.5 var(--partner-font);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vendor-reference-shell .partner-hub-search { position: relative; flex: 1; max-width: 420px; min-width: 0; }
+.vendor-reference-shell .partner-hub-search > input {
+  width: 100%;
+  background: var(--voya-page);
+  color: var(--voya-text);
+  border: 1px solid var(--voya-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font: 400 14px/1.5 var(--partner-font);
+}
+.vendor-reference-shell .partner-hub-search-options,
+.vendor-reference-shell .partner-topbar-popover {
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  border: 1px solid var(--voya-border);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
+}
+.vendor-reference-shell .partner-hub-search-options { display: grid; position: absolute; inset: calc(100% + 4px) 0 auto; }
+.vendor-reference-shell .partner-topbar-popover {
+  position: fixed;
+  inset: 60px max(3vw, 16px) auto auto;
+  margin: 0;
+  width: min(340px, calc(100vw - 32px));
+}
+.vendor-reference-shell .partner-topbar-popover > :is(b, p) { display: block; padding: 2px 10px; margin: 0 0 4px; }
+.vendor-reference-shell .partner-topbar-popover p { color: var(--voya-muted); overflow-wrap: anywhere; }
+.vendor-reference-shell :is(.partner-hub-search-options, .partner-topbar-popover) button {
+  display: block; width: 100%; border: 0; text-align: start; background: transparent;
+  border-radius: 8px; color: var(--voya-text); padding: 9px 10px; box-shadow: none;
+}
+.vendor-reference-shell :is(.partner-hub-search-options, .partner-topbar-popover) button:hover { background: var(--voya-raised); }
+.vendor-reference-shell .partner-topbar-spacer { flex: 1; }
+.vendor-reference-shell :is(.partner-topbar-icon, .partner-topbar-profile, .partner-menu-toggle, .partner-drawer-close) {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid var(--voya-border);
+  border-radius: 999px;
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  padding: 0;
+  box-shadow: none;
+  font: inherit;
+}
+.vendor-reference-shell .partner-topbar-icon small {
+  position: absolute; inset: -2px -2px auto auto; min-width: 16px; padding: 0 5px;
+  border-radius: 999px; background: var(--voya-error); color: var(--voya-surface); font-size: 11px;
+}
+.vendor-reference-shell .partner-topbar-profile { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; }
+.vendor-reference-shell .partner-profile-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vendor-reference-shell .partner-topbar-profile .partner-avatar { width: 30px; height: 30px; background: #fde7c4; color: #7a4b00; font-size: 12px; }
+.vendor-reference-shell .partner-topbar .partner-menu-toggle { display: none; border-radius: 8px; font-size: 18px; }
+.vendor-reference-shell .partner-status-banner {
+  background: var(--voya-warning-soft);
+  color: var(--voya-warning);
+  padding: 7px max(3vw, 16px);
+  font-size: 13px;
+}
+.vendor-reference-shell .partner-nav-drawer { display: none; }
+.vendor-reference-shell .partner-content {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1280px;
+  margin: 0;
+  padding: 22px max(3vw, 16px) 60px;
+  min-width: 0;
+}
+.vendor-reference-shell :is(.partner-page-header,.partner-page-head,.products-heading,.partner-product-builder-header) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  justify-content: space-between;
+  margin: 0 0 16px;
+}
+.vendor-reference-shell :is(.partner-page-header,.partner-page-head,.products-heading,.partner-product-builder-header) :is(h1,h2) {
+  font: 700 clamp(24px, 3vw, 32px)/1.1 var(--partner-font);
+  letter-spacing: -.02em;
+  margin: 0;
+}
+.vendor-reference-shell :is(.partner-page-header,.partner-page-head,.products-heading,.partner-product-builder-header) p {
+  color: var(--voya-muted);
+  font: 400 15px/1.5 var(--partner-font);
+  margin: 4px 0 0;
+}
+.vendor-reference-shell .partner-page-actions { gap: 8px; }
+.vendor-reference-shell .partner-content :is(.panel, .products-table-card, .kpi-card, .experience-step-card) {
+  background: var(--voya-surface);
+  border: 1px solid var(--voya-border);
+  border-radius: 14px;
+  box-shadow: none;
+  min-width: 0;
+}
+.vendor-reference-shell .partner-content .panel { padding: 16px; }
+.vendor-reference-shell .partner-content .panel .panel-head { background: transparent; padding: 0; margin: 0 0 10px; border: 0; }
+.vendor-reference-shell .partner-content :is(.panel-head h2,.panel-head h3,.experience-step-title) {
+  font: 700 16.5px/1.5 var(--partner-font);
+  letter-spacing: 0;
+}
+.vendor-reference-shell .partner-content .kpi-row { gap: 14px; }
+.vendor-reference-shell .partner-content .kpi-card { padding: 16px; }
+.vendor-reference-shell .partner-content .kpi-card > span { font: 400 13px/1.5 var(--partner-font); text-transform: none; letter-spacing: 0; }
+.vendor-reference-shell .partner-content .kpi-card > strong { font: 700 28px/1.15 var(--partner-font); letter-spacing: -.01em; white-space: normal; }
+.vendor-reference-shell .partner-content .kpi-card > small { font: 400 13px/1.5 var(--partner-font); }
+.vendor-reference-shell .partner-content .btn {
+  min-height: 40px;
+  border-radius: 9px;
+  padding: 9px 16px;
+  font: 600 14px/1.4 var(--partner-font);
+}
+.vendor-reference-shell .partner-content .btn.small { min-height: 32px; padding: 5px 10px; font-size: 13px; }
+.vendor-reference-shell .partner-content .table-wrap { max-width: 100%; }
+.vendor-reference-shell .partner-content table { font-size: 14px; }
+.vendor-reference-shell .partner-content table :is(th, td) { border-color: var(--voya-border); }
+.vendor-reference-shell .partner-content table th { color: var(--voya-muted); font: 600 12.5px/1.5 var(--partner-font); }
+.vendor-reference-shell .partner-content .products-table-scroll { overflow-x: auto; }
+.vendor-reference-shell .partner-content .products-table-scroll table { width: 100%; }
+.vendor-reference-shell .partner-content .kpi-card.attention { background: color-mix(in srgb, var(--voya-warning-soft) 55%, var(--voya-surface)); }
+.vendor-reference-shell .partner-page-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.vendor-reference-shell .partner-page-column { display: grid; align-content: start; gap: 14px; min-width: 0; }
+.vendor-reference-shell .partner-page-column > .panel { margin: 0; }
+.vendor-reference-shell .partner-page-column h3:first-child { margin-top: 0; }
+.vendor-reference-shell .partner-reference-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--voya-border); }
+.vendor-reference-shell .partner-reference-tabs button {
+  border: 0; padding: 9px 12px; color: var(--voya-muted); background: transparent; box-shadow: none;
+  border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.vendor-reference-shell .partner-reference-tabs button[aria-pressed=true] { color: var(--voya-primary); border-bottom-color: var(--voya-primary); font-weight: 600; }
+.vendor-reference-shell .partner-reference-tabs button > small { margin-left: 4px; border-radius: 99px; background: var(--voya-raised); padding: 0 7px; }
+.vendor-reference-shell .partner-review-entry { padding: 12px 0; border-bottom: 1px solid var(--voya-border); }
+.vendor-reference-shell .partner-review-entry:last-child { border-bottom: 0; }
+.vendor-reference-shell .partner-review-entry header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.vendor-reference-shell .partner-review-entry textarea { display: block; width: 100%; margin: 8px 0; }
+.vendor-reference-shell .partner-review-rating { color: var(--voya-warning); white-space: nowrap; }
+.vendor-reference-shell .partner-review-average { font-size: 28px; line-height: 1.15; }
+.vendor-reference-shell .partner-review-distribution { display: grid; gap: 6px; margin-top: 12px; }
+.vendor-reference-shell .partner-review-distribution meter { width: 100%; height: 14px; accent-color: var(--voya-primary); }
+.vendor-reference-shell .partner-rating-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) 30px; gap: 6px; align-items: center; }
+.vendor-reference-shell .partner-rating-row > :last-child { text-align: end; }
+.vendor-reference-shell .partner-review-reply { background: var(--voya-page); border-radius: 8px; padding: 9px 12px; }
+.vendor-reference-shell .partner-help-answer { border-bottom: 1px solid var(--voya-border); padding: 8px 0; }
+.vendor-reference-shell .partner-help-answer summary { cursor: pointer; font-weight: 600; }
+.vendor-reference-shell .partner-help-answer p { margin: 6px 0 0; }
+.vendor-reference-shell .partner-availability-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.vendor-reference-shell .partner-availability-filters select { max-width: 100%; }
+.vendor-reference-shell .partner-availability-grid .vendor-v2-calendar { padding: 16px; margin: 0; }
+.vendor-reference-shell .partner-availability-grid .vendor-calendar-day { background: var(--voya-surface); border: 1px solid var(--voya-border); }
+.vendor-reference-shell .partner-availability-grid .vendor-calendar-day[aria-pressed=true] { border-color: var(--voya-primary); background: var(--voya-raised); }
+
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
+  border: 0; background: transparent; padding: 0; gap: 6px;
+}
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
+  min-height: 40px; padding: 0 0 4px; display: flex; flex-direction: column; gap: 6px;
+  justify-content: start; align-items: start;
+  border: 0; color: var(--voya-muted); background: transparent; box-shadow: none;
+  font: 400 12.5px/1.25 var(--partner-font); text-align: start;
+}
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step::before {
+  content: ""; width: 100%; height: 6px; flex: none; background: var(--voya-raised); border-radius: 4px;
+}
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step.completed::before {
+  background: color-mix(in srgb, var(--voya-primary) 55%, var(--voya-raised));
+}
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current=step] {
+  color: var(--voya-text); background: transparent; font-weight: 600;
+}
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current=step]::before { background: var(--voya-primary); }
+.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span { text-wrap: wrap; }
+.vendor-reference-shell .single-product-preview { top: 76px; }
+
+@media (max-width: 1100px) {
+  .vendor-reference-shell .partner-page-grid { grid-template-columns: 1fr; }
+  .vendor-reference-shell .partner-content .kpi-row.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .vendor-reference-shell.partner-app-shell { grid-template-columns: minmax(0, 1fr); }
+  .vendor-reference-shell.partner-app-shell > .partner-sidebar { display: none; }
+  .vendor-reference-shell .partner-topbar .partner-menu-toggle { display: block; }
+  .vendor-reference-shell .partner-hub-search,
+  .vendor-reference-shell .partner-profile-name { display: none; }
+  .vendor-reference-shell .partner-topbar-profile { padding: 4px; }
+  .vendor-reference-shell .partner-hub-outlet { max-width: 150px; }
+  .vendor-reference-shell .partner-nav-drawer[open] {
+    display: block;
+    inset: 0 auto 0 0;
+    width: min(260px, 90vw);
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: #d6ebe6;
+    background: var(--partner-side);
+  }
+  .vendor-reference-shell .partner-nav-drawer::backdrop { background: rgb(0 0 0 / 35%); }
+  .vendor-reference-shell .partner-drawer-body { min-height: 100%; position: relative; display: flex; flex-direction: column; }
+  .vendor-reference-shell .partner-drawer-body .partner-nav { display: flex; overflow: visible; }
+  .vendor-reference-shell .partner-drawer-close { position: absolute; inset: 16px 12px auto auto; }
+  .vendor-reference-shell .partner-drawer-body .partner-brand { padding-right: 42px; }
+  .vendor-reference-shell .partner-drawer-body .partner-nav button { min-height: 44px; }
+  .vendor-reference-shell .partner-content .kpi-row.three { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .vendor-reference-shell .partner-content .kpi-card > strong { font-size: 22px; }
+  .vendor-reference-shell .partner-content .kpi-card { padding: 12px; }
+  .vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step { min-width: 0; padding: 0 0 4px; font-size: 11px; overflow-wrap: anywhere; }
+  .vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span { white-space: normal; }
+}
+
+
+.vendor-reference-shell .partner-home-columns { margin-block: 14px; }
+.vendor-reference-shell .partner-home-columns .partner-task { background: transparent; border-width: 0 0 1px; border-radius: 0; }
+.vendor-reference-shell .partner-home-columns .partner-task:last-child { border-bottom: 0; }
+.vendor-reference-shell .partner-voucher-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 18px;
+  border: 1px solid var(--voya-border);
+  border-radius: 14px;
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 20%);
+}
+.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.vendor-reference-shell .partner-voucher-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.vendor-reference-shell .partner-voucher-dialog-header h2 { margin: 0; font: 700 18px/1.4 var(--partner-font); }
+.vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup { display: flex; flex-wrap: wrap; gap: 8px; }
+.vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup input { flex: 1; min-width: 10rem; }
+.vendor-reference-shell .partner-calendar-side { padding: 16px; }
+.vendor-reference-shell .partner-calendar-side h3 { margin-top: 0; }
+.vendor-reference-shell .partner-calendar-legend { display: flex; gap: 8px 14px; flex-wrap: wrap; color: var(--voya-muted); font-size: 13px; }
+.vendor-reference-shell .partner-report-card[id] { scroll-margin-top: 80px; }
+.vendor-reference-shell .approved-onboarding .onboarding-heading h2 { font-family: var(--partner-font); }
+
+.vendor-reference-shell .partner-growth-grid { margin-top: 14px; }
+.vendor-reference-shell .partner-growth-fields { display: grid; gap: 8px; padding: 0; border: 0; margin: 0; }
+.vendor-reference-shell .partner-growth-fields > label { display: grid; gap: 4px; font-weight: 600; }
+.vendor-reference-shell .partner-growth-fields :is(input:not([type=checkbox]), textarea) { width: 100%; font-weight: 400; }
+.vendor-reference-shell .partner-template-options { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vendor-reference-shell .partner-template-options button {
+  display: grid; align-content: start; text-align: start; gap: 4px; padding: 10px; border: 1px solid var(--voya-border);
+  border-radius: 9px; background: var(--voya-surface); box-shadow: none; color: var(--voya-text); line-height: 1.35;
+}
+.vendor-reference-shell .partner-template-options button small { font-weight: 400; color: var(--voya-muted); }
+.vendor-reference-shell .partner-template-options button[aria-pressed=true] { background: var(--voya-raised); border-color: var(--voya-primary); }
+.vendor-reference-shell .partner-colour-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.vendor-reference-shell .partner-colour-options button { width: 34px; height: 34px; padding: 0; border: 3px solid var(--voya-surface); border-radius: 50%; }
+.vendor-reference-shell .partner-colour-options button[aria-pressed=true] { border-color: var(--voya-text); }
+.vendor-reference-shell .partner-growth-checks label { display: flex; gap: 12px; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--voya-border); }
+.vendor-reference-shell .partner-growth-checks label:last-child { border: 0; }
+.vendor-reference-shell .partner-growth-checks label input[type=checkbox] { flex: none; }
+.vendor-reference-shell .partner-website-preview {
+  position: sticky; top: 76px; scroll-margin-top: 76px; background: var(--voya-surface);
+  border: 1px solid var(--voya-border); border-radius: 14px; overflow: hidden; overflow-wrap: anywhere;
+}
+.vendor-reference-shell .partner-preview-label { background: var(--voya-page); color: var(--voya-muted); padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--voya-border); }
+.vendor-reference-shell .partner-website-heading { padding: 12px; border-block-end: 4px solid; }
+.vendor-reference-shell .partner-website-heading.adventure { padding-block: 26px; background: var(--voya-raised); }
+.vendor-reference-shell .partner-website-heading.minimal h2 { font-size: 16px; }
+.vendor-reference-shell .partner-website-heading h2 { font: 700 22px/1.2 var(--partner-font); margin: 10px 0 0; }
+.vendor-reference-shell .partner-website-list { display: grid; gap: 8px; padding: 12px; }
+.vendor-reference-shell .partner-website-list.minimal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.vendor-reference-shell .partner-website-list article { padding: 8px 10px; border: 1px solid var(--voya-border); border-radius: 8px; }
+.vendor-reference-shell .partner-website-list small { display: block; color: var(--voya-muted); }
+.vendor-reference-shell .partner-website-about { padding: 0 12px 12px; color: var(--voya-muted); margin: 0; }
+.vendor-reference-shell .partner-content .kpi-card strong.partner-integration-status { font-size: 16px; }
+.vendor-reference-shell .partner-social-post { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.vendor-reference-shell .partner-social-post span { display: block; }
+.vendor-reference-shell .partner-social-caption { white-space: pre-wrap; overflow-wrap: anywhere; }
+.vendor-reference-shell .partner-post-time { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.vendor-reference-shell .partner-post-dialog fieldset { margin-top: 8px; }
+.vendor-reference-shell .partner-post-dialog .partner-social-channel { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+@media (max-width: 1100px) { .vendor-reference-shell .partner-website-preview { position: static; } }
+@media (max-width: 480px) { .vendor-reference-shell .partner-template-options { grid-template-columns: 1fr; } }

@@ -1,6 +1,6 @@
 import BookingAddOnLines from '../components/BookingAddOnLines';
 import { bookingVisitLabel } from "../components/Ui";
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type VendorBooking } from '../api';
 import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
@@ -13,16 +13,28 @@ function guestCount(row: VendorBooking) {
   return count || Number(row.snapshot?.travellerSummary?.totalPax || row.snapshot?.travellerSummary?.guestCount || 0);
 }
 export default function Bookings() {
+  const initialSearch = new URLSearchParams(window.location.search).get('q') || '';
   const [voucherPreview, setVoucherPreview] = useState<{ id: string; originalName: string; mimeType: string } | null>(null);
   const [completion, setCompletion] = useState<VendorBooking | null>(null);
   const [completionReason, setCompletionReason] = useState('');
   const [completionError, setCompletionError] = useState('');
   const [completionBusy, setCompletionBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const [rows, setRows] = useState<VendorBooking[]>([]); const [filter, setFilter] = useState('ALL'); const [page, setPage] = useState(1); const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0 }); const [selected, setSelected] = useState<VendorBooking | null>(null); const [actionDialog, setActionDialog] = useState<BookingActionDialog | null>(null); const [actionBusy, setActionBusy] = useState(false); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [search, setSearch] = useState(''); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [query, setQuery] = useState({ search: '', from: '', to: '' }); const [voucherCode, setVoucherCode] = useState(''); const [voucherResult, setVoucherResult] = useState<{ bookingId: string; bookingCode: string; status: string; serviceDate: string; guestName: string | null; productName: string; redeemed: boolean } | null>(null); const [voucherBusy, setVoucherBusy] = useState(false);
+  const [voucherError, setVoucherError] = useState('');
+  const voucherDialog = useRef<HTMLDialogElement>(null);
+  const voucherTrigger = useRef<HTMLButtonElement>(null);
+  const [rows, setRows] = useState<VendorBooking[]>([]); const [filter, setFilter] = useState('ALL'); const [page, setPage] = useState(1); const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0 }); const [selected, setSelected] = useState<VendorBooking | null>(null); const [actionDialog, setActionDialog] = useState<BookingActionDialog | null>(null); const [actionBusy, setActionBusy] = useState(false); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [search, setSearch] = useState(initialSearch); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [query, setQuery] = useState({ search: initialSearch, from: '', to: '' }); const [voucherCode, setVoucherCode] = useState(''); const [voucherResult, setVoucherResult] = useState<{ bookingId: string; bookingCode: string; status: string; serviceDate: string; guestName: string | null; productName: string; redeemed: boolean } | null>(null); const [voucherBusy, setVoucherBusy] = useState(false);
   function appendFilters(params: URLSearchParams, activeFilter: string) { if (activeFilter === 'NEEDS_ACTION') params.set('status', 'PENDING_VENDOR_CONFIRMATION'); else if (activeFilter === 'CONFIRMED') params.set('status', 'CONFIRMED'); else if (activeFilter === 'WEATHER_RESCHEDULING') params.set('status', 'WEATHER_RESCHEDULING'); else if (activeFilter === 'REDEEMED') params.set('status', 'REDEEMED'); else if (activeFilter === 'COMPLETED') params.set('status', 'COMPLETED'); else if (activeFilter === 'CANCELLED') params.set('status', 'CANCELLED'); else if (activeFilter === 'PENDING') params.set('status', 'PENDING_MANUAL_REVIEW'); else if (activeFilter === 'REJECTED') params.set('statusGroup', 'REJECTED'); else if (activeFilter === 'LEGACY') params.set('recordType', 'LEGACY'); }
   async function load(next = query, activeFilter = filter, nextPage = page) { setLoading(true); setError(''); try { const params = new URLSearchParams({ page: String(nextPage), limit: '25' }); if (next.search) params.set('q', next.search); if (next.from) params.set('from', next.from); if (next.to) params.set('to', next.to); appendFilters(params, activeFilter); const result = await api.request<{ items: VendorBooking[]; pagination: typeof pagination }>(`/vendor/bookings/page?${params}`); setRows(result.items); setPagination(result.pagination); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); } }
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (!loading && window.location.hash === '#redeem-voucher') {
+      voucherDialog.current?.showModal();
+      const url = new URL(window.location.href);
+      url.hash = '';
+      window.history.replaceState({}, '', url);
+    }
+  }, [loading]);
   async function decide(id: string, action: 'confirm' | 'reject') { if (action === 'reject') { setActionDialog({ bookingId: id, action, reason: '', reasonCategory: 'OTHER' }); return; } try { await api.request(`/vendor/bookings/${id}/confirm`, { method: 'POST' }); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
   async function cancelService(id: string) { try { const preview = await api.request<any>(`/vendor/bookings/${id}/cancellation/preview`, { method: 'POST' }); if (!preview.eligible) { setError((preview.reasonCodes || ['Booking cannot be cancelled']).join(', ')); return; } setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: 'OTHER', preview }); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
   async function submitBookingAction() { if (!actionDialog || !actionDialog.reason.trim()) return; setActionBusy(true); setError(''); try { if (actionDialog.action === 'reject') await api.request(`/vendor/bookings/${actionDialog.bookingId}/reject`, { method: 'POST', body: JSON.stringify({ reason: actionDialog.reason.trim() }) }); else {
@@ -33,8 +45,8 @@ export default function Bookings() {
       if (saved.status === 'WEATHER_RESCHEDULING') setNotice('Weather offer sent to the booking agent. The original voucher is void.');
     } setActionDialog(null); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setActionBusy(false); } }
   async function downloadExport() { try { const params = new URLSearchParams(); if (query.search) params.set('q', query.search); if (query.from) params.set('from', query.from); if (query.to) params.set('to', query.to); appendFilters(params, filter); const blob = await api.blob(`/vendor/bookings/export.csv${params.toString() ? `?${params.toString()}` : ''}`); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'vendor-bookings.csv'; anchor.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
-  async function checkVoucher() { const code = voucherCode.trim(); if (!code) return; setVoucherBusy(true); setError(''); setVoucherResult(null); try { setVoucherResult(await api.request(`/vendor/fulfilment/voucher-lookup/${encodeURIComponent(code)}`)); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setVoucherBusy(false); } }
-  async function redeemVoucher() { if (!voucherResult) return; setVoucherBusy(true); setError(''); try { await api.request(`/vendor/manifest/bookings/${voucherResult.bookingId}/check-in`, { method: 'POST' }); setVoucherResult((current) => current ? { ...current, redeemed: true, status: 'REDEEMED' } : current); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setVoucherBusy(false); } }
+  async function checkVoucher() { const code = voucherCode.trim(); if (!code) return; setVoucherBusy(true); setVoucherError(''); setVoucherResult(null); try { setVoucherResult(await api.request(`/vendor/fulfilment/voucher-lookup/${encodeURIComponent(code)}`)); } catch (e) { setVoucherError(e instanceof Error ? e.message : String(e)); } finally { setVoucherBusy(false); } }
+  async function redeemVoucher() { if (!voucherResult) return; setVoucherBusy(true); setVoucherError(''); try { await api.request(`/vendor/manifest/bookings/${voucherResult.bookingId}/check-in`, { method: 'POST' }); setVoucherResult((current) => current ? { ...current, redeemed: true, status: 'REDEEMED' } : current); await load(); } catch (e) { setVoucherError(e instanceof Error ? e.message : String(e)); } finally { setVoucherBusy(false); } }
   async function openCompletion(row: VendorBooking) {
     setCompletionError(''); setCompletionReason(''); setNotice('');
     try { const detail = await api.request<VendorBooking>(`/vendor/bookings/${row.id}`); setCompletion({ ...detail, publicCode: detail.publicCode || row.publicCode }); }
@@ -52,15 +64,17 @@ export default function Bookings() {
       setCompletionError(message.includes('SERVICE_NOT_ENDED') ? 'The service has not ended yet. Complete this booking after the scheduled end time.' : message.includes('COMPLETION_REQUIRES_REDEEMED') ? 'Redeem the voucher before completing this booking.' : message);
     } finally { setCompletionBusy(false); }
   }
-  const pageHeader = <header className="partner-page-header"><div><h1>Bookings</h1><p>Every booking for your products. Accept on-request bookings before the timer runs out.</p></div><button type="button" className="btn" title="Download the current booking results as CSV" onClick={() => void downloadExport()}>Export</button></header>;
+  const pageHeader = <header className="partner-page-header"><div><h1>Bookings</h1><p>Every booking for your products. Accept on-request bookings before the timer runs out.</p></div><div className="partner-page-actions"><button type="button" className="btn" title="Download the current booking results as CSV" onClick={() => void downloadExport()}>Export</button><button type="button" className="btn primary" ref={voucherTrigger} onClick={() => voucherDialog.current?.showModal()}>Redeem voucher</button></div></header>;
   if (loading) return <>{pageHeader}<Loading /></>;
   const visible = rows;
   return <>
     {pageHeader}
     {error && <ErrorBox error={error} />}
     {notice && <div className="alert success" role="status">{notice}</div>}
-    <Panel title="Redeem a voucher">
-      <p className="muted">Type or scan the code on the guest’s voucher, then confirm check-in.</p>
+    <dialog ref={voucherDialog} className="partner-voucher-dialog" aria-labelledby="voucher-dialog-title" onClose={() => { setVoucherError(""); voucherTrigger.current?.focus(); }}>
+      <header className="partner-voucher-dialog-header"><h2 id="voucher-dialog-title">Redeem voucher</h2><button type="button" className="btn small" aria-label="Close voucher lookup" onClick={() => voucherDialog.current?.close()}>×</button></header>
+      {voucherError && <div className="alert error" role="alert">{voucherError}</div>}
+      <p className="muted">Enter the code on the guest’s voucher, then confirm check-in.</p>
       <div className="booking-voucher-lookup">
         <input aria-label="Voucher code" value={voucherCode} onChange={(event) => setVoucherCode(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void checkVoucher(); }} placeholder="Enter voucher code" />
         <button type="button" className="btn accent" disabled={voucherBusy || !voucherCode.trim()} onClick={() => void checkVoucher()}>{voucherBusy ? 'Checking…' : 'Check code'}</button>
@@ -69,7 +83,7 @@ export default function Bookings() {
         <div><b>{voucherResult.productName}</b><span>{voucherResult.bookingCode} · {bookingVisitLabel(voucherResult)} · {voucherResult.guestName || 'Guest'}</span></div>
         {voucherResult.status === 'COMPLETED' ? <Badge value="COMPLETED" /> : voucherResult.redeemed ? <Badge value="REDEEMED" /> : voucherResult.status === 'CONFIRMED' ? <button type="button" className="btn accent small" disabled={voucherBusy} onClick={() => void redeemVoucher()}>Redeem voucher</button> : <Badge value={voucherResult.status} />}
       </div>}
-    </Panel>
+    </dialog>
     <div className="toolbar vendor-booking-toolbar">
       <div className="chips">{tabs.map(([value, label]) => <button key={value} onClick={() => { setFilter(value); setPage(1); void load(query, value, 1); }} className={`chip ${filter === value ? 'active' : ''}`}>{label}</button>)}</div>
       <div className="booking-filters">

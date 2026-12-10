@@ -184,7 +184,7 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name="Save rate and schedule").click()
         expect(page.get_by_text(re.compile("Pricing and availability saved")).first).to_be_visible()
         next_step()
-        step("Rate & availability calendar")
+        step("Rates & availability")
         if day.month != datetime.now(india).month:
             page.get_by_role("button", name="Next month").click()
         date_button = page.locator(f'.vendor-calendar-day[data-date="{day.isoformat()}"]')
@@ -214,7 +214,7 @@ with sync_playwright() as playwright:
             page.get_by_role("button", name="Save rate and schedule").click()
             expect(page.get_by_text(re.compile("MRP is too low for the adult override")).first).to_be_visible()
             page.get_by_role("button", name="Discard rate edits and review calendar").click()
-            expect(nav.locator("[aria-current=step]")).to_contain_text("Rate & availability calendar")
+            expect(nav.locator("[aria-current=step]")).to_contain_text("Rates & availability")
             expect(page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True)).to_have_value("920")
             page.get_by_role("table").get_by_label("Adult price · 09:00–10:00", exact=True).fill("890")
             page.get_by_role("button", name="Apply to selected dates").click()

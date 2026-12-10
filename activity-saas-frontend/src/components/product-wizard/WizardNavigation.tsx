@@ -57,9 +57,10 @@ export default function WizardNavigation({
               {['Tell the story', 'Make it bookable', 'Prepare for guests'][Math.floor(index / 3)]}
             </div>}
             <button type="button" className={stepClass} onClick={() => onSelect(step)}
+              aria-label={horizontal ? String(step) + ". " + label : undefined}
               disabled={busy || (locked && step < labels.length)} aria-current={activeStep === step ? 'step' : undefined}>
               {horizontal
-                ? <span>{step}. {label}</span>
+                ? <span>{label}</span>
                 : <><span className="experience-step-number">{done ? '✓' : step}</span><span>{label}</span></>}
             </button>
           </Fragment>

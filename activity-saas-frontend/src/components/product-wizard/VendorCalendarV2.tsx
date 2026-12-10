@@ -26,7 +26,7 @@ const remaining = (row: Session) => {
   return row.status === 'OPEN' && stock ? Math.max(0, stock.totalCapacity - stock.heldCapacity - stock.confirmedCapacity - stock.blockedCapacity) : 0;
 };
 
-function CalendarGrid({ path, defaults, locked, initialDate }: { path: string; defaults: Record<string, string>; locked: boolean; initialDate?: string }) {
+function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { path: string; defaults: Record<string, string>; locked: boolean; initialDate?: string; standalone?: boolean }) {
   const today = activityDate();
   const [month, setMonth] = useState(new Date((initialDate || today).slice(0, 7) + '-01T00:00:00Z'));
   const [calendar, setCalendar] = useState<Calendar>();
@@ -125,7 +125,7 @@ function CalendarGrid({ path, defaults, locked, initialDate }: { path: string; d
     }), 'Selected overrides cleared.');
   }
   const monthText = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(month);
-  return <section className="experience-step-card vendor-v2-calendar">
+  return <div className={standalone ? "partner-page-grid partner-calendar-split" : ""}><section className="experience-step-card vendor-v2-calendar">
     <div className="experience-card-heading"><div><h3>{monthText}</h3><p>Select one or more dates to edit each slot’s price, capacity and availability.</p></div>
       <div className="inline-fields"><button type="button" className="btn small" disabled={saving} aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
         <button type="button" className="btn small" disabled={saving} aria-label="Next month" onClick={() => changeMonth(1)}>›</button></div>
@@ -159,6 +159,11 @@ function CalendarGrid({ path, defaults, locked, initialDate }: { path: string; d
           </button>;
         })}
       </div>
+    </>}
+    </section>
+    <div className={standalone ? "experience-step-card partner-calendar-side" : ""}>
+    {calendar && <>
+      {!dates.length && standalone && <div><h3>Slot availability</h3><p className="muted">Select dates to see prices and capacity, edit slots, or block dates.</p><div className="partner-calendar-legend"><span>Open</span><span>Closed</span><span>• Override</span></div></div>}
       {dates.length > 0 && <div className="vendor-calendar-editor">
         <h4>{dates.length === 1 ? dayName(dates[0]) : dates.length + ' dates selected'}</h4>
         {!slots.length && <p>No slots are shared by all selected dates. Choose dates with the same slot schedule.</p>}
@@ -192,7 +197,7 @@ function CalendarGrid({ path, defaults, locked, initialDate }: { path: string; d
           </table></div></>}
           <div className="inline-fields vendor-calendar-actions">
             <button type="button" className="btn primary" disabled={!Object.keys(draft).length} onClick={apply}>Apply to selected dates</button>
-            <button type="button" className="btn" onClick={() => { if (discardEdits()) void save(dates.map(date => ({ date, closed: true })), 'Selected dates closed.'); }}>Close selected dates</button>
+            <button type="button" className="btn" onClick={() => { if (discardEdits()) void save(dates.map(date => ({ date, closed: true })), 'Selected dates closed.'); }}>{standalone ? "Block selected dates" : "Close selected dates"}</button>
             <button type="button" className="btn" disabled={!dates.some(date => changedDates.has(date))} onClick={() => reset(changes.filter(key => dates.includes(key.split('|')[0])))}>Reset to normal</button>
           </div>
         </fieldset>
@@ -210,10 +215,10 @@ function CalendarGrid({ path, defaults, locked, initialDate }: { path: string; d
       </div>}
     </>}
     {notice && <p role="status" className="alert success">{notice}</p>}
-  </section>;
+  </div></div>;
 }
 
-export default function VendorCalendarV2({ productId, locked, focus }: { productId?: string; locked: boolean; focus?: { planId: string; date: string } }) {
+export default function VendorCalendarV2({ productId, locked, focus, standalone }: { productId?: string; locked: boolean; focus?: { planId: string; date: string }; standalone?: boolean }) {
   const [options, setOptions] = useState<PriceOptions['options']>();
   const [offerId, setOfferId] = useState(focus?.planId || '');
   const [error, setError] = useState('');
@@ -229,13 +234,15 @@ export default function VendorCalendarV2({ productId, locked, focus }: { product
   const plans = options?.flatMap(option => option.ratePlans.filter(plan => plan.editable && plan.schedules?.length).map(plan => ({ ...plan, name: option.name }))) || [];
   const plan = plans.find(item => item.id === offerId) || plans[0];
   const schedule = plan?.schedules?.[0];
-  if (!productId || !plan || !schedule) return <div className="experience-step-card">Save a rate plan and its schedule to edit individual dates. You can also skip this step.</div>;
+  if (!productId || !plan || !schedule) return <div className="experience-step-card">{standalone ? "This product has no scheduled rate plans." : "Save a rate plan and its schedule to edit individual dates. You can also skip this step."}</div>;
   const version = plan.versions?.find(item => item.status === 'DRAFT') ?? plan.versions?.find(item => item.status === 'ACTIVE');
   const defaults = version?.pricingUnit === 'PER_PERSON'
     ? Object.fromEntries((version.travellerPrices || []).map(row => [row.travellerType, row.amount]))
     : version?.supplierBaseAmount != null ? { GROUP: version.supplierBaseAmount } : {};
-  return <><div className="product-tags" role="group" aria-label="Calendar rate plans">{plans.map(item =>
+  return <>{standalone ? <div className="partner-availability-filters"><select aria-label="Calendar rate plan" value={plan.id} onChange={event => setOfferId(event.target.value)}>
+      {plans.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select></div> : <div className="product-tags" role="group" aria-label="Calendar rate plans">{plans.map(item =>
     <button key={item.id} type="button" className={'product-tag' + (item.id === plan.id ? ' selected' : '')} aria-pressed={item.id === plan.id}
-      onClick={() => setOfferId(item.id)}>{item.name}</button>)}</div>
-    <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} locked={locked} initialDate={focus?.planId === plan.id ? focus.date : undefined} /></>;
+      onClick={() => setOfferId(item.id)}>{item.name}</button>)}</div>}
+    <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} locked={locked} standalone={standalone} initialDate={focus?.planId === plan.id ? focus.date : undefined} /></>;
 }

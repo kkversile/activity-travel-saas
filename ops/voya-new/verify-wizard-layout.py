@@ -77,7 +77,7 @@ with sync_playwright() as pw:
             assert geometry["preview"]["bottom"] <= geometry["readinessTop"], geometry
             assert geometry["pageWidth"] <= geometry["viewport"] + 2, geometry
             if width <= 390:
-                assert geometry["navScrollWidth"] > geometry["navWidth"], geometry
+                assert geometry["navScrollWidth"] <= geometry["navWidth"] + 1, geometry
         expect(page.get_by_role("combobox", name="Go to activity section")).to_have_count(0)
         page.get_by_role("button", name="Preview listing", exact=True).click()
         expect(preview).to_be_focused()

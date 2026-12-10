@@ -22,18 +22,20 @@ import './layouts/partner-ux.css';
 import './pages/onboarding-ux.css';
 import './layouts/vendor-theme.css';
 import './layouts/console-theme.css';
+import './layouts/vendor-reference.css';
+import { PartnerAvailabilityPage, PartnerHelpPage, PartnerReviewsPage, PartnerWebsitePage, PartnerSocialPage } from './lazyPages';
 
 const demoCredentials = { vendor: { email: import.meta.env.VITE_DEMO_VENDOR_EMAIL || '', password: import.meta.env.VITE_DEMO_VENDOR_PASSWORD || '' }, superAdmin: { email: import.meta.env.VITE_DEMO_SUPER_ADMIN_EMAIL || '', password: import.meta.env.VITE_DEMO_SUPER_ADMIN_PASSWORD || '' }, admin: { email: import.meta.env.VITE_DEMO_ADMIN_EMAIL || '', password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || '' }, agent: { email: import.meta.env.VITE_DEMO_AGENT_EMAIL || '', password: import.meta.env.VITE_DEMO_AGENT_PASSWORD || '' } } as const;
 const pages = { dashboard: { title: 'Overview', sub: 'Welcome back', component: Dashboard }, onboarding: { title: 'Onboarding', sub: 'Complete verification to unlock full catalogue access', component: Onboarding }, products: { title: 'Products', sub: 'Manage products, revisions, options and rate plans', component: Products }, availability: { title: 'Inventory', sub: 'Manage schedules, capacity, blackouts and operational resources', component: Inventory }, bookings: { title: 'Bookings', sub: 'Confirm, track and fulfil incoming reservations', component: Bookings }, fulfilment: { title: 'Fulfilment', sub: 'Service-day operations, evidence and vouchers', component: FulfilmentCentre }, payouts: { title: 'Payouts', sub: 'Track earnings and settlement cycles', component: Payouts }, performance: { title: 'Performance', sub: 'SLA, ratings and operational quality', component: Performance }, opportunities: { title: 'Opportunities', sub: 'Respond to targeted supply opportunities', component: Opportunities }, buybox: { title: 'Buy Box', sub: 'Bid for recommended marketplace placement', component: VendorBuyBox } } as const;
 export const vendorNavigation = Object.entries(pages).map(([key, value]) => ({ key: key as VendorPage, label: key === 'products' ? 'Products' : key === 'buybox' ? 'Buy Box' : key[0].toUpperCase() + key.slice(1), ...value }));
-type PartnerPage = 'agreement' | 'add-product' | 'edit-product' | 'bulk-upload' | 'promotions' | 'reports' | 'settings' | 'developer-notes';
+type PartnerPage = 'agreement' | 'add-product' | 'edit-product' | 'bulk-upload' | 'promotions' | 'reviews' | 'website' | 'social' | 'help' | 'reports' | 'settings' | 'developer-notes';
 type VendorPage = keyof typeof pages | PartnerPage;
 type AgentPage = AgentNavKey;
 const agentPaths: Record<AgentPage, string> = { dashboard: '/agent/dashboard', marketplace: '/agent/marketplace', bookings: '/agent/bookings', payments: '/agent/payments', reports: '/agent/reports', settings: '/agent/settings' };
 export function agentPageFromPath(pathname: string): AgentPage { const path = routePath(pathname); return (Object.entries(agentPaths).find(([, value]) => value === path)?.[0] as AgentPage | undefined) || 'marketplace'; }
 export function agentCanBook(role: User['organizationRole']): boolean { return role === 'OWNER' || role === 'CATALOGUE' || role === 'OPERATIONS'; }
 export type AdminPage = 'dashboard' | 'users' | 'approvals' | 'agents' | 'vendors' | 'products' | 'matching' | 'review' | 'commercial' | 'eligibility' | 'bookings' | 'refunds' | 'fulfilment' | 'settlements' | 'quality' | 'demand' | 'distribution' | 'buybox' | 'settings' | 'registration-offers' | 'audit' | 'promotions' | 'developer';
-const vendorPaths: Record<VendorPage, string> = { dashboard: '/vendor/dashboard', onboarding: '/vendor/onboarding', products: '/vendor/products', 'add-product': '/vendor/products/new', 'edit-product': '/vendor/products/:productId/edit', 'bulk-upload': '/vendor/bulk-upload', promotions: '/vendor/promotions', reports: '/vendor/reports', agreement: '/vendor/agreement', settings: '/vendor/settings', 'developer-notes': '/vendor/developer-notes', availability: '/vendor/availability', bookings: '/vendor/bookings', fulfilment: '/vendor/fulfilment', payouts: '/vendor/payouts', performance: '/vendor/performance', opportunities: '/vendor/opportunities', buybox: '/vendor/buy-box' };
+const vendorPaths: Record<VendorPage, string> = { dashboard: '/vendor/dashboard', onboarding: '/vendor/onboarding', products: '/vendor/products', 'add-product': '/vendor/products/new', 'edit-product': '/vendor/products/:productId/edit', 'bulk-upload': '/vendor/bulk-upload', promotions: '/vendor/promotions', reviews: '/vendor/reviews', website: '/vendor/website', social: '/vendor/social', help: '/vendor/help', reports: '/vendor/reports', agreement: '/vendor/agreement', settings: '/vendor/settings', 'developer-notes': '/vendor/developer-notes', availability: '/vendor/availability', bookings: '/vendor/bookings', fulfilment: '/vendor/fulfilment', payouts: '/vendor/payouts', performance: '/vendor/performance', opportunities: '/vendor/opportunities', buybox: '/vendor/buy-box' };
 const APP_BASE_PATH = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
 function appPath(path: string) { return `${APP_BASE_PATH}${path}`; }
 function routePath(pathname: string) { return APP_BASE_PATH && (pathname === APP_BASE_PATH || pathname.startsWith(`${APP_BASE_PATH}/`)) ? pathname.slice(APP_BASE_PATH.length) || '/' : pathname; }
@@ -44,13 +46,13 @@ function adminPageFromPath(pathname: string): AdminPage { const normalized = rou
 export function adminPageForRole(pathname: string, role: User['role']): AdminPage { const requested = adminPageFromPath(pathname); return (requested === 'users' || requested === 'settings') && role !== 'SUPER_ADMIN' ? 'dashboard' : requested; }
 
 export default function App() {
-    const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number }>({ bookings: 0, products: 0, kyc: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+    const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
   useEffect(() => { if (!api.token) { setChecking(false); return; } api.request<User>('/auth/me').then((nextUser) => { setUser(nextUser); if (nextUser.mustChangePassword) { setChangePasswordOpen(true); if (nextUser.role === 'VENDOR') { setPage('onboarding'); window.history.replaceState({}, '', appPath(vendorPaths.onboarding)); } } }).catch(() => api.setToken(null)).finally(() => setChecking(false)); }, []);
   useEffect(() => { const onPopState = () => setPublicRoute(routePath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, []);
   useEffect(() => {
     let cancelled = false;
     setScopeReady(false);
-    if (user?.role !== 'VENDOR' || user.mustChangePassword) { setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); api.setActiveOutletId(null); return; }
+    if (user?.role !== 'VENDOR' || user.mustChangePassword) { setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); api.setActiveOutletId(null); return; }
     async function loadScope() {
       try {
         const result = await api.request<VendorOutletList>('/vendor/outlets');
@@ -68,7 +70,18 @@ export default function App() {
     api.request<{ status: string }>('/vendor/onboarding').then((value) => { if (!cancelled) setOnboardingStatus(value.status); }).catch(() => { if (!cancelled) setOnboardingStatus('PENDING'); });
     return () => { cancelled = true; window.removeEventListener('voya:outlets-changed', loadScope); window.removeEventListener('popstate', loadScope); };
   }, [user?.id, user?.tenantId, user?.role, user?.mustChangePassword]);
-  useEffect(() => { if (user?.role !== 'VENDOR' || !scopeReady) return; let cancelled = false; api.request<any>('/dashboard/summary').then((summary) => { if (!cancelled) setHubCounts(partnerHubCountsFromDashboard(summary)); }).catch(() => { if (!cancelled) setHubCounts({ bookings: 0, products: 0, kyc: 0 }); }); return () => { cancelled = true; }; }, [user?.id, activeOutletId, scopeReady]);
+  useEffect(() => {
+    if (user?.role !== 'VENDOR' || !scopeReady) return;
+    let active = true;
+    const refresh = () => {
+      api.request<Parameters<typeof partnerHubCountsFromDashboard>[0]>('/dashboard/summary')
+        .then(summary => { if (active) setHubCounts(partnerHubCountsFromDashboard(summary)); })
+        .catch(() => { if (active) setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); });
+    };
+    refresh();
+    window.addEventListener('voya:review-replied', refresh);
+    return () => { active = false; window.removeEventListener('voya:review-replied', refresh); };
+  }, [user?.id, activeOutletId, scopeReady]);
 
   useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword]);
   useLayoutEffect(() => { if (user?.role === 'VENDOR') window.scrollTo(0, 0); }, [page, user?.role]);
@@ -94,7 +107,7 @@ export default function App() {
     proceed();
     return true;
   }
-  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya-new_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
+  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya-new_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
   function navigatePublic(path: string) {
     window.history.pushState({}, '', `${appPath(path)}#partner-account`);
     setPublicRoute(path);
@@ -133,12 +146,22 @@ export default function App() {
     const legacyPage = pages[page as keyof typeof pages] || pages.products;
     const vendorName = profile?.displayName || profile?.legalBusinessName || user.fullName || 'Vendor';
     const statusLabel = onboardingStatus && onboardingStatus !== 'APPROVED' ? `ONBOARDING ${onboardingStatus}` : (profile?.verificationStatus || 'Vendor');
-    const titles: Record<PartnerPage, [string, string]> = { agreement: ['Agreement', 'Commercial terms and distribution'], 'add-product': ['Add product', 'Create a new marketplace experience'], 'edit-product': ['Edit product', 'Update the selected marketplace experience'], 'bulk-upload': ['Bulk upload', 'Import and review multiple experiences'], promotions: ['Promotions', 'Create and manage time-bound offers'], reports: ['Reports', 'Operational and financial insights'], settings: ['Team & settings', 'Business profile and team access'], 'developer-notes': ['Developer notes', 'Internal implementation notes'] };
+    const titles: Record<PartnerPage, [string, string]> = { agreement: ['Agreement', 'Commercial terms and distribution'], 'add-product': ['Add product', 'Create a new marketplace experience'], 'edit-product': ['Edit product', 'Update the selected marketplace experience'], 'bulk-upload': ['Bulk upload', 'Import and review multiple experiences'], promotions: ['Promotions', 'Create and manage time-bound offers'], reviews: ['Reviews', 'Guest feedback and replies'], website: ['My website', 'Booking website preview'], social: ['Social media', 'Post drafts'], help: ['Help & support', 'Support and quick answers'], reports: ['Reports', 'Operational and financial insights'], settings: ['Team & settings', 'Business profile and team access'], 'developer-notes': ['Developer notes', 'Internal implementation notes'] };
     const vendorTitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Onboarding & Readiness' : page in titles ? titles[page as PartnerPage][0] : legacyPage.title;
     const vendorSubtitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Vendor verification, documents and marketplace readiness' : page in titles ? titles[page as PartnerPage][1] : (page === 'dashboard' ? `Welcome back, ${vendorName}` : legacyPage.sub);
     const LegacyComponent = legacyPage.component;
     let content: ReactNode;
+    const canViewAgreement = ['OWNER', 'FINANCE'].includes(user.organizationRole || '');
+    const canViewCatalogue = user.organizationRole !== 'FINANCE';
+    const canEditInventory = ['OWNER', 'CATALOGUE'].includes(user.organizationRole || '');
+    const workspace = [user.tenantId, user.id || user.sub || user.email].join(':');
     if (page === 'dashboard') content = <PartnerDashboard greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} />;
+    else if (page === 'availability' && canViewCatalogue) content = <PartnerAvailabilityPage readOnly={Boolean(user.isImpersonating)} canEditInventory={canEditInventory} />;
+    else if (page === 'reviews' && canViewCatalogue) content = <PartnerReviewsPage readOnly={Boolean(user.isImpersonating)} />;
+    else if (page === 'website' && canViewCatalogue) content = <PartnerWebsitePage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} name={vendorName} />;
+    else if (page === 'social' && canViewCatalogue) content = <PartnerSocialPage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} />;
+    else if (page === 'help') content = <PartnerHelpPage canViewAgreement={canViewAgreement} />;
+    else if (['reviews', 'availability', 'website', 'social'].includes(page) && !canViewCatalogue) content = <div className="alert info" role="status">Your workspace role does not have access to this page.</div>;
     else if (page === 'products') content = <PartnerProductsPage onEditRoute={openVendorProduct} onBulkUploadRoute={() => navigateVendor('bulk-upload')} onAddProductRoute={() => navigateVendor('add-product')} />;
     else if (page === 'edit-product') content = <PartnerEditProductPage productId={vendorProductIdFromPath(window.location.pathname) || ''} onDone={() => navigateVendor('products')} onChanged={() => undefined} />;
     else if (page === 'bookings') content = <PartnerBookingsPage />;
@@ -154,7 +177,10 @@ export default function App() {
     else if (page === 'settings') content = <PartnerSettingsPage canManageTeam={user.organizationRole === 'OWNER'} />;
     else if (page === 'developer-notes') content = <DeveloperNotesPage />;
     else content = <div className="partner-legacy-page"><LegacyComponent /></div>;
-    const hubNav = partnerHubNavigation.filter(item => item.key !== 'agreement' || ['OWNER', 'FINANCE'].includes(user.organizationRole || '')).map((item) => ({ ...item, ...(item.key === 'bookings' ? { count: hubCounts.bookings } : item.key === 'onboarding' ? { count: hubCounts.kyc } : {}) }));
+    const counts: Record<string, number> = { ...hubCounts, onboarding: hubCounts.kyc };
+    const hubNav = partnerHubNavigation.filter(item => (item.key !== 'agreement' || canViewAgreement)
+      && (canViewCatalogue || !['reviews', 'availability', 'website', 'social'].includes(item.key)))
+      .map(item => ({ ...item, count: counts[item.key] }));
     app = <VendorShell key={activeOutletId || 'all-outlets'} onboardingStatus={onboardingStatus} activeKey={page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={outlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;
   }
   const passwordDialog = user && changePasswordOpen ? <ChangePasswordDialog key={`${user.id || user.sub || user.email}-${Boolean(user.mustChangePassword)}`} theme={user.role === 'VENDOR' ? 'vendor' : 'console'} required={Boolean(user.mustChangePassword)} onClose={() => setChangePasswordOpen(false)} onChanged={() => setUser((current) => current ? { ...current, mustChangePassword: false } : current)} /> : null;

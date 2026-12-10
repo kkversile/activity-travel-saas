@@ -51,7 +51,7 @@ export default function PartnerAgreement() {
   const model = commission ? 'Commission' : agreement.model === 'NET_RATE' ? 'Net rate' : 'Not configured';
   const pending = Boolean(agreement.request && !agreement.request.reviewedAt);
   return <div className="vendor-agreement">
-    <header className="partner-page-header"><h1>Agreement</h1><p>Your commercial terms, payout schedule and sales channels.</p></header>
+    <header className="partner-page-header"><div><h1>Agreement</h1><p>Your commercial terms, payout schedule and sales channels.</p></div></header>
     {error && <ErrorBox error={error} />}
     {notice && <p className="alert success" role="status">{notice}</p>}
     <div className="kpi-row three">
