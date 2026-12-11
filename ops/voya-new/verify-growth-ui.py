@@ -75,11 +75,15 @@ with sync_playwright() as chromium:
     layout(guest, 1440, 900)
     print("Mobile guest checkout reached a confirmed booking through the Razorpay fixture.", flush=True)
     guest.get_by_role("button", name="Review cancellation").click()
-    expect(guest.get_by_text(re.compile("Refund under the booking policy"))).to_be_visible()
+    refund_preview = guest.get_by_text(re.compile("Refund under the booking policy"))
+    expect(refund_preview).to_be_visible()
+    refund_number = re.sub(r"[^0-9.]", "", refund_preview.inner_text().split(":", 1)[1]).rstrip(".")
+    zero_refund = float(refund_number) == 0
     guest.get_by_role("button", name="Confirm cancellation").click()
     expect(guest.get_by_text(re.compile("^Booking cancelled"))).to_be_visible(timeout=20000)
-    expect(guest.get_by_text(re.compile("refunded$"))).to_be_visible(timeout=50000)
-    print("Guest reviewed the cancellation quote and saw the reconciled refund in the storefront.", flush=True)
+    outcome = "No refund under this policy" if zero_refund else "refunded$"
+    expect(guest.get_by_text(re.compile(outcome))).to_be_visible(timeout=50000)
+    print("Guest reviewed the cancellation quote and saw the matching outcome in the storefront.", flush=True)
 
     vendor.goto(base + "/vendor/social")
     expect(vendor.get_by_role("heading", name="Social media", exact=True)).to_be_visible(timeout=15000)
