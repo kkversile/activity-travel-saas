@@ -157,6 +157,50 @@ describe('ActivityAiService', () => {
     expect(catalogue.importJson).not.toHaveBeenCalled();
   });
 
+  it('enables the six listing rewrites independently of full AI draft generation', async () => {
+    const values: Record<string, string> = {
+      AI_ACTIVITY_ENABLED: 'false',
+      AI_LISTING_REWRITE_ENABLED: 'true',
+      AI_RATE_LIMIT_ENABLED: 'false',
+    };
+    const config = { get: jest.fn((key: string, fallback?: string) => values[key] ?? fallback) };
+    const provider = { generate: jest.fn().mockResolvedValue({ content: { text: 'Munnar tea garden walk' } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+
+    await expect(service.generate(vendor, { activityName: 'Tea walk' })).rejects.toThrow('creation is disabled');
+    for (const field of ['title', 'summary', 'description', 'highlights', 'inclusion', 'exclusion'] as const) {
+      const text = 'tea garden walk Munnar';
+      const input = ['highlights', 'inclusion', 'exclusion'].includes(field) ? { items: [text] } : { text };
+      await expect(service.rewrite(vendor, { field, text })).resolves.toEqual({ text: 'Munnar tea garden walk' });
+      expect(provider.generate).toHaveBeenLastCalledWith(expect.objectContaining({
+        allowWebSearch: false,
+        user: JSON.stringify({ task: 'rewrite-listing-field', field, ...input }),
+      }));
+    }
+    expect(provider.generate).toHaveBeenCalledTimes(6);
+    values.AI_LISTING_REWRITE_ENABLED = 'false';
+    values.AI_ACTIVITY_ENABLED = 'true';
+    await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).rejects.toThrow('editing is disabled');
+    delete values.AI_LISTING_REWRITE_ENABLED;
+    await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).resolves.toBeTruthy();
+  });
+
+  it('returns one line per item from a structured list suggestion', async () => {
+    const config = { get: jest.fn((key: string, fallback?: string) => ({
+      AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',
+    } as Record<string, string>)[key] ?? fallback) };
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: ['Guided walk', 'Tea garden entry'] } })
+      .mockResolvedValueOnce({ content: { text: ['Only one item'] } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const original = { field: 'inclusion', text: 'Walk with guide\nTea garden entry' } as const;
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+
+    await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Guided walk\nTea garden entry' });
+    await expect(service.rewrite(vendor, original)).rejects.toThrow('usable suggestion');
+  });
+
   it('does not enforce the persistent per-user limit when disabled', async () => {
     const prisma = { auditLog: { count: jest.fn().mockResolvedValue(1), create: jest.fn() } };
     const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_IMAGE_SEARCH_ENABLED: 'false', AI_RATE_LIMIT_ENABLED: 'false', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1' }[key] ?? fallback)) };
