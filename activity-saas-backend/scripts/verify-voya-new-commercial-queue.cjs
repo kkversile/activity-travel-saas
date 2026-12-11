@@ -116,7 +116,7 @@ async function main() {
       bookingAnswers: { lead_name: 'QA guest', mobile: '+919000000001', pickup_hotel: 'Gate' } };
     const quote = await call(agent, '/agent/bookings/preview', request);
     assert(quote.eligible, JSON.stringify(quote));
-    assert.equal(quote.price.finalAmount, '1028.00');
+    assert.equal(quote.price.finalAmount, '1003.00');
     assert.equal(quote.price.promotion.amount, '92.00');
     const second = await call(agent, '/agent/bookings', { ...request, customerName: 'QA guest',
       expectedQuoteFingerprint: quote.quoteFingerprint, expectedCancellationPolicyFingerprint: quote.cancellationPolicyFingerprint,
@@ -126,7 +126,7 @@ async function main() {
     const economics = await db.bookingEconomicsSnapshot.findUniqueOrThrow({ where: { bookingId: second.id } });
     assert(economics.vendorPayable.eq(first.economicsSnapshot.vendorPayable));
     assert(economics.supplierCommission.eq(first.economicsSnapshot.supplierCommission));
-    console.log('Verified ₹828 vs ₹1,028 checkout prices, with ₹704 vendor payable and ₹124 commission for both stored bookings');
+    console.log('Verified ₹803 vs ₹1,003 checkout prices, with ₹704 vendor payable and ₹124 commission for both stored bookings');
 
     const couponPayload = { code: 'QA-' + tag, name: 'QA platform coupon', discountType: 'FIXED', discountValue: '100',
       startsAt: now.toISOString(), endsAt: future.toISOString(), maxRedemptions: 10 };

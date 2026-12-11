@@ -153,3 +153,12 @@
 .vendor-slot-table th small { display: block; white-space: nowrap; }
 .vendor-slot-table th[scope="row"] { min-width: 7rem; }
 .vendor-price-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-bottom: .75rem; color: var(--muted); }
+
+.vendor-price-table th, .vendor-price-table td { white-space: nowrap; }
+.vendor-price-table td input { min-width: 6rem; width: 100%; }
+.voya-listing-rewrite { margin-block: .25rem .5rem; }
+.voya-listing-rewrite small { display: block; }
+.voya-rewrite-suggestion { white-space: pre-wrap; }
+.vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.vendor-calendar-skip p { margin: .25rem 0 0; color: var(--muted); }
+.vendor-subcategories { border: 0; padding: 0; margin: 0; }

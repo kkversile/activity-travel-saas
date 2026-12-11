@@ -1388,6 +1388,256 @@ export default function ActivityPricesAvailability({
   }, [onRegisterPricingSave, saveAll]);
 
   if (loadingExisting) return <div className="experience-step-card" role="status">Loading saved prices, availability and policies…</div>;
+  const bookingRules = (
+    <details className="experience-step-card activity-booking-rules" open>
+        <summary>
+          <b>{isPolicies ? "Booking policies" : "Booking rules"}</b>
+          <span>Confirmation, traveller limits and cancellation policy</span>
+        </summary>
+        <p className="experience-help">
+          Only the controls you edit apply to the selected options. Untouched
+          confirmation and cancellation settings keep each option's saved terms.
+        </p>
+        {mixedBookingPolicies && <p className="experience-notice" role="status">Mixed booking policies: options or selling periods have different confirmation or cancellation terms. Controls initially show the first option's terms. Editing confirmation does not change cancellation; edit a cancellation control only to apply that policy to the selected options.</p>}
+        <div className="experience-form-grid three">
+          <Field label="Confirmation method">
+            <select
+              value={bookingMode}
+              onChange={(e) => {
+                setBookingMode(e.target.value);
+                dirty("bookingMode");
+              }}
+              disabled={locked}
+            >
+              <option value="INSTANT">Instant</option>
+              <option value="MANUAL_ON_REQUEST">On request</option>
+              <option value="VENDOR_CONFIRMATION">Vendor confirmation</option>
+            </select>
+          </Field>
+          {bookingMode !== "INSTANT" && (
+            <Field label="Confirmation SLA (minutes)" error={confirmationSlaError || undefined}>
+              <input
+                type="number"
+                min="1"
+                max="525600"
+                value={confirmationSlaMinutes}
+                onChange={(e) => {
+                  setConfirmationSlaMinutes(e.target.value);
+                  dirty("confirmationSlaMinutes");
+                }}
+                disabled={locked}
+                placeholder="Required"
+              />
+            </Field>
+          )}
+          {!refundEditor && <label className="wizard-check">
+            <input
+              type="checkbox"
+              checked={cancellationEnabled}
+              onChange={(e) => {
+                setCancellationEnabled(e.target.checked);
+                dirty("cancellationRules");
+              }}
+              disabled={locked}
+            />{" "}
+            Use explicit cancellation policy
+          </label>}
+        </div>
+        {refundEditor && <ActivityRefundEditor policy={refund} preset={initialPreset} onChange={(value, preset) => {
+          setRefund(value);
+          onRevisionChange("cancellationPreset", preset);
+          dirty("refundPolicy");
+        }} />}
+        {isPolicies && (
+          <>
+            {!refundEditor && <>
+            <div className="activity-policy-field">
+              <b>Cancellation policy</b>
+              <div className="experience-segmented policy-preset-chips">
+                {cancellationPresetOptions.map((option) => (
+                  <button
+                    type="button"
+                    key={option.value}
+                    className={
+                      revisionForm.cancellationPreset === option.value
+                        ? "active"
+                        : ""
+                    }
+                    onClick={() => selectCancellationPreset(option.value)}
+                    disabled={locked}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <small className="experience-help">
+                Shown to the customer as the refund policy. Choose Custom to
+                edit the rules below.
+              </small>
+            </div>
+            <div className="policy-summary-table">
+              <div>
+                <span>If cancelled</span>
+                <span>Refund to customer</span>
+              </div>
+              {cancellationRules.map((rule, index) => (
+                <div key={"policy-" + index}>
+                  <span>
+                    {rule.maxDaysBefore
+                      ? rule.minDaysBefore +
+                        " to " +
+                        rule.maxDaysBefore +
+                        " days before"
+                      : rule.minDaysBefore + " or more days before"}
+                  </span>
+                  <b>
+                    {rule.chargeType === "PERCENTAGE"
+                      ? Math.max(0, 100 - Number(rule.chargeValue || 0)) + "%"
+                      : "Configured"}
+                  </b>
+                </div>
+              ))}
+            </div>
+            </>}
+            <div className="experience-form-grid two">
+              <div className="activity-policy-field">
+                <b>Traveller details required</b>
+                <div className="experience-segmented policy-detail-chips">
+                  {travellerDetailOptions.map((detail) => (
+                    <button
+                      type="button"
+                      key={detail}
+                      className={
+                        revisionForm.travellerDetails
+                          .split(",")
+                          .map((item) => item.trim())
+                          .includes(detail)
+                          ? "active"
+                          : ""
+                      }
+                      onClick={() => toggleTravellerDetail(detail)}
+                      disabled={locked}
+                    >
+                      {detail}
+                    </button>
+                  ))}
+                </div>
+                <small className="experience-help">
+                  Ferries may need ID for every traveller.
+                </small>
+              </div>
+              <Field label="Amendments">
+                <select
+                  value={revisionForm.amendmentPolicy}
+                  onChange={(e) => {
+                    onRevisionChange(
+                      "amendmentPolicy",
+                      e.target.value as typeof revisionForm.amendmentPolicy,
+                    );
+                    dirty();
+                  }}
+                  disabled={locked}
+                >
+                  <option value="DATE_CHANGE_24H">
+                    Date change free up to 24h before
+                  </option>
+                  <option value="NO_AMENDMENTS">No amendments</option>
+                  <option value="CANCEL_REBOOK">
+                    Treat as cancel + rebook
+                  </option>
+                </select>
+              </Field>
+            </div>
+          </>
+        )}
+        {!refundEditor && cancellationEnabled && (
+          <>
+            <div className="activity-cancellation-grid">
+              {cancellationRules.map((rule, index) => (
+                <div className="activity-cancellation-row" key={index}>
+                  <Field label="Minimum days before">
+                    <input
+                      type="number"
+                      min="0"
+                      value={rule.minDaysBefore}
+                      onChange={(e) => {
+                        updateCancellation(
+                          index,
+                          "minDaysBefore",
+                          e.target.value,
+                        );
+                      }}
+                      disabled={locked}
+                    />
+                  </Field>
+                  <Field label="Maximum days before">
+                    <input
+                      type="number"
+                      min="0"
+                      value={rule.maxDaysBefore}
+                      onChange={(e) => {
+                        updateCancellation(
+                          index,
+                          "maxDaysBefore",
+                          e.target.value,
+                        );
+                      }}
+                      disabled={locked}
+                      placeholder="No upper limit"
+                    />
+                  </Field>
+                  <Field label="Charge">
+                    <input
+                      type="number"
+                      min="0"
+                      value={rule.chargeValue}
+                      onChange={(e) => {
+                        updateCancellation(
+                          index,
+                          "chargeValue",
+                          e.target.value,
+                        );
+                      }}
+                      disabled={locked}
+                    />
+                  </Field>
+                  <select
+                    aria-label={`Cancellation rule ${index + 1} charge type`}
+                    value={rule.chargeType}
+                    onChange={(e) => {
+                      updateCancellation(index, "chargeType", e.target.value);
+                    }}
+                    disabled={locked}
+                  >
+                    <option value="PERCENTAGE">Percent</option>
+                    <option value="ABSOLUTE">Fixed amount</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn small activity-cancellation-remove"
+                    onClick={() => removeCancellationRule(index)}
+                    disabled={locked || cancellationRules.length <= 1}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="activity-cancellation-actions">
+              <button
+                type="button"
+                className="btn small"
+                onClick={addCancellationRule}
+                disabled={locked}
+              >
+                + Add cancellation rule
+              </button>
+            </div>
+          </>
+        )}
+      </details>
+  );
+
   return (<>
     <fieldset className={`experience-step-stack activity-editor-section-${section}`}
       disabled={locked || busy} aria-label="Prices, availability and policies" aria-busy={busy}
@@ -2060,6 +2310,7 @@ export default function ActivityPricesAvailability({
           })}</div>
         </section>}
       </div>
+      {isPolicies && bookingRules}
       <div className="experience-step-card activity-availability-card">
         <div className="experience-card-heading">
           <div>
@@ -2341,253 +2592,7 @@ export default function ActivityPricesAvailability({
           </label>
         )}
       </div>
-      <details className="experience-step-card activity-booking-rules" open>
-        <summary>
-          <b>{isPolicies ? "Booking policies" : "Booking rules"}</b>
-          <span>Confirmation, traveller limits and cancellation policy</span>
-        </summary>
-        <p className="experience-help">
-          Only the controls you edit apply to the selected options. Untouched
-          confirmation and cancellation settings keep each option's saved terms.
-        </p>
-        {mixedBookingPolicies && <p className="experience-notice" role="status">Mixed booking policies: options or selling periods have different confirmation or cancellation terms. Controls initially show the first option's terms. Editing confirmation does not change cancellation; edit a cancellation control only to apply that policy to the selected options.</p>}
-        <div className="experience-form-grid three">
-          <Field label="Confirmation method">
-            <select
-              value={bookingMode}
-              onChange={(e) => {
-                setBookingMode(e.target.value);
-                dirty("bookingMode");
-              }}
-              disabled={locked}
-            >
-              <option value="INSTANT">Instant</option>
-              <option value="MANUAL_ON_REQUEST">On request</option>
-              <option value="VENDOR_CONFIRMATION">Vendor confirmation</option>
-            </select>
-          </Field>
-          {bookingMode !== "INSTANT" && (
-            <Field label="Confirmation SLA (minutes)" error={confirmationSlaError || undefined}>
-              <input
-                type="number"
-                min="1"
-                max="525600"
-                value={confirmationSlaMinutes}
-                onChange={(e) => {
-                  setConfirmationSlaMinutes(e.target.value);
-                  dirty("confirmationSlaMinutes");
-                }}
-                disabled={locked}
-                placeholder="Required"
-              />
-            </Field>
-          )}
-          {!refundEditor && <label className="wizard-check">
-            <input
-              type="checkbox"
-              checked={cancellationEnabled}
-              onChange={(e) => {
-                setCancellationEnabled(e.target.checked);
-                dirty("cancellationRules");
-              }}
-              disabled={locked}
-            />{" "}
-            Use explicit cancellation policy
-          </label>}
-        </div>
-        {refundEditor && <ActivityRefundEditor policy={refund} preset={initialPreset} onChange={(value, preset) => {
-          setRefund(value);
-          onRevisionChange("cancellationPreset", preset);
-          dirty("refundPolicy");
-        }} />}
-        {isPolicies && (
-          <>
-            {!refundEditor && <>
-            <div className="activity-policy-field">
-              <b>Cancellation policy</b>
-              <div className="experience-segmented policy-preset-chips">
-                {cancellationPresetOptions.map((option) => (
-                  <button
-                    type="button"
-                    key={option.value}
-                    className={
-                      revisionForm.cancellationPreset === option.value
-                        ? "active"
-                        : ""
-                    }
-                    onClick={() => selectCancellationPreset(option.value)}
-                    disabled={locked}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-              <small className="experience-help">
-                Shown to the customer as the refund policy. Choose Custom to
-                edit the rules below.
-              </small>
-            </div>
-            <div className="policy-summary-table">
-              <div>
-                <span>If cancelled</span>
-                <span>Refund to customer</span>
-              </div>
-              {cancellationRules.map((rule, index) => (
-                <div key={"policy-" + index}>
-                  <span>
-                    {rule.maxDaysBefore
-                      ? rule.minDaysBefore +
-                        " to " +
-                        rule.maxDaysBefore +
-                        " days before"
-                      : rule.minDaysBefore + " or more days before"}
-                  </span>
-                  <b>
-                    {rule.chargeType === "PERCENTAGE"
-                      ? Math.max(0, 100 - Number(rule.chargeValue || 0)) + "%"
-                      : "Configured"}
-                  </b>
-                </div>
-              ))}
-            </div>
-            </>}
-            <div className="experience-form-grid two">
-              <div className="activity-policy-field">
-                <b>Traveller details required</b>
-                <div className="experience-segmented policy-detail-chips">
-                  {travellerDetailOptions.map((detail) => (
-                    <button
-                      type="button"
-                      key={detail}
-                      className={
-                        revisionForm.travellerDetails
-                          .split(",")
-                          .map((item) => item.trim())
-                          .includes(detail)
-                          ? "active"
-                          : ""
-                      }
-                      onClick={() => toggleTravellerDetail(detail)}
-                      disabled={locked}
-                    >
-                      {detail}
-                    </button>
-                  ))}
-                </div>
-                <small className="experience-help">
-                  Ferries may need ID for every traveller.
-                </small>
-              </div>
-              <Field label="Amendments">
-                <select
-                  value={revisionForm.amendmentPolicy}
-                  onChange={(e) => {
-                    onRevisionChange(
-                      "amendmentPolicy",
-                      e.target.value as typeof revisionForm.amendmentPolicy,
-                    );
-                    dirty();
-                  }}
-                  disabled={locked}
-                >
-                  <option value="DATE_CHANGE_24H">
-                    Date change free up to 24h before
-                  </option>
-                  <option value="NO_AMENDMENTS">No amendments</option>
-                  <option value="CANCEL_REBOOK">
-                    Treat as cancel + rebook
-                  </option>
-                </select>
-              </Field>
-            </div>
-          </>
-        )}
-        {!refundEditor && cancellationEnabled && (
-          <>
-            <div className="activity-cancellation-grid">
-              {cancellationRules.map((rule, index) => (
-                <div className="activity-cancellation-row" key={index}>
-                  <Field label="Minimum days before">
-                    <input
-                      type="number"
-                      min="0"
-                      value={rule.minDaysBefore}
-                      onChange={(e) => {
-                        updateCancellation(
-                          index,
-                          "minDaysBefore",
-                          e.target.value,
-                        );
-                      }}
-                      disabled={locked}
-                    />
-                  </Field>
-                  <Field label="Maximum days before">
-                    <input
-                      type="number"
-                      min="0"
-                      value={rule.maxDaysBefore}
-                      onChange={(e) => {
-                        updateCancellation(
-                          index,
-                          "maxDaysBefore",
-                          e.target.value,
-                        );
-                      }}
-                      disabled={locked}
-                      placeholder="No upper limit"
-                    />
-                  </Field>
-                  <Field label="Charge">
-                    <input
-                      type="number"
-                      min="0"
-                      value={rule.chargeValue}
-                      onChange={(e) => {
-                        updateCancellation(
-                          index,
-                          "chargeValue",
-                          e.target.value,
-                        );
-                      }}
-                      disabled={locked}
-                    />
-                  </Field>
-                  <select
-                    aria-label={`Cancellation rule ${index + 1} charge type`}
-                    value={rule.chargeType}
-                    onChange={(e) => {
-                      updateCancellation(index, "chargeType", e.target.value);
-                    }}
-                    disabled={locked}
-                  >
-                    <option value="PERCENTAGE">Percent</option>
-                    <option value="ABSOLUTE">Fixed amount</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn small activity-cancellation-remove"
-                    onClick={() => removeCancellationRule(index)}
-                    disabled={locked || cancellationRules.length <= 1}
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="activity-cancellation-actions">
-              <button
-                type="button"
-                className="btn small"
-                onClick={addCancellationRule}
-                disabled={locked}
-              >
-                + Add cancellation rule
-              </button>
-            </div>
-          </>
-        )}
-      </details>
+      {!isPolicies && bookingRules}
       {!locked && (
         <div className="experience-step-card activity-prices-actions">
           <div>

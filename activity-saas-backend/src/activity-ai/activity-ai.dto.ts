@@ -12,6 +12,11 @@ export class ActivityAiGenerateDto {
   @IsOptional() @IsIn(['FILL_MISSING', 'REFRESH_DESCRIPTION']) mode?: 'FILL_MISSING' | 'REFRESH_DESCRIPTION';
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(80, { each: true }) selectedFields?: string[];
 }
+export const listingRewriteLimits = { title: 80, summary: 160, description: 10000, highlights: 1000, inclusion: 5000, exclusion: 5000 } as const;
+export class ActivityAiRewriteDto {
+  @IsIn(Object.keys(listingRewriteLimits)) field!: keyof typeof listingRewriteLimits;
+  @IsString() @MaxLength(10000) text!: string;
+}
 export class ActivityAiValidateDto { @IsObject() draft!: Record<string, unknown>; }
 export class ActivityAiPrepareImportDto { @IsObject() draft!: Record<string, unknown>; @IsOptional() @IsObject() supplierData?: Record<string, unknown>; }
 export class ActivityAiAcceptDto { @IsString() @IsIn(['description', 'highlights', 'important_information', 'things_to_carry', 'safety_measures', 'terms', 'how_to_redeem', 'additional_information', 'option']) field!: string; @IsOptional() @IsString() @MaxLength(10000) value?: string; @IsOptional() @IsArray() @IsString({ each: true }) values?: string[]; @IsOptional() @IsObject() option?: Record<string, unknown>; }

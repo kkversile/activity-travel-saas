@@ -4,7 +4,11 @@ import { AiProvider, AiProviderResult } from './ai-provider.interface';
 @Injectable()
 export class MockAiProvider implements AiProvider {
   async generate(input: { system: string; user: string }): Promise<AiProviderResult> {
-    const request = JSON.parse(input.user) as { activityName?: string; city?: string; state?: string; country?: string; category?: string };
+    const request = JSON.parse(input.user) as { activityName?: string; city?: string; state?: string; country?: string; category?: string; task?: string; text?: string };
+    if (request.task === 'rewrite-listing-field') {
+      const text = (request.text || '').split(/\r?\n/).map(line => line.trim().replace(/[^\S\r\n]+/g, ' ').replace(/^([a-z])/, (_, first: string) => first.toUpperCase())).join('\n');
+      return { model: 'mock', content: { text } };
+    }
     const name = request.activityName?.trim() || 'Untitled activity';
     const city = request.city?.trim() || 'Supplier to confirm';
     const state = request.state?.trim() || 'Supplier to confirm';

@@ -66,7 +66,7 @@ export class RatePlanCalendarService {
         orderBy: { versionNumber: 'desc' }, select: { effectiveFrom: true, effectiveTo: true, pricingUnit: true, supplierBaseAmount: true,
           travellerPrices: { select: { travellerType: true, amount: true } } } }),
     ]);
-    return { timezone: schedule.timezone, operatingDays: schedule.operatingDays, sessions, stock, prices, versions };
+    return { timezone: schedule.timezone, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo, sessions, stock, prices, versions };
   }
 
   async save(user: AuthUser, productId: string, planId: string, scheduleId: string, dto: SaveRatePlanCalendarDto) {

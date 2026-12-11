@@ -6,7 +6,7 @@ type Product = { id: string; name: string; city?: string; summary?: string; imag
 type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
 type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[] };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
-type Quote = { amount: number; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
+type Quote = { amount: number; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
   guestEligibility?: { minAge?: number; maxAge?: number; healthRestrictions?: string[] };
   guestIssues?: { code: string; message: string }[]; addOns: { id: string; name: string; price: string; maxQuantity?: number }[] };
 type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: number }[]; finalRefundPct?: number;
@@ -259,6 +259,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
         {quote?.guestEligibility && <label className="storefront-check"><input type="checkbox" checked={restrictions} onChange={event => setRestrictions(event.target.checked)} />
           I have checked the activity’s guest restrictions {quote.guestEligibility.minAge ? '(minimum age ' + quote.guestEligibility.minAge + ')' : ''}</label>}
         {quote && <div className="storefront-order">
+          {quote.ticketMrp && <p><del aria-label="Ticket MRP">{money(quote.ticketMrp, quote.currency)}</del>{quote.ticketAmount !== undefined && Number(quote.ticketAmount) !== quote.amount / 100 ? ' · Tickets ' + money(quote.ticketAmount, quote.currency) : ''}</p>}
           <b>{money(quote.amount / 100, quote.currency)}</b><h3>Cancellation policy</h3>
           {quote.policy.map((policy, index) => <PolicyText policy={policy} key={index} />)}
           <label className="storefront-check"><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />I accept the cancellation policy</label>

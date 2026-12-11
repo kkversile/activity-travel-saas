@@ -64,12 +64,15 @@ export default function PartnerAgreement() {
       <div><dt>Effective from</dt><dd>{agreement.effectiveFrom ? date(agreement.effectiveFrom) : 'Not recorded'}</dd></div>
       <div><dt>Renewal</dt><dd>Contact Supply for renewal terms</dd></div>
       <div><dt>Supply manager</dt><dd>{agreement.manager || 'Supply team'}</dd></div>
+      {commission && <div><dt>Commission is charged on</dt><dd>The selling price after vendor-funded discounts.</dd></div>}
       <div><dt>Rate parity</dt><dd>Keep published rates in line with your agreement. An entered MRP is the maximum ticket price.</dd></div>
       <div><dt>Vendor cancellation</dt><dd>The booking’s cancellation and weather policy determines the guest outcome.</dd></div>
       <div><dt>Booking acceptance</dt><dd>On-request bookings have up to 24 hours, according to the rate plan.</dd></div>
     </dl></Panel>
     <Panel title="Where your products are sold">
-      <p className="muted">Voya manages channel access. Status reflects active mappings for your live products. Channel pricing can affect guest prices. Your ticket rate, commission and vendor-funded discount determine your payout.</p>
+      <p className="muted">Voya manages channel access. Status reflects active mappings for your live products. {commission
+        ? 'For the same selling price and vendor-funded discount, your payout is the same across channels. Voya funds eligible agent discounts and commissions from its share.'
+        : 'You receive your agreed net rate. Channel prices are subject to your MRP.'}</p>
       <dl className="agreement-terms">{agreement.channels.map(channel => <div key={channel.key}><dt>{channel.name}{channel.active && <small> · {channel.products} live {channel.products === 1 ? 'product' : 'products'}</small>}</dt>
         <dd><Badge value={channel.active ? 'ON' : 'OFF'} /></dd></div>)}</dl>
       {agreement.request && <p role="status"><b>{pending ? 'Request awaiting Supply review' : 'Request reviewed'}</b> · {date(agreement.request.reviewedAt || agreement.request.createdAt)} · {agreement.request.reason}</p>}
@@ -85,7 +88,7 @@ export default function PartnerAgreement() {
           <tbody>{agreement.boosts.map(boost => <tr key={boost.id}><td>{boost.product}<small>{boost.plan}</small></td><td>{boost.agreement}%</td><td>{boost.offered}%</td>
             <td>{boost.from && boost.to ? date(boost.from) + ' – ' + date(boost.to) : 'Always'}{boost.weekdays.length > 0 && boost.weekdays.length < 7 && <small>{boost.weekdays.map(day => day[0] + day.slice(1).toLowerCase()).join(', ')}</small>}</td><td><Badge value={boost.status} /></td></tr>)}</tbody>
         </table></div>}
-      {commission && <p className="muted">Manage boosts in the rate plan’s pricing step. Ask Supply about changes to your base agreement.</p>}
+      {commission && <p className="muted">Manage boosts in the rate plan’s pricing step. An eligible boost can improve ranking and lower the agent’s buy price. Bookings already made keep their original commission. Ask Supply about changes to your base agreement.</p>}
     </Panel>
   </div>;
 }

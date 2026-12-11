@@ -42,7 +42,11 @@ export class WebsiteCheckoutService {
     const site = await this.sites.published(slug);
     if (!site.content.productIds.includes(productId)) throw new NotFoundException('Activity not found.');
     const checked = await this.bookings.websiteQuote(this.db, site.tenantId, productId, input);
-    return { amount: checked.amount, currency: checked.currency, context: checked.context, policy: checked.policy,
+    const prices = checked.quote.calculationOutputs as { ticketMrp?: string; ticketAmount?: string };
+    const ticketAmount = prices.ticketAmount ?? checked.quote.finalAmount;
+    const comparison = prices.ticketMrp && new Prisma.Decimal(prices.ticketMrp).gt(ticketAmount)
+      ? { ticketMrp: prices.ticketMrp, ticketAmount } : {};
+    return { amount: checked.amount, currency: checked.currency, context: checked.context, policy: checked.policy, ...comparison,
       questions: checked.revision.bookingQuestions.map(({ code, label, helpText, type, required, options, appliesPerTraveller }: ProductBookingQuestion) =>
         ({ code, label, helpText, type, required, options, appliesPerTraveller })),
       guestEligibility: checked.guests.guestEligibility, guestIssues: checked.guests.issues,

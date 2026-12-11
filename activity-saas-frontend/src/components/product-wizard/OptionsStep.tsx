@@ -1,3 +1,5 @@
+import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
+import { OnboardingLocationMap } from '../OnboardingLocationMap';
 import { durationLabel, durationUnits } from "./duration";
 import { useEffect, useRef, useState } from 'react';
 import { api, type ProductVariant } from '../../api';
@@ -45,8 +47,10 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     { name: 'Senior', ageFrom: '60', ageTo: '', needsAdult: false, countsCapacity: true },
   ];
   const savedTicketTypes = infantsExcluded ? form.ticketTypes.filter(ticket => ticket.name.trim().toUpperCase() !== 'INFANT') : form.ticketTypes;
-  const logistics = (form.sourcePayload.editorLogistics || {}) as { venue?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string };
-  const changeLogistics = (key: keyof typeof logistics, value: string) => setForm(old => ({ ...old, sourcePayload: { ...old.sourcePayload, editorLogistics: { ...logistics, [key]: value } } }));
+  const logistics = (form.sourcePayload.editorLogistics || {}) as { venue?: string; latitude?: string; longitude?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string; pinRequired?: boolean };
+  const changeLogistics = (changes: Partial<typeof logistics>) => setForm(old => ({
+    ...old, sourcePayload: { ...old.sourcePayload, editorLogistics: { ...(old.sourcePayload.editorLogistics as typeof logistics), ...changes } },
+  }));
   const [cutoffUnit, setCutoffUnit] = useState<'MINUTES' | 'HOURS' | 'DAYS'>('HOURS');
   const cutoffFactor = { MINUTES: 1 / 60, HOURS: 1, DAYS: 24 }[cutoffUnit];
   const [durationUnit, setDurationUnit] = useState<keyof typeof durationUnits>("Minutes");
@@ -88,12 +92,16 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     if ((!editing || form.cutOffMinutes !== '') && (!Number.isFinite(cutOffHours) || cutOffHours < 0 || Math.abs(cutOffHours * 60 - Math.round(cutOffHours * 60)) > 0.000001)) return onError('Booking cutoff must be 0 hours or more, in whole-minute increments.');
     if (singleProduct && cutOffHours > 720) { onError('Booking cutoff must be at most 720 hours.'); return false; }
     if (editorV2 && (form.pickupIncluded ? !form.pickupType || !form.pickupInput.trim() : !logistics.venue?.trim())) return onError('Enter the venue, or choose a transfer type and enter the pickup areas.');
+    const oldLogistics = baseline.current.sourcePayload.editorLogistics as typeof logistics | undefined;
+    const pinRequired = !form.pickupIncluded && (!editing || baseline.current.pickupIncluded || logistics.venue !== oldLogistics?.venue || oldLogistics?.pinRequired === true);
+    if (editorV2 && !form.pickupIncluded && (pinRequired || logistics.latitude || logistics.longitude)
+      && !validMeetingPin(logistics.latitude, logistics.longitude)) return onError('Pin the exact venue on the map or enter valid coordinates.');
     if (editorV2 && logistics.farPickupFee && !/^\d+(\.\d{1,2})?$/.test(logistics.farPickupFee)) return onError('Enter a valid pickup fee.');
     setBusy(true);
     let persistedVariantId = editing;
     try {
       if (beforeOptionSave && !await beforeOptionSave()) return false;
-      const next = payload({ ...form, variantCode: optionCode, ...(editorV2 ? { ticketTypes: form.ticketTypes.map(ticket => ({ ...ticket, ageTo: ticket.ageTo === '99' ? '' : ticket.ageTo })), sourcePayload: { ...form.sourcePayload, editorLogistics: { ...logistics, reportMinutes: logistics.reportMinutes || (revisionForm.subType === 'ATTRACTION' ? '0' : '15'), v2: true } } } : {}) });
+      const next = payload({ ...form, variantCode: optionCode, ...(editorV2 ? { ticketTypes: form.ticketTypes.map(ticket => ({ ...ticket, ageTo: ticket.ageTo === '99' ? '' : ticket.ageTo })), sourcePayload: { ...form.sourcePayload, editorLogistics: { ...logistics, pinRequired, reportMinutes: logistics.reportMinutes || (revisionForm.subType === 'ATTRACTION' ? '0' : '15'), v2: true } } } : {}) });
       if (editing) { const { variantCode: _variantCode, ...editable } = next; const current = variants.find((variant) => variant.id === editing); await api.request(`/variants/${editing}`, { method: 'PATCH', body: JSON.stringify({ ...editable, expectedVersion: current?.version }) }); await saveBlueprint(editing); }
       else { const created = await api.request<ProductVariant>(`/products/${snapshot.product.id}/variants`, { method: 'POST', body: JSON.stringify(next) }); persistedVariantId = created.id; setEditing(created.id); await saveBlueprint(created.id); }
       reset(); await onRefresh(); return true;
@@ -136,12 +144,23 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
           {form.pickupIncluded ? <><Field label="Transfer type *"><select value={form.pickupType} onChange={event => update('pickupType', event.target.value)}><option value="">Select</option><option>Shared</option><option>Private</option></select></Field>
             <Field label="Pickup areas *"><input value={form.pickupInput} onChange={event => update('pickupInput', event.target.value)} /></Field>
             <Field label="Pickup window"><input value={form.pickupTimings} onChange={event => update('pickupTimings', event.target.value)} /></Field>
-            <Field label="Distant pickup fee"><input inputMode="decimal" value={logistics.farPickupFee || ''} onChange={event => changeLogistics('farPickupFee', event.target.value)} /></Field>
+            <Field label="Distant pickup fee"><input inputMode="decimal" value={logistics.farPickupFee || ''} onChange={event => changeLogistics({ farPickupFee: event.target.value })} /></Field>
             <label className="wizard-check"><input type="checkbox" checked={form.dropoffIncluded} onChange={event => update('dropoffIncluded', event.target.checked)} /> Return drop-off</label>
             {form.dropoffIncluded && <Field label="Drop-off window"><input value={form.dropoffTimings} onChange={event => update('dropoffTimings', event.target.value)} /></Field>}</> :
-            <><Field label="Venue address *"><input value={logistics.venue || ''} onChange={event => changeLogistics('venue', event.target.value)} /></Field>
-            <Field label="End point"><input value={logistics.endVenue || ''} onChange={event => changeLogistics('endVenue', event.target.value)} placeholder="Same as venue" /></Field>
-            <Field label="Arrive minutes before start"><input type="number" min="0" max="1440" value={logistics.reportMinutes ?? (revisionForm.subType === 'ATTRACTION' ? '0' : '15')} onChange={event => changeLogistics('reportMinutes', event.target.value)} /></Field></>}
+            <><Field label="Venue address *"><input value={logistics.venue || ''} onChange={event => changeLogistics({ venue: event.target.value, latitude: '', longitude: '' })} /></Field>
+            <div className="form-full"><details className="advanced-details" open={!validMeetingPin(logistics.latitude, logistics.longitude)}>
+              <summary>Venue map pin</summary>
+              <div className="experience-form-grid two">
+                <Field label="Venue latitude"><input type="number" step="any" min="-90" max="90" value={logistics.latitude ?? ''} onChange={event => changeLogistics({ latitude: event.target.value })} /></Field>
+                <Field label="Venue longitude"><input type="number" step="any" min="-180" max="180" value={logistics.longitude ?? ''} onChange={event => changeLogistics({ longitude: event.target.value })} /></Field>
+              </div>
+              <OnboardingLocationMap latitude={logistics.latitude} longitude={logistics.longitude} address={logistics.venue} city={revisionForm.cityName} state={revisionForm.stateName} country={revisionForm.countryName}
+                searchId="rate-plan-venue-search" mapLabel="Rate plan venue map"
+                onChange={(latitude, longitude) => changeLogistics({ latitude, longitude })}
+                onReverseGeocode={({ address }) => { if (address) changeLogistics({ venue: address }); }} />
+              </details></div>
+            <Field label="End point"><input value={logistics.endVenue || ''} onChange={event => changeLogistics({ endVenue: event.target.value })} placeholder="Same as venue" /></Field>
+            <Field label="Arrive minutes before start"><input type="number" min="0" max="1440" value={logistics.reportMinutes ?? (revisionForm.subType === 'ATTRACTION' ? '0' : '15')} onChange={event => changeLogistics({ reportMinutes: event.target.value })} /></Field></>}
         </div>
       </section>}
       {!editorV2 && <details className="advanced-details option-advanced-details"><summary>Advanced option details</summary>

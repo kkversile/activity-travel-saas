@@ -5,7 +5,7 @@ import { AiProvider, AiProviderResult } from './ai-provider.interface';
 @Injectable()
 export class GroqProvider implements AiProvider {
   constructor(private readonly config: ConfigService) {}
-  async generate(input: { system: string; user: string }): Promise<AiProviderResult> {
+  async generate(input: { system: string; user: string; allowWebSearch?: boolean }): Promise<AiProviderResult> {
     const apiKey = stripOuterQuotes(this.config.get<string>('GROQ_API_KEY'));
     if (!apiKey) throw new ServiceUnavailableException('AI activity creation is not configured on this server.');
     const model = stripOuterQuotes(this.config.get<string>('GROQ_MODEL', 'openai/gpt-oss-20b')) || 'openai/gpt-oss-20b';
@@ -17,7 +17,7 @@ export class GroqProvider implements AiProvider {
     // cannot trigger tool calls that conflict with JSON mode.
     const webSearchEnabled = stripOuterQuotes(this.config.get<string>('GROQ_BROWSER_SEARCH_ENABLED', 'false')).toLowerCase() === 'true';
     const webSearchModels = new Set(['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'openai/gpt-oss-safeguard-20b']);
-    const useWebSearch = webSearchEnabled && webSearchModels.has(model);
+    const useWebSearch = input.allowWebSearch !== false && webSearchEnabled && webSearchModels.has(model);
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {

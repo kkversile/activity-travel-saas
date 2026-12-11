@@ -1,3 +1,4 @@
+import ListingRewrite from './ListingRewrite';
 import GuestEligibilityFields from "./GuestEligibilityFields";
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { useEffect, useRef, useState } from 'react';
@@ -21,11 +22,16 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
       <div className="experience-card-heading"><div><h3>Content &amp; itinerary</h3><p>Describe what guests will experience. Include clear meeting instructions and an accurate itinerary.</p></div><Badge value={revision?.status || 'DRAFT'} /></div>
       <div className="experience-divider" />
       <div className={"experience-form-grid two experience-content-grid" + (editorV2 ? " vendor-details-v2" : "")}>
-        <div className="form-full">{listField(form.shortDescription, (v) => set('shortDescription', v), 'Short summary *', locked, 'Shown on listing cards. Max 160 characters.', fieldErrors?.shortDescription)}</div>
-        {editorV2 && <div className="form-full">{listField(form.description, (value) => set("description", value), "Full description *", locked, "Describe what guests will experience.", fieldErrors?.description)}</div>}
-        <div className="form-full">{listField(form.highlights, (v) => set('highlights', v), 'Highlights (3–6) *', locked, undefined, fieldErrors?.highlights)}</div>
-        {listField(form.included, (v) => set('included', v), "What's included *", locked, undefined, fieldErrors?.included)}
-        {listField(form.notIncluded, (v) => set('notIncluded', v), "What's not included *", locked, 'One item per line. Be specific to avoid on-ground disputes.', fieldErrors?.notIncluded)}
+        {([
+          ['shortDescription', 'summary', 'Short summary *', 'Shown on listing cards. Max 160 characters.'],
+          ...(editorV2 ? [['description', 'description', 'Full description *', 'Describe what guests will experience.'] as const] : []),
+          ['highlights', 'highlights', 'Highlights (3–6) *', 'One item per line'],
+          ['included', 'inclusion', "What's included *", 'One item per line'],
+          ['notIncluded', 'exclusion', "What's not included *", 'One item per line.'],
+        ] as const).map(([key, field, label, hint]) => <div key={key} className={editorV2 || key === 'shortDescription' || key === 'highlights' ? 'form-full' : undefined}>
+          {listField(form[key], value => set(key, value), label, locked, hint, fieldErrors?.[key])}
+          {editorV2 && !locked && !adminContext && <ListingRewrite field={field} label={label.replace(/ \*$/, '')} value={form[key]} onApply={value => set(key, value)} />}
+        </div>)}
         {!editorV2 && <><Field label="Pickup / meeting point *" error={fieldErrors?.meetingPoint} hint="Pickup window and meeting instructions."><textarea className="meeting-instructions-field" rows={3} value={form.meetingPoint} onChange={(e) => set('meetingPoint', e.target.value)} disabled={locked} placeholder="Landmark, venue or pickup instructions" /></Field>
         {singleProduct && <label className="wizard-check"><input type="checkbox" checked={form.sameEnd} onChange={event => set('sameEnd',event.target.checked)} disabled={locked} /> Ends at the same place</label>}
         {(!singleProduct || !form.sameEnd) && <Field label="End point *" error={fieldErrors?.endPoint}><textarea className="meeting-instructions-field" rows={3} value={form.endPoint} onChange={(e) => set('endPoint', e.target.value)} disabled={locked} placeholder="Where the experience ends" /></Field>}</>}

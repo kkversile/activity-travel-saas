@@ -124,9 +124,12 @@ with sync_playwright() as playwright:
         step("Basics")
         expect(page.get_by_role("button", name="Classic editor")).to_be_attached()
         expect(page.locator(".single-product-preview")).to_have_count(0)
-        field("Product title").fill(title)
+        field("Product title").fill(title.replace("museum", " museum"))
+        page.get_by_role("button", name="Improve title with AI").click()
+        page.get_by_role("button", name="Use suggestion", exact=True).click()
+        expect(field("Product title")).to_have_value(title)
         field("Category").select_option(label="Adventure" if timed else "Attractions & landmarks")
-        field("Sub-category").select_option(label="Trekking & hiking" if timed else "Museums & galleries")
+        page.get_by_role("button", name="Trekking & hiking" if timed else "Museums & galleries", exact=True).click()
         for name, value in [("Country", "India"), ("State / region", "Kerala"), ("Destination city", "Munnar")]:
             field(name).fill(value)
             page.get_by_role("option", name=value, exact=True).click()
@@ -151,8 +154,10 @@ with sync_playwright() as playwright:
             field("Pickup areas").fill("Hotels in Munnar")
         else:
             field("Venue address").fill("Museum entrance, Munnar")
+            field("Venue latitude").fill("10.0939")
+            field("Venue longitude").fill("77.0604")
         page.get_by_role("button", name="Create rate plan").click()
-        amount = page.get_by_label(re.compile("^Adult (guest price|net rate)"))
+        amount = page.get_by_label(re.compile("^Adult (selling price|net rate)"))
         amount.fill("850")
         if page.get_by_label("Adult MRP").count():
             page.get_by_label("Adult MRP").fill("1200")
@@ -174,8 +179,8 @@ with sync_playwright() as playwright:
             field("Adult MRP").fill("1200")
             page.get_by_text("Offer higher commission", exact=True).click()
             field("Offered commission %").fill("15")
-            expect(page.locator(".vendor-price-summary")).to_contain_text("29% off")
-            expect(page.locator(".vendor-price-summary")).to_contain_text("Commission 15%")
+            expect(page.locator(".vendor-price-table")).to_contain_text("29% off")
+            expect(page.locator(".vendor-price-table")).to_contain_text("Commission 15%")
         if with_extras:
             page.get_by_text("Add-ons guests can buy", exact=True).click()
             page.get_by_role("button", name="Add an extra").click()
@@ -236,8 +241,11 @@ with sync_playwright() as playwright:
         for width in (1440, 768, 390):
             page.set_viewport_size({"width": width, "height": 920})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2"), f"Horizontal overflow at {width}px"
-        next_step()
+        page.get_by_role("button", name="Skip, use normal prices every day").click()
         step("Policies & submit")
+        page.get_by_role("button", name="Preview listing", exact=True).click()
+        expect(page.locator(".single-product-preview")).to_be_visible()
+        page.get_by_role("button", name="Hide preview", exact=True).click()
         field("Fulfilment mode").select_option("AUTO")
         field("Operations contact").fill("Demo operator")
         field("Operations phone").fill("+919000000001")
@@ -295,13 +303,20 @@ with sync_playwright() as playwright:
                 "travellerDetails": [{"travellerType":"ADULT","quantity":1,"fullName":"Test guest","age":30,"isLead":True}],
                 "bookingAnswers": {"lead_name":"Test guest","mobile":"+919000000001","pickup_hotel":"Main gate"}}
             normal = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request)
-            assert normal.ok and float(normal.json()["price"]["finalAmount"]) == 920
+            assert normal.ok and normal.json()["price"]["finalAmount"] == "892.00", normal.json()
+            vendor_quote = page.request.post(api + "/vendor/promotions/preview" + suffix, headers=vendor, data={
+                "ratePlanId": rate["id"], "serviceDate": day.isoformat(), "discountType": "PERCENT", "value": 10,
+                "stackWithPlatform": False, "travellerType": "ADULT", "partySize": 1})
+            assert vendor_quote.ok, vendor_quote.text()
+            assert vendor_quote.json()["discountedPrice"] == "828.00", vendor_quote.json()
+            assert vendor_quote.json()["commission"] == "124.00", vendor_quote.json()
+            assert vendor_quote.json()["vendorPayable"] == "704.00", vendor_quote.json()
             promotion = page.request.post(api + "/vendor/promotions" + suffix, headers=vendor, data={
                 "productIds":[product_id], "name":"QA discounted commission", "promotionType":"PERCENTAGE_OFF",
                 "discountPercent":10, "startsAt":day.isoformat(), "endsAt":day.isoformat()})
             assert promotion.ok, promotion.text()
             quote = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request).json()
-            assert quote["eligible"] and quote["price"]["finalAmount"] == "828.00", quote
+            assert quote["eligible"] and quote["price"]["finalAmount"] == "803.00", quote
             assert quote["price"]["ticketMrp"] == "1200.00"
             request.update({"customerName":"Test guest","expectedQuoteFingerprint":quote["quoteFingerprint"],
                 "expectedCancellationPolicyFingerprint":quote["cancellationPolicyFingerprint"],"expectedContextFingerprint":quote["contextFingerprint"],

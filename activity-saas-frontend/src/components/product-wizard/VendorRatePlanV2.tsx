@@ -89,6 +89,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     change(setter, value);
   }
   function generate() {
+    if (!Number.isInteger(slotLength) || slotLength < 1 || slotLength > 1440) return onError('Enter a slot length from 1 to 1440 whole minutes.');
     if (!start || !end || minutes(start) + slotLength > minutes(end)) return onError('The operating window must fit at least one full slot.');
     if (slots.length && !window.confirm('Replace the current slot rows?')) return;
     const generated: Slot[] = [];
@@ -199,17 +200,32 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       {bookingMode !== 'INSTANT' && <Field label="Confirmation deadline (hours)"><input type="number" min="1" max="24" value={sla / 60} onChange={event => change(setSla, Number(event.target.value) * 60)} /></Field>}
     </div>
     {basis === 'PER_PERSON' && <label className="wizard-check"><input type="checkbox" checked={different} onChange={event => change(setDifferent, event.target.checked)} /> Separate Indian, foreign and SAARC rates</label>}
-    {keys.map(key => <div key={key} className="experience-form-grid four">
-      <Field label={ticketName(key) + (net ? ' net rate' : ' guest price') + (different && key !== 'GROUP' ? ' · Indian' : '')}><input inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></Field>
-      {different && key !== 'GROUP' && (['foreign','saarc'] as const).map(band => <Field key={band} label={ticketName(key) + (band === 'saarc' ? ' · SAARC' : ' · Foreign')}><input inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></Field>)}
-      <Field label={ticketName(key) + ' MRP'} hint={net ? 'At least 105% of the highest net rate' : 'Optional. Maximum selling price.'}><input inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></Field>
-      {!net && Number(amounts[key]) > 0 && <div className="form-full vendor-price-summary">
-        {Number(mrps[key]) > Number(amounts[key]) && <span><del>{rupees(Number(mrps[key]))}</del> · {Math.round((1 - Number(amounts[key]) / Number(mrps[key])) * 100)}% off</span>}
-        <span>Commission {commissionPercent}% · {rupees(Math.round(Number(amounts[key]) * commissionPercent / 100))}</span>
-        <span>You receive <b>{rupees(Number(amounts[key]) - Math.round(Number(amounts[key]) * commissionPercent / 100))}</b>{different && key !== 'GROUP' ? ' · Indian rate' : ''}</span>
-      </div>}
-    </div>)}
-    {!net && agreement?.model === 'COMMISSIONABLE' && <details className="advanced-details"><summary>Offer higher commission</summary><div className="experience-form-grid three">
+    <div className="table-wrap vendor-price-table"><table>
+      <thead><tr><th scope="col">Ticket</th><th scope="col">MRP {net ? '' : '(optional)'}</th>
+        <th scope="col">{net ? 'Net rate' : 'Selling price'}{different && basis === 'PER_PERSON' ? ' · Indian' : ''}</th>
+        {different && basis === 'PER_PERSON' && <><th scope="col">Foreign</th><th scope="col">SAARC</th></>}
+        {!net && <><th scope="col">Discount</th><th scope="col">Commission {commissionPercent}%</th><th scope="col">You receive</th></>}
+      </tr></thead>
+      <tbody>{keys.map(key => {
+        const name = ticketName(key);
+        const differential = different && key !== 'GROUP';
+        const price = Number(amounts[key]);
+        const mrp = Number(mrps[key]);
+        const commission = Math.round(price * commissionPercent / 100);
+        return <tr key={key}>
+          <th scope="row">{name}</th>
+          <td><input aria-label={name + ' MRP'} inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></td>
+          <td><input aria-label={name + (net ? ' net rate' : ' selling price') + (differential ? ' · Indian' : '')} inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></td>
+          {differential && (['foreign', 'saarc'] as const).map(band => <td key={band}><input aria-label={name + (band === 'saarc' ? ' · SAARC' : ' · Foreign')} inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></td>)}
+          {!net && <><td>{price > 0 && mrp > price ? <><del>{rupees(mrp)}</del> · {Math.round((1 - price / mrp) * 100)}% off</> : '—'}</td>
+            <td>{price > 0 ? rupees(commission) : '—'}</td><td>{price > 0 ? <b>{rupees(price - commission)}</b> : '—'}</td></>}
+        </tr>;
+      })}</tbody>
+    </table></div>
+    <p className="experience-help">{net
+      ? 'MRP must be at least 105% of the highest net rate.'
+      : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price. Discount and commission use the Indian rate when visitor prices differ. Use Promotions for limited-time discounts.'}</p>
+    {!net && agreement?.model === 'COMMISSIONABLE' && <details className="advanced-details"><summary>Offer higher commission</summary><p className="experience-help">Eligible boosts can move this plan up in search and lower the agent’s buy price. Confirmed bookings keep their original commission.</p><div className="experience-form-grid three">
       <Field label="Offered commission %" hint="Optional. Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
       <Field label="Applies"><select value={boostPeriod} onChange={event => change(setBoostPeriod, event.target.value)}><option value="ALWAYS">Always</option><option value="DATES">Activity dates and weekdays</option></select></Field>
       {boostPeriod === 'DATES' && <><Field label="Boost starts"><input type="date" value={boostFrom} onChange={event => change(setBoostFrom, event.target.value)} /></Field><Field label="Boost ends"><input type="date" value={boostTo} onChange={event => change(setBoostTo, event.target.value)} /></Field>
@@ -225,9 +241,9 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     </div>
     <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => changeSchedule(setTimed, event.target.checked)} /> Use time slots</label>
     {timed && <><div className="inline-fields">
-      <Field label="Generate slots of"><select value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>{[15,30,45,60,90,120].map(value => <option key={value} value={value}>{value} minutes</option>)}</select></Field>
+      <Field label="Generate slots of"><input aria-label="Slot length in minutes" type="number" min="1" max="1440" step="1" value={slotLength || ""} onChange={event => setSlotLength(Number(event.target.value))} /></Field>
       <button type="button" className="btn" onClick={generate}>Generate slots</button>
-      <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
+      <button type="button" className="btn" disabled={slots.length >= 60 || slotLength < 1 || !Number.isInteger(slotLength)} onClick={() => {
         const lastEnd = slots.at(-1)?.endTime || start;
         if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
         changeSchedule(setSlots, [...slots, { ...defaultSlot, startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);

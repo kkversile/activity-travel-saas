@@ -165,24 +165,31 @@ export class CommercialCalculatorService {
       }
     }
     let comparisonMrp: Prisma.Decimal | undefined;
-    if (editorV2 && agreementCommission && ticketMrp) {
+    if (editorV2 && agreementCommission) {
+      const ticket = (type: string, price: Prisma.Decimal, quantity: number) => ({
+        price: price.times(quantity),
+        cap: D(ticketMrp?.[type] ?? price).times(quantity),
+        hasAdvertisedMrp: ticketMrp?.[type] != null,
+      });
       const tickets = unit === 'PER_PERSON'
-        ? travellers.map(item => ({ cap: ticketMrp[item.travellerType], price: D(priceFor(item.travellerType)), quantity: item.quantity }))
-        : [{ cap: ticketMrp.GROUP, price: D(version.supplierBaseAmount), quantity: input.units }];
-      if (tickets.some(ticket => ticket.cap != null)) {
-        const base = tickets.reduce((sum, ticket) => sum.plus(ticket.price.times(ticket.quantity)), D(0));
-        // Attribute the checkout price to each ticket before applying its individual ceiling.
-        const retained = tickets.reduce((sum, ticket) => {
-          const share = base.gt(0) ? agentFacingPreTax.times(ticket.price.times(ticket.quantity)).div(base) : D(0);
-          return sum.plus(ticket.cap == null ? share : Prisma.Decimal.min(share, D(ticket.cap).times(ticket.quantity)));
-        }, D(0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
-        if (retained.lt(agentFacingPreTax)) {
+        ? travellers.map(item => ticket(item.travellerType, D(priceFor(item.travellerType)), item.quantity))
+        : [ticket('GROUP', D(version.supplierBaseAmount), input.units)];
+      const base = tickets.reduce((sum, item) => sum.plus(item.price), D(0));
+      if (base.gt(0)) {
+        // Attribute markups to individual tickets so one ticket cannot use another ticket's MRP headroom.
+        const excess = tickets.reduce((sum, item) => {
+          const share = agentFacingPreTax.times(item.price).div(base);
+          return sum.plus(Prisma.Decimal.max(0, share.minus(item.cap)));
+        }, D(0));
+        if (excess.gt(0)) {
+          const retained = agentFacingPreTax.minus(excess).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
           agentMarkup = Prisma.Decimal.max(0, agentMarkup.minus(agentFacingPreTax.minus(retained)));
           agentFacingPreTax = retained;
           if (!['SUPPLIER_BASIS', 'VENDOR_PAYABLE', 'EXPLICIT_BASE'].includes(tax?.taxableBase)) taxableBase = retained;
         }
-        if (tickets.every(ticket => ticket.cap != null))
-          comparisonMrp = tickets.reduce((sum, ticket) => sum.plus(D(ticket.cap).times(ticket.quantity)), D(0));
+      }
+      if (tickets.length && tickets.every(item => item.hasAdvertisedMrp)) {
+        comparisonMrp = tickets.reduce((sum, item) => sum.plus(item.cap), D(0));
       }
     }
     const promotions = rules.filter((r) => r.rule.kind === 'PROMOTION');

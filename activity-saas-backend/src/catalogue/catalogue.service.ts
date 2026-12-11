@@ -1,3 +1,4 @@
+import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
@@ -6498,9 +6499,18 @@ export class CatalogueService {
     return this.getVariantBlueprint(user, id);
   }
 
+  private validateVariantVenue(sourcePayload: unknown, transfers: boolean | undefined) {
+    const logistics = (sourcePayload as { editorLogistics?: { v2?: boolean; pinRequired?: boolean; latitude?: string; longitude?: string } } | undefined)?.editorLogistics;
+    if (!transfers && logistics?.v2 === true && (logistics.pinRequired || logistics.latitude || logistics.longitude)
+      && !validMeetingPin(logistics.latitude, logistics.longitude)) {
+      throw new BadRequestException('Pin the exact venue on the map or enter valid coordinates.');
+    }
+  }
+
   async createVariant(user: AuthUser, productId: string, dto: VariantDto) {
     const product = await this.product(user, productId);
     const { sourcePayload, ...rest } = dto;
+    this.validateVariantVenue(sourcePayload, dto.pickupIncluded);
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const revision = await tx.productRevision.findFirst({
@@ -6575,6 +6585,7 @@ export class CatalogueService {
     if (!existing) throw new NotFoundException("Product variant not found");
     if (!Number.isInteger(dto.expectedVersion) || dto.expectedVersion < 1)
       throw new BadRequestException("expectedVersion is required");
+    this.validateVariantVenue(dto.sourcePayload ?? existing.sourcePayload, dto.pickupIncluded ?? existing.pickupIncluded);
     const attempted = dto as UpdateVariantDto & {
       variantCode?: string;
       status?: VariantStatus;

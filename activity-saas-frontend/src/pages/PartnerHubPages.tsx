@@ -108,7 +108,8 @@ export function PartnerBulkUploadPage({onEditRoute}: {onEditRoute?: (id:string)=
     {open && <Suspense fallback={<Loading />}><ProductImportModal allowRateUpdates onClose={() => setOpen(false)} onComplete={(id, count, status, failure, importType) => { setOpen(false); if (importType === 'RATES') { setNotice(status === 'PARTIAL' ? `Rate updates stopped at product ${failure}; ${count} product groups were updated. Upload only the remaining rows after resolving the issue.` : `Rate changes saved as drafts for ${count} product${count === 1 ? '' : 's'}.`); return; } if (!id) return; setNotice(status === 'PARTIAL' ? `Import stopped at product ${failure}; ${count} product drafts were saved. Save only the failed product rows into a new file before retrying.` : `Import created ${count} product draft${count === 1 ? '' : 's'}. Opening the first draft for review…`); if (onEditRoute) onEditRoute(id); else { window.history.pushState({}, '', vendorHref(`/vendor/products/${encodeURIComponent(id)}/edit`)); window.dispatchEvent(new PopStateEvent('popstate')); } }} /></Suspense>}</>;
 }
 
-type PromotionRate = { price: number; commission: number; from: string; to?: string | null; boost?: { percent: number; from?: string; to?: string; weekdays?: string[] } };
+type PromotionRate = { planId: string; travellerType: string; price: number; commission: number; from: string; to?: string | null; boost?: { percent: number; from?: string; to?: string; weekdays?: string[] } };
+type PromotionQuote = { standardPrice: string; discountedPrice: string; commission: string; vendorPayable: string; standardVendorPayable: string; currency: string; startTime?: string; promotionApplied: boolean };
 type Promotion = { id: string; name: string; productId: string; productName: string; promotionType: string; discountPercent: number; discountAmount?: number | null; conditionValue?: number | null; startsAt: string | null; endsAt: string | null; bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number | null; sales: number | null; active: boolean; draft?: boolean; impactTrackingAvailable?: boolean; fundingOwner?: string; validWeekdays?: string[]; stackWithPlatform?: boolean; maxDiscountedBookings?: number | null };
 export function PartnerPromotionsPage() {
   const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<ProductListingResponse['items']>([]); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
@@ -126,10 +127,12 @@ export function PartnerPromotionsPage() {
     const productId = selectedPreview?.id;
     let active = true;
     setPromotionRates([]);
-    if (productId) void api.request<{ options: { ratePlans: { versions: { status: string; supplierModel: string; supplierCommissionPercent?: string; effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string; travellerPrices: { travellerType: string; amount: string }[]; sourcePayload?: { commissionBoost?: PromotionRate['boost'] } }[] }[] }[] }>(
+    if (productId) void api.request<{ options: { ratePlans: { id: string; versions: { status: string; supplierModel: string; supplierCommissionPercent?: string; effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string; travellerPrices: { travellerType: string; amount: string }[]; sourcePayload?: { commissionBoost?: PromotionRate['boost'] } }[] }[] }[] }>(
       '/products/' + productId + '/prices-availability').then(data => {
       if (active) setPromotionRates(data.options.flatMap(option => option.ratePlans.flatMap(plan => plan.versions.filter(version =>
         version.status === 'ACTIVE' && version.supplierModel === 'COMMISSIONABLE' && version.supplierCommissionPercent != null).map(version => ({
+        planId: plan.id,
+        travellerType: (version.travellerPrices.find(row => row.travellerType === 'ADULT') || version.travellerPrices[0])?.travellerType || 'ADULT',
         price: Number(version.pricingUnit === 'PER_PERSON' ? (version.travellerPrices.find(row => row.travellerType === 'ADULT') || version.travellerPrices[0])?.amount : version.supplierBaseAmount),
         commission: Number(version.supplierCommissionPercent), from: version.effectiveFrom.slice(0, 10), to: version.effectiveTo?.slice(0, 10),
         boost: version.sourcePayload?.commissionBoost,
@@ -137,13 +140,46 @@ export function PartnerPromotionsPage() {
     }).catch(() => { if (active) setPromotionRates([]); });
     return () => { active = false; };
   }, [selectedPreview?.id]);
-  const previewDate = form.startsAt || new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date());
+  const today = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date());
+  let previewDate = form.startsAt || today;
+  const weekday = (date: string) => ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][new Date(date + 'T00:00:00Z').getUTCDay()];
+  if (form.validWeekdays.length) {
+    const next = new Date(previewDate + 'T00:00:00Z');
+    for (let offset = 0; offset < 7 && !form.validWeekdays.includes(weekday(previewDate)); offset++) {
+      next.setUTCDate(next.getUTCDate() + 1);
+      previewDate = next.toISOString().slice(0, 10);
+    }
+  }
+  const hasPreviewDate = !form.endsAt || previewDate <= form.endsAt;
   const rate = promotionRates.filter(row => row.from <= previewDate && (!row.to || row.to > previewDate)).sort((a, b) => a.price - b.price)[0];
   const boost = rate?.boost;
-  const day = ['SUN','MON','TUE','WED','THU','FRI','SAT'][new Date(previewDate + 'T00:00:00Z').getUTCDay()];
+  const day = weekday(previewDate);
   const previewCommission = rate ? boost && boost.percent > rate.commission && (!boost.from || !!boost.to && boost.from <= previewDate && previewDate <= boost.to && boost.weekdays?.includes(day)) ? boost.percent : rate.commission : null;
-  const currentPrice = rate?.price ?? (selectedPreview?.startingPrice == null ? null : Number(selectedPreview.startingPrice));
-  const promoPrice = currentPrice == null ? null : Math.max(0, currentPrice - (form.promotionType === 'FLAT_OFF' ? Number(form.discountAmount || 0) : currentPrice * Number(form.discountPercent || 0) / 100));
+  const discountType = form.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT';
+  const discountValue = Number(discountType === 'FIXED' ? form.discountAmount : form.discountPercent);
+  const partySize = form.promotionType === 'GROUP_DISCOUNT' ? Number(form.conditionValue) : 1;
+  const previewInput = rate && hasPreviewDate && Number.isFinite(discountValue) && discountValue > 0
+    && (discountType !== 'PERCENT' || discountValue <= 100) && Number.isInteger(partySize) && partySize >= 1 && partySize <= 99
+    ? JSON.stringify({ ratePlanId: rate.planId, travellerType: rate.travellerType, serviceDate: previewDate,
+      discountType, value: discountValue, partySize, stackWithPlatform: form.stackWithPlatform })
+    : '';
+  const [quoteResult, setQuoteResult] = useState<{ input: string; quote?: PromotionQuote }>();
+  useEffect(() => {
+    if (!previewInput) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      void api.request<PromotionQuote>('/vendor/promotions/preview', { method: 'POST', body: previewInput })
+        .then(quote => { if (current) setQuoteResult({ input: previewInput, quote }); })
+        .catch(() => { if (current) setQuoteResult({ input: previewInput }); });
+    }, 220);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [previewInput]);
+  const quote = quoteResult?.input === previewInput ? quoteResult?.quote : undefined;
+  const quotePending = Boolean(previewInput && quoteResult?.input !== previewInput);
+  const currentPrice = quote ? Number(quote.standardPrice) : rate?.price ?? (selectedPreview?.startingPrice == null ? null : Number(selectedPreview.startingPrice));
+  const promoPrice = quote ? Number(quote.discountedPrice) : currentPrice == null || !hasPreviewDate || !Number.isFinite(discountValue) ? null : Math.max(0, Math.round(
+    (currentPrice - (discountType === 'FIXED' ? discountValue : currentPrice * discountValue / 100)) * 100
+  ) / 100);
   function promotionPayload(draft: boolean) { return { ...form, discountPercent: form.promotionType === 'FLAT_OFF' ? 0 : Number(form.discountPercent), discountAmount: form.promotionType === 'FLAT_OFF' ? Number(form.discountAmount) : undefined, conditionValue: needsCondition ? Number(form.conditionValue) : undefined, maxDiscountedBookings: form.maxDiscountedBookings ? Number(form.maxDiscountedBookings) : undefined, bookingStartsAt: form.bookingStartsAt || undefined, bookingEndsAt: form.bookingEndsAt || undefined, draft }; }
   async function persistPromotion(draft: boolean) { setBusy(true); setError(''); try { const payload = promotionPayload(draft); if (editingDraftId) await api.request(`/vendor/promotions/${editingDraftId}`, { method: 'PATCH', body: JSON.stringify(payload) }); else await api.request('/vendor/promotions', { method: 'POST', body: JSON.stringify(payload) }); setEditingDraftId(''); setForm({ name: '', productIds: [], promotionType: 'PERCENTAGE_OFF', discountPercent: '10', discountAmount: '', conditionValue: '', startsAt: '', endsAt: '', bookingStartsAt: '', bookingEndsAt: '', validWeekdays: [], maxDiscountedBookings: '', stackWithPlatform: false }); setWeekdayPreset('ALL'); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } }
   async function savePromotion(event: React.FormEvent) { event.preventDefault(); await persistPromotion(false); }
@@ -171,9 +207,18 @@ export function PartnerPromotionsPage() {
       <div className="partner-promotion-submit"><button type="button" className="btn" disabled={busy || !form.productIds.length || !weekdaysValid} onClick={() => void persistPromotion(true)}>Save as draft</button><button type="submit" className="btn primary" disabled={busy || !form.productIds.length || !weekdaysValid}>{busy ? 'Saving…' : editingDraftId ? 'Publish promotion' : 'Create promotion'}</button>{editingDraftId && <button type="button" className="btn" onClick={() => { setEditingDraftId(''); setForm({ name: '', productIds: [], promotionType: 'PERCENTAGE_OFF', discountPercent: '10', discountAmount: '', conditionValue: '', startsAt: '', endsAt: '', bookingStartsAt: '', bookingEndsAt: '', validWeekdays: [], maxDiscountedBookings: '', stackWithPlatform: false }); }}>Cancel edit</button>}</div>
     </form></Panel>
       <div className="partner-dashboard-grid"><Panel title="Impact on the selected product"><div className="partner-promotion-preview"><b>{selectedPreview?.experienceName || 'Select a product to preview'}</b><div><span>Current price</span><strong>{currentPrice == null ? '—' : money(currentPrice)}</strong></div><div><span>Guest pays with promotion</span><strong>{promoPrice == null ? '—' : money(promoPrice)}</strong></div>
-      {previewCommission !== null && promoPrice !== null && currentPrice !== null && <><div><span>Voya commission · {previewCommission}%</span><strong>{money(Math.round(promoPrice * previewCommission / 100))}</strong></div>
-      <div><span>You receive</span><strong>{money(promoPrice - Math.round(promoPrice * previewCommission / 100))}</strong></div>
-      <p className="muted">Example for one eligible ticket or group at the standard rate on {shortDate(previewDate)}. Without the promotion you receive {money(currentPrice - Math.round(currentPrice * previewCommission / 100))}.</p></>}</div></Panel><Panel title="How customers see it"><div className="partner-promotion-preview"><b>{selectedPreview?.experienceName || 'Your activity listing'}</b><Badge value={form.name.trim() ? form.name.trim().toUpperCase().replaceAll(' ', '_') : 'PROMOTION'} /><p className="muted">The discount applies to the selected product dates and follows its current ticket rates.</p></div></Panel></div>
+      {quote && <><div><span>Voya commission</span><strong>{money(quote.commission, quote.currency)}</strong></div>
+        <div><span>You receive</span><strong>{money(quote.vendorPayable, quote.currency)}</strong></div>
+        <p className="muted">Sample checkout for {partySize} {partySize === 1 ? 'guest' : 'guests'} on {shortDate(previewDate)}{quote.startTime ? ' at ' + quote.startTime : ''}. Without this promotion you receive {money(quote.standardVendorPayable, quote.currency)}.</p>
+        {!quote.promotionApplied && <p role="status">A platform offer applies to this checkout. Enable stacking to include this promotion.</p>}
+      </>}
+      {!quote && !quotePending && previewCommission !== null && promoPrice !== null && currentPrice !== null && <>
+        <div><span>Estimated Voya commission · {previewCommission}%</span><strong>{money(Math.round(promoPrice * previewCommission / 100))}</strong></div>
+        <div><span>Estimated payout</span><strong>{money(promoPrice - Math.round(promoPrice * previewCommission / 100))}</strong></div>
+      </>}
+      {quotePending && <p role="status">Calculating checkout preview…</p>}
+      {selectedPreview && <p className="muted">You fund the discount. It also applies to eligible travel-agent quotes.</p>}
+      {!hasPreviewDate && <p role="status">No selected weekday falls within the activity date range.</p>}</div></Panel><Panel title="How customers see it"><div className="partner-promotion-preview"><b>{selectedPreview?.experienceName || 'Your activity listing'}</b><Badge value={form.name.trim() ? form.name.trim().toUpperCase().replaceAll(' ', '_') : 'PROMOTION'} /><p className="muted">The discount applies to the selected product dates and follows its current ticket rates.</p></div></Panel></div>
     </div>
   </>;
 }

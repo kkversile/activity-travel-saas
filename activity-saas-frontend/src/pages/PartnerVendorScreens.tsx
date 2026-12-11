@@ -147,7 +147,7 @@ export function PartnerHelpPage({ canViewAgreement, readOnly }: { canViewAgreeme
       <Panel title="Quick answers">
         <details className="partner-help-answer"><summary>When do I get paid?</summary><p>Check the next settlement date and payout status in <a href={base + '/vendor/payouts'}>Payments</a>.</p></details>
         <details className="partner-help-answer"><summary>Where do I see QC feedback?</summary><p>Open a product marked Needs changes in <a href={base + '/vendor/products'}>Products</a> to see the reviewer’s notes.</p></details>
-        <details className="partner-help-answer"><summary>Can I change prices for one day?</summary><p>Choose the product, rate plan and date in <a href={base + '/vendor/availability'}>Availability</a>. Edit the selected slot’s price or capacity.</p></details>
+        <details className="partner-help-answer"><summary>Can I change prices for one day?</summary><p>Choose the product, rate plan and date in <a href={base + '/vendor/availability'}>Availability</a>. Edit the selected slot’s price or capacity. To apply peak prices to several dates, use Rates &amp; availability in the product editor.</p></details>
         <details className="partner-help-answer"><summary>A guest didn’t turn up. What do I do?</summary><p>Open the reservation in <a href={base + '/vendor/bookings'}>Bookings</a> and record a no-show when that action is available.</p></details>
       </Panel>
       <Panel title="Your supply manager">

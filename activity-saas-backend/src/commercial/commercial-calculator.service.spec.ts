@@ -51,6 +51,24 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
     expect(result.agent?.markup).toBe('80.00');
   });
 
+  it('uses the selected visitor selling price as a commission ticket cap when MRP is blank', () => {
+    const commissioned = version({
+      supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '10',
+      sourcePayload: { editorV2: true, agreementPricing: true,
+        visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '150', saarc: '125' }] },
+    });
+    const agent = { rule: { kind: 'AGENT_COMMERCIAL', versions: [{ id: 'agent-v1' }] },
+      config: { model: 'NET_PLUS_MARKUP', markupAmount: '200' } };
+    const result = calculator.calculate(input({
+      visitorCategory: 'FOREIGN', visitorEligibilityVerified: true,
+      travellers: [{ travellerType: 'ADULT', quantity: 1 }],
+    }), commissioned, [voya(), tax(), agent]);
+    expect(result.finalAmount).toBe('150.00');
+    expect(result.supplier?.vendorPayable).toBe('135.00');
+    expect(result.agent?.markup).toBe('0.00');
+    expect(result.calculationOutputs).not.toHaveProperty('ticketMrp');
+  });
+
   it('recalculates commission on the supplier-funded discount and retains the comparison price', () => {
     const commissioned = version({
       supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '15',

@@ -7,12 +7,13 @@ import { PermissionsGuard } from '../common/permissions.guard';
 import { Permissions } from '../common/permissions.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { Roles } from '../common/roles.decorator';
-import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiSaveDraftDto, ActivityAiValidateDto } from './activity-ai.dto';
+import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiRewriteDto, ActivityAiSaveDraftDto, ActivityAiValidateDto } from './activity-ai.dto';
 import { ActivityAiService } from './activity-ai.service';
 @Controller('activity-ai') @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard) @Roles(UserRole.VENDOR) @Permissions('product.edit')
 export class ActivityAiController {
   constructor(private readonly service: ActivityAiService) {}
   @Post('generate') generate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiGenerateDto) { return this.service.generate(user, dto); }
+  @Post('rewrite') rewrite(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiRewriteDto) { return this.service.rewrite(user, dto); }
   @Post('validate') validate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiValidateDto) { return this.service.validate(user, dto); }
   @Post('prepare-import') prepare(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiPrepareImportDto) { return this.service.prepare(user, dto); }
   @Post('review') review(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiReviewDto) { return this.service.review(user, dto); }

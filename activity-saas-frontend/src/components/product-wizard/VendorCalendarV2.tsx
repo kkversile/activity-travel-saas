@@ -11,12 +11,13 @@ type Session = {
 };
 type Version = { effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
   travellerPrices: { travellerType: string; amount: string }[] };
-type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[] };
+type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[]; effectiveFrom?: string; effectiveTo?: string | null };
 type Draft = { prices?: Record<string, string>; capacity?: string; open?: boolean };
 type Edit = { date: string; slot?: string; prices?: Record<string, string>; pricePatch?: Record<string, string | null>; capacity?: number | null; closed?: boolean };
 
 const iso = (day: Date) => day.toISOString().slice(0, 10);
 const dateOnly = (value: string) => value.slice(0, 10);
+const inclusiveEnd = (value: string) => iso(new Date(Date.parse(dateOnly(value)) - 86400000));
 const dayName = (value: string) => new Intl.DateTimeFormat('en-IN', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(value + 'T00:00:00Z'));
 const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
 const ticketTitle = (key: string) => key[0] + key.slice(1).toLowerCase();
@@ -130,6 +131,7 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
       <div className="inline-fields"><button type="button" className="btn small" disabled={saving} aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
         <button type="button" className="btn small" disabled={saving} aria-label="Next month" onClick={() => changeMonth(1)}>›</button></div>
     </div>
+    {calendar?.effectiveFrom && <p className="muted">Selling from {dayName(dateOnly(calendar.effectiveFrom))}{calendar.effectiveTo && ' through ' + dayName(inclusiveEnd(calendar.effectiveTo))}.</p>}
     {calendar?.operatingDays?.length ? <p className="muted">Valid on {calendar.operatingDays.map(day => day.charAt(0) + day.slice(1).toLowerCase()).join(', ')}. Blackouts are marked on the calendar.</p> : null}
     {error && <ErrorBox error={error} />}
     {!calendar && !error && <Loading text="Loading selling calendar…" />}

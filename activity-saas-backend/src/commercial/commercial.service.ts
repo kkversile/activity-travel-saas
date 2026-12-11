@@ -3,7 +3,7 @@ import { availableProductAddOns, resolveProductAddOns } from '../common/product-
 import type { BookingAddOn } from '../common/add-on-selections.dto';
 import { applyDateRateTerms } from './rate-plan-calendar-pricing';
 import { openDatedValidity } from "../bookings/open-dated";
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, Prisma, TenantKind } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
@@ -12,7 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AgentGroupMemberDto, CreateAgentGroupDto, CreateCommercialRuleDto, CreateCommercialRuleVersionDto, CreateCommercialRuleWithVersionDto, CreateCommercialVersionDto, QuoteDto, UpdateCommercialVersionDto } from './commercial.dto';
+import { AgentGroupMemberDto, CreateAgentGroupDto, CreateCommercialRuleDto, CreateCommercialRuleVersionDto, CreateCommercialRuleWithVersionDto, CreateCommercialVersionDto, QuoteDto, UpdateCommercialVersionDto, VendorPromotionPreviewDto } from './commercial.dto';
 import { getQaOnlyEligibilityOverride } from '../qa/qa-only-eligibility';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 import { validateRuleConfig } from './commercial-validation';
@@ -253,7 +253,7 @@ export class CommercialService {
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData) {
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData, promotionPreview?: VendorPromotionPreviewDto | null) {
     const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
       where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
     }));
@@ -286,7 +286,12 @@ export class CommercialService {
       rules.push({ rule: { id: `qa-only-voya-revenue:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.VOYA_REVENUE, scopeType: CommercialScopeType.RATE_PLAN, versions: [qaVersion] }, config: { model: 'MARKUP_PERCENT', percent: String(qaOverride.voyaRevenuePercent) } });
       rules.push({ rule: { id: `qa-only-agent-commercial:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.AGENT_COMMERCIAL, scopeType: CommercialScopeType.AGENT, versions: [qaVersion] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: String(qaOverride.agentMarkupAmount) } });
     }
-    await this.appendVendorPromotion(rules, plan.variant.productId, input, client, read);
+    if (promotionPreview === undefined) {
+      await this.appendVendorPromotion(rules, plan.variant.productId, input, client, read);
+    } else if (promotionPreview && (promotionPreview.stackWithPlatform || !rules.some(item => item.rule.kind === 'PROMOTION'))) {
+      this.addVendorPromotionRule(rules, { id: 'preview', startsAt: input.serviceDate, endsAt: input.serviceDate },
+        promotionPreview.discountType, promotionPreview.value);
+    }
     const revision = (input.includeProductAddOns || input.addOns?.length) && plan.variant.product.currentRevisionId
       ? await client.productRevision.findUnique({ where: { id: plan.variant.product.currentRevisionId }, select: { sourcePayload: true } }) : null;
     const availableAddOns = availableProductAddOns(revision?.sourcePayload);
@@ -372,8 +377,41 @@ export class CommercialService {
     }
     const value = promotion.promotionType === 'FLAT_OFF' ? Number(promotion.discountAmount || 0) : Number(promotion.discountPercent || 0);
     if (!(value > 0)) return;
-    const config = { discountType: promotion.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT', value: String(value), funder: 'SUPPLIER', applicationStage: 'POST_TAX', vendorPromotionId: promotion.id, vendorPromotionName: promotion.name };
-    rules.push({ rule: { id: `vendor-promotion:${promotion.id}`, kind: 'PROMOTION', scopeType: 'PRODUCT', versions: [{ id: `vendor-promotion:${promotion.id}`, priority: 0, stackingMode: 'STACK', effectiveFrom: promotion.startsAt, effectiveTo: promotion.endsAt }] }, config });
+    this.addVendorPromotionRule(rules, promotion, promotion.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT', value);
+  }
+
+  private addVendorPromotionRule(rules: Array<{ rule: any; config: any }>, promotion: { id: string; name?: string; startsAt: Date; endsAt: Date }, discountType: 'FIXED' | 'PERCENT', value: number) {
+    const id = 'vendor-promotion:' + promotion.id;
+    rules.push({
+      rule: { id, kind: 'PROMOTION', scopeType: 'PRODUCT', versions: [{ id, priority: 0, stackingMode: 'STACK', effectiveFrom: promotion.startsAt, effectiveTo: promotion.endsAt }] },
+      config: { discountType, value: String(value), funder: 'SUPPLIER', applicationStage: 'POST_TAX', vendorPromotionId: promotion.id, vendorPromotionName: promotion.name },
+    });
+  }
+
+  async previewVendorPromotion(user: AuthUser, dto: VendorPromotionPreviewDto) {
+    if (dto.discountType === 'PERCENT' && dto.value > 100) throw new BadRequestException('Enter a discount up to 100%.');
+    const plan = await this.ownedRatePlan(user, dto.ratePlanId);
+    const serviceDate = new Date(dto.serviceDate);
+    const session = await this.prisma.serviceSession.findFirst({
+      where: { serviceDate, status: 'OPEN', archivedAt: null, scheduleTemplate: { archivedAt: null, ratePlanMappings: { some: { ratePlanId: plan.id, active: true } } } },
+      orderBy: [{ localStartTime: 'asc' }, { id: 'asc' }],
+    });
+    const input = {
+      ratePlanId: plan.id, serviceDate, units: 1, travellers: [{ travellerType: dto.travellerType, quantity: dto.partySize }],
+      channel: 'VOYA_WEB', agentFacingRequired: false, openDated: false,
+      ...(session ? { activityStartsAt: session.startsAt, slotCode: session.sessionKey, scheduleTemplateId: session.scheduleTemplateId } : {}),
+    };
+    const [standard, discounted] = await Promise.all([
+      this.evaluateInternal(input, this.prisma, loadQuoteData, null),
+      this.evaluateInternal(input, this.prisma, loadQuoteData, dto),
+    ]);
+    if (!standard.ready || !discounted.ready || !standard.supplier || !discounted.supplier) {
+      throw new BadRequestException('A checkout price is unavailable for this date and ticket selection.');
+    }
+    return { standardPrice: standard.finalAmount, discountedPrice: discounted.finalAmount, commission: discounted.supplier.commission,
+      vendorPayable: discounted.supplier.vendorPayable, standardVendorPayable: standard.supplier.vendorPayable,
+      currency: discounted.currency, startTime: session?.localStartTime,
+      promotionApplied: discounted.appliedRules.some(rule => rule.ruleId === 'vendor-promotion:preview') };
   }
 
   projectForAgent(result: any) {
