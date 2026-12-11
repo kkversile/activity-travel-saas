@@ -113,7 +113,7 @@ async function main() {
     const agent = (await call(null, '/auth/login', { email: 'agent@voya.demo', password: process.env.DEMO_PASSWORD })).accessToken;
     const request = { ratePlanId: first.ratePlanId, sessionId: first.sessionId, travellers: [{ travellerType: 'ADULT', quantity: 1 }],
       travellerDetails: [{ travellerType: 'ADULT', quantity: 1, fullName: 'QA guest', age: 30, isLead: true, phone: '+919000000001' }],
-      pickupOption: 'STANDARD' };
+      pickupDetails: { address: 'QA hotel', landmark: 'Gate', phone: '+919000000001', postalCode: '685612' } };
     const quote = await call(agent, '/agent/bookings/preview', request);
     assert(quote.eligible, JSON.stringify(quote));
     assert.equal(quote.price.finalAmount, '1003.00');
@@ -121,7 +121,6 @@ async function main() {
     const second = await call(agent, '/agent/bookings', { ...request, customerName: 'QA guest',
       expectedQuoteFingerprint: quote.quoteFingerprint, expectedCancellationPolicyFingerprint: quote.cancellationPolicyFingerprint,
       expectedContextFingerprint: quote.contextFingerprint, cancellationPolicyAcknowledged: true, priceChangeAcknowledged: true,
-      pickupDetails: { address: 'QA hotel', landmark: 'Gate', phone: '+919000000001' },
     }, { key: randomUUID() });
     const economics = await db.bookingEconomicsSnapshot.findUniqueOrThrow({ where: { bookingId: second.id } });
     assert(economics.vendorPayable.eq(first.economicsSnapshot.vendorPayable));

@@ -88,7 +88,7 @@ async function website(token, tenantId) {
   assert.equal((await api(publicRoute)).products[0].id, product.id);
   await api(publicRoute + '/products/' + randomUUID() + '/departures?date=2026-12-15', { status: 404 });
   const route = publicRoute + '/products/' + product.id;
-  const dates = await db.serviceSession.findMany({ where: { serviceDate: { gte: new Date(Date.now() + 86400_000) },
+  const dates = await db.serviceSession.findMany({ where: { serviceDate: { gte: new Date(Date.now() + 2 * 86400_000) },
     status: 'OPEN', scheduleTemplate: { variant: { productId: product.id } } },
     distinct: ['serviceDate'], orderBy: { serviceDate: 'asc' }, take: 15, select: { serviceDate: true } });
   let options, day;
@@ -101,7 +101,7 @@ async function website(token, tenantId) {
   const slot = options[0];
   const selection = { ratePlanId: slot.ratePlanId, sessionId: slot.id,
     travellers: [{ travellerType: 'ADULT', quantity: 1, fullName: 'QA Website Guest', age: 34, isLead: true }],
-    guestRestrictionsAcknowledged: true, pickupDetails: { address: 'QA Hotel', landmark: 'Gate', phone: '+919000000001' } };
+    guestRestrictionsAcknowledged: true, pickupDetails: { address: 'QA Hotel', landmark: 'Gate', phone: '+919000000001', postalCode: '685612' } };
   const revenue = await loginStaff('REVENUE');
   const internal = { ratePlanId: slot.ratePlanId, serviceDate: day, units: 1, travellers: [{ travellerType: 'ADULT', quantity: 1 }] };
   const boosted = await api('/admin/commercial/quote', { token: revenue, body: { ...internal, channel: 'VOYA_AGENT' } });
@@ -111,6 +111,17 @@ async function website(token, tenantId) {
   assert.equal(retail.agentBoostDiscount, '0.00');
   console.log('A dated boost lowers the agent quote while preserving the effective vendor payout across channel quotes.');
   const baseline = await api(route + '/quote', { body: selection });
+  if (baseline.pickup?.pricedByPostalCode) {
+    assert.equal(baseline.pickupOption, 'STANDARD');
+    assert.equal(baseline.pickupFee, undefined);
+    const distant = await api(route + '/quote', { body: { ...selection, pickupOption: 'STANDARD', pickupDetails: { ...selection.pickupDetails, postalCode: '685561' } } });
+    assert.equal(distant.pickupOption, 'DISTANT');
+    assert.equal(distant.pickupFee, '180.00');
+    assert.equal(distant.amount, baseline.amount + 18000);
+    assert.equal(distant.ticketAmount, baseline.ticketAmount);
+    const unavailable = await api(route + '/quote', { body: { ...selection, pickupDetails: { ...selection.pickupDetails, postalCode: '689999' } } });
+    assert.match(unavailable.pickupIssue, /Pickup is unavailable/);
+  }
   const benchmark = await installBenchmark(product.id, slot.ratePlanId, tenantId, day);
   const blocked = await api('/vendor/website/publish', { token, body: {
     ...draft, tagline: 'This conflicting revision must not go live', version: published.version,
@@ -130,9 +141,11 @@ async function website(token, tenantId) {
   await db.distributionChannel.update({ where: { id: benchmark }, data: { active: false } });
   await api('/vendor/website/publish', { token, body: { ...draft, version: published.version } });
   console.log('Publishing listed the conflicting rate, kept the live snapshot, allowed drafts and succeeded after the channel rate was disabled.');
+  const standardQuote = await api(route + '/quote', { body: selection });
+  assert.equal(standardQuote.amount, baseline.amount);
+  assert.notEqual(standardQuote.context, compared.context);
+  if (baseline.pickup?.pricedByPostalCode) selection.pickupDetails.postalCode = '685561';
   const quoted = await api(route + '/quote', { body: selection });
-  assert.equal(quoted.amount, baseline.amount);
-  assert.notEqual(quoted.context, compared.context);
   console.log('Storefront observes comparable channel prices and refreshes the checkout quote when they change.');
   assert(quoted.amount > 0);
   const answer = question => question.type === 'NUMBER' ? 42 : question.type === 'BOOLEAN' ? true :
@@ -141,6 +154,13 @@ async function website(token, tenantId) {
   selection.travellers[0].answers = Object.fromEntries(quoted.questions.filter(item => item.appliesPerTraveller).map(item => [item.code, answer(item)]));
   const checkout = { ...selection, customerName: 'QA Website Guest', customerEmail: 'qa-growth@example.invalid',
     expectedContext: quoted.context, acceptPolicy: true, attempt: randomUUID() };
+  if (baseline.pickup?.pricedByPostalCode) {
+    assert.equal(quoted.amount, standardQuote.amount + 18000);
+    await api(route + '/checkout', { body: { ...checkout, expectedContext: standardQuote.context }, status: 409 });
+    const outsideZone = { ...checkout.pickupDetails, postalCode: '689999' };
+    const blockedQuote = await api(route + '/quote', { body: { ...selection, pickupDetails: outsideZone } });
+    await api(route + '/checkout', { body: { ...checkout, pickupDetails: outsideZone, expectedContext: blockedQuote.context }, status: 400 });
+  }
   const order = await api(route + '/checkout', { body: checkout });
   const replay = await api(route + '/checkout', { body: checkout });
   assert.equal(order.id, replay.id);
@@ -155,8 +175,15 @@ async function website(token, tenantId) {
   const replayHook = gateway.gateway.webhookUrl.replace('http://127.0.0.1:3311/voya-new/api', '');
   await api(replayHook, { headers: { 'X-Razorpay-Signature': captured.webhookSignature }, body: captured.webhook });
   const savedOrder = await db.vendorWebsiteOrder.findUniqueOrThrow({ where: { id: order.id },
-    include: { booking: { include: { economicsSnapshot: true, inventoryAllocations: true, fulfilment: true, financialEvents: true } } } });
+    include: { booking: { include: { economicsSnapshot: true, operationalSnapshot: true, inventoryAllocations: true, fulfilment: true, financialEvents: true } } } });
   assert.equal(savedOrder.booking.channel, 'VENDOR_WEBSITE');
+  if (baseline.pickup?.pricedByPostalCode) {
+    const snapshot = savedOrder.booking.operationalSnapshot;
+    assert.equal(snapshot.pickupSnapshot.supplied.postalCode, '685561');
+    assert.equal(snapshot.pickupSnapshot.supplied.option, 'DISTANT');
+    assert.deepEqual(snapshot.addOns.filter(row => row.id === 'distant-pickup').map(row => row.amount), ['180.00']);
+    console.log('The website matched the address PIN, stopped a stale or unserved quote, and saved one distant pickup fee on capture.');
+  }
   assert.equal(savedOrder.booking.inventoryAllocations.length, 1);
   assert.equal(savedOrder.booking.financialEvents.length, 0);
   assert.equal(savedOrder.booking.economicsSnapshot.voyaRevenue.toNumber(), 0);

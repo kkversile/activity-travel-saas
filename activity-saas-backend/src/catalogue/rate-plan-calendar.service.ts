@@ -128,7 +128,7 @@ export class RatePlanCalendarService {
               const cap = payload.ticketMrp?.[type];
               if (cap) {
                 const visitor = payload.visitorPrices?.find(item => item.travellerType === type);
-                if (minimumMrpForOverride(amount, version.supplierModel, visitor).greaterThan(cap)) throw new BadRequestException('The price override must fit within the ticket MRP.');
+                if (minimumMrpForOverride(amount, visitor).greaterThan(cap)) throw new BadRequestException('The price override must fit within the ticket MRP.');
               }
             }
           }

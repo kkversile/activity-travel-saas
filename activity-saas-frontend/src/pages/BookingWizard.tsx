@@ -33,7 +33,12 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
-  const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '' });
+  const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
+  const updatePickup = (field: keyof typeof pickup, value: string) => {
+    setPickup(current => ({ ...current, [field]: value }));
+    setPreview(null);
+    setPolicyAccepted(false);
+  };
   const [guestRestrictionsAcknowledged, setGuestRestrictionsAcknowledged] = useState(false);
   const requirements = product.guestEligibility || preview?.guestEligibility;
   const key = useMemo(() => createAttemptId(), []); const questions: Question[] = checkoutOptions.questions || product.bookingQuestions || product.questions || [];
@@ -63,12 +68,13 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
     </Field>)}</div>
 
   </Panel>}{checkoutOptions.requiresPickup && <Panel title="Pickup details">
-    {checkoutOptions.pickup && <PickupAreaChoice offer={checkoutOptions.pickup} currency={offer.price?.currency} option={pickupOption}
+    {checkoutOptions.pickup && <PickupAreaChoice offer={checkoutOptions.pickup} currency={offer.price?.currency} option={pickupOption} postalCode={pickup.postalCode}
+      onPostalCodeChange={postalCode => updatePickup('postalCode', postalCode)}
       onChange={option => { setPickupOption(option); setPreview(null); setPolicyAccepted(false); }} />}
     <div className="form-grid three">
-    <Field label="Pickup address *"><input value={pickup.address} onChange={event => setPickup({ ...pickup, address: event.target.value })} /></Field>
-    <Field label="Pickup landmark *"><input value={pickup.landmark} onChange={event => setPickup({ ...pickup, landmark: event.target.value })} /></Field>
-    <Field label="Pickup phone *"><input type="tel" value={pickup.phone} onChange={event => setPickup({ ...pickup, phone: event.target.value })} /></Field>
+    <Field label="Pickup address *"><input value={pickup.address} onChange={event => updatePickup('address', event.target.value)} /></Field>
+    <Field label="Pickup landmark *"><input value={pickup.landmark} onChange={event => updatePickup('landmark', event.target.value)} /></Field>
+    <Field label="Pickup phone *"><input type="tel" value={pickup.phone} onChange={event => updatePickup('phone', event.target.value)} /></Field>
   </div></Panel>}<Panel title="Traveller details"><div className="listing-list">{details.map((detail, index) => <div className="rate-card" key={`${detail.travellerType}-${index}`}><b>{detail.travellerType} {index + 1} {detail.isLead ? '· Lead' : ''}</b><div className="form-grid four"><Field label="Full name"><input required={namesRequired} value={detail.fullName} onChange={(e) => setDetail(index, 'fullName', e.target.value)} /></Field><Field label="Age"><input type="number" min="0" value={detail.age} onChange={(e) => setDetail(index, 'age', e.target.value)} /></Field>{(requirements?.weightMin != null || requirements?.weightMax != null || questions.some(question => question.code === 'guest_weight_kg')) && <Field label="Weight (kg)"><input type="number" min="0.1" step="any" value={detail.weightKg} onChange={e => setDetail(index, 'weightKg', e.target.value)} /></Field>}
     {requirements?.heightMin != null && <Field label="Height (cm)"><input type="number" min="1" step="any" value={detail.heightCm} onChange={e => setDetail(index, 'heightCm', e.target.value)} /></Field>}
     {requirements?.swimming && <label className="acknowledgement"><input type="checkbox" checked={detail.canSwim} onChange={e => setDetail(index, 'canSwim', e.target.checked)} /> This guest can swim</label>}

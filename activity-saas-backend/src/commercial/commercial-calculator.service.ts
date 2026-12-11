@@ -255,7 +255,9 @@ export class CommercialCalculatorService {
       agentFacingPreTax = agentFacingPreTax.minus(agentBoostDiscount);
       voyaRevenue = voyaRevenue.minus(agentBoostDiscount);
     }
-    if (editorV2 && finalAmount.lessThan(vendorPayable.times(1.05).toDecimalPlaces(2, Prisma.Decimal.ROUND_UP))) add('SELLING_PRICE_FLOOR');
+    const minimumSellingPrice = version?.supplierModel === 'NET_RATE'
+      ? vendorPayable : vendorPayable.times(1.05).toDecimalPlaces(2, Prisma.Decimal.ROUND_UP);
+    if (editorV2 && finalAmount.lessThan(minimumSellingPrice)) add('SELLING_PRICE_FLOOR');
     const ticketAmount = finalAmount;
     const addOnLines = (input.pricedAddOns || []).map(item => {
       const gross = D(item.price).times(item.quantity);

@@ -7,6 +7,22 @@ const input = (overrides: any = {}) => ({ ratePlanId: 'rp', serviceDate: new Dat
 
 describe('CommercialCalculatorService Phase 3.1 correctness', () => {
   const calculator = new CommercialCalculatorService();
+  it('accepts net-rate MRP equality and keeps the vendor payable whole when capping markup', () => {
+    const terms = version({ sourcePayload: { editorV2: true, ticketMrp: { ADULT: '100' } } });
+    const rules = [voya({ model: 'MARKUP_FIXED', fixedAmount: '20' }), tax()];
+    const webInput = input({ agentFacingRequired: false, channel: 'VOYA_WEB' });
+    const quote = calculator.calculate(webInput, terms, rules);
+    expect(quote.ready).toBe(true);
+    expect(quote.finalAmount).toBe('200.00');
+    expect(quote.supplier?.vendorPayable).toBe('200.00');
+    expect(quote.voya?.revenue).toBe('0.00');
+    const belowNet = calculator.calculate(webInput, {
+      ...terms, sourcePayload: { ...terms.sourcePayload, ticketMrp: { ADULT: '99.99' } },
+    }, rules);
+    expect(belowNet.ready).toBe(false);
+    expect(belowNet.reasonCodes).toContain('SELLING_PRICE_FLOOR');
+  });
+
   it('calculates per-person net basis', () => expect(calculator.calculate(input(), version(), []).supplier).toMatchObject({ grossBasis: '200.00', vendorPayable: '200.00' }));
   it('uses the configured visitor category price and requires configured verification', () => {
     const configured = version({ travellerPrices: [{ travellerType: 'ADULT', amount: '100' }], sourcePayload: { visitorPrices: [{ travellerType: 'ADULT', indian: '80', foreign: '150' }], visitorEligibilityBasis: 'RESIDENCY', visitorVerificationMode: 'DOCUMENT_AT_BOOKING' } });

@@ -30,7 +30,9 @@ def authenticator_code(key):
 
 timed = os.getenv("VOYA_NEW_V2_TIMED") == "true"
 verify_agreement = os.getenv("VOYA_NEW_VERIFY_AGREEMENT") == "true"
-assert not verify_agreement or base.startswith("http://127.0.0.1:")
+verify_net_floor = os.getenv("VOYA_NEW_VERIFY_NET_FLOOR") == "true"
+assert not (verify_agreement or verify_net_floor) or base.startswith("http://127.0.0.1:")
+assert not (verify_net_floor and (timed or verify_agreement))
 title = f"QA Munnar museum visit {'with transfers ' if timed else ''}{int(time.time())}"
 india = timezone(timedelta(hours=5, minutes=30))
 day = (datetime.now(india) + timedelta(days=3)).date()
@@ -114,7 +116,7 @@ with sync_playwright() as playwright:
         page.get_by_role("button", name="Continue to product details").click()
         nav = page.get_by_role("navigation", name="Experience setup steps")
         def step(label):
-            expect(nav.locator("[aria-current=step]")).to_contain_text(label)
+            expect(nav.locator("[aria-current=step]")).to_contain_text(label, timeout=20000)
             print("Verified " + label, flush=True)
         def field(label):
             return page.get_by_label(re.compile("^" + re.escape(label))).first
@@ -124,10 +126,13 @@ with sync_playwright() as playwright:
         step("Basics")
         expect(page.get_by_role("button", name="Classic editor")).to_be_attached()
         expect(page.locator(".single-product-preview")).to_have_count(0)
-        field("Product title").fill(title.replace("museum", " museum"))
-        page.get_by_role("button", name="Improve title with AI").click()
-        page.get_by_role("button", name="Use suggestion", exact=True).click()
-        expect(field("Product title")).to_have_value(title)
+        if verify_net_floor or os.getenv("VOYA_NEW_SKIP_AI") == "true":
+            field("Product title").fill(title)
+        else:
+            field("Product title").fill(title.replace("museum", " museum"))
+            page.get_by_role("button", name="Improve title with AI").click()
+            page.get_by_role("button", name="Use suggestion", exact=True).click()
+            expect(field("Product title")).to_have_value(title)
         field("Category").select_option(label="Adventure" if timed else "Attractions & landmarks")
         page.get_by_role("button", name="Trekking & hiking" if timed else "Museums & galleries", exact=True).click()
         for name, value in [("Country", "India"), ("State / region", "Kerala"), ("Destination city", "Munnar")]:
@@ -152,6 +157,8 @@ with sync_playwright() as playwright:
             page.get_by_role("checkbox", name=re.compile("Transfers included")).check()
             field("Transfer type").select_option("Shared")
             field("Pickup areas").fill("Hotels in Munnar")
+            field("Standard pickup PIN codes").fill("685612")
+            field("Distant pickup PIN codes").fill("685561")
             field("Distant pickup fee").fill("180")
         else:
             field("Venue address").fill("Museum entrance, Munnar")
@@ -173,6 +180,12 @@ with sync_playwright() as playwright:
         else:
             expect(page.get_by_label("Use time slots")).not_to_be_checked()
             field("Spots per day").fill("12")
+        if verify_net_floor:
+            expect(page.get_by_text("Net rates and public MRP")).to_be_visible()
+            field("Adult MRP").fill("849.99")
+            page.get_by_role("button", name="Save rate and schedule").click()
+            expect(page.get_by_text("MRP must be at least the highest net rate for each ticket.", exact=True).first).to_be_visible()
+            field("Adult MRP").fill("850")
         if verify_agreement:
             field("Adult MRP").fill("800")
             page.get_by_role("button", name="Save rate and schedule").click()
@@ -197,14 +210,15 @@ with sync_playwright() as playwright:
         date_button.click()
         slot_label = "09:00–10:00" if timed else "Day"
         page.get_by_role("table").get_by_label("Spots · " + slot_label, exact=True).fill("9")
-        page.get_by_role("table").get_by_label("Adult price · " + slot_label, exact=True).fill("920")
+        day_price = "850" if verify_net_floor else "920"
+        page.get_by_role("table").get_by_label("Adult price · " + slot_label, exact=True).fill(day_price)
         if timed:
             page.get_by_role("table").get_by_label("Adult price · 10:00–11:00", exact=True).fill("980")
             page.get_by_role("table").get_by_label("Open · 10:00–11:00", exact=True).uncheck()
         page.get_by_role("button", name="Apply to selected dates").click()
         expect(page.get_by_text("Calendar overrides saved.")).to_be_visible()
         expect(date_button).to_contain_text("9 spots")
-        expect(date_button).to_contain_text("920")
+        expect(date_button).to_contain_text(day_price)
         if timed:
             expect(page.get_by_role("table").get_by_label("Adult price · 10:00–11:00", exact=True)).to_have_value("980")
             expect(page.get_by_role("table").get_by_label("Open · 10:00–11:00", exact=True)).not_to_be_checked()
@@ -284,7 +298,7 @@ with sync_playwright() as playwright:
         response = page.request.get(base + "/api/products/" + product_id, headers=vendor)
         assert response.ok and response.json()["status"] == "LIVE"
         print("Verified QC checklist and published product " + product_id, flush=True)
-        if verify_agreement:
+        if verify_agreement or verify_net_floor:
             api = base + "/api"
             activated = admin_page.request.post(api + "/admin/distribution/products/" + product_id + "/activate-agent", headers=admin, data={})
             assert activated.ok, activated.text()
@@ -304,15 +318,31 @@ with sync_playwright() as playwright:
             listing = buyer.request.post(api + "/marketplace/products/" + product_id + "/view", headers=agent, data=ctx)
             assert listing.ok, listing.text()
             offer = next(row for variant in listing.json()["variants"] for row in variant["offers"] if row["sessionId"] and row.get("localStartTime") == session.get("localStartTime"))
-            assert offer["price"]["ticketMrp"] == "1200.00", offer["price"]
             request = {"ratePlanId": rate["id"], "sessionId": offer["sessionId"], "travellers": ctx["travellers"],
                 "travellerDetails": [{"travellerType":"ADULT","quantity":1,"fullName":"Test guest","age":30,"isLead":True,"phone":"+919000000001"}],
                 "bookingAnswers": {}}
+            if verify_net_floor:
+                result = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request)
+                assert result.ok, result.text()
+                quote = result.json()
+                assert quote["eligible"] and quote["price"]["finalAmount"] == "850.00", quote
+                booking = {**request, "customerName": "Test guest", "expectedQuoteFingerprint": quote["quoteFingerprint"],
+                    "expectedCancellationPolicyFingerprint": quote["cancellationPolicyFingerprint"],
+                    "expectedContextFingerprint": quote["contextFingerprint"], "cancellationPolicyAcknowledged": True}
+                booked = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key": str(uuid.uuid4())}, data=booking)
+                assert booked.ok and float(booked.json()["amount"]) == 850, booked.text()
+                print("Verified net-rate equality at save, calendar override, QC, quote and booking. An MRP below net is rejected.", flush=True)
+            else:
+                assert offer["price"]["ticketMrp"] == "1200.00", offer["price"]
+        if verify_agreement:
             if timed:
                 request["pickupDetails"] = {"address":"QA hotel","landmark":"Gate","phone":"+919000000001"}
                 unselected = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request).json()
-                assert not unselected["eligible"] and unselected["pickup"]["distantFee"] == "180.00", unselected
-                request["pickupOption"] = "STANDARD"
+                assert not unselected["eligible"] and unselected["pickup"]["pricedByPostalCode"], unselected
+                request["pickupDetails"]["postalCode"] = "689999"
+                unavailable = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request).json()
+                assert not unavailable["eligible"] and any("Pickup is unavailable" in gate["message"] for gate in unavailable["gates"]), unavailable
+                request["pickupDetails"]["postalCode"] = "685612"
             normal = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request)
             assert normal.ok and normal.json()["price"]["finalAmount"] == "892.00", normal.json()
             vendor_quote = page.request.post(api + "/vendor/promotions/preview" + suffix, headers=vendor, data={
@@ -333,15 +363,14 @@ with sync_playwright() as playwright:
             request.update({"customerName":"Test guest","expectedQuoteFingerprint":quote["quoteFingerprint"],
                 "expectedCancellationPolicyFingerprint":quote["cancellationPolicyFingerprint"],"expectedContextFingerprint":quote["contextFingerprint"],
                 "cancellationPolicyAcknowledged":True,"priceChangeAcknowledged":True})
-            if quote["requiresPickup"]:
-                request["pickupDetails"] = {"address":"QA hotel","landmark":"Gate","phone":"+919000000001"}
             booked = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
             assert booked.ok, booked.text()
             if os.getenv("VOYA_NEW_VERIFY_BOOKING"):
                 Path(os.environ["VOYA_NEW_VERIFY_BOOKING"]).write_text(booked.json()["id"], encoding="utf-8")
             print("Verified MRP rejection, customer comparison price, discounted quote and booking", flush=True)
             if timed:
-                request["pickupOption"] = "DISTANT"
+                request["pickupDetails"]["postalCode"] = "685561"
+                request["pickupOption"] = "STANDARD"
                 stale = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
                 assert stale.status == 409 and stale.json()["code"] == "PRICE_CHANGED", stale.text()
                 preview_keys = ("ratePlanId", "sessionId", "travellers", "travellerDetails", "bookingAnswers", "pickupDetails", "pickupOption")
@@ -360,8 +389,9 @@ with sync_playwright() as playwright:
                 distant_booking = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
                 assert distant_booking.ok, distant_booking.text()
                 assert distant_booking.json()["snapshot"]["addOns"][0]["amount"] == "180.00", distant_booking.json()
-                assert distant_booking.json()["snapshot"]["pickupSnapshot"]["supplied"]["option"] == "DISTANT"
-                print("Verified pickup choice, stale-price rejection, phone validation, and fee on the confirmed agent booking", flush=True)
+                supplied = distant_booking.json()["snapshot"]["pickupSnapshot"]["supplied"]
+                assert supplied["option"] == "DISTANT" and supplied["postalCode"] == "685561", supplied
+                print("Verified address-based matching, unavailable PINs, stale-price rejection, and the booked agent pickup fee", flush=True)
             page.goto(base + "/vendor/agreement")
             expect(page.get_by_role("heading", name="Agreement", exact=True)).to_be_visible()
             expect(page.get_by_role("heading", name="Where your products are sold")).to_be_visible()

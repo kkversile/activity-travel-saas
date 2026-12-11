@@ -126,9 +126,9 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       onError('Enter a valid amount for every ticket, including the selected visitor bands and MRP when required.');
       return false;
     }
-    if (!net && keys.some(key => mrps[key] && (!money.test(mrps[key]) || Number(mrps[key]) <= 0 ||
-      Number(mrps[key]) < Math.max(Number(amounts[key]), Number(different ? visitorPrices[key]?.foreign || 0 : 0), Number(different ? visitorPrices[key]?.saarc || 0 : 0))))) {
-      onError('Selling price cannot exceed the ticket MRP, including visitor prices.');
+    if (keys.some(key => (net || mrps[key]) && (!money.test(mrps[key]) || Number(mrps[key]) <= 0 ||
+      Number(mrps[key]) < Math.max(Number(amounts[key]), Number(different && key !== 'GROUP' ? visitorPrices[key]?.foreign || 0 : 0), Number(different && key !== 'GROUP' ? visitorPrices[key]?.saarc || 0 : 0))))) {
+      onError(net ? 'MRP must be at least the highest net rate for each ticket.' : 'Selling price cannot exceed the ticket MRP, including visitor prices.');
       return false;
     }
     const commissionBoost = !net && boost !== '' ? { percent: Number(boost),
@@ -223,7 +223,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       })}</tbody>
     </table></div>
     <p className="experience-help">{net
-      ? 'MRP must be at least 105% of the highest net rate.'
+      ? 'MRP must be at least the highest net rate for each ticket.'
       : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price. Discount and commission use the Indian rate when visitor prices differ. Use Promotions for limited-time discounts.'}</p>
     {!net && agreement?.model === 'COMMISSIONABLE' && <details className="advanced-details"><summary>Offer higher commission</summary><p className="experience-help">Eligible boosts can move this plan up in search and lower the agent’s buy price. Confirmed bookings keep their original commission.</p><div className="experience-form-grid three">
       <Field label="Offered commission %" hint="Optional. Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>

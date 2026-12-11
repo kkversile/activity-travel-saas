@@ -1,5 +1,5 @@
 import { vendorGuestQuestions } from '../common/guest-question-presets';
-import { distantPickupFeePattern } from '../common/pickup-options';
+import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
 import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { normalizeProductAddOns } from '../common/product-add-ons';
@@ -5799,7 +5799,7 @@ export class CatalogueService {
                 const cap = caps[price.travellerType];
                 const bands = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === price.travellerType);
                 const maxNet = Math.max(Number(price.amount), Number(bands?.indian || 0), Number(bands?.foreign || 0), Number(bands?.saarc || 0));
-                if (data.supplierModel === 'NET_RATE' && (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet).times(1.05)))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least 105% of its highest net rate.`);
+                if (data.supplierModel === 'NET_RATE' && (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet)))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least its highest net rate.`);
                 if (data.supplierModel === 'COMMISSIONABLE' && cap != null && (Number(cap) <= 0 || Number(cap) < maxNet)) throw new BadRequestException(`Selling price for ${price.travellerType.toLowerCase()} cannot exceed MRP.`);
               }
             }
@@ -5822,7 +5822,7 @@ export class CatalogueService {
                 for (const [ticket, amount] of Object.entries(row.prices as Record<string, string>)) {
                   const cap = data.sourcePayload.ticketMrp[ticket];
                   const visitor = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === ticket);
-                  if (cap != null && minimumMrpForOverride(amount, data.supplierModel, visitor).greaterThan(cap)) {
+                  if (cap != null && minimumMrpForOverride(amount, visitor).greaterThan(cap)) {
                     const date = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(row.serviceDate);
                     const slot = row.slotKey === '*' || row.slotKey === 'DATE' ? 'all day' : row.slotKey;
                     throw new ConflictException({
@@ -6508,11 +6508,18 @@ export class CatalogueService {
     return this.getVariantBlueprint(user, id);
   }
 
-  private validateVariantLogistics(sourcePayload: unknown, transfers: boolean | undefined) {
+  private validateVariantLogistics(sourcePayload: unknown, transfers: boolean | undefined, requireZones = false) {
     const logistics = (sourcePayload as { editorLogistics?: { v2?: boolean; pinRequired?: boolean; latitude?: string; longitude?: string; farPickupFee?: string } } | undefined)?.editorLogistics;
     const fee = logistics?.farPickupFee;
     if (transfers && logistics?.v2 === true && fee != null && fee !== '' && (typeof fee !== 'string' || !distantPickupFeePattern.test(fee))) {
       throw new BadRequestException('Enter a distant pickup fee with up to two decimal places.');
+    }
+    if (transfers && logistics?.v2 === true) {
+      const zones = pickupLogistics(sourcePayload)?.pickupPostalZones;
+      if (requireZones || zones !== undefined) {
+        const issue = pickupZoneError(zones ?? { standard: '', distant: '' }, Number(fee) > 0);
+        if (issue) throw new BadRequestException(issue);
+      }
     }
     if (!transfers && logistics?.v2 === true && (logistics.pinRequired || logistics.latitude || logistics.longitude)
       && !validMeetingPin(logistics.latitude, logistics.longitude)) {
@@ -6523,7 +6530,7 @@ export class CatalogueService {
   async createVariant(user: AuthUser, productId: string, dto: VariantDto) {
     const product = await this.product(user, productId);
     const { sourcePayload, ...rest } = dto;
-    this.validateVariantLogistics(sourcePayload, dto.pickupIncluded);
+    this.validateVariantLogistics(sourcePayload, dto.pickupIncluded, true);
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const revision = await tx.productRevision.findFirst({
@@ -6598,7 +6605,8 @@ export class CatalogueService {
     if (!existing) throw new NotFoundException("Product variant not found");
     if (!Number.isInteger(dto.expectedVersion) || dto.expectedVersion < 1)
       throw new BadRequestException("expectedVersion is required");
-    this.validateVariantLogistics(dto.sourcePayload ?? existing.sourcePayload, dto.pickupIncluded ?? existing.pickupIncluded);
+    this.validateVariantLogistics(dto.sourcePayload ?? existing.sourcePayload, dto.pickupIncluded ?? existing.pickupIncluded,
+      !existing.pickupIncluded || Boolean(pickupLogistics(existing.sourcePayload)?.pickupPostalZones));
     const attempted = dto as UpdateVariantDto & {
       variantCode?: string;
       status?: VariantStatus;

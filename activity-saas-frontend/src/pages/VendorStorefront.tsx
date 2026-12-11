@@ -8,7 +8,7 @@ type Product = { id: string; name: string; city?: string; summary?: string; imag
 type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
 type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[] };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
-type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
+type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupPostalCode?: string; pickupIssue?: string; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
   guestEligibility?: { minAge?: number; maxAge?: number; healthRestrictions?: string[] };
   guestIssues?: { code: string; message: string }[]; addOns: { id: string; name: string; price: string; maxQuantity?: number }[] };
 type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: number }[]; finalRefundPct?: number;
@@ -84,7 +84,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   const [quote, setQuote] = useState<Quote>();
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
-  const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '' });
+  const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
   const [addOns, setAddOns] = useState<Record<string, number>>({});
   const [accepted, setAccepted] = useState(false);
   const [restrictions, setRestrictions] = useState(false);
@@ -125,7 +125,13 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   const weightRequired = Boolean(quote?.questions.some(question => question.code === 'guest_weight_kg' && question.required));
   const ageRequired = Boolean(quote?.questions.some(question => question.code === 'guest_age' && question.required));
   const customQuestions = quote?.questions.filter(question => !['traveller_name', 'guest_age', 'guest_weight_kg', 'mobile'].includes(question.code)) || [];
-  const hasCurrentPickupPrice = !quote?.pickup?.distantFee || Boolean(pickupOption && quote.pickupOption === pickupOption);
+  const hasCurrentPickupPrice = quote?.pickup?.pricedByPostalCode
+    ? Boolean(quote.pickupPostalCode && quote.pickupPostalCode === pickup.postalCode)
+    : !quote?.pickup?.distantFee || Boolean(pickupOption && quote.pickupOption === pickupOption);
+  const updatePickup = (field: keyof typeof pickup, value: string) => {
+    setPickup(current => ({ ...current, [field]: value }));
+    setAccepted(false);
+  };
   const selection = () => ({
     ratePlanId: slot!.ratePlanId, sessionId: slot!.id, ...(slot?.unit === 'UNIT' && { units }),
     travellers: guests.map((item, index) => ({ travellerType: item.travellerType, quantity: 1, fullName: item.fullName,
@@ -149,9 +155,14 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     if (!slot || busy) return;
     setError(''); setBusy(true);
     try {
-      if (!quote || !accepted) { await fetchQuote(); return; }
+      if (!quote || !accepted || !hasCurrentPickupPrice) {
+        const current = await fetchQuote();
+        if (current.pickupIssue && (pickup.postalCode || quote?.requiresPickup)) setError(current.pickupIssue);
+        return;
+      }
       const current = await fetchQuote();
       if (current.context !== quote.context) { setAccepted(false); setError('The price or terms changed. Review the new quote.'); return; }
+      if (current.pickupIssue) { setError(current.pickupIssue); return; }
       if (current.guestIssues?.length) { setError(current.guestIssues[0].message); return; }
       const Provider = await loadRazorpay();
       const saved = await request<Order>(path + '/checkout', { ...selection(), customerName: guests[0].fullName, customerEmail: email,
@@ -236,7 +247,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
       {loadingSlots && <p role="status">Loading departures…</p>}
       {day && !loadingSlots && !slots.length && <p>No departures for this date.</p>}
       {slots.length > 0 && <label>Departure<select required value={slotIndex} onChange={event => {
-        setSlotIndex(event.target.value); setQuote(undefined); setPickupOption(''); setPickup({ address: '', landmark: '', phone: '' }); setAccepted(false); setAddOns({}); setAnswers({});
+        setSlotIndex(event.target.value); setQuote(undefined); setPickupOption(''); setPickup({ address: '', landmark: '', phone: '', postalCode: '' }); setAccepted(false); setAddOns({}); setAnswers({});
         setGuests(event.target.value === '' ? [] : [guest(slots[Number(event.target.value)].travellers[0] || 'ADULT')]);
       }}><option value="">Choose a departure</option>{slots.map((item, index) => <option key={item.id + item.ratePlanId} value={index}>{item.time || 'All day'} · {item.title}</option>)}</select></label>}
       {slot && <>
@@ -259,10 +270,11 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
         <button type="button" disabled={guests.length >= 24} onClick={() => { setGuests(items => [...items, guest(slot.travellers[0] || 'ADULT')]); setAccepted(false); }}>Add guest</button>
         <label>Email<input type="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} /></label>
         {quote?.requiresPickup && <fieldset><legend>Pickup details</legend>
-          {quote.pickup && <PickupAreaChoice offer={quote.pickup} currency={quote.currency} option={pickupOption}
+          {quote.pickup && <PickupAreaChoice offer={quote.pickup} currency={quote.currency} option={pickupOption} postalCode={pickup.postalCode}
+            onPostalCodeChange={postalCode => updatePickup('postalCode', postalCode)}
             onChange={option => { setPickupOption(option); setAccepted(false); }} />}
           {(['address', 'landmark', 'phone'] as const).map(field =>
-          <label key={field}>Pickup {field}<input required value={pickup[field]} onChange={event => setPickup({ ...pickup, [field]: event.target.value })} /></label>)}</fieldset>}
+          <label key={field}>Pickup {field}<input required value={pickup[field]} onChange={event => updatePickup(field, event.target.value)} /></label>)}</fieldset>}
         {customQuestions.filter(question => !question.appliesPerTraveller).map(question => <QuestionField key={question.code}
           question={question} value={answers[question.code]} onChange={value => setAnswers({ ...answers, [question.code]: value })} />)}
         {quote?.addOns.map(item => <label key={item.id}>{item.name} · {money(Number(item.price), 'INR')}<input type="number" min={0} max={item.maxQuantity || 24}
@@ -276,7 +288,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
           {quote.policy.map((policy, index) => <PolicyText policy={policy} key={index} />)}
           <label className="storefront-check"><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />I accept the cancellation policy</label>
         </div>}
-        <button type="submit" disabled={busy}>{busy ? 'Checking…' : quote && accepted ? 'Pay with Razorpay' : 'Review price and policy'}</button>
+        <button type="submit" disabled={busy}>{busy ? 'Checking…' : quote && accepted && hasCurrentPickupPrice ? 'Pay with Razorpay' : 'Review price and policy'}</button>
       </>}
     </>}
   </form>;

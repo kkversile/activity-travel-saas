@@ -1,4 +1,4 @@
-import { distantPickupFeePattern } from '../../../../activity-saas-backend/src/common/pickup-options';
+import { distantPickupFeePattern, pickupZoneError, type PickupPostalZones } from '../../../../activity-saas-backend/src/common/pickup-options';
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
 import { durationLabel, durationUnits } from "./duration";
@@ -48,10 +48,11 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     { name: 'Senior', ageFrom: '60', ageTo: '', needsAdult: false, countsCapacity: true },
   ];
   const savedTicketTypes = infantsExcluded ? form.ticketTypes.filter(ticket => ticket.name.trim().toUpperCase() !== 'INFANT') : form.ticketTypes;
-  const logistics = (form.sourcePayload.editorLogistics || {}) as { venue?: string; latitude?: string; longitude?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string; pinRequired?: boolean };
+  const logistics = (form.sourcePayload.editorLogistics || {}) as { venue?: string; latitude?: string; longitude?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string; pickupPostalZones?: PickupPostalZones; pinRequired?: boolean };
   const changeLogistics = (changes: Partial<typeof logistics>) => setForm(old => ({
     ...old, sourcePayload: { ...old.sourcePayload, editorLogistics: { ...(old.sourcePayload.editorLogistics as typeof logistics), ...changes } },
   }));
+  const pickupPostalZones = logistics.pickupPostalZones ?? { standard: '', distant: '' };
   const [cutoffUnit, setCutoffUnit] = useState<'MINUTES' | 'HOURS' | 'DAYS'>('HOURS');
   const cutoffFactor = { MINUTES: 1 / 60, HOURS: 1, DAYS: 24 }[cutoffUnit];
   const [durationUnit, setDurationUnit] = useState<keyof typeof durationUnits>("Minutes");
@@ -98,6 +99,10 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     if (editorV2 && !form.pickupIncluded && (pinRequired || logistics.latitude || logistics.longitude)
       && !validMeetingPin(logistics.latitude, logistics.longitude)) return onError('Pin the exact venue on the map or enter valid coordinates.');
     if (editorV2 && logistics.farPickupFee && !distantPickupFeePattern.test(logistics.farPickupFee)) return onError('Enter a valid pickup fee.');
+    if (editorV2 && form.pickupIncluded) {
+      const issue = pickupZoneError(pickupPostalZones, Number(logistics.farPickupFee) > 0);
+      if (issue) return onError(issue);
+    }
     setBusy(true);
     let persistedVariantId = editing;
     try {
@@ -145,7 +150,9 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
           {form.pickupIncluded ? <><Field label="Transfer type *"><select value={form.pickupType} onChange={event => update('pickupType', event.target.value)}><option value="">Select</option><option>Shared</option><option>Private</option></select></Field>
             <Field label="Pickup areas *" hint="List the areas included in the standard price. Guests use this to choose their pickup area."><input value={form.pickupInput} onChange={event => update('pickupInput', event.target.value)} /></Field>
             <Field label="Pickup window"><input value={form.pickupTimings} onChange={event => update('pickupTimings', event.target.value)} /></Field>
-            <Field label="Distant pickup fee" hint="Charged once per booking for pickup outside the listed standard areas. Leave blank or enter 0 for no fee."><input inputMode="decimal" value={logistics.farPickupFee || ''} onChange={event => changeLogistics({ farPickupFee: event.target.value })} /></Field>
+            <Field label="Standard pickup PIN codes *" hint="Addresses with these six-digit PIN codes have no extra pickup fee. Separate codes with commas."><input value={pickupPostalZones.standard} maxLength={2000} onChange={event => changeLogistics({ pickupPostalZones: { ...pickupPostalZones, standard: event.target.value } })} placeholder="685612, 685565" /></Field>
+            <Field label="Distant pickup PIN codes" hint="Addresses with these PIN codes use the distant fee. Other PIN codes are outside the pickup area."><input value={pickupPostalZones.distant} maxLength={2000} onChange={event => changeLogistics({ pickupPostalZones: { ...pickupPostalZones, distant: event.target.value } })} placeholder="685561" /></Field>
+            <Field label="Distant pickup fee" hint="Charged once per booking for addresses with a distant pickup PIN code. Leave blank or enter 0 for no fee."><input inputMode="decimal" value={logistics.farPickupFee || ''} onChange={event => changeLogistics({ farPickupFee: event.target.value })} /></Field>
             <label className="wizard-check"><input type="checkbox" checked={form.dropoffIncluded} onChange={event => update('dropoffIncluded', event.target.checked)} /> Return drop-off</label>
             {form.dropoffIncluded && <Field label="Drop-off window"><input value={form.dropoffTimings} onChange={event => update('dropoffTimings', event.target.value)} /></Field>}</> :
             <><Field label="Venue address *"><input value={logistics.venue || ''} onChange={event => changeLogistics({ venue: event.target.value, latitude: '', longitude: '' })} /></Field>
