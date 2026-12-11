@@ -3,12 +3,14 @@ import json
 import os
 import re
 from pathlib import Path
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 base = "http://127.0.0.1:3311/voya-new"
 fixture = "http://127.0.0.1:4767"
 qa = json.loads(Path(os.environ["VOYA_GROWTH_QA_RESULT"]).read_text(encoding="utf-8"))
+run_id = uuid4().hex[:8]
 
 def layout(page, width, height):
     page.set_viewport_size({"width": width, "height": height})
@@ -79,18 +81,21 @@ with sync_playwright() as chromium:
     expect(vendor.get_by_text("POSTED", exact=True).first).to_be_visible()
     vendor.get_by_role("button", name="New post draft").click()
     dialog = vendor.get_by_role("dialog", name="Edit post draft")
-    dialog.get_by_label("Caption").fill("QA browser draft")
+    caption = "QA browser draft " + run_id
+    dialog.get_by_label("Caption").fill(caption)
     dialog.get_by_role("button", name="Save draft").click()
-    expect(vendor.get_by_text("QA browser draft", exact=True)).to_be_visible()
+    expect(dialog).to_be_hidden()
+    expect(vendor.get_by_text(caption, exact=True)).to_be_visible()
     layout(vendor, 390, 844)
 
     vendor.goto(base + "/vendor/help")
     expect(vendor.get_by_role("heading", name="Help & support", exact=True)).to_be_visible(timeout=15000)
     vendor.get_by_label("Booking ID (optional)").fill(qa["bookingCode"])
-    vendor.get_by_label("Subject", exact=True).fill("QA browser request")
+    subject = "QA browser request " + run_id
+    vendor.get_by_label("Subject", exact=True).fill(subject)
     vendor.get_by_label("What do you need?").fill("Please review the QA website booking.")
     vendor.get_by_role("button", name="Send request").click()
-    expect(vendor.get_by_role("heading", name="QA browser request")).to_be_visible()
+    expect(vendor.get_by_role("heading", name=subject, exact=True)).to_be_visible()
     vendor.get_by_label("Reply", exact=True).fill("Additional browser verification.")
     vendor.get_by_role("button", name="Send reply").click()
     expect(vendor.get_by_text("Additional browser verification.", exact=True)).to_be_visible()
