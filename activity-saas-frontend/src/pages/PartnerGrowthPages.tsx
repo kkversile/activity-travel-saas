@@ -12,7 +12,8 @@ type Website = {
   gateway: { mode: 'TEST' | 'LIVE'; webhookUrl?: string } | null; livePaymentsEnabled: boolean;
   products: { id: string; name: string }[];
   orders: { id: string; amount: number; currency: string; status: string; createdAt: string;
-    booking?: { bookingCode: string; status: string } | null; providerPaymentId?: string }[];
+    booking?: { bookingCode: string; status: string; cancellation?: { financialState: string; refundEntitlement: string } | null } | null;
+    providerPaymentId?: string }[];
 };
 const gatewayForm = { keyId: '', secret: '', webhookSecret: '' };
 const path = '/vendor/website';
@@ -153,7 +154,8 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
         {editable && <Panel title="Website payment history">
           {!site.orders.length ? <p className="empty">No confirmed payments yet.</p> :
             <ul className="support-messages">{site.orders.map(item => <li key={item.id}><b>{item.booking?.bookingCode ?? item.providerPaymentId}</b>
-              <p>{money(item.amount / 100, item.currency)} · <Badge value={item.status} /></p></li>)}</ul>}
+              <p>{money(item.amount / 100, item.currency)} · <Badge value={item.booking?.status || item.status} /></p>
+              {item.booking?.cancellation && <small>Refund {money(Number(item.booking.cancellation.refundEntitlement), item.currency)} · <Badge value={item.booking.cancellation.financialState} /></small>}</li>)}</ul>}
         </Panel>}
       </div>
     </div>

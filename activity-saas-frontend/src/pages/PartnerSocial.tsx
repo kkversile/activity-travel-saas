@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
+import PartnerSocialAutopilot from './PartnerSocialAutopilot';
 import type { WorkspaceProps } from './PartnerGrowthPages';
 
 const path = '/vendor/social';
 const names = { FACEBOOK: 'Facebook Page', INSTAGRAM: 'Instagram', GOOGLE_BUSINESS: 'Google Business Profile', YOUTUBE: 'YouTube' };
 type Provider = keyof typeof names;
 type Account = { id: string; name: string; provider: Provider };
-type Post = { id: string; caption: string; mediaUrl: string | null; scheduledAt: string | null; canceledAt: string | null;
+type Post = { id: string; caption: string; mediaUrl: string | null; scheduledAt: string | null; canceledAt: string | null; plannedAt?: string | null;
   deliveries: { id: string; status: string; lastError?: string; externalId?: string; connection: Account }[] };
 type Overview = { canManage: boolean; providers: { provider: Provider; configured: boolean }[]; connections: Account[]; posts: Post[] };
 type Selection = { provider: Provider; targets: { id: string; name: string }[] };
@@ -85,6 +86,13 @@ export default function PartnerSocialPage({ workspace, readOnly }: WorkspaceProp
   }
   if (!value) return error ? <ErrorBox error={error} /> : <Loading text="Loading social accounts…" />;
   const editable = value.canManage && !readOnly;
+  const needsApproval = (post: Post) => Boolean(!post.canceledAt && !post.scheduledAt && post.plannedAt && new Date(post.plannedAt).getTime() > Date.now() + 2 * 3600_000);
+  const approve = (ids?: string[]) => void run(async () => {
+    const result = await api.request<{ scheduled: number; failed: string[] }>(path + '/autopilot/approve', { method: 'POST', body: JSON.stringify({ ids }) });
+    await reload();
+    if (result.scheduled) setNotice(result.scheduled + ' posts approved and scheduled.');
+    if (result.failed.length) setError(result.failed[0]);
+  });
   return <>
     <header className="partner-page-header"><div><h1>Social media</h1><p>Connect your accounts, review each draft and choose when it goes out.</p></div>
       <div className="partner-page-actions"><button type="button" className="btn" disabled={busy} onClick={() => void run(reload)}>Refresh status</button>
@@ -130,14 +138,23 @@ export default function PartnerSocialPage({ workspace, readOnly }: WorkspaceProp
       }
       setNotice('Browser drafts imported.'); await reload();
     })}>Import {legacy.length} browser drafts</button>}
+    <PartnerSocialAutopilot editable={editable} accounts={value.connections.map(account => ({ ...account, platform: names[account.provider] }))} onChanged={reload} />
     <Panel title="Calendar and delivery history">
+      {editable && value.posts.some(needsApproval) && <button type="button" className="btn" disabled={busy} onClick={() => approve()}>Approve all planned posts</button>}
       {!value.posts.length && <p className="empty">Saved drafts and scheduled posts appear here.</p>}
       {value.posts.map(post => <article className="social-post-row" key={post.id}>
-        <div className="partner-social-post"><div><strong>{post.scheduledAt ? new Date(post.scheduledAt).toLocaleString() : 'Draft'}</strong>
+        <div className="partner-social-post"><div><strong>{post.canceledAt ? 'Skipped or cancelled' : post.scheduledAt ? new Date(post.scheduledAt).toLocaleString() : post.plannedAt ? 'Needs approval · ' + new Date(post.plannedAt).toLocaleString() : 'Draft'}</strong>
           {post.mediaUrl && <small className="muted">Media attached</small>}</div>
-          {editable && !post.scheduledAt && <div className="partner-page-actions">
+          {editable && !post.canceledAt && !post.scheduledAt && <div className="partner-page-actions">
             <button className="btn small" disabled={busy} onClick={() => setDraft({ id: post.id, caption: post.caption, mediaAssetId: post.mediaUrl || '' })}>Edit draft</button>
-            <button className="btn small primary" disabled={busy || !value.connections.length} onClick={() => { setPlanning(post); setWhen(''); setRecipients([]); }}>Schedule</button>
+            {needsApproval(post) && <button type="button" className="btn small primary" disabled={busy} onClick={() => approve([post.id])}>Approve planned post</button>}
+            {needsApproval(post) && <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => {
+              await api.request(path + '/autopilot/posts/' + post.id + '/regenerate', { method: 'POST' }); await reload();
+            })}>New version</button>}
+            {post.plannedAt && <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => {
+              await api.request(path + '/posts/' + post.id + '/cancel', { method: 'POST' }); await reload();
+            })}>Skip post</button>}
+            {!post.plannedAt && <button className="btn small primary" disabled={busy || !value.connections.length} onClick={() => { setPlanning(post); setWhen(''); setRecipients([]); }}>Schedule</button>}
           </div>}
           {editable && post.deliveries.some(item => item.status === 'SCHEDULED') && <button type="button" className="btn small" disabled={busy}
             onClick={() => { if (window.confirm('Cancel the pending deliveries for this post?')) void run(async () => {

@@ -43,9 +43,10 @@ requests from Support tickets. Finance sees payment tickets.
 - A workspace owner connects their vendor-owned Razorpay key ID and secrets in My
   website. Add the displayed webhook to that merchant account for `payment.captured`.
   Enable automatic capture in Razorpay. Set `VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS=true`
-  only for an environment approved to accept live transactions. Existing cancellations
-  use the platform's existing finance workflow. Failed or late website checkouts
-  reconcile and refund through Razorpay.
+  only for an environment approved to accept live transactions. Confirmed website
+  cancellations use the original merchant account and the saved booking policy.
+  Vendors can also offer weather rescheduling. The guest confirms their choice from
+  the original checkout session. Finance can reconcile a failed or ambiguous refund.
 - Configure `VOYA_META_APP_ID` and `VOYA_META_APP_SECRET` for Facebook Pages and
   Instagram professional accounts linked to Pages. Use `VOYA_META_GRAPH_VERSION` if the
   reviewed app uses a different supported version. Configure `VOYA_GOOGLE_CLIENT_ID` and
@@ -60,6 +61,21 @@ requests from Support tickets. Finance sees payment tickets.
   scheduling again. Voya shows the confirmed provider reference when one is available.
   For Razorpay Refund review, reconcile the payment reference in the merchant account
   before attempting another refund.
+
+- Website quotes use the higher of the retail ticket amount and the comparable
+  rate for the same selection on active Agent and MakeMyTrip mappings. This uses
+  the channel's published commercial rules. Private agent pricing is outside this
+  comparison. Optional add-ons are calculated separately. Quotes are rechecked
+  before payment and after capture.
+- A dated commission boost adds a relevance signal, controlled by
+  `VENDOR_COMMISSION_RANK_WEIGHT` (default 0.25 points per percentage point).
+  An eligible agent quote passes through the extra commission after applying the
+  vendor-funded discount, subject to the vendor floor and available Voya margin.
+- Autopilot plans from verified live activities with available departures. The
+  owner controls the time, destinations and approval mode. Google Business Profile
+  and YouTube use approval before scheduling. Optional AI drafts use Groq when
+  `VENDOR_SOCIAL_AI_ENABLED=true` and `GROQ_API_KEY` are configured. AI drafts
+  always require review.
 
 ### Isolated acceptance
 

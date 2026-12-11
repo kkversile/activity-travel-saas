@@ -294,6 +294,7 @@ enum CancellationInitiator {
   AGENT
   VENDOR
   ADMIN
+  GUEST
 }
 
 enum CancellationReasonCategory {
@@ -812,6 +813,7 @@ model Tenant {
   vendorSupportTickets VendorSupportTicket[]
   vendorSocialConnections VendorSocialConnection[]
   vendorSocialPosts VendorSocialPost[]
+  vendorSocialAutopilot VendorSocialAutopilot?
   id                             String                                   @id @default(uuid())
   name                           String
   slug                           String                                   @unique
@@ -3152,6 +3154,7 @@ model Refund {
   version           Int                 @default(1)
   createdById       String?
   confirmedById     String?
+  websiteAttemptedAt DateTime?
   createdAt         DateTime            @default(now())
   updatedAt         DateTime            @updatedAt
   financialEvents   FinancialEvent[]
@@ -4035,6 +4038,15 @@ model VendorSocialConnection {
   @@index([tenantId, active])
 }
 
+model VendorSocialAutopilot {
+  tenantId     String @id
+  tenant       Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  enabled      Boolean @default(false)
+  settings     Json
+  configuredBy String
+  updatedAt    DateTime @updatedAt
+}
+
 model VendorSocialPost {
   id          String @id @default(uuid())
   tenantId    String
@@ -4047,7 +4059,11 @@ model VendorSocialPost {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   deliveries  VendorSocialDelivery[]
+  autopilotKey String?
+  autopilotProductId String?
+  plannedAt   DateTime?
 
+  @@unique([tenantId, autopilotKey])
   @@index([tenantId, updatedAt])
 }
 

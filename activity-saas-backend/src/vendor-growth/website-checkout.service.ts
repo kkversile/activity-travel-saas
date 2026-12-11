@@ -3,6 +3,8 @@ import { Cron } from '@nestjs/schedule';
 import { ProductBookingQuestion, Prisma, VendorWebsiteGateway, VendorWebsiteOrder } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { BookingsService } from '../bookings/bookings.service';
+import { CancellationService } from '../bookings/cancellation.service';
+import { WeatherReschedulingService } from '../bookings/weather-rescheduling.service';
 import { BookingPreviewDto } from '../bookings/booking.dto';
 import { fingerprint } from '../bookings/booking-fingerprint';
 import { encryptSecret, decryptSecret } from '../common/secret-crypto';
@@ -25,7 +27,8 @@ export class WebsiteCheckoutService {
   private readonly log = new Logger(WebsiteCheckoutService.name);
   private working = false;
   constructor(private readonly db: PrismaService, private readonly sites: WebsiteService,
-    private readonly bookings: BookingsService, private readonly inventory: InventoryReservationService) {}
+    private readonly bookings: BookingsService, private readonly inventory: InventoryReservationService,
+    private readonly cancellations: CancellationService, private readonly weather: WeatherReschedulingService) {}
 
   private gateway(row: VendorWebsiteGateway) { return new RazorpayGateway({ keyId: row.keyId, secret: decryptSecret(row.secret) }); }
   private async lock(tx: Prisma.TransactionClient, id: string) {
@@ -119,7 +122,34 @@ export class WebsiteCheckoutService {
 
   async status(id: string, token?: string) {
     const order = await this.authorized(id, token);
-    return { ...this.projection(order), booking: order.booking };
+    const cancellation = order.bookingId ? await this.db.bookingCancellation.findUnique({ where: { bookingId: order.bookingId },
+      select: { refundEntitlement: true, financialState: true } }) : null;
+    const weather = order.bookingId && order.booking?.status === 'WEATHER_RESCHEDULING'
+      ? await this.db.bookingWeatherReschedule.findFirst({ where: { bookingId: order.bookingId, status: 'PENDING' },
+        select: { id: true, reason: true, refundAllowed: true } }) : null;
+    return { ...this.projection(order), booking: order.booking, cancellation, weather };
+  }
+
+  async cancellation(id: string, token?: string, expectedFingerprint?: string) {
+    const order = await this.authorized(id, token);
+    if (!order.bookingId) throw new NotFoundException('Booking not found.');
+    if (!expectedFingerprint) return this.cancellations.websitePreview(order.bookingId);
+    await this.cancellations.websiteCancel(order.bookingId, expectedFingerprint);
+    return this.status(id, token);
+  }
+
+  async weatherChoices(id: string, token: string | undefined, offerId: string) {
+    const order = await this.authorized(id, token);
+    if (!order.bookingId) throw new NotFoundException('Booking not found.');
+    return this.weather.choices(null, order.bookingId, offerId);
+  }
+
+  async resolveWeather(id: string, token: string | undefined, offerId: string, replacementId?: string) {
+    const order = await this.authorized(id, token);
+    if (!order.bookingId) throw new NotFoundException('Booking not found.');
+    if (replacementId) await this.weather.replace(null, order.bookingId, offerId, replacementId);
+    else await this.cancellations.websiteWeatherRefund(order.bookingId, offerId);
+    return this.status(id, token);
   }
 
   async verify(id: string, token: string | undefined, input: { providerPaymentId: string; signature: string }) {

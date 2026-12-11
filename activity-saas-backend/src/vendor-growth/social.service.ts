@@ -9,6 +9,7 @@ import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { ProviderFailure, storefrontBase } from './growth-providers';
+import { promotableActivity } from './social-catalogue';
 import { SocialProviders, type Credentials, type SocialTarget } from './social-providers';
 import { websiteOwner } from './website.service';
 
@@ -130,15 +131,18 @@ export class SocialService {
     } catch (error) { await this.storage.remove(storage.storageKey); throw error; }
   }
 
-  private media(client: Prisma.TransactionClient, tenantId: string, id?: string | null) {
-    return id ? client.fileAsset.findFirst({ where: { id, tenantId, archivedAt: null, entityType: 'VendorSocialMedia' } }) : null;
+  private media(client: Prisma.TransactionClient, tenantId: string, id?: string | null, productId?: string | null) {
+    return id ? client.fileAsset.findFirst({ where: { id, tenantId, archivedAt: null,
+      OR: [{ entityType: 'VendorSocialMedia' }, ...(productId ? [{ visibility: 'PUBLIC' as const,
+        productMedia: { some: { archivedAt: null, revision: { productId, status: 'PUBLISHED' as const } } } }] : [])] } }) : null;
   }
 
   async save(actor: AuthUser, draft: Draft, id?: string) {
     const tenantId = websiteOwner(actor);
     const caption = draft.caption.trim();
     if (!caption) throw new BadRequestException('Enter a caption.');
-    if (draft.mediaAssetId && !await this.media(this.db, tenantId, draft.mediaAssetId)) throw new NotFoundException('Social media attachment not found.');
+    const existing = id ? await this.db.vendorSocialPost.findFirst({ where: { id, tenantId }, select: { autopilotProductId: true } }) : null;
+    if (draft.mediaAssetId && !await this.media(this.db, tenantId, draft.mediaAssetId, existing?.autopilotProductId)) throw new NotFoundException('Social media attachment not found.');
     const data = { caption, mediaUrl: draft.mediaAssetId || null };
     if (!id) return this.db.vendorSocialPost.create({ data: { tenantId, ...data, createdBy: actor.sub }, include: postInclude });
     const updated = await this.db.vendorSocialPost.updateMany({ where: { id, tenantId, scheduledAt: null, canceledAt: null }, data });
@@ -146,7 +150,7 @@ export class SocialService {
     return this.db.vendorSocialPost.findUniqueOrThrow({ where: { id }, include: postInclude });
   }
 
-  async schedule(actor: AuthUser, id: string, input: { scheduledAt: string; connectionIds: string[] }) {
+  async schedule(actor: AuthUser, id: string, input: { scheduledAt: string; connectionIds: string[] }, autopilotVersion?: Date) {
     const tenantId = websiteOwner(actor);
     const date = new Date(input.scheduledAt);
     const delay = date.getTime() - Date.now();
@@ -155,12 +159,20 @@ export class SocialService {
       throw new BadRequestException('Choose accounts and a time from 30 seconds to 180 days in the future.');
     }
     return this.db.$transaction(async tx => {
+      if (autopilotVersion) await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
       for (const target of targets) await tx.$queryRaw`SELECT "id" FROM "VendorSocialConnection" WHERE "id" = ${target} AND "tenantId" = ${tenantId} FOR UPDATE`;
       const row = await tx.vendorSocialPost.findFirst({ where: { id, tenantId, scheduledAt: null, canceledAt: null } });
       if (!row) throw new ConflictException('An unscheduled draft is required.');
+      if (row.autopilotKey) {
+        const setting = await tx.vendorSocialAutopilot.findUnique({ where: { tenantId } });
+        if (!setting?.enabled || (autopilotVersion && setting.updatedAt.getTime() !== autopilotVersion.getTime()))
+          throw new ConflictException('Autopilot settings changed. Refresh the calendar.');
+        if (row.plannedAt && row.plannedAt.getTime() <= Date.now() + 2 * 3600_000)
+          throw new ConflictException('Approval closed two hours before the planned post.');
+      }
       const connections = await tx.vendorSocialConnection.findMany({ where: { id: { in: targets }, tenantId, active: true } });
       if (connections.length !== targets.length) throw new ConflictException('A selected social account is disconnected.');
-      const asset = await this.media(tx, tenantId, row.mediaUrl);
+      const asset = await this.media(tx, tenantId, row.mediaUrl, row.autopilotProductId);
       for (const connection of connections) {
         if (!this.api.configured(connection.provider)) throw new ConflictException('A selected provider is unavailable.');
         if (connection.provider === 'INSTAGRAM' && asset?.mimeType !== 'image/jpeg') throw new BadRequestException('Instagram requires a JPEG image.');
@@ -184,7 +196,10 @@ export class SocialService {
       if (!row) throw new NotFoundException('Post not found.');
       const canceled = await tx.vendorSocialDelivery.updateMany({ where: { postId: id, status: 'SCHEDULED' },
         data: { status: 'CANCELED', lastError: 'Canceled by vendor.' } });
-      if (!canceled.count) throw new ConflictException('There are no pending deliveries to cancel.');
+      if (!canceled.count) {
+        const draft = await tx.vendorSocialPost.updateMany({ where: { id, tenantId, scheduledAt: null, canceledAt: null }, data: { canceledAt: new Date() } });
+        if (!draft.count) throw new ConflictException('There are no pending deliveries to cancel.');
+      }
       await tx.vendorSocialPost.update({ where: { id }, data: { canceledAt: new Date() } });
       await this.audit.write(tx, { actor, tenantId, action: 'SOCIAL_POST_CANCELED', entityType: 'VendorSocialPost', entityId: id });
     });
@@ -219,7 +234,19 @@ export class SocialService {
   private async publish(row: Prisma.VendorSocialDeliveryGetPayload<{ include: { connection: true; post: true } }>) {
     const { connection, post } = row;
     try {
-      const asset = await this.media(this.db, post.tenantId, post.mediaUrl);
+      if (post.autopilotProductId) {
+        const enabled = await this.db.vendorSocialAutopilot.findUnique({ where: { tenantId: post.tenantId } });
+        const activity = enabled?.enabled && await promotableActivity(this.db, post.tenantId, post.autopilotProductId, new Date());
+        const warning = await this.db.vendorSocialDelivery.findFirst({ where: { connectionId: connection.id,
+          status: { in: ['NEEDS_REVIEW', 'FAILED'] }, claimedAt: { gte: new Date(Date.now() - 86400_000) } }, select: { id: true } });
+        if (!activity || warning) {
+          await this.db.vendorSocialDelivery.updateMany({ where: { id: row.id, status: 'SENDING' },
+            data: { status: 'CANCELED', lastError: warning ? 'A recent delivery error paused this account.' :
+              'Autopilot is paused or the activity has no upcoming availability.' } });
+          return;
+        }
+      }
+      const asset = await this.media(this.db, post.tenantId, post.mediaUrl, post.autopilotProductId);
       if (post.mediaUrl && !asset) throw new ProviderFailure(400, 'The attached media is unavailable.');
       const credentials = JSON.parse(decryptSecret(connection.credentials)) as Credentials;
       const media = asset ? { mime: asset.mimeType,
@@ -251,7 +278,7 @@ export class SocialService {
   async publishedMedia(deliveryId: string, assetId: string) {
     const delivery = await this.db.vendorSocialDelivery.findFirst({ where: { id: deliveryId, status: { in: ['SENDING', 'POSTED'] },
       claimedAt: { gte: new Date(Date.now() - 2 * 86400_000) }, post: { mediaUrl: assetId } }, include: { post: true } });
-    const asset = delivery && await this.media(this.db, delivery.post.tenantId, assetId);
+    const asset = delivery && await this.media(this.db, delivery.post.tenantId, assetId, delivery.post.autopilotProductId);
     if (!asset || asset.mimeType !== 'image/jpeg') throw new NotFoundException('Media not found.');
     return this.storage.read(asset.storageKey);
   }

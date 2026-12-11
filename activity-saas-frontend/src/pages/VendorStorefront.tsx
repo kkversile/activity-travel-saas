@@ -13,7 +13,11 @@ type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: num
   minDaysBefore?: number; maxDaysBefore?: number | null; chargeType?: string; chargeValue?: string };
 type Guest = { travellerType: string; fullName: string; age: string; phone: string; heightCm: string; weightKg: string; canSwim: string; answers: Record<string, unknown> };
 type Order = { id: string; statusToken: string; status: string; amount: number; currency: string; keyId?: string; providerOrderId?: string;
-  booking?: { bookingCode: string; status: string } | null };
+  booking?: { bookingCode: string; status: string } | null;
+  weather?: { id: string; reason: string; refundAllowed: boolean } | null;
+  cancellation?: { financialState: string; refundEntitlement: string } | null };
+type CancelQuote = { eligible: boolean; cancellationFingerprint?: string; refundEntitlement?: string };
+type WeatherChoices = { sessions: { id: string; serviceDate: string; localStartTime: string | null }[] };
 type RazorpayResponse = { razorpay_payment_id: string; razorpay_signature: string };
 type Razorpay = new (options: Record<string, unknown>) => { open(): void; on(event: string, listener: () => void): void };
 
@@ -28,7 +32,8 @@ async function request<T>(path: string, data?: object, token?: string): Promise<
 }
 const today = () => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date());
 const guest = (travellerType: string): Guest => ({ travellerType, fullName: '', age: '', phone: '', heightCm: '', weightKg: '', canSwim: '', answers: {} });
-const pending = (order: Order) => ['CREATING', 'AWAITING_PAYMENT', 'REFUND_REQUIRED', 'REFUNDING'].includes(order.status);
+const pending = (order: Order) => ['CREATING', 'AWAITING_PAYMENT', 'REFUND_REQUIRED', 'REFUNDING'].includes(order.status) ||
+  order.cancellation?.financialState === 'REFUND_PENDING';
 let loadingRazorpay: Promise<Razorpay> | undefined;
 function loadRazorpay() {
   const provider = () => (window as Window & { Razorpay?: Razorpay }).Razorpay;
@@ -85,6 +90,9 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [cancellation, setCancellation] = useState<CancelQuote>();
+  const [weatherChoices, setWeatherChoices] = useState<WeatherChoices>();
+  const [replacement, setReplacement] = useState('');
   const [loadingSlots, setLoadingSlots] = useState(false);
   const attempt = useRef(crypto.randomUUID());
   const slot = slotIndex === '' ? undefined : slots[Number(slotIndex)];
@@ -101,14 +109,15 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     return () => { active = false; };
   }, [day, path]);
   useEffect(() => {
-    if (!order || !pending(order)) return;
+    if (!order || (!order.booking && !pending(order))) return;
     let active = true;
     const refresh = () => request<Order>('/checkout/' + order.id, undefined, order.statusToken).then(result => {
       if (active) changeOrder({ ...order, ...result });
     }).catch(() => undefined);
-    const timer = window.setInterval(refresh, 5000);
+    void refresh();
+    const timer = window.setInterval(refresh, pending(order) ? 5000 : 30_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [order?.id, order?.status]);
+  }, [order?.id, order?.status, order?.booking?.status, order?.cancellation?.financialState]);
   const selection = () => ({
     ratePlanId: slot!.ratePlanId, sessionId: slot!.id, ...(slot?.unit === 'UNIT' && { units }),
     travellers: guests.map((item, index) => ({ travellerType: item.travellerType, quantity: 1, fullName: item.fullName,
@@ -153,11 +162,62 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   }
+  async function cancelBooking(commit: boolean) {
+    if (!order || busy) return;
+    setBusy(true); setError('');
+    try {
+      const endpoint = '/checkout/' + order.id + '/cancellation';
+      if (commit && cancellation?.cancellationFingerprint) {
+        const updated = await request<Order>(endpoint, { expectedFingerprint: cancellation.cancellationFingerprint }, order.statusToken);
+        setCancellation(undefined);
+        changeOrder({ ...order, ...updated });
+      } else {
+        const result = await request<CancelQuote>(endpoint, undefined, order.statusToken);
+        if (!result.eligible) throw new Error('This booking can no longer be cancelled here.');
+        setCancellation(result);
+      }
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function updateWeather(action: 'choices' | 'replace' | 'refund') {
+    if (!order?.weather || busy) return;
+    setBusy(true); setError('');
+    try {
+      const endpoint = '/checkout/' + order.id + '/weather/' + order.weather.id;
+      if (action === 'choices') setWeatherChoices(await request<WeatherChoices>(endpoint, undefined, order.statusToken));
+      else {
+        const result = await request<Order>(endpoint, action === 'replace' ? { replacementId: replacement } : {}, order.statusToken);
+        changeOrder({ ...order, ...result }); setWeatherChoices(undefined); setReplacement('');
+      }
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
   return <form className="storefront-form" onSubmit={pay}>
     {error && <ErrorBox error={error} />}
     {order ? <div className="storefront-order" role="status">
       <b>{order.booking ? 'Booking ' + order.booking.bookingCode : order.status === 'AWAITING_PAYMENT' ? 'Waiting for payment confirmation' : order.status.replaceAll('_', ' ')}</b>
-      {order.booking && <p>Show this booking reference at check-in.</p>}
+      {order.booking?.status === 'CONFIRMED' && <><p>Show this booking reference at check-in.</p>
+        {cancellation ? <div><p>Refund under the booking policy: {money(Number(cancellation.refundEntitlement), order.currency)}.</p>
+          <button type="button" disabled={busy} onClick={() => void cancelBooking(true)}>Confirm cancellation</button>
+          <button type="button" disabled={busy} onClick={() => setCancellation(undefined)}>Keep booking</button>
+        </div> : <button type="button" disabled={busy} onClick={() => void cancelBooking(false)}>Review cancellation</button>}
+      </>}
+      {order.booking?.status === 'CANCELLED' && <p>Booking cancelled. {order.cancellation &&
+        (order.cancellation.financialState === 'CANCELLED_NO_REFUND' ? 'No refund under this policy.' :
+          'Refund ' + money(Number(order.cancellation.refundEntitlement), order.currency) + ' · ' +
+          ({ REFUND_PENDING: 'processing', REFUNDED: 'refunded', REFUND_FAILED: 'needs review' } as Record<string, string>)[order.cancellation.financialState])}</p>}
+      {order.weather && <div>
+        <p>Weather rescheduling. {order.weather.reason}</p>
+        {weatherChoices ? <><label>Replacement departure<select value={replacement} onChange={event => setReplacement(event.target.value)}>
+          <option value="">Choose a departure</option>
+          {weatherChoices.sessions.map(item => <option key={item.id} value={item.id}>{item.serviceDate.slice(0, 10)} {item.localStartTime || ''}</option>)}
+        </select></label>
+          <button type="button" disabled={busy || !replacement} onClick={() => void updateWeather('replace')}>Confirm new departure</button>
+        </> : <button type="button" disabled={busy} onClick={() => void updateWeather('choices')}>See replacement departures</button>}
+        {order.weather.refundAllowed && <button type="button" disabled={busy} onClick={() => {
+          if (window.confirm('Cancel this booking and request a full refund?')) void updateWeather('refund');
+        }}>Choose full refund</button>}
+      </div>}
       {!pending(order) && !order.booking && <button type="button" onClick={() => { setOrder(undefined); setAccepted(false); attempt.current = crypto.randomUUID();
         try { sessionStorage.removeItem(storageKey); } catch { /* Start again in the current tab. */ }
       }}>Start again</button>}

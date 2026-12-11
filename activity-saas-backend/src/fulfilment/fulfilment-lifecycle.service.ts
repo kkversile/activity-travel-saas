@@ -18,7 +18,7 @@ export class FulfilmentLifecycleService {
     return fulfilment;
   }
 
-  async confirmInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser) {
+  async confirmInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null) {
     const fulfilment: any = await tx.bookingFulfilment.findUnique({ where: { bookingId: booking.id } });
     if (!fulfilment || fulfilment.status === BookingFulfilmentStatus.VOIDED) return fulfilment;
     const ready = fulfilment.mode === FulfilmentMode.AUTO;
@@ -27,11 +27,11 @@ export class FulfilmentLifecycleService {
     return updated;
   }
 
-  async voidForCancellationInTransaction(tx: Prisma.TransactionClient, bookingId: string, actor: AuthUser, reason: string) {
+  async voidForCancellationInTransaction(tx: Prisma.TransactionClient, bookingId: string, actor: AuthUser | null, reason: string) {
     return this.voidForTerminalOutcomeInTransaction(tx, bookingId, actor, reason, 'CANCELLED');
   }
 
-  async prepareReplacementInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser) {
+  async prepareReplacementInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null) {
     const fulfilment = await tx.bookingFulfilment.findUnique({ where: { bookingId: booking.id } });
     if (!fulfilment) throw new ConflictException('FULFILMENT_NOT_FOUND');
     await tx.$queryRaw`SELECT "id" FROM "BookingFulfilment" WHERE "id" = ${fulfilment.id} FOR UPDATE`;

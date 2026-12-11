@@ -42,7 +42,7 @@ export async function applyDateRateTerms(db: PrismaService | Prisma.TransactionC
   return {
     version: {
       ...version,
-      ...(boosted ? { supplierCommissionPercent: boost.percent } : {}),
+      ...(boosted ? { supplierCommissionPercent: boost.percent, agreementCommissionBeforeBoost: agreement } : {}),
       ...(changed ? {
         supplierBaseAmount: prices.GROUP ?? version.supplierBaseAmount,
         travellerPrices: (version.travellerPrices || []).map((row: any) => ({ ...row, amount: prices[row.travellerType] ?? row.amount })),

@@ -121,9 +121,9 @@ export default function Bookings() {
       <div className="modal-head"><h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Reject booking' : 'Cancel service'}</h3><button type="button" className="btn small" disabled={actionBusy} onClick={() => setActionDialog(null)}>Close</button></div>
       <p className="muted">{actionDialog.action === 'reject' ? 'Add a reason so the booking record explains why you cannot accept this reservation.' : 'Review the cancellation preview, then provide the supplier reason.'}</p>
       {actionDialog.action === 'cancel' && actionDialog.preview && (['WEATHER', 'SAFETY'].includes(actionDialog.reasonCategory) && actionDialog.preview.weatherPolicy ?
-        <p role="status">{actionDialog.preview.weatherPolicy === 'RESCHEDULE_ONLY' ? 'The agent can move this booking at the original price. The original voucher is void when you send the offer.'
+        <p role="status">{actionDialog.preview.weatherPolicy === 'RESCHEDULE_ONLY' ? (actionDialog.preview.websitePayment ? 'The guest can reschedule from the website booking confirmation at the original price.' : 'The agent can move this booking at the original price. The original voucher is void when you send the offer.')
           : actionDialog.preview.weatherPolicy === 'RESCHEDULE_OR_REFUND'
-            ? 'The agent can choose a replacement date at the original price or request a full refund.'
+            ? (actionDialog.preview.websitePayment ? 'The guest can choose a new departure or a full Razorpay refund from the website booking confirmation.' : 'The agent can choose a replacement date at the original price or request a full refund.')
             : 'Cancelling under the weather policy queues a full refund.'}</p> :
         actionDialog.reasonCategory === 'NO_SHOW' ? <p role="status">No-show refund: {actionDialog.preview.noShowRefundPct}%.</p> :
         actionDialog.preview.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p role="status">Finance will review the customer refund and vendor settlement after cancellation. No refund amount has been decided yet.</p> : <p><b>Estimated refund:</b> {money(actionDialog.preview.refundEntitlement || 0, actionDialog.preview.currency)}</p>)}

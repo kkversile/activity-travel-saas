@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, RawBodyRequest, Req, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsString, IsUUID, Matches, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength } from 'class-validator';
 import type { Request } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { BookingPreviewDto } from '../bookings/booking.dto';
@@ -33,6 +33,12 @@ class WebsiteOrderInput extends BookingPreviewDto {
   @Matches(/^[0-9a-f]{64}$/) expectedContext!: string;
   @IsBoolean() acceptPolicy!: boolean;
   @IsUUID('4') attempt!: string;
+}
+class WebsiteCancellationInput {
+  @Matches(/^[0-9a-f]{64}$/) expectedFingerprint!: string;
+}
+class WebsiteWeatherInput {
+  @IsOptional() @IsUUID('4') replacementId?: string;
 }
 class PaymentProof {
   @Matches(/^pay_[a-zA-Z0-9]{4,80}$/) providerPaymentId!: string;
@@ -73,6 +79,24 @@ export class PublicWebsiteController {
   @Post('checkout/:id/verify') @Header('Cache-Control', 'no-store') @HttpCode(200)
   verify(@Param('id', ParseUUIDPipe) id: string, @Headers('x-checkout-token') token: string | undefined, @Body() body: PaymentProof) {
     return this.checkout.verify(id, token, body);
+  }
+  @Get('checkout/:id/cancellation') @Header('Cache-Control', 'no-store')
+  cancellationPreview(@Param('id', ParseUUIDPipe) id: string, @Headers('x-checkout-token') token?: string) {
+    return this.checkout.cancellation(id, token);
+  }
+  @Post('checkout/:id/cancellation') @Header('Cache-Control', 'no-store') @HttpCode(200)
+  cancel(@Param('id', ParseUUIDPipe) id: string, @Headers('x-checkout-token') token: string | undefined,
+    @Body() body: WebsiteCancellationInput) {
+    return this.checkout.cancellation(id, token, body.expectedFingerprint);
+  }
+  @Get('checkout/:id/weather/:offer') @Header('Cache-Control', 'no-store')
+  weatherChoices(@Param('id', ParseUUIDPipe) id: string, @Param('offer', ParseUUIDPipe) offer: string, @Headers('x-checkout-token') token?: string) {
+    return this.checkout.weatherChoices(id, token, offer);
+  }
+  @Post('checkout/:id/weather/:offer') @Header('Cache-Control', 'no-store') @HttpCode(200)
+  resolveWeather(@Param('id', ParseUUIDPipe) id: string, @Param('offer', ParseUUIDPipe) offer: string,
+    @Headers('x-checkout-token') token: string | undefined, @Body() body: WebsiteWeatherInput) {
+    return this.checkout.resolveWeather(id, token, offer, body.replacementId);
   }
   @Post('razorpay/:id/webhook') @HttpCode(200)
   webhook(@Param('id', ParseUUIDPipe) id: string, @Headers('x-razorpay-signature') signature: string | undefined, @Req() request: RawBodyRequest<Request>) {

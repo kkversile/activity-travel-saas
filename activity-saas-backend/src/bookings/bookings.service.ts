@@ -249,13 +249,35 @@ export class BookingsService {
     if (!quote.ready || quote.bookingMode !== BookingMode.INSTANT || quote.currency !== 'INR') {
       throw new ConflictException('Website checkout requires an instantly confirmed INR ticket.');
     }
-    const amount = new Prisma.Decimal(quote.finalAmount!).mul(100).toNumber();
+    const publishedChannels = await client.ratePlanChannelMapping.findMany({
+      where: { ratePlanId: plan.id, status: 'ACTIVE', channel: { active: true,
+        productMappings: { some: { productId, status: 'ACTIVE' } },
+        variantMappings: { some: { variantId: plan.variantId, status: 'ACTIVE' } } } },
+      select: { channel: { select: { code: true, name: true } } },
+    });
+    const benchmarks = publishedChannels.map(row => row.channel)
+      .filter(channel => channel.code === 'VOYA_AGENT' || /mmt|makemytrip/i.test((channel.code + channel.name).replace(/[^a-z]/gi, '')));
+    const comparisons = await Promise.all(benchmarks.map(async channel => ({
+      channel: channel.code,
+      quote: await this.commercial.evaluateInternal({ ...quoteInput, channel: channel.code, addOns: undefined }, client),
+    })));
+    const outputs = quote.calculationOutputs as { ticketAmount?: string };
+    const ticketAmount = new Prisma.Decimal(outputs.ticketAmount ?? quote.finalAmount);
+    const publishedRates = comparisons.filter(row => row.quote.ready && row.quote.currency === quote.currency)
+      .map(row => ({ channel: row.channel, price: row.quote.finalAmount })).sort((a, b) => a.channel.localeCompare(b.channel));
+    const floor = Prisma.Decimal.max(ticketAmount, ...publishedRates.map(row => new Prisma.Decimal(row.price)));
+    const uplift = floor.minus(ticketAmount);
+    if (uplift.gt(0)) {
+      quote.finalAmount = new Prisma.Decimal(quote.finalAmount).plus(uplift).toFixed(2);
+      quote.calculationOutputs = { ...outputs, ticketAmount: floor.toFixed(2), websiteParity: { publishedRates, uplift: uplift.toFixed(2) } };
+    }
+    const amount = new Prisma.Decimal(quote.finalAmount).mul(100).toNumber();
     if (!Number.isSafeInteger(amount) || amount < 100 || amount >= 2_000_000_000) throw new ConflictException('This price is unavailable for website checkout.');
     const { policy, fingerprint: policyFingerprint } = await this.policy.load(client, plan.id, quote.ratePlanCommercialVersionId);
     const revision = plan.variant.product.currentRevision;
     if (!revision) throw new ConflictException('The activity is unavailable.');
     const context = fingerprint({ productId, revisionId: revision.id, plan: plan.id, session: session.id,
-      commercial: quote.quoteFingerprint ?? this.commercial.quoteFingerprint(quote), policyFingerprint, amount });
+      commercial: this.commercial.quoteFingerprint(quote), policyFingerprint, amount, publishedRates });
     const guestEligibility = this.guestChecks(plan, dto);
     return { amount, currency: 'INR', context, policy, policyFingerprint, plan, session, revision, quote,
       normalized, guests: guestEligibility, capacity: result.capacityConsumption, requiresPickup: this.requiresPickup(plan) };
@@ -307,7 +329,7 @@ export class BookingsService {
     await tx.bookingEconomicsSnapshot.create({ data: { bookingId: booking.id,
       ...this.commercial.toBookingSnapshotData(quote), supplierGrossBasis: quote.finalAmount, supplierCommission: zero,
       vendorPayable: zero, voyaRevenue: zero, voyaRevenueModel: null, agentCommission: zero, agentCommercialModel: null,
-      calculationOutputs: { settlement: 'VENDOR_GATEWAY', amountPaidToVendorGateway: quote.finalAmount },
+      calculationOutputs: { ...(quote.calculationOutputs as object), settlement: 'VENDOR_GATEWAY', amountPaidToVendorGateway: quote.finalAmount },
     } as Prisma.BookingEconomicsSnapshotUncheckedCreateInput });
     if (this.fulfilment) await this.fulfilment.initializeInTransaction(tx, booking, { ...fulfilmentPolicy,
       howToRedeem: revision.voucherInstructions ? [revision.voucherInstructions] : revision.howToRedeem }, null);

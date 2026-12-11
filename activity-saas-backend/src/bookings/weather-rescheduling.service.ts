@@ -38,7 +38,7 @@ export class WeatherReschedulingService {
 
   async offerInTransaction(tx: Prisma.TransactionClient, booking: Booking & { operationalSnapshot?: WeatherBooking['operationalSnapshot'] },
     user: AuthUser, reason: string, refundAllowed: boolean) {
-    if (!booking.sessionId || !booking.operationalSnapshot || !booking.agentTenantId)
+    if (!booking.sessionId || !booking.operationalSnapshot || (!booking.agentTenantId && booking.channel !== 'VENDOR_WEBSITE'))
       throw new ConflictException('This booking has no reschedulable service or agent.');
     await tx.$queryRaw`SELECT "id" FROM "ServiceSession" WHERE "id" = ${booking.sessionId} FOR UPDATE`;
     const allocations = await tx.inventoryAllocation.findMany({ where: { bookingId: booking.id, status: 'CONFIRMED' }, include: { inventoryState: true } });
@@ -62,7 +62,7 @@ export class WeatherReschedulingService {
     return { id: booking.id, bookingCode: booking.bookingCode, status: updated.status, weatherReschedule: offer };
   }
 
-  async choices(user: AuthUser, bookingId: string, offerId: string, date?: string) {
+  async choices(user: AuthUser | null, bookingId: string, offerId: string, date?: string) {
     const booking = await this.owned(this.prisma, user, bookingId);
     const offer = await this.offer(this.prisma, bookingId, offerId);
     if (booking.status !== BookingStatus.WEATHER_RESCHEDULING || offer.status !== 'PENDING')
@@ -81,7 +81,7 @@ export class WeatherReschedulingService {
     };
   }
 
-  async replace(user: AuthUser, bookingId: string, offerId: string, sessionId: string) {
+  async replace(user: AuthUser | null, bookingId: string, offerId: string, sessionId: string) {
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`;
       const booking = await this.owned(tx, user, bookingId);
@@ -106,7 +106,7 @@ export class WeatherReschedulingService {
       await tx.bookingSnapshot.update({ where: { bookingId }, data: { sessionId, scheduleTemplateId: target.scheduleTemplateId,
         sessionSnapshot: JSON.parse(JSON.stringify(bookingSessionSnapshot(target))) as Prisma.InputJsonValue } });
       const resolved = await tx.bookingWeatherReschedule.update({ where: { id: offerId }, data: {
-        status: 'RESCHEDULED', replacementSessionId: sessionId, resolvedById: user.sub, resolvedAt: now,
+        status: 'RESCHEDULED', replacementSessionId: sessionId, resolvedById: user?.sub, resolvedAt: now,
       } });
       await this.fulfilment.prepareReplacementInTransaction(tx, updated, user);
       await this.record(tx, user, booking, updated, 'BOOKING_WEATHER_RESCHEDULED', offer.reason, {
@@ -116,8 +116,8 @@ export class WeatherReschedulingService {
     }, { timeout: 30_000 });
   }
 
-  private async owned(db: Prisma.TransactionClient, user: AuthUser, id: string) {
-    const booking = await db.booking.findFirst({ where: { id, agentTenantId: requireTenant(user), recordType: 'CANONICAL' }, include });
+  private async owned(db: Prisma.TransactionClient, user: AuthUser | null, id: string) {
+    const booking = await db.booking.findFirst({ where: { id, ...(user ? { agentTenantId: requireTenant(user) } : { channel: 'VENDOR_WEBSITE' }), recordType: 'CANONICAL' }, include });
     if (!booking) throw new NotFoundException('Booking not found');
     return booking;
   }
@@ -162,11 +162,11 @@ export class WeatherReschedulingService {
     return value;
   }
 
-  private async record(tx: Prisma.TransactionClient, user: AuthUser, original: Booking, updated: Booking,
+  private async record(tx: Prisma.TransactionClient, user: AuthUser | null, original: Booking, updated: Booking,
     eventType: string, reason: string, metadata: Prisma.InputJsonObject) {
     await tx.bookingEvent.create({ data: { bookingId: original.id, eventType, fromStatus: original.status,
-      toStatus: updated.status, actorUserId: user.sub, actorRole: user.role, reason, metadata } });
-    await this.audit.write(tx, { actor: user, tenantId: original.vendorTenantId, action: eventType, entityType: 'Booking',
+      toStatus: updated.status, actorUserId: user?.sub, actorRole: user?.role, reason, metadata } });
+    await this.audit.write(tx, { actor: user ?? undefined, tenantId: original.vendorTenantId, action: eventType, entityType: 'Booking',
       entityId: original.id, reason, metadata });
     await this.outbox.enqueue(tx, { tenantId: original.vendorTenantId, eventType, aggregateType: 'Booking',
       aggregateId: original.id, payload: { ...metadata, bookingCode: original.bookingCode, agentTenantId: original.agentTenantId } });

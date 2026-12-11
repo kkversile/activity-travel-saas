@@ -40,6 +40,8 @@ export type QuoteResult = {
   agentFacingAmount: string;
   focAmount: string;
   finalAmount: string;
+  commissionBoostPoints?: number;
+  agentBoostDiscount?: string;
   appliedRules: AppliedRule[];
   calculationInputs: unknown;
   calculationOutputs: unknown;

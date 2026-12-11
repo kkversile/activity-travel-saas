@@ -54,12 +54,13 @@ export type RazorpayRefund = { id: string; status: string; amount: number; recei
 
 export class RazorpayGateway {
   constructor(private readonly credentials: RazorpayCredentials) {}
-  private call<T>(path: string, body?: object) {
+  private call<T>(path: string, body?: object, refundKey?: string) {
     const fixture = growthTestOrigin();
     const base = fixture ? fixture + '/razorpay/v1' : 'https://api.razorpay.com/v1';
     return providerJson<T>(base + path, { method: body ? 'POST' : 'GET',
       headers: { Authorization: 'Basic ' + Buffer.from(this.credentials.keyId + ':' + this.credentials.secret).toString('base64'),
-        ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(refundKey ? { 'X-Refund-Idempotency': refundKey } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     }, 'Razorpay');
   }
@@ -83,6 +84,6 @@ export class RazorpayGateway {
   payments(order: string) { return this.call<{ items: RazorpayPayment[] }>('/orders/' + encodeURIComponent(order) + '/payments'); }
   refunds(payment: string) { return this.call<{ items: RazorpayRefund[] }>('/payments/' + encodeURIComponent(payment) + '/refunds'); }
   refund(payment: string, amount: number, receipt: string) {
-    return this.call<RazorpayRefund>('/payments/' + encodeURIComponent(payment) + '/refund', { amount, receipt });
+    return this.call<RazorpayRefund>('/payments/' + encodeURIComponent(payment) + '/refund', { amount, receipt }, receipt);
   }
 }

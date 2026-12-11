@@ -38,6 +38,7 @@ const program = createServer(async (req, res) => {
     if (path.endsWith('/refunds')) return response(200, { items: refunds.get(path.split('/')[4]) ?? [] });
     if (path.endsWith('/refund')) {
       const paymentId = path.split('/')[4];
+      assert.equal(req.headers['x-refund-idempotency'], body.receipt);
       const list = refunds.get(paymentId) ?? [];
       const refund = list.find(row => row.receipt === body.receipt) || { id: ids('rfnd_'), receipt: body.receipt, amount: body.amount, status: 'processed' };
       if (!list.includes(refund)) list.push(refund);
@@ -67,6 +68,8 @@ const program = createServer(async (req, res) => {
       assert.equal(body.code, 'fixture-code');
       return response(200, [{ id: 'test_' + body.provider, name: 'QA ' + body.provider, credentials: { access: 'fixture-provider-token' } }]);
     }
+    if (path === '/social/caption') return response(200, { caption: 'Explore ' + body.activity + ' on your next day out.' });
+    if (path === '/test/refund-list') return response(200, refunds.get(url.searchParams.get('payment')) ?? []);
     if (path === '/social/publish') {
       assert.equal(req.headers.authorization, 'Bearer fixture-provider-token');
       const result = { ...body, id: ids('post_') };

@@ -79,7 +79,24 @@ async function website(token, tenantId) {
   const selection = { ratePlanId: slot.ratePlanId, sessionId: slot.id,
     travellers: [{ travellerType: 'ADULT', quantity: 1, fullName: 'QA Website Guest', age: 34, isLead: true }],
     guestRestrictionsAcknowledged: true, pickupDetails: { address: 'QA Hotel', landmark: 'Gate', phone: '+919000000001' } };
+  const revenue = await loginStaff('REVENUE');
+  const internal = { ratePlanId: slot.ratePlanId, serviceDate: day, units: 1, travellers: [{ travellerType: 'ADULT', quantity: 1 }] };
+  const boosted = await api('/admin/commercial/quote', { token: revenue, body: { ...internal, channel: 'VOYA_AGENT' } });
+  const retail = await api('/admin/commercial/quote', { token: revenue, body: { ...internal, channel: 'VOYA_WEB' } });
+  assert(boosted.commissionBoostPoints > 0 && Number(boosted.agentBoostDiscount) > 0);
+  assert.equal(boosted.supplier.vendorPayable, retail.supplier.vendorPayable);
+  assert.equal(retail.agentBoostDiscount, '0.00');
+  console.log('A dated boost lowers the agent quote while preserving the effective vendor payout across channel quotes.');
+  const baseline = await api(route + '/quote', { body: selection });
+  const benchmark = await installBenchmark(product.id, slot.ratePlanId, tenantId);
+  const compared = await api(route + '/quote', { body: selection });
+  assert.equal(compared.amount, 105000);
+  assert(compared.amount > baseline.amount);
+  await db.distributionChannel.update({ where: { id: benchmark }, data: { active: false } });
   const quoted = await api(route + '/quote', { body: selection });
+  assert.equal(quoted.amount, baseline.amount);
+  assert.notEqual(quoted.context, compared.context);
+  console.log('Storefront observes comparable channel prices and refreshes the checkout quote when they change.');
   assert(quoted.amount > 0);
   const answer = question => question.type === 'NUMBER' ? 42 : question.type === 'BOOLEAN' ? true :
     question.type === 'SELECT' ? question.options[0] : question.code === 'mobile' ? '+919000000001' : 'QA Website Guest';
@@ -125,10 +142,78 @@ async function website(token, tenantId) {
   assert.equal(review.status, 'REFUND_REVIEW');
   assert.equal(review.bookingId, null);
   console.log('A captured payment already partially refunded by the merchant was flagged for review without creating a booking.');
-  return { bookingCode: confirmed.booking.bookingCode, siteSlug, productTitle: product.currentRevision.productName, day };
+  await db.bookingSnapshot.update({ where: { bookingId: savedOrder.booking.id }, data: { cancellationPolicySnapshot: [
+    { kind: 'THRESHOLD_REFUND', rules: [{ unit: 'hours', value: 1, refundPct: 50 }], finalRefundPct: 0 },
+  ] } });
+  const manage = '/storefront/checkout/' + order.id + '/cancellation';
+  await api(manage, { status: 404 });
+  const preview = await api(manage, { headers: statusHeaders });
+  assert(preview.eligible);
+  assert.equal(Number(preview.refundEntitlement), order.amount / 200);
+  await api(manage, { headers: statusHeaders, body: { expectedFingerprint: '0'.repeat(64) }, status: 409 });
+  await Promise.all([1, 2].map(() => api(manage, { headers: statusHeaders, body: { expectedFingerprint: preview.cancellationFingerprint } })));
+  await waitUntil(async () => (await api('/storefront/checkout/' + order.id, { headers: statusHeaders })).cancellation?.financialState === 'REFUNDED', 'The partial guest refund did not settle');
+  const refunds = await (await fetch(fixture + '/test/refund-list?payment=' + captured.razorpay_payment_id)).json();
+  assert.equal(refunds.length, 1);
+  assert.equal(refunds[0].amount, order.amount / 2);
+  const cancelled = await db.booking.findUniqueOrThrow({ where: { id: savedOrder.booking.id }, include: { inventoryAllocations: true, fulfilment: true, cancellation: true } });
+  assert.equal(cancelled.cancellation.initiator, 'GUEST');
+  assert.equal(cancelled.fulfilment.status, 'VOIDED');
+  assert(cancelled.inventoryAllocations.every(row => row.status === 'RELEASED'));
+  console.log('Guest cancelled with a frozen 50% policy. Razorpay received one refund and inventory and voucher were released.');
+  const vendorQuote = await api(route + '/quote', { body: selection });
+  const vendorOrder = await api(route + '/checkout', { body: { ...checkout, expectedContext: vendorQuote.context, attempt: randomUUID() } });
+  const vendorReceipt = await (await fetch(fixture + '/test/capture', { method: 'POST', body: JSON.stringify({ order: vendorOrder.providerOrderId }) })).json();
+  await api(replayHook, { headers: { 'X-Razorpay-Signature': vendorReceipt.webhookSignature }, body: vendorReceipt.webhook });
+  const paid = await db.vendorWebsiteOrder.findUniqueOrThrow({ where: { id: vendorOrder.id } });
+  assert(paid.bookingId);
+  await api('/vendor/bookings/' + paid.bookingId + '/cancellation', { token, body: { reasonCategory: 'VENDOR_OPERATIONAL', reason: 'QA vendor cancellation.' } });
+  await waitUntil(async () => (await db.refund.findFirst({ where: { bookingId: paid.bookingId } }))?.status === 'CONFIRMED', 'The vendor cancellation did not refund');
+  assert.equal((await db.refund.findFirstOrThrow({ where: { bookingId: paid.bookingId } })).amount.mul(100).toNumber(), vendorOrder.amount);
+  console.log('Vendor cancellation issued a full refund to the original payment.');
+  const weatherQuote = await api(route + '/quote', { body: selection });
+  const weatherOrder = await api(route + '/checkout', { body: { ...checkout, expectedContext: weatherQuote.context, attempt: randomUUID() } });
+  const weatherReceipt = await (await fetch(fixture + '/test/capture', { method: 'POST', body: JSON.stringify({ order: weatherOrder.providerOrderId }) })).json();
+  await api(replayHook, { headers: { 'X-Razorpay-Signature': weatherReceipt.webhookSignature }, body: weatherReceipt.webhook });
+  const weatherBooking = await db.booking.findFirstOrThrow({ where: { websiteOrder: { id: weatherOrder.id } } });
+  await db.bookingSnapshot.update({ where: { bookingId: weatherBooking.id }, data: { cancellationPolicySnapshot: [
+    { kind: 'THRESHOLD_REFUND', rules: [], finalRefundPct: 0, weather: 'RESCHEDULE_OR_REFUND' },
+  ] } });
+  await api('/vendor/bookings/' + weatherBooking.id + '/cancellation', { token, body: {
+    reasonCategory: 'WEATHER', reason: 'QA weather cancellation.', expectedBookingVersion: weatherBooking.version,
+  } });
+  const weatherHeaders = { 'X-Checkout-Token': weatherOrder.statusToken };
+  const weatherStatus = await api('/storefront/checkout/' + weatherOrder.id, { headers: weatherHeaders });
+  assert.equal(weatherStatus.booking.status, 'WEATHER_RESCHEDULING');
+  const weatherPath = '/storefront/checkout/' + weatherOrder.id + '/weather/' + weatherStatus.weather.id;
+  await api(weatherPath, { status: 404 });
+  const replacements = await api(weatherPath, { headers: weatherHeaders });
+  assert(replacements.sessions.length);
+  await api(weatherPath, { headers: weatherHeaders, body: {} });
+  await waitUntil(async () => (await db.refund.findFirst({ where: { bookingId: weatherBooking.id } }))?.status === 'CONFIRMED', 'The weather choice did not refund');
+  assert.equal((await db.refund.findFirstOrThrow({ where: { bookingId: weatherBooking.id } })).amount.mul(100).toNumber(), weatherOrder.amount);
+  console.log('Weather cancellation offered a replacement and issued the selected full Razorpay refund.');
+  for (const row of dates) {
+    const candidate = row.serviceDate.toISOString().slice(0, 10);
+    if ((await api(route + '/departures?date=' + candidate)).length) { day = candidate; break; }
+  }
+  return { bookingCode: confirmed.booking.bookingCode, siteSlug, productTitle: product.currentRevision.productName, day, productId: product.id };
 }
 
-async function social(token) {
+async function installBenchmark(productId, planId, tenantId) {
+  const owner = await db.user.findFirstOrThrow({ where: { tenantId, organizationRole: 'OWNER' } });
+  const plan = await db.ratePlan.findUniqueOrThrow({ where: { id: planId } });
+  const channel = await db.distributionChannel.create({ data: { code: 'MMT_QA_' + tag, name: 'MakeMyTrip QA' } });
+  await db.productChannelMapping.create({ data: { channelId: channel.id, productId, externalProductCode: 'qa-product', createdById: owner.id, status: 'ACTIVE' } });
+  await db.variantChannelMapping.create({ data: { channelId: channel.id, variantId: plan.variantId, externalVariantCode: 'qa-variant', createdById: owner.id, status: 'ACTIVE' } });
+  await db.ratePlanChannelMapping.create({ data: { channelId: channel.id, ratePlanId: plan.id, externalRatePlanCode: 'qa-rate', createdById: owner.id, status: 'ACTIVE' } });
+  await db.commercialRule.create({ data: { code: 'MMT_QA_' + tag, name: 'QA Storefront Benchmark', kind: 'AGENT_COMMERCIAL', scopeType: 'RATE_PLAN',
+    distributionChannelId: channel.id, ratePlanId: plan.id, createdById: owner.id, versions: { create: { versionNumber: 1, status: 'ACTIVE',
+      effectiveFrom: new Date(Date.now() - 86400_000), createdById: owner.id, config: { model: 'AGENT_SPECIFIC_PRICE', price: '1050' } } } } });
+  return channel.id;
+}
+
+async function social(token, tenantId, productId) {
   const channels = ['FACEBOOK', 'INSTAGRAM', 'GOOGLE_BUSINESS', 'YOUTUBE'];
   const accounts = {};
   for (const provider of channels) {
@@ -171,6 +256,38 @@ async function social(token) {
   const deliveries = (await (await fetch(fixture + '/test/posted')).json()).filter(row => row.caption.endsWith(tag));
   assert.equal(deliveries.length, 4);
   console.log('All four OAuth connections and scheduled provider deliveries completed through the isolated fixture.');
+  const autopilot = '/vendor/social/autopilot';
+  const config = { enabled: true, automatic: false, aiCaptions: true, frequency: 7, time: '19:30', tone: 'FRIENDLY',
+    productIds: [productId], connectionIds: [accounts.FACEBOOK.id] };
+  await api(autopilot, { token, method: 'PATCH', body: { ...config, enabled: false } });
+  await api(autopilot, { token, method: 'PATCH', body: config });
+  const calendar = await api(autopilot + '/generate', { token, body: {} });
+  assert(calendar.generated > 0, JSON.stringify(calendar));
+  assert.equal(calendar.scheduled, 0);
+  assert.equal((await api(autopilot + '/generate', { token, body: {} })).generated, 0);
+  const pending = await db.vendorSocialPost.findMany({ where: { tenantId, autopilotProductId: productId, scheduledAt: null, canceledAt: null } });
+  assert.equal(pending.length, calendar.generated);
+  const draft = pending[0];
+  assert(draft.caption.endsWith('on your next day out.'));
+  const regenerated = await api(autopilot + '/posts/' + draft.id + '/regenerate', { token, body: {} });
+  assert.notEqual(regenerated.caption, draft.caption);
+  const approved = await api(autopilot + '/approve', { token, body: { ids: [draft.id] } });
+  assert.equal(approved.scheduled, 1, JSON.stringify(approved));
+  await db.vendorSocialDelivery.updateMany({ where: { postId: draft.id }, data: { nextAttempt: new Date(Date.now() - 1000) } });
+  await waitUntil(async () => await db.vendorSocialDelivery.count({ where: { postId: draft.id, status: 'POSTED' } }) === 1, 'The approved autopilot post never published');
+  await api(autopilot, { token, method: 'PATCH', body: { ...config, automatic: true, aiCaptions: false } });
+  const auto = await api(autopilot + '/generate', { token, body: {} });
+  assert(auto.scheduled > 0, JSON.stringify(auto));
+  const nextPost = await db.vendorSocialPost.findFirstOrThrow({ where: { tenantId, autopilotProductId: productId, canceledAt: null,
+    deliveries: { some: { status: 'SCHEDULED' } } } });
+  await db.product.update({ where: { id: productId }, data: { status: 'SUSPENDED' } });
+  try {
+    await db.vendorSocialDelivery.updateMany({ where: { postId: nextPost.id }, data: { nextAttempt: new Date(Date.now() - 1000) } });
+    await waitUntil(async () => await db.vendorSocialDelivery.count({ where: { postId: nextPost.id, status: 'CANCELED' } }) === 1, 'The paused product was not excluded');
+  } finally { await db.product.update({ where: { id: productId }, data: { status: 'LIVE' } }); }
+  await api(autopilot, { token, method: 'PATCH', body: { ...config, enabled: false } });
+  assert.equal(await db.vendorSocialDelivery.count({ where: { post: { tenantId, autopilotProductId: productId }, status: 'SCHEDULED' } }), 0);
+  console.log('Autopilot generated reviewable drafts once, published an approved draft, scheduled automatically, blocked paused inventory and stopped its queue.');
 }
 
 async function support(vendor, bookingCode) {
@@ -198,7 +315,7 @@ async function main() {
   const auth = await api('/auth/login', { body: { email: 'vendor@voya.demo', password: process.env.DEMO_PASSWORD } });
   assert(auth.accessToken);
   const site = await website(auth.accessToken, auth.user.tenantId);
-  await social(auth.accessToken);
+  await social(auth.accessToken, auth.user.tenantId, site.productId);
   await support(auth.accessToken, site.bookingCode);
   if (process.env.VOYA_GROWTH_QA_RESULT) require('node:fs').writeFileSync(process.env.VOYA_GROWTH_QA_RESULT, JSON.stringify(site));
 }

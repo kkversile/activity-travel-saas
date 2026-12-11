@@ -44,7 +44,9 @@ export class WebsiteService {
     const gateway = site?.gateways[0];
     const orders = owner && site ? await this.db.vendorWebsiteOrder.findMany({ where: { tenantId, status: { in: ['CONFIRMED', 'REFUND_REQUIRED', 'REFUNDING', 'REFUNDED', 'REFUND_REVIEW'] } },
       orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, amount: true, currency: true, status: true, createdAt: true,
-        booking: { select: { bookingCode: true, status: true } }, providerPaymentId: true, providerRefundId: true } }) : [];
+        booking: { select: { bookingCode: true, status: true,
+          cancellation: { select: { financialState: true, refundEntitlement: true } } } },
+        providerPaymentId: true, providerRefundId: true } }) : [];
     return {
       draft: site?.draft ?? { slug: '', template: 'Adventure', colour: '#0d5e55', title: '', tagline: '', about: '', description: '', productIds: [] },
       version: site?.version ?? 0, publishedAt: site?.publishedAt ?? null, url: this.url(site?.slug ?? null), verified: profile?.verificationStatus === 'VERIFIED',

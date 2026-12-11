@@ -29,6 +29,7 @@ export type EligibilityResult = {
   gates: EligibilityGate[];
   commercial?: Record<string, unknown>;
   selectionMetrics?: { netMarginAmount: number; netMarginPercent: number };
+  commissionBoostPoints?: number;
   inventory?: Record<string, unknown>;
   resource?: Record<string, unknown>;
   productId?: string;
