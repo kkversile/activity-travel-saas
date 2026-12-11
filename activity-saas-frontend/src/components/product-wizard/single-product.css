@@ -157,6 +157,9 @@
 .vendor-price-table th, .vendor-price-table td { white-space: nowrap; }
 .vendor-price-table td input { min-width: 6rem; width: 100%; }
 .voya-listing-rewrite { margin-block: .25rem .5rem; }
+.voya-listing-rewrite-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.voya-listing-rewrite-controls label { display: inline-flex; align-items: center; gap: .4rem; font-size: .85em; }
+.voya-listing-rewrite-controls select { width: auto; min-height: 2rem; }
 .voya-listing-rewrite small { display: block; }
 .voya-rewrite-suggestion { white-space: pre-wrap; }
 .vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }

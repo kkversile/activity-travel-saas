@@ -3,13 +3,13 @@ import { durationRange } from "./duration";
 import { money } from "../Ui";
 import { API_BASE, api } from '../../api';
 import type { RevisionForm, WizardSnapshot } from './types';
-import { splitList } from './types';
+import { splitList, splitListingLines } from './types';
 
-export default function ProductListingPreview({ form, snapshot }: { form: RevisionForm; snapshot: WizardSnapshot }) {
+export default function ProductListingPreview({ form, snapshot, editorV2 = false }: { form: RevisionForm; snapshot: WizardSnapshot; editorV2?: boolean }) {
   const cover = [...(snapshot.revision?.media || [])].filter(m => m.kind === 'IMAGE').sort((a,b) => a.rank - b.rank)[0];
   const source = cover?.externalUrl || (cover?.fileAssetId ? `${API_BASE}/files/public/${encodeURIComponent(cover.fileAssetId)}/content` : '');
   const [failedSource, setFailedSource] = useState('');
-  const highlights = splitList(form.highlights).slice(0,3);
+  const highlights = (editorV2 ? splitListingLines : splitList)(form.highlights).slice(0,3);
   const previewState = snapshot.revision?.status === 'UNDER_REVIEW' ? 'In QC · read-only' : snapshot.revision?.status === 'PUBLISHED' ? 'Published revision' : snapshot.revision?.status === 'REJECTED' ? 'Rejected revision' : 'Working draft';
   const options = snapshot.variants.filter(v => v.status !== 'ARCHIVED' && v.status !== 'INACTIVE');
   const [prices, setPrices] = useState<{ amount: number; currency: string }[]>([]);

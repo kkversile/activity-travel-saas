@@ -1,5 +1,6 @@
 import { IsArray, IsIn, IsObject, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
+import { listingRewriteToneLabels, type ListingRewriteTone } from '../common/listing-rewrite-tones';
 
 export class ActivityAiGenerateDto {
   @IsString() @MaxLength(160) activityName!: string;
@@ -16,6 +17,7 @@ export const listingRewriteLimits = { title: 80, summary: 160, description: 1000
 export class ActivityAiRewriteDto {
   @IsIn(Object.keys(listingRewriteLimits)) field!: keyof typeof listingRewriteLimits;
   @IsString() @MaxLength(10000) text!: string;
+  @IsOptional() @IsIn(Object.keys(listingRewriteToneLabels)) tone?: ListingRewriteTone;
 }
 export class ActivityAiValidateDto { @IsObject() draft!: Record<string, unknown>; }
 export class ActivityAiPrepareImportDto { @IsObject() draft!: Record<string, unknown>; @IsOptional() @IsObject() supplierData?: Record<string, unknown>; }

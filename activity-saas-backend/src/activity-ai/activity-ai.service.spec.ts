@@ -194,10 +194,14 @@ describe('ActivityAiService', () => {
       .mockResolvedValueOnce({ content: { text: ['Guided walk', 'Tea garden entry'] } })
       .mockResolvedValueOnce({ content: { text: ['Only one item'] } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
-    const original = { field: 'inclusion', text: 'Walk with guide\nTea garden entry' } as const;
+    const original = { field: 'inclusion', text: 'Walk with guide\nTea garden entry', tone: 'luxury' } as const;
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
     await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Guided walk\nTea garden entry' });
+    expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
+      system: expect.stringMatching(/booking covers[\s\S]*refined, understated[\s\S]*exactly 2 strings/),
+      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'inclusion', items: ['Walk with guide', 'Tea garden entry'] }),
+    }));
     await expect(service.rewrite(vendor, original)).rejects.toThrow('usable suggestion');
   });
 

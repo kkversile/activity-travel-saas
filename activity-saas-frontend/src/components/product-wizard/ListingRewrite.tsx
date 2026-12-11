@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { listingRewriteToneLabels, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
 import { api } from '../../api';
 
 export default function ListingRewrite({ field, label, value, onApply }: {
@@ -10,6 +11,7 @@ export default function ListingRewrite({ field, label, value, onApply }: {
   const [result, setResult] = useState<{ original: string; text: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [tone, setTone] = useState<ListingRewriteTone>('professional');
   const suggestion = result?.original === value ? result.text : '';
   async function improve() {
     setBusy(true);
@@ -18,7 +20,7 @@ export default function ListingRewrite({ field, label, value, onApply }: {
     try {
       const response = await api.request<{ text: string }>('/activity-ai/rewrite', {
         method: 'POST',
-        body: JSON.stringify({ field, text: value }),
+        body: JSON.stringify({ field, text: value, tone }),
       });
       if (response.text === value.trim()) setError('The current wording is already clear.');
       else setResult({ original: value, text: response.text });
@@ -29,10 +31,20 @@ export default function ListingRewrite({ field, label, value, onApply }: {
     }
   }
   return <div className="voya-listing-rewrite">
-    <button type="button" className="link-button" disabled={busy || !value.trim()} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>{busy ? 'Improving…' : 'Improve with AI'}</button>
+    <div className="voya-listing-rewrite-controls">
+      <label>AI tone <select aria-label={'AI tone for ' + label} value={tone} disabled={busy} onChange={event => {
+        setTone(event.target.value as ListingRewriteTone);
+        setResult(undefined);
+        setError('');
+      }}>
+        {Object.entries(listingRewriteToneLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select></label>
+      <button type="button" className="link-button" disabled={busy || !value.trim()} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>{busy ? 'Improving…' : 'Improve with AI'}</button>
+    </div>
     {error && <small role="status">{error}</small>}
     {suggestion && <div className="experience-subcard">
       <p className="voya-rewrite-suggestion">{suggestion}</p>
+      <small>Check the suggestion for accuracy before using it.</small>
       <button type="button" className="btn small" onClick={() => { onApply(suggestion); setResult(undefined); }}>Use suggestion</button>{' '}
       <button type="button" className="link-button" onClick={() => setResult(undefined)}>Dismiss</button>
     </div>}
