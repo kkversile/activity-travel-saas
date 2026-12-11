@@ -1,6 +1,6 @@
 import { IsArray, IsIn, IsObject, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
-import { listingRewriteToneLabels, type ListingRewriteTone } from '../common/listing-rewrite-tones';
+import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingRewriteTone } from '../common/listing-rewrite-tones';
 
 export class ActivityAiGenerateDto {
   @IsString() @MaxLength(160) activityName!: string;
@@ -14,7 +14,7 @@ export class ActivityAiGenerateDto {
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(80, { each: true }) selectedFields?: string[];
 }
 export const listingRewriteLimits = { title: 80, summary: 160, description: 10000, highlights: 1000, inclusion: 5000, exclusion: 5000 } as const;
-export class ListingDescriptionContextDto {
+export class ListingDescriptionContextDto implements ListingDescriptionContext {
   @IsOptional() @IsString() @MaxLength(80) title?: string;
   @IsOptional() @IsString() @MaxLength(100) category?: string;
   @IsOptional() @IsString() @MaxLength(80) destination?: string;

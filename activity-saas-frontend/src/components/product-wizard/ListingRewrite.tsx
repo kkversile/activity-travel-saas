@@ -1,13 +1,12 @@
 import { useState } from 'react';
-import { listingRewriteToneLabels, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
-import type { ListingDescriptionContextDto } from '../../../../activity-saas-backend/src/activity-ai/activity-ai.dto';
+import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
 import { api } from '../../api';
 
 export default function ListingRewrite({ field, label, value, context, onApply }: {
   field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion';
   label: string;
   value: string;
-  context?: ListingDescriptionContextDto;
+  context?: ListingDescriptionContext;
   onApply: (suggestion: string) => void;
 }) {
   const [result, setResult] = useState<{ original: string; contextKey: string; text: string }>();

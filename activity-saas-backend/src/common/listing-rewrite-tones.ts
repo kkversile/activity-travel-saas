@@ -7,3 +7,4 @@ export const listingRewriteToneLabels = {
 } as const;
 
 export type ListingRewriteTone = keyof typeof listingRewriteToneLabels;
+export type ListingDescriptionContext = { title?: string; category?: string; destination?: string; summary?: string };
