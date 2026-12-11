@@ -20,7 +20,7 @@ type Version = {
   };
 };
 type Schedule = {
-  id: string; effectiveFrom: string; effectiveTo?: string; operatingModel: string; operatingDays: string[];
+  id: string; effectiveFrom: string; effectiveTo?: string; status?: string; operatingModel: string; operatingDays: string[];
   defaultCapacity?: number; slotTemplates?: Slot[];
   sourcePayload?: { operatingStart?: string; operatingEnd?: string };
 };
@@ -231,8 +231,8 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     </div></details>}
     <h4>Operating hours &amp; slots</h4>
     <div className="experience-form-grid four">
-      <Field label="Sell from" hint={schedule ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={Boolean(schedule)} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
-      <Field label="Sell through"><input type="date" value={to} disabled={Boolean(schedule)} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
+      <Field label="Sell from" hint={schedule?.status === 'ACTIVE' ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
+      <Field label="Sell through"><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
       <Field label="Opens at"><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
       <Field label="Closes at"><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
       <Field label={timed ? 'Default spots per slot' : 'Spots per day'}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>

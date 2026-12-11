@@ -186,6 +186,24 @@ describe('ActivityAiService', () => {
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).resolves.toBeTruthy();
   });
 
+  it('uses vendor listing context to expand a rough description', async () => {
+    const enabled = new Set(['AI_LISTING_REWRITE_ENABLED']);
+    const config = { get: jest.fn((key: string) => String(enabled.has(key))) };
+    const rewritten = 'Spend a full day on the tour, with food included as part of the experience. The day also includes an evening show.';
+    const provider = { generate: jest.fn().mockResolvedValue({ content: { text: rewritten } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const text = 'full day tour with food and evening show';
+    await expect(service.rewrite(vendor, {
+      field: 'description', text, context: { title: ' Day Tour ', category: ' ', summary: 'An evening show is included.' },
+    })).resolves.toEqual({ text: rewritten });
+    expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
+      system: expect.stringMatching(/short fragment[\s\S]*food and evening show[\s\S]*The description is the primary source/),
+      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'description', text, context: { title: 'Day Tour', summary: 'An evening show is included.' } }),
+      allowWebSearch: false,
+    }));
+  });
+
   it('returns one line per item from a structured list suggestion', async () => {
     const config = { get: jest.fn((key: string, fallback?: string) => ({
       AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',

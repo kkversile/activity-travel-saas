@@ -14,10 +14,18 @@ export class ActivityAiGenerateDto {
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(80, { each: true }) selectedFields?: string[];
 }
 export const listingRewriteLimits = { title: 80, summary: 160, description: 10000, highlights: 1000, inclusion: 5000, exclusion: 5000 } as const;
+export class ListingDescriptionContextDto {
+  @IsOptional() @IsString() @MaxLength(80) title?: string;
+  @IsOptional() @IsString() @MaxLength(100) category?: string;
+  @IsOptional() @IsString() @MaxLength(80) destination?: string;
+  @IsOptional() @IsString() @MaxLength(160) summary?: string;
+}
+
 export class ActivityAiRewriteDto {
   @IsIn(Object.keys(listingRewriteLimits)) field!: keyof typeof listingRewriteLimits;
   @IsString() @MaxLength(10000) text!: string;
   @IsOptional() @IsIn(Object.keys(listingRewriteToneLabels)) tone?: ListingRewriteTone;
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => ListingDescriptionContextDto) context?: ListingDescriptionContextDto;
 }
 export class ActivityAiValidateDto { @IsObject() draft!: Record<string, unknown>; }
 export class ActivityAiPrepareImportDto { @IsObject() draft!: Record<string, unknown>; @IsOptional() @IsObject() supplierData?: Record<string, unknown>; }

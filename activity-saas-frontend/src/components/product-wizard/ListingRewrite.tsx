@@ -1,18 +1,21 @@
 import { useState } from 'react';
 import { listingRewriteToneLabels, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
+import type { ListingDescriptionContextDto } from '../../../../activity-saas-backend/src/activity-ai/activity-ai.dto';
 import { api } from '../../api';
 
-export default function ListingRewrite({ field, label, value, onApply }: {
+export default function ListingRewrite({ field, label, value, context, onApply }: {
   field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion';
   label: string;
   value: string;
+  context?: ListingDescriptionContextDto;
   onApply: (suggestion: string) => void;
 }) {
-  const [result, setResult] = useState<{ original: string; text: string }>();
+  const [result, setResult] = useState<{ original: string; contextKey: string; text: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [tone, setTone] = useState<ListingRewriteTone>('professional');
-  const suggestion = result?.original === value ? result.text : '';
+  const contextKey = JSON.stringify(context);
+  const suggestion = result?.original === value && result.contextKey === contextKey ? result.text : '';
   async function improve() {
     setBusy(true);
     setError('');
@@ -20,10 +23,10 @@ export default function ListingRewrite({ field, label, value, onApply }: {
     try {
       const response = await api.request<{ text: string }>('/activity-ai/rewrite', {
         method: 'POST',
-        body: JSON.stringify({ field, text: value, tone }),
+        body: JSON.stringify({ field, text: value, tone, ...(context ? { context } : {}) }),
       });
       if (response.text === value.trim()) setError('The current wording is already clear.');
-      else setResult({ original: value, text: response.text });
+      else setResult({ original: value, contextKey, text: response.text });
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
