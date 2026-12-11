@@ -25,6 +25,8 @@ export type QuoteResult = {
   bookingMode?: BookingMode;
   confirmationSlaMinutes?: number | null;
   quoteFingerprint?: string;
+  visitorPricingAvailable?: boolean;
+  saarcPricingAvailable?: boolean;
   ratePlanCommercialVersionId?: string;
   commercialVersionNumber?: number;
   supplier?: { model?: SupplierCommercialModel; grossBasis: string; commission: string; vendorPayable: string };

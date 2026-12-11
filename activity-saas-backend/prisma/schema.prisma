@@ -4000,12 +4000,27 @@ model VendorWebsiteOrder {
   bookingId         String? @unique
   booking           Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
   checkout          String
+  manageLink        VendorWebsiteManageLink?
   expiresAt         DateTime
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
   @@unique([tenantId, attempt])
   @@index([status, expiresAt])
+}
+
+model VendorWebsiteManageLink {
+  orderId      String @id
+  order        VendorWebsiteOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tokenHash    String @unique
+  pendingToken String?
+  expiresAt    DateTime
+  nextAttempt  DateTime @default(now())
+  attempts     Int @default(0)
+  deliveredAt  DateTime?
+
+  @@index([nextAttempt])
+  @@index([expiresAt])
 }
 
 model VendorSocialOAuth {

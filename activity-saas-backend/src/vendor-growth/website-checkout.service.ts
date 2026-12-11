@@ -12,6 +12,7 @@ import { InventoryReservationService } from '../inventory/inventory-reservation.
 import { PrismaService } from '../prisma/prisma.service';
 import { RazorpayGateway, type RazorpayPayment, digestHmac, safeStringEquals } from './growth-providers';
 import { WebsiteService } from './website.service';
+import { WebsiteManageLinksService } from './website-manage-links.service';
 
 type GuestOrder = { dto: BookingPreviewDto; name: string; email: string; productId: string; context: string };
 type CheckoutInput = BookingPreviewDto & {
@@ -28,7 +29,8 @@ export class WebsiteCheckoutService {
   private working = false;
   constructor(private readonly db: PrismaService, private readonly sites: WebsiteService,
     private readonly bookings: BookingsService, private readonly inventory: InventoryReservationService,
-    private readonly cancellations: CancellationService, private readonly weather: WeatherReschedulingService) {}
+    private readonly cancellations: CancellationService, private readonly weather: WeatherReschedulingService,
+    private readonly manageLinks: WebsiteManageLinksService) {}
 
   private gateway(row: VendorWebsiteGateway) { return new RazorpayGateway({ keyId: row.keyId, secret: decryptSecret(row.secret) }); }
   private async lock(tx: Prisma.TransactionClient, id: string) {
@@ -200,6 +202,7 @@ export class WebsiteCheckoutService {
         await tx.vendorWebsiteOrder.update({ where: { id: current.id }, data: {
           status: 'CONFIRMED', bookingId: booking.id, providerPaymentId: payment.id, checkout: '',
         } });
+        await this.manageLinks.issue(tx, current.id, booking.serviceDate);
       }, { timeout: 20000 });
     } catch (error) {
       if (!(error instanceof HttpException) || ![400, 404, 409].includes(error.getStatus())) throw error;

@@ -10,6 +10,7 @@ import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { WebsiteService, type SiteDraft } from './website.service';
 import { WebsiteCheckoutService } from './website-checkout.service';
+import { WebsiteManageService } from './website-manage.service';
 
 class SiteInput implements SiteDraft {
   @IsString() @MaxLength(48) slug!: string;
@@ -56,6 +57,36 @@ export class VendorWebsiteController {
   @Post('unpublish') unpublish(@CurrentUser() user: AuthUser) { return this.service.unpublish(user); }
   @Post('gateway') connect(@CurrentUser() user: AuthUser, @Body() body: GatewayInput) { return this.service.connectGateway(user, body); }
   @Post('gateway/disconnect') disconnect(@CurrentUser() user: AuthUser) { return this.service.disconnectGateway(user); }
+}
+
+@Controller('storefront/manage-booking')
+export class WebsiteManageController {
+  constructor(private readonly manage: WebsiteManageService) {}
+
+  @Get() @Header('Cache-Control', 'no-store')
+  status(@Headers('x-booking-manage-token') token?: string) { return this.manage.status(token); }
+
+  @Get('voucher') @Header('Cache-Control', 'no-store')
+  voucher(@Headers('x-booking-manage-token') token?: string) { return this.manage.voucher(token); }
+
+  @Get('cancellation') @Header('Cache-Control', 'no-store')
+  preview(@Headers('x-booking-manage-token') token?: string) { return this.manage.cancellation(token); }
+
+  @Post('cancellation') @Header('Cache-Control', 'no-store') @HttpCode(200)
+  cancel(@Headers('x-booking-manage-token') token: string | undefined, @Body() body: WebsiteCancellationInput) {
+    return this.manage.cancellation(token, body.expectedFingerprint);
+  }
+
+  @Get('weather/:offer') @Header('Cache-Control', 'no-store')
+  choices(@Param('offer', ParseUUIDPipe) offer: string, @Headers('x-booking-manage-token') token?: string) {
+    return this.manage.weatherChoices(token, offer);
+  }
+
+  @Post('weather/:offer') @Header('Cache-Control', 'no-store') @HttpCode(200)
+  weather(@Param('offer', ParseUUIDPipe) offer: string, @Headers('x-booking-manage-token') token: string | undefined,
+    @Body() body: WebsiteWeatherInput) {
+    return this.manage.resolveWeather(token, offer, body.replacementId);
+  }
 }
 
 @Controller('storefront')

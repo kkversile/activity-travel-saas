@@ -45,8 +45,16 @@ requests from Support tickets. Finance sees payment tickets.
   Enable automatic capture in Razorpay. Set `VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS=true`
   only for an environment approved to accept live transactions. Confirmed website
   cancellations use the original merchant account and the saved booking policy.
-  Vendors can also offer weather rescheduling. The guest confirms their choice from
-  the original checkout session. Finance can reconcile a failed or ambiguous refund.
+  Vendors can offer weather rescheduling. The guest can make their choice from the
+  original checkout session or the private manage-booking link. Finance can reconcile
+  a failed or ambiguous refund.
+- Configure `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and the provider's `SMTP_PORT`
+  on the Voya New API to send guest confirmations. Set `SMTP_FROM_EMAIL` to a verified
+  sender if it differs from `SMTP_USER`. Delivery uses TLS and queues when SMTP is
+  unavailable. New confirmed website payments send a reusable private link valid for
+  90 days after the original activity date, or 90 days after purchase if later.
+  The guest opens it on any device to see the booking, download its current voucher,
+  cancel under the saved policy, track a refund, or resolve a weather offer.
 - Configure `VOYA_META_APP_ID` and `VOYA_META_APP_SECRET` for Facebook Pages and
   Instagram professional accounts linked to Pages. Use `VOYA_META_GRAPH_VERSION` if the
   reviewed app uses a different supported version. Configure `VOYA_GOOGLE_CLIENT_ID` and
@@ -62,11 +70,14 @@ requests from Support tickets. Finance sees payment tickets.
   For Razorpay Refund review, reconcile the payment reference in the merchant account
   before attempting another refund.
 
-- Website quotes use the higher of the retail ticket amount and the comparable
-  rate for the same selection on active Agent and MakeMyTrip mappings. This uses
-  the channel's published commercial rules. Private agent pricing is outside this
-  comparison. Optional add-ons are calculated separately. Quotes are rechecked
-  before payment and after capture.
+- Before publication, the website checks upcoming bookable calendar departures
+  against comparable published Agent and OTA channel rates. The vendor sees the
+  affected activity, plan, departure, party and prices. Drafts remain saveable.
+  The check uses representative eligible parties and ticket categories. Checkout
+  compares the exact selection and keeps the highest comparable price, including
+  changes made after publication. Private agent pricing is outside the comparison.
+  Optional add-ons are priced separately. Quotes are rechecked before payment and
+  after capture.
 - A dated commission boost adds a relevance signal, controlled by
   `VENDOR_COMMISSION_RANK_WEIGHT` (default 0.25 points per percentage point).
   An eligible agent quote passes through the extra commission after applying the

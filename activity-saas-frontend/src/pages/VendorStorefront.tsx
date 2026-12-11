@@ -196,7 +196,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     {error && <ErrorBox error={error} />}
     {order ? <div className="storefront-order" role="status">
       <b>{order.booking ? 'Booking ' + order.booking.bookingCode : order.status === 'AWAITING_PAYMENT' ? 'Waiting for payment confirmation' : order.status.replaceAll('_', ' ')}</b>
-      {order.booking?.status === 'CONFIRMED' && <><p>Show this booking reference at check-in.</p>
+      {order.booking?.status === 'CONFIRMED' && <><p>Show this booking reference at check-in. Your confirmation email includes a private link to manage the booking on another device.</p>
         {cancellation ? <div><p>Refund under the booking policy: {money(Number(cancellation.refundEntitlement), order.currency)}.</p>
           <button type="button" disabled={busy} onClick={() => void cancelBooking(true)}>Confirm cancellation</button>
           <button type="button" disabled={busy} onClick={() => setCancellation(undefined)}>Keep booking</button>

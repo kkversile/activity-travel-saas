@@ -24,6 +24,8 @@ import { OptionSpecialTermsService } from './option-special-terms.service';
 // relation fields belong in the include object; listing sourcePayload there
 // makes Prisma reject every readiness/listing query at runtime.
 const versionSelect = { travellerPrices: true } as const;
+export type QuoteRead = <T>(key: string, lookup: () => Promise<T>) => Promise<T>;
+const loadQuoteData: QuoteRead = (_key, lookup) => lookup();
 const dateWindow = (date: Date) => ({ effectiveFrom: { lte: date }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: date } }] });
 const localDayCode = (date: Date, timezone?: string) => {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: timezone || 'UTC', weekday: 'short' }).format(date).toUpperCase().slice(0, 3); }
@@ -171,11 +173,19 @@ export class CommercialService {
     });
   }
 
-  private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma) {
+  private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma,
+    read: QuoteRead = loadQuoteData) {
     const date = new Date(input.serviceDate);
-    const channelId = input.channel ? (await client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true } }))?.id : undefined;
-    const candidates: any[] = await client.commercialRule.findMany({ where: { archivedAt: null, versions: { some: { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) } } }, include: { versions: { where: { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) }, orderBy: { versionNumber: 'desc' } }, agentGroup: { include: { members: true } } } });
-    const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
+    const channelId = input.channel ? (await read('channel:' + input.channel, () =>
+      client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true } })))?.id : undefined;
+    const active = { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) };
+    const candidates: any[] = await read('rules:' + date.toISOString(), () => client.commercialRule.findMany({
+      where: { archivedAt: null, versions: { some: active } },
+      include: { versions: { where: active, orderBy: { versionNumber: 'desc' } }, agentGroup: { include: { members: true } } },
+    }));
+    const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
+      where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
+    }));
     if (!plan) throw new NotFoundException('Rate plan not found');
     const groupIds = input.agentTenantId ? (await client.agentGroupMember.findMany({ where: { agentTenantId: input.agentTenantId, agentGroup: { active: true } }, select: { agentGroupId: true } })).map((g) => g.agentGroupId) : [];
     const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId, VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: input.agentTenantId };
@@ -243,10 +253,15 @@ export class CommercialService {
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
-    const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData) {
+    const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
+      where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
+    }));
     if (!plan) throw new NotFoundException('Rate plan not found');
-    const versions = await client.ratePlanCommercialVersion.findMany({ where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect });
+    const day = input.serviceDate.toISOString();
+    const versions = await read('versions:' + plan.id + ':' + day, () => client.ratePlanCommercialVersion.findMany({
+      where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect,
+    }));
     const applicableVersions = versions.filter((version: any) => { const payload = version.sourcePayload as any; if (input.openDated ? openDatedValidity(payload) == null : input.openDated === false && payload?.availabilityBookingType === "OPEN") return false; if (input.openDated) return true; const dayCode = localDayCode(input.serviceDate, payload?.pricingTimezone); const pricingDays: string[] = Array.isArray(payload?.pricingDays) ? payload.pricingDays : []; const pricingSlots: string[] = Array.isArray(payload?.pricingSlotCodes) ? payload.pricingSlotCodes : []; return (!pricingDays.length || pricingDays.includes(dayCode)) && (!pricingSlots.length || (input.slotCode && pricingSlots.includes(input.slotCode))); });
     const specificity = (version: any) => { const payload = version.sourcePayload as any; return (Array.isArray(payload?.pricingSlotCodes) && payload.pricingSlotCodes.length ? 2 : 0) + (Array.isArray(payload?.pricingDays) && payload.pricingDays.length && payload.pricingDays.length < 7 ? 1 : 0); };
     const maxSpecificity = applicableVersions.length ? Math.max(...applicableVersions.map(specificity)) : 0;
@@ -254,10 +269,16 @@ export class CommercialService {
     let version: any = null;
     let ambiguousVersion = false;
     try { version = selectEffectiveVersion(selectedVersions as any, input.serviceDate); } catch { ambiguousVersion = true; }
-    if (!input.openDated && this.specialTerms && version) version = await this.specialTerms.versionForDate(client, plan, version, input.serviceDate);
-    const dated = version && !input.openDated ? await applyDateRateTerms(client, plan.id, version, input) : null;
+    const specialTerms = this.specialTerms;
+    if (!input.openDated && specialTerms && version) {
+      version = await read('terms:' + version.id + ':' + day, () => specialTerms.versionForDate(client, plan, version, input.serviceDate));
+    }
+    const dated = version && !input.openDated ? await read(
+      'calendar:' + version.id + ':' + day + ':' + input.scheduleTemplateId + ':' + input.slotCode,
+      () => applyDateRateTerms(client, plan.id, version, input),
+    ) : null;
     if (dated) version = dated.version;
-    let rules = await this.resolveRules({ ...input, serviceDate: input.serviceDate.toISOString() } as QuoteDto, client);
+    let rules = await this.resolveRules({ ...input, serviceDate: day } as QuoteDto, client, read);
     const qaOverride = await getQaOnlyEligibilityOverride(client, plan.variant.productId, input.agentTenantId, new Date(), plan.id);
     if (qaOverride && input.channel === 'VOYA_AGENT') {
       rules = rules.filter((item) => item.rule.kind !== CommercialRuleKind.VOYA_REVENUE && item.rule.kind !== CommercialRuleKind.AGENT_COMMERCIAL);
@@ -265,7 +286,7 @@ export class CommercialService {
       rules.push({ rule: { id: `qa-only-voya-revenue:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.VOYA_REVENUE, scopeType: CommercialScopeType.RATE_PLAN, versions: [qaVersion] }, config: { model: 'MARKUP_PERCENT', percent: String(qaOverride.voyaRevenuePercent) } });
       rules.push({ rule: { id: `qa-only-agent-commercial:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.AGENT_COMMERCIAL, scopeType: CommercialScopeType.AGENT, versions: [qaVersion] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: String(qaOverride.agentMarkupAmount) } });
     }
-    await this.appendVendorPromotion(rules, plan.variant.productId, input, client);
+    await this.appendVendorPromotion(rules, plan.variant.productId, input, client, read);
     const revision = (input.includeProductAddOns || input.addOns?.length) && plan.variant.product.currentRevisionId
       ? await client.productRevision.findUnique({ where: { id: plan.variant.product.currentRevisionId }, select: { sourcePayload: true } }) : null;
     const availableAddOns = availableProductAddOns(revision?.sourcePayload);
@@ -295,11 +316,36 @@ export class CommercialService {
     return result;
   }
 
-  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient) {
+  async websiteBenchmarkChannels(client: Prisma.TransactionClient, productId: string, variantId: string, ratePlanId: string) {
+    const mappings = await client.ratePlanChannelMapping.findMany({
+      where: { ratePlanId, status: 'ACTIVE', channel: { active: true,
+        productMappings: { some: { productId, status: 'ACTIVE' } },
+        variantMappings: { some: { variantId, status: 'ACTIVE' } } } },
+      select: { channel: { select: { code: true, name: true, type: true } } },
+    });
+    return mappings.map(row => row.channel).filter(channel => channel.code === 'VOYA_AGENT' ||
+      channel.type === 'OTA' || /mmt|makemytrip/i.test((channel.code + channel.name).replace(/[^a-z]/gi, '')));
+  }
+
+  async websiteBenchmarkRates(client: Prisma.TransactionClient,
+    input: Parameters<CommercialService['evaluateInternal']>[0], currency: string, channels: { code: string; name: string }[], read?: QuoteRead) {
+    const comparisons = await Promise.all(channels.map(async channel => ({
+      channel: channel.code, name: channel.name,
+      quote: await this.evaluateInternal({ ...input, channel: channel.code, addOns: undefined }, client, read),
+    })));
+    return comparisons.filter(row => row.quote.ready && row.quote.currency === currency)
+      .map(row => ({ channel: row.channel, name: row.name, price: row.quote.finalAmount }))
+      .sort((a, b) => a.channel.localeCompare(b.channel));
+  }
+
+  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient, read: QuoteRead) {
     const db = client as any;
     if (typeof db.promotion?.findFirst !== 'function') return;
     const now = new Date();
-    const promotion = await db.promotion.findFirst({ where: { productId, active: true, startsAt: { lte: input.serviceDate }, endsAt: { gte: input.serviceDate }, OR: [{ bookingStartsAt: null }, { bookingStartsAt: { lte: now } }], AND: [{ OR: [{ bookingEndsAt: null }, { bookingEndsAt: { gte: now } }] }] }, orderBy: { createdAt: 'asc' } });
+    const promotion: any = await read('promotion:' + productId + ':' + input.serviceDate.toISOString(), () =>
+      db.promotion.findFirst({ where: { productId, active: true, startsAt: { lte: input.serviceDate }, endsAt: { gte: input.serviceDate },
+        OR: [{ bookingStartsAt: null }, { bookingStartsAt: { lte: now } }], AND: [{ OR: [{ bookingEndsAt: null }, { bookingEndsAt: { gte: now } }] }] },
+      orderBy: { createdAt: 'asc' } }));
     if (!promotion) return;
     if (promotion.validWeekdays?.length) {
       const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(input.serviceDate).toUpperCase();

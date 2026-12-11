@@ -7,6 +7,7 @@ import { requireTenant } from '../common/tenant';
 import { calculatedAvailable } from '../inventory/inventory.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { RazorpayGateway, storefrontBase } from './growth-providers';
+import { WebsitePriceParityService } from './website-price-parity.service';
 
 export type SiteDraft = {
   slug: string; template: 'Adventure' | 'Classic' | 'Minimal'; colour: string;
@@ -29,7 +30,8 @@ export function websiteOwner(actor: AuthUser) {
 
 @Injectable()
 export class WebsiteService {
-  constructor(private readonly db: PrismaService, private readonly audit: AuditService) {}
+  constructor(private readonly db: PrismaService, private readonly audit: AuditService,
+    private readonly parity: WebsitePriceParityService) {}
   private url(slug: string | null) { return slug ? storefrontBase() + '/site/' + slug : null; }
 
   async settings(actor: AuthUser) {
@@ -74,15 +76,17 @@ export class WebsiteService {
           if (await tx.product.count({ where: productScope(tenantId, value.productIds) }) !== value.productIds.length) {
             throw new ConflictException('One of the selected products is no longer live.');
           }
+          await this.parity.assertPublishable(tx, value.productIds);
         }
         const changes = { draft: value, ...(publish && { published: value, publishedAt: new Date(), slug: value.slug }) };
         await tx.vendorWebsite.upsert({ where: { tenantId }, create: { tenantId, ...changes },
           update: { ...changes, version: { increment: 1 } } });
         await this.audit.write(tx, { actor, tenantId, action: publish ? 'VENDOR_WEBSITE_PUBLISHED' : 'VENDOR_WEBSITE_DRAFT_SAVED',
           entityType: 'VendorWebsite', entityId: tenantId });
-      });
+      }, { timeout: 45000, isolationLevel: publish ? Prisma.TransactionIsolationLevel.RepeatableRead : undefined });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('That site address is already taken.');
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') throw new ConflictException('The website changed. Reload before saving.');
       throw error;
     }
     return this.settings(actor);

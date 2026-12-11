@@ -1,6 +1,6 @@
 // Run with the dedicated Voya New acceptance database and loopback provider fixtures.
 const assert = require('node:assert/strict');
-const { randomUUID, randomBytes } = require('node:crypto');
+const { createHash, randomUUID, randomBytes } = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { PrismaClient } = require('@prisma/client');
 const { encryptSecret } = require('../dist/common/secret-crypto');
@@ -13,6 +13,7 @@ const db = new PrismaClient();
 const base = 'http://127.0.0.1:3311/voya-new/api';
 const fixture = 'http://127.0.0.1:4767';
 const createdStaff = [];
+const createdBenchmarks = [];
 const tag = Date.now().toString(36);
 
 async function api(path, options = {}) {
@@ -47,6 +48,28 @@ async function waitUntil(check, label, timeout = 60000) {
   throw new Error(label);
 }
 
+const guestPath = '/storefront/manage-booking';
+async function guestLink(orderId, code) {
+  let mails;
+  await waitUntil(async () => {
+    mails = await (await fetch(fixture + '/test/mail?order=' + orderId)).json();
+    return mails.length;
+  }, 'The confirmation email did not arrive');
+  assert.equal(mails.length, 1);
+  assert.equal(mails[0].to, 'qa-growth@example.invalid');
+  assert(mails[0].subject.includes(code));
+  const url = new URL(mails[0].text.split('\n').find(line => line.startsWith('http')));
+  assert.equal(url.pathname, '/voya-new/manage-booking');
+  assert(!url.search);
+  assert.match(url.hash, /^#[A-Za-z0-9_-]{43}$/);
+  const key = url.hash.slice(1);
+  await waitUntil(async () => Boolean((await db.vendorWebsiteManageLink.findUniqueOrThrow({ where: { orderId } })).deliveredAt), 'Email delivery was not recorded');
+  const grant = await db.vendorWebsiteManageLink.findUniqueOrThrow({ where: { orderId } });
+  assert.equal(grant.tokenHash, createHash('sha256').update(key).digest('hex'));
+  assert.equal(grant.pendingToken, null);
+  return { 'X-Booking-Manage-Token': key };
+}
+
 async function website(token, tenantId) {
   const settings = await api('/vendor/website', { token });
   const product = await db.product.findFirstOrThrow({ where: { tenantId, status: 'LIVE', currentRevision: { productName: { startsWith: 'QA Munnar museum visit with transfers' } } },
@@ -60,7 +83,7 @@ async function website(token, tenantId) {
     webhookSecret: 'fixture-only-webhook-secret' } });
   assert.equal(gateway.gateway.mode, 'TEST');
   assert(!JSON.stringify(gateway).includes('fixture-only'));
-  await api('/vendor/website/publish', { token, body: { ...draft, version: saved.version } });
+  let published = await api('/vendor/website/publish', { token, body: { ...draft, version: saved.version } });
   const publicRoute = '/storefront/sites/' + siteSlug;
   assert.equal((await api(publicRoute)).products[0].id, product.id);
   await api(publicRoute + '/products/' + randomUUID() + '/departures?date=2026-12-15', { status: 404 });
@@ -88,11 +111,25 @@ async function website(token, tenantId) {
   assert.equal(retail.agentBoostDiscount, '0.00');
   console.log('A dated boost lowers the agent quote while preserving the effective vendor payout across channel quotes.');
   const baseline = await api(route + '/quote', { body: selection });
-  const benchmark = await installBenchmark(product.id, slot.ratePlanId, tenantId);
+  const benchmark = await installBenchmark(product.id, slot.ratePlanId, tenantId, day);
+  const blocked = await api('/vendor/website/publish', { token, body: {
+    ...draft, tagline: 'This conflicting revision must not go live', version: published.version,
+  }, status: 409 });
+  const parity = blocked.message && typeof blocked.message === 'object' ? blocked.message : blocked;
+  assert.equal(parity.code, 'WEBSITE_PRICE_PARITY');
+  const conflict = parity.details.find(item => item.ratePlanId === slot.ratePlanId && item.channel.startsWith('MMT_QA_'));
+  assert.equal(conflict.productId, product.id);
+  assert.equal(conflict.channelPrice, '1050.00');
+  assert(conflict.serviceDate >= day);
+  assert(Number(conflict.websitePrice) < Number(conflict.channelPrice));
+  assert.equal((await api(publicRoute)).tagline, draft.tagline);
+  published = await api('/vendor/website', { token, method: 'PATCH', body: { ...draft, version: published.version } });
   const compared = await api(route + '/quote', { body: selection });
   assert.equal(compared.amount, 105000);
   assert(compared.amount > baseline.amount);
   await db.distributionChannel.update({ where: { id: benchmark }, data: { active: false } });
+  await api('/vendor/website/publish', { token, body: { ...draft, version: published.version } });
+  console.log('Publishing listed the conflicting rate, kept the live snapshot, allowed drafts and succeeded after the channel rate was disabled.');
   const quoted = await api(route + '/quote', { body: selection });
   assert.equal(quoted.amount, baseline.amount);
   assert.notEqual(quoted.context, compared.context);
@@ -124,6 +161,28 @@ async function website(token, tenantId) {
   assert.equal(savedOrder.booking.financialEvents.length, 0);
   assert.equal(savedOrder.booking.economicsSnapshot.voyaRevenue.toNumber(), 0);
   assert(savedOrder.booking.fulfilment);
+  const managed = await guestLink(order.id, confirmed.booking.bookingCode);
+  await api(guestPath, { status: 404 });
+  await api(guestPath, { headers: { 'X-Booking-Manage-Token': order.statusToken }, status: 404 });
+  await api(guestPath, { headers: { 'X-Booking-Manage-Token': randomBytes(32).toString('base64url') }, status: 404 });
+  const status = await fetch(base + guestPath, { headers: managed });
+  assert.equal(status.headers.get('cache-control'), 'no-store');
+  const guestBooking = await status.json();
+  assert.equal(guestBooking.bookingCode, confirmed.booking.bookingCode);
+  assert.equal(guestBooking.productName, product.currentRevision.productName);
+  assert(!JSON.stringify(guestBooking).includes('QA Website Guest'));
+  const grant = await db.vendorWebsiteManageLink.findUniqueOrThrow({ where: { orderId: order.id } });
+  await db.vendorWebsiteManageLink.update({ where: { orderId: order.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  await api(guestPath, { headers: managed, status: 404 });
+  await db.vendorWebsiteManageLink.update({ where: { orderId: order.id }, data: { expiresAt: grant.expiresAt } });
+  await waitUntil(async () => (await api(guestPath, { headers: managed })).voucherAvailable, 'Guest voucher did not become available', 90000);
+  const pdf = await fetch(base + guestPath + '/voucher', { headers: managed });
+  assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+  assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  assert.equal((await fetch(base + guestPath + '/voucher')).status, 404);
+  await api(replayHook, { headers: { 'X-Razorpay-Signature': captured.webhookSignature }, body: captured.webhook });
+  assert.equal((await (await fetch(fixture + '/test/mail?order=' + order.id)).json()).length, 1);
+  console.log('Paid confirmation issued one private email link. A valid grant opened the booking and voucher, and missing, unrelated and expired tokens were rejected.');
   console.log('Guest website published, paid checkout confirmed once, inventory allocated and voucher workflow queued. No Voya settlement was created.');
   const laterQuote = await api(route + '/quote', { body: selection });
   const late = await api(route + '/checkout', { body: { ...checkout, expectedContext: laterQuote.context, attempt: randomUUID() } });
@@ -147,15 +206,17 @@ async function website(token, tenantId) {
   ] } });
   const manage = '/storefront/checkout/' + order.id + '/cancellation';
   await api(manage, { status: 404 });
-  const preview = await api(manage, { headers: statusHeaders });
+  const preview = await api(guestPath + '/cancellation', { headers: managed });
   assert(preview.eligible);
   assert.equal(Number(preview.refundEntitlement), order.amount / 200);
   await api(manage, { headers: statusHeaders, body: { expectedFingerprint: '0'.repeat(64) }, status: 409 });
-  await Promise.all([1, 2].map(() => api(manage, { headers: statusHeaders, body: { expectedFingerprint: preview.cancellationFingerprint } })));
+  await Promise.all([1, 2].map(() => api(guestPath + '/cancellation', { headers: managed, body: { expectedFingerprint: preview.cancellationFingerprint } })));
   await waitUntil(async () => (await api('/storefront/checkout/' + order.id, { headers: statusHeaders })).cancellation?.financialState === 'REFUNDED', 'The partial guest refund did not settle');
   const refunds = await (await fetch(fixture + '/test/refund-list?payment=' + captured.razorpay_payment_id)).json();
   assert.equal(refunds.length, 1);
   assert.equal(refunds[0].amount, order.amount / 2);
+  assert.equal((await api(guestPath, { headers: managed })).cancellation.financialState, 'REFUNDED');
+  assert.equal((await fetch(base + guestPath + '/voucher', { headers: managed })).status, 404);
   const cancelled = await db.booking.findUniqueOrThrow({ where: { id: savedOrder.booking.id }, include: { inventoryAllocations: true, fulfilment: true, cancellation: true } });
   assert.equal(cancelled.cancellation.initiator, 'GUEST');
   assert.equal(cancelled.fulfilment.status, 'VOIDED');
@@ -182,34 +243,52 @@ async function website(token, tenantId) {
   await api('/vendor/bookings/' + weatherBooking.id + '/cancellation', { token, body: {
     reasonCategory: 'WEATHER', reason: 'QA weather cancellation.', expectedBookingVersion: weatherBooking.version,
   } });
-  const weatherHeaders = { 'X-Checkout-Token': weatherOrder.statusToken };
-  const weatherStatus = await api('/storefront/checkout/' + weatherOrder.id, { headers: weatherHeaders });
-  assert.equal(weatherStatus.booking.status, 'WEATHER_RESCHEDULING');
-  const weatherPath = '/storefront/checkout/' + weatherOrder.id + '/weather/' + weatherStatus.weather.id;
+  const weatherHeaders = await guestLink(weatherOrder.id, weatherBooking.bookingCode);
+  const weatherStatus = await api(guestPath, { headers: weatherHeaders });
+  assert.equal(weatherStatus.status, 'WEATHER_RESCHEDULING');
+  const weatherPath = guestPath + '/weather/' + weatherStatus.weather.id;
+  await api(weatherPath, { headers: managed, status: 404 });
   await api(weatherPath, { status: 404 });
   const replacements = await api(weatherPath, { headers: weatherHeaders });
   assert(replacements.sessions.length);
-  await api(weatherPath, { headers: weatherHeaders, body: {} });
+  const replacement = replacements.sessions[0];
+  const rescheduled = await api(weatherPath, { headers: weatherHeaders, body: { replacementId: replacement.id } });
+  assert.equal(rescheduled.status, 'CONFIRMED');
+  assert.equal(rescheduled.serviceDate, replacement.serviceDate);
+  assert.equal((await db.booking.findUniqueOrThrow({ where: { id: weatherBooking.id } })).sessionId, replacement.id);
+  const movedBooking = await db.booking.findUniqueOrThrow({ where: { id: weatherBooking.id } });
+  await api('/vendor/bookings/' + weatherBooking.id + '/cancellation', { token, body: {
+    reasonCategory: 'WEATHER', reason: 'QA second weather cancellation.', expectedBookingVersion: movedBooking.version,
+  } });
+  const secondOffer = (await api(guestPath, { headers: weatherHeaders })).weather;
+  await api(guestPath + '/weather/' + secondOffer.id, { headers: weatherHeaders, body: {} });
   await waitUntil(async () => (await db.refund.findFirst({ where: { bookingId: weatherBooking.id } }))?.status === 'CONFIRMED', 'The weather choice did not refund');
   assert.equal((await db.refund.findFirstOrThrow({ where: { bookingId: weatherBooking.id } })).amount.mul(100).toNumber(), weatherOrder.amount);
-  console.log('Weather cancellation offered a replacement and issued the selected full Razorpay refund.');
+  const beforeUnpublish = await api('/vendor/website', { token });
+  const unpublished = await api('/vendor/website/unpublish', { token, body: {} });
+  assert(!unpublished.publishedAt);
+  await api(publicRoute, { status: 404 });
+  assert.equal((await api(guestPath, { headers: weatherHeaders })).cancellation.financialState, 'REFUNDED');
+  await api('/vendor/website/publish', { token, body: { ...beforeUnpublish.draft, version: unpublished.version } });
+  console.log('The emailed link selected a weather replacement, then tracked a full weather refund after a second closure, even with the website unpublished.');
   for (const row of dates) {
     const candidate = row.serviceDate.toISOString().slice(0, 10);
     if ((await api(route + '/departures?date=' + candidate)).length) { day = candidate; break; }
   }
-  return { bookingCode: confirmed.booking.bookingCode, siteSlug, productTitle: product.currentRevision.productName, day, productId: product.id };
+  return { bookingCode: confirmed.booking.bookingCode, siteSlug, productTitle: product.currentRevision.productName, day, productId: product.id, benchmark };
 }
 
-async function installBenchmark(productId, planId, tenantId) {
+async function installBenchmark(productId, planId, tenantId, effectiveDay) {
   const owner = await db.user.findFirstOrThrow({ where: { tenantId, organizationRole: 'OWNER' } });
   const plan = await db.ratePlan.findUniqueOrThrow({ where: { id: planId } });
   const channel = await db.distributionChannel.create({ data: { code: 'MMT_QA_' + tag, name: 'MakeMyTrip QA' } });
+  createdBenchmarks.push(channel.id);
   await db.productChannelMapping.create({ data: { channelId: channel.id, productId, externalProductCode: 'qa-product', createdById: owner.id, status: 'ACTIVE' } });
   await db.variantChannelMapping.create({ data: { channelId: channel.id, variantId: plan.variantId, externalVariantCode: 'qa-variant', createdById: owner.id, status: 'ACTIVE' } });
   await db.ratePlanChannelMapping.create({ data: { channelId: channel.id, ratePlanId: plan.id, externalRatePlanCode: 'qa-rate', createdById: owner.id, status: 'ACTIVE' } });
   await db.commercialRule.create({ data: { code: 'MMT_QA_' + tag, name: 'QA Storefront Benchmark', kind: 'AGENT_COMMERCIAL', scopeType: 'RATE_PLAN',
     distributionChannelId: channel.id, ratePlanId: plan.id, createdById: owner.id, versions: { create: { versionNumber: 1, status: 'ACTIVE',
-      effectiveFrom: new Date(Date.now() - 86400_000), createdById: owner.id, config: { model: 'AGENT_SPECIFIC_PRICE', price: '1050' } } } } });
+      effectiveFrom: new Date(effectiveDay + 'T00:00:00.000Z'), createdById: owner.id, config: { model: 'AGENT_SPECIFIC_PRICE', price: '1050' } } } } });
   return channel.id;
 }
 
@@ -315,11 +394,14 @@ async function main() {
   const auth = await api('/auth/login', { body: { email: 'vendor@voya.demo', password: process.env.DEMO_PASSWORD } });
   assert(auth.accessToken);
   const site = await website(auth.accessToken, auth.user.tenantId);
-  await social(auth.accessToken, auth.user.tenantId, site.productId);
-  await support(auth.accessToken, site.bookingCode);
+  if (!process.argv.includes('--website-only')) {
+    await social(auth.accessToken, auth.user.tenantId, site.productId);
+    await support(auth.accessToken, site.bookingCode);
+  }
   if (process.env.VOYA_GROWTH_QA_RESULT) require('node:fs').writeFileSync(process.env.VOYA_GROWTH_QA_RESULT, JSON.stringify(site));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  if (createdBenchmarks.length) await db.distributionChannel.updateMany({ where: { id: { in: createdBenchmarks } }, data: { active: false } });
   if (createdStaff.length) await db.user.updateMany({ where: { id: { in: createdStaff } }, data: { active: false } });
   await db.$disconnect();
 });

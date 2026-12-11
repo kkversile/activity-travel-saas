@@ -4,6 +4,7 @@ import os
 import re
 from pathlib import Path
 from uuid import uuid4
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -69,21 +70,58 @@ with sync_playwright() as chromium:
     if restrictions.count():
         restrictions.check()
     guest.get_by_label("I accept the cancellation policy").check()
-    guest.get_by_role("button", name="Pay with Razorpay").click()
+    with guest.expect_response(lambda reply: reply.url.endswith("/checkout") and reply.request.method == "POST") as created:
+        guest.get_by_role("button", name="Pay with Razorpay").click()
+    order_id = created.value.json()["id"]
     expect(guest.get_by_text(re.compile(r"^Booking WB-"))).to_be_visible(timeout=20000)
     layout(guest, 390, 844)
     layout(guest, 1440, 900)
     print("Mobile guest checkout reached a confirmed booking through the Razorpay fixture.", flush=True)
-    guest.get_by_role("button", name="Review cancellation").click()
-    refund_preview = guest.get_by_text(re.compile("Refund under the booking policy"))
+    cold_context = browser.new_context(viewport={"width": 390, "height": 844}, accept_downloads=True)
+    managed = cold_context.new_page()
+    for _ in range(45):
+        emails = managed.request.get(fixture + "/test/mail", params={"order": order_id}).json()
+        if emails:
+            break
+        expect(guest.get_by_text(re.compile(r"^Booking WB-"))).to_be_visible()
+        managed.wait_for_timeout(1000)
+    assert len(emails) == 1, "Expected one fixture confirmation email"
+    link = next(line for line in emails[0]["text"].splitlines() if line.startswith("http"))
+    assert len(urlsplit(link).fragment) == 43
+    managed.goto(link)
+    expect(managed.get_by_role("heading", name="Manage booking")).to_be_visible()
+    expect(managed.get_by_text(guest.get_by_text(re.compile(r"^Booking WB-")).inner_text(), exact=True)).to_be_visible()
+    assert managed.url == base + "/manage-booking"
+    managed.reload()
+    expect(managed.get_by_text("Confirmed", exact=True)).to_be_visible()
+    layout(managed, 390, 844)
+    layout(managed, 1440, 900)
+    for _ in range(45):
+        if managed.get_by_role("button", name="Download voucher").is_visible():
+            break
+        managed.wait_for_timeout(1000)
+        managed.get_by_role("button", name="Refresh status").click()
+    with managed.expect_download() as downloaded:
+        managed.get_by_role("button", name="Download voucher").click()
+    pdf = downloaded.value
+    assert pdf.suggested_filename.endswith("-voucher.pdf")
+    assert Path(pdf.path()).read_bytes().startswith(b"%PDF")
+    managed.get_by_role("button", name="Review cancellation").click()
+    refund_preview = managed.get_by_text(re.compile("Refund under the booking policy"))
     expect(refund_preview).to_be_visible()
     refund_number = re.sub(r"[^0-9.]", "", refund_preview.inner_text().split(":", 1)[1]).rstrip(".")
     zero_refund = float(refund_number) == 0
-    guest.get_by_role("button", name="Confirm cancellation").click()
-    expect(guest.get_by_text(re.compile("^Booking cancelled"))).to_be_visible(timeout=20000)
-    outcome = "No refund under this policy" if zero_refund else "refunded$"
-    expect(guest.get_by_text(re.compile(outcome))).to_be_visible(timeout=50000)
-    print("Guest reviewed the cancellation quote and saw the matching outcome in the storefront.", flush=True)
+    managed.get_by_role("button", name="Confirm cancellation").click()
+    expect(managed.get_by_text("Cancelled", exact=True)).to_be_visible(timeout=20000)
+    outcome = "No refund under this policy" if zero_refund else "Refunded"
+    for _ in range(50):
+        if managed.get_by_text(outcome, exact=True).is_visible():
+            break
+        managed.wait_for_timeout(1000)
+        managed.get_by_role("button", name="Refresh status").click()
+    expect(managed.get_by_text(outcome, exact=True)).to_be_visible()
+    expect(managed.get_by_role("button", name="Download voucher")).to_have_count(0)
+    print("A fresh browser opened the email link, downloaded the voucher and verified cancellation and refund status.", flush=True)
 
     vendor.goto(base + "/vendor/social")
     expect(vendor.get_by_role("heading", name="Social media", exact=True)).to_be_visible(timeout=15000)

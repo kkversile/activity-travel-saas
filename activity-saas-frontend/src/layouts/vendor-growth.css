@@ -40,4 +40,24 @@
 .storefront-form :is(input:not([type=checkbox]),select) { color:#14201e; background:white; border:1px solid #789d95; min-height:44px; width:100%; padding:8px; border-radius:6px; color-scheme:light; }
 .storefront-form .storefront-check { grid-template-columns:auto minmax(0,1fr); align-items:start; margin-top:12px; }
 .storefront-order { background:#e4f3ee; border-radius:9px; padding:12px; overflow-wrap:anywhere; }
+.manage-booking-shell { max-width:760px; margin-inline:auto; }
+.manage-booking-header { margin-bottom:18px; }
+.manage-booking-brand { margin:0 0 8px; color:#0d5e55; font-weight:800; font-size:20px; letter-spacing:-.05em; }
+.manage-booking h1 { margin:0; font-size:clamp(30px,5vw,48px); line-height:1.1; letter-spacing:-.04em; }
+.manage-booking-card { display:grid; gap:18px; padding:clamp(16px,4vw,36px); background:white; border:1px solid #d3e2de; border-radius:16px; }
+.manage-booking-title { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.manage-booking-title p,.manage-booking-card h2,.manage-booking-card h3,.manage-booking-card section p { margin:0; }
+.manage-booking-title h2 { line-height:1.2; margin-top:4px; overflow-wrap:anywhere; }
+.manage-booking-title > strong { color:#0d5e55; background:#e4f3ee; border-radius:8px; padding:5px 10px; }
+.manage-booking-details { display:flex; flex-wrap:wrap; gap:14px 36px; border-block:1px solid #e0ebe8; padding-block:14px; margin:0; }
+.manage-booking-details dt { color:#566663; font-size:14px; }
+.manage-booking-details dd { margin:0; font-weight:600; }
+.manage-booking-card section { margin:0; }
+.manage-booking-card section:not(.storefront-form) > p,.manage-booking-card section:not(.storefront-form) > .manage-booking-actions { margin-top:6px; }
+.manage-booking-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.manage-booking button.secondary { background:white; color:#0d5e55; }
+.website-parity-conflicts { margin:0; padding-inline-start:20px; }
+.website-parity-conflicts li + li { margin-top:12px; }
+.website-parity-conflicts li > :is(span,small,strong) { display:block; }
+@media(max-width:480px) { .manage-booking-actions > button { flex:1 1 100%; } }
 @media(max-width:850px) { .support-workspace .support-columns,.storefront-products { grid-template-columns:minmax(0,1fr); } }

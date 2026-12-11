@@ -9,6 +9,7 @@ const orders = new Map();
 const payments = new Map();
 const refunds = new Map();
 const published = [];
+const mail = new Map();
 const ids = (prefix) => prefix + randomBytes(8).toString('hex');
 const hmac = (value, key) => createHmac('sha256', key).update(value).digest('hex');
 
@@ -44,6 +45,17 @@ const program = createServer(async (req, res) => {
       if (!list.includes(refund)) list.push(refund);
       refunds.set(paymentId, list);
       return response(200, refund);
+    }
+    if (path === '/test/mail') {
+      if (req.method === 'POST') {
+        assert(body.to.endsWith('@example.invalid'));
+        assert(body.text.includes(siteBase + '/manage-booking#'));
+        const deliveries = mail.get(body.orderId) || [];
+        deliveries.push(body);
+        mail.set(body.orderId, deliveries);
+        return response(200, { delivered: true });
+      }
+      return response(200, mail.get(url.searchParams.get('order')) || []);
     }
     if (path === '/test/capture' && req.method === 'POST') {
       const order = orders.get(body.order);

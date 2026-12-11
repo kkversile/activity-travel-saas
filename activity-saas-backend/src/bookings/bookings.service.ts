@@ -249,22 +249,11 @@ export class BookingsService {
     if (!quote.ready || quote.bookingMode !== BookingMode.INSTANT || quote.currency !== 'INR') {
       throw new ConflictException('Website checkout requires an instantly confirmed INR ticket.');
     }
-    const publishedChannels = await client.ratePlanChannelMapping.findMany({
-      where: { ratePlanId: plan.id, status: 'ACTIVE', channel: { active: true,
-        productMappings: { some: { productId, status: 'ACTIVE' } },
-        variantMappings: { some: { variantId: plan.variantId, status: 'ACTIVE' } } } },
-      select: { channel: { select: { code: true, name: true } } },
-    });
-    const benchmarks = publishedChannels.map(row => row.channel)
-      .filter(channel => channel.code === 'VOYA_AGENT' || /mmt|makemytrip/i.test((channel.code + channel.name).replace(/[^a-z]/gi, '')));
-    const comparisons = await Promise.all(benchmarks.map(async channel => ({
-      channel: channel.code,
-      quote: await this.commercial.evaluateInternal({ ...quoteInput, channel: channel.code, addOns: undefined }, client),
-    })));
+    const channels = await this.commercial.websiteBenchmarkChannels(client, productId, plan.variantId, plan.id);
+    const publishedRates = (await this.commercial.websiteBenchmarkRates(client, quoteInput, quote.currency, channels))
+      .map(({ channel, price }) => ({ channel, price }));
     const outputs = quote.calculationOutputs as { ticketAmount?: string };
     const ticketAmount = new Prisma.Decimal(outputs.ticketAmount ?? quote.finalAmount);
-    const publishedRates = comparisons.filter(row => row.quote.ready && row.quote.currency === quote.currency)
-      .map(row => ({ channel: row.channel, price: row.quote.finalAmount })).sort((a, b) => a.channel.localeCompare(b.channel));
     const floor = Prisma.Decimal.max(ticketAmount, ...publishedRates.map(row => new Prisma.Decimal(row.price)));
     const uplift = floor.minus(ticketAmount);
     if (uplift.gt(0)) {

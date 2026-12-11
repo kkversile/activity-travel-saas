@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { Badge, ErrorBox, Loading, Panel, money } from '../components/Ui';
 import PartnerSocialPage from './PartnerSocial';
 
@@ -15,6 +15,12 @@ type Website = {
     booking?: { bookingCode: string; status: string; cancellation?: { financialState: string; refundEntitlement: string } | null } | null;
     providerPaymentId?: string }[];
 };
+type ParityConflict = {
+  productId: string; productName: string; variantName: string; ratePlanId: string; ratePlanName: string;
+  channel: string; channelName: string; serviceDate: string; localStartTime?: string;
+  websitePrice: string; channelPrice: string; currency: string; units: number; visitorCategory?: string;
+  travellers: { travellerType: string; quantity: number }[];
+};
 const gatewayForm = { keyId: '', secret: '', webhookSecret: '' };
 const path = '/vendor/website';
 
@@ -26,6 +32,7 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [parityConflicts, setParityConflicts] = useState<ParityConflict[]>([]);
   const browserKey = 'voya-new:vendor:' + workspace + ':website';
 
   useEffect(() => {
@@ -51,7 +58,7 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
   }, [browserKey]);
 
   async function action(suffix: string, method: string, data: object | undefined, message: string, takeDraft = false) {
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true); setError(''); setNotice(''); setParityConflicts([]);
     try {
       const value = await api.request<Website>(path + suffix, { method, ...(data ? { body: JSON.stringify(data) } : {}) });
       setSite(value);
@@ -62,7 +69,12 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
       setGateway(gatewayForm);
       setGatewayOpen(false);
       setNotice(message);
-    } catch (cause) { setError((cause as Error).message); }
+    } catch (cause) {
+      setError((cause as Error).message);
+      if (cause instanceof ApiError && cause.code === 'WEBSITE_PRICE_PARITY' && Array.isArray(cause.details)) {
+        setParityConflicts(cause.details as ParityConflict[]);
+      }
+    }
     finally { setBusy(false); }
   }
   function save(publish: boolean) {
@@ -88,6 +100,17 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
           <button type="button" className="btn primary" disabled={busy || !site.verified || !draft.slug.trim() || !selected.size} onClick={() => save(true)}>{site.publishedAt ? 'Publish changes' : 'Publish website'}</button></>}
       </div></header>
     {error && <ErrorBox error={error} />}
+    {parityConflicts.length > 0 && <Panel title="Rates blocking publication">
+      <ul className="website-parity-conflicts">
+        {parityConflicts.map(rate => <li key={rate.ratePlanId + ':' + rate.channel}>
+          <a href={import.meta.env.BASE_URL + 'vendor/products/' + rate.productId + '/edit'}>{rate.productName}</a>
+          <span>{rate.variantName} · {rate.ratePlanName}</span>
+          <small>{rate.serviceDate}{rate.localStartTime ? ' · ' + rate.localStartTime : ''} · {rate.travellers.map(guest => guest.quantity + ' ' + guest.travellerType.toLowerCase()).join(', ')}
+            {rate.units > 1 ? ' · ' + rate.units + ' units' : ''}{rate.visitorCategory ? ' · ' + rate.visitorCategory : ''}</small>
+          <strong>Website {money(Number(rate.websitePrice), rate.currency)} · {rate.channelName} {money(Number(rate.channelPrice), rate.currency)}</strong>
+        </li>)}
+      </ul>
+    </Panel>}
     {notice && <p className="alert success" role="status">{notice}</p>}
     <div className="kpi-row three">
       <div className="kpi-card"><span>Website status</span><strong>{site.publishedAt ? 'Published' : 'Draft'}</strong><small>{site.publishedAt ? new Date(site.publishedAt).toLocaleString() : 'Save a draft before publishing'}</small></div>

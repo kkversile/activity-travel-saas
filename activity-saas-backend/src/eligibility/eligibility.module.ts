@@ -6,5 +6,5 @@ import { ResourcesModule } from '../resources/resources.module';
 import { CutoffService } from './cutoff.service';
 import { EligibilityService } from './eligibility.service';
 
-@Module({ imports: [PrismaModule, AuthModule, CommercialModule, ResourcesModule], providers: [CutoffService, EligibilityService], exports: [EligibilityService] })
+@Module({ imports: [PrismaModule, AuthModule, CommercialModule, ResourcesModule], providers: [CutoffService, EligibilityService], exports: [EligibilityService, CutoffService] })
 export class EligibilityModule {}
