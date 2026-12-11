@@ -112,8 +112,8 @@ async function main() {
 
     const agent = (await call(null, '/auth/login', { email: 'agent@voya.demo', password: process.env.DEMO_PASSWORD })).accessToken;
     const request = { ratePlanId: first.ratePlanId, sessionId: first.sessionId, travellers: [{ travellerType: 'ADULT', quantity: 1 }],
-      travellerDetails: [{ travellerType: 'ADULT', quantity: 1, fullName: 'QA guest', age: 30, isLead: true }],
-      bookingAnswers: { lead_name: 'QA guest', mobile: '+919000000001', pickup_hotel: 'Gate' } };
+      travellerDetails: [{ travellerType: 'ADULT', quantity: 1, fullName: 'QA guest', age: 30, isLead: true, phone: '+919000000001' }],
+      pickupOption: 'STANDARD' };
     const quote = await call(agent, '/agent/bookings/preview', request);
     assert(quote.eligible, JSON.stringify(quote));
     assert.equal(quote.price.finalAmount, '1003.00');

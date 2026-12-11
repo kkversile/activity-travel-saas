@@ -1,9 +1,11 @@
+import { isOldVendorGuestDefault } from '../common/guest-question-presets';
+import { pickupOffer, type PickupOption } from '../common/pickup-options';
 import { findOpenAdmission } from "./open-dated";
 import { addDays } from "../schedules/schedule-utils";
 import { guestEligibilityIssues, guestEligibilityOf } from "../common/guest-eligibility";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, FinancialEventStatus, FinancialEventType, Prisma, ProductRevisionStatus, TenantKind } from '@prisma/client';
+import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, FinancialEventStatus, FinancialEventType, Prisma, ProductBookingQuestion, ProductRevisionStatus, TenantKind } from '@prisma/client';
 import { FilePurpose, FileVisibility } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
@@ -99,18 +101,34 @@ export class BookingsService {
     return { guestEligibility, issues };
   }
 
-  private requiresPickup(plan: any) {
-    return plan.variant.pickupIncluded === true && plan.variant.sourcePayload?.editorLogistics?.v2 === true;
+  private checkoutQuestions<T extends { code: string }>(revision: {
+    sourcePayload?: unknown; travellerDetails?: string | null; bookingQuestions: T[];
+  }): T[] {
+    const v2 = (revision.sourcePayload as { editorVersion?: number } | null)?.editorVersion === 2;
+    return v2 && isOldVendorGuestDefault(revision.travellerDetails)
+      ? revision.bookingQuestions.filter(question => question.code !== 'pickup_hotel')
+      : revision.bookingQuestions;
   }
-  private pickupDetails(plan: any, value?: Record<string, unknown>) {
-    if (!this.requiresPickup(plan)) return value;
+
+  private requiresPickup(plan: any) {
+    return Boolean(pickupOffer(plan.variant));
+  }
+  private pickupIssue(plan: any, option: PickupOption | undefined, submitting: boolean) {
+    const canCharge = Boolean(pickupOffer(plan.variant)?.distantFee);
+    if (option === 'DISTANT' && !canCharge) return 'Distant pickup is unavailable for this rate plan.';
+    if (submitting && canCharge && !option) return 'Choose standard or distant pickup to confirm the price.';
+  }
+  private pickupDetails(plan: any, value: Record<string, unknown> | undefined, option?: PickupOption, requireOption = true) {
+    const issue = this.pickupIssue(plan, option, requireOption);
+    if (issue) throw new BadRequestException(issue);
+    if (!this.requiresPickup(plan)) return plan.variant.pickupIncluded ? value : undefined;
     const valid = (key: string, max: number) => typeof value?.[key] === 'string' && (value[key] as string).trim().length > 0 && (value[key] as string).trim().length <= max;
     if (!valid('address', 300) || !valid('landmark', 200) || !valid('phone', 30) || !/^\+?[0-9 ()-]{7,30}$/.test((value!.phone as string).trim())) {
       throw new BadRequestException('Enter the pickup address, landmark and contact phone.');
     }
-    return { address: (value!.address as string).trim(), landmark: (value!.landmark as string).trim(), phone: (value!.phone as string).trim() };
+    return { address: (value!.address as string).trim(), landmark: (value!.landmark as string).trim(), phone: (value!.phone as string).trim(), ...(option ? { option } : {}) };
   }
-  private requestFingerprint(agentTenantId: string, dto: BookingCreateDto) { return bookingRequestFingerprint({ agentTenantId, ratePlanId: dto.ratePlanId, sessionId: dto.sessionId, ...(dto.openDated ? { openDated: true } : {}), searchAttemptId: dto.searchAttemptId ?? null, travellers: normalizeTravellers(dto.travellers as any).normalizedTravellers, units: dto.units ?? null, ...(dto.visitorCategory ? { visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified === true } : {}), travellerDetails: dto.travellerDetails ?? null, ...(dto.guestRestrictionsAcknowledged ? { guestRestrictionsAcknowledged: true } : {}), pickupDetails: dto.pickupDetails ?? null, ...(dto.addOns?.length ? { addOns: [...dto.addOns].sort((a,b) => a.id.localeCompare(b.id)) } : {}), bookingAnswers: dto.bookingAnswers ?? {}, customerName: dto.customerName, customerEmail: dto.customerEmail }); }
+  private requestFingerprint(agentTenantId: string, dto: BookingCreateDto) { return bookingRequestFingerprint({ agentTenantId, ratePlanId: dto.ratePlanId, sessionId: dto.sessionId, ...(dto.openDated ? { openDated: true } : {}), searchAttemptId: dto.searchAttemptId ?? null, travellers: normalizeTravellers(dto.travellers as any).normalizedTravellers, units: dto.units ?? null, ...(dto.visitorCategory ? { visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified === true } : {}), travellerDetails: dto.travellerDetails ?? null, ...(dto.guestRestrictionsAcknowledged ? { guestRestrictionsAcknowledged: true } : {}), pickupDetails: dto.pickupDetails ?? null, ...(dto.pickupOption ? { pickupOption: dto.pickupOption } : {}), ...(dto.addOns?.length ? { addOns: [...dto.addOns].sort((a,b) => a.id.localeCompare(b.id)) } : {}), bookingAnswers: dto.bookingAnswers ?? {}, customerName: dto.customerName, customerEmail: dto.customerEmail }); }
   private contextFingerprint(context: any, quote: any, policyFingerprint: string) { const { plan, session } = context; return fingerprint({ productRevisionId: plan.variant.product.currentRevision.id, variantId: plan.variant.id, variantVersion: plan.variant.version, ratePlanId: plan.id, ratePlanCode: plan.ratePlanCode, sessionId: session.id, sessionVersion: session.version, sessionKey: session.sessionKey, ...(session.openDated ? { scheduleTemplateId: session.scheduleTemplateId, scheduleVersion: session.scheduleTemplate.version, openDatedValidityDays: quote.openDatedValidityDays, purchaseDate: session.serviceDate } : {}), serviceTimezone: session.scheduleTemplate.timezone, quoteFingerprint: quote.quoteFingerprint, cancellationPolicyFingerprint: policyFingerprint }); }
   private validateExperienceContext(context: any, dto: BookingPreviewDto) { if (dto.experienceMasterId && context.plan?.variant?.product?.experienceMasterId !== dto.experienceMasterId) throw new ConflictException('EXPERIENCE_SELECTION_CONTEXT_CHANGED'); }
   private async assertSearchSelection(client: any, agentTenantId: string, context: any, dto: BookingPreviewDto, lockRow = false) {
@@ -209,11 +227,13 @@ export class BookingsService {
     }
     const eligibility = await this.eligibility.evaluate({ agentTenantId, ratePlanId: dto.ratePlanId, sessionId: dto.sessionId, openDated: dto.openDated ?? false, travellers: dto.travellers as any, units: dto.units, channelCode: 'VOYA_AGENT', visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified, now });
     if (!context.plan?.variant.product.currentRevision || !context.session || !context.agent) return { eligible: false, bookingMode: eligibility.bookingMode, gates: eligibility.gates, priceChanged: false, contextFingerprint: null };
+    const pickup = pickupOffer(context.plan.variant);
+    const pickupIssue = this.pickupIssue(context.plan, dto.pickupOption, true);
     const guests = this.guestChecks(context.plan, dto);
     const channelEligibility = this.channelEligibility ? await this.channelEligibility.evaluate({ channelCode: 'VOYA_AGENT', productId: context.plan.variant.product.id, variantId: context.plan.variant.id, ratePlanId: context.plan.id, serviceDate: context.session.serviceDate, currency: context.plan.currency, units: dto.units, agentTenantId }) : null;
-    const quote = await this.commercial.evaluateInternal({ ratePlanId: dto.ratePlanId, serviceDate: new Date(context.session.serviceDate), activityStartsAt: context.session.startsAt, openDated: dto.openDated ?? false, slotCode: context.session.slotTemplate?.slotCode ?? context.session.sessionKey, scheduleTemplateId: context.session.scheduleTemplateId, units: dto.units ?? 1, travellers: normalizeTravellers(dto.travellers as any).normalizedTravellers, agentTenantId, channel: 'VOYA_AGENT', addOns: dto.addOns, includeProductAddOns: true, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified }, this.prisma);
+    const quote = await this.commercial.evaluateInternal({ ratePlanId: dto.ratePlanId, serviceDate: new Date(context.session.serviceDate), activityStartsAt: context.session.startsAt, openDated: dto.openDated ?? false, slotCode: context.session.slotTemplate?.slotCode ?? context.session.sessionKey, scheduleTemplateId: context.session.scheduleTemplateId, units: dto.units ?? 1, travellers: normalizeTravellers(dto.travellers as any).normalizedTravellers, agentTenantId, channel: 'VOYA_AGENT', addOns: dto.addOns, pickupOption: dto.pickupOption, includeProductAddOns: true, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified }, this.prisma);
     const policy = await this.policy.load(this.prisma, dto.ratePlanId, quote.ratePlanCommercialVersionId); const currentQuoteFingerprint = quote.quoteFingerprint ?? this.commercial.quoteFingerprint(quote); const contextFingerprint = this.contextFingerprint(context, { ...quote, quoteFingerprint: currentQuoteFingerprint }, policy.fingerprint); const currentAmount = quote.finalAmount?.toString() ?? null;
-    return { availableAddOns: (quote as any).availableAddOns ?? [], visitorPricingAvailable: Boolean((quote as any).visitorPricingAvailable), saarcPricingAvailable: Boolean((quote as any).saarcPricingAvailable), requiresPickup: this.requiresPickup(context.plan), guestEligibility: guests.guestEligibility, ...(context.session.openDated && (quote as any).openDatedValidityDays ? { openValidFrom: context.session.serviceDate, openValidTo: addDays(context.session.serviceDate, (quote as any).openDatedValidityDays - 1) } : {}), eligible: !guests.issues.length && eligibility.eligible && quote.ready && (channelEligibility?.eligible ?? true), bookingMode: quote.bookingMode, price: this.commercial.projectForAgent({ ...quote, quoteFingerprint: currentQuoteFingerprint }), quoteFingerprint: currentQuoteFingerprint, priceChanged: Boolean((dto.sourceQuoteFingerprint && dto.sourceQuoteFingerprint !== currentQuoteFingerprint) || (dto.sourceFinalAmount && dto.sourceFinalAmount !== currentAmount)), previousPrice: dto.sourceFinalAmount ?? null, cancellationPolicy: policy.policy, cancellationPolicyFingerprint: policy.fingerprint, questions: context.plan.variant.product.currentRevision.bookingQuestions, capacityConsumption: eligibility.capacityConsumption, confirmationSlaMinutes: quote.confirmationSlaMinutes ?? null, confirmationDueEstimate: quote.bookingMode !== BookingMode.INSTANT && quote.confirmationSlaMinutes ? new Date(now.getTime() + quote.confirmationSlaMinutes * 60_000) : null, productRevisionId: context.plan.variant.product.currentRevision.id, variantVersion: context.plan.variant.version, contextFingerprint, gates: [...eligibility.gates, ...(channelEligibility?.gates ?? []), ...guests.issues.map(issue => ({ ...issue, gate: 'GUEST_ELIGIBILITY', status: 'FAIL' })), ...(quote.reasonCodes.includes('ADD_ON_NO_LONGER_AVAILABLE') ? [{ gate: 'ADD_ONS', status: 'FAIL', code: 'ADD_ON_NO_LONGER_AVAILABLE', message: 'A selected add-on is no longer available.' }] : [])] };
+    return { availableAddOns: (quote as any).availableAddOns ?? [], visitorPricingAvailable: Boolean((quote as any).visitorPricingAvailable), saarcPricingAvailable: Boolean((quote as any).saarcPricingAvailable), requiresPickup: Boolean(pickup), pickup, guestEligibility: guests.guestEligibility, ...(context.session.openDated && (quote as any).openDatedValidityDays ? { openValidFrom: context.session.serviceDate, openValidTo: addDays(context.session.serviceDate, (quote as any).openDatedValidityDays - 1) } : {}), eligible: !pickupIssue && !guests.issues.length && eligibility.eligible && quote.ready && (channelEligibility?.eligible ?? true), bookingMode: quote.bookingMode, price: this.commercial.projectForAgent({ ...quote, quoteFingerprint: currentQuoteFingerprint }), quoteFingerprint: currentQuoteFingerprint, priceChanged: Boolean((dto.sourceQuoteFingerprint && dto.sourceQuoteFingerprint !== currentQuoteFingerprint) || (dto.sourceFinalAmount && dto.sourceFinalAmount !== currentAmount)), previousPrice: dto.sourceFinalAmount ?? null, cancellationPolicy: policy.policy, cancellationPolicyFingerprint: policy.fingerprint, questions: this.checkoutQuestions(context.plan.variant.product.currentRevision), capacityConsumption: eligibility.capacityConsumption, confirmationSlaMinutes: quote.confirmationSlaMinutes ?? null, confirmationDueEstimate: quote.bookingMode !== BookingMode.INSTANT && quote.confirmationSlaMinutes ? new Date(now.getTime() + quote.confirmationSlaMinutes * 60_000) : null, productRevisionId: context.plan.variant.product.currentRevision.id, variantVersion: context.plan.variant.version, contextFingerprint, gates: [...eligibility.gates, ...(pickupIssue ? [{ gate: 'PICKUP', status: 'FAIL', code: 'PICKUP_OPTION', message: pickupIssue }] : []), ...(channelEligibility?.gates ?? []), ...guests.issues.map(issue => ({ ...issue, gate: 'GUEST_ELIGIBILITY', status: 'FAIL' })), ...(quote.reasonCodes.includes('ADD_ON_NO_LONGER_AVAILABLE') ? [{ gate: 'ADD_ONS', status: 'FAIL', code: 'ADD_ON_NO_LONGER_AVAILABLE', message: 'A selected add-on is no longer available.' }] : [])] };
   }
 
   /** The storefront controls seller scope and never accepts an agent or channel from the guest. */
@@ -234,11 +254,14 @@ export class BookingsService {
       await this.inventory.lockStateForBooking(client, session.id);
       ({ plan, session } = await this.loadContext(client, dto.ratePlanId, dto.sessionId, undefined));
     }
+    const pickup = pickupOffer(plan.variant);
+    const pickupIssue = this.pickupIssue(plan, dto.pickupOption, false);
+    if (pickupIssue) throw new BadRequestException(pickupIssue);
     const normalized = normalizeTravellers(dto.travellers);
     const quoteInput = { ratePlanId: plan.id, serviceDate: session.serviceDate, activityStartsAt: session.startsAt,
       slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId,
       units: dto.units ?? 1, travellers: normalized.normalizedTravellers, channel: 'VOYA_WEB',
-      agentFacingRequired: false, openDated: false, addOns: dto.addOns, includeProductAddOns: true,
+      agentFacingRequired: false, openDated: false, addOns: dto.addOns, pickupOption: dto.pickupOption, includeProductAddOns: true,
       visitorCategory: dto.visitorCategory };
     const result = await this.eligibility.evaluate({ ratePlanId: plan.id, sessionId: session.id,
       travellers: dto.travellers, units: dto.units, skipAgentGovernance: true, skipChannelGovernance: true,
@@ -268,15 +291,15 @@ export class BookingsService {
     const context = fingerprint({ productId, revisionId: revision.id, plan: plan.id, session: session.id,
       commercial: this.commercial.quoteFingerprint(quote), policyFingerprint, amount, publishedRates });
     const guestEligibility = this.guestChecks(plan, dto);
-    return { amount, currency: 'INR', context, policy, policyFingerprint, plan, session, revision, quote,
+    return { amount, currency: 'INR', context, pickup, policy, policyFingerprint, plan, session, revision, quote, questions: this.checkoutQuestions<ProductBookingQuestion>(revision),
       normalized, guests: guestEligibility, capacity: result.capacityConsumption, requiresPickup: this.requiresPickup(plan) };
   }
 
-  websiteGuestDetails(checkout: Awaited<ReturnType<BookingsService['websiteQuote']>>, dto: BookingPreviewDto) {
+  websiteGuestDetails(checkout: Awaited<ReturnType<BookingsService['websiteQuote']>>, dto: BookingPreviewDto, requirePickupOption = true) {
     if (checkout.guests.issues.length) throw new ConflictException(checkout.guests.issues[0].message);
     const details = this.validateTravellerDetails(dto.travellerDetails ?? dto.travellers, checkout.normalized);
-    this.validateAnswers(checkout.revision.bookingQuestions, details, dto.bookingAnswers ?? {});
-    return { details, pickupDetails: this.pickupDetails(checkout.plan, dto.pickupDetails) };
+    this.validateAnswers(checkout.questions, details, dto.bookingAnswers ?? {}, checkout.revision);
+    return { details, pickupDetails: this.pickupDetails(checkout.plan, dto.pickupDetails, dto.pickupOption, requirePickupOption) };
   }
 
   async confirmWebsiteBooking(tx: Prisma.TransactionClient, input: { tenantId: string; productId: string;
@@ -284,7 +307,7 @@ export class BookingsService {
     const { tenantId, productId, dto } = input;
     const checked = await this.websiteQuote(tx, tenantId, productId, dto, true);
     if (checked.context !== input.context) throw new ConflictException('The price or booking terms changed during payment.');
-    const { details, pickupDetails } = this.websiteGuestDetails(checked, dto);
+    const { details, pickupDetails } = this.websiteGuestDetails(checked, dto, false);
     const { plan, revision, session, quote, normalized } = checked;
     const hold = await tx.inventoryHold.findUnique({ where: { id: input.holdId }, include: { inventoryState: true } });
     if (!hold || hold.inventoryState.sessionId !== session.id || hold.quantity !== checked.capacity || hold.referenceKey !== 'website:' + input.orderId) {
@@ -311,7 +334,7 @@ export class BookingsService {
       answers: (detail.answers ?? {}) as Prisma.InputJsonValue })) });
     const fulfilmentPolicy = revision.fulfilmentPolicy;
     await this.snapshot.create(tx, { booking, plan, session, agent: null, user: null, policy: checked.policy,
-      policyFingerprint: checked.policyFingerprint, questions: revision.bookingQuestions, bookingAnswers: dto.bookingAnswers ?? {},
+      policyFingerprint: checked.policyFingerprint, questions: checked.questions, bookingAnswers: dto.bookingAnswers ?? {},
       pickupDetails, cancellationAcknowledgedAt: now, quote, fulfilmentPolicy });
     const zero = '0.00';
     // The vendor's merchant account receives payment. This sale has no Voya revenue or outstanding settlement.
@@ -340,7 +363,7 @@ export class BookingsService {
         let context = await this.loadContext(tx, dto.ratePlanId, dto.sessionId, agentTenantId, dto.openDated); if (!context.plan || !context.session || !context.agent) throw new NotFoundException('Booking context not found');
         const searchSelectionLock = dto.openDated ? null : await this.assertSearchSelection(tx, agentTenantId, context, dto, true);
         if (context.agent.kind !== TenantKind.TRAVEL_AGENT || context.agent.agentProfile?.verificationStatus !== 'APPROVED') throw new ForbiddenException('Travel Agent approval is required'); let plan = context.plan; let session = context.session; const vendor = plan.variant.product.tenant; if (vendor.kind !== TenantKind.VENDOR || vendor.vendorProfile?.verificationStatus !== 'VERIFIED') throw new ConflictException('VENDOR_NOT_VERIFIED');
-        const normalized = normalizeTravellers(dto.travellers as any); const capacity = capacityQuantity(session.scheduleTemplate.capacityUnit, session.scheduleTemplate.capacityUnit === 'UNIT' ? (dto.units ?? 1) : session.scheduleTemplate.capacityUnit === 'BOOKING' ? 1 : normalized.totalPax); const quoteBeforeLock = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: new Date(session.serviceDate), activityStartsAt: session.startsAt, openDated: dto.openDated ?? false, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId, units: dto.units ?? 1, travellers: normalized.normalizedTravellers, agentTenantId, channel: 'VOYA_AGENT', addOns: dto.addOns, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified }, tx); if (dto.openDated && !(quoteBeforeLock as any).openDatedValidityDays) throw new ConflictException('OPEN_TICKET_UNAVAILABLE'); if (!quoteBeforeLock.bookingMode) throw new ConflictException('BOOKING_MODE_MISSING');
+        const normalized = normalizeTravellers(dto.travellers as any); const capacity = capacityQuantity(session.scheduleTemplate.capacityUnit, session.scheduleTemplate.capacityUnit === 'UNIT' ? (dto.units ?? 1) : session.scheduleTemplate.capacityUnit === 'BOOKING' ? 1 : normalized.totalPax); const quoteBeforeLock = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: new Date(session.serviceDate), activityStartsAt: session.startsAt, openDated: dto.openDated ?? false, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId, units: dto.units ?? 1, travellers: normalized.normalizedTravellers, agentTenantId, channel: 'VOYA_AGENT', addOns: dto.addOns, pickupOption: dto.pickupOption, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified }, tx); if (dto.openDated && !(quoteBeforeLock as any).openDatedValidityDays) throw new ConflictException('OPEN_TICKET_UNAVAILABLE'); if (!quoteBeforeLock.bookingMode) throw new ConflictException('BOOKING_MODE_MISSING');
         const qaOverride = await getQaOnlyEligibilityOverride(tx, plan.variant.product.id, agentTenantId, new Date(), plan.id);
         let channel = plan.channelMappings.find((mapping: any) => mapping.channel.code === 'VOYA_AGENT' && mapping.enabled && mapping.channel.active);
         if (!channel && qaOverride) { const channelRecord = await tx.distributionChannel.findUnique({ where: { code: 'VOYA_AGENT' } }); if (channelRecord?.active) channel = { channel: channelRecord }; }
@@ -359,17 +382,19 @@ export class BookingsService {
         await this.lockBookingContext(tx, plan.variant.product.id, plan.variant.id, plan.id, session.id, session.scheduleTemplateId); if (!dto.openDated && !await this.inventory.lockStateForBooking(tx, session.id)) throw new NotFoundException('Inventory state not found'); context = await this.loadContext(tx, dto.ratePlanId, dto.sessionId, agentTenantId, dto.openDated); if (!context.plan || !context.session || !context.agent) throw new ConflictException('BOOKING_CONTEXT_CHANGED'); plan = context.plan; session = context.session;
         const finalEligibility = await this.eligibility.evaluate({ agentTenantId, ratePlanId: plan.id, sessionId: session.id, openDated: dto.openDated ?? false, travellers: dto.travellers as any, units: dto.units, channelCode: channel.channel.code, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified, now: new Date() }, { client: tx }); if (!finalEligibility.eligible) throw new ConflictException({ code: finalEligibility.gates.find((gate) => gate.status === 'FAIL')?.code ?? 'ELIGIBILITY_FAILED', message: 'Booking eligibility failed', gates: finalEligibility.gates });
         if (this.channelEligibility) { const channelResult = await this.channelEligibility.evaluate({ channelCode: 'VOYA_AGENT', productId: plan.variant.product.id, variantId: plan.variant.id, ratePlanId: plan.id, serviceDate: session.serviceDate, currency: plan.currency, units: dto.units, agentTenantId }, { client: tx }); if (!channelResult.eligible) throw new ConflictException({ code: channelResult.reasonCodes[0] ?? 'CHANNEL_NOT_ELIGIBLE', message: 'Agent distribution eligibility failed', gates: channelResult.gates }); }
-        const quote = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: new Date(session.serviceDate), activityStartsAt: session.startsAt, openDated: dto.openDated ?? false, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId, units: dto.units ?? 1, travellers: normalized.normalizedTravellers, agentTenantId, channel: 'VOYA_AGENT', addOns: dto.addOns, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified }, tx); const quoteFingerprint = quote.quoteFingerprint ?? this.commercial.quoteFingerprint(quote); if (!quote.ready) throw new ConflictException({ code: quote.reasonCodes?.[0] ?? 'COMMERCIAL_NOT_READY', message: 'Current commercial quote is not ready' });
+        const quote = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: new Date(session.serviceDate), activityStartsAt: session.startsAt, openDated: dto.openDated ?? false, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId, units: dto.units ?? 1, travellers: normalized.normalizedTravellers, agentTenantId, channel: 'VOYA_AGENT', addOns: dto.addOns, pickupOption: dto.pickupOption, visitorCategory: dto.visitorCategory, visitorEligibilityVerified: dto.visitorEligibilityVerified }, tx); const quoteFingerprint = quote.quoteFingerprint ?? this.commercial.quoteFingerprint(quote); if (!quote.ready) throw new ConflictException({ code: quote.reasonCodes?.[0] ?? 'COMMERCIAL_NOT_READY', message: 'Current commercial quote is not ready' });
         if (quoteFingerprint !== dto.expectedQuoteFingerprint) throw new ConflictException({ code: 'PRICE_CHANGED', message: 'The price changed; refresh Preview before creating the booking', currentQuoteFingerprint: quoteFingerprint }); if (dto.sourceQuoteFingerprint && dto.sourceQuoteFingerprint !== dto.expectedQuoteFingerprint && !dto.priceChangeAcknowledged) throw new ConflictException('PRICE_CHANGE_ACK_REQUIRED');
          const cancellation = await this.policy.load(tx, plan.id, quote.ratePlanCommercialVersionId); if (cancellation.fingerprint !== dto.expectedCancellationPolicyFingerprint) throw new ConflictException({ code: 'CANCELLATION_POLICY_CHANGED', message: 'Cancellation policy changed; refresh Preview' }); if (!dto.cancellationPolicyAcknowledged) throw new ConflictException('CANCELLATION_POLICY_ACK_REQUIRED'); const contextFingerprint = this.contextFingerprint(context, { ...quote, quoteFingerprint }, cancellation.fingerprint); if (contextFingerprint !== dto.expectedContextFingerprint) throw new ConflictException({ code: 'BOOKING_CONTEXT_CHANGED', message: 'Booking context changed; refresh Preview' });
         const guests = this.guestChecks(plan, dto);
         if (guests.issues.length) throw new ConflictException({ ...guests.issues[0], issues: guests.issues });
-        const pickupDetails = this.pickupDetails(plan, dto.pickupDetails);
-        const details = this.validateTravellerDetails(dto.travellerDetails ?? dto.travellers, normalized); this.validateAnswers(plan.variant.product.currentRevision.bookingQuestions, details, dto.bookingAnswers ?? {});
+        const pickupDetails = this.pickupDetails(plan, dto.pickupDetails, dto.pickupOption);
+        const details = this.validateTravellerDetails(dto.travellerDetails ?? dto.travellers, normalized); const revision = plan.variant.product.currentRevision;
+        const questions = this.checkoutQuestions(revision);
+        this.validateAnswers(questions, details, dto.bookingAnswers ?? {}, revision);
         const persistedSelectionRule = selectionRule || searchSelectionLock ? { ...(selectionRule ?? {}), id: selectionRule?.id ?? null, scope: selectionRule?.scope ?? channel.channel.code, allocation: selectionRule?.allocation ?? 'WINNER_TAKES_ALL', autoFailover: selectionRule?.autoFailover ?? false, absorbPriceGap: selectionRule?.absorbPriceGap ?? 'NEVER', lockMinutes: selectionRule?.lockMinutes ?? 15, experienceMasterId: plan.variant.product.experienceMasterId, selectedRatePlanId: plan.id, searchAttemptId: dto.searchAttemptId ?? null, selectionLockedUntil: searchSelectionLock?.expiresAt ?? null } : null; const configuredLockMinutes = Number(selectionRule?.lockMinutes); const sla = quote.bookingMode === BookingMode.INSTANT ? null : Number.isInteger(configuredLockMinutes) && configuredLockMinutes > 0 ? configuredLockMinutes : quote.confirmationSlaMinutes; if (quote.bookingMode !== BookingMode.INSTANT && (!Number.isInteger(sla) || (sla ?? 0) <= 0)) throw new ConflictException('CONFIRMATION_SLA_MISSING'); const now = new Date(); const due = typeof sla === 'number' ? new Date(now.getTime() + sla * 60_000) : null; const updated = await tx.booking.update({ where: { id: booking.id }, data: { bookingMode: quote.bookingMode, ...(dto.openDated ? { openValidFrom: session.serviceDate, openValidTo: addDays(session.serviceDate, Number((quote as any).openDatedValidityDays) - 1) } : {}), amount: quote.finalAmount ?? 0, currency: quote.currency ?? plan.currency, confirmationDueAt: due, status: quote.bookingMode === BookingMode.INSTANT ? BookingStatus.CONFIRMED : quote.bookingMode === BookingMode.VENDOR_CONFIRMATION ? BookingStatus.PENDING_VENDOR_CONFIRMATION : BookingStatus.PENDING_MANUAL_REVIEW, confirmedAt: quote.bookingMode === BookingMode.INSTANT ? now : null, capacityConsumption: finalEligibility.capacityConsumption, pax: normalized.totalPax, paxBreakdown: normalized.quantitiesByType as Prisma.InputJsonValue } });
         for (const [index, detail] of details.entries()) await tx.bookingTraveller.create({ data: { bookingId: booking.id, travellerType: detail.travellerType as any, sequence: index + 1, quantity: detail.quantity, fullName: detail.fullName, age: detail.age, email: detail.email, phone: detail.phone, isLead: detail.isLead === true, answers: (detail.answers ?? {}) as Prisma.InputJsonValue } });
         const fulfilmentPolicy = plan.variant.product.currentRevision.fulfilmentPolicy; if (!fulfilmentPolicy) throw new ConflictException('FULFILMENT_POLICY_SNAPSHOT_MISSING');
-        await this.snapshot.create(tx, { booking: updated, plan, session, agent: context.agent, user, policy: cancellation.policy, policyFingerprint: cancellation.fingerprint, questions: plan.variant.product.currentRevision.bookingQuestions, bookingAnswers: dto.bookingAnswers ?? {}, pickupDetails, cancellationAcknowledgedAt: now, quote: { ...quote, confirmationSlaMinutes: sla }, selectionRule: persistedSelectionRule, fulfilmentPolicy }); await tx.bookingEconomicsSnapshot.create({ data: { bookingId: booking.id, ...this.commercial.toBookingSnapshotData(quote) } as any }); if (this.fulfilment) await this.fulfilment.initializeInTransaction(tx, updated, { ...fulfilmentPolicy, howToRedeem: plan.variant.product.currentRevision.voucherInstructions ? [plan.variant.product.currentRevision.voucherInstructions] : plan.variant.product.currentRevision.howToRedeem }, user);
+        await this.snapshot.create(tx, { booking: updated, plan, session, agent: context.agent, user, policy: cancellation.policy, policyFingerprint: cancellation.fingerprint, questions, bookingAnswers: dto.bookingAnswers ?? {}, pickupDetails, cancellationAcknowledgedAt: now, quote: { ...quote, confirmationSlaMinutes: sla }, selectionRule: persistedSelectionRule, fulfilmentPolicy }); await tx.bookingEconomicsSnapshot.create({ data: { bookingId: booking.id, ...this.commercial.toBookingSnapshotData(quote) } as any }); if (this.fulfilment) await this.fulfilment.initializeInTransaction(tx, updated, { ...fulfilmentPolicy, howToRedeem: plan.variant.product.currentRevision.voucherInstructions ? [plan.variant.product.currentRevision.voucherInstructions] : plan.variant.product.currentRevision.howToRedeem }, user);
         if (!dto.openDated) {
         if (quote.bookingMode === BookingMode.INSTANT) await this.inventory.confirmDirectInTransaction(tx, { sessionId: session.id, quantity: finalEligibility.capacityConsumption!, bookingId: booking.id, referenceKey: `booking:${booking.id}`, reason: 'instant booking', actor: user }); else await this.inventory.createHoldInTransaction(tx, { sessionId: session.id, quantity: finalEligibility.capacityConsumption!, bookingId: booking.id, referenceKey: `booking:${booking.id}`, expiresAt: due!, reason: quote.bookingMode === BookingMode.VENDOR_CONFIRMATION ? 'vendor confirmation' : 'manual review', actor: user });
         }
@@ -384,7 +409,40 @@ export class BookingsService {
   private resolveIdempotency(booking: any, requestFingerprint: string) { if (booking.requestFingerprint !== requestFingerprint) throw new ConflictException({ code: 'IDEMPOTENCY_KEY_REUSED', message: 'Idempotency-Key was already used for a different request' }); return this.projectAgentBooking(booking); }
   private async projectAgentBooking(booking: any) { const codes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [booking.id]); return this.projection.forAgent({ ...booking, publicCode: codes.get(booking.id) || null }); }
   private validateTravellerDetails(details: BookingTravellerDetailDto[], normalized: any) { if (!details?.length) throw new ConflictException('Traveller details are required'); const leadCount = details.filter((detail) => detail.isLead === true).length; if (!leadCount) throw new ConflictException('LEAD_TRAVELLER_REQUIRED'); if (leadCount > 1) throw new ConflictException('MULTIPLE_LEAD_TRAVELLERS'); const quantities = details.reduce((map: Record<string, number>, detail: any) => { map[detail.travellerType] = (map[detail.travellerType] ?? 0) + detail.quantity; return map; }, {}); const expected = normalized.quantitiesByType as Record<string, number>; const types = new Set([...Object.keys(quantities), ...Object.keys(expected)]); for (const type of types) if ((quantities[type] ?? 0) !== (expected[type] ?? 0)) throw new ConflictException('TRAVELLER_DETAILS_MISMATCH'); return details; }
-  private validateAnswers(questions: any[], details: BookingTravellerDetailDto[], answers: Record<string, unknown>) { const known = new Set(questions.map((question) => question.code)); for (const key of Object.keys(answers)) if (!known.has(key)) throw new ConflictException(`Unknown booking answer: ${key}`); const check = (question: any, value: unknown, required: boolean) => { if (value === undefined || value === null || (question.type === 'TEXT' && typeof value === 'string' && !value.trim())) { if (required) throw new ConflictException(`BOOKING_ANSWER_REQUIRED:${question.code}`); return; } if (question.type === 'TEXT' && typeof value !== 'string') throw new ConflictException(`BOOKING_ANSWER_INVALID:${question.code}`); if (question.type === 'NUMBER' && (typeof value !== 'number' || !Number.isFinite(value))) throw new ConflictException(`BOOKING_ANSWER_INVALID:${question.code}`); if (question.type === 'BOOLEAN' && typeof value !== 'boolean') throw new ConflictException(`BOOKING_ANSWER_INVALID:${question.code}`); if (question.type === 'SELECT' && !((Array.isArray(question.options) ? question.options : Object.values(question.options ?? {})).map(String).includes(String(value)))) throw new ConflictException(`BOOKING_ANSWER_INVALID:${question.code}`); }; for (const question of questions) if (question.appliesPerTraveller) for (const detail of details) check(question, detail.answers?.[question.code], question.required); else check(question, answers[question.code], question.required); }
+  private validateAnswers(questions: any[], details: BookingTravellerDetailDto[], answers: Record<string, unknown>, revision?: any) {
+    const known = new Set(questions.map(question => question.code));
+    const ignoredOldPickup = (revision?.sourcePayload as { editorVersion?: number } | null)?.editorVersion === 2
+      && isOldVendorGuestDefault(revision?.travellerDetails) && !known.has('pickup_hotel');
+    for (const key of Object.keys(answers)) {
+      if (!known.has(key) && !(ignoredOldPickup && key === 'pickup_hotel')) throw new ConflictException(`Unknown booking answer: ${key}`);
+    }
+    const check = (question: any, value: unknown) => {
+      if (value == null || (question.type === 'TEXT' && typeof value === 'string' && !value.trim())) {
+        if (question.required) throw new ConflictException(`BOOKING_ANSWER_REQUIRED:${question.code}`);
+        return;
+      }
+      const valid = question.type === 'TEXT' ? typeof value === 'string'
+        : question.type === 'NUMBER' ? typeof value === 'number' && Number.isFinite(value)
+        : question.type === 'BOOLEAN' ? typeof value === 'boolean'
+        : question.type !== 'SELECT' || (Array.isArray(question.options) ? question.options : Object.values(question.options ?? {})).map(String).includes(String(value));
+      if (!valid) throw new ConflictException(`BOOKING_ANSWER_INVALID:${question.code}`);
+    };
+    for (const question of questions) {
+      if (question.appliesPerTraveller) {
+        for (const detail of details) {
+          const builtIn = question.code === 'traveller_name' ? detail.fullName
+            : question.code === 'guest_age' ? detail.age
+            : question.code === 'guest_weight_kg' ? detail.weightKg : undefined;
+          if (question.required && question.code === 'traveller_name' && detail.quantity !== 1)
+            throw new ConflictException('Enter a full name for each guest.');
+          check(question, builtIn ?? detail.answers?.[question.code]);
+        }
+      } else {
+        const lead = details.find(detail => detail.isLead) ?? details[0];
+        check(question, answers[question.code] ?? (question.code === 'mobile' ? lead?.phone : undefined));
+      }
+    }
+  }
   private async addEvent(tx: Prisma.TransactionClient, booking: any, eventType: string, fromStatus: BookingStatus | null, toStatus: BookingStatus | null, actor: AuthUser | null, reason?: string, metadata?: Record<string, unknown>) { return tx.bookingEvent.create({ data: { bookingId: booking.id, eventType, fromStatus, toStatus, actorUserId: actor?.sub ?? null, actorRole: actor?.role ?? null, reason: reason ?? null, metadata: metadata as Prisma.InputJsonValue | undefined } }); }
   private async addFinancialEvent(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null, occurredAt = new Date()) {
     const eventKey = `booking:${booking.id}:confirmed`;
@@ -666,6 +724,8 @@ export class BookingsService {
   async cancel(user: AuthUser, id: string, outletId?: string) { const tenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, false, true); const booking = await this.prisma.booking.findFirst({ where: { id, vendorTenantId: tenantId, outletId: { in: scope.outletIds! } } }); if (!booking) throw new NotFoundException('Booking not found'); if (booking.recordType === BookingRecordType.CANONICAL) throw new ConflictException('CANCELLATION_ENGINE_NOT_IMPLEMENTED'); return this.prisma.booking.update({ where: { id }, data: { status: BookingStatus.CANCELLED, version: { increment: 1 } } }); }
   async voucher(user: AuthUser, id: string, outletId?: string) { const tenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, true); const booking: any = await this.prisma.booking.findFirst({ where: { id, vendorTenantId: tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: { product: { select: { productCode: true, currentRevision: { select: { productName: true, address: true } } } }, ratePlan: { select: { name: true, variant: { select: { pickupInput: true } } } } } }); if (!booking) throw new NotFoundException('Booking not found'); if (booking.recordType === BookingRecordType.CANONICAL) throw new ConflictException('FULFILMENT_NOT_IMPLEMENTED'); if (![BookingStatus.CONFIRMED, BookingStatus.COMPLETED].includes(booking.status)) throw new ConflictException('Voucher is available only for confirmed bookings'); const existing = await this.prisma.fileAsset.findFirst({ where: { tenantId, purpose: FilePurpose.BOOKING_VOUCHER, entityId: booking.id, archivedAt: null }, orderBy: { createdAt: 'desc' } }); if (existing) return { voucherCode: `VCH-${booking.bookingCode}`, fileId: existing.id, fileName: existing.originalName, booking }; throw new ConflictException('Legacy voucher generation is unavailable in this build'); }
   private async findAutoFailoverCandidate(tx: Prisma.TransactionClient, booking: any) {
+    // A replacement supplier cannot confirm the original vendor's pickup coverage or fee.
+    if (booking.operationalSnapshot?.pickupSnapshot?.supplied?.option) return null;
     const selectionRule = booking.operationalSnapshot?.confirmationPolicySnapshot?.selectionRule;
     if (!selectionRule?.autoFailover || booking.operationalSnapshot?.addOns?.length) return null;
     const product = await tx.product.findUnique({ where: { id: booking.productId }, select: { experienceMasterId: true } });

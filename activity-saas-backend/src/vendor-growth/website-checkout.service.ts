@@ -45,9 +45,11 @@ export class WebsiteCheckoutService {
     const prices = checked.quote.calculationOutputs as { ticketMrp?: string; ticketAmount?: string };
     const ticketAmount = prices.ticketAmount ?? checked.quote.finalAmount;
     const comparison = prices.ticketMrp && new Prisma.Decimal(prices.ticketMrp).gt(ticketAmount)
-      ? { ticketMrp: prices.ticketMrp, ticketAmount } : {};
-    return { amount: checked.amount, currency: checked.currency, context: checked.context, policy: checked.policy, ...comparison,
-      questions: checked.revision.bookingQuestions.map(({ code, label, helpText, type, required, options, appliesPerTraveller }: ProductBookingQuestion) =>
+      ? { ticketMrp: prices.ticketMrp } : {};
+    return { amount: checked.amount, currency: checked.currency, context: checked.context, policy: checked.policy, ...comparison, ticketAmount,
+      pickup: checked.pickup, pickupOption: input.pickupOption,
+      pickupFee: (checked.quote.calculationOutputs as { addOns?: { id: string; amount: string }[] }).addOns?.find(line => line.id === 'distant-pickup')?.amount,
+      questions: checked.questions.map(({ code, label, helpText, type, required, options, appliesPerTraveller }: ProductBookingQuestion) =>
         ({ code, label, helpText, type, required, options, appliesPerTraveller })),
       guestEligibility: checked.guests.guestEligibility, guestIssues: checked.guests.issues,
       addOns: (checked.quote as any).availableAddOns ?? [], requiresPickup: checked.requiresPickup };

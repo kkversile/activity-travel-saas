@@ -1,5 +1,6 @@
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
 import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
+import { pickupOptions, type PickupOption } from '../common/pickup-options';
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, ValidateNested } from 'class-validator';
 
@@ -30,6 +31,7 @@ export class BookingPreviewDto extends AddOnSelectionsDto {
   @IsOptional() @IsString() sourceFinalAmount?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => BookingTravellerDetailDto) travellerDetails?: BookingTravellerDetailDto[];
   @IsOptional() @IsObject() pickupDetails?: Record<string, unknown>;
+  @IsOptional() @IsIn(pickupOptions) pickupOption?: PickupOption;
   @IsOptional() @IsObject() bookingAnswers?: Record<string, unknown>;
   @IsOptional() @IsIn(['INDIAN', 'FOREIGN', 'SAARC']) visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC';
   @IsOptional() @IsBoolean() visitorEligibilityVerified?: boolean;

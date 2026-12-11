@@ -1,3 +1,4 @@
+import { distantPickupFeePattern } from '../../../../activity-saas-backend/src/common/pickup-options';
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
 import { durationLabel, durationUnits } from "./duration";
@@ -96,7 +97,7 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     const pinRequired = !form.pickupIncluded && (!editing || baseline.current.pickupIncluded || logistics.venue !== oldLogistics?.venue || oldLogistics?.pinRequired === true);
     if (editorV2 && !form.pickupIncluded && (pinRequired || logistics.latitude || logistics.longitude)
       && !validMeetingPin(logistics.latitude, logistics.longitude)) return onError('Pin the exact venue on the map or enter valid coordinates.');
-    if (editorV2 && logistics.farPickupFee && !/^\d+(\.\d{1,2})?$/.test(logistics.farPickupFee)) return onError('Enter a valid pickup fee.');
+    if (editorV2 && logistics.farPickupFee && !distantPickupFeePattern.test(logistics.farPickupFee)) return onError('Enter a valid pickup fee.');
     setBusy(true);
     let persistedVariantId = editing;
     try {
@@ -142,9 +143,9 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
         <label className="wizard-check"><input type="checkbox" aria-label="Transfers included" checked={form.pickupIncluded} onChange={event => update('pickupIncluded', event.target.checked)} /> Transfers included</label>
         <div className="experience-form-grid three">
           {form.pickupIncluded ? <><Field label="Transfer type *"><select value={form.pickupType} onChange={event => update('pickupType', event.target.value)}><option value="">Select</option><option>Shared</option><option>Private</option></select></Field>
-            <Field label="Pickup areas *"><input value={form.pickupInput} onChange={event => update('pickupInput', event.target.value)} /></Field>
+            <Field label="Pickup areas *" hint="List the areas included in the standard price. Guests use this to choose their pickup area."><input value={form.pickupInput} onChange={event => update('pickupInput', event.target.value)} /></Field>
             <Field label="Pickup window"><input value={form.pickupTimings} onChange={event => update('pickupTimings', event.target.value)} /></Field>
-            <Field label="Distant pickup fee"><input inputMode="decimal" value={logistics.farPickupFee || ''} onChange={event => changeLogistics({ farPickupFee: event.target.value })} /></Field>
+            <Field label="Distant pickup fee" hint="Charged once per booking for pickup outside the listed standard areas. Leave blank or enter 0 for no fee."><input inputMode="decimal" value={logistics.farPickupFee || ''} onChange={event => changeLogistics({ farPickupFee: event.target.value })} /></Field>
             <label className="wizard-check"><input type="checkbox" checked={form.dropoffIncluded} onChange={event => update('dropoffIncluded', event.target.checked)} /> Return drop-off</label>
             {form.dropoffIncluded && <Field label="Drop-off window"><input value={form.dropoffTimings} onChange={event => update('dropoffTimings', event.target.value)} /></Field>}</> :
             <><Field label="Venue address *"><input value={logistics.venue || ''} onChange={event => changeLogistics({ venue: event.target.value, latitude: '', longitude: '' })} /></Field>

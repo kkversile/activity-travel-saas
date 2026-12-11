@@ -1,3 +1,5 @@
+import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
+import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
@@ -6,7 +8,7 @@ type Product = { id: string; name: string; city?: string; summary?: string; imag
 type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
 type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[] };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
-type Quote = { amount: number; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
+type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
   guestEligibility?: { minAge?: number; maxAge?: number; healthRestrictions?: string[] };
   guestIssues?: { code: string; message: string }[]; addOns: { id: string; name: string; price: string; maxQuantity?: number }[] };
 type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: number }[]; finalRefundPct?: number;
@@ -81,6 +83,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   const [units, setUnits] = useState(1);
   const [quote, setQuote] = useState<Quote>();
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
+  const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '' });
   const [addOns, setAddOns] = useState<Record<string, number>>({});
   const [accepted, setAccepted] = useState(false);
@@ -118,13 +121,18 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     const timer = window.setInterval(refresh, pending(order) ? 5000 : 30_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [order?.id, order?.status, order?.booking?.status, order?.cancellation?.financialState]);
+  const phoneRequired = Boolean(quote?.questions.some(question => question.code === 'mobile' && question.required));
+  const weightRequired = Boolean(quote?.questions.some(question => question.code === 'guest_weight_kg' && question.required));
+  const ageRequired = Boolean(quote?.questions.some(question => question.code === 'guest_age' && question.required));
+  const customQuestions = quote?.questions.filter(question => !['traveller_name', 'guest_age', 'guest_weight_kg', 'mobile'].includes(question.code)) || [];
+  const hasCurrentPickupPrice = !quote?.pickup?.distantFee || Boolean(pickupOption && quote.pickupOption === pickupOption);
   const selection = () => ({
     ratePlanId: slot!.ratePlanId, sessionId: slot!.id, ...(slot?.unit === 'UNIT' && { units }),
     travellers: guests.map((item, index) => ({ travellerType: item.travellerType, quantity: 1, fullName: item.fullName,
       ...(item.age && { age: Number(item.age) }), ...(item.phone && { phone: item.phone }),
       ...(item.heightCm && { heightCm: Number(item.heightCm) }), ...(item.weightKg && { weightKg: Number(item.weightKg) }),
       ...(item.canSwim && { canSwim: item.canSwim === 'yes' }), isLead: index === 0, answers: item.answers })),
-    guestRestrictionsAcknowledged: restrictions, bookingAnswers: answers, ...(quote?.requiresPickup && { pickupDetails: pickup }),
+    guestRestrictionsAcknowledged: restrictions, bookingAnswers: answers, ...(quote?.requiresPickup && { pickupDetails: pickup, ...(pickupOption ? { pickupOption } : {}) }),
     addOns: Object.entries(addOns).filter(([, quantity]) => quantity > 0).map(([id, quantity]) => ({ id, quantity })),
   });
   function updateGuest(index: number, fields: Partial<Guest>, affectsPrice = false) {
@@ -228,7 +236,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
       {loadingSlots && <p role="status">Loading departures…</p>}
       {day && !loadingSlots && !slots.length && <p>No departures for this date.</p>}
       {slots.length > 0 && <label>Departure<select required value={slotIndex} onChange={event => {
-        setSlotIndex(event.target.value); setQuote(undefined); setAccepted(false); setAddOns({}); setAnswers({});
+        setSlotIndex(event.target.value); setQuote(undefined); setPickupOption(''); setPickup({ address: '', landmark: '', phone: '' }); setAccepted(false); setAddOns({}); setAnswers({});
         setGuests(event.target.value === '' ? [] : [guest(slots[Number(event.target.value)].travellers[0] || 'ADULT')]);
       }}><option value="">Choose a departure</option>{slots.map((item, index) => <option key={item.id + item.ratePlanId} value={index}>{item.time || 'All day'} · {item.title}</option>)}</select></label>}
       {slot && <>
@@ -237,29 +245,33 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
           <label>Ticket type<select value={item.travellerType} onChange={event => updateGuest(index, { travellerType: event.target.value }, true)}>
             {slot.travellers.map(type => <option key={type} value={type}>{type[0] + type.slice(1).toLowerCase()}</option>)}</select></label>
           <label>Full name<input required maxLength={100} value={item.fullName} onChange={event => updateGuest(index, { fullName: event.target.value })} /></label>
-          <label>Age<input type="number" min={0} max={130} value={item.age} onChange={event => updateGuest(index, { age: event.target.value })} /></label>
-          <label>Phone<input type="tel" maxLength={30} value={item.phone} onChange={event => updateGuest(index, { phone: event.target.value })} /></label>
+          <label>Age<input required={ageRequired} type="number" min={0} max={130} value={item.age} onChange={event => updateGuest(index, { age: event.target.value })} /></label>
+          {(index === 0 || !phoneRequired) && <label>Phone<input required={phoneRequired} type="tel" maxLength={30} value={item.phone} onChange={event => updateGuest(index, { phone: event.target.value })} /></label>}
           {quote?.guestEligibility && <>
             <label>Height (cm)<input type="number" min={1} max={300} value={item.heightCm} onChange={event => updateGuest(index, { heightCm: event.target.value })} /></label>
-            <label>Weight (kg)<input type="number" min="0.1" max="500" step="0.1" value={item.weightKg} onChange={event => updateGuest(index, { weightKg: event.target.value })} /></label>
             <label>Can swim<select value={item.canSwim} onChange={event => updateGuest(index, { canSwim: event.target.value })}><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select></label>
           </>}
-          {quote?.questions.filter(question => question.appliesPerTraveller).map(question => <QuestionField key={question.code}
+          {(quote?.guestEligibility || weightRequired) && <label>Weight (kg)<input required={weightRequired} type="number" min="0.1" max="500" step="0.1" value={item.weightKg} onChange={event => updateGuest(index, { weightKg: event.target.value })} /></label>}
+          {customQuestions.filter(question => question.appliesPerTraveller).map(question => <QuestionField key={question.code}
             question={question} value={item.answers[question.code]} onChange={value => updateGuest(index, { answers: { ...item.answers, [question.code]: value } })} />)}
           {index > 0 && <button type="button" onClick={() => { setGuests(items => items.filter((_, i) => i !== index)); setAccepted(false); }}>Remove guest</button>}
         </fieldset>)}
         <button type="button" disabled={guests.length >= 24} onClick={() => { setGuests(items => [...items, guest(slot.travellers[0] || 'ADULT')]); setAccepted(false); }}>Add guest</button>
         <label>Email<input type="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} /></label>
-        {quote?.requiresPickup && <fieldset><legend>Pickup details</legend>{(['address', 'landmark', 'phone'] as const).map(field =>
+        {quote?.requiresPickup && <fieldset><legend>Pickup details</legend>
+          {quote.pickup && <PickupAreaChoice offer={quote.pickup} currency={quote.currency} option={pickupOption}
+            onChange={option => { setPickupOption(option); setAccepted(false); }} />}
+          {(['address', 'landmark', 'phone'] as const).map(field =>
           <label key={field}>Pickup {field}<input required value={pickup[field]} onChange={event => setPickup({ ...pickup, [field]: event.target.value })} /></label>)}</fieldset>}
-        {quote?.questions.filter(question => !question.appliesPerTraveller).map(question => <QuestionField key={question.code}
+        {customQuestions.filter(question => !question.appliesPerTraveller).map(question => <QuestionField key={question.code}
           question={question} value={answers[question.code]} onChange={value => setAnswers({ ...answers, [question.code]: value })} />)}
         {quote?.addOns.map(item => <label key={item.id}>{item.name} · {money(Number(item.price), 'INR')}<input type="number" min={0} max={item.maxQuantity || 24}
           value={addOns[item.id] || 0} onChange={event => { setAddOns({ ...addOns, [item.id]: Number(event.target.value) }); setAccepted(false); }} /></label>)}
         {quote?.guestEligibility && <label className="storefront-check"><input type="checkbox" checked={restrictions} onChange={event => setRestrictions(event.target.checked)} />
           I have checked the activity’s guest restrictions {quote.guestEligibility.minAge ? '(minimum age ' + quote.guestEligibility.minAge + ')' : ''}</label>}
-        {quote && <div className="storefront-order">
+        {quote && hasCurrentPickupPrice && <div className="storefront-order">
           {quote.ticketMrp && <p><del aria-label="Ticket MRP">{money(quote.ticketMrp, quote.currency)}</del>{quote.ticketAmount !== undefined && Number(quote.ticketAmount) !== quote.amount / 100 ? ' · Tickets ' + money(quote.ticketAmount, quote.currency) : ''}</p>}
+          {quote.pickupFee && <p>Distant pickup fee · {money(quote.pickupFee, quote.currency)}</p>}
           <b>{money(quote.amount / 100, quote.currency)}</b><h3>Cancellation policy</h3>
           {quote.policy.map((policy, index) => <PolicyText policy={policy} key={index} />)}
           <label className="storefront-check"><input type="checkbox" checked={accepted} onChange={event => setAccepted(event.target.checked)} />I accept the cancellation policy</label>

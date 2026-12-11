@@ -152,6 +152,7 @@ with sync_playwright() as playwright:
             page.get_by_role("checkbox", name=re.compile("Transfers included")).check()
             field("Transfer type").select_option("Shared")
             field("Pickup areas").fill("Hotels in Munnar")
+            field("Distant pickup fee").fill("180")
         else:
             field("Venue address").fill("Museum entrance, Munnar")
             field("Venue latitude").fill("10.0939")
@@ -243,6 +244,11 @@ with sync_playwright() as playwright:
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2"), f"Horizontal overflow at {width}px"
         page.get_by_role("button", name="Skip, use normal prices every day").click()
         step("Policies & submit")
+        for label in ("Full name of each guest", "Phone"):
+            expect(page.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "true")
+        for label in ("Gender", "Nationality", "Weight"):
+            expect(page.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "false")
+        expect(page.get_by_role("button", name="Pickup hotel", exact=True)).to_have_count(0)
         page.get_by_role("button", name="Preview listing", exact=True).click()
         expect(page.locator(".single-product-preview")).to_be_visible()
         page.get_by_role("button", name="Hide preview", exact=True).click()
@@ -300,8 +306,13 @@ with sync_playwright() as playwright:
             offer = next(row for variant in listing.json()["variants"] for row in variant["offers"] if row["sessionId"] and row.get("localStartTime") == session.get("localStartTime"))
             assert offer["price"]["ticketMrp"] == "1200.00", offer["price"]
             request = {"ratePlanId": rate["id"], "sessionId": offer["sessionId"], "travellers": ctx["travellers"],
-                "travellerDetails": [{"travellerType":"ADULT","quantity":1,"fullName":"Test guest","age":30,"isLead":True}],
-                "bookingAnswers": {"lead_name":"Test guest","mobile":"+919000000001","pickup_hotel":"Main gate"}}
+                "travellerDetails": [{"travellerType":"ADULT","quantity":1,"fullName":"Test guest","age":30,"isLead":True,"phone":"+919000000001"}],
+                "bookingAnswers": {}}
+            if timed:
+                request["pickupDetails"] = {"address":"QA hotel","landmark":"Gate","phone":"+919000000001"}
+                unselected = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request).json()
+                assert not unselected["eligible"] and unselected["pickup"]["distantFee"] == "180.00", unselected
+                request["pickupOption"] = "STANDARD"
             normal = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request)
             assert normal.ok and normal.json()["price"]["finalAmount"] == "892.00", normal.json()
             vendor_quote = page.request.post(api + "/vendor/promotions/preview" + suffix, headers=vendor, data={
@@ -318,6 +329,7 @@ with sync_playwright() as playwright:
             quote = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data=request).json()
             assert quote["eligible"] and quote["price"]["finalAmount"] == "803.00", quote
             assert quote["price"]["ticketMrp"] == "1200.00"
+            assert {(row["code"],row["appliesPerTraveller"]) for row in quote["questions"]} == {("traveller_name",True),("mobile",False)}, quote["questions"]
             request.update({"customerName":"Test guest","expectedQuoteFingerprint":quote["quoteFingerprint"],
                 "expectedCancellationPolicyFingerprint":quote["cancellationPolicyFingerprint"],"expectedContextFingerprint":quote["contextFingerprint"],
                 "cancellationPolicyAcknowledged":True,"priceChangeAcknowledged":True})
@@ -328,6 +340,28 @@ with sync_playwright() as playwright:
             if os.getenv("VOYA_NEW_VERIFY_BOOKING"):
                 Path(os.environ["VOYA_NEW_VERIFY_BOOKING"]).write_text(booked.json()["id"], encoding="utf-8")
             print("Verified MRP rejection, customer comparison price, discounted quote and booking", flush=True)
+            if timed:
+                request["pickupOption"] = "DISTANT"
+                stale = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
+                assert stale.status == 409 and stale.json()["code"] == "PRICE_CHANGED", stale.text()
+                preview_keys = ("ratePlanId", "sessionId", "travellers", "travellerDetails", "bookingAnswers", "pickupDetails", "pickupOption")
+                distant_response = buyer.request.post(api + "/agent/bookings/preview", headers=agent, data={key:request[key] for key in preview_keys})
+                assert distant_response.ok, distant_response.text()
+                distant = distant_response.json()
+                assert distant["eligible"] and distant["price"]["finalAmount"] == "983.00", distant
+                assert distant["price"]["ticketAmount"] == "803.00" and distant["price"]["ticketMrp"] == "1200.00"
+                assert distant["price"]["addOns"] == [{"id":"distant-pickup","name":"Distant pickup fee","price":"180.00","quantity":1,"amount":"180.00"}]
+                request.update({"expectedQuoteFingerprint":distant["quoteFingerprint"],
+                    "expectedCancellationPolicyFingerprint":distant["cancellationPolicyFingerprint"],"expectedContextFingerprint":distant["contextFingerprint"]})
+                phone = request["travellerDetails"][0].pop("phone")
+                no_phone = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
+                assert no_phone.status == 409 and "BOOKING_ANSWER_REQUIRED:mobile" in no_phone.text(), no_phone.text()
+                request["travellerDetails"][0]["phone"] = phone
+                distant_booking = buyer.request.post(api + "/agent/bookings", headers={**agent, "Idempotency-Key":str(uuid.uuid4())}, data=request)
+                assert distant_booking.ok, distant_booking.text()
+                assert distant_booking.json()["snapshot"]["addOns"][0]["amount"] == "180.00", distant_booking.json()
+                assert distant_booking.json()["snapshot"]["pickupSnapshot"]["supplied"]["option"] == "DISTANT"
+                print("Verified pickup choice, stale-price rejection, phone validation, and fee on the confirmed agent booking", flush=True)
             page.goto(base + "/vendor/agreement")
             expect(page.get_by_role("heading", name="Agreement", exact=True)).to_be_visible()
             expect(page.get_by_role("heading", name="Where your products are sold")).to_be_visible()

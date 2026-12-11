@@ -1,3 +1,4 @@
+import { pickupOffer, type PickupOption } from '../common/pickup-options';
 import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
 import type { BookingAddOn } from '../common/add-on-selections.dto';
@@ -253,7 +254,7 @@ export class CommercialService {
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData, promotionPreview?: VendorPromotionPreviewDto | null) {
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; pickupOption?: PickupOption; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData, promotionPreview?: VendorPromotionPreviewDto | null) {
     const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
       where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
     }));
@@ -296,6 +297,8 @@ export class CommercialService {
       ? await client.productRevision.findUnique({ where: { id: plan.variant.product.currentRevisionId }, select: { sourcePayload: true } }) : null;
     const availableAddOns = availableProductAddOns(revision?.sourcePayload);
     const pricedAddOns = resolveProductAddOns(availableAddOns, input.addOns);
+    const pickupFee = input.pickupOption === 'DISTANT' ? pickupOffer(plan.variant)?.distantFee : undefined;
+    if (pricedAddOns && pickupFee) pricedAddOns.push({ id: 'distant-pickup', name: 'Distant pickup fee', price: pickupFee, quantity: 1 });
     const result = this.calculator.calculate({ ...input, ...(pricedAddOns?.length ? { pricedAddOns } : {}) }, version, rules);
     if (!pricedAddOns) { result.ready = false; result.reasonCodes.push('ADD_ON_NO_LONGER_AVAILABLE'); }
     Object.assign(result, { availableAddOns });
@@ -336,7 +339,7 @@ export class CommercialService {
     input: Parameters<CommercialService['evaluateInternal']>[0], currency: string, channels: { code: string; name: string }[], read?: QuoteRead) {
     const comparisons = await Promise.all(channels.map(async channel => ({
       channel: channel.code, name: channel.name,
-      quote: await this.evaluateInternal({ ...input, channel: channel.code, addOns: undefined }, client, read),
+      quote: await this.evaluateInternal({ ...input, channel: channel.code, addOns: undefined, pickupOption: undefined }, client, read),
     })));
     return comparisons.filter(row => row.quote.ready && row.quote.currency === currency)
       .map(row => ({ channel: row.channel, name: row.name, price: row.quote.finalAmount }))

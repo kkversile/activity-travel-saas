@@ -1,3 +1,5 @@
+import { vendorGuestQuestions } from '../common/guest-question-presets';
+import { distantPickupFeePattern } from '../common/pickup-options';
 import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { normalizeProductAddOns } from '../common/product-add-ons';
@@ -562,6 +564,7 @@ export class CatalogueService {
     tx: Prisma.TransactionClient,
     revisionId: string,
     value: string,
+    editorV2: boolean,
   ) {
     const selected = new Set(
       value
@@ -569,7 +572,7 @@ export class CatalogueService {
         .map((item) => item.trim().toLowerCase())
         .filter(Boolean),
     );
-    const definitions = [
+    const legacy = [
       { label: "Lead name", code: "lead_name", appliesPerTraveller: false },
       { label: "Mobile", code: "mobile", appliesPerTraveller: false },
       {
@@ -585,8 +588,12 @@ export class CatalogueService {
       { label: "Govt ID", code: "govt_id", appliesPerTraveller: true },
       { label: "Age / DOB", code: "age_dob", appliesPerTraveller: true },
     ];
+    const definitions = editorV2 ? [...vendorGuestQuestions,
+      ...legacy.filter(question => !vendorGuestQuestions.some(field => field.code === question.code))
+        .map(question => ({ ...question, legacyOnly: true as const }))] : legacy;
     for (const [rank, definition] of definitions.entries()) {
-      if (selected.has(definition.label.toLowerCase())) {
+      const type = 'type' in definition ? definition.type as BookingQuestionType : BookingQuestionType.TEXT;
+      if (!('legacyOnly' in definition) && selected.has(definition.label.toLowerCase())) {
         await tx.productBookingQuestion.upsert({
           where: {
             productRevisionId_code: {
@@ -596,7 +603,7 @@ export class CatalogueService {
           },
           update: {
             label: definition.label,
-            type: BookingQuestionType.TEXT,
+            type,
             required: true,
             appliesPerTraveller: definition.appliesPerTraveller,
             rank,
@@ -606,7 +613,7 @@ export class CatalogueService {
             productRevisionId: revisionId,
             code: definition.code,
             label: definition.label,
-            type: BookingQuestionType.TEXT,
+            type,
             required: true,
             appliesPerTraveller: definition.appliesPerTraveller,
             rank,
@@ -1833,6 +1840,7 @@ export class CatalogueService {
           tx,
           revision.id,
           dto.travellerDetails,
+          (revision.sourcePayload as any)?.editorVersion === 2,
         );
       await this.audit.write(tx, {
         actor: user,
@@ -3582,6 +3590,7 @@ export class CatalogueService {
           tx,
           id,
           dto.travellerDetails || "",
+          (updated.sourcePayload as any)?.editorVersion === 2,
         );
       if (dto.fulfilmentPolicy) {
         const policyCheck = validateFulfilmentPolicy(dto.fulfilmentPolicy);
@@ -6499,8 +6508,12 @@ export class CatalogueService {
     return this.getVariantBlueprint(user, id);
   }
 
-  private validateVariantVenue(sourcePayload: unknown, transfers: boolean | undefined) {
-    const logistics = (sourcePayload as { editorLogistics?: { v2?: boolean; pinRequired?: boolean; latitude?: string; longitude?: string } } | undefined)?.editorLogistics;
+  private validateVariantLogistics(sourcePayload: unknown, transfers: boolean | undefined) {
+    const logistics = (sourcePayload as { editorLogistics?: { v2?: boolean; pinRequired?: boolean; latitude?: string; longitude?: string; farPickupFee?: string } } | undefined)?.editorLogistics;
+    const fee = logistics?.farPickupFee;
+    if (transfers && logistics?.v2 === true && fee != null && fee !== '' && (typeof fee !== 'string' || !distantPickupFeePattern.test(fee))) {
+      throw new BadRequestException('Enter a distant pickup fee with up to two decimal places.');
+    }
     if (!transfers && logistics?.v2 === true && (logistics.pinRequired || logistics.latitude || logistics.longitude)
       && !validMeetingPin(logistics.latitude, logistics.longitude)) {
       throw new BadRequestException('Pin the exact venue on the map or enter valid coordinates.');
@@ -6510,7 +6523,7 @@ export class CatalogueService {
   async createVariant(user: AuthUser, productId: string, dto: VariantDto) {
     const product = await this.product(user, productId);
     const { sourcePayload, ...rest } = dto;
-    this.validateVariantVenue(sourcePayload, dto.pickupIncluded);
+    this.validateVariantLogistics(sourcePayload, dto.pickupIncluded);
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const revision = await tx.productRevision.findFirst({
@@ -6585,7 +6598,7 @@ export class CatalogueService {
     if (!existing) throw new NotFoundException("Product variant not found");
     if (!Number.isInteger(dto.expectedVersion) || dto.expectedVersion < 1)
       throw new BadRequestException("expectedVersion is required");
-    this.validateVariantVenue(dto.sourcePayload ?? existing.sourcePayload, dto.pickupIncluded ?? existing.pickupIncluded);
+    this.validateVariantLogistics(dto.sourcePayload ?? existing.sourcePayload, dto.pickupIncluded ?? existing.pickupIncluded);
     const attempted = dto as UpdateVariantDto & {
       variantCode?: string;
       status?: VariantStatus;

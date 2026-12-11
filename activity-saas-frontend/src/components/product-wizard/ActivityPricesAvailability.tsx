@@ -1,3 +1,4 @@
+import { normalizeVendorGuestQuestions, vendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { assertActivitySlots, defaultSlotPattern, generateActivitySlots, slotTime, type SlotPattern } from "../../../../activity-saas-backend/src/common/activity-slots";
 import ActivityRefundEditor, { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { AgreementPricing } from './AgreementPricing';
@@ -281,6 +282,7 @@ const enteredPrice = (value: string) => value.trim() !== "" && Number.isFinite(N
 export default function ActivityPricesAvailability({
   snapshot,
   singleProduct,
+  editorV2,
   agreement,
   locked,
   viewOnly,
@@ -568,9 +570,11 @@ export default function ActivityPricesAvailability({
     setCancellationEnabled(true);
     dirty("cancellationRules");
   };
+  const detailOptions = editorV2 ? vendorGuestQuestions.map(question => question.label) : travellerDetailOptions;
+  const selectedTravellerDetails = editorV2 ? normalizeVendorGuestQuestions(revisionForm.travellerDetails) : revisionForm.travellerDetails;
   const toggleTravellerDetail = (detail: string) => {
     const selected = new Set(
-      revisionForm.travellerDetails
+      selectedTravellerDetails
         .split(",")
         .map((item) => item.trim())
         .filter(Boolean),
@@ -579,7 +583,7 @@ export default function ActivityPricesAvailability({
     else selected.add(detail);
     onRevisionChange(
       "travellerDetails",
-      travellerDetailOptions.filter((item) => selected.has(item)).join(", "),
+      detailOptions.filter((item) => selected.has(item)).join(", "),
     );
     dirty();
   };
@@ -1503,18 +1507,19 @@ export default function ActivityPricesAvailability({
               <div className="activity-policy-field">
                 <b>Traveller details required</b>
                 <div className="experience-segmented policy-detail-chips">
-                  {travellerDetailOptions.map((detail) => (
+                  {detailOptions.map((detail) => (
                     <button
                       type="button"
                       key={detail}
                       className={
-                        revisionForm.travellerDetails
+                        selectedTravellerDetails
                           .split(",")
                           .map((item) => item.trim())
                           .includes(detail)
                           ? "active"
                           : ""
                       }
+                      aria-pressed={selectedTravellerDetails.split(',').map(item => item.trim()).includes(detail)}
                       onClick={() => toggleTravellerDetail(detail)}
                       disabled={locked}
                     >
@@ -1523,7 +1528,7 @@ export default function ActivityPricesAvailability({
                   ))}
                 </div>
                 <small className="experience-help">
-                  Ferries may need ID for every traveller.
+                  {editorV2 ? 'Pickup address, landmark and contact phone are required only for bookings on plans with transfers.' : 'Ferries may need ID for every traveller.'}
                 </small>
               </div>
               <Field label="Amendments">

@@ -15,3 +15,31 @@ describe('Booking confirmation references', () => {
     if (publicCode) expect(screen.queryByRole('heading', { name: 'VY-INTERNAL' })).not.toBeInTheDocument();
   });
 });
+
+it('requires a pickup area confirmation and shows the single priced pickup fee after re-quote', async () => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async (_path, init) => {
+    const selected = JSON.parse(String(init?.body || '{}')).pickupOption === 'DISTANT';
+    return {
+      eligible: selected, requiresPickup: true, pickup: { standardAreas: 'Munnar town', distantFee: '180.00' },
+      questions: [
+        { code: 'traveller_name', label: 'Full name of each guest', appliesPerTraveller: true, required: true, type: 'TEXT' },
+        { code: 'mobile', label: 'Phone', appliesPerTraveller: false, required: true, type: 'TEXT' },
+      ],
+      price: { currency: 'INR', finalAmount: selected ? 1180 : 1000,
+        addOns: selected ? [{ id: 'distant-pickup', name: 'Distant pickup fee', quantity: 1, amount: '180.00' }] : [] },
+    } as never;
+  });
+  render(<BookingWizard product={{ name: 'Munnar tour' }} offer={{ ratePlanId: 'plan', sessionId: 'session' }}
+    context={{ serviceDate: '2026-12-15', travellers: [{ travellerType: 'ADULT', quantity: 2 }] }} onDone={vi.fn()} />);
+  const preview = screen.getByRole('button', { name: 'Preview current price & policy' });
+  fireEvent.click(preview);
+  const select = await screen.findByRole('combobox', { name: /Pickup area/ });
+  expect(screen.getByRole('button', { name: 'Create booking' })).toBeDisabled();
+  expect(screen.queryByText('Pickup hotel')).not.toBeInTheDocument();
+  expect(screen.getAllByRole('textbox', { name: 'Full name' })).toHaveLength(2);
+  expect(screen.getByRole('textbox', { name: 'Phone *' })).toBeRequired();
+  fireEvent.change(select, { target: { value: 'DISTANT' } });
+  fireEvent.click(preview);
+  expect(await screen.findByText('Distant pickup fee', { exact: false })).toBeInTheDocument();
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ pickupOption: 'DISTANT' });
+});
