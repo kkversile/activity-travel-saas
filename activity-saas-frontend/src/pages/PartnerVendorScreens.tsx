@@ -3,6 +3,7 @@ import { api, type ProductListingResponse } from '../api';
 import { ErrorBox, Loading, Panel, shortDate } from '../components/Ui';
 import VendorCalendarV2 from '../components/product-wizard/VendorCalendarV2';
 import Inventory from './Inventory';
+import PartnerSupport from './PartnerSupport';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 export type VendorReview = {
@@ -131,7 +132,7 @@ export function PartnerAvailabilityPage({ readOnly, canEditInventory }: { readOn
   </>;
 }
 
-export function PartnerHelpPage({ canViewAgreement }: { canViewAgreement: boolean }) {
+export function PartnerHelpPage({ canViewAgreement, readOnly }: { canViewAgreement: boolean; readOnly: boolean }) {
   const [manager, setManager] = useState<string | null>(null);
   useEffect(() => {
     if (!canViewAgreement) return;
@@ -141,7 +142,8 @@ export function PartnerHelpPage({ canViewAgreement }: { canViewAgreement: boolea
   }, [canViewAgreement]);
   return <>
     <header className="partner-page-header"><div><h1>Help &amp; support</h1><p>Find your supply contact and get help with listings, payouts or bookings.</p></div></header>
-    <div className="partner-page-grid">
+    <PartnerSupport readOnly={readOnly} />
+    <div className="partner-page-grid support-answers">
       <Panel title="Quick answers">
         <details className="partner-help-answer"><summary>When do I get paid?</summary><p>Check the next settlement date and payout status in <a href={base + '/vendor/payouts'}>Payments</a>.</p></details>
         <details className="partner-help-answer"><summary>Where do I see QC feedback?</summary><p>Open a product marked Needs changes in <a href={base + '/vendor/products'}>Products</a> to see the reviewer’s notes.</p></details>

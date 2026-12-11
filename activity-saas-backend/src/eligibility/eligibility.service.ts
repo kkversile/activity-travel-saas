@@ -95,7 +95,7 @@ export class EligibilityService {
         const amount = Number(commercial.finalAmount); let code: string | undefined;
         if (!Number.isFinite(amount)) code = 'PRICE_NOT_CALCULABLE'; else if (!commercial.ready || (commercial.commercialEligibility !== 'ALLOWED' && !(input.skipAgentGovernance && commercial.commercialEligibility === 'NOT_APPLICABLE'))) code = commercial.reasonCodes?.find((item: string) => ['AGENT_COMMERCIAL_DENIED', 'AGENT_ELIGIBILITY_UNCONFIGURED', 'AGENT_COMMERCIAL_UNCONFIGURED', 'VOYA_REVENUE_RULE_MISSING', 'TAX_CONFIGURATION_MISSING'].includes(item)) ?? 'COMMERCIAL_NOT_READY';
         add('COMMERCIAL', code ? 'FAIL' : 'PASS', code, { reasonCodes: commercial.reasonCodes, commercialVersionId: commercial.ratePlanCommercialVersionId });
-        if (commercial.ready && Number.isFinite(amount)) {
+        if (!input.vendorWebsite && commercial.ready && Number.isFinite(amount)) {
           const guardrail = await db.commercialGuardrailConfiguration?.findUnique?.({ where: { id: 'default' } });
           const minimumMarginPercent = Number(guardrail?.minimumNetMarginPercent ?? DEFAULT_MIN_PLATFORM_MARGIN_PERCENT);
           const websiteGatewayFeePercent = Number(guardrail?.websiteGatewayFeePercent ?? DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT);

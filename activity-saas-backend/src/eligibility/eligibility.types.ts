@@ -12,6 +12,7 @@ export type EligibilityInput = {
   channelCode?: string;
   skipAgentGovernance?: boolean;
   skipChannelGovernance?: boolean;
+  vendorWebsite?: boolean;
   now?: Date;
   addOns?: BookingAddOn[];
   includeProductAddOns?: boolean;

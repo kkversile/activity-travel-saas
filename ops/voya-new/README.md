@@ -24,3 +24,56 @@ Run `verify-flow.py` with Python, Playwright, Pillow and Chrome. Set `VOYA_NEW_V
 On the corresponding backend, run `node --env-file=<backend-env> scripts/verify-voya-new-sale.cjs <product-id>` with the vendor, admin and agent test passwords in their respective `VOYA_NEW_<ROLE>_PASSWORD` variables. This continues the review of that product, activates the demo agent channel, books one traveller and checks the voucher in twice to verify that redemption is idempotent. The script accepts only the dedicated Voya New databases and QA product names.
 
 For a release check, compare the original portal's index digest and API process ID before and after deployment. Check both portals' HTTP readiness endpoints and load a deep link under `/voya-new/vendor/products/`.
+
+## Vendor storefront, social and support
+
+The growth migrations add storefront drafts and published snapshots, merchant payment
+attempts, provider connections and delivery jobs, and support conversations. `VENDOR_WEBSITE`
+is a separate direct booking channel. Successful payments create a canonical booking and
+allocate the held slot. The vendor receives payment through their own Razorpay account.
+The sale does not create a Voya settlement. The first checkout release supports dated,
+instant-confirmation INR sessions. Existing support staff can review and resolve vendor
+requests from Support tickets. Finance sees payment tickets.
+
+### Hosted setup
+
+- Set `VOYA_NEW_PUBLIC_URL` to the HTTPS Voya New base when deploying to a different
+  host. The demo defaults to `https://demo.dhisoft.in/voya-new`. The shared address is
+  `/voya-new/site/<slug>`.
+- A workspace owner connects their vendor-owned Razorpay key ID and secrets in My
+  website. Add the displayed webhook to that merchant account for `payment.captured`.
+  Enable automatic capture in Razorpay. Set `VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS=true`
+  only for an environment approved to accept live transactions. Existing cancellations
+  use the platform's existing finance workflow. Failed or late website checkouts
+  reconcile and refund through Razorpay.
+- Configure `VOYA_META_APP_ID` and `VOYA_META_APP_SECRET` for Facebook Pages and
+  Instagram professional accounts linked to Pages. Use `VOYA_META_GRAPH_VERSION` if the
+  reviewed app uses a different supported version. Configure `VOYA_GOOGLE_CLIENT_ID` and
+  `VOYA_GOOGLE_CLIENT_SECRET` for Google Business Profile and YouTube. Set
+  `VOYA_YOUTUBE_PUBLIC_UPLOADS=true` after the Google project is allowed to upload
+  public videos. Register one exact callback per provider at
+  `/voya-new/api/vendor/social/oauth/<provider>/callback` with provider values
+  `FACEBOOK`, `INSTAGRAM`, `GOOGLE_BUSINESS`, and `YOUTUBE`. Provider credentials stay
+  encrypted in the dedicated database. Enable the provider APIs and get the scopes
+  approved in the provider consoles before accepting real accounts.
+- If a social delivery enters Needs review, check the account for the post before
+  scheduling again. Voya shows the confirmed provider reference when one is available.
+  For Razorpay Refund review, reconcile the payment reference in the merchant account
+  before attempting another refund.
+
+### Isolated acceptance
+
+Apply the migrations to `voya_new_local`, start fixture providers with
+`node ops/voya-new/vendor-growth-fixtures.cjs`, and start the API with
+`VENDOR_GROWTH_TEST_ORIGIN=http://127.0.0.1:4767` and
+`VOYA_NEW_PUBLIC_URL=http://127.0.0.1:3311/voya-new`. Serve Vite on 3311. Run
+`node --env-file=.env scripts/verify-voya-new-growth.cjs` from the backend after
+seeding an instant QA product. Fixture settings are rejected in production and outside
+the dedicated acceptance database. The acceptance run uses synthetic accounts and
+does not contact live providers.
+
+- [Razorpay Standard Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps)
+- [Meta Page publishing](https://developers.facebook.com/docs/graph-api/reference/page/feed/)
+- [Instagram content publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing)
+- [Google Business Profile OAuth](https://developers.google.com/my-business/content/implement-oauth)
+- [YouTube public upload requirements](https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits)

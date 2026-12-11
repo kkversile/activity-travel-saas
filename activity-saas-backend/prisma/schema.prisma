@@ -808,6 +808,10 @@ enum PayoutAttemptStatus {
 }
 
 model Tenant {
+  vendorWebsite VendorWebsite?
+  vendorSupportTickets VendorSupportTicket[]
+  vendorSocialConnections VendorSocialConnection[]
+  vendorSocialPosts VendorSocialPost[]
   id                             String                                   @id @default(uuid())
   name                           String
   slug                           String                                   @unique
@@ -2746,6 +2750,7 @@ model PricingRule {
 }
 
 model Booking {
+  websiteOrder VendorWebsiteOrder?
   id                                      String                                   @id @default(uuid())
   weatherReschedules                      BookingWeatherReschedule[]
   recordType                              BookingRecordType                        @default(LEGACY)
@@ -3878,4 +3883,188 @@ model DemandOpportunityEvent {
 
   @@index([opportunityId, createdAt])
   @@index([eventType, createdAt])
+}
+
+
+enum VendorSupportStatus {
+  OPEN
+  WAITING_VENDOR
+  RESOLVED
+}
+
+enum SocialProvider {
+  FACEBOOK
+  INSTAGRAM
+  GOOGLE_BUSINESS
+  YOUTUBE
+}
+
+enum SocialDeliveryStatus {
+  SCHEDULED
+  SENDING
+  POSTED
+  FAILED
+  NEEDS_REVIEW
+  CANCELED
+}
+
+enum WebsiteOrderStatus {
+  CREATING
+  AWAITING_PAYMENT
+  CONFIRMED
+  EXPIRED
+  FAILED
+  REFUND_REQUIRED
+  REFUNDING
+  REFUNDED
+  REFUND_REVIEW
+}
+
+model VendorSupportTicket {
+  id           String @id @default(uuid())
+  code         String @unique
+  tenantId     String
+  tenant       Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  bookingId    String?
+  subject      String
+  topic        String
+  status       VendorSupportStatus @default(OPEN)
+  createdById  String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  messages     VendorSupportMessage[]
+
+  @@index([tenantId, updatedAt])
+  @@index([status, updatedAt])
+}
+
+model VendorSupportMessage {
+  id         String @id @default(uuid())
+  ticketId   String
+  ticket     VendorSupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId   String
+  authorName String
+  fromStaff  Boolean
+  body       String
+  createdAt  DateTime @default(now())
+
+  @@index([ticketId, createdAt])
+}
+
+model VendorWebsite {
+  tenantId    String @id
+  tenant      Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  slug        String? @unique
+  draft       Json
+  published   Json?
+  publishedAt DateTime?
+  version     Int @default(1)
+  updatedAt   DateTime @updatedAt
+  gateways    VendorWebsiteGateway[]
+  orders      VendorWebsiteOrder[]
+}
+
+model VendorWebsiteGateway {
+  id           String @id @default(uuid())
+  tenantId     String
+  website      VendorWebsite @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict)
+  keyId        String
+  secret       String
+  webhookKey   String
+  active       Boolean @default(true)
+  createdAt    DateTime @default(now())
+  orders       VendorWebsiteOrder[]
+
+  @@index([tenantId, active])
+}
+
+model VendorWebsiteOrder {
+  id                String @id @default(uuid())
+  tenantId          String
+  website           VendorWebsite @relation(fields: [tenantId], references: [tenantId], onDelete: Restrict)
+  gatewayId         String
+  gateway           VendorWebsiteGateway @relation(fields: [gatewayId], references: [id], onDelete: Restrict)
+  attempt           String
+  fingerprint       String
+  quoteId           String @unique
+  status            WebsiteOrderStatus @default(CREATING)
+  amount            Int
+  currency          String
+  holdId            String @unique
+  providerOrderId   String? @unique
+  providerPaymentId String? @unique
+  providerRefundId  String? @unique
+  bookingId         String? @unique
+  booking           Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  checkout          String
+  expiresAt         DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([tenantId, attempt])
+  @@index([status, expiresAt])
+}
+
+model VendorSocialOAuth {
+  stateHash   String @id
+  tenantId    String
+  userId      String
+  provider    SocialProvider
+  verifier    String?
+  targets     String?
+  expiresAt   DateTime
+  consumedAt  DateTime?
+
+  @@index([expiresAt])
+}
+
+model VendorSocialConnection {
+  id          String @id @default(uuid())
+  tenantId    String
+  tenant      Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  provider    SocialProvider
+  externalId  String
+  name        String
+  credentials String
+  connectedBy String
+  active      Boolean @default(true)
+  updatedAt   DateTime @updatedAt
+  deliveries  VendorSocialDelivery[]
+
+  @@unique([tenantId, provider, externalId])
+  @@index([tenantId, active])
+}
+
+model VendorSocialPost {
+  id          String @id @default(uuid())
+  tenantId    String
+  tenant      Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  caption     String
+  mediaUrl    String?
+  scheduledAt DateTime?
+  canceledAt  DateTime?
+  createdBy   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deliveries  VendorSocialDelivery[]
+
+  @@index([tenantId, updatedAt])
+}
+
+model VendorSocialDelivery {
+  id           String @id @default(uuid())
+  postId       String
+  post         VendorSocialPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  connectionId String
+  connection   VendorSocialConnection @relation(fields: [connectionId], references: [id], onDelete: Restrict)
+  status       SocialDeliveryStatus @default(SCHEDULED)
+  nextAttempt  DateTime
+  claimedAt    DateTime?
+  attempts     Int @default(0)
+  externalId   String?
+  lastError    String?
+  postedAt     DateTime?
+
+  @@unique([postId, connectionId])
+  @@index([status, nextAttempt])
 }

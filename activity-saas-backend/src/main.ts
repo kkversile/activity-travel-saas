@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
-import { json } from 'express';
+import { json, type Request } from 'express';
 import { AppModule } from './app.module';
 import { CorrelationIdMiddleware } from './common/correlation-id.middleware';
 import { PrismaService } from './prisma/prisma.service';
@@ -267,7 +267,11 @@ async function bootstrap() {
     origin: config.get<string>('CORS_ORIGINS', 'http://localhost:3007').split(',').map((v) => v.trim()),
     credentials: false,
   });
-  app.use(json({ limit: '2mb' }));
+  app.use(json({ limit: '2mb', verify: (req, _res, buffer) => {
+    if (/\/api\/storefront\/razorpay\/[^/]+\/webhook(?:\?|$)/.test(req.url || '')) {
+      (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
+    }
+  } }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
 
   const port = Number(config.get('PORT', 4007));

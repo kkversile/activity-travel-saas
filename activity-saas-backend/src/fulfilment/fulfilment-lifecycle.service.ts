@@ -8,7 +8,7 @@ import { OutboxService } from '../outbox/outbox.service';
 export class FulfilmentLifecycleService {
   constructor(private readonly audit: AuditService, private readonly outbox: OutboxService) {}
 
-  async initializeInTransaction(tx: Prisma.TransactionClient, booking: any, policySnapshot: any, actor: AuthUser) {
+  async initializeInTransaction(tx: Prisma.TransactionClient, booking: any, policySnapshot: any, actor: AuthUser | null) {
     const mode = policySnapshot?.mode as FulfilmentMode | undefined;
     if (!mode) throw new ConflictException('FULFILMENT_POLICY_SNAPSHOT_MISSING');
     const confirmed = booking.status === BookingStatus.CONFIRMED;
@@ -57,7 +57,7 @@ export class FulfilmentLifecycleService {
     return updated;
   }
 
-  private async requestGeneration(tx: Prisma.TransactionClient, fulfilment: any, booking: any, actor: AuthUser) {
+  private async requestGeneration(tx: Prisma.TransactionClient, fulfilment: any, booking: any, actor: AuthUser | null) {
     await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: 'VOUCHER_GENERATION_REQUESTED', aggregateType: 'BookingFulfilment', aggregateId: fulfilment.id, payload: { bookingId: booking.id, bookingCode: booking.bookingCode } });
     await this.audit.write(tx, { actor, tenantId: booking.vendorTenantId, action: 'VOUCHER_GENERATION_REQUESTED', entityType: 'BookingFulfilment', entityId: fulfilment.id, metadata: { bookingId: booking.id } });
   }
