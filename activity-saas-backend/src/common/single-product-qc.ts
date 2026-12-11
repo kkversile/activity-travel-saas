@@ -6,6 +6,13 @@ export function titleIssue(title: string) {
   return '';
 }
 
+export function sameTitleWording(first: string, second: string) {
+  const words = (title: string) => (title.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])
+    .filter(word => word !== 'a' && word !== 'an' && word !== 'the')
+    .join(' ');
+  return words(first) === words(second);
+}
+
 export function summaryIssue(summary: string) {
   return summary.trim().length < 20 || summary.trim().length > 160 ? 'Write a short summary of 20–160 characters.' : '';
 }

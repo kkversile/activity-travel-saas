@@ -186,6 +186,31 @@ describe('ActivityAiService', () => {
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).resolves.toBeTruthy();
   });
 
+  it('retries when the first title suggestion only changes capitalization', async () => {
+    const config = { get: jest.fn((key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED')) };
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City Day Tour' } })
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City: Explore on a day tour' } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    await expect(service.rewrite(vendor, { field: 'title', text: 'Ramoji Film city day tour' }))
+      .resolves.toEqual({ text: 'Ramoji Film City: Explore on a day tour' });
+    expect(provider.generate).toHaveBeenCalledTimes(2);
+    expect(provider.generate).toHaveBeenLastCalledWith(expect.objectContaining({ system: expect.stringContaining('Try a different construction') }));
+  });
+
+  it('keeps the original title when both responses only change formatting or articles', async () => {
+    const config = { get: jest.fn((key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED')) };
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City: Day Tour' } })
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City — A Day Tour' } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const text = 'Ramoji Film city day tour';
+    await expect(service.rewrite(vendor, { field: 'title', text })).resolves.toEqual({ text });
+    expect(provider.generate).toHaveBeenCalledTimes(2);
+  });
+
   it('uses vendor listing context to expand a rough description', async () => {
     const enabled = new Set(['AI_LISTING_REWRITE_ENABLED']);
     const config = { get: jest.fn((key: string) => String(enabled.has(key))) };

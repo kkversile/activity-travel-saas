@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
+import { sameTitleWording } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { api } from '../../api';
 
 export default function ListingRewrite({ field, label, value, context, onApply }: {
@@ -24,8 +25,13 @@ export default function ListingRewrite({ field, label, value, context, onApply }
         method: 'POST',
         body: JSON.stringify({ field, text: value, tone, ...(context ? { context } : {}) }),
       });
-      if (response.text === value.trim()) setError('The current wording is already clear.');
-      else setResult({ original: value, contextKey, text: response.text });
+      if (field === 'title' && sameTitleWording(value, response.text)) {
+        setError('Add a detail about the experience to get a more specific title suggestion.');
+      } else if (response.text === value.trim()) {
+        setError('The current wording is already clear.');
+      } else {
+        setResult({ original: value, contextKey, text: response.text });
+      }
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
