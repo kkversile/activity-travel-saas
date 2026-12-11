@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { ErrorBox, Loading } from '../Ui';
 import { activityDate, type PriceOptions } from './VendorRatePlanV2';
+import { sellingAnniversary } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
 type Stock = { serviceDate: string; slotKey: string; capacity: number | null; closed: boolean };
 type Price = { serviceDate: string; slotKey: string; prices: Record<string, string> };
@@ -11,7 +12,8 @@ type Session = {
 };
 type Version = { effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
   travellerPrices: { travellerType: string; amount: string }[] };
-type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[]; effectiveFrom?: string; effectiveTo?: string | null };
+type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[]; effectiveFrom?: string; effectiveTo?: string | null;
+  scheduleVersion?: number; canEditSellingPeriod?: boolean };
 type Draft = { prices?: Record<string, string>; capacity?: string; open?: boolean };
 type Edit = { date: string; slot?: string; prices?: Record<string, string>; pricePatch?: Record<string, string | null>; capacity?: number | null; closed?: boolean };
 
@@ -37,6 +39,7 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const [selling, setSelling] = useState<{ from: string; through: string }>();
   const last = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0));
   const monthKey = iso(month).slice(0, 7);
   const range = '?from=' + iso(month) + '&to=' + iso(last);
@@ -102,6 +105,23 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
     } catch (error) { setError((error as Error).message); }
     finally { setSaving(false); }
   }
+  async function saveSellingPeriod() {
+    const expectedVersion = calendar?.scheduleVersion;
+    if (!selling || expectedVersion == null || locked || saving) return;
+    if (!selling.from || !selling.through || selling.through < selling.from || selling.through > sellingAnniversary(selling.from)) {
+      setError('Choose a selling period of up to one year from the start date.');
+      return;
+    }
+    if (!discardEdits()) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      await api.request(path + '/selling-period', { method: 'PATCH', body: JSON.stringify({ ...selling, expectedVersion }) });
+      setCalendar(await api.request<Calendar>(path + range));
+      setSelling(undefined); setDates([]); setDraft({}); setNotice('Selling dates saved.');
+    } catch (error) {
+      setError((error as Error).message);
+    } finally { setSaving(false); }
+  }
   function apply() {
     if (Object.values(draft).some(row => row.capacity !== undefined && row.capacity !== '' && !/^\d+$/.test(row.capacity) ||
       Object.values(row.prices ?? {}).some(price => price !== '' && !/^\d{1,9}(\.\d{1,2})?$/.test(price)))) {
@@ -131,7 +151,15 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
       <div className="inline-fields"><button type="button" className="btn small" disabled={saving} aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
         <button type="button" className="btn small" disabled={saving} aria-label="Next month" onClick={() => changeMonth(1)}>›</button></div>
     </div>
-    {calendar?.effectiveFrom && <p className="muted">Selling from {dayName(dateOnly(calendar.effectiveFrom))}{calendar.effectiveTo && ' through ' + dayName(inclusiveEnd(calendar.effectiveTo))}.</p>}
+    {calendar?.effectiveFrom && calendar.effectiveTo && calendar.canEditSellingPeriod && !standalone
+      ? <div className="inline-fields">
+        <label>Selling from<input type="date" value={selling?.from ?? dateOnly(calendar.effectiveFrom)} disabled={locked || saving}
+          onChange={event => setSelling({ from: event.target.value, through: selling?.through ?? inclusiveEnd(calendar.effectiveTo!) })} /></label>
+        <label>Selling until<input type="date" value={selling?.through ?? inclusiveEnd(calendar.effectiveTo)} disabled={locked || saving}
+          onChange={event => setSelling({ from: selling?.from ?? dateOnly(calendar.effectiveFrom!), through: event.target.value })} /></label>
+        <button type="button" className="btn small" disabled={!selling || locked || saving} onClick={() => void saveSellingPeriod()}>Save selling dates</button>
+      </div>
+      : calendar?.effectiveFrom && <p className="muted">Selling from {dayName(dateOnly(calendar.effectiveFrom))}{calendar.effectiveTo && ' through ' + dayName(inclusiveEnd(calendar.effectiveTo))}.</p>}
     {calendar?.operatingDays?.length ? <p className="muted">Valid on {calendar.operatingDays.map(day => day.charAt(0) + day.slice(1).toLowerCase()).join(', ')}. Blackouts are marked on the calendar.</p> : null}
     {error && <ErrorBox error={error} />}
     {!calendar && !error && <Loading text="Loading selling calendar…" />}

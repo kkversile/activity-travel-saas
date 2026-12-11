@@ -1,4 +1,5 @@
 import { vendorGuestQuestions } from '../common/guest-question-presets';
+import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
 import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
@@ -4639,6 +4640,16 @@ export class CatalogueService {
         errors.push(
           `options[${index}]: selling end must be after selling start (the end date is exclusive)`,
         );
+      if (option.editorV2 && option.availability && Number.isFinite(+from) && Number.isFinite(+to)) {
+        const finalDay = new Date(+to - 86400000).toISOString().slice(0, 10);
+        if (finalDay > sellingAnniversary(from.toISOString().slice(0, 10))) {
+          errors.push(`options[${index}]: selling dates must span at most one year`);
+        }
+      }
+      if (option.editorV2 && ((option.bookingMode && option.bookingMode !== BookingMode.INSTANT && option.bookingMode !== BookingMode.VENDOR_CONFIRMATION)
+        || (option.confirmationSlaMinutes != null && option.confirmationSlaMinutes !== vendorConfirmationMinutes))) {
+        errors.push(`options[${index}]: choose instant confirmation or vendor confirmation within 24 hours`);
+      }
       const prices = option.travellerPrices || [];
       const amounts = [
         ...prices.map(price => ({name: `${price.travellerType} price`, value: price.amount})),
@@ -5791,6 +5802,10 @@ export class CatalogueService {
                   effectiveFrom: range.effectiveFrom,
                   effectiveTo: range.effectiveTo,
                 };
+            if (!value && data.sourcePayload?.editorV2 && data.bookingMode === BookingMode.INSTANT) {
+              data.confirmationSlaMinutes = null;
+              if (data.sourcePayload.bookingRules) data.sourcePayload.bookingRules.confirmationSlaMinutes = null;
+            }
             if (!value && data.sourcePayload?.editorV2) {
               const prices = data.pricingUnit === 'PER_PERSON' ? (range.value?.option?.travellerPrices || travellerPrices) : [{ travellerType: 'GROUP', amount: data.supplierBaseAmount }];
               const caps = data.sourcePayload.ticketMrp || {};
@@ -6210,7 +6225,7 @@ export class CatalogueService {
             materializationRequests.push({
               scheduleId: schedule.id,
               dateFrom: scheduleFrom,
-              dateTo: scheduleTo,
+              dateTo: option.editorV2 ? new Date(+scheduleTo - 86400000) : scheduleTo,
               expectedVersion: schedule.version,
               status: schedule.status,
             });

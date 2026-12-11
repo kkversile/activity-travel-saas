@@ -144,7 +144,7 @@ with sync_playwright() as playwright:
         for name, value in [
             ("Short summary", "See the museum collection on a date of your choice."),
             ("Full description", "Browse several rooms of exhibits covering the local history of tea and trade. A steward at the entrance can help visitors find the accessible route and the quiet galleries."),
-            ("Highlights", "Tea exhibits, Local history, Accessible galleries"), ("What's included", "Museum admission"),
+            ("Highlights", "Tea exhibits\nLocal history\nAccessible galleries"), ("What's included", "Museum admission"),
             ("What's not included", "Transfers and meals"),
         ]:
             field(name).fill(value)
@@ -171,6 +171,8 @@ with sync_playwright() as playwright:
             page.get_by_label("Adult MRP").fill("1200")
         if timed:
             expect(page.get_by_label("Use time slots")).to_be_checked()
+            expect(page.get_by_label("Slot length in minutes")).to_have_value("30")
+            page.get_by_label("Slot length in minutes").select_option("60")
             field("Closes at").fill("11:00")
             page.get_by_role("button", name="Generate slots").click()
             expect(field("Slot 2 starts")).to_have_value("10:00")

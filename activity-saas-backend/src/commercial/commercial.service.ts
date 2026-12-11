@@ -1,4 +1,5 @@
 import { pickupOffer, type PickupOption } from '../common/pickup-options';
+import { vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
 import type { BookingAddOn } from '../common/add-on-selections.dto';
@@ -279,6 +280,9 @@ export class CommercialService {
       () => applyDateRateTerms(client, plan.id, version, input),
     ) : null;
     if (dated) version = dated.version;
+    if (version?.bookingMode === 'VENDOR_CONFIRMATION' && (plan.sourcePayload as { vendorEditorV2?: boolean })?.vendorEditorV2) {
+      version = { ...version, confirmationSlaMinutes: vendorConfirmationMinutes };
+    }
     let rules = await this.resolveRules({ ...input, serviceDate: day } as QuoteDto, client, read);
     const qaOverride = await getQaOnlyEligibilityOverride(client, plan.variant.productId, input.agentTenantId, new Date(), plan.id);
     if (qaOverride && input.channel === 'VOYA_AGENT') {
@@ -319,7 +323,7 @@ export class CommercialService {
       }
     }
     if (version?.bookingMode !== 'INSTANT' && (!Number.isInteger(version?.confirmationSlaMinutes) || version.confirmationSlaMinutes <= 0)) { if (!result.reasonCodes.includes('CONFIRMATION_SLA_MISSING')) result.reasonCodes.push('CONFIRMATION_SLA_MISSING'); result.ready = false; }
-    result.confirmationSlaMinutes = version?.confirmationSlaMinutes ?? null;
+    result.confirmationSlaMinutes = version?.bookingMode === 'INSTANT' ? null : version?.confirmationSlaMinutes ?? null;
     result.quoteFingerprint = this.quoteFingerprint(result);
     return result;
   }

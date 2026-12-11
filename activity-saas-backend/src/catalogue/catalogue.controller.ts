@@ -9,7 +9,7 @@ import { Permissions } from '../common/permissions.decorator';
 import { PermissionsGuard } from '../common/permissions.guard';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
-import { RatePlanCalendarService, SaveRatePlanCalendarDto } from './rate-plan-calendar.service';
+import { RatePlanCalendarService, SaveRatePlanCalendarDto, SaveSellingPeriodDto } from './rate-plan-calendar.service';
 import { CatalogueService } from './catalogue.service';
 import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
 import { swaggerExamples } from '../common/swagger-examples';
@@ -24,6 +24,8 @@ export class CatalogueController {
   getCalendar(@CurrentUser() user: AuthUser, @Param('id') product: string, @Param('planId') plan: string, @Param('scheduleId') schedule: string, @Query('from') from: string, @Query('to') to: string) { return this.calendar.get(user, product, plan, schedule, from, to); }
   @Patch('products/:id/rate-plans/:planId/calendar/:scheduleId') @Permissions('schedule.edit', 'rateplan.edit')
   saveCalendar(@CurrentUser() user: AuthUser, @Param('id') product: string, @Param('planId') plan: string, @Param('scheduleId') schedule: string, @Body() dto: SaveRatePlanCalendarDto) { return this.calendar.save(user, product, plan, schedule, dto); }
+  @Patch('products/:id/rate-plans/:planId/calendar/:scheduleId/selling-period') @Permissions('schedule.edit', 'rateplan.edit')
+  saveSellingPeriod(@CurrentUser() user: AuthUser, @Param('id') product: string, @Param('planId') plan: string, @Param('scheduleId') schedule: string, @Body() dto: SaveSellingPeriodDto) { return this.calendar.setSellingPeriod(user, product, plan, schedule, dto); }
   @Get('products') @Permissions('product.view') list(@CurrentUser() user: AuthUser, @Query() query: ProductQueryDto) { return this.service.list(user, query); }
   @Get('products/listing') @Permissions('product.view') listing(@CurrentUser() user: AuthUser, @Query() query: ProductListingQueryDto) { return this.service.listing(user, query); }
   @Get('products/:id') @Permissions('product.view') get(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.get(user, id); }

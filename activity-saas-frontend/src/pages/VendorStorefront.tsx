@@ -1,12 +1,13 @@
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
+import { ticketForAge, type TicketAgeBand } from '../../../activity-saas-backend/src/common/vendor-editor-rules';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
 
 type Product = { id: string; name: string; city?: string; summary?: string; imageId?: string };
 type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
-type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[] };
+type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[]; ticketAgeBands?: TicketAgeBand[] };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
 type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupPostalCode?: string; pickupIssue?: string; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
   guestEligibility?: { minAge?: number; maxAge?: number; healthRestrictions?: string[] };
@@ -99,6 +100,8 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   const [loadingSlots, setLoadingSlots] = useState(false);
   const attempt = useRef(crypto.randomUUID());
   const slot = slotIndex === '' ? undefined : slots[Number(slotIndex)];
+  const ageBands = slot?.ticketAgeBands ?? [];
+  const assignedTicket = (age: string) => age === '' ? undefined : ticketForAge(ageBands, Number(age));
   function changeOrder(saved: Order) {
     setOrder(saved);
     try { sessionStorage.setItem(storageKey, JSON.stringify(saved)); } catch { /* The current tab can still check payment. */ }
@@ -123,7 +126,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   }, [order?.id, order?.status, order?.booking?.status, order?.cancellation?.financialState]);
   const phoneRequired = Boolean(quote?.questions.some(question => question.code === 'mobile' && question.required));
   const weightRequired = Boolean(quote?.questions.some(question => question.code === 'guest_weight_kg' && question.required));
-  const ageRequired = Boolean(quote?.questions.some(question => question.code === 'guest_age' && question.required));
+  const ageRequired = ageBands.length > 0 || Boolean(quote?.questions.some(question => question.code === 'guest_age' && question.required));
   const customQuestions = quote?.questions.filter(question => !['traveller_name', 'guest_age', 'guest_weight_kg', 'mobile'].includes(question.code)) || [];
   const hasCurrentPickupPrice = quote?.pickup?.pricedByPostalCode
     ? Boolean(quote.pickupPostalCode && quote.pickupPostalCode === pickup.postalCode)
@@ -134,7 +137,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   };
   const selection = () => ({
     ratePlanId: slot!.ratePlanId, sessionId: slot!.id, ...(slot?.unit === 'UNIT' && { units }),
-    travellers: guests.map((item, index) => ({ travellerType: item.travellerType, quantity: 1, fullName: item.fullName,
+    travellers: guests.map((item, index) => ({ travellerType: assignedTicket(item.age)?.travellerType ?? item.travellerType, quantity: 1, fullName: item.fullName,
       ...(item.age && { age: Number(item.age) }), ...(item.phone && { phone: item.phone }),
       ...(item.heightCm && { heightCm: Number(item.heightCm) }), ...(item.weightKg && { weightKg: Number(item.weightKg) }),
       ...(item.canSwim && { canSwim: item.canSwim === 'yes' }), isLead: index === 0, answers: item.answers })),
@@ -253,10 +256,12 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
       {slot && <>
         {slot.unit === 'UNIT' && <label>Units<input type="number" min={1} max={Math.min(slot.available, 24)} value={units} onChange={event => { setUnits(event.target.valueAsNumber); setAccepted(false); }} /></label>}
         {guests.map((item, index) => <fieldset key={index}><legend>{index === 0 ? 'Lead guest' : 'Guest ' + (index + 1)}</legend>
-          <label>Ticket type<select value={item.travellerType} onChange={event => updateGuest(index, { travellerType: event.target.value }, true)}>
-            {slot.travellers.map(type => <option key={type} value={type}>{type[0] + type.slice(1).toLowerCase()}</option>)}</select></label>
+          {ageBands.length === 0 && <label>Ticket type<select value={item.travellerType} onChange={event => updateGuest(index, { travellerType: event.target.value }, true)}>
+            {slot.travellers.map(type => <option key={type} value={type}>{type[0] + type.slice(1).toLowerCase()}</option>)}</select></label>}
           <label>Full name<input required maxLength={100} value={item.fullName} onChange={event => updateGuest(index, { fullName: event.target.value })} /></label>
-          <label>Age<input required={ageRequired} type="number" min={0} max={130} value={item.age} onChange={event => updateGuest(index, { age: event.target.value })} /></label>
+          <label>Age<input required={ageRequired} type="number" min={0} max={130} value={item.age} onChange={event => updateGuest(index, { age: event.target.value }, true)} /></label>
+          {ageBands.length > 0 && <p aria-live="polite">{item.age === '' ? 'Enter the guest’s age to assign a ticket.'
+            : assignedTicket(item.age)?.travellerType.toLowerCase().replace(/^[a-z]/, first => first.toUpperCase()) ?? 'No ticket matches this age.'}</p>}
           {(index === 0 || !phoneRequired) && <label>Phone<input required={phoneRequired} type="tel" maxLength={30} value={item.phone} onChange={event => updateGuest(index, { phone: event.target.value })} /></label>}
           {quote?.guestEligibility && <>
             <label>Height (cm)<input type="number" min={1} max={300} value={item.heightCm} onChange={event => updateGuest(index, { heightCm: event.target.value })} /></label>

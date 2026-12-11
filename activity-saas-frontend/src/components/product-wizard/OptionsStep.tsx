@@ -48,6 +48,13 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     { name: 'Senior', ageFrom: '60', ageTo: '', needsAdult: false, countsCapacity: true },
   ];
   const savedTicketTypes = infantsExcluded ? form.ticketTypes.filter(ticket => ticket.name.trim().toUpperCase() !== 'INFANT') : form.ticketTypes;
+  const labelledAgeBands = savedTicketTypes.filter(ticket => ticket.name.trim()).map(ticket => ({
+    name: ticket.name.trim(), from: Number(ticket.ageFrom || 0),
+    to: ticket.ageTo === '' || ticket.ageTo === '99' ? Infinity : Number(ticket.ageTo),
+  }));
+  const overlaps = labelledAgeBands.flatMap((band, index) => labelledAgeBands.slice(index + 1)
+    .filter(other => band.from <= other.to && other.from <= band.to)
+    .map(other => band.name + ' / ' + other.name));
   const logistics = (form.sourcePayload.editorLogistics || {}) as { venue?: string; latitude?: string; longitude?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string; pickupPostalZones?: PickupPostalZones; pinRequired?: boolean };
   const changeLogistics = (changes: Partial<typeof logistics>) => setForm(old => ({
     ...old, sourcePayload: { ...old.sourcePayload, editorLogistics: { ...(old.sourcePayload.editorLogistics as typeof logistics), ...changes } },
@@ -179,7 +186,9 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
         {form.mealIncluded && <div className="experience-form-grid three"><Field label="Meal type"><input value={form.mealType} onChange={(e) => update('mealType', e.target.value)} /></Field><Field label="Menu"><input value={form.menu} onChange={(e) => update('menu', e.target.value)} placeholder="Tea, snack" /></Field><Field label="Meal variety"><input value={form.mealVariety} onChange={(e) => update('mealVariety', e.target.value)} /></Field></div>}
         <div className="experience-form-grid three">{(['inclusions', 'exclusions', 'suitableFor'] as const).map((key) => <Field key={key} label={key === 'suitableFor' ? 'Suitable for' : key[0].toUpperCase() + key.slice(1)} hint="Separate items with commas"><input value={form[key]} onChange={(e) => update(key, e.target.value)} /></Field>)}</div>
       </details>}
-      <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Ticket types</h4><p>Define age bands and whether each ticket consumes capacity.</p></div><button type="button" className="btn small" onClick={() => setForm((old) => ({ ...old, ticketTypes: [...old.ticketTypes, { name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }))}>+ Add ticket type</button></div>{singleProduct && <Field label="Add a ticket preset"><select value="" onChange={event => {
+      <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Ticket types</h4><p>Define age bands and whether each ticket consumes capacity.</p></div><button type="button" className="btn small" onClick={() => setForm((old) => ({ ...old, ticketTypes: [...old.ticketTypes, { name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }))}>+ Add ticket type</button></div>
+      {editorV2 && overlaps.length > 0 && <p role="status" className="experience-notice">Overlapping ages for {overlaps.join(', ')}. Checkout uses the matching band with the highest starting age, then the lowest ending age.</p>}
+      {singleProduct && <Field label="Add a ticket preset"><select value="" onChange={event => {
         const preset = ticketPresets.find(item => item.name === event.target.value);
         if (preset) setForm(current => ({ ...current, ticketTypes: [...current.ticketTypes, preset] }));
       }}><option value="">Choose ticket type</option>{ticketPresets.filter(preset =>

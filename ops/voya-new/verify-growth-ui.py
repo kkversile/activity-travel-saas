@@ -54,7 +54,7 @@ with sync_playwright() as chromium:
     slots = guest.get_by_label("Departure")
     expect(slots).to_be_visible()
     slots.select_option(index=1)
-    if "ADULT" in guest.get_by_label("Ticket type").locator("option").evaluate_all("(nodes) => nodes.map(n => n.value)"):
+    if guest.get_by_label("Ticket type").count() and "ADULT" in guest.get_by_label("Ticket type").locator("option").evaluate_all("(nodes) => nodes.map(n => n.value)"):
         guest.get_by_label("Ticket type").select_option("ADULT")
     guest.get_by_label("Full name", exact=True).fill("QA Browser Checkout")
     guest.get_by_label("Age", exact=True).fill("30")

@@ -1,3 +1,4 @@
+import { ageAssignedTicketBands } from '../common/vendor-editor-rules';
 import { findOpenAdmission } from "../bookings/open-dated";
 import { guestEligibilityOf } from "../common/guest-eligibility";
 import { Injectable } from '@nestjs/common';
@@ -33,7 +34,7 @@ export class EligibilityService {
     const add = (gate: string, status: EligibilityGate['status'], code?: string, details?: Record<string, unknown>) => gates.push({ gate, status, code, message: code ? messageFor(code) : 'Gate passed.', details });
     const notEvaluated = (gate: string) => add(gate, 'NOT_EVALUATED');
 
-    const plan: any = await db.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { travellerRules: true, scheduleMappings: { where: { active: true } }, channelMappings: { include: { channel: true } }, variant: { include: { product: { include: productInclude } } } } } as any);
+    const plan: any = await db.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { travellerRules: true, scheduleMappings: { where: { active: true } }, channelMappings: { include: { channel: true } }, variant: { include: { ticketTypes: true, product: { include: productInclude } } } } } as any);
     const session: any = input.openDated ? await findOpenAdmission(db, input.ratePlanId, now) : input.sessionId && await db.serviceSession.findUnique({ where: { id: input.sessionId }, include: { inventoryState: true, slotTemplate: true, scheduleTemplate: { include: { variant: { include: { product: { include: productInclude } } } } } } } as any);
     const agent: any = input.skipAgentGovernance || !input.agentTenantId ? null : await db.tenant.findUnique({ where: { id: input.agentTenantId }, include: { agentProfile: true } });
 
@@ -72,9 +73,10 @@ export class EligibilityService {
         add('CUTOFF', cut.eligible ? 'PASS' : 'FAIL', cut.code, { cutoffAt: cut.cutoffAt?.toISOString() ?? null });
       }
       const ruleMap = new Map<string, any>(plan.travellerRules.map((rule: any) => [rule.type, rule]));
+      const ageAssignedPlan = ageAssignedTicketBands(plan).length > 0;
       let travellerCode: string | undefined;
-      if (travellers.totalPax < plan.minPax) travellerCode = 'PAX_BELOW_MINIMUM'; else if (travellers.totalPax > plan.maxPax) travellerCode = 'PAX_ABOVE_MAXIMUM'; else if (plan.adultRequired && travellers.adultCount < 1) travellerCode = 'ADULT_REQUIRED'; else if (travellers.adultCount < plan.minAdultRequired) travellerCode = 'MINIMUM_ADULTS_NOT_MET';
-      for (const rule of plan.travellerRules) { const quantity = (travellers.quantitiesByType as any)[rule.type] ?? 0; if (quantity < rule.minCount || quantity > rule.maxCount) travellerCode ??= 'TRAVELLER_COUNT_INVALID'; }
+      if (travellers.totalPax < plan.minPax) travellerCode = 'PAX_BELOW_MINIMUM'; else if (travellers.totalPax > plan.maxPax) travellerCode = 'PAX_ABOVE_MAXIMUM'; else if (!ageAssignedPlan && plan.adultRequired && travellers.adultCount < 1) travellerCode = 'ADULT_REQUIRED'; else if (!ageAssignedPlan && travellers.adultCount < plan.minAdultRequired) travellerCode = 'MINIMUM_ADULTS_NOT_MET';
+      for (const rule of plan.travellerRules) { const quantity = (travellers.quantitiesByType as any)[rule.type] ?? 0; if (quantity < (ageAssignedPlan && rule.type === 'ADULT' ? 0 : rule.minCount) || quantity > rule.maxCount) travellerCode ??= 'TRAVELLER_COUNT_INVALID'; }
       for (const item of travellers.normalizedTravellers) if (!ruleMap.has(item.travellerType)) travellerCode ??= 'TRAVELLER_COUNT_INVALID';
       if (travellers.quantitiesByType.INFANT && (guestEligibilityOf(revision?.sourcePayload)?.minAge ?? 0) >= 3)
         travellerCode = 'INFANT_NOT_ELIGIBLE';

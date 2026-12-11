@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, Loading } from '../Ui';
 import type { WizardStepProps } from './types';
+import { sellingAnniversary, vendorConfirmationMinutes, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
 export const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 type Slot = { slotCode: string; startTime: string; endTime: string; defaultCapacity?: number };
@@ -32,7 +33,6 @@ const dateOnly = (date?: string) => date?.slice(0, 10) || '';
 const shiftDate = (date: string, days: number) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
 const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
 const clock = (value: number) => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
-const defaultSlot = { slotCode: '', startTime: '09:00', endTime: '10:00' };
 const money = /^\d{1,9}(\.\d{1,2})?$/;
 const ticketName = (key: string) => key.slice(0, 1) + key.slice(1).toLowerCase();
 
@@ -45,13 +45,13 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const source = version?.sourcePayload;
   const [from, setFrom] = useState(dateOnly(schedule?.effectiveFrom ?? version?.effectiveFrom) || today);
   const storedEnd = dateOnly(schedule?.effectiveTo ?? version?.effectiveTo);
-  const [to, setTo] = useState(storedEnd ? shiftDate(storedEnd, -1) : activityDate(new Date(Date.now() + 180 * 86400000)));
+  const [to, setTo] = useState(storedEnd ? shiftDate(storedEnd, -1) : sellingAnniversary(today));
   const [start, setStart] = useState(schedule?.sourcePayload?.operatingStart || '09:00');
-  const [end, setEnd] = useState(schedule?.sourcePayload?.operatingEnd || '17:00');
+  const [end, setEnd] = useState(schedule?.sourcePayload?.operatingEnd || '18:00');
   const [timed, setTimed] = useState(schedule ? schedule.operatingModel !== 'DATE_CAPACITY' : !ticketOnly);
   const [days, setDays] = useState(schedule?.operatingDays?.length ? schedule.operatingDays : weekdays);
   const [capacity, setCapacity] = useState(String(schedule?.defaultCapacity ?? 10));
-  const [slotLength, setSlotLength] = useState(60);
+  const [slotLength, setSlotLength] = useState(30);
   const [slots, setSlots] = useState<Slot[]>(schedule?.slotTemplates?.map(slot => ({
     ...slot, endTime: slot.endTime || clock(Math.min(1439, minutes(slot.startTime) + (variant.durationMinutes || 60))),
   })) || []);
@@ -68,8 +68,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [mrps, setMrps] = useState(source?.ticketMrp || {});
   const [different, setDifferent] = useState(Boolean(source?.visitorPrices?.length));
   const [visitorPrices, setVisitorPrices] = useState<Record<string, VisitorPrices>>(Object.fromEntries((source?.visitorPrices || []).map(row => [row.travellerType, row])));
-  const [bookingMode, setBookingMode] = useState(version?.bookingMode || 'INSTANT');
-  const [sla, setSla] = useState(version?.confirmationSlaMinutes || 1440);
+  const [bookingMode, setBookingMode] = useState(version?.bookingMode && version.bookingMode !== 'INSTANT' ? 'VENDOR_CONFIRMATION' : 'INSTANT');
   const [boost, setBoost] = useState(source?.commissionBoost ? String(source.commissionBoost.percent) : '');
   const [boostPeriod, setBoostPeriod] = useState(source?.commissionBoost?.from ? 'DATES' : 'ALWAYS');
   const [boostFrom, setBoostFrom] = useState(source?.commissionBoost?.from || '');
@@ -89,11 +88,11 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     change(setter, value);
   }
   function generate() {
-    if (!Number.isInteger(slotLength) || slotLength < 1 || slotLength > 1440) return onError('Enter a slot length from 1 to 1440 whole minutes.');
     if (!start || !end || minutes(start) + slotLength > minutes(end)) return onError('The operating window must fit at least one full slot.');
+    if (Math.floor((minutes(end) - minutes(start)) / slotLength) > 60) return onError('Choose a longer slot length or shorter operating hours to generate at most 60 slots.');
     if (slots.length && !window.confirm('Replace the current slot rows?')) return;
     const generated: Slot[] = [];
-    for (let cursor = minutes(start); cursor + slotLength <= minutes(end) && generated.length < 60; cursor += slotLength) {
+    for (let cursor = minutes(start); cursor + slotLength <= minutes(end); cursor += slotLength) {
       generated.push({ slotCode: clock(cursor), startTime: clock(cursor), endTime: clock(cursor + slotLength) });
     }
     changeSchedule(setSlots, generated);
@@ -112,7 +111,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   async function save() {
     if (!snapshot.product || saving || !agreement?.model) return false;
     if (!dirty && version) return true;
-    if (!from || !to || to < from || Math.round((Date.parse(to) - Date.parse(from)) / 86400000) >= 365 || !start || !end || start >= end || !days.length || !/^\d+$/.test(capacity)) {
+    if (!from || !to || to < from || to > sellingAnniversary(from) || !start || !end || start >= end || !days.length || !/^\d+$/.test(capacity)) {
       onError('Set a selling period of up to one year, operating hours, weekdays, and a whole-number capacity.');
       return false;
     }
@@ -156,7 +155,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
             travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
           })) } : {}),
           ...(!version ? { refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset) } : {}),
-          bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: sla }),
+          bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: vendorConfirmationMinutes }),
           effectiveFrom: from, effectiveTo: exclusiveEnd, availabilityBookingType: timed ? 'SLOT' : 'DATE',
           availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts,
           ...(!schedule || scheduleDirty ? { availability: {
@@ -196,8 +195,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     {agreement?.model && <p>{net ? 'Net rates and public MRP' : 'Commission agreement · ' + agreement.commissionPercent + '%'}</p>}
     <div className="experience-form-grid three">
       <Field label="Pricing basis"><select value={basis} onChange={event => changeSchedule(setBasis, event.target.value)}><option value="PER_PERSON">Per ticket</option><option value="PER_BOOKING">Per group</option>{basis === 'PER_UNIT' && <option value="PER_UNIT">Per unit</option>}</select></Field>
-      <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">On request</option></select></Field>
-      {bookingMode !== 'INSTANT' && <Field label="Confirmation deadline (hours)"><input type="number" min="1" max="24" value={sla / 60} onChange={event => change(setSla, Number(event.target.value) * 60)} /></Field>}
+      <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">I confirm within 24 hours</option></select></Field>
     </div>
     {basis === 'PER_PERSON' && <label className="wizard-check"><input type="checkbox" checked={different} onChange={event => change(setDifferent, event.target.checked)} /> Separate Indian, foreign and SAARC rates</label>}
     <div className="table-wrap vendor-price-table"><table>
@@ -233,20 +231,22 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     </div></details>}
     <h4>Operating hours &amp; slots</h4>
     <div className="experience-form-grid four">
-      <Field label="Sell from"><input type="date" value={from} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
-      <Field label="Sell through"><input type="date" value={to} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
+      <Field label="Sell from" hint={schedule ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={Boolean(schedule)} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
+      <Field label="Sell through"><input type="date" value={to} disabled={Boolean(schedule)} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
       <Field label="Opens at"><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
       <Field label="Closes at"><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
       <Field label={timed ? 'Default spots per slot' : 'Spots per day'}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
     </div>
     <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => changeSchedule(setTimed, event.target.checked)} /> Use time slots</label>
     {timed && <><div className="inline-fields">
-      <Field label="Generate slots of"><input aria-label="Slot length in minutes" type="number" min="1" max="1440" step="1" value={slotLength || ""} onChange={event => setSlotLength(Number(event.target.value))} /></Field>
+      <Field label="Generate slots of"><select aria-label="Slot length in minutes" value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>
+        {vendorSlotLengths.map(length => <option key={length} value={length}>{length} min</option>)}
+      </select></Field>
       <button type="button" className="btn" onClick={generate}>Generate slots</button>
-      <button type="button" className="btn" disabled={slots.length >= 60 || slotLength < 1 || !Number.isInteger(slotLength)} onClick={() => {
+      <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
         const lastEnd = slots.at(-1)?.endTime || start;
         if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
-        changeSchedule(setSlots, [...slots, { ...defaultSlot, startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
+        changeSchedule(setSlots, [...slots, { slotCode: '', startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
       }}>Add slot</button>
     </div>{slots.map((slot, index) => <div className="experience-form-grid four" key={index}>
       <Field label={`Slot ${index + 1} starts`}><input type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>

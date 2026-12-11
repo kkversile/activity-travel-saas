@@ -5,7 +5,9 @@ import { Type } from 'class-transformer';
 import { AuthUser } from '../common/auth.types';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { dateKey, isoDate } from '../schedules/schedule-utils';
+import { addDays, dateKey, isoDate } from '../schedules/schedule-utils';
+import { SessionMaterializerService } from '../schedules/session-materializer.service';
+import { sellingAnniversary } from '../common/vendor-editor-rules';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { CatalogueService } from './catalogue.service';
 
@@ -28,9 +30,16 @@ export class SaveRatePlanCalendarDto {
   @ValidateNested({ each: true }) @Type(() => CalendarEdit) edits!: CalendarEdit[];
 }
 
+export class SaveSellingPeriodDto {
+  @Matches(datePattern) from!: string;
+  @Matches(datePattern) through!: string;
+  @IsInt() @Min(1) expectedVersion!: number;
+}
+
 @Injectable()
 export class RatePlanCalendarService {
-  constructor(private readonly db: PrismaService, private readonly catalogue: CatalogueService, private readonly audit: AuditService) {}
+  constructor(private readonly db: PrismaService, private readonly catalogue: CatalogueService, private readonly audit: AuditService,
+    private readonly materializer: SessionMaterializerService) {}
 
   private async authorize(user: AuthUser, productId: string, planId: string, scheduleId: string) {
     const product = await this.catalogue.product(user, productId);
@@ -38,20 +47,25 @@ export class RatePlanCalendarService {
       where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
         ratePlan: { status: 'ACTIVE', variant: { productId, archivedAt: null } },
         scheduleTemplate: { archivedAt: null } },
-      include: { scheduleTemplate: true },
+      include: { scheduleTemplate: true, ratePlan: { select: { sourcePayload: true } } },
     });
     if (!mapping) throw new NotFoundException('Schedule is not linked to this rate plan.');
-    return { tenantId: product.tenantId, schedule: mapping.scheduleTemplate };
+    const canEditSellingPeriod = (mapping.ratePlan.sourcePayload as { vendorEditorV2?: boolean } | null)?.vendorEditorV2 === true
+      && mapping.scheduleTemplate.status === 'ACTIVE';
+    return { tenantId: product.tenantId, schedule: mapping.scheduleTemplate, canEditSellingPeriod };
   }
 
   async get(user: AuthUser, productId: string, planId: string, scheduleId: string, from: string, to: string) {
-    const { schedule } = await this.authorize(user, productId, planId, scheduleId);
-    const dates = { gte: isoDate(from), lte: isoDate(to) };
-    const days = (dates.lte.getTime() - dates.gte.getTime()) / 86400000;
+    const { schedule, canEditSellingPeriod } = await this.authorize(user, productId, planId, scheduleId);
+    const first = isoDate(from), last = isoDate(to);
+    const days = (+last - +first) / 86400000;
     if (days < 0 || days > 62) throw new BadRequestException('Choose a range of up to 63 days.');
+    const dates = { gte: first < schedule.effectiveFrom ? schedule.effectiveFrom : first,
+      lte: last, ...(canEditSellingPeriod && schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) };
     const where = { scheduleTemplateId: scheduleId, serviceDate: dates };
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: schedule.timezone, dateStyle: 'short' }).format(new Date());
-    const future = { scheduleTemplateId: scheduleId, serviceDate: { gte: isoDate(today) } };
+    const future = { scheduleTemplateId: scheduleId, serviceDate: { gte: isoDate(today) < schedule.effectiveFrom ? schedule.effectiveFrom : isoDate(today),
+      ...(canEditSellingPeriod && schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) } };
     const [sessions, stock, prices, versions] = await Promise.all([
       this.db.serviceSession.findMany({
         where: { ...where, archivedAt: null },
@@ -66,7 +80,72 @@ export class RatePlanCalendarService {
         orderBy: { versionNumber: 'desc' }, select: { effectiveFrom: true, effectiveTo: true, pricingUnit: true, supplierBaseAmount: true,
           travellerPrices: { select: { travellerType: true, amount: true } } } }),
     ]);
-    return { timezone: schedule.timezone, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo, sessions, stock, prices, versions };
+    return { timezone: schedule.timezone, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo,
+      scheduleVersion: schedule.version, canEditSellingPeriod, sessions, stock, prices, versions };
+  }
+
+  async setSellingPeriod(user: AuthUser, productId: string, planId: string, scheduleId: string, dto: SaveSellingPeriodDto) {
+    const from = isoDate(dto.from), through = isoDate(dto.through);
+    if (dateKey(from) !== dto.from || dateKey(through) !== dto.through || through < from || dto.through > sellingAnniversary(dto.from)) {
+      throw new BadRequestException('Choose a selling period of up to one year from the start date.');
+    }
+    const until = addDays(through, 1);
+    const { tenantId, canEditSellingPeriod } = await this.authorize(user, productId, planId, scheduleId);
+    if (!canEditSellingPeriod) throw new ConflictException('Save this rate plan in the five-step editor before changing its selling dates here.');
+
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${planId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
+      const link = await tx.ratePlanSchedule.findFirst({ where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
+        ratePlan: { status: 'ACTIVE', variant: { productId, archivedAt: null } }, scheduleTemplate: { status: 'ACTIVE', archivedAt: null } },
+        include: { ratePlan: true, scheduleTemplate: true } });
+      if (!link) throw new ConflictException('This rate plan or schedule changed. Reload the calendar.');
+      const { scheduleTemplate: schedule, ratePlan } = link;
+      if (+schedule.effectiveFrom === +from && schedule.effectiveTo?.getTime() === +until) return { saved: true };
+      if (schedule.version !== dto.expectedVersion) throw new ConflictException('The schedule changed. Reload the calendar before changing selling dates.');
+
+      // Extend the outer price windows, preserving prices inside the period.
+      for (const status of ['ACTIVE', 'DRAFT'] as const) {
+        const prices = await tx.ratePlanCommercialVersion.findMany({
+          where: { ratePlanId: planId, status }, orderBy: { effectiveFrom: 'asc' },
+          select: { effectiveFrom: true, effectiveTo: true },
+        });
+        const first = prices[0]?.effectiveFrom;
+        if (first && from < first) await tx.ratePlanCommercialVersion.updateMany({
+          where: { ratePlanId: planId, status, effectiveFrom: first }, data: { effectiveFrom: from },
+        });
+        if (prices.length && prices.every(price => price.effectiveTo != null)) {
+          const last = new Date(Math.max(...prices.map(price => +price.effectiveTo!)));
+          if (until > last) await tx.ratePlanCommercialVersion.updateMany({
+            where: { ratePlanId: planId, status, effectiveTo: last }, data: { effectiveTo: until },
+          });
+        }
+      }
+      await tx.ratePlan.update({ where: { id: planId }, data: {
+        validFrom: from < ratePlan.validFrom ? from : ratePlan.validFrom,
+        validTo: until > ratePlan.validTo ? until : ratePlan.validTo,
+      } });
+      const updated = await tx.scheduleTemplate.update({ where: { id: scheduleId },
+        data: { effectiveFrom: from, effectiveTo: until, version: { increment: 1 } } });
+      let scheduleVersion = updated.version;
+      if (from < schedule.effectiveFrom) {
+        const firstLast = through < schedule.effectiveFrom ? through : addDays(schedule.effectiveFrom, -1);
+        await this.materializer.materializeInTransaction(tx, scheduleId, {
+          dateFrom: dto.from, dateTo: dateKey(firstLast), expectedVersion: scheduleVersion,
+        });
+        scheduleVersion += 1;
+      }
+      if (schedule.effectiveTo && through >= schedule.effectiveTo) {
+        const lastFirst = from > schedule.effectiveTo ? from : schedule.effectiveTo;
+        await this.materializer.materializeInTransaction(tx, scheduleId, {
+          dateFrom: dateKey(lastFirst), dateTo: dto.through, expectedVersion: scheduleVersion,
+        });
+      }
+      await this.audit.write(tx, { actor: user, tenantId, action: 'RATE_PLAN_SELLING_PERIOD_UPDATED', entityType: 'RatePlan', entityId: planId,
+        afterState: { scheduleId, from: dto.from, through: dto.through } });
+      return { saved: true };
+    }, { maxWait: 10000, timeout: 180000 });
   }
 
   async save(user: AuthUser, productId: string, planId: string, scheduleId: string, dto: SaveRatePlanCalendarDto) {
@@ -90,6 +169,11 @@ export class RatePlanCalendarService {
       await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
       const dates = [...new Set(dto.edits.map(edit => edit.date))].map(isoDate);
+      const current = await tx.scheduleTemplate.findUniqueOrThrow({ where: { id: scheduleId } });
+      if (dates.some(date => date < current.effectiveFrom || (current.effectiveTo &&
+        ((current.sourcePayload as { operatingStart?: string } | null)?.operatingStart ? date >= current.effectiveTo : date > current.effectiveTo)))) {
+        throw new ConflictException('Choose dates inside the current selling period.');
+      }
       const where = { scheduleTemplateId: scheduleId, serviceDate: { in: dates } };
       const sessions = await tx.serviceSession.findMany({
         where: { ...where, archivedAt: null, status: { not: 'ARCHIVED' } },

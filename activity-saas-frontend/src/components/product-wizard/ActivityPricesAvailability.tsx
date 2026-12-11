@@ -1,4 +1,5 @@
 import { normalizeVendorGuestQuestions, vendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
+import { vendorConfirmationMinutes } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 import { assertActivitySlots, defaultSlotPattern, generateActivitySlots, slotTime, type SlotPattern } from "../../../../activity-saas-backend/src/common/activity-slots";
 import ActivityRefundEditor, { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { AgreementPricing } from './AgreementPricing';
@@ -713,7 +714,7 @@ export default function ActivityPricesAvailability({
     dateFrom && dateTo && dateTo <= dateFrom
       ? "Selling end must be after selling start (exclusive)."
       : "";
-  const confirmationSlaError = bookingMode !== "INSTANT" &&
+  const confirmationSlaError = !editorV2 && bookingMode !== "INSTANT" &&
     (sharedChanges.current.has("bookingMode") || sharedChanges.current.has("confirmationSlaMinutes") ||
       rows.some(row => selectedVariantIds.includes(row.variantId) && !row.expectedVersion)) &&
     (!/^[1-9]\d*$/.test(confirmationSlaMinutes) || Number(confirmationSlaMinutes) > 525600)
@@ -947,7 +948,7 @@ export default function ActivityPricesAvailability({
         if (firstVersion) {
           setDateFrom(text(firstVersion.effectiveFrom).slice(0, 10) || today());
           setDateTo(text(firstVersion.effectiveTo).slice(0, 10) || nextYear());
-          setBookingMode(firstVersion.bookingMode || "INSTANT");
+          setBookingMode(editorV2 && firstVersion.bookingMode !== "INSTANT" ? "VENDOR_CONFIRMATION" : firstVersion.bookingMode || "INSTANT");
           setConfirmationSlaMinutes(text(firstVersion.confirmationSlaMinutes));
           const payload = firstVersion.sourcePayload || {};
           setTimezone(payload.pricingTimezone || "Asia/Kolkata");
@@ -1120,9 +1121,10 @@ export default function ActivityPricesAvailability({
       : [];
     const selectedSlots = slotScope === "SELECTED" ? pricingSlotCodes : [];
     const bookingRules = {
-      ...(!row.expectedVersion || sharedChanges.current.has("bookingMode") ? { bookingMode } : {}),
-      ...(bookingMode !== "INSTANT" && confirmationSlaMinutes && (!row.expectedVersion || sharedChanges.current.has("confirmationSlaMinutes"))
-        ? { confirmationSlaMinutes: Number(confirmationSlaMinutes) } : {}),
+      ...(!row.expectedVersion || sharedChanges.current.has("bookingMode") ? { bookingMode, ...(editorV2 ? { editorV2: true } : {}) } : {}),
+      ...(editorV2 ? (bookingMode === "VENDOR_CONFIRMATION" && (!row.expectedVersion || sharedChanges.current.has("bookingMode")) ? { confirmationSlaMinutes: vendorConfirmationMinutes } : {})
+        : (bookingMode !== "INSTANT" && confirmationSlaMinutes && (!row.expectedVersion || sharedChanges.current.has("confirmationSlaMinutes"))
+          ? { confirmationSlaMinutes: Number(confirmationSlaMinutes) } : {})),
       ...(!singleProduct && (!row.expectedVersion || sharedChanges.current.has("cancellationRules")) ? {
           cancellationRules: cancellationEnabled
             ? cancellationRules.map((rule) => ({
@@ -1414,11 +1416,11 @@ export default function ActivityPricesAvailability({
               disabled={locked}
             >
               <option value="INSTANT">Instant</option>
-              <option value="MANUAL_ON_REQUEST">On request</option>
-              <option value="VENDOR_CONFIRMATION">Vendor confirmation</option>
+              {!editorV2 && <option value="MANUAL_ON_REQUEST">On request</option>}
+              <option value="VENDOR_CONFIRMATION">{editorV2 ? "I confirm within 24 hours" : "Vendor confirmation"}</option>
             </select>
           </Field>
-          {bookingMode !== "INSTANT" && (
+          {!editorV2 && bookingMode !== "INSTANT" && (
             <Field label="Confirmation SLA (minutes)" error={confirmationSlaError || undefined}>
               <input
                 type="number"
