@@ -338,7 +338,7 @@ export class CommercialService {
       .sort((a, b) => a.channel.localeCompare(b.channel));
   }
 
-  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient, read: QuoteRead) {
+  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient, read: QuoteRead = loadQuoteData) {
     const db = client as any;
     if (typeof db.promotion?.findFirst !== 'function') return;
     const now = new Date();
