@@ -1,3 +1,4 @@
+import { savedPickupDetails } from '../../../activity-saas-backend/src/common/booking-pickup';
 import BookingAddOnLines from '../components/BookingAddOnLines';
 import { bookingVisitLabel } from "../components/Ui";
 import { useEffect, useRef, useState } from 'react';
@@ -12,7 +13,7 @@ function guestCount(row: VendorBooking) {
   const count = row.travellers.reduce((total, traveller) => total + Number(traveller.quantity || 1), 0);
   return count || Number(row.snapshot?.travellerSummary?.totalPax || row.snapshot?.travellerSummary?.guestCount || 0);
 }
-export default function Bookings() {
+export default function Bookings({ onOpenGuestList }: { onOpenGuestList?: () => void }) {
   const initialSearch = new URLSearchParams(window.location.search).get('q') || '';
   const [voucherPreview, setVoucherPreview] = useState<{ id: string; originalName: string; mimeType: string } | null>(null);
   const [completion, setCompletion] = useState<VendorBooking | null>(null);
@@ -64,7 +65,8 @@ export default function Bookings() {
       setCompletionError(message.includes('SERVICE_NOT_ENDED') ? 'The service has not ended yet. Complete this booking after the scheduled end time.' : message.includes('COMPLETION_REQUIRES_REDEEMED') ? 'Redeem the voucher before completing this booking.' : message);
     } finally { setCompletionBusy(false); }
   }
-  const pageHeader = <header className="partner-page-header"><div><h1>Bookings</h1><p>Every booking for your products. Accept on-request bookings before the timer runs out.</p></div><div className="partner-page-actions"><button type="button" className="btn" title="Download the current booking results as CSV" onClick={() => void downloadExport()}>Export</button><button type="button" className="btn primary" ref={voucherTrigger} onClick={() => voucherDialog.current?.showModal()}>Redeem voucher</button></div></header>;
+  const pickup = savedPickupDetails(selected?.snapshot?.pickupSnapshot);
+  const pageHeader = <header className="partner-page-header"><div><h1>Bookings</h1><p>Every booking for your products. Accept on-request bookings before the timer runs out.</p></div><div className="partner-page-actions">{onOpenGuestList && <button type="button" className="btn" onClick={onOpenGuestList}>Day’s guest list</button>}<button type="button" className="btn" title="Download the current booking results as CSV" onClick={() => void downloadExport()}>Export</button><button type="button" className="btn primary" ref={voucherTrigger} onClick={() => voucherDialog.current?.showModal()}>Redeem voucher</button></div></header>;
   if (loading) return <>{pageHeader}<Loading /></>;
   const visible = rows;
   return <>
@@ -137,6 +139,15 @@ export default function Bookings() {
       <BookingAddOnLines items={selected.snapshot?.addOns} currency={selected.currency} />
       <h4>{selected.snapshot?.productSnapshot?.productName} · {selected.snapshot?.variantSnapshot?.name}</h4><p>{bookingVisitLabel(selected)} · {selected.snapshot?.sessionSnapshot?.localStartTime || ''}</p>
       <p><b>Agent:</b> {selected.agent?.name || '—'} · <b>{selected.status === 'CANCELLED' ? 'Original vendor amount:' : 'Vendor amount:'}</b> {money(selected.economics?.vendorPayable || 0)}</p>
+      {pickup && <section aria-labelledby="booking-pickup-title">
+        <h4 id="booking-pickup-title">Pickup details</h4>
+        <dl className="booking-pickup-details">
+          <div><dt>Pickup address</dt><dd>{pickup.address ?? '—'}</dd></div>
+          <div><dt>PIN code</dt><dd>{pickup.postalCode ?? '—'}</dd></div>
+          <div><dt>Landmark</dt><dd>{pickup.landmark ?? '—'}</dd></div>
+          <div><dt>Pickup phone</dt><dd>{pickup.phone ?? '—'}</dd></div>
+        </dl>
+      </section>}
       {selected.cancellation && <section><h4>Cancellation</h4><p>{selected.cancellation.reason}</p>{selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p> : <p>Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)} · Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)}</p>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p><p className="muted">The original vendor amount is retained for reference. Cancellation settlement is handled separately in Finance.</p></section>}
       <h4>Travellers</h4>{selected.travellers.map((t, i) => <div key={i}>{t.fullName || `Traveller ${i + 1}`} · {t.travellerType}</div>)}
       <h4>Timeline</h4>{selected.timeline.map((e, i) => <div key={i} className="timeline-row"><b>{e.eventType}</b><span>{new Date(e.createdAt).toLocaleString()}</span></div>)}
