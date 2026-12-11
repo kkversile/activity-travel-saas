@@ -38,8 +38,8 @@ requests from Support tickets. Finance sees payment tickets.
 ### Hosted setup
 
 - To enable the title and five Step 2 **Improve with AI** controls, configure
-  `AI_LISTING_REWRITE_ENABLED=true`, `AI_PROVIDER=groq` and the private `GROQ_API_KEY`
-  in the Voya New API environment. Keep `AI_ACTIVITY_ENABLED=false` when the
+  `AI_LISTING_REWRITE_ENABLED=true`, `AI_PROVIDER=openai`, the private `OPENAI_API_KEY`
+  and Voya's approved `OPENAI_MODEL` in the Voya New API environment. Keep `AI_ACTIVITY_ENABLED=false` when the
   full draft generator should stay disabled. Vendors review and apply each
   suggestion before saving. The rewrite service sends only the selected text
   and its field name to the provider, with web search disabled.
