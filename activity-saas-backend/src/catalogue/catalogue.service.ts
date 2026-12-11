@@ -4640,9 +4640,11 @@ export class CatalogueService {
         errors.push(
           `options[${index}]: selling end must be after selling start (the end date is exclusive)`,
         );
-      if (option.editorV2 && option.availability && Number.isFinite(+from) && Number.isFinite(+to)) {
-        const finalDay = new Date(+to - 86400000).toISOString().slice(0, 10);
-        if (finalDay > sellingAnniversary(from.toISOString().slice(0, 10))) {
+      if (option.editorV2 && option.availability) {
+        const scheduleFrom = option.availability.effectiveFrom ? new Date(option.availability.effectiveFrom) : from;
+        const scheduleEnd = option.availability.effectiveTo ? new Date(option.availability.effectiveTo) : to;
+        if (!Number.isFinite(+scheduleFrom) || !Number.isFinite(+scheduleEnd) || scheduleEnd <= scheduleFrom ||
+          new Date(+scheduleEnd - 86400000).toISOString().slice(0, 10) > sellingAnniversary(scheduleFrom.toISOString().slice(0, 10))) {
           errors.push(`options[${index}]: selling dates must span at most one year`);
         }
       }
