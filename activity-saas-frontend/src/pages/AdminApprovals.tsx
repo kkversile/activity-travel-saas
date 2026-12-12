@@ -11,6 +11,13 @@ const additionalTypes = [
   ['PLATFORM_COUPON', 'Platform coupons'], ['PRODUCT_MATCH', 'Product matches'],
 ] as const;
 type RoutedApproval = typeof additionalTypes[number][0];
+const queueLabels: Record<string, string> = {
+  VENDOR: 'Vendor', PRODUCT: 'Product QC', AGENT: 'Agent application',
+  AGENT_COMMERCIAL: 'Agent commercial terms', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
+  REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
+  COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',
+  ...Object.fromEntries(additionalTypes),
+};
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
 type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
 
@@ -32,16 +39,28 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
 
   async function load() {
     setLoading(true); setError('');
-    try { setRows(await api.request<Approval[]>(`/admin/work-queue${type ? `?type=${encodeURIComponent(type)}` : ''}`)); }
+    try { setRows(await api.request<Approval[]>('/admin/work-queue')); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(); }, [type]);
+  useEffect(() => { void load(); }, []);
   useEffect(() => {
     void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
   }, []);
-  const visible = rows.filter(row => queueView === 'ALL' || (queueView === 'MINE' ? (row.assigneeId === currentUserId || (!row.assigneeId && row.canDecide !== false)) : row.sla === 'OVERDUE'));
+  const types = Array.from(new Set([...rows.map(row => row.type), ...(type ? [type] : [])]));
+  function matchesQueue(row: Approval) {
+    if (type && row.type !== type) return false;
+    if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
+    if (queueView === 'MINE') return row.assigneeId ? row.assigneeId === currentUserId : row.canDecide !== false;
+    return true;
+  }
+  const slaProgress = (row: Approval) => (row.ageMinutes ?? 0) / Math.max(1, (row.slaHours ?? 48) * 60);
+  const visible = rows.filter(matchesQueue).sort((a, b) => slaProgress(b) - slaProgress(a));
+  function selectQueue(view: string, nextType = '') {
+    setQueueView(view);
+    setType(nextType);
+  }
   async function assign(row: Approval, assigneeId: string) {
     setBusyId(row.id); setError('');
     try {
@@ -162,23 +181,28 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     finally { setBusyId(''); }
   }
 
-  return <div className="admin-products-page">
+  return <div className="admin-products-page admin-work-queue">
     {error && <ErrorBox error={error} />}
     <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
-    <StaffSlaAlerts onShowOverdue={() => { setType(''); setQueueView('OVERDUE'); }} />
+    <div className="queue-filters" role="group" aria-label="Filter work queue">
+      <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
+      <button aria-pressed={queueView === 'OVERDUE'} onClick={() => selectQueue('OVERDUE')}>Overdue</button>
+      {types.map(key => <button key={key} aria-pressed={type === key} onClick={() => selectQueue('ALL', key)}>{queueLabels[key] || key}</button>)}
+      <button aria-pressed={queueView === 'ALL' && !type} onClick={() => selectQueue('ALL')}>All</button>
+    </div>
     <Panel title={`${visible.length} waiting`}>
-      <div className="form-grid three"><label className="field"><span>Approval type</span><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option><option value="VENDOR">Vendor</option><option value="PRODUCT">Activity</option><option value="AGENT">Travel agent</option><option value="AGENT_COMMERCIAL">Agent commercial terms</option><option value="AGENT_TIER_DEFAULTS">Agent tier defaults</option><option value="REFUND">Refund</option><option value="PAYOUT">Payout</option><option value="AGENT_WALLET_CREDIT">Agent wallet credit</option><option value="COMMISSION_BOOST">Commission boosts</option><option value="VENDOR_CHANNEL_REQUEST">Channel requests</option>{additionalTypes.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-        <label className="field"><span>Queue</span><select value={queueView} onChange={event => setQueueView(event.target.value)}><option value="ALL">All waiting</option><option value="MINE">Mine and unassigned</option><option value="OVERDUE">Overdue</option></select></label></div>
       {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
-        <thead><tr><th>Work item</th><th>Submitted by</th><th>Working age</th><th>Assignee</th><th>Review</th></tr></thead>
+        <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
         <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
-          <td><small>{row.type === 'PRODUCT' ? 'Product QC' : row.type === 'COMMISSION_BOOST' ? 'Commission boost' : row.type.toLowerCase().replaceAll('_', ' ')}</small><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}</td>
+          <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}</td>
+          <td>{queueLabels[row.type] || row.type}</td>
           <td>{row.requesterName || row.ownerName || '—'}<small>{new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}</small></td>
           <td><span className={'queue-sla ' + (row.sla || '').toLowerCase()}>{row.sla === 'OVERDUE' ? 'Overdue' : row.sla === 'DUE_SOON' ? 'Due soon' : 'On track'}</span><small>{Math.floor((row.ageMinutes || 0) / 60)} h of {row.slaHours || 48} h</small></td>
           <td>{staff.length ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={busyId === row.id} onChange={event => void assign(row, event.target.value)}><option value="">Unassigned</option>{staff.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}</select> : row.assigneeName || 'Unassigned'}</td>
           <td><button type="button" className="btn small" onClick={() => openTarget(row)}>Review<span className="sr-only"> {row.title}</span></button></td>
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
+    <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} />
     {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} onClose={() => setQc(undefined)} onDecided={() => { setQc(undefined); void load(); }} />}
     {decisionRow && <div className="modal-backdrop"><section className="modal-card" role="dialog" aria-modal="true" aria-label={decisionRow.title}>
       <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" onClick={() => setDecisionRow(undefined)}>Close review</button></div>

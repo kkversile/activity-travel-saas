@@ -617,16 +617,29 @@ export class AdminService {
       this.prisma.productRevision.count({ where: { product: { tenant: { kind: TenantKind.VENDOR }, deletedAt: null }, status: ProductRevisionStatus.UNDER_REVIEW } }),
       this.prisma.booking.count({ where: { vendorTenant: { kind: TenantKind.VENDOR } } }),
       this.prisma.booking.count({ where: { vendorTenant: { kind: TenantKind.VENDOR }, status: BookingStatus.PENDING } }),
-      this.prisma.booking.findMany({ where: { vendorTenant: { kind: TenantKind.VENDOR }, createdAt: { gte: since } }, select: { amount: true, channel: true, economicsSnapshot: { select: { voyaRevenue: true } }, product: { select: { currentRevision: { select: { type: true, starRating: true } } } }, vendorTenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true } } } } } }),
+      this.prisma.booking.findMany({ where: { vendorTenant: { kind: TenantKind.VENDOR }, createdAt: { gte: since } }, select: { createdAt: true, amount: true, channel: true, economicsSnapshot: { select: { voyaRevenue: true } }, product: { select: { currentRevision: { select: { type: true, starRating: true } } } }, vendorTenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true } } } } } }),
       this.prisma.agentProfile.count({ where: { verificationStatus: AgentVerificationStatus.PENDING } }),
       this.prisma.refund.count({ where: { status: RefundStatus.PENDING } }),
       this.prisma.payout.count({ where: { status: PayoutStatus.READY_TO_RELEASE } }),
     ]);
     const gmv30d = recentBookings.reduce((total, booking) => total + Number(booking.amount), 0);
     const netRevenue30d = recentBookings.reduce((total, booking) => total + Number(booking.economicsSnapshot?.voyaRevenue || 0), 0);
+    const dailyGmv = new Map<string, number>();
+    const channelGmv = new Map<string, number>();
+    // Include days without bookings. The range and day boundaries follow the reporting server.
+    const dateKey = (day: Date) => [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-');
+    const day = new Date(since);
+    day.setHours(0, 0, 0, 0);
+    while (day <= now) {
+      dailyGmv.set(dateKey(day), 0);
+      day.setDate(day.getDate() + 1);
+    }
     const channelCounts = new Map<string, number>();
     const vendorTotals = new Map<string, { name: string; category: string; bookings: number; value: number; netRevenue: number }>();
     for (const booking of recentBookings) {
+      const date = dateKey(booking.createdAt);
+      dailyGmv.set(date, (dailyGmv.get(date) || 0) + Number(booking.amount));
+      channelGmv.set(booking.channel, (channelGmv.get(booking.channel) || 0) + Number(booking.amount));
       channelCounts.set(booking.channel, (channelCounts.get(booking.channel) || 0) + 1);
       const vendorId = booking.vendorTenant.id;
       const current = vendorTotals.get(vendorId) || { name: booking.vendorTenant.vendorProfile?.legalBusinessName || booking.vendorTenant.name, category: booking.product.currentRevision?.type || '—', bookings: 0, value: 0, netRevenue: 0 };
@@ -638,8 +651,9 @@ export class AdminService {
     const approvalCount = pendingVendors + reviewProducts + pendingAgents + pendingRefunds + readyPayouts;
     return {
       vendors, pendingVendors, products, listings: products, reviewProducts, reviewActivities: reviewProducts, bookings, pendingBookings,
-      gmv30d, netRevenue30d, periodLabel,
-      channelMix: Array.from(channelCounts.entries()).map(([channel, count]) => ({ channel, count })).sort((a, b) => b.count - a.count),
+      gmv30d, netRevenue30d, periodLabel, periodBookings: recentBookings.length,
+      dailyGmv: Array.from(dailyGmv, ([date, value]) => ({ date, value })),
+      channelMix: Array.from(channelCounts.entries()).map(([channel, count]) => ({ channel, count, value: channelGmv.get(channel) || 0 })).sort((a, b) => b.count - a.count),
       topVendors: Array.from(vendorTotals.values()).map((vendor) => ({ ...vendor, margin: vendor.value ? (vendor.netRevenue / vendor.value) * 100 : null, rating: null, ratingCount: 0 })).sort((a, b) => b.value - a.value).slice(0, 5),
       approvals: { total: approvalCount, vendors: pendingVendors, products: reviewProducts, agents: pendingAgents, refunds: pendingRefunds, payouts: readyPayouts },
       alerts: [pendingVendors ? `${pendingVendors} vendor onboarding reviews waiting` : null, reviewProducts ? `${reviewProducts} product submissions waiting` : null, pendingRefunds ? `${pendingRefunds} refunds need finance action` : null].filter(Boolean),

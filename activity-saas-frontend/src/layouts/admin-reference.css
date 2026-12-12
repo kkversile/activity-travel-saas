@@ -1,0 +1,110 @@
+/* Use the October console palette for the stock appearance. Configured palettes
+   continue to drive shared controls and the live appearance editor. */
+html[data-default-midnight] .admin-shell {
+  color-scheme: light dark;
+  --voya-color-scheme: light dark;
+  --voya-page: light-dark(#eef5f3, #0d1514);
+  --voya-surface: light-dark(#fff, #15211f);
+  --voya-raised: light-dark(#e8f3f0, #1c3531);
+  --voya-text: light-dark(#14201e, #e3eeeb);
+  --voya-page-text: var(--voya-text);
+  --voya-surface-text: var(--voya-text);
+  --voya-raised-text: var(--voya-text);
+  --voya-muted: light-dark(#566663, #a1b7b2);
+  --voya-page-muted: var(--voya-muted);
+  --voya-surface-muted: var(--voya-muted);
+  --voya-raised-muted: var(--voya-muted);
+  --voya-border: light-dark(#d3e2de, #2a3b38);
+  --voya-control: light-dark(#829a94, #708a84);
+  --voya-primary: light-dark(#0d5e55, #4fc2b1);
+  --voya-primary-soft: var(--voya-raised);
+  --voya-primary-text: light-dark(white, #08201c);
+  --voya-on-primary: var(--voya-primary-text);
+  --voya-action-gradient: var(--voya-primary);
+  --voya-action-text: var(--voya-primary-text);
+  --voya-action-border: var(--voya-primary);
+  --voya-warning: light-dark(#7a4b00, #f5c77a);
+  --voya-warning-soft: light-dark(#fff1d9, #3a2c12);
+  --voya-error: light-dark(#b8371f, #ff8f7a);
+  --voya-error-soft: light-dark(#fdecea, #3a1a15);
+  --voya-success: light-dark(#176c3d, #7ddba3);
+  --voya-success-soft: light-dark(#e5f4ea, #173226);
+}
+.admin-shell .admin-main { padding: 0; }
+.admin-shell .admin-main > .content {
+  box-sizing: border-box;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 3vw, 44px) 56px;
+}
+.admin-reference-bar {
+  position: sticky; top: 0; z-index: 12;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px clamp(16px, 3vw, 44px);
+  background: var(--voya-surface);
+  border-bottom: 1px solid var(--voya-border);
+}
+.admin-reference-bar :is(button, input), .admin-role-label, .queue-filters button {
+  font: inherit; font-size: 14px; border: 1px solid var(--voya-border);
+  background: var(--voya-surface); color: var(--voya-text); border-radius: 8px; padding: 7px 10px;
+}
+.admin-role-label { font-weight: 600; color: var(--voya-primary); white-space: nowrap; }
+.admin-reference-bar form { display: flex; gap: 4px; flex: 1; min-width: 0; }
+.admin-reference-bar form input { width: min(100%, 370px); min-width: 0; }
+.admin-profile-toggle { max-width: 15em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.admin-bar-popover { position: absolute; right: 16px; top: 100%; z-index: 1; width: min(420px, calc(100% - 32px)); max-height: 55vh; overflow: auto; display: grid; gap: 8px; padding: 14px; background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 10px; box-shadow: 0 8px 24px #13262e25; }
+.admin-bar-popover button { text-align: left; }
+.admin-bar-popover small { display: block; }
+.admin-shell .admin-hero h2 { font-size: clamp(22px, 2.1vw, 32px); margin: 0; }
+.admin-overview .kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.admin-overview .kpi-card, .overview-card { background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 12px; padding: 16px; }
+.admin-overview .kpi-card span { font-size: 14px; text-transform: none; letter-spacing: normal; }
+.admin-overview .queue-total { background: var(--voya-warning-soft); color: var(--voya-warning); }
+.overview-columns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; gap: 14px; margin-top: 14px; }
+.overview-stack { display: grid; min-width: 0; gap: 14px; }
+.overview-card { min-width: 0; color: var(--voya-text); }
+.overview-card h3 { margin: 0 0 12px; font-size: 18px; }
+.overview-card p { margin: 6px 0; }
+.overview-card dl { margin: 0 0 10px; }
+.overview-card dl > div, .overview-range { display: flex; justify-content: space-between; padding: 7px 0; gap: 10px; }
+.overview-card dl > div { border-bottom: 1px solid var(--voya-border); }
+.overview-card dd { margin: 0; font-weight: 600; }
+.overview-bars { height: 134px; display: flex; align-items: end; gap: 1px; overflow: hidden; border-bottom: 1px solid var(--voya-border); }
+.overview-bars span { flex: 1; background: var(--voya-primary); border-radius: 2px 2px 0 0; min-width: 0; }
+.overview-range { color: var(--voya-muted); }
+.channel-value { display: grid; grid-template-columns: minmax(0, 1fr) minmax(40px, 1fr) auto; align-items: center; gap: 8px; padding: 6px 0; }
+.channel-value progress { width: 100%; height: 9px; accent-color: var(--voya-primary); }
+.overview-card .table-wrap { overflow-x: auto; }
+.queue-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.queue-filters button[aria-pressed=true] { background: var(--voya-primary); color: var(--voya-primary-text); }
+@media (max-width: 1100px) {
+  .overview-columns { grid-template-columns: 1fr; }
+  .admin-overview .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .admin-reference-bar { position: relative; }
+}
+@media (max-width: 600px) {
+  .admin-reference-bar { flex-wrap: wrap; }
+  .admin-reference-bar form { order: 1; flex-basis: 100%; }
+  .admin-reference-bar form input { flex: 1; }
+  .admin-reference-bar > button:first-of-type { margin-left: auto; }
+  .admin-profile-toggle { max-width: 9em; }
+  .admin-overview .kpi-row { gap: 8px; }
+}
+.admin-shell .admin-overview .table-wrap,
+.admin-shell .admin-work-queue .table-wrap {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  overflow: auto;
+}
+.admin-shell .admin-work-queue { min-width: 0; overflow-wrap: anywhere; }
+.admin-shell .admin-work-queue .panel-body { min-width: 0; }
+.admin-shell .admin-sidebar .admin-nav-label { color: #9cc9c0; }
+.admin-shell .admin-overview .admin-dashboard-tools {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.admin-overview .admin-dashboard-tools select { width: auto; }
+.admin-shell .admin-work-queue .table-wrap { position: relative; }
