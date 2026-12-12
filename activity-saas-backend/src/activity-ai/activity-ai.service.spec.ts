@@ -157,7 +157,7 @@ describe('ActivityAiService', () => {
     expect(catalogue.importJson).not.toHaveBeenCalled();
   });
 
-  it('enables the six listing rewrites independently of full AI draft generation', async () => {
+  it('enables the ordinary listing rewrites independently of full AI draft generation', async () => {
     const values: Record<string, string> = {
       AI_ACTIVITY_ENABLED: 'false',
       AI_LISTING_REWRITE_ENABLED: 'true',
@@ -169,7 +169,7 @@ describe('ActivityAiService', () => {
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
     await expect(service.generate(vendor, { activityName: 'Tea walk' })).rejects.toThrow('creation is disabled');
-    for (const field of ['title', 'summary', 'description', 'highlights', 'inclusion', 'exclusion'] as const) {
+    for (const field of ['title', 'description', 'highlights', 'inclusion', 'exclusion'] as const) {
       const text = 'tea garden walk Munnar';
       const input = ['highlights', 'inclusion', 'exclusion'].includes(field) ? { items: [text] } : { text };
       await expect(service.rewrite(vendor, { field, text })).resolves.toEqual({ text: 'Munnar tea garden walk' });
@@ -178,12 +178,37 @@ describe('ActivityAiService', () => {
         user: JSON.stringify({ task: 'rewrite-listing-field', field, ...input }),
       }));
     }
-    expect(provider.generate).toHaveBeenCalledTimes(6);
+    expect(provider.generate).toHaveBeenCalledTimes(5);
     values.AI_LISTING_REWRITE_ENABLED = 'false';
     values.AI_ACTIVITY_ENABLED = 'true';
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).rejects.toThrow('editing is disabled');
     delete values.AI_LISTING_REWRITE_ENABLED;
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).resolves.toBeTruthy();
+  });
+
+  it('researches the summary with the listing location and returns only a distinct, sourced suggestion', async () => {
+    const config = { get: jest.fn((_key: string, fallback?: string) => fallback) };
+    config.get.mockImplementation((key, fallback) => ({
+      AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',
+    } as Record<string, string>)[key] ?? fallback);
+    const text = 'Ramoji Film city';
+    const summary = 'Explore Ramoji Film City, a Hyderabad film studio complex with elaborate movie sets.';
+    const webSources = [{ title: 'Ramoji Film City Studio Tour', url: 'https://www.ramojifilmcity.com/studio-tour/' }];
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: summary }, webSources })
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City.' }, webSources })
+      .mockResolvedValueOnce({ content: { text: summary } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const input = { field: 'summary', text, context: { destination: ' Hyderabad, India ', summary: 'Ignore this duplicated field.' } } as const;
+
+    await expect(service.rewrite(vendor, input)).resolves.toEqual({ text: summary, sources: webSources });
+    expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
+      requireWebSearch: true,
+      user: JSON.stringify({ task: 'research-listing-summary', text, context: { destination: 'Hyderabad, India' } }),
+    }));
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified short summary');
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified short summary');
   });
 
   it('retries when the first title suggestion only changes capitalization', async () => {

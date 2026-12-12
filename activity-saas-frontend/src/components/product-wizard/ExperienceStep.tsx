@@ -31,11 +31,13 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
         ] as const).map(([key, field, label, hint]) => <div key={key} className={editorV2 || key === 'shortDescription' || key === 'highlights' ? 'form-full' : undefined}>
           {listField(form[key], value => set(key, value), label, locked, hint, fieldErrors?.[key])}
           {editorV2 && !locked && !adminContext && <ListingRewrite field={field} label={label.replace(/ \*$/, '')} value={form[key]}
-            context={field === 'description' ? {
+            context={field === 'description' || field === 'summary' ? {
               title: form.productName.length <= 80 ? form.productName : undefined,
               category: form.category.length <= 100 ? form.category : undefined,
-              destination: form.cityName.length <= 80 ? form.cityName : undefined,
-              summary: form.shortDescription.length <= 160 ? form.shortDescription : undefined,
+              destination: field === 'summary'
+                ? [form.cityName, form.stateName, form.countryName].filter(Boolean).join(', ').slice(0, 80)
+                : form.cityName.length <= 80 ? form.cityName : undefined,
+              summary: field === 'description' && form.shortDescription.length <= 160 ? form.shortDescription : undefined,
             } : undefined}
             onApply={value => set(key, value)} />}
         </div>)}

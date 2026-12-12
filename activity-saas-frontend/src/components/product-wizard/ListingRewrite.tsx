@@ -3,6 +3,8 @@ import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingR
 import { sameTitleWording } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { api } from '../../api';
 
+type RewriteResponse = { text: string; sources?: Array<{ url: string; title: string }> };
+
 export default function ListingRewrite({ field, label, value, context, onApply }: {
   field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion';
   label: string;
@@ -10,18 +12,18 @@ export default function ListingRewrite({ field, label, value, context, onApply }
   context?: ListingDescriptionContext;
   onApply: (suggestion: string) => void;
 }) {
-  const [result, setResult] = useState<{ original: string; contextKey: string; text: string }>();
+  const [result, setResult] = useState<RewriteResponse & { original: string; contextKey: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [tone, setTone] = useState<ListingRewriteTone>('professional');
   const contextKey = JSON.stringify(context);
-  const suggestion = result?.original === value && result.contextKey === contextKey ? result.text : '';
+  const suggestion = result?.original === value && result.contextKey === contextKey ? result : undefined;
   async function improve() {
     setBusy(true);
     setError('');
     setResult(undefined);
     try {
-      const response = await api.request<{ text: string }>('/activity-ai/rewrite', {
+      const response = await api.request<RewriteResponse>('/activity-ai/rewrite', {
         method: 'POST',
         body: JSON.stringify({ field, text: value, tone, ...(context ? { context } : {}) }),
       });
@@ -30,7 +32,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
       } else if (response.text === value.trim()) {
         setError('The current wording is already clear.');
       } else {
-        setResult({ original: value, contextKey, text: response.text });
+        setResult({ ...response, original: value, contextKey });
       }
     } catch (failure) {
       setError((failure as Error).message);
@@ -47,13 +49,18 @@ export default function ListingRewrite({ field, label, value, context, onApply }
       }}>
         {Object.entries(listingRewriteToneLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
-      <button type="button" className="link-button" disabled={busy || !value.trim()} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>{busy ? 'Improving…' : 'Improve with AI'}</button>
+      <button type="button" className="link-button" disabled={busy || !value.trim()} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>
+        {busy ? (field === 'summary' ? 'Searching the web…' : 'Improving…') : 'Improve with AI'}
+      </button>
     </div>
     {error && <small role="status">{error}</small>}
     {suggestion && <div className="experience-subcard">
-      <p className="voya-rewrite-suggestion">{suggestion}</p>
+      <p className="voya-rewrite-suggestion">{suggestion.text}</p>
+      {suggestion.sources?.length ? <ul className="voya-rewrite-sources" aria-label="Web sources">
+        {suggestion.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}
+      </ul> : null}
       <small>Check the suggestion for accuracy before using it.</small>
-      <button type="button" className="btn small" onClick={() => { onApply(suggestion); setResult(undefined); }}>Use suggestion</button>{' '}
+      <button type="button" className="btn small" onClick={() => { onApply(suggestion.text); setResult(undefined); }}>Use suggestion</button>{' '}
       <button type="button" className="link-button" onClick={() => setResult(undefined)}>Dismiss</button>
     </div>}
   </div>;
