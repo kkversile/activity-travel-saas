@@ -361,7 +361,7 @@ describe('ActivityAiService', () => {
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify enough highlights');
   });
 
-  it('uses the current title, summary and description when highlights are empty, and retries an unsourced response', async () => {
+  it('uses the current title, summary and description when highlights are empty, and retries promotional wording', async () => {
     const config = { get: (key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED') };
     const summary = 'A full-day visit to Ramoji Film City.';
     const description = 'Full-day visit to Ramoji Film City with food and an evening show.';
@@ -369,7 +369,7 @@ describe('ActivityAiService', () => {
     const highlights = 'Full-day visit to Ramoji Film City\nFood and an evening show included\nPurpose-built film sets at the venue';
     const sources = [{ title: 'About Ramoji Film City', url: 'https://www.ramojifilmcity.com/about-us' }];
     const provider = { generate: jest.fn()
-      .mockResolvedValueOnce({ content: { text: highlights } })
+      .mockResolvedValueOnce({ content: { text: highlights.replace('Purpose-built film sets at the venue', 'Explore the purpose-built film sets') }, webSources: sources })
       .mockResolvedValue({ content: { text: highlights }, webSources: sources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
