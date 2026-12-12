@@ -3,7 +3,7 @@ import { api } from '../api';
 import AdminRegistrationOfferTypes, { type OfferType } from './AdminRegistrationOfferTypes';
 import ProductDestinationSettings from '../components/ProductDestinationSettings';
 import { useDestinationCatalogue } from '../components/product-wizard/DestinationPicker';
-import { editorCategories, guideLanguageOptions, moreGuideLanguages, type Taxonomy } from '../components/product-wizard/editorChoices';
+import { editorCategories, type Taxonomy } from '../components/product-wizard/editorChoices';
 
 type CatalogueCategory = Taxonomy & { mmtCategoryCode: string | null };
 type Place = { country: string; state: string; city: string };
@@ -26,6 +26,36 @@ function DestinationList({ canAdd, usage }: { canAdd: boolean; usage: Usage | nu
         <td>{p.city}</td><td>{p.state}</td><td>{p.country}</td><td>{usage ? counts.get(placeKey(p))?.products ?? 0 : '—'}</td><td>{usage ? counts.get(placeKey(p))?.vendors ?? 0 : '—'}</td></tr>)}
     </tbody></table></div>
   </div>;
+}
+
+function LanguageList({ canAdd }: { canAdd: boolean }) {
+  const [revision, setRevision] = useState(0);
+  const { guideLanguages, error, loading } = useDestinationCatalogue(revision);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  async function save() {
+    setBusy(true);
+    try {
+      const result = await api.request<{ added: boolean }>('/product-entry/guide-languages', { method: 'POST', body: JSON.stringify({ name }) });
+      setFeedback(result.added ? 'Language added.' : 'This language is already available.');
+      setRevision(value => value + 1);
+      setName('');
+      setEditing(false);
+    } catch (cause) { setFeedback(cause instanceof Error ? cause.message : 'Could not save the language.'); }
+    finally { setBusy(false); }
+  }
+  return <><p className="muted">Guide languages appear in this order in the product editor.</p>
+    {error && <p role="alert">The latest guide languages could not be loaded.</p>}
+    <ul className="catalogue-languages">{guideLanguages.map(language => <li key={language}>{language}</li>)}</ul>
+    {canAdd && (editing ? <form onSubmit={event => { event.preventDefault(); void save(); }}>
+      <label>Language name <input required maxLength={64} autoFocus disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
+      <button className="btn primary" disabled={busy || !name.trim()}>Save language</button>
+      <button type="button" className="btn" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+    </form> : <button className="btn small" disabled={loading} onClick={() => { setFeedback(''); setEditing(true); }}>Add language</button>)}
+    {feedback && <p role="status">{feedback}</p>}
+  </>;
 }
 
 function CategoryMapping({ category, canEdit, onSaved }: {
@@ -103,7 +133,7 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
       <button className="btn" onClick={() => setTab('Categories')}>Choose categories for sign-up</button>
       <details><summary>Manage registration options and display order</summary><AdminRegistrationOfferTypes /></details></div> : <div className="overview-card">
       {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} /> :
-        tab === 'Languages' ? <><h3>Guide languages</h3><ul className="catalogue-languages">{[...guideLanguageOptions,...moreGuideLanguages].map(language => <li key={language}>{language}</li>)}</ul></> :
+        tab === 'Languages' ? <LanguageList canAdd={canManageDestinations} /> :
         loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No active product categories.</p> : <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
           {categories.map(category => {
             const option = options.find(item => item.categoryId === category.id);
