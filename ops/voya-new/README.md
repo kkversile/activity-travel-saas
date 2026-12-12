@@ -1,10 +1,10 @@
 # Voya New demo
 
-The React frontend is served at `/voya-new/`. Its NestJS API uses `/voya-new/api/`. Source lives on the `codex/voya-new` branch. Each environment has its own PostgreSQL 16 database, upload directory, signing keys and review accounts.
+The current portal is served at `/voya/` on demo.dhisoft.in and its NestJS API uses `/voya/api/`. The original portal is archived at `/voya-old/` with its existing API and database. Links using `/voya-new/` redirect to the current portal. Requests to `/voya-new/api/` and `/voya-new/assets/` continue to work directly. Source lives on the `codex/voya-new` branch. Each environment has its own database, upload directory, signing keys and review accounts.
 
 | Component | Local acceptance | Hosted demo |
 | --- | --- | --- |
-| React | Vite on 3307 | Nginx serves `/srv/voya-new/web/voya-new` |
+| React | Vite on 3307 | Nginx serves `/srv/voya-new/web/voya` |
 | NestJS | 4407 | `voya-new-api.service` on loopback 4417 |
 | PostgreSQL | `voya_new_local` | `voya_new` in `voya-new-postgres` |
 | Database listener | Loopback 55437 | Loopback 55437 |
@@ -13,7 +13,7 @@ The React frontend is served at `/voya-new/`. Its NestJS API uses `/voya-new/api
 
 ## Build and deploy
 
-Use `npm ci` and `npm run build` in each app. Build the hosted demo frontend with `npm run build:demo -- /etc/voya-new/public-demo-build.env`. The build configuration points at `/voya-new/api` and supplies the four public preview accounts for the sign-in shortcuts. The hosted preview accounts are distinct from the private review accounts. Regular builds use the default Voya New base path and omit the shortcuts. On the demo host, use Node from `/opt/node-v22.23.5-linux-x64/bin`. The backend checkout is under `/srv/voya-new/release/activity-saas-backend`. Install its Linux dependencies, generate Prisma Client, build and restart `voya-new-api.service`. Publish the new frontend assets before replacing its index file. The two configuration files in this directory record the installed service and Nginx locations.
+Use `npm ci` and `npm run build` in each app. Build the hosted demo frontend with `npm run build:demo -- /etc/voya-new/public-demo-build.env`. Set `VITE_BASE_PATH=/voya/` and `VITE_API_BASE_URL=/voya/api` in that file. It also supplies the four public preview accounts for the sign-in shortcuts. The hosted preview accounts are distinct from the private review accounts. Regular local builds default to `/voya-new/` and omit the shortcuts. On the demo host, use Node from `/opt/node-v22.23.5-linux-x64/bin`. The backend checkout is under `/srv/voya-new/release/activity-saas-backend`. Install its Linux dependencies, generate Prisma Client, build and restart `voya-new-api.service`. Publish the new frontend assets before replacing the index under `/srv/voya-new/web/voya`. The two configuration files in this directory record the service and Nginx locations.
 
 The initial database uses the repository's empty-database bootstrap. Subsequent schema revisions use Prisma migrations targeted at the new database. The demo seed and `scripts/prepare-voya-new-demo.cjs` provision synthetic tenants, an approved vendor and demo agent commercial terms. Live supplier and payment credentials are outside this deployment.
 
@@ -37,16 +37,15 @@ requests from Support tickets. Finance sees payment tickets.
 
 ### Hosted setup
 
-- To enable the title and five Step 2 **Improve with AI** controls, configure
+- To enable the five Step 2 **Improve with AI** controls, configure
   `AI_LISTING_REWRITE_ENABLED=true`, `AI_PROVIDER=openai`, the private `OPENAI_API_KEY`
   and Voya's approved `OPENAI_MODEL` in the Voya New API environment. Keep `AI_ACTIVITY_ENABLED=false` when the
   full draft generator should stay disabled. Vendors review and apply each
-  suggestion before saving. The rewrite service sends only the selected text
-  and its field name to the provider, with web search disabled.
+  suggestion before saving. The service uses the selected field and listing
+  context to research the venue and shows the vendor its sources.
 
-- Set `VOYA_NEW_PUBLIC_URL` to the HTTPS Voya New base when deploying to a different
-  host. The demo defaults to `https://demo.dhisoft.in/voya-new`. The shared address is
-  `/voya-new/site/<slug>`.
+- Set `VOYA_NEW_PUBLIC_URL` to the HTTPS portal base. The demo uses
+  `https://demo.dhisoft.in/voya` and the shared address is `/voya/site/<slug>`.
 - A workspace owner connects their vendor-owned Razorpay key ID and secrets in My
   website. Add the displayed webhook to that merchant account for `payment.captured`.
   Enable automatic capture in Razorpay. Set `VENDOR_WEBSITE_ALLOW_LIVE_PAYMENTS=true`
@@ -67,7 +66,8 @@ requests from Support tickets. Finance sees payment tickets.
   reviewed app uses a different supported version. Configure `VOYA_GOOGLE_CLIENT_ID` and
   `VOYA_GOOGLE_CLIENT_SECRET` for Google Business Profile and YouTube. Set
   `VOYA_YOUTUBE_PUBLIC_UPLOADS=true` after the Google project is allowed to upload
-  public videos. Register one exact callback per provider at
+  public videos. The hosted `VOYA_SOCIAL_CALLBACK_BASE_URL` preserves existing registrations.
+  Register one exact callback per provider at
   `/voya-new/api/vendor/social/oauth/<provider>/callback` with provider values
   `FACEBOOK`, `INSTAGRAM`, `GOOGLE_BUSINESS`, and `YOUTUBE`. Provider credentials stay
   encrypted in the dedicated database. Enable the provider APIs and get the scopes

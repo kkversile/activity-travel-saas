@@ -1,7 +1,7 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { SocialProvider } from '@prisma/client';
 import { createHash, randomBytes } from 'node:crypto';
-import { growthTestOrigin, ProviderFailure, providerJson, storefrontBase } from './growth-providers';
+import { growthTestOrigin, ProviderFailure, providerJson, socialCallbackBase } from './growth-providers';
 
 export type Credentials = { access: string; refresh?: string; expiresAt?: number };
 export type SocialTarget = { id: string; name: string; credentials: Credentials };
@@ -39,7 +39,7 @@ export class SocialProviders {
     const meta = metaProvider(provider);
     const clientId = fixture ? 'fixture-client' : meta ? process.env.VOYA_META_APP_ID! : process.env.VOYA_GOOGLE_CLIENT_ID!;
     const clientSecret = fixture ? 'fixture-secret' : meta ? process.env.VOYA_META_APP_SECRET! : process.env.VOYA_GOOGLE_CLIENT_SECRET!;
-    const redirect = storefrontBase() + '/api/vendor/social/oauth/' + provider + '/callback';
+    const redirect = socialCallbackBase() + '/api/vendor/social/oauth/' + provider + '/callback';
     return { fixture, meta, clientId, clientSecret, redirect };
   }
 

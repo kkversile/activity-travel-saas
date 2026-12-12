@@ -276,6 +276,7 @@ async function bootstrap() {
 
   const port = Number(config.get('PORT', 4007));
   const swaggerServerUrl = config.get<string>('SWAGGER_SERVER_URL') || `http://localhost:${port}`;
+  const swaggerPublicPath = new URL(swaggerServerUrl).pathname.replace(/\/$/, '');
   const swaggerServerDescription = config.get<string>('SWAGGER_SERVER_DESCRIPTION') || 'Configured API';
   const swaggerDemoEnabled = config.get<string>('SWAGGER_DEMO_ACCOUNTS_ENABLED', 'true') !== 'false';
   const swaggerDemoPassword = config.get<string>('SWAGGER_DEMO_PASSWORD') || config.get<string>('DEMO_PASSWORD') || '';
@@ -298,7 +299,7 @@ async function bootstrap() {
   });
   SwaggerModule.setup('api/docs', app, swaggerDocument, {
     customSiteTitle: 'Voya Vendor API Swagger',
-    customJs: '/api/docs/demo-login.js?v=4',
+    customJs: `${swaggerPublicPath}/api/docs/demo-login.js?v=4`,
     swaggerOptions: {
       persistAuthorization: true,
       displayRequestDuration: true,

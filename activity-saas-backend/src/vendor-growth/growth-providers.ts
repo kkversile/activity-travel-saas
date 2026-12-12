@@ -16,13 +16,23 @@ export function growthTestOrigin() {
   return origin.origin;
 }
 
-export function storefrontBase() {
-  const value = new URL(process.env.VOYA_NEW_PUBLIC_URL || 'https://demo.dhisoft.in/voya-new');
+function publicPortalBase(configured: string, setting: string) {
+  const value = new URL(configured);
+  const path = value.pathname.replace(/\/$/, '');
   if ((value.protocol !== 'https:' && !(growthTestOrigin() && value.hostname === '127.0.0.1')) ||
-      value.pathname.replace(/\/$/, '') !== '/voya-new' || value.username || value.password || value.search || value.hash) {
-    throw new Error('VOYA_NEW_PUBLIC_URL must point at the public Voya New base.');
+      !['/voya', '/voya-new'].includes(path) || value.username || value.password || value.search || value.hash) {
+    throw new Error(`${setting} must point at the public Voya portal base.`);
   }
-  return value.origin + '/voya-new';
+  return value.origin + path;
+}
+
+export function storefrontBase() {
+  return publicPortalBase(process.env.VOYA_NEW_PUBLIC_URL || 'https://demo.dhisoft.in/voya', 'VOYA_NEW_PUBLIC_URL');
+}
+
+export function socialCallbackBase() {
+  const configured = process.env.VOYA_SOCIAL_CALLBACK_BASE_URL;
+  return configured ? publicPortalBase(configured, 'VOYA_SOCIAL_CALLBACK_BASE_URL') : storefrontBase();
 }
 
 export function safeStringEquals(left: string, right: string) {

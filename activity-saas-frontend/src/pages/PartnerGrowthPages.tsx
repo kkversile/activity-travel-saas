@@ -135,7 +135,7 @@ export function PartnerWebsitePage({ workspace, readOnly }: WorkspaceProps & { n
         </Panel>
         <Panel title="Web address">
           <div className="partner-growth-fields"><label>Site address<input value={draft.slug} maxLength={48} disabled={!editable || busy} onChange={event => change('slug', event.target.value.toLowerCase())} /></label>
-            <small className="muted">Your public address is under /voya-new/site/. Use letters, numbers and hyphens.</small>
+            <small className="muted">Your public address is under {import.meta.env.BASE_URL}site/. Use letters, numbers and hyphens.</small>
             {editable && site.publishedAt && <button type="button" className="btn" disabled={busy} onClick={() => {
               if (window.confirm('Take this site offline? Existing bookings remain accessible in Bookings.')) void action('/unpublish', 'POST', undefined, 'Website unpublished.');
             }}>Unpublish site</button>}
