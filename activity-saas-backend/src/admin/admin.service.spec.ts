@@ -67,16 +67,49 @@ describe('AdminService governance', () => {
     expect(prisma.publicIdentifier.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { publicCode: { contains: 'TA-GA-0318', mode: 'insensitive' } }, take: 25 }));
   });
 
+  it('issues and renews a pending agency invitation without attaching it to an existing account', async () => {
+    const tx = { $executeRaw: jest.fn(), user: { findUnique: jest.fn() }, tenant: { create: jest.fn().mockResolvedValue({ id: 'agency' }) },
+      vendorTeamInvitation: { findFirst: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+    const audit = { write: jest.fn() };
+    const db = { $transaction: (run: (db: typeof tx) => unknown) => run(tx) };
+    const service = new AdminService(db as any, audit as any, {} as any);
+    const actor = { sub: 'admin', role: 'ADMIN' } as any;
+    const input = { agencyName: 'Coastal Travel', email: 'OWNER@example.test' };
+    const initial = await service.inviteAgency(actor, input);
+    const saved = tx.tenant.create.mock.calls[0][0].data;
+    expect(saved.kind).toBe('TRAVEL_AGENT');
+    expect(saved.vendorTeamInvitations.create).toMatchObject({ email: 'owner@example.test', role: 'OWNER', tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(JSON.stringify(saved)).not.toContain(initial.inviteToken);
+    tx.vendorTeamInvitation.findFirst.mockResolvedValue({ id: 'i', tenantId: 'agency', tenant: { name: input.agencyName, _count: { users: 0 } } });
+    const renewed = await service.inviteAgency(actor, input);
+    expect(renewed.inviteToken).not.toBe(initial.inviteToken);
+    expect(tx.tenant.create).toHaveBeenCalledTimes(1);
+    expect(tx.vendorTeamInvitation.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'i', status: 'INVITED' } }));
+    tx.user.findUnique.mockResolvedValue({ id: 'registered' });
+    await expect(service.inviteAgency(actor, input)).rejects.toThrow('already uses this email');
+    expect(audit.write).toHaveBeenCalledTimes(2);
+  });
+
+  it('limits agency activity to one agency and omits booking details for finance', async () => {
+    const db = { tenant: { findFirst: jest.fn().mockResolvedValue({ id: 'agency' }) },
+      agentWalletLedger: { findMany: jest.fn().mockResolvedValue([]) }, booking: { findMany: jest.fn().mockResolvedValue([]) } };
+    const service = new AdminService(db as any, {} as any, {} as any);
+    await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'FINANCE' } as any, 'agency')).resolves.toEqual({ ledger: [], bookings: null });
+    expect(db.booking.findMany).not.toHaveBeenCalled();
+    await service.agentActivity({ role: 'ADMIN' } as any, 'agency');
+    for (const read of [db.booking.findMany, db.agentWalletLedger.findMany]) expect(read).toHaveBeenCalledWith(expect.objectContaining({ where: { agentTenantId: 'agency' }, take: 5 }));
+  });
+
   it('includes stable public agent IDs in the Admin agent list', async () => {
     const agent = { id: 'agent-tenant-uuid', kind: 'TRAVEL_AGENT', name: 'Coastal Travel', agentProfile: { legalBusinessName: 'Coastal Travel Pvt Ltd' }, agentCommercialProfile: null, users: [] };
     const prisma: any = {
       tenant: { findMany: jest.fn().mockResolvedValue([agent]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityId: agent.id, publicCode: 'AGT-000042' }]) },
-      booking: { aggregate: jest.fn().mockResolvedValue({ _count: { _all: 0 }, _sum: { amount: null } }) },
+      booking: { groupBy: jest.fn().mockResolvedValue([{ agentTenantId: agent.id, currency: 'USD', _count: { _all: 1 }, _sum: { amount: 40 } }, { agentTenantId: agent.id, currency: 'INR', _count: { _all: 2 }, _sum: { amount: 210 } }]) },
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.agents()).resolves.toMatchObject([{ id: agent.id, publicCode: 'AGT-000042', name: agent.name }]);
+    await expect(service.agents()).resolves.toMatchObject([{ id: agent.id, publicCode: 'AGT-000042', name: agent.name, bookings30d: 3, sales30d: [{ currency: 'USD', amount: '40' }, { currency: 'INR', amount: '210' }] }]);
     expect(prisma.publicIdentifier.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { entityType: 'AGENT', entityId: { in: [agent.id] } } }));
   });
 

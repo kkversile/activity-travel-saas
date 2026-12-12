@@ -81,3 +81,8 @@ export class EligibilityInspectDto {
   @IsOptional() @IsDateString() now?: string;
 }
 export class EligibilityInspectTravellerDto { @IsString() travellerType!: string; @Type(() => Number) @IsInt() @Min(0) quantity!: number; }
+
+export class InviteAgencyDto {
+  @IsString() @MinLength(2) @MaxLength(160) agencyName!: string;
+  @IsEmail() @MaxLength(254) email!: string;
+}

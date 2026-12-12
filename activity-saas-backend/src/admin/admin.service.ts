@@ -3,9 +3,10 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { hasPermission } from '../common/permissions';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { Optional } from '@nestjs/common';
@@ -478,12 +479,81 @@ export class AdminService {
 
   async agents() {
     const now = new Date(); const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    const agents = await this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT }, include: { agentProfile: true, agentCommercialProfile: true, users: { select: { id: true, email: true, fullName: true, active: true, organizationRole: true } } }, orderBy: { createdAt: 'desc' } });
-    const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.AGENT, agents.map((agent) => agent.id));
-    return Promise.all(agents.map(async (agent) => {
-      const stats = await this.prisma.booking.aggregate({ where: { agentTenantId: agent.id, createdAt: { gte: since } }, _count: { _all: true }, _sum: { amount: true } });
-      return { ...agent, publicCode: publicCodes.get(agent.id) || null, agentCommercialProfile: agent.agentCommercialProfile || null, bookings30d: stats._count._all, gmv30d: Number(stats._sum.amount || 0) };
-    }));
+    const agents = await this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT }, include: { agentProfile: true, agentCommercialProfile: true, users: { select: { id: true, email: true, fullName: true, active: true, organizationRole: true, lastLoginAt: true } } }, orderBy: { createdAt: 'desc' } });
+    const [publicCodes, sales] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.AGENT, agents.map(agent => agent.id)),
+      this.prisma.booking.groupBy({
+        by: ['agentTenantId', 'currency'], orderBy: { currency: 'asc' }, where: { agentTenantId: { not: null }, createdAt: { gte: since, lte: now } },
+        _count: { _all: true }, _sum: { amount: true },
+      }),
+    ]);
+    const byAgent = new Map<string, { currency: string; amount: string; count: number }[]>();
+    for (const row of sales) {
+      if (!row.agentTenantId) continue;
+      const amounts = byAgent.get(row.agentTenantId) ?? [];
+      amounts.push({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0', count: row._count._all });
+      byAgent.set(row.agentTenantId, amounts);
+    }
+    return agents.map(agent => {
+      const sales30d = byAgent.get(agent.id) ?? [];
+      return { ...agent, publicCode: publicCodes.get(agent.id) || null, sales30d,
+        bookings30d: sales30d.reduce((sum, row) => sum + row.count, 0),
+        gmv30d: sales30d.reduce((sum, row) => sum + Number(row.amount), 0) };
+    });
+  }
+
+  async inviteAgency(actor: AuthUser, input: { agencyName: string; email: string }) {
+    const name = input.agencyName.trim(), email = input.email.trim().toLowerCase();
+    if (name.length < 2) throw new BadRequestException('Enter the agency name.');
+    const inviteToken = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(inviteToken).digest('hex');
+    const expiresAt = new Date(Date.now() + 7 * 86400000);
+    return this.prisma.$transaction(async tx => {
+      // Serialize pending invitations for the same recipient across Admin requests.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('admin-agency-invitations'), hashtext(${email}))`;
+      if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+        throw new ConflictException('An account already uses this email address.');
+      }
+      const previous = await tx.vendorTeamInvitation.findFirst({
+        where: { email, role: 'OWNER', status: 'INVITED', tenant: { kind: TenantKind.TRAVEL_AGENT } },
+        select: { id: true, tenantId: true, tenant: { select: { name: true, _count: { select: { users: true } } } } },
+      });
+      if (previous && (previous.tenant.name !== name || previous.tenant._count.users !== 0)) {
+        throw new ConflictException('An owner invitation already exists for this email address.');
+      }
+      let tenantId: string;
+      if (previous) {
+        const refreshed = await tx.vendorTeamInvitation.updateMany({ where: { id: previous.id, status: 'INVITED' }, data: { tokenHash, expiresAt } });
+        if (!refreshed.count) throw new ConflictException('This invitation was already accepted or revoked.');
+        tenantId = previous.tenantId;
+      } else {
+        const tenant = await tx.tenant.create({ data: { name, kind: TenantKind.TRAVEL_AGENT, slug: 'agency-' + randomUUID(),
+          agentProfile: { create: { legalBusinessName: name } },
+          vendorTeamInvitations: { create: { role: 'OWNER', email, tokenHash, expiresAt } },
+        }, select: { id: true } });
+        tenantId = tenant.id;
+        const code = await allocatePublicCode(tx, PublicEntity.AGENT, 'AGT-', 4);
+        await ensurePublicIdentifier(tx, PublicEntity.AGENT, tenantId, code);
+      }
+      await this.audit.write(tx, { actor, tenantId, entityType: 'Agent', entityId: tenantId,
+        action: previous ? 'AGENCY_INVITATION_RENEWED' : 'AGENCY_INVITED' });
+      return { inviteToken, expiresAt };
+    });
+  }
+
+  async agentActivity(actor: AuthUser, tenantId: string) {
+    const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.TRAVEL_AGENT }, select: { id: true } });
+    if (!tenant) throw new NotFoundException('Travel agent not found');
+    const [ledger, bookings] = await Promise.all([
+      this.prisma.agentWalletLedger.findMany({ where: { agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
+        select: { id: true, createdAt: true, entryType: true, amount: true, balanceAfter: true, paymentMethod: true } }),
+      hasPermission(actor, 'booking.view.admin') ? this.prisma.booking.findMany({
+        where: { agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
+        select: { id: true, bookingCode: true, serviceDate: true, status: true, amount: true, currency: true },
+      }) : null,
+    ]);
+    const codes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, bookings?.map(row => row.id) ?? []);
+    return { ledger, bookings: bookings?.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })) ?? null };
   }
 
   async updateAgentCommercials(actor: AuthUser, tenantId: string, input: { tier?: string; commissionPercent?: number; creditLimit?: number; creditDays?: number; markupAllowedPercent?: number; reason: string }) {
