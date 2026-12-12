@@ -340,7 +340,7 @@ const dateRangesOverlap = (
   rightFrom: Date,
   rightTo: Date,
 ) => leftFrom < rightTo && rightFrom < leftTo;
-const isProtectedLegacyRatePlan = (plan: any) => {
+export const isProtectedLegacyRatePlan = (plan: any) => {
   const payload = (plan?.sourcePayload || {}) as Record<string, unknown>;
   return Boolean(
     payload.specialContract ||

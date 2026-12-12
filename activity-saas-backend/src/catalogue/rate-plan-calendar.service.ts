@@ -9,12 +9,46 @@ import { addDays, dateKey, isoDate } from '../schedules/schedule-utils';
 import { SessionMaterializerService } from '../schedules/session-materializer.service';
 import { sellingAnniversary } from '../common/vendor-editor-rules';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
-import { CatalogueService } from './catalogue.service';
+import { CatalogueService, isProtectedLegacyRatePlan } from './catalogue.service';
 
 const DAY = '*';
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const amountPattern = /^\d{1,9}(\.\d{1,2})?$/;
 const priceTypes = new Set<string>([...Object.values(TravellerType), 'GROUP']);
+
+// Check the same plan and schedule on read and under the write locks. An older
+// editor draft may use the dated calendar without converting its commercial terms.
+const calendarLink = {
+  scheduleTemplate: { include: { _count: { select: { ratePlanMappings: { where: { active: true } } } } } },
+  ratePlan: { select: {
+    variantId: true, validFrom: true, validTo: true, sourcePayload: true,
+    variant: { select: { status: true, product: { select: { status: true } } } },
+    channelMappings: { where: { OR: [{ status: 'ACTIVE' }, { enabled: true }] }, select: { status: true, enabled: true }, take: 1 },
+    _count: { select: { scheduleMappings: { where: { active: true } }, bookings: true } },
+    commercialVersions: { where: { status: { in: ['DRAFT', 'ACTIVE'] } }, take: 2, orderBy: { versionNumber: 'desc' },
+      select: { status: true, sourcePayload: true } },
+  } },
+} satisfies Prisma.RatePlanScheduleInclude;
+
+function calendarRules(link: Prisma.RatePlanScheduleGetPayload<{ include: typeof calendarLink }>) {
+  const { ratePlan: plan, scheduleTemplate: schedule } = link;
+  const source = plan.sourcePayload as Prisma.JsonObject | null;
+  const scheduleSource = schedule.sourcePayload as Prisma.JsonObject | null;
+  const current = plan.commercialVersions[0];
+  const bookingType = (current?.sourcePayload as Prisma.JsonObject | null)?.availabilityBookingType;
+  const dated = bookingType === 'DATE' || bookingType === 'SLOT';
+  const modern = source?.vendorEditorV2 === true;
+  const legacyDraft = dated && source?.createdFromActivityEditor === true && scheduleSource?.createdFromActivityEditor === true &&
+    plan.variant.product.status === 'DRAFT' && plan.variant.status === 'ACTIVE' && plan._count.bookings === 0 &&
+    plan.commercialVersions.length === 1 && current.status === 'DRAFT';
+  const dedicated = plan.variantId === schedule.variantId && plan._count.scheduleMappings === 1 && schedule._count.ratePlanMappings === 1;
+  return {
+    canEditSellingPeriod: schedule.status === 'ACTIVE' && dedicated && (modern || legacyDraft) && !isProtectedLegacyRatePlan(plan),
+    // Dated booking eligibility uses a half-open window, even when a legacy
+    // materializer has created an extra session on the exclusive end date.
+    exclusiveEnd: modern || dated || !!scheduleSource?.operatingStart,
+  };
+}
 
 class CalendarEdit {
   @Matches(datePattern) date!: string;
@@ -47,25 +81,23 @@ export class RatePlanCalendarService {
       where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
         ratePlan: { status: 'ACTIVE', variant: { productId, archivedAt: null } },
         scheduleTemplate: { archivedAt: null } },
-      include: { scheduleTemplate: true, ratePlan: { select: { sourcePayload: true } } },
+      include: calendarLink,
     });
     if (!mapping) throw new NotFoundException('Schedule is not linked to this rate plan.');
-    const canEditSellingPeriod = (mapping.ratePlan.sourcePayload as { vendorEditorV2?: boolean } | null)?.vendorEditorV2 === true
-      && mapping.scheduleTemplate.status === 'ACTIVE';
-    return { tenantId: product.tenantId, schedule: mapping.scheduleTemplate, canEditSellingPeriod };
+    return { tenantId: product.tenantId, schedule: mapping.scheduleTemplate, ...calendarRules(mapping) };
   }
 
   async get(user: AuthUser, productId: string, planId: string, scheduleId: string, from: string, to: string) {
-    const { schedule, canEditSellingPeriod } = await this.authorize(user, productId, planId, scheduleId);
+    const { schedule, canEditSellingPeriod, exclusiveEnd } = await this.authorize(user, productId, planId, scheduleId);
     const first = isoDate(from), last = isoDate(to);
     const days = (+last - +first) / 86400000;
     if (days < 0 || days > 62) throw new BadRequestException('Choose a range of up to 63 days.');
     const dates = { gte: first < schedule.effectiveFrom ? schedule.effectiveFrom : first,
-      lte: last, ...(canEditSellingPeriod && schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) };
+      lte: last, ...(exclusiveEnd && schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) };
     const where = { scheduleTemplateId: scheduleId, serviceDate: dates };
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: schedule.timezone, dateStyle: 'short' }).format(new Date());
     const future = { scheduleTemplateId: scheduleId, serviceDate: { gte: isoDate(today) < schedule.effectiveFrom ? schedule.effectiveFrom : isoDate(today),
-      ...(canEditSellingPeriod && schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) } };
+      ...(exclusiveEnd && schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) } };
     const [sessions, stock, prices, versions] = await Promise.all([
       this.db.serviceSession.findMany({
         where: { ...where, archivedAt: null },
@@ -81,7 +113,7 @@ export class RatePlanCalendarService {
           travellerPrices: { select: { travellerType: true, amount: true } } } }),
     ]);
     return { timezone: schedule.timezone, capacityUnit: schedule.capacityUnit, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo,
-      scheduleVersion: schedule.version, canEditSellingPeriod, sessions, stock, prices, versions };
+      scheduleVersion: schedule.version, canEditSellingPeriod, exclusiveEnd, sessions, stock, prices, versions };
   }
 
   async setSellingPeriod(user: AuthUser, productId: string, planId: string, scheduleId: string, dto: SaveSellingPeriodDto) {
@@ -91,7 +123,7 @@ export class RatePlanCalendarService {
     }
     const until = addDays(through, 1);
     const { tenantId, canEditSellingPeriod } = await this.authorize(user, productId, planId, scheduleId);
-    if (!canEditSellingPeriod) throw new ConflictException('Save this rate plan in the five-step editor before changing its selling dates here.');
+    if (!canEditSellingPeriod) throw new ConflictException('Selling dates are read-only for this rate plan.');
 
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
@@ -99,11 +131,21 @@ export class RatePlanCalendarService {
       await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
       const link = await tx.ratePlanSchedule.findFirst({ where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
         ratePlan: { status: 'ACTIVE', variant: { productId, archivedAt: null } }, scheduleTemplate: { status: 'ACTIVE', archivedAt: null } },
-        include: { ratePlan: true, scheduleTemplate: true } });
-      if (!link) throw new ConflictException('This rate plan or schedule changed. Reload the calendar.');
+        include: calendarLink });
+      if (!link || !calendarRules(link).canEditSellingPeriod) throw new ConflictException('This rate plan or schedule changed. Reload the calendar.');
       const { scheduleTemplate: schedule, ratePlan } = link;
       if (+schedule.effectiveFrom === +from && schedule.effectiveTo?.getTime() === +until) return { saved: true };
       if (schedule.version !== dto.expectedVersion) throw new ConflictException('The schedule changed. Reload the calendar before changing selling dates.');
+      if (from > schedule.effectiveFrom || !schedule.effectiveTo || until < schedule.effectiveTo) {
+        const today = isoDate(new Intl.DateTimeFormat('sv-SE', { timeZone: schedule.timezone, dateStyle: 'short' }).format(new Date()));
+        const reserved = await tx.serviceSession.findFirst({
+          where: { scheduleTemplateId: scheduleId, archivedAt: null, OR: [{ serviceDate: { lt: from } }, { serviceDate: { gte: until } }],
+            serviceDate: { gte: schedule.effectiveFrom > today ? schedule.effectiveFrom : today, ...(schedule.effectiveTo ? { lt: schedule.effectiveTo } : {}) },
+            inventoryState: { is: { OR: [{ heldCapacity: { gt: 0 } }, { confirmedCapacity: { gt: 0 } }] } } },
+          select: { serviceDate: true },
+        });
+        if (reserved) throw new ConflictException(`Keep ${dateKey(reserved.serviceDate)} in the selling period. It has held or confirmed bookings.`);
+      }
 
       // Extend the outer price windows, preserving prices inside the period.
       for (const status of ['ACTIVE', 'DRAFT'] as const) {
@@ -149,7 +191,7 @@ export class RatePlanCalendarService {
   }
 
   async save(user: AuthUser, productId: string, planId: string, scheduleId: string, dto: SaveRatePlanCalendarDto) {
-    const { schedule, tenantId } = await this.authorize(user, productId, planId, scheduleId);
+    const { schedule, tenantId, exclusiveEnd } = await this.authorize(user, productId, planId, scheduleId);
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: schedule.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const keys = new Set<string>();
     for (const edit of dto.edits) {
@@ -171,7 +213,7 @@ export class RatePlanCalendarService {
       const dates = [...new Set(dto.edits.map(edit => edit.date))].map(isoDate);
       const current = await tx.scheduleTemplate.findUniqueOrThrow({ where: { id: scheduleId } });
       if (dates.some(date => date < current.effectiveFrom || (current.effectiveTo &&
-        ((current.sourcePayload as { operatingStart?: string } | null)?.operatingStart ? date >= current.effectiveTo : date > current.effectiveTo)))) {
+        (exclusiveEnd || (current.sourcePayload as { operatingStart?: string } | null)?.operatingStart ? date >= current.effectiveTo : date > current.effectiveTo)))) {
         throw new ConflictException('Choose dates inside the current selling period.');
       }
       const where = { scheduleTemplateId: scheduleId, serviceDate: { in: dates } };

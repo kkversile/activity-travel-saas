@@ -102,6 +102,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [savedRevisionTick, setSavedRevisionTick] = useState(0);
   const unifiedInitialStep = singleProduct ? vendorStepForField(initialStep) : initialStep;
   const [calendarFocus, setCalendarFocus] = useState<{ planId: string; date: string }>();
+  const [calendarPlanId, setCalendarPlanId] = useState<string>();
   const [ratePlanFocus, setRatePlanFocus] = useState<string>();
 
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
@@ -544,6 +545,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
             <button type="button" className="btn primary" disabled={busy || pricingBusy || dirty} onClick={() => void next()}>Skip, use normal prices every day →</button>
           </div>}
           {shows(6) && (singleProduct ? <VendorCalendarV2 key={snapshot.product?.id} productId={snapshot.product?.id} focus={calendarFocus}
+            selectedPlanId={calendarPlanId} onPlanChange={setCalendarPlanId}
             onRegisterSave={stepProps.onRegisterPricingSave} onDirtyChange={setDirty} onBusyChange={onPricingBusyChange}
             onEditPlan={async id => { if (await selectStep(3)) setRatePlanFocus(id); }}
             locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section="availability" />)}

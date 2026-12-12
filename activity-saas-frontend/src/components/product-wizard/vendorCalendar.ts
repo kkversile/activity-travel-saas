@@ -10,7 +10,7 @@ export type Session = {
 export type Version = { effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
   travellerPrices: { travellerType: string; amount: string }[] };
 export type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[]; effectiveFrom?: string; effectiveTo?: string | null;
-  capacityUnit?: 'PERSON' | 'BOOKING' | 'UNIT'; scheduleVersion?: number; canEditSellingPeriod?: boolean };
+  capacityUnit?: 'PERSON' | 'BOOKING' | 'UNIT'; scheduleVersion?: number; canEditSellingPeriod?: boolean; exclusiveEnd?: boolean };
 export type Draft = { prices?: Record<string, string>; capacity?: string; open?: boolean; percent?: number };
 export type Edit = { date: string; slot?: string; prices?: Record<string, string>; pricePatch?: Record<string, string | null>; capacity?: number | null; closed?: boolean };
 
