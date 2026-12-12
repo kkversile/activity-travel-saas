@@ -49,6 +49,7 @@ export class ImpersonationService {
       impersonatorId: actor.sub,
       impersonatorEmail: actor.email,
       impersonatorStaffFactorVersion: actor.staffFactorVersion,
+      ...(actor.demoStaff ? { demoStaff: true } : {}),
     }, { expiresIn: SESSION_TTL_SECONDS });
 
     return {
