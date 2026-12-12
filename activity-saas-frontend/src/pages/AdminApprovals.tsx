@@ -24,7 +24,6 @@ type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PROD
 export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: { hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean; onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements') => void }) {
   const [rows, setRows] = useState<Approval[]>([]);
   const [type, setType] = useState(() => new URLSearchParams(window.location.search).get('type') || '');
-  const [availableTypes, setAvailableTypes] = useState<string[] | null>(null);
   const [queueView, setQueueView] = useState('ALL');
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
@@ -49,16 +48,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   useEffect(() => {
     void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
   }, []);
-  useEffect(() => {
-    let active = true;
-    api.request<string[]>('/admin/work-queue/types').then(keys => {
-      if (!active || !Array.isArray(keys)) return;
-      setAvailableTypes(keys);
-      setType(current => keys.includes(current) ? current : '');
-    }).catch(() => { /* Existing queue rows still provide usable filters. */ });
-    return () => { active = false; };
-  }, []);
-  const types = availableTypes ?? Array.from(new Set(rows.map(row => row.type)));
+  const types = Array.from(new Set([...rows.map(row => row.type), ...(type ? [type] : [])]));
   function matchesQueue(row: Approval) {
     if (type && row.type !== type) return false;
     if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';

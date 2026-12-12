@@ -16,7 +16,6 @@ function mockRequests(loadReview = async () => detail) {
   let decided = false;
   return vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
     if (path === '/admin/work-queue') return (decided ? [other] : [product, other]) as never;
-    if (path === '/admin/work-queue/types') return ['PRODUCT', 'VENDOR'] as never;
     if (path === '/admin/work-queue/staff' || path === '/admin/special-terms') return [] as never;
     if (path === reviewPath) return await loadReview() as never;
     if (path === reviewPath + '/decision' && options?.method === 'POST') {
@@ -82,14 +81,14 @@ describe('Admin work queue', () => {
     expect(request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
   });
 
-  it('keeps an authorized empty work type visible and omits unavailable types', async () => {
+  it('derives work type tabs from the visible queue, as in the HTML reference', async () => {
     mockRequests();
     render(<AdminApprovals onNavigate={vi.fn()} />);
     const group = within(await screen.findByRole('group', { name: 'Filter work queue' }));
-    fireEvent.click(await group.findByRole('button', { name: 'Vendor' }));
-    expect(await screen.findByText('No work items match this filter.')).toBeVisible();
+    expect(await group.findByRole('button', { name: 'Product QC' })).toBeVisible();
+    expect(group.queryByRole('button', { name: 'Vendor' })).toBeNull();
     expect(group.queryByRole('button', { name: 'Payout' })).toBeNull();
-    fireEvent.click(group.getByRole('button', { name: 'All' }));
+    fireEvent.click(group.getByRole('button', { name: 'Product QC' }));
     expect(await screen.findByRole('row', { name: new RegExp(product.title) })).toBeVisible();
   });
 });
