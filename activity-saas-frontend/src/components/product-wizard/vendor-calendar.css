@@ -25,7 +25,7 @@
   display: grid; min-width: 0; gap: .25rem; margin: 0;
 }
 .calendar-period :is(input, span, button) { font-size: .92rem; min-width: 0; }
-.calendar-period input { box-sizing: border-box; width: 100%; }
+.calendar-period input { box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 10px; }
 .calendar-period .link-button, .calendar-changes .link-button {
   justify-self: start; color: var(--voya-primary); font-weight: 600; padding: 0;
 }

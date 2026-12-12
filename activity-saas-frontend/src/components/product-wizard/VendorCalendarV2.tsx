@@ -14,6 +14,8 @@ import './vendor-calendar.css';
 type CalendarProps = {
   productId?: string; locked: boolean; focus?: { planId: string; date: string }; standalone?: boolean;
   onEditPlan?: (variantId?: string) => void;
+  selectedPlanId?: string;
+  onPlanChange?: (planId: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean, saved: boolean) => void;
   onRegisterSave?: (save: (() => Promise<boolean>) | null) => void;
@@ -46,7 +48,11 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
   const pendingFocus = useRef(initialDate);
   const version = plan.versions?.find(item => item.status === 'DRAFT') ?? plan.versions?.find(item => item.status === 'ACTIVE');
   const periodFrom = calendar?.effectiveFrom ? dateOnly(calendar.effectiveFrom) : '';
-  const periodTo = calendar?.effectiveTo ? inclusiveEnd(calendar.effectiveTo) : '';
+  const periodTo = calendar?.effectiveTo
+    ? (calendar.exclusiveEnd === false ? dateOnly(calendar.effectiveTo) : inclusiveEnd(calendar.effectiveTo)) : '';
+  const from = selling?.from ?? periodFrom;
+  const through = selling?.through ?? periodTo;
+  const outsidePeriod = (date: string) => Boolean((from && date < from) || (through && date > through));
   const blackouts = (schedule.exceptions?.map(row => dateOnly(row.serviceDate)) ?? version?.sourcePayload?.availabilityBlackouts ?? [])
     .filter(date => (!periodFrom || date >= periodFrom) && (!periodTo || date <= periodTo));
   const validDays = calendar?.operatingDays ?? schedule.operatingDays ?? [];
@@ -83,7 +89,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
   const basisFor = (date: string) => versionFor(date)?.pricingUnit ?? version?.pricingUnit;
   const firstBasis = basisFor(dates[0]);
   const selectedBasis = dates.every(date => basisFor(date) === firstBasis) ? firstBasis : undefined;
-  const capacityName = calendar?.capacityUnit === 'UNIT' ? 'unit' : calendar?.capacityUnit === 'BOOKING' ? 'group' : 'spot';
+  const capacityName = calendar?.capacityUnit === 'UNIT' || calendar?.capacityUnit === 'BOOKING' ? 'unit' : 'spot';
   const capacityLabel = capacityName[0].toUpperCase() + capacityName.slice(1) + 's';
   const capacityText = (count: number) => `${count} ${capacityName}${count === 1 ? '' : 's'}`;
   const baseFor = (date: string): Record<string, string> => {
@@ -101,7 +107,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
   const ticketNames = [...new Set([...days.keys()].map(date => mainTicket(date) && ticketTitle(mainTicket(date), basisFor(date))).filter(Boolean))];
   const slots = dates.length ? rowsFor(dates[0]).filter(row => dates.every(date => rowsFor(date).some(slot => slot.sessionKey === row.sessionKey))) : [];
   const ticketKeys = dates.length ? Object.keys(baseFor(dates[0])).filter(key => dates.every(date => key in baseFor(date))) : [];
-  const openDates = [...days.keys()].filter(date => date >= today && days.get(date)?.some(row => row.status === 'OPEN'));
+  const openDates = [...days.keys()].filter(date => date >= today && !outsidePeriod(date) && days.get(date)?.some(row => row.status === 'OPEN'));
   const weekends = openDates.filter(date => [0, 6].includes(new Date(date + 'T00:00:00Z').getUTCDay()));
   const slotRows = (key: string) => dates.map(date => rowsFor(date).find(row => row.sessionKey === key)!);
   const edits = dates.flatMap(date => slots.flatMap(({ sessionKey: slot }) => {
@@ -228,7 +234,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
   const canEditPeriod = calendar?.canEditSellingPeriod && calendar.scheduleVersion != null && periodFrom && periodTo && !standalone;
   function dayButton(index: number) {
     const date = iso(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), index + 1)));
-    const rows = days.get(date) ?? [];
+    const rows = outsidePeriod(date) ? [] : days.get(date) ?? [];
     const open = rows.filter(row => row.status === 'OPEN');
     const selected = dates.includes(date);
     const ticket = mainTicket(date);
@@ -239,7 +245,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
     const base = Number(baseFor(date)[ticket]);
     const changed = changedDates.includes(date);
     const state = past ? 'past' : !open.length ? 'closed' : max != null && max > base ? 'peak' : min != null && min < base ? 'low' : 'normal';
-    const info = past ? 'Past' : open.length ? capacityText(open.reduce((sum, row) => sum + remaining(row), 0))
+    const info = past ? 'Past' : outsidePeriod(date) ? 'Closed' : open.length ? capacityText(open.reduce((sum, row) => sum + remaining(row), 0))
       : blackouts.includes(date) || rows.some(row => row.status === 'BLACKOUT') ? 'Blackout' : 'Closed';
     const price = !past && min != null ? rupees.format(min) + (max !== min ? '+' : '') : '';
     const accessible = [dayName(date), info, price && ticketTitle(ticket, basisFor(date)) + ' ' + price,
@@ -275,10 +281,11 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
     {calendar && <>
       <div className="calendar-period">
         {canEditPeriod ? <>
-          <Field label="Selling from" error={validation.error('from')}><input type="date" value={selling?.from ?? periodFrom} disabled={locked || saving || !!edits.length}
-            onChange={event => updateSelling(event.target.value, selling?.through ?? periodTo)} /></Field>
-          <Field label="Selling until" error={validation.error('through')}><input type="date" value={selling?.through ?? periodTo} disabled={locked || saving || !!edits.length}
-            onChange={event => updateSelling(selling?.from ?? periodFrom, event.target.value)} /></Field>
+          <Field label="Selling from" error={validation.error('from')}><input type="date" value={from} disabled={locked || saving || !!edits.length}
+            onChange={event => updateSelling(event.target.value, through)} /></Field>
+          <Field label="Selling until" error={validation.error('through')}><input type="date" value={through} min={from || undefined}
+            max={from ? sellingAnniversary(from) : undefined} disabled={locked || saving || !!edits.length}
+            onChange={event => updateSelling(from, event.target.value)} /></Field>
         </> : <>
           <div><strong>Selling from</strong><span>{periodFrom ? dateLabel(periodFrom) : 'See rate plan'}</span></div>
           <div><strong>Selling until</strong><span>{periodTo ? dateLabel(periodTo) : 'No end date'}</span></div>
@@ -349,7 +356,8 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
                 const allOpen = selected.every(s => s.status === 'OPEN');
                 const mixed = !allOpen && selected.some(s => s.status === 'OPEN');
                 const protectedSlot = selected.some(s => s.status === 'BLACKOUT') || closedDays.length > 0;
-                return <tr key={key}><th scope="row">{label}{isDay && openingHours && <small>{openingHours}</small>}
+                return <tr key={key}><th scope="row">{isDay ? <><b>Day</b><small>{openingHours || 'Hours not set'}</small></>
+                  : slot.localStartTime && slot.localEndTime ? <><b>{slot.localStartTime}</b><small>→ {slot.localEndTime}</small></> : label}
                   {dates.length === 1 && <small>{capacityText(remaining(slot))} left{slot.status === 'BLACKOUT' ? ' · Blackout' : ''}</small>}</th>
                   {ticketKeys.map(ticket => {
                     const values = dates.map(date => priceForInput(row, ticket, baseFor(date)[ticket]) ?? pricesFor(date, key)[ticket]);
@@ -415,7 +423,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
 export default function VendorCalendarV2(props: CalendarProps) {
   const { productId, focus, standalone, onEditPlan } = props;
   const [options, setOptions] = useState<PriceOptions['options']>();
-  const [offerId, setOfferId] = useState(focus?.planId || '');
+  const [offerId, setOfferId] = useState(focus?.planId || props.selectedPlanId || '');
   const [error, setError] = useState('');
   useEffect(() => {
     if (!productId) return;
@@ -435,5 +443,5 @@ export default function VendorCalendarV2(props: CalendarProps) {
     {onEditPlan && <button type="button" className="link-button" onClick={() => onEditPlan()}>Change in rate plan</button>}
   </>}</div>;
   return <CalendarGrid key={plan.id + schedule.id} {...props} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`}
-    plans={plans} plan={plan} schedule={schedule} onPlan={setOfferId} />;
+    plans={plans} plan={plan} schedule={schedule} onPlan={id => { setOfferId(id); props.onPlanChange?.(id); }} />;
 }

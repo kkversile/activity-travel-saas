@@ -172,6 +172,40 @@ it('keeps a pending price if the vendor cancels switching plans and offers a non
   expect(writes[0].body).toEqual({ edits: [{ date: '2027-01-02', closed: false }] });
 });
 
+it('previews the selling window, restores the calendar on cancel and ignores out-of-period sessions', async () => {
+  const { writes } = setup({ effectiveTo: '2027-01-04', exclusiveEnd: true });
+  render(<VendorCalendarV2 productId="qa" locked={false} />);
+  await loaded();
+  expect(screen.getByLabelText('Selling until')).toHaveValue('2027-01-03');
+  expect(button(/^Mon, 4 Jan, 2027/)).toBeDisabled();
+  expect(button(/^Mon, 4 Jan, 2027/)).toHaveTextContent('Closed');
+  change('Selling until', '2027-01-02');
+  expect(button(/^Sun, 3 Jan, 2027/)).toHaveTextContent('Closed');
+  click('Cancel');
+  expect(button(/^Sun, 3 Jan, 2027/)).toHaveTextContent('₹850');
+  click('All open days');
+  expect(screen.getByText('2 dates selected')).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
+it('shows slot start, end and unit capacity and restores the chosen plan', async () => {
+  setup({ capacityUnit: 'BOOKING', sessions: [{ ...session('2027-01-02', 'OPEN', 'slot1'), localStartTime: '09:30', localEndTime: '10:15' }] }, 2);
+  const onPlanChange = vi.fn();
+  const props = { productId: 'qa', locked: false, onPlanChange };
+  const first = render(<VendorCalendarV2 {...props} />);
+  await loaded();
+  click('Tour B');
+  expect(onPlanChange).toHaveBeenCalledWith('B');
+  first.unmount();
+  render(<VendorCalendarV2 {...props} selectedPlanId="B" />);
+  await loaded();
+  expect(button('Tour B')).toHaveAttribute('aria-pressed', 'true');
+  click(sat);
+  expect(screen.getByText('09:30')).toBeVisible();
+  expect(screen.getByText('→ 10:15')).toBeVisible();
+  expect(screen.getByLabelText('Units · 09:30–10:15')).toHaveValue(12);
+});
+
 it('keeps the standalone selector and read-only permissions', async () => {
   const { writes } = setup();
   render(<VendorCalendarV2 productId="qa" standalone locked />);
