@@ -15,6 +15,42 @@ function service() {
 }
 
 describe('catalogue hierarchy and revision state machine', () => {
+  describe('draft itinerary', () => {
+    function draft() {
+      const s = service();
+      s.prisma.productRevision.findFirst.mockResolvedValue(revision);
+      s.tx.productRevision.findUnique.mockResolvedValue(revision);
+      s.tx.productRevision.update.mockResolvedValue(revision);
+      return s;
+    }
+    const stop = { stopName: ' Gallery ', stayDurationMinutes: 30, stopType: 'photo', travelTimeToNextMinutes: 0, ticketPolicy: 'Included', replacementStop: 'Courtyard' };
+    it('replaces the ordered stops and both flags in the revision update', async () => {
+      const s = draft();
+      await s.service.updateRevision(vendor, 'r1', { followItinerary: false, sourcePayload: { prototype: { included: 'Admission' } },
+        itineraryStops: [stop, { stopName: 'Garden', stayDurationMinutes: 45 }] });
+      expect(s.tx.productRevision.update.mock.calls[0][0]).toMatchObject({
+        where: { id: 'r1' }, data: { followItinerary: true, sourcePayload: { prototype: { followItinerary: true, included: 'Admission' } },
+          itineraryStops: { deleteMany: {}, create: [{ ...stop, sequence: 1, stopName: 'Gallery' }, { sequence: 2, stopName: 'Garden', stayDurationMinutes: 45 }] } },
+      });
+    });
+    it('only clears stops when explicitly requested', async () => {
+      const s = draft();
+      await s.service.updateRevision(vendor, 'r1', { description: 'New description' });
+      expect(s.tx.productRevision.update.mock.calls[0][0].data).not.toHaveProperty('itineraryStops');
+      await s.service.updateRevision(vendor, 'r1', { itineraryStops: [] });
+      expect(s.tx.productRevision.update.mock.calls[1][0].data).toMatchObject({
+        followItinerary: false,
+        itineraryStops: { deleteMany: {} }, sourcePayload: { prototype: { followItinerary: false } },
+      });
+    });
+    it('rejects incomplete or invalid stops before any update', async () => {
+      const s = draft();
+      for (const itineraryStops of [[stop], [stop, { ...stop, stopName: ' ' }], [stop, { ...stop, stayDurationMinutes: 0 }]]) {
+        await expect(s.service.updateRevision(vendor, 'r1', { itineraryStops })).rejects.toMatchObject({ status: 400 });
+      }
+      expect(s.tx.productRevision.update).not.toHaveBeenCalled();
+    });
+  });
   it('does not seed default booking questions when the revision only has archived questions', async () => {
     const s = service();
     s.tx.productRevision.findFirst.mockResolvedValue(revision);

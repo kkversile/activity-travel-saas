@@ -72,7 +72,18 @@ export class ProductRevisionDto {
   @IsOptional() @ValidateNested() @Type(() => ProductFulfilmentPolicyDto) fulfilmentPolicy?: ProductFulfilmentPolicyDto;
 }
 
+export class RevisionItineraryStopDto {
+  @IsString() @Matches(/\S/) stopName!: string;
+  @IsInt() @Min(1) @Max(2147483647) stayDurationMinutes!: number;
+  @IsOptional() @IsString() stopType?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(2147483647) travelTimeToNextMinutes?: number;
+  @IsOptional() @IsString() ticketPolicy?: string;
+  @IsOptional() @IsString() replacementStop?: string;
+}
+
 export class UpdateProductRevisionDto extends PartialType(ProductRevisionDto) {
+  @ValidateIf((_, value) => value !== undefined) @IsArray() @ValidateNested({ each: true }) @Type(() => RevisionItineraryStopDto)
+  itineraryStops?: RevisionItineraryStopDto[];
   @IsOptional() @ValidateNested() @Type(() => ProductFulfilmentPolicyDto) fulfilmentPolicy?: ProductFulfilmentPolicyDto;
 }
 

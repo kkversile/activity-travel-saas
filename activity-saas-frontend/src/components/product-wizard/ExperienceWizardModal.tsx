@@ -1,3 +1,4 @@
+import { itineraryErrors, itineraryPayload } from './vendorItinerary';
 import { defaultVendorGuestQuestions, normalizeVendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { normaliseGuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
 import { titleIssue, summaryIssue, validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
@@ -272,7 +273,11 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }
   async function saveDraft(meetingPoint?: MeetingPointPin): Promise<boolean | string> {
     if (saveInFlightRef.current) return saveInFlightRef.current;
-    const draftForm = meetingPoint ? { ...form, ...meetingPoint, meetingPinConfirmed: true } : form;
+    const itinerary = singleProduct && activeStep === 2 ? form.itinerary : undefined;
+    const syncStops = itinerary && (itinerary.changed ||
+      (revision?.itineraryStops !== undefined && Boolean(itinerary.stops.length) !== form.followItinerary));
+    const draftForm = meetingPoint ? { ...form, ...meetingPoint, meetingPinConfirmed: true }
+      : syncStops ? { ...form, followItinerary: itinerary.stops.length > 0 } : form;
     const operation = (async () => {
       if (locked) return false;
       if (meetingPoint) {
@@ -283,6 +288,10 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         setActiveStep(1);
         if (singleProduct) validateSection(1);
         else setError('Add a product name, product type, and sub-type before saving the draft.');
+        return false;
+      }
+      if (itinerary && !validation.check(Object.keys(itineraryErrors(itinerary)))) {
+        setError(''); setNotice('');
         return false;
       }
       if (singleProduct && activeStep === 3 && !validation.check(Object.keys(addOnErrors))) {
@@ -299,8 +308,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           // second blank draft even though the original draft was persisted.
           if (fullPage && created.id) window.history.replaceState({}, '', vendorProductEditPath(created.id, undefined, api.activeOutletId));
           await reload(created.id); onChanged(); if (!pricingBusyRef.current) setNotice('Draft saved successfully.'); return created.id;
-        } else if (revision?.status === 'DRAFT' && (meetingPoint || dirty || needsVendorEditorUpdate || !revision.meetingModel || (!revision.terms?.length && Boolean(draftForm.terms.trim())) || (!revision.howToRedeem?.length && Boolean(draftForm.howToRedeem.trim())))) {
-          const payload = revisionPayload(draftForm);
+        } else if (revision?.status === 'DRAFT' && (meetingPoint || syncStops || dirty || needsVendorEditorUpdate || !revision.meetingModel || (!revision.terms?.length && Boolean(draftForm.terms.trim())) || (!revision.howToRedeem?.length && Boolean(draftForm.howToRedeem.trim())))) {
+          const payload = { ...revisionPayload(draftForm), ...(syncStops ? { itineraryStops: itineraryPayload(itinerary) } : {}) };
           const updated = await api.request<ProductRevision>(`/product-revisions/${revision.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
           if (draftForm.address.trim() || draftForm.lat || draftForm.lon || draftForm.meetingPoint.trim()
             || (singleProduct && (revision.address || revision.lat != null || revision.lon != null))) {
@@ -312,6 +321,14 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           if (needsVendorEditorUpdate && updated?.sourcePayload) {
             setSnapshot(current => current.revision?.id === revision.id
               ? { ...current, revision: { ...current.revision, sourcePayload: updated.sourcePayload } }
+              : current);
+          }
+          if (syncStops) {
+            setForm(current => current.itinerary === itinerary
+              ? { ...current, followItinerary: draftForm.followItinerary, itinerary: { ...itinerary, changed: false, detached: undefined } }
+              : current);
+            setSnapshot(current => current.revision?.id === revision.id
+              ? { ...current, revision: { ...current.revision, followItinerary: draftForm.followItinerary, itineraryStops: payload.itineraryStops } }
               : current);
           }
           if (meetingPoint) setForm(current => ({ ...current, meetingPinConfirmed: true }));
@@ -375,6 +392,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       if (!form.cityName) errors.cityName = 'Choose a destination city.';
     }
     if (step === 2) {
+      if (singleProduct) Object.assign(errors, itineraryErrors(form.itinerary));
       try { normaliseGuestEligibility(form.guestEligibility); }
       catch (error) { errors.guestEligibility = (error as Error).message; }
       if (singleProduct && form.overnight?.nights && (!/^\d+$/.test(form.overnight.nights) || Number(form.overnight.nights) > 30)) errors.overnight = 'Enter between 0 and 30 nights.';
@@ -498,7 +516,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
             ? <h2 className="experience-step-title">{stepGuidance[activeStep - 1][0]}</h2>
             : <b>{stepGuidance[activeStep - 1][0]}</b>}<p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>
           {shows(1) && <BasicInfoStep {...stepProps} locked={stepProps.locked || busy} onSaveMeetingPoint={saveMeetingPoint} />}
-          {shows(2) ? <ExperienceStep {...stepProps}>{photosStep}</ExperienceStep> : photosStep}
+          {shows(2) ? <ExperienceStep {...stepProps} locked={stepProps.locked || busy}>{photosStep}</ExperienceStep> : photosStep}
           {shows(4) && !singleProduct && <OptionsStep {...stepProps} />}
           {shows(5) && (singleProduct ? <VendorRatePlanV2 key={revision?.id} {...stepProps} onRefresh={() => refresh(true)} onReviewCalendarConflict={focus => { setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
           {singleProduct && shows(5) && <ProductAddOnsEditor fieldErrors={fieldErrors} value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked || pricingBusy} />}

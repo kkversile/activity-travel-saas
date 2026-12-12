@@ -1457,6 +1457,7 @@ export class CatalogueService {
       include: {
         currentRevision: {
           include: {
+            itineraryStops: { orderBy: { sequence: "asc" } },
             media: { where: { archivedAt: null }, orderBy: { rank: "asc" } },
             bookingQuestions: {
               where: { archivedAt: null },
@@ -1468,6 +1469,7 @@ export class CatalogueService {
         revisions: {
           orderBy: { versionNumber: "desc" },
           include: {
+            itineraryStops: { orderBy: { sequence: "asc" } },
             media: { where: { archivedAt: null }, orderBy: { rank: "asc" } },
             bookingQuestions: {
               where: { archivedAt: null },
@@ -3609,7 +3611,26 @@ export class CatalogueService {
       if (!current) throw new NotFoundException("Product revision not found");
       this.assertMutableRevision(current);
       dto = await this.normalizeEntry(dto, current);
-      const updateData = this.data(dto) as Prisma.ProductRevisionUpdateInput;
+      const { itineraryStops, ...fields } = dto;
+      const updateData = this.data(fields) as Prisma.ProductRevisionUpdateInput;
+      // Omission preserves existing rows. An explicitly empty itinerary clears them.
+      if (itineraryStops !== undefined) {
+        if (!Array.isArray(itineraryStops) || itineraryStops.length === 1) {
+          throw new BadRequestException('Add at least two itinerary stops or leave the itinerary empty.');
+        }
+        const stops = itineraryStops.map((stop, index) => {
+          if (!stop.stopName?.trim() || !Number.isInteger(stop.stayDurationMinutes) || stop.stayDurationMinutes < 1) {
+            throw new BadRequestException(`Stop ${index + 1} needs a name and a positive duration in minutes.`);
+          }
+          return {
+            sequence: index + 1, stopName: stop.stopName.trim(), stayDurationMinutes: stop.stayDurationMinutes,
+            stopType: stop.stopType?.trim() || 'guided', travelTimeToNextMinutes: stop.travelTimeToNextMinutes ?? null,
+            ticketPolicy: stop.ticketPolicy?.trim() || null, replacementStop: stop.replacementStop?.trim() || null,
+          };
+        });
+        updateData.followItinerary = stops.length > 0;
+        updateData.itineraryStops = { deleteMany: {}, ...(stops.length ? { create: stops } : {}) };
+      }
       if (user.role === UserRole.VENDOR && dto.sourcePayload !== undefined) {
         const currentPayload = current.sourcePayload && typeof current.sourcePayload === "object" && !Array.isArray(current.sourcePayload)
           ? current.sourcePayload as Record<string, unknown>
@@ -3626,6 +3647,11 @@ export class CatalogueService {
         if (currentPayload.singleProductSpec === true)
           submittedPayload.singleProductSpec = true;
         updateData.sourcePayload = submittedPayload as Prisma.InputJsonValue;
+      }
+      if (itineraryStops !== undefined) {
+        const payload = (updateData.sourcePayload ?? current.sourcePayload ?? {}) as Record<string, unknown>;
+        const prototype = (payload.prototype ?? {}) as Record<string, unknown>;
+        updateData.sourcePayload = { ...payload, prototype: { ...prototype, followItinerary: itineraryStops.length > 0 } } as Prisma.InputJsonObject;
       }
       const adminActor = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
       const changedFields = Object.keys(dto).filter((field) => field !== "sourcePayload").filter((field) => {

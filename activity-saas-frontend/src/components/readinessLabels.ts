@@ -12,7 +12,7 @@ const readinessReasonLabels: Record<string, string> = {
   INCLUDED_MISSING: 'What is included is missing',
   NOT_INCLUDED_MISSING: 'What is not included is missing',
   END_POINT_MISSING: 'End point is missing',
-  ITINERARY_STOPS_MISSING: 'Add itinerary stops or choose single-location activity',
+  ITINERARY_STOPS_MISSING: 'Enter at least two stops or leave the itinerary blank for a single location',
   ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name',
   EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'External image quality needs verification; upload a validated image',
   SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured',
