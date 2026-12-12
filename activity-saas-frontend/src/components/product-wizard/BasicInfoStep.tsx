@@ -43,6 +43,11 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
     const next = guideLanguages.includes(language) ? guideLanguages.filter((value) => value !== language) : [...guideLanguages, language];
     set('guideLanguages', next.join(', '));
   }
+  function languageButton(language: string) {
+    const selected = guideLanguages.includes(language);
+    return <button key={language} type="button" className={`product-tag ${selected ? 'selected' : ''}`}
+      aria-pressed={selected} disabled={locked} onClick={() => toggleGuideLanguage(language)}>{language}</button>;
+  }
   function toggleChannel(channel: string) {
     set('channels', form.channels.includes(channel) ? form.channels.filter((value) => value !== channel) : [...form.channels, channel]);
   }
@@ -86,7 +91,25 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
         ? <ActivityLocationFields form={form} locked={locked} onChange={set} onSaveMeetingPoint={onSaveMeetingPoint} catalogue={catalogue} fieldErrors={fieldErrors} />
         : <DestinationPicker form={form} locked={locked} onChange={set} fieldErrors={fieldErrors} catalogue={catalogue} />}
       {!singleProduct && <Field label="Duration *" hint="Enter a positive duration for Minutes, Hours or Days, or choose Flexible."><div className="inline-fields"><FieldFeedback error={fieldErrors?.durationValue}><input aria-label="Duration value" type="number" min="0.01" step="any" value={form.durationUnit === 'FLEXIBLE' ? '' : form.durationValue} onChange={(e) => set('durationValue', e.target.value)} disabled={locked || form.durationUnit === 'FLEXIBLE'} placeholder={form.durationUnit === 'FLEXIBLE' ? 'Not needed' : 'Duration'} /></FieldFeedback><FieldFeedback error={fieldErrors?.durationUnit}><select aria-label="Duration unit" value={form.durationUnit} onChange={(e) => { set('durationUnit', e.target.value as typeof form.durationUnit); if(e.target.value === 'FLEXIBLE') set('durationValue', ''); }} disabled={locked}><option value="">Select</option><option value="MINUTES">Minutes</option><option value="HOURS">Hours</option><option value="DAYS">Days</option><option value="FLEXIBLE">Flexible</option></select></FieldFeedback></div></Field>}
-      <div className="form-full"><Field label="Guide"><div className="prototype-segmented-control" role="group" aria-label="Guide availability"><button type="button" className={form.guideIncluded === 'WITH_GUIDE' ? 'selected' : ''} onClick={() => set('guideIncluded', 'WITH_GUIDE')} disabled={locked}>With guide</button><button type="button" className={form.guideIncluded === 'WITHOUT_GUIDE' ? 'selected' : ''} onClick={() => set('guideIncluded', 'WITHOUT_GUIDE')} disabled={locked}>Without guide</button></div>{(editorV2 || form.guideIncluded !== 'WITHOUT_GUIDE') && <div className="guide-language-picker"><span className="experience-help">{editorV2 ? 'Languages your staff or guide speak' : 'Guide languages (select all that apply)'}</span><div className="product-tags">{guideLanguageOptions.map((language) => <button type="button" className={`product-tag ${guideLanguages.includes(language) ? 'selected' : ''}`} key={language} onClick={() => toggleGuideLanguage(language)} aria-pressed={guideLanguages.includes(language)} disabled={locked}>{language}</button>)}</div>{editorV2 && <details className="advanced-details"><summary>More languages</summary><div className="product-tags">{['French', 'German', 'Spanish', 'Japanese'].map(language => <button type="button" key={language} className={'product-tag ' + (guideLanguages.includes(language) ? 'selected' : '')} aria-pressed={guideLanguages.includes(language)} onClick={() => toggleGuideLanguage(language)} disabled={locked}>{language}</button>)}</div></details>}</div>}</Field></div>
+      <div className="form-full">
+        {adminContext ? <Field label="Guide">
+          <div className="prototype-segmented-control" role="group" aria-label="Guide availability">
+            <button type="button" className={form.guideIncluded === 'WITH_GUIDE' ? 'selected' : ''} onClick={() => set('guideIncluded', 'WITH_GUIDE')} disabled={locked}>With guide</button>
+            <button type="button" className={form.guideIncluded === 'WITHOUT_GUIDE' ? 'selected' : ''} onClick={() => set('guideIncluded', 'WITHOUT_GUIDE')} disabled={locked}>Without guide</button>
+          </div>
+          {form.guideIncluded !== 'WITHOUT_GUIDE' && <div className="guide-language-picker">
+            <span className="experience-help">Guide languages (select all that apply)</span>
+            <div className="product-tags">{guideLanguageOptions.map(languageButton)}</div>
+          </div>}
+        </Field> : <fieldset className="field vendor-languages">
+          <legend>Languages your staff or guide speak</legend>
+          <div className="product-tags">{guideLanguageOptions.map(languageButton)}</div>
+          <details className="advanced-details">
+            <summary>More languages</summary>
+            <div className="product-tags">{['French', 'German', 'Spanish', 'Japanese'].map(languageButton)}</div>
+          </details>
+        </fieldset>}
+      </div>
       {!editorV2 && <details className="advanced-details form-full" open>
         <summary>Listing settings &amp; location</summary>
         <div className="experience-advanced-content">
