@@ -90,6 +90,7 @@ export default function AdminAgents({ canImpersonate = false, canManage = false 
   const activeCount = agents.filter(agent => agentStatus(agent) === 'Active').length;
   const month = new Intl.DateTimeFormat('en-IN', { year: 'numeric', month: '2-digit', timeZone: 'Asia/Kolkata' });
   const currentMonth = month.format(new Date());
+  const hasUndatedApproval = agents.some(agent => agentStatus(agent) === 'Active' && !agent.agentProfile?.reviewedAt);
   const approvedThisMonth = agents.filter(agent => agentStatus(agent) === 'Active' && agent.agentProfile?.reviewedAt
     && month.format(new Date(agent.agentProfile.reviewedAt)) === currentMonth).length;
   const wallet = agents.reduce((sum, agent) => sum + Number(agent.agentCommercialProfile?.walletBalance ?? 0), 0);
@@ -108,21 +109,21 @@ export default function AdminAgents({ canImpersonate = false, canManage = false 
       <div>{canManage && <button className="btn primary" onClick={() => setInviting(true)}>+ Invite agent</button>}</div></div>
     {inviting && <AgentInvitation onClose={created => { setInviting(false); if (created) { setTab('Application'); void load(); } }} />}
     <div className="agent-metrics">
-      <div className="kpi-card"><span>Active agents</span><strong>{activeCount}</strong><small>{approvedThisMonth} approved this month</small></div>
+      <div className="kpi-card"><span>Active agents</span><strong>{activeCount}</strong>{(!hasUndatedApproval || approvedThisMonth > 0) && <small>{hasUndatedApproval ? 'At least ' : ''}{approvedThisMonth} approved this month</small>}</div>
       <div className="kpi-card"><span>Agent GMV · 30 d</span><strong>{salesTotal(agents)}</strong></div>
       <div className="kpi-card"><span>Wallet balances</span><strong>{money(wallet)}</strong></div>
       <div className="kpi-card"><span>Credit overdue</span><strong>{creditAccounts ? 'Unknown' : money(0)}</strong>
         {creditAccounts > 0 && <small>Repayment due dates unavailable for {creditAccounts} {creditAccounts === 1 ? 'agency' : 'agencies'} with outstanding credit.</small>}</div>
     </div>
-    <div className="admin-tabs" aria-label="Agency status">{(['Active', 'Application', 'All'] as const).map(key =>
+    <div className="agent-list-tools"><div className="admin-tabs" aria-label="Agency status">{(['Active', 'Application', 'All'] as const).map(key =>
       <button key={key} aria-pressed={key === tab} className={key === tab ? 'active' : ''} onClick={() => setTab(key)}>{key === 'Application' ? 'Applications' : key}</button>)}</div>
-    <label className="agent-search"><input aria-label="Search travel agents" placeholder="Search by agency, city, public code or email" value={q} onChange={event => setQ(event.target.value)} /></label>
+    <label className="agent-search"><input aria-label="Search travel agents" placeholder="Search by agency, city, public code or email" value={q} onChange={event => setQ(event.target.value)} /></label></div>
     <Panel><div className="table-wrap"><table><thead><tr><th>Agency</th><th>Tier</th><th>Commission</th><th>Wallet</th><th>Credit used</th><th>GMV · 30 d</th><th>Status</th></tr></thead>
       <tbody>{filteredAgents.map(agent => {
         const profile = agent.agentCommercialProfile;
         return <tr key={agent.id}><td><button className="agent-link" onClick={() => openAgent(agent)}>{agent.agentProfile?.legalBusinessName || agent.name}</button>
           <small>{[agent.publicCode, agent.agentProfile?.operatingCity].filter(Boolean).join(' · ')}</small></td>
-          <td>{profile?.tier || 'Silver'}</td><td>{Number(profile?.commissionPercent ?? 0)}%</td><td>{money(profile?.walletBalance)}</td>
+          <td>{profile?.tier || 'Unassigned'}</td><td>{profile ? `${Number(profile.commissionPercent)}%` : '—'}</td><td>{money(profile?.walletBalance)}</td>
           <td>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditOutstanding)} / ${money(profile?.creditLimit)}` : '—'}</td>
           <td>{salesTotal([agent])}</td><td><Badge value={agentStatus(agent)} /></td></tr>;
       })}</tbody></table>{!filteredAgents.length && <div className="empty">No travel agents match these filters.</div>}</div></Panel>

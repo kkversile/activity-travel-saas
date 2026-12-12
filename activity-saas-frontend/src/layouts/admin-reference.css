@@ -193,3 +193,13 @@ html[data-default-midnight] .admin-shell {
 .agent-entry b { white-space: nowrap; }
 .agent-detail summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
 @media(max-width:780px) { .agent-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+.admin-travel-agents .agent-list-tools { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; margin-block: 12px; }
+.admin-travel-agents .agent-search { margin: 0; flex: 1 1 220px; max-width: 310px; }
+.admin-travel-agents .agent-list-tools .admin-tabs { margin: 0; }
+.admin-shell .admin-travel-agents > .panel + .panel { margin-top: 14px; }
+.admin-shell .admin-travel-agents > .panel .panel-body { padding: 0; }
+.admin-shell .admin-travel-agents .panel th, .admin-shell .admin-travel-agents .panel-head { background: white; }
+.admin-shell .admin-travel-agents .panel th, .admin-travel-agents .kpi-card > span { text-transform: none; letter-spacing: normal; }
+.admin-travel-agents .panel-body > .field, .admin-travel-agents .panel-body > .btn { margin: .75rem; }
+.admin-travel-agents .agent-metrics .kpi-card:has(strong + small):last-child { background: #fff7eb; }
