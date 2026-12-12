@@ -7,23 +7,24 @@ import { DistributionEventProjectorService } from './distribution-event.service'
 describe('Channel health', () => {
   it('attributes historical booking codes and keeps currencies separate', async () => {
     const db = {
-      distributionChannel: { findMany: jest.fn().mockResolvedValue([{ id: 'c', code: 'WEB', name: 'Website', type: 'DIRECT', active: true, contracts: [{}] }]) },
+      distributionChannel: { findMany: jest.fn().mockResolvedValue([{ id: 'c', code: 'VOYA_AGENT', name: 'Voya Travel Agent Marketplace', type: 'PARTNER_API', active: true, contracts: [{}] }]) },
       productChannelMapping: { groupBy: jest.fn().mockResolvedValue([{ channelId: 'c', _count: 2 }]) },
       distributionEvent: { groupBy: jest.fn().mockResolvedValue([]) },
       distributionTrafficMinute: { groupBy: jest.fn().mockResolvedValue([{ channelId: 'c', _sum: { calls: 7, errors: 1 } }]) },
       distributionProjectionFailure: { findMany: jest.fn().mockResolvedValue([{ channelId: 'c', errorCode: 'PROJECTION_FAILED' }]) },
       booking: { groupBy: jest.fn().mockResolvedValue([
-        { distributionChannelId: null, channel: 'WEB', currency: 'INR', _sum: { amount: new Prisma.Decimal('112.25') } },
+        { distributionChannelId: null, channel: 'VOYA_AGENT', currency: 'INR', _sum: { amount: new Prisma.Decimal('112.25') } },
         { distributionChannelId: 'c', channel: 'old', currency: 'INR', _sum: { amount: new Prisma.Decimal('15.10') } },
-        { distributionChannelId: 'c', channel: 'WEB', currency: 'USD', _sum: { amount: new Prisma.Decimal('7') } },
+        { distributionChannelId: 'c', channel: 'VOYA_AGENT', currency: 'USD', _sum: { amount: new Prisma.Decimal('7') } },
+        { distributionChannelId: null, channel: 'Direct - Voya', currency: 'INR', _sum: { amount: new Prisma.Decimal('19') } },
         { distributionChannelId: null, channel: 'RETIRED', currency: 'USD', _sum: { amount: new Prisma.Decimal('8') } },
       ]) },
     };
     const service = new DistributionService(db as never, {} as never, {} as never, {} as never, {} as never, {} as never);
     const result = await service.channelHealth(true, true);
-    expect(result.channels[0]).toMatchObject({ products: 2, calls: 7, requestErrors: 1, syncErrors: 1,
+    expect(result.channels[0]).toMatchObject({ name: 'Agent portal', type: 'INTERNAL_MARKETPLACE', products: 2, calls: 7, requestErrors: 1, syncErrors: 1,
       gmv: [{ currency: 'INR', amount: '127.35' }, { currency: 'USD', amount: '7' }] });
-    expect(result.legacySales).toEqual([{ code: 'RETIRED', gmv: [{ currency: 'USD', amount: '8' }] }]);
+    expect(result.legacySales).toEqual([{ code: 'VOYA_WEB', name: 'Website & app', type: 'DIRECT', gmv: [{ currency: 'INR', amount: '19' }] }, { code: 'RETIRED', name: 'RETIRED', type: null, gmv: [{ currency: 'USD', amount: '8' }] }]);
     db.booking.groupBy.mockClear();
     const restricted = await service.channelHealth(false, false);
     expect(restricted.channels[0].gmv).toBeNull(); expect(restricted.failures).toBeNull();

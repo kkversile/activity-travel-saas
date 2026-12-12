@@ -138,3 +138,8 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .channel-health-cards h3 { margin: 0; }
 .admin-shell .channel-health-cards p { margin: 9px 0; }
 .admin-shell .distribution-controls { margin: 0; padding: 0; border: 0; min-width: 0; }
+
+.admin-shell .channel-health [data-health*="error"] .badge { background: #fbe5df; color: #7e2b16; }
+.admin-shell .channel-health [data-health="No active contract"] .badge { background: #fff0d3; color: #704805; }
+.admin-shell .channel-health [data-health="Disabled"] .badge { background: #e7eaec; color: #465158; }
+.admin-shell .channel-health td small { display: block; }

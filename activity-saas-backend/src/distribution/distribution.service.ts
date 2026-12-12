@@ -11,6 +11,17 @@ import { ChannelEligibilityService } from './channel-eligibility.service';
 import { ChannelMappingService } from './channel-mapping.service';
 import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distribution.dto';
 
+// Older bookings stored the retail source name, and the first agent channel used the
+// database default PARTNER_API. Resolve known Voya sources for reporting only.
+function reportingSource(code: string) {
+  switch (code.trim().toUpperCase()) {
+    case 'VOYA_WEB': case 'DIRECT - VOYA': return { key: 'VOYA_WEB', type: 'DIRECT', name: 'Website & app' };
+    case 'VOYA_AGENT': return { key: 'VOYA_AGENT', type: 'INTERNAL_MARKETPLACE', name: 'Agent portal' };
+    case 'MMT': case 'MAKEMYTRIP': return { key: 'MMT', type: 'OTA', name: 'MakeMyTrip' };
+    default: return undefined;
+  }
+}
+
 @Injectable()
 export class DistributionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly eligibility: ChannelEligibilityService) {}
@@ -85,14 +96,23 @@ export class DistributionService {
     const feedById = new Map(feed.map(row => [row.channelId, row._max.createdAt]));
     const trafficById = new Map(traffic.map(row => [row.channelId, row._sum]));
     const idByCode = new Map(channels.map(row => [row.code, row.id]));
-    const registeredIds = new Set(idByCode.values());
+    const idsBySource = new Map<string, string[]>();
+    for (const channel of channels) {
+      const source = reportingSource(channel.code);
+      if (source) idsBySource.set(source.key, [...(idsBySource.get(source.key) ?? []), channel.id]);
+    }
+    const recorded = new Map<string, { code: string; name: string; type: string | null }>();
     const errorCounts = new Map<string, number>();
     for (const failure of failures) {
       if (failure.channelId) errorCounts.set(failure.channelId, (errorCounts.get(failure.channelId) ?? 0) + 1);
     }
     const totals = new Map<string, Map<string, Prisma.Decimal>>();
     for (const row of sales) {
-      const key = row.distributionChannelId ?? idByCode.get(row.channel) ?? row.channel;
+      const source = reportingSource(row.channel);
+      const candidates = source ? idsBySource.get(source.key) : undefined;
+      const channelId = row.distributionChannelId ?? idByCode.get(row.channel) ?? (candidates?.length === 1 ? candidates[0] : undefined);
+      const key = channelId ?? 'booking:' + (source?.key ?? row.channel);
+      if (!channelId) recorded.set(key, { code: source?.key ?? row.channel, name: source?.name ?? row.channel, type: source?.type ?? null });
       const sums = totals.get(key) ?? new Map<string, Prisma.Decimal>();
       sums.set(row.currency, (sums.get(row.currency) ?? new Prisma.Decimal(0)).plus(row._sum.amount ?? 0));
       totals.set(key, sums);
@@ -100,13 +120,13 @@ export class DistributionService {
     const gmv = (key: string) => canSeeSales ? Array.from(totals.get(key) ?? [], ([currency, amount]) => ({ currency, amount: amount.toString() })) : null;
     return {
       channels: channels.map(channel => ({
-        id: channel.id, code: channel.code, name: channel.name, type: channel.type, active: channel.active,
+        id: channel.id, code: channel.code, name: reportingSource(channel.code)?.name ?? channel.name, type: reportingSource(channel.code)?.type ?? channel.type, active: channel.active,
         contracted: channel.contracts.length > 0, products: mappedById.get(channel.id) ?? 0,
         lastFeedAt: feedById.get(channel.id) ?? null, calls: trafficById.get(channel.id)?.calls ?? 0,
         requestErrors: trafficById.get(channel.id)?.errors ?? 0,
         syncErrors: errorCounts.get(channel.id) ?? 0, gmv: gmv(channel.id),
       })),
-      legacySales: Array.from(totals.keys()).filter(key => !registeredIds.has(key)).map(code => ({ code, gmv: gmv(code) })),
+      legacySales: Array.from(recorded, ([key, source]) => ({ ...source, gmv: gmv(key) })),
       failures: canSeeEvents ? failures : null,
     };
   }
