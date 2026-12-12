@@ -452,6 +452,64 @@ export class CommercialService {
     if (specialTermsId) result.calculationInputs = { ...(result.calculationInputs as Record<string, unknown>), specialTermsId };
   }
 
+  async commissionBoosts() {
+    const versions = await this.prisma.ratePlanCommercialVersion.findMany({
+      where: { status: 'ACTIVE', supplierModel: 'COMMISSIONABLE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 },
+        ratePlan: { status: 'ACTIVE', variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null } } } },
+      select: { id: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
+        ratePlan: { select: { name: true, variant: { select: { name: true, product: {
+          select: { productCode: true, currentRevision: { select: { productName: true } }, tenant: { select: { name: true } } },
+        } } } } } },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
+    });
+    const today = new Date().toISOString().slice(0, 10);
+    return versions.flatMap(version => {
+      const boost = (version.sourcePayload as { commissionBoost?: { percent?: number; from?: string; to?: string; weekdays?: string[] } })?.commissionBoost;
+      const agreement = Number(version.supplierCommissionPercent);
+      const offered = Number(boost?.percent);
+      if (!boost || !(offered > agreement && offered <= 40)) return [];
+      const from = [version.effectiveFrom.toISOString().slice(0, 10), boost.from].filter(Boolean).sort().pop()!;
+      const to = [version.effectiveTo?.toISOString().slice(0, 10), boost.to].filter(Boolean).sort()[0];
+      if (to && (to < today || to < from)) return [];
+      const { product } = version.ratePlan.variant;
+      return [{ id: version.id, vendor: product.tenant.name, product: product.currentRevision?.productName || product.productCode,
+        plan: version.ratePlan.name, agreement, offered, from, to, weekdays: boost.weekdays || [], status: from > today ? 'Scheduled' : 'In effect' }];
+    });
+  }
+
+  async calculatorOptions(search = '') {
+    const text = search.trim();
+    const contains = { contains: text, mode: Prisma.QueryMode.insensitive };
+    const [plans, channels, agents] = await Promise.all([
+      this.prisma.ratePlan.findMany({
+        where: {
+          status: 'ACTIVE',
+          variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } },
+          ...(text ? { OR: [
+            { name: contains }, { ratePlanCode: contains }, { variant: { name: contains } },
+            { variant: { product: { productCode: contains } } },
+            { variant: { product: { currentRevision: { productName: contains } } } },
+            { variant: { revision: { productName: contains } } },
+          ] } : {}),
+        },
+        select: { id: true, name: true, ratePlanCode: true, validFrom: true, validTo: true,
+          variant: { select: { name: true, revision: { select: { productName: true } },
+            product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } } },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 51,
+      }),
+      this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT, users: { some: { active: true } } },
+        select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
+    ]);
+    return {
+      plans: plans.slice(0, 50).map(p => ({
+        id: p.id, code: p.ratePlanCode, name: p.name, option: p.variant.name,
+        product: p.variant.revision?.productName || p.variant.product.currentRevision?.productName || p.variant.product.productCode,
+        validFrom: p.validFrom, validTo: p.validTo,
+      })), morePlans: plans.length > 50, channels, agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
+    };
+  }
+
   async quote(user: AuthUser, dto: QuoteDto) {
     const plan = user.role === 'SUPER_ADMIN' || user.role === 'ADMIN' ? await this.prisma.ratePlan.findUnique({ where: { id: dto.ratePlanId }, include: { variant: { include: { product: true } } } }) : await this.ownedRatePlan(user, dto.ratePlanId);
     if (!plan) throw new NotFoundException('Rate plan not found');

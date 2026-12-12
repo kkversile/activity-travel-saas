@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Query,
   Patch,
   Post,
   UseGuards,
@@ -19,6 +20,7 @@ import { Roles } from "../common/roles.decorator";
 import { RolesGuard } from "../common/roles.guard";
 import {
   AgentGroupMemberDto,
+  CalculatorOptionsDto,
   CreateAgentGroupDto,
   CreateCommercialRuleDto,
   CreateCommercialRuleVersionDto,
@@ -175,6 +177,27 @@ export class CommercialController {
   ) {
     return this.service.removeMember(u, id, agentTenantId);
   }
+  @Get("admin/commercial/commission-boosts")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.internal.view")
+  commissionBoosts() { return this.service.commissionBoosts(); }
+
+  @Get("admin/commercial/quote-options")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.quote.internal")
+  calculatorOptions(@Query() query: CalculatorOptionsDto) {
+    return this.service.calculatorOptions(query.q);
+  }
+
+  @Post("admin/commercial/price-preview")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.quote.internal")
+  pricePreview(@Body() dto: QuoteDto) {
+    return this.service.evaluateInternal({
+      ...dto, serviceDate: new Date(dto.serviceDate), agentFacingRequired: dto.channel === 'VOYA_AGENT',
+    });
+  }
+
   @Post("admin/commercial/quote")
   @ApiBody({
     description:
