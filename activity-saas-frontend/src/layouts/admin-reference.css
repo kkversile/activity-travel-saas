@@ -158,6 +158,8 @@ html[data-default-midnight] .admin-shell {
   border: 1px solid #c6d7d3; border-radius: 8px; background: white;
 }
 .admin-shell .booking-list-panel .panel-body { padding: 0; }
+.admin-shell .booking-list-panel .table-wrap { width: 100%; margin: 0; overflow: auto; }
+.admin-shell .booking-list-panel .experience-footer-actions { padding: .5rem .75rem; }
 .admin-shell .booking-list-panel td small { display: block; margin-top: .2rem; }
 .admin-shell .booking-list-panel th { text-transform: none; letter-spacing: normal; background: #fff; }
 .admin-shell .booking-view-tabs button { background: transparent; box-shadow: none; }
