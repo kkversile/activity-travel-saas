@@ -1,4 +1,3 @@
-import ListingRewrite from './ListingRewrite';
 import DestinationPicker from './DestinationPicker';
 import { PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import { useEffect, useState } from 'react';
@@ -51,8 +50,10 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
     <div className="experience-divider" />
     <div className="experience-form-grid two">
       {!editorV2 && <div className="form-full"><Field label="Product type" error={fieldErrors?.type}><div className="product-type-cards">{productTypeCards.map(([cardKey, label, description, type, subType]) => { const legacyType = cardKey === 'EXPERIENCE' && form.type === 'MEALS' ? 'Meals · existing' : cardKey === 'EXPERIENCE' && form.type === 'OTHERS' ? 'Other product · existing' : label; const legacyDescription = cardKey === 'EXPERIENCE' && form.type === 'MEALS' ? 'Restaurant, dining experience, cooking class' : cardKey === 'EXPERIENCE' && form.type === 'OTHERS' ? `Existing product type · ${form.subType || 'Other'}` : description; const selected = productTypeSelected(cardKey, form.type, form.subType); return <button type="button" className={`product-type-card ${selected ? 'selected' : ''}`} aria-pressed={selected} key={cardKey} onClick={() => { if (!selected) selectProductType(subType, type as typeof form.type); }} disabled={locked}><b>{legacyType}</b><span>{legacyDescription}</span></button>; })}</div></Field></div>}
-      <div className="form-full"><Field label="Product title *" error={fieldErrors?.productName} hint={`${form.productName.length} / 80 characters. Lead with the place, then the format.`}><input autoFocus maxLength={80} value={form.productName} onChange={(e) => set('productName', e.target.value)} disabled={locked} placeholder="e.g. Sunrise tea estate walk" /></Field>
-        {editorV2 && !locked && !adminContext && <ListingRewrite field="title" label="title" value={form.productName} onApply={value => set('productName', value)} />}
+      <div className="form-full">
+        <Field label="Product title *" error={fieldErrors?.productName}>
+          <input autoFocus maxLength={80} value={form.productName} onChange={(e) => set('productName', e.target.value)} disabled={locked} placeholder="e.g. Sunrise tea estate walk" />
+        </Field>
       </div>
       <Field label="Operated by" hint="🔒 Your business, shown on the listing."><input value={vendorName} readOnly /></Field>
       <Field label="Product code" hint="🔒 Generated automatically when the draft is created. Can't be edited."><input className="mono-input" value={snapshot.product?.publicCode || snapshot.product?.productCode || 'Generated when the draft is created'} readOnly /></Field>
