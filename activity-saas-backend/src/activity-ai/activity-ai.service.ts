@@ -35,10 +35,11 @@ First search the web for the specific attraction or experience named in the vend
 Preserve the vendor’s clearly stated booking format and terms. Describe verified venue features as background without promising the vendor’s ticket includes them. Do not infer prices, timings, duration, transfers, meals, shows, access, eligibility, guide service or any other booking entitlement. Do not contradict the draft or add marketing superlatives.
 Use plain text in the draft’s language. Return only the copy, with web citations attached to researched facts. Do not add headings, quotation marks, or a separate sources list. If a reliable match or useful fact cannot be verified, return NO_MATCH.`;
 
+const LISTING_FIELD_SUBJECT_GUIDANCE = 'If the text names a specific attraction, search that exact name by itself first. The attraction in the text determines the subject. Use the product title, category, destination and any short summary only when they match the verified attraction. Ignore conflicting context, including another attraction or city. If the text names no attraction, use the context to identify the venue or experience. If similarly named attractions cannot be distinguished, return NO_MATCH.';
+
 const LISTING_RESEARCH_GUIDANCE: Record<ResearchedListingField, string> = {
-  summary: `Write one self-contained sentence for a listing card. If the text names a specific attraction, search that exact name by itself first. The attraction in the text determines the subject. Use the product title, category and destination only when they match the verified attraction. Ignore conflicting context, including a different city or a draft title naming a different place. If the text names no attraction, use the context to identify the venue or experience.
-Name the attraction or experience and add one distinctive verified fact. Aim for 70-135 characters and stay within 160 characters of plain text before citations. Keep the copy on one line and cite the fact. If similarly named attractions cannot be distinguished, return NO_MATCH. A name reformatted or repeated alone is insufficient.`,
-  description: `Expand the vendor’s rough text into a natural full description. Lead with the experience as described by the vendor. Keep supplied inclusions, exclusions, conditions and itinerary order. When food is mentioned without detail, keep it as food. The supplied summary is context for identifying the listing.
+  summary: 'Write one self-contained sentence for a listing card. Name the attraction or experience and add one distinctive verified fact. Aim for 70-135 characters and stay within 160 characters of plain text before citations. Keep the copy on one line and cite the fact. A name reformatted or repeated alone is insufficient.',
+  description: `Expand the vendor’s rough text into a natural full description. Lead with the experience as described by the vendor. Keep supplied inclusions, exclusions, conditions and itinerary order. When food is mentioned without detail, keep it as food. Use the supplied short summary to identify the listing only when it is consistent with the Full description text.
 Add two or three useful, verified details about the exact venue where the sources support them, such as the kind of venue and its permanent features. When the vendor supplies package details, write them in the first paragraph and put the sourced venue background in the following paragraph. Describe features as facts about the venue, for example “The studio has purpose-built film sets.” Do not tell guests they will visit those sets unless the vendor says so. When given only a venue name, write a venue overview.
 For a short draft, aim for 50–100 words if the evidence supports that length. Name the venue and city once, and avoid repeating features between paragraphs. Preserve the relevant detail in longer drafts. Keep the plain text at or below 10,000 characters.`,
   highlights: `Write 3–6 distinct highlights of up to 100 characters each. Preserve recognizable details in the vendor’s notes and add specific details from verified sources about this exact experience or venue. For venue features, use descriptive phrases like “Purpose-built street and railway sets.” Avoid invitations or action verbs like “visit”, “see” or “explore” for features the vendor has not explicitly included. If the field is empty, research the named venue and suggest highlights from the evidence. If you cannot support at least three distinct highlights from the vendor’s notes and your research, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
@@ -396,7 +397,12 @@ export class ActivityAiService {
     await this.consume(user);
     if (field !== 'title') {
       const request = {
-        system: [LISTING_RESEARCH_PROMPT, LISTING_RESEARCH_GUIDANCE[field], LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone]].join('\n\n'),
+        system: [
+          LISTING_RESEARCH_PROMPT,
+          ...(!researchedList ? [LISTING_FIELD_SUBJECT_GUIDANCE] : []),
+          LISTING_RESEARCH_GUIDANCE[field],
+          LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone],
+        ].join('\n\n'),
         user: JSON.stringify({ task: `research-listing-${field}`, ...(researchedList ? { items } : { text }), context: {
           title: context.title, category: context.category, destination: context.destination,
           ...(field === 'summary' ? {} : { summary: context.summary }),
@@ -409,47 +415,50 @@ export class ActivityAiService {
         return typeof answer === 'string' ? answer.trim() : '';
       };
       const researched = researchText(result);
-      if (field === 'summary') {
+      if (field === 'summary' || field === 'description') {
+        const isSummary = field === 'summary';
+        const fitsField = (suggestion: string) => isSummary
+          ? !summaryIssue(suggestion) && !/[\r\n]/.test(suggestion)
+          : suggestion.length >= 100 && suggestion.length <= limit;
         const isValid = (suggestion: string, response: typeof result) => Boolean(response.webSources?.length) &&
-          !summaryIssue(suggestion) && !/[\r\n]|https?:\/\/|\*\*/i.test(suggestion) && !sameTitleWording(text, suggestion);
+          fitsField(suggestion) && !/https?:\/\/|\*\*/i.test(suggestion) && !sameTitleWording(text, suggestion);
         if (isValid(researched, result)) return { text: researched, sources: result.webSources };
 
         const retry = await this.provider.generate({
           ...request,
-          system: request.system + '\n\nThe first attempt did not produce a usable sourced card summary. Search again. Look up the attraction named in the field without adding conflicting title, city or category terms. Write one short sentence of 70-120 characters, include one citation, and omit explanatory text.',
+          system: [request.system,
+            'The first attempt did not produce usable sourced copy. Search again. Look up the attraction named in the field without adding conflicting title, city or category terms.',
+            isSummary
+              ? 'Write one short sentence of 70-120 characters, include one citation, and omit explanatory text.'
+              : 'Write a plain-text description of at least 100 characters using verified facts. Cite the venue background, keep the explicit booking terms supplied by the vendor, and omit explanatory text.',
+          ].join('\n\n'),
         });
         const suggestion = researchText(retry);
         if (isValid(suggestion, retry)) return { text: suggestion, sources: retry.webSources };
-        throw new BadRequestException("Could not create a verified short summary. Add the attraction's city to the short summary field, then try again.");
+        const label = isSummary ? 'short summary' : 'full description';
+        throw new BadRequestException('Could not create a verified ' + label + ". Add the attraction's city to the " + label + ' field, then try again.');
       }
-      if (researchedList) {
-        const suggestions = lines(researched).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
-        const invalidHighlights = field === 'highlights' &&
-          (suggestions.length < 3 || suggestions.length > 6 || suggestions.some(line => line.length > 100));
-        const changedBookingItemsCount = field !== 'highlights' && items.length > 0 && items.length !== suggestions.length;
-        const reviewedItems = field === 'exclusion' && items.length && !changedBookingItemsCount
-          ? suggestions.map((line, index) => {
-            const original = items[index];
-            return EXCLUSION_CHARGE_WORDING.test(line) === EXCLUSION_CHARGE_WORDING.test(original) ? line : original;
-          })
-          : suggestions;
-        const suggestion = reviewedItems.join('\n');
-        if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedBookingItemsCount ||
-            /https?:\/\/|\*\*/i.test(suggestion) || suggestions.some(line => /^NO_MATCH$/i.test(line))) {
-          const message = {
-            highlights: 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.',
-            inclusion: 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.',
-            exclusion: 'Could not verify what this ticket excludes. Add the exact package name to the product title or list the items your ticket does not cover.',
-          };
-          throw new BadRequestException(message[field]);
-        }
-        return { text: suggestion, sources: result.webSources };
+      const suggestions = lines(researched).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
+      const invalidHighlights = field === 'highlights' &&
+        (suggestions.length < 3 || suggestions.length > 6 || suggestions.some(line => line.length > 100));
+      const changedBookingItemsCount = field !== 'highlights' && items.length > 0 && items.length !== suggestions.length;
+      const reviewedItems = field === 'exclusion' && items.length && !changedBookingItemsCount
+        ? suggestions.map((line, index) => {
+          const original = items[index];
+          return EXCLUSION_CHARGE_WORDING.test(line) === EXCLUSION_CHARGE_WORDING.test(original) ? line : original;
+        })
+        : suggestions;
+      const suggestion = reviewedItems.join('\n');
+      if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedBookingItemsCount ||
+          /https?:\/\/|\*\*/i.test(suggestion) || suggestions.some(line => /^NO_MATCH$/i.test(line))) {
+        const message = {
+          highlights: 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.',
+          inclusion: 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.',
+          exclusion: 'Could not verify what this ticket excludes. Add the exact package name to the product title or list the items your ticket does not cover.',
+        };
+        throw new BadRequestException(message[field]);
       }
-      if (!result.webSources?.length || researched.length < 100 || researched.length > limit ||
-        sameTitleWording(text, researched) || /https?:\/\/|\*\*/i.test(researched)) {
-        throw new BadRequestException('Could not create a verified full description. Add the exact attraction name and city, then try again.');
-      }
-      return { text: researched, sources: result.webSources };
+      return { text: suggestion, sources: result.webSources };
     }
     const request = {
       system: [

@@ -268,7 +268,7 @@ describe('ActivityAiService', () => {
     const rewritten = 'Spend a full day at Ramoji Film City, with food and an evening show included.\n\nThe Hyderabad film studio complex is known for its purpose-built movie sets.';
     const webSources = [{ title: 'Ramoji Film City Studio Tour', url: 'https://www.ramojifilmcity.com/studio-tour/' }];
     const provider = { generate: jest.fn().mockResolvedValueOnce({ content: { text: rewritten }, webSources })
-      .mockResolvedValueOnce({ content: { text: rewritten } }) };
+      .mockResolvedValue({ content: { text: rewritten } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const text = 'full day tour with food and evening show';
@@ -280,6 +280,37 @@ describe('ActivityAiService', () => {
       requireWebSearch: true,
     }));
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified full description');
+    expect(provider.generate).toHaveBeenCalledTimes(3);
+  });
+
+  it('researches the attraction named in Full description even if the draft names a different place', async () => {
+    const config = { get: (key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED') };
+    const text = 'Ramoji Film City';
+    const context = {
+      title: 'Munnar ACtivity',
+      category: 'ATTRACTIONS_LANDMARKS',
+      destination: 'Munnar, Kerala, India',
+      summary: 'A tea estate visit in Munnar.',
+    };
+    const description = 'Ramoji Film City is an integrated film studio near Hyderabad. The complex features purpose-built movie sets and landscaped gardens.';
+    const sources = [{ title: 'Ramoji Film City About Us', url: 'https://www.ramojifilmcity.com/about-us' }];
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources: [] })
+      .mockResolvedValueOnce({ content: { text: description }, webSources: sources }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+
+    await expect(service.rewrite({ sub: 'u1', tenantId: 't1' } as any, { field: 'description', text, context }))
+      .resolves.toEqual({ text: description, sources });
+    expect(provider.generate).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      requireWebSearch: true,
+      user: JSON.stringify({ task: 'research-listing-description', text, context }),
+      system: expect.stringMatching(/search that exact name by itself first[\s\S]*Ignore conflicting context/),
+    }));
+    expect(provider.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      requireWebSearch: true,
+      system: expect.stringContaining('Cite the venue background'),
+    }));
+    expect(provider.generate).toHaveBeenCalledTimes(2);
   });
 
   it('researches exclusion wording without adding items or using the old tone preference', async () => {
