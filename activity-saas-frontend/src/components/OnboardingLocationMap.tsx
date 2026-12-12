@@ -32,7 +32,8 @@ type PublishedLocationResult = {
   choices?: PublishedLocationCandidate[];
 };
 
-export type ActivityLocationSelection = { name: string; lat: number; lon: number; address?: string; saved?: boolean };
+export type ActivityLocationVenue = { name: string; searchName?: string; saved?: boolean };
+export type ActivityLocationSelection = ActivityLocationVenue & { lat: number; lon: number; address?: string };
 type PublicEntrance = { label: string; lat: number; lon: number; source: string; url: string };
 type SearchResult = ActivityLocationSelection & {
   id: string;
@@ -70,7 +71,7 @@ type LocationMapProps = {
   collapsibleMap?: boolean;
   onChange: (latitude: string, longitude: string) => void;
   onSelectAddress?: (address: string) => void;
-  onUsePublishedAddress?: (address: string) => void;
+  onUsePublishedAddress?: (address: string, venue: ActivityLocationVenue) => void;
   onConfirmCandidate?: (selection: ActivityLocationSelection) => void;
   onUseAsMeetingPoint?: (selection: ActivityLocationSelection) => void;
   onReverseGeocode?: (details: ReverseGeocodeDetails) => void;
@@ -348,7 +349,7 @@ export function OnboardingLocationMap({
 
   function confirmCandidate(pin: PublishedLocationCandidate) {
     if (!onConfirmCandidate) return;
-    onConfirmCandidate(pin);
+    onConfirmCandidate({ ...pin, searchName: query.trim() });
     setSuggestion(null);
     if (onUseAsMeetingPoint) setMapExpanded(true);
   }
@@ -356,10 +357,11 @@ export function OnboardingLocationMap({
   function selectResult(result: SearchResult, saveMeetingPoint = false) {
     ++searchSequence.current;
     if (canResearch && onConfirmCandidate) {
-      setSelectedVenue(result.publicEntrance ? result : null);
-      if (saveMeetingPoint && onUseAsMeetingPoint) onUseAsMeetingPoint(result);
+      const selection = { ...result, searchName: query.trim() };
+      setSelectedVenue(result.publicEntrance ? selection : null);
+      if (saveMeetingPoint && onUseAsMeetingPoint) onUseAsMeetingPoint(selection);
       else {
-        onConfirmCandidate(result.saved ? result : { ...result, lat: Number(result.lat.toFixed(6)), lon: Number(result.lon.toFixed(6)) });
+        onConfirmCandidate(result.saved ? selection : { ...selection, lat: Number(result.lat.toFixed(6)), lon: Number(result.lon.toFixed(6)) });
         if (onUseAsMeetingPoint) setMapExpanded(true);
       }
     } else {
@@ -442,7 +444,7 @@ export function OnboardingLocationMap({
         <a href={pin.source.url} target="_blank" rel="noreferrer">Source: {pin.source.title}</a>
         <div>
           {onUseAsMeetingPoint && <button className="btn primary small" type="button" onClick={() => {
-            onUseAsMeetingPoint(pin);
+            onUseAsMeetingPoint({ ...pin, searchName: query.trim() });
             setSuggestion(null);
           }}>Use as meeting point</button>}
           <button className={onUseAsMeetingPoint ? 'btn small' : 'btn primary small'} type="button" onClick={() => confirmCandidate(pin)}>
@@ -459,7 +461,7 @@ export function OnboardingLocationMap({
         ? 'Address filled. Set the pin on the map or enter coordinates.'
         : 'This listing has an address only.'}</small>
       {onUsePublishedAddress && !leadAddressFilled && <div>
-        <button className="btn primary small" type="button" onClick={() => onUsePublishedAddress(lead.address)}>Use address</button>
+        <button className="btn primary small" type="button" onClick={() => onUsePublishedAddress(lead.address, { name: lead.name, searchName: query.trim() })}>Use address</button>
       </div>}
       <a href={lead.source.url} target="_blank" rel="noreferrer">Source: {lead.source.title}</a>
       <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lead.name}, ${lead.address}`)}`}

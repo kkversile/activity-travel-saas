@@ -23,7 +23,7 @@ describe('VendorToolsService persistence and ownership', () => {
     const nameKey = 'ripple adventures zipline in munnar';
     const addressKey = 'ellakkal devikulam idukki kerala 685566 india';
     const upsert = jest.fn().mockResolvedValue({ id: 'ripple' });
-    const findMany = jest.fn().mockResolvedValue([{ id: 'ripple', ...venue, nameKey, addressKey }]);
+    const findMany = jest.fn().mockResolvedValue([{ id: 'ripple', ...venue, nameKey, addressKey, aliases: [] }]);
     const findCatalogue = jest.fn().mockResolvedValue([]);
     const service = new VendorToolsService({
       savedActivityLocation: { upsert, findMany }, openActivityLocation: { findMany: findCatalogue },
@@ -36,11 +36,46 @@ describe('VendorToolsService persistence and ownership', () => {
     await expect(service.searchSavedActivityLocations(owner, 'Ripple Adventures | Zipline In Munnar, Kerala'))
       .resolves.toEqual([{ id: 'ripple', ...venue }]);
     expect(findMany.mock.calls[0][0].where).toMatchObject({
-      tenantId: owner.tenantId, OR: [{ nameKey }, { nameKey: nameKey + ' kerala' }, { addressKey: nameKey + ' kerala' }],
+      tenantId: owner.tenantId, OR: [{ nameKey }, { nameKey: nameKey + ' kerala' }, { addressKey: nameKey + ' kerala' },
+        { aliases: { some: { key: { in: [nameKey, nameKey + ' kerala'] } } } }],
     });
     expect(findCatalogue).toHaveBeenCalledTimes(1);
     await expect(service.searchSavedActivityLocations(owner, 'Ripple Adventures | Zipline In Munnar, Goa')).resolves.toEqual([]);
     expect(findCatalogue).toHaveBeenCalledTimes(2);
+  });
+
+  it('links the full confirmed search name to the existing pin and matches its normalized alias', async () => {
+    const pin = { name: 'Goa Kayaking', address: 'Airport Road, Chicalim, Goa, India', lat: 15.3909238, lon: 73.8624893 };
+    const searchName = 'Goa Kayaking - The Original Kayaking Club';
+    const aliasKey = 'goa kayaking the original kayaking club';
+    const locationId = 'goa-pin';
+    const upsertPin = jest.fn().mockResolvedValue({ id: locationId });
+    const upsertAlias = jest.fn().mockResolvedValue({});
+    const findMany = jest.fn().mockResolvedValue([{ id: locationId, ...pin, nameKey: 'goa kayaking',
+      addressKey: 'airport road chicalim goa india', aliases: [{ key: aliasKey }] }]);
+    const savedActivityLocation = { upsert: upsertPin, findMany };
+    const service = new VendorToolsService({
+      savedActivityLocation,
+      openActivityLocation: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: (work: (tx: unknown) => Promise<unknown>) => work({
+        savedActivityLocation, savedActivityLocationAlias: { upsert: upsertAlias },
+      }),
+    } as any);
+
+    await service.saveActivityLocation(owner, { ...pin, searchName });
+    expect(upsertPin).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId_nameKey_lat_lon: { tenantId: owner.tenantId, nameKey: 'goa kayaking', lat: pin.lat, lon: pin.lon } },
+    }));
+    expect(upsertAlias).toHaveBeenCalledWith({
+      where: { locationId_key: { locationId, key: aliasKey } },
+      create: { locationId, name: searchName, key: aliasKey },
+      update: { name: searchName },
+    });
+    await expect(service.searchSavedActivityLocations(owner, 'Goa Kayaking | The Original Kayaking Club'))
+      .resolves.toEqual([{ id: locationId, ...pin }]);
+    await expect(service.searchSavedActivityLocations(owner, searchName + ', Kerala')).resolves.toEqual([]);
+    expect(findMany.mock.calls[0][0].where).toMatchObject({ tenantId: owner.tenantId });
+    expect(findMany.mock.calls[0][0].where.OR).toContainEqual({ aliases: { some: { key: { in: [aliasKey] } } } });
   });
 
   it('returns open reference venue aliases with source and filters every location qualifier', async () => {

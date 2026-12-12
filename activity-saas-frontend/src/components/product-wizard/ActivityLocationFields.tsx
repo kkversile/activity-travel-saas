@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { activityLocationKey } from '../../../../activity-saas-backend/src/common/activity-location-matching';
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
-import { OnboardingLocationMap, reverseGeocodeLocation, type ActivityLocationSelection } from '../OnboardingLocationMap';
+import { OnboardingLocationMap, reverseGeocodeLocation, type ActivityLocationSelection, type ActivityLocationVenue } from '../OnboardingLocationMap';
 import { api } from '../../api';
 import { Field } from '../Ui';
 import type { WizardStepProps } from './types';
@@ -10,13 +11,14 @@ type Props = Pick<WizardStepProps, 'locked' | 'onSaveMeetingPoint'> & {
   onChange: WizardStepProps['onRevisionChange'];
 };
 
-type LookupStatus = '' | 'pending' | 'unavailable';
+type LookupStatus = '' | 'pending' | 'unavailable' | 'reuse-unavailable';
 
 const DECIMAL_COORDINATE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
 export default function ActivityLocationFields({ form, locked, onChange, onSaveMeetingPoint }: Props) {
   const lookup = useRef<AbortController | null>(null);
   const preservePinForManualAddress = useRef(false);
+  const selectedVenue = useRef<ActivityLocationVenue | undefined>(undefined);
   const savingRef = useRef(false);
   const saveMeetingPointRef = useRef(onSaveMeetingPoint);
   saveMeetingPointRef.current = onSaveMeetingPoint;
@@ -36,16 +38,19 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
   function changeAddress(address: string) {
     cancelLookup();
     onChange('address', address);
+    onChange('meetingPinConfirmed', false);
     if (!preservePinForManualAddress.current || !address) {
+      selectedVenue.current = undefined;
       preservePinForManualAddress.current = false;
       onChange('lat', '');
       onChange('lon', '');
     }
   }
 
-  function usePublishedAddress(address: string) {
+  function usePublishedAddress(address: string, venue: ActivityLocationVenue) {
     preservePinForManualAddress.current = false;
     changeAddress(address);
+    selectedVenue.current = venue;
   }
 
   function moveMapPin(lat: string, lon: string) {
@@ -55,20 +60,31 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
     onChange('lon', lon);
   }
 
-  function rememberLocation(selection: ActivityLocationSelection | undefined, address: string) {
-    if (!selection || selection.saved) return;
-    const { name, lat, lon } = selection;
-    void api.request('/vendor/locations/saved', {
-      method: 'POST',
-      body: JSON.stringify({ name, address, lat, lon }),
-    }).catch(() => {
-      // The product can still be saved when the reusable location lookup is unavailable.
-    });
+  async function rememberLocation(venue: ActivityLocationVenue | undefined, address: string, lat: number, lon: number, confirmed = false) {
+    if (!venue) return true;
+    const { name, saved } = venue;
+    const searchName = confirmed ? venue.searchName?.trim() : undefined;
+    const searchKey = activityLocationKey(searchName ?? '');
+    const reusableAlias = searchName && searchName.length <= 500 && searchKey.length >= 3 &&
+      searchKey !== activityLocationKey(name) && searchKey !== activityLocationKey(address);
+    if (saved && !reusableAlias) return true;
+    try {
+      await api.request('/vendor/locations/saved', {
+        method: 'POST',
+        body: JSON.stringify({ name, address, lat, lon, ...(reusableAlias ? { searchName } : {}) }),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function changeCoordinates(lat: string, lon: string, selection?: ActivityLocationSelection) {
     cancelLookup();
-    if (selection) onChange('meetingPinConfirmed', false);
+    if (selection) {
+      selectedVenue.current = selection;
+      onChange('meetingPinConfirmed', false);
+    }
     onChange('lat', lat);
     onChange('lon', lon);
     const knownAddress = selection?.address?.trim();
@@ -77,7 +93,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
     if (!validMeetingPin(lat, lon)) return;
     if (knownAddress) {
       preservePinForManualAddress.current = false;
-      rememberLocation(selection, knownAddress);
+      void rememberLocation(selection, knownAddress, Number(lat), Number(lon));
       return;
     }
 
@@ -96,7 +112,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
         }
         preservePinForManualAddress.current = false;
         onChange('address', details.address);
-        rememberLocation(selection, details.address);
+        void rememberLocation(selection, details.address, Number(lat), Number(lon));
         setStatus('');
       } catch {
         if (!controller.signal.aborted) setStatus('unavailable');
@@ -122,6 +138,8 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
       return;
     }
     cancelLookup();
+    if (selection) selectedVenue.current = selection;
+    const venue = selectedVenue.current;
     savingRef.current = true;
     setSaving(true);
     const controller = new AbortController();
@@ -141,8 +159,8 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
       if (controller.signal.aborted) return;
       preservePinForManualAddress.current = !address;
       const saved = await saveMeetingPointRef.current({ address, lat, lon });
-      if (saved && address) rememberLocation(selection, address);
-      setStatus(address ? '' : 'unavailable');
+      const remembered = !saved || !address || await rememberLocation(venue, address, Number(lat), Number(lon), true);
+      setStatus(!remembered ? 'reuse-unavailable' : address ? '' : 'unavailable');
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -178,6 +196,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
         </div>
         {status === 'pending' && <p className="experience-help" role="status">Looking up the address…</p>}
         {status === 'unavailable' && <p className="experience-help" role="status">The pin is set. Enter the activity address if it could not be found.</p>}
+        {status === 'reuse-unavailable' && <p className="experience-help" role="status">Meeting point saved. Search again and select the pin to add it to saved locations.</p>}
         {hasPin && <div className="activity-location-map-actions">
           <button className="btn small" type="button" disabled={disabled || form.meetingPinConfirmed}
             onClick={() => void useAsMeetingPoint()}>

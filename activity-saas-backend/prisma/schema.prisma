@@ -1855,8 +1855,20 @@ model SavedActivityLocation {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
+  aliases    SavedActivityLocationAlias[]
+
   @@unique([tenantId, nameKey, lat, lon])
   @@index([tenantId, addressKey])
+}
+
+model SavedActivityLocationAlias {
+  locationId String
+  location   SavedActivityLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  name       String
+  key        String
+
+  @@id([locationId, key])
+  @@index([key])
 }
 
 model OpenActivityLocation {
