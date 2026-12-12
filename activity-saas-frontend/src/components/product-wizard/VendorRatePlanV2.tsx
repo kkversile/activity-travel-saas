@@ -1,11 +1,14 @@
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, FieldFeedback, Loading } from '../Ui';
 import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
 import type { WizardStepProps } from './types';
 import { sellingAnniversary, vendorConfirmationMinutes, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
+import { emptyVariantForm, toVariantForm, type VariantForm } from './types';
+import { confirmedVenue, validateVariant, variantPayload, type PlanLogistics } from './variantFields';
+import { Choices, PlanSetup, TicketFields, UnitFields } from './PlanSetup';
 export const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 type Slot = { slotCode: string; startTime: string; endTime: string; defaultCapacity?: number };
 type Prices = { travellerType: string; amount: string };
@@ -39,14 +42,52 @@ const clock = (value: number) => String(Math.floor(value / 60)).padStart(2, '0')
 const money = /^\d{1,9}(\.\d{1,2})?$/;
 const ticketName = (key: string) => key.slice(0, 1) + key.slice(1).toLowerCase();
 
-type Props = WizardStepProps & { variant: ProductVariant; offer?: Offer; reloadOffers: () => Promise<void>; };
-function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locked, onError, onPricingSaved, onPricingDirty, onRegisterPricingSave, onPricingBusyChange, onSaveDraft, onReviewCalendarConflict }: Props) {
+type PlanRow = { code: string; variant?: ProductVariant };
+type PlanHandle = {
+  validate: () => boolean;
+  prepare: () => Promise<Record<string, unknown> | undefined>;
+  savedVariant: () => ProductVariant | undefined;
+  showConflict: (error: ApiError) => boolean;
+};
+type Props = WizardStepProps & {
+  row: PlanRow; offer?: Offer; position: number; different: boolean; visitorChanged: boolean;
+  register: (handle: PlanHandle | null) => void; remove?: () => void;
+};
+
+function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onError, onPricingDirty, onReviewCalendarConflict,
+  revisionForm, different, visitorChanged, register, remove }: Props) {
+  const { variant, code } = row;
+  const revisionId = (variant as ProductVariant & { revisionId?: string } | undefined)?.revisionId;
+  const setupLocked = locked || snapshot.revision?.status !== 'DRAFT' || !!(revisionId && revisionId !== snapshot.revision.id);
   const version = offer?.versions?.find(item => item.status === 'DRAFT') ?? offer?.versions?.find(item => item.status === 'ACTIVE');
   const schedule = offer?.schedules?.[0];
   const today = activityDate();
   const ticketOnly = snapshot.revision?.subType === 'ATTRACTION';
   const source = version?.sourcePayload;
-  const primaryUnit = variant.unitRows?.[0];
+  const [baseline] = useState(() => variant ? toVariantForm(variant) : {
+    ...emptyVariantForm, variantCode: code, maxPax: '10', cutOffMinutes: ticketOnly ? '0' : '12',
+  });
+  const [form, updateForm] = useState<VariantForm>(() => {
+    const venue = confirmedVenue(revisionForm);
+    const old = (baseline.sourcePayload.editorLogistics || {}) as PlanLogistics;
+    const useBasics = old.useBasics ?? (!old.venue && !old.latitude && !old.longitude);
+    if (setupLocked || !useBasics) return baseline;
+    if (baseline.pickupIncluded && !old.useBasics) return baseline;
+    if (!venue && !old.useBasics) return baseline;
+    if (venue && old.useBasics && old.venue === venue.venue && old.latitude === venue.latitude && old.longitude === venue.longitude) return baseline;
+    const location = venue || { venue: '', latitude: '', longitude: '' };
+    return { ...baseline, sourcePayload: { ...baseline.sourcePayload, editorLogistics: { ...old, ...location, useBasics: !!venue } } };
+  });
+  const savedVariant = useRef(variant);
+  const persistedForm = useRef<VariantForm | undefined>(undefined);
+  const detailsChanged = !setupLocked && (!variant || form !== baseline);
+  useEffect(() => {
+    // A linked venue may have changed while this step was unmounted.
+    if (variant && form !== baseline && !form.pickupIncluded) onPricingDirty?.();
+  }, []);
+  const infantsExcluded = Number(revisionForm.guestEligibility?.minAge ?? 0) >= 3;
+  const tickets = form.ticketTypes.filter(ticket => !infantsExcluded || ticket.name.trim().toUpperCase() !== 'INFANT');
+  const primaryUnit = form.unitRows[0];
   const initialBasis = version?.pricingUnit || (primaryUnit ? 'PER_UNIT' : 'PER_PERSON');
   const [from, setFrom] = useState(dateOnly(schedule?.effectiveFrom ?? version?.effectiveFrom) || today);
   const storedEnd = dateOnly(schedule?.effectiveTo ?? version?.effectiveTo);
@@ -58,7 +99,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [capacity, setCapacity] = useState(String(schedule?.defaultCapacity ?? (initialBasis === 'PER_PERSON' ? 10 : primaryUnit?.unitsPerSlot ?? 10)));
   const [slotLength, setSlotLength] = useState(30);
   const [slots, setSlots] = useState<Slot[]>(schedule?.slotTemplates?.map(slot => ({
-    ...slot, endTime: slot.endTime || clock(Math.min(1439, minutes(slot.startTime) + (variant.durationMinutes || 60))),
+    ...slot, endTime: slot.endTime || clock(Math.min(1439, minutes(slot.startTime) + (variant?.durationMinutes || 60))),
   })) || []);
   const initialBlackouts = Object.fromEntries(schedule?.exceptions
     ?.filter(row => dateOnly(row.serviceDate) >= from && dateOnly(row.serviceDate) <= to)
@@ -74,7 +115,6 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     ...Object.fromEntries((version?.travellerPrices || []).map(row => [row.travellerType, String(row.amount)])),
   });
   const [mrps, setMrps] = useState(source?.ticketMrp || {});
-  const [different, setDifferent] = useState(Boolean(source?.visitorPrices?.length));
   const [visitorPrices, setVisitorPrices] = useState<Record<string, VisitorPrices>>(Object.fromEntries((source?.visitorPrices || []).map(row => [row.travellerType, row])));
   const [bookingMode, setBookingMode] = useState(version?.bookingMode && version.bookingMode !== 'INSTANT' ? 'VENDOR_CONFIRMATION' : 'INSTANT');
   const [boost, setBoost] = useState(source?.commissionBoost ? String(source.commissionBoost.percent) : '');
@@ -86,18 +126,24 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [dirty, setDirty] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [blackoutsDirty, setBlackoutsDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [offering, setOffering] = useState(Boolean(source?.commissionBoost));
   const net = agreement?.model === 'NET_RATE';
-  const ticketKeys = (variant.ticketTypes || []).map(ticket => ticket.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')).filter(key =>
+  const ticketKeys = tickets.map(ticket => ticket.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_')).filter(key =>
     ['ADULT', 'CHILD', 'INFANT', 'SENIOR', 'YOUTH'].includes(key));
   const keys = basis === 'PER_PERSON' ? [...new Set(ticketKeys.length ? ticketKeys : ['ADULT'])] : ['GROUP'];
   const inventoryLabel = basis === 'PER_UNIT' ? 'units' : basis === 'PER_PERSON' ? 'spots' : 'groups';
-  const groupMin = primaryUnit?.minPax ?? version?.minPax ?? variant.minPax ?? 1;
-  const groupMax = primaryUnit?.maxPax ?? version?.maxPax ?? variant.maxPax ?? 99;
+  const groupMin = Number(primaryUnit?.minPax || form.minPax || version?.minPax || 1);
+  const groupMax = Number(primaryUnit?.maxPax || form.maxPax || version?.maxPax || 99);
   const guestLimitsChanged = Boolean(primaryUnit && version && basis !== 'PER_PERSON' &&
     (version.minPax !== groupMin || version.maxPax !== groupMax));
   const formRef = useRef<HTMLFieldSetElement>(null);
-  const errors: FieldErrors = {};
+  const { errors: setupErrors, pinRequired } = validateVariant(form, baseline, !!variant, code, infantsExcluded);
+  const logistics = (form.sourcePayload.editorLogistics || {}) as PlanLogistics;
+  const errors: FieldErrors = detailsChanged ? { ...setupErrors } : {};
+  if (detailsChanged && !form.pickupIncluded && logistics.sameEnd === false && !logistics.endVenue?.trim()) errors.endVenue = 'Enter the end point.';
+  if (detailsChanged && form.pickupIncluded && /^-?\d+(\.\d+)?$/.test(form.pickupTimings) &&
+    (!Number.isInteger(Number(form.pickupTimings)) || Number(form.pickupTimings) < 0)) errors.pickupTimings = 'Enter whole minutes of 0 or more.';
+  if (basis === 'PER_PERSON' && !ticketKeys.includes('ADULT') && detailsChanged) errors.tickets = 'Select Adult to set a per-person price.';
   if (!from) errors.from = 'Enter the first selling date.';
   if (!to || (from && (to < from || to > sellingAnniversary(from)))) errors.to = 'Choose an end date from the start date through the next year.';
   if (!start) errors.start = 'Enter the opening time.';
@@ -115,6 +161,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     else if (Math.floor((minutes(end) - minutes(start)) / slotLength) > 60) errors.slotLength = 'Use a longer slot length to generate no more than 60 slots.';
   }
   if (timed) {
+    if (slots.length > 60) errors.slots = 'Use no more than 60 slots.';
     const seen = new Set<string>();
     slots.forEach((slot, index) => {
       if (!slot.startTime || slot.startTime < start || seen.has(slot.startTime)) errors['slot-' + index + '-start'] = 'Enter a distinct start time inside operating hours.';
@@ -128,17 +175,18 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     const amount = amounts[key] || '';
     const mrp = mrps[key] || '';
     const visitor = visitorPrices[key];
-    if (!money.test(amount)) errors[key + '-amount'] = 'Enter a price with up to two decimal places.';
+    const validPrice = (price: string) => money.test(price) && Number.isInteger(Number(price)) && Number(price) >= (key === 'INFANT' ? 0 : 1);
+    if (!validPrice(amount)) errors[key + '-amount'] = key === 'INFANT' ? 'Enter whole rupees. Infants can be free.' : 'Enter a positive price in whole rupees.';
     if ((net || mrp) && (!money.test(mrp) || Number(mrp) <= 0)) errors[key + '-mrp'] = 'Enter a positive MRP with up to two decimal places.';
     if ((net || mrp) && !errors[key + '-mrp'] &&
       Number(mrp) < Math.max(Number(amount || 0), Number(differential ? visitor?.foreign || 0 : 0), Number(differential ? visitor?.saarc || 0 : 0))) {
       errors[key + '-mrp'] = net ? 'Enter an MRP at least as high as the highest net rate.' : 'Enter an MRP at least as high as the highest selling price.';
     }
-    if (differential && !money.test(visitor?.foreign || '')) errors[key + '-foreign'] = 'Enter the foreign visitor price.';
-    if (differential && !money.test(visitor?.saarc || '')) errors[key + '-saarc'] = 'Enter the SAARC visitor price.';
+    if (differential && !validPrice(visitor?.foreign || '')) errors[key + '-foreign'] = 'Enter the foreign visitor price.';
+    if (differential && !validPrice(visitor?.saarc || '')) errors[key + '-saarc'] = 'Enter the SAARC visitor price.';
   }
-  if (!net && boost !== '') {
-    if (!Number.isFinite(Number(boost)) || Number(boost) <= Number(agreement?.commissionPercent) || Number(boost) > 40) {
+  if (!net && offering) {
+    if (!boost || !Number.isFinite(Number(boost)) || Number(boost) <= Number(agreement?.commissionPercent) || Number(boost) > 40) {
       errors.boost = 'Enter a percentage above the agreement and up to 40%.';
     }
     if (boostPeriod === 'DATES') {
@@ -159,10 +207,19 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     setConflict(undefined);
     onPricingDirty?.();
   }
+  function setForm(value: SetStateAction<VariantForm>) {
+    updateForm(value);
+    setConflict(undefined);
+    onPricingDirty?.();
+  }
   function changeBasis(value: string) {
-    if (!schedule && primaryUnit && (basis === 'PER_PERSON' || value === 'PER_PERSON')) {
-      setCapacity(String(value === 'PER_PERSON' ? 10 : primaryUnit.unitsPerSlot));
+    if (value === 'PER_UNIT' && !primaryUnit) {
+      const max = form.maxPax || '4';
+      setForm({ ...form, unitType: 'CAR', unitRows: [{ name: 'CAR', minPax: form.minPax || '1', maxPax: max, paxIncluded: max, extraPerPerson: '', unitsPerSlot: '1' }] });
+    } else if (value !== 'PER_UNIT' && primaryUnit) {
+      setForm({ ...form, unitType: '', unitRows: [] });
     }
+    if (!schedule) setCapacity(value === 'PER_UNIT' ? '1' : '10');
     changeSchedule(setBasis, value);
   }
   function generate() {
@@ -184,94 +241,204 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     changeBlackouts(dates);
     setBlackoutStart(''); setBlackoutEnd(''); setBlackoutReason('');
   }
-  async function save() {
-    const patchBlackouts = blackoutsDirty && !scheduleDirty && schedule?.status === 'ACTIVE' && schedule.version != null && Boolean(version);
-    const blackoutsOnly = patchBlackouts && !dirty && !guestLimitsChanged;
-    const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
-    if (!snapshot.product || saving || (!blackoutsOnly && !agreement?.model)) return false;
-    if (!dirty && !blackoutsDirty && version && !guestLimitsChanged) return true;
-    const scheduleKeys = ['from', 'to', 'start', 'end', 'days', 'capacity'];
-    const actionKeys = ['blackoutStart', 'blackoutEnd', 'blackoutReason', 'slotLength'];
-    if (!validation.check(blackoutsOnly ? scheduleKeys : Object.keys(errors).filter(key => !actionKeys.includes(key)))) return false;
-    const commissionBoost = !net && boost !== '' ? { percent: Number(boost),
+  const commercialChanged = dirty || !version || guestLimitsChanged || (visitorChanged && basis === 'PER_PERSON') ||
+    form.minPax !== baseline.minPax || form.maxPax !== baseline.maxPax || form.cutOffMinutes !== baseline.cutOffMinutes ||
+    (basis === 'PER_PERSON' && form.ticketTypes !== baseline.ticketTypes);
+  const needsRate = commercialChanged || blackoutsDirty;
+  const patchBlackouts = blackoutsDirty && !scheduleDirty && schedule?.status === 'ACTIVE' && schedule.version != null && Boolean(version);
+  const blackoutsOnly = patchBlackouts && !commercialChanged;
+  const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
+  function validate() {
+    if (!needsRate && !detailsChanged) return true;
+    const excluded = ['blackoutStart', 'blackoutEnd', 'blackoutReason', 'slotLength'];
+    const fields = !needsRate || blackoutsOnly
+      ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
+      : Object.keys(errors).filter(key => !excluded.includes(key));
+    return validation.check(fields);
+  }
+
+  async function prepare() {
+    // Keep the created id and latest version through a failed blueprint or price write.
+    if (detailsChanged && persistedForm.current !== form) {
+      const ticketTypes = tickets.map(ticket => ({ ...ticket, ageTo: ticket.ageTo === '99' ? '' : ticket.ageTo }));
+      const next = variantPayload({ ...form, ticketTypes, dropoffIncluded: form.pickupIncluded && form.dropoffIncluded,
+        sourcePayload: { ...form.sourcePayload, editorLogistics: { ...logistics, pinRequired, v2: true,
+          reportMinutes: logistics.reportMinutes || (ticketOnly ? '0' : '15') } } });
+      const current = savedVariant.current;
+      if (current) {
+        const { variantCode: _code, ...editable } = next;
+        savedVariant.current = await api.request<ProductVariant>(`/variants/${current.id}`, {
+          method: 'PATCH', body: JSON.stringify({ ...editable, expectedVersion: current.version }),
+        });
+      } else {
+        savedVariant.current = await api.request<ProductVariant>(`/products/${snapshot.product!.id}/variants`, {
+          method: 'POST', body: JSON.stringify(next),
+        });
+      }
+      if (!variant || form.ticketTypes !== baseline.ticketTypes || form.unitRows !== baseline.unitRows) {
+        await api.request(`/variants/${savedVariant.current.id}/blueprint`, {
+          method: 'PUT', body: JSON.stringify({ ticketTypes, unitRows: form.unitRows }),
+        });
+      }
+      persistedForm.current = form;
+    }
+    if (!needsRate) return;
+    const commissionBoost = !net && offering ? { percent: Number(boost),
       ...(boostPeriod === 'DATES' ? { from: boostFrom, to: boostTo, weekdays: boostDays } : {}) } : null;
     const pricingUnit = basis;
     const priceFields = basis === 'PER_PERSON' ? { travellerPrices: keys.map(travellerType => ({ travellerType, amount: amounts[travellerType] })) } : { supplierBaseAmount: amounts.GROUP };
     const exclusiveEnd = shiftDate(to, 1);
-    setSaving(true);
-    onPricingBusyChange?.(true);
-    let saved = false;
-    try {
-      if (!blackoutsOnly && snapshot.revision?.status === 'DRAFT' && !await onSaveDraft()) return false;
-      await api.request(`/products/${snapshot.product.id}/prices-availability/apply`, {
-        method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ ...(!blackoutsOnly ? { hasDifferentialVisitorPricing: different && basis === 'PER_PERSON' } : {}), options: [{
-          variantId: variant.id, ...(offer && version ? { ratePlanId: offer.id, expectedVersion: version.versionNumber, updateMode: 'PATCH' } : {}),
-          editorV2: true, effectiveFrom: from, effectiveTo: exclusiveEnd,
-          ...(patchBlackouts ? { blackoutScheduleId: schedule.id, expectedBlackoutScheduleVersion: schedule.version } : {}),
-          ...(writeSchedule || blackoutsDirty ? { availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts } : {}),
-          ...(!blackoutsOnly ? { agreementPricing: true, commissionBoost, pricingUnit, ...priceFields,
-          ticketMrp: Object.fromEntries(keys.filter(key => net || mrps[key]).map(key => [key, mrps[key]])),
-          ...(different && basis === 'PER_PERSON' ? { visitorPrices: keys.map(travellerType => ({
-            travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
-          })) } : {}),
-          ...(!version ? { refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset) } : {}),
-          bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: vendorConfirmationMinutes }),
-          availabilityBookingType: timed ? 'SLOT' : 'DATE',
-          } : {}),
-          ...(writeSchedule ? { availability: {
-            operatingModel: timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
-            operatingStart: start, operatingEnd: end, effectiveFrom: from, effectiveTo: exclusiveEnd, operatingDays: days,
-            defaultCapacity: Number(capacity), updateCapacity: true,
-            capacityUnit: basis === 'PER_UNIT' ? 'UNIT' : basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
-            ...(!timed ? { dateLevelCutoffTime: end } : {}),
-            slots: timed ? slots.map(slot => ({ slotCode: slot.startTime, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
-          } } : {}),
-        }] }),
-      });
-      setDirty(false); setScheduleDirty(false); setBlackoutsDirty(false);
-      saved = true;
-      await reloadOffers();
-      onPricingSaved?.();
-      return true;
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'MRP_BELOW_CALENDAR_OVERRIDE') {
-        const focus = error.details as { planId?: string; date?: string; ticket?: string } | undefined;
-        const ticket = focus?.ticket ?? error.message.match(/the ([a-z]+) override/i)?.[1]?.toUpperCase();
-        if (focus?.planId && focus.date && ticket && keys.includes(ticket)) {
-          setConflict({ planId: focus.planId, date: focus.date, ticket, message: error.message });
-          focusInvalid(formRef);
-          return false;
-        }
-        if (focus?.planId && focus.date) setConflict({ planId: focus.planId, date: focus.date, ticket: '', message: error.message });
-      }
-      onError((error as Error).message); return false;
-    }
-    finally { setSaving(false); onPricingBusyChange?.(false, saved); }
+    return {
+      ...(form.minPax !== baseline.minPax && form.minPax !== '' ? { minPax: Number(form.minPax) } : {}),
+      ...(form.maxPax !== baseline.maxPax && form.maxPax !== '' ? { maxPax: Number(form.maxPax) } : {}),
+      ...(form.cutOffMinutes !== baseline.cutOffMinutes && form.cutOffMinutes !== '' ? { cutOffMinutes: Math.round(Number(form.cutOffMinutes) * 60) } : {}),
+      variantId: savedVariant.current!.id, ...(offer && version ? { ratePlanId: offer.id, expectedVersion: version.versionNumber, updateMode: 'PATCH' } : {}),
+      editorV2: true, effectiveFrom: from, effectiveTo: exclusiveEnd,
+      ...(patchBlackouts ? { blackoutScheduleId: schedule.id, expectedBlackoutScheduleVersion: schedule.version } : {}),
+      ...(writeSchedule || blackoutsDirty ? { availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts } : {}),
+      ...(!blackoutsOnly ? { agreementPricing: true, commissionBoost, pricingUnit, ...priceFields,
+      ticketMrp: Object.fromEntries(keys.filter(key => net || mrps[key]).map(key => [key, mrps[key]])),
+      ...(different && basis === 'PER_PERSON' ? { visitorPrices: keys.map(travellerType => ({
+        travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
+      })) } : {}),
+      ...(!version ? { refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset) } : {}),
+      bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: vendorConfirmationMinutes }),
+      availabilityBookingType: timed ? 'SLOT' : 'DATE',
+      } : {}),
+      ...(writeSchedule ? { availability: {
+        operatingModel: timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
+        operatingStart: start, operatingEnd: end, effectiveFrom: from, effectiveTo: exclusiveEnd, operatingDays: days,
+        defaultCapacity: Number(capacity), updateCapacity: true,
+        capacityUnit: basis === 'PER_UNIT' ? 'UNIT' : basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
+        ...(!timed ? { dateLevelCutoffTime: end } : {}),
+        slots: timed ? slots.map(slot => ({ slotCode: slot.startTime, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
+      } } : {}),
+    };
   }
-  useEffect(() => {
-    onRegisterPricingSave?.(dirty || blackoutsDirty || !version || guestLimitsChanged ? save : null);
-    return () => onRegisterPricingSave?.(null);
+
+  function showConflict(error: ApiError) {
+    const focus = error.details as { planId?: string; date?: string; ticket?: string } | undefined;
+    if (!offer || focus?.planId !== offer.id || !focus.date) return false;
+    const ticket = focus.ticket ?? error.message.match(/the ([a-z]+) override/i)?.[1]?.toUpperCase();
+    setConflict({ planId: offer.id, date: focus.date, ticket: ticket || '', message: error.message });
+    if (!ticket || !keys.includes(ticket)) return false;
+    focusInvalid(formRef);
+    return true;
+  }
+  useLayoutEffect(() => {
+    register({ validate, prepare, savedVariant: () => savedVariant.current, showConflict });
+    return () => register(null);
   });
-  const disabled = Boolean(locked || saving);
-  const commissionPercent = boostPeriod === 'ALWAYS' && Number(boost) > Number(agreement?.commissionPercent) && Number(boost) <= 40
+  const commissionPercent = offering && boostPeriod === 'ALWAYS' && Number(boost) > Number(agreement?.commissionPercent) && Number(boost) <= 40
     ? Number(boost) : Number(agreement?.commissionPercent ?? 0);
   const rupees = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
-  return <fieldset ref={formRef} className="experience-step-card vendor-rate-form" disabled={disabled}>
-    <h3>{variant.name} · pricing and operating hours</h3>
-    {agreement?.model && <p>{net ? 'Net rates and public MRP' : 'Commission agreement · ' + agreement.commissionPercent + '%'}</p>}
-    <div className="experience-form-grid three">
-      <Field label="Pricing basis"><select value={basis} onChange={event => changeBasis(event.target.value)}><option value="PER_PERSON">Per ticket</option><option value="PER_BOOKING">Per group</option>{basis === 'GROUP' && <option value="GROUP">Per group</option>}{(primaryUnit || basis === 'PER_UNIT') && <option value="PER_UNIT">Per unit</option>}</select></Field>
-      <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">I confirm within 24 hours</option></select></Field>
+  const fields = { form, setForm, validation };
+  const total = slots.reduce((sum, slot) => sum + (slot.defaultCapacity ?? Number(capacity)), 0);
+  const person = basis === 'PER_PERSON';
+  const perGroup = 'Per group / vehicle / boat';
+  const keepRate = 'Keep ' + agreement?.commissionPercent + '%';
+  return <fieldset ref={formRef} className="experience-step-card vendor-rate-form plan-card" disabled={locked} aria-label={'Rate plan ' + position}>
+    <div className="plan-heading">
+      <h3>Rate plan {position} · {code} {!variant && <small>Auto</small>}</h3>
+      {remove && !setupLocked && <button type="button" className="link-button" onClick={remove}>Remove</button>}
     </div>
-    {basis !== 'PER_PERSON' && <p className="experience-help">
-      {basis === 'PER_UNIT' ? 'Guests per unit' : 'Guests per group'}{primaryUnit ? ` (${primaryUnit.name})` : ''} · {groupMin}–{groupMax}
-    </p>}
-    {basis === 'PER_PERSON' && <label className="wizard-check"><input type="checkbox" checked={different} onChange={event => change(setDifferent, event.target.checked)} /> Separate Indian, foreign and SAARC rates</label>}
+    <fieldset disabled={setupLocked} className="plan-section">
+      <PlanSetup {...fields} revisionForm={revisionForm} />
+    </fieldset>
+    <details className="advanced-details"><summary>Booking limits, confirmation &amp; selling dates</summary>
+      <div className="experience-form-grid three">
+        <Field label="Minimum travellers" error={validation.error('minPax')}><input type="number" disabled={setupLocked} min="1" value={form.minPax} onChange={event => setForm({...form, minPax: event.target.value})} /></Field>
+        <Field label="Maximum travellers" error={validation.error('maxPax')}><input type="number" disabled={setupLocked} min="1" value={form.maxPax} onChange={event => setForm({...form, maxPax: event.target.value})} /></Field>
+      <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">I confirm within 24 hours</option></select></Field>
+      <Field label="Sell from" error={validation.error("from")} hint={schedule?.status === 'ACTIVE' ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
+      <Field label="Sell through" error={validation.error("to")}><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
+      </div>
+    </details>
+    <h4>2 · Operating hours &amp; slots</h4>
+    <div className="experience-form-grid two">
+      <Field label="Opens at" error={validation.error("start")}><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
+      <Field label="Closes at" error={validation.error("end")}><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
+    </div>
+    <Choices label="Does it run in time slots?" value={timed ? 'Yes' : 'No'} options={['Yes','No']}
+      onChange={choice => changeSchedule(setTimed, choice === 'Yes')} />
+    <p className="experience-help">{timed ? 'Guests book a specific start time. Each slot has its own capacity.' : 'Guests can come any time during operating hours.'}</p>
+    <div className="plan-slot-controls">
+      {timed && <Field label="Create slots of" error={validation.error("slotLength")}><select aria-label="Slot length in minutes" value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>
+        {vendorSlotLengths.map(length => <option key={length} value={length}>{length} min</option>)}
+      </select></Field>}
+      <Field error={validation.error("capacity")} label={timed ? `Default ${inventoryLabel} per slot` : `${ticketName(inventoryLabel.toUpperCase())} per day`}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
+      {timed && <FieldFeedback error={validation.error("slots")}><button type="button" className="btn" onClick={generate}>Generate slots</button></FieldFeedback>}
+    </div>
+    {timed && <>
+      {!!slots.length && <div className="table-wrap plan-slot-table"><table>
+        <thead><tr><th>Start</th><th>End</th><th>{ticketName(inventoryLabel.toUpperCase())}</th><th /></tr></thead>
+        <tbody>{slots.map((slot, index) => <tr key={index}>
+      <td><FieldFeedback error={validation.error("slot-" + index + "-start")}><input aria-label={`Slot ${index + 1} starts`} type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></FieldFeedback></td>
+      <td><FieldFeedback error={validation.error("slot-" + index + "-end")}><input aria-label={`Slot ${index + 1} ends`} type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></FieldFeedback></td>
+      <td><FieldFeedback error={validation.error("slot-" + index + "-capacity")}><input aria-label={`Slot ${index + 1} ${inventoryLabel}`} type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></FieldFeedback></td>
+        <td><button type="button" className="link-button" aria-label={'Remove slot ' + (index + 1)} onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove</button></td>
+        </tr>)}</tbody>
+      </table></div>}
+      <div className="inline-fields">
+      <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
+        const lastEnd = slots.at(-1)?.endTime || start;
+        if (!validation.check(['start', 'end', 'slotLength'])) return;
+        if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
+        changeSchedule(setSlots, [...slots, { slotCode: '', startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
+      }}>+ Add slot</button>
+        <span>{slots.length} {slots.length === 1 ? 'slot' : 'slots'} · {total} {inventoryLabel} a day</span>
+      </div>
+    </>}
+    <Field label="Valid on" error={validation.error("days")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
+    <div className="plan-inset"><strong>Blackout dates</strong>
+      <div className="experience-form-grid four">
+      <Field label="Blackout starts" error={validation.error("blackoutStart")}><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
+      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
+      <Field label="Blackout reason" error={validation.error("blackoutReason")}><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
+      <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
+    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}
+      <small>Leave the end date empty for a single day. Use the calendar in the next step for one-off changes.</small>
+    </div>
+    <h4>3 · Base price</h4>
+    <fieldset disabled={setupLocked} className="plan-section">
+      <Choices label="Pricing basis" value={person ? 'Per person' : perGroup} options={['Per person', perGroup]}
+        onChange={choice => changeBasis(choice === 'Per person' ? 'PER_PERSON' : 'PER_BOOKING')} />
+      {person ? <TicketFields {...fields} infantsExcluded={infantsExcluded} /> : <>
+        <Field label="Guests per group / vehicle / boat" error={validation.error(primaryUnit ? 'unit-0-maxPax' : 'maxPax')}>
+          <input type="number" min="1" value={primaryUnit ? primaryUnit.maxPax : form.maxPax}
+            onChange={event => setForm(primaryUnit ? {...form, unitRows: [{...primaryUnit, maxPax: event.target.value}, ...form.unitRows.slice(1)]} : {...form, maxPax: event.target.value})} />
+        </Field>
+        <Choices label="Inventory" options={['Groups', 'Individual units']} value={basis === 'PER_UNIT' ? 'Individual units' : 'Groups'}
+          onChange={choice => changeBasis(choice === 'Groups' ? 'PER_BOOKING' : 'PER_UNIT')} />
+        {basis === 'PER_UNIT' && <UnitFields {...fields} />}
+      </>}
+    </fieldset>
+    {!net && agreement?.model === 'COMMISSIONABLE' && <div className="plan-inset">
+      <Choices label="Voya commission" options={[keepRate, 'Offer higher commission']} value={offering ? 'Offer higher commission' : keepRate}
+        onChange={choice => change(setOffering, choice !== keepRate)} />
+      {offering && <>
+        <div className="experience-form-grid two">
+      <Field label="Offered commission %" error={validation.error("boost")} hint="Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
+          <Choices label="Applies" options={['Always','Only between dates']} value={boostPeriod === 'DATES' ? 'Only between dates' : 'Always'}
+            onChange={choice => change(setBoostPeriod, choice === 'Always' ? 'ALWAYS' : 'DATES')} />
+      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><input type="date" value={boostFrom} onChange={event => change(setBoostFrom, event.target.value)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><input type="date" value={boostTo} onChange={event => change(setBoostTo, event.target.value)} /></Field></>}
+        </div>
+        {boostPeriod === 'DATES' && <>
+          <div className="product-tags">
+            {Object.entries({'All days': weekdays, 'Weekdays (Mon–Fri)': weekdays.slice(0, 5), 'Weekends': weekdays.slice(5)}).map(([name, values]) =>
+              <button type="button" className="product-tag" key={name} aria-pressed={values.length === boostDays.length && values.every(day => boostDays.includes(day))}
+                onClick={() => change(setBoostDays, values)}>{name}</button>)}
+          </div>
+        <Field label="Boost weekdays" error={validation.error("boostDays")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (boostDays.includes(day) ? 'selected' : '')} aria-pressed={boostDays.includes(day)} key={day} onClick={() => change(setBoostDays, boostDays.includes(day) ? boostDays.filter(item => item !== day) : [...boostDays, day])}>{day}</button>)}</div></Field></>}
+        <small>Higher commission can improve visibility. Confirmed bookings keep their original commission.</small>
+      </>}
+    </div>}
     <div className="table-wrap vendor-price-table"><table>
-      <thead><tr><th scope="col">Ticket</th><th scope="col">MRP {net ? '' : '(optional)'}</th>
-        <th scope="col">{net ? 'Net rate' : 'Selling price'}{different && basis === 'PER_PERSON' ? ' · Indian' : ''}</th>
+      <thead><tr><th scope="col">{person ? 'Ticket' : 'Price for'}</th>
+        {!net && <th scope="col">MRP (₹) · optional</th>}
+        <th scope="col">{net ? 'Your net rate' : 'Selling price'}{different && person ? ' · Indian' : ''} (₹)</th>
         {different && basis === 'PER_PERSON' && <><th scope="col">Foreign</th><th scope="col">SAARC</th></>}
+        {net && <th scope="col">Public price / MRP (₹)</th>}
         {!net && <><th scope="col">Discount</th><th scope="col">Commission {commissionPercent}%</th><th scope="col">You receive</th></>}
       </tr></thead>
       <tbody>{keys.map(key => {
@@ -280,11 +447,13 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
         const price = Number(amounts[key]);
         const mrp = Number(mrps[key]);
         const commission = Math.round(price * commissionPercent / 100);
+        const mrpCell = <td><FieldFeedback error={validation.error(key + "-mrp") || (conflict?.ticket === key ? conflict.message : undefined)}><input aria-label={name + ' MRP'} inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></FieldFeedback></td>;
         return <tr key={key}>
           <th scope="row">{name}</th>
-          <td><FieldFeedback error={validation.error(key + "-mrp") || (conflict?.ticket === key ? conflict.message : undefined)}><input aria-label={name + ' MRP'} inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></FieldFeedback></td>
+          {!net && mrpCell}
           <td><FieldFeedback error={validation.error(key + "-amount")}><input aria-label={name + (net ? ' net rate' : ' selling price') + (differential ? ' · Indian' : '')} inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></FieldFeedback></td>
           {differential && (['foreign', 'saarc'] as const).map(band => <td key={band}><FieldFeedback error={validation.error(key + "-" + band)}><input aria-label={name + (band === 'saarc' ? ' · SAARC' : ' · Foreign')} inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></FieldFeedback></td>)}
+          {net && mrpCell}
           {!net && <><td>{price > 0 && mrp > price ? <><del>{rupees(mrp)}</del> · {Math.round((1 - price / mrp) * 100)}% off</> : '—'}</td>
             <td>{price > 0 ? rupees(commission) : '—'}</td><td>{price > 0 ? <b>{rupees(price - commission)}</b> : '—'}</td></>}
         </tr>;
@@ -293,67 +462,152 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     <p className="experience-help">{net
       ? 'MRP must be at least the highest net rate for each ticket.'
       : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price. Discount and commission use the Indian rate when visitor prices differ. Use Promotions for limited-time discounts.'}</p>
-    {!net && agreement?.model === 'COMMISSIONABLE' && <details className="advanced-details"><summary>Offer higher commission</summary><p className="experience-help">Eligible boosts can move this plan up in search and lower the agent’s buy price. Confirmed bookings keep their original commission.</p><div className="experience-form-grid three">
-      <Field label="Offered commission %" error={validation.error("boost")} hint="Optional. Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
-      <Field label="Applies"><select value={boostPeriod} onChange={event => change(setBoostPeriod, event.target.value)}><option value="ALWAYS">Always</option><option value="DATES">Activity dates and weekdays</option></select></Field>
-      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><input type="date" value={boostFrom} onChange={event => change(setBoostFrom, event.target.value)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><input type="date" value={boostTo} onChange={event => change(setBoostTo, event.target.value)} /></Field>
-        <Field label="Boost weekdays" error={validation.error("boostDays")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (boostDays.includes(day) ? 'selected' : '')} aria-pressed={boostDays.includes(day)} key={day} onClick={() => change(setBoostDays, boostDays.includes(day) ? boostDays.filter(item => item !== day) : [...boostDays, day])}>{day}</button>)}</div></Field></>}
-    </div></details>}
-    <h4>Operating hours &amp; slots</h4>
-    <div className="experience-form-grid four">
-      <Field label="Sell from" error={validation.error("from")} hint={schedule?.status === 'ACTIVE' ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
-      <Field label="Sell through" error={validation.error("to")}><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
-      <Field label="Opens at" error={validation.error("start")}><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
-      <Field label="Closes at" error={validation.error("end")}><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
-      <Field error={validation.error("capacity")} label={timed ? `Default ${inventoryLabel} per slot` : `${ticketName(inventoryLabel.toUpperCase())} per day`}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
-    </div>
-    <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => changeSchedule(setTimed, event.target.checked)} /> Use time slots</label>
-    {timed && <><div className="inline-fields">
-      <Field label="Generate slots of" error={validation.error("slotLength")}><select aria-label="Slot length in minutes" value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>
-        {vendorSlotLengths.map(length => <option key={length} value={length}>{length} min</option>)}
-      </select></Field>
-      <FieldFeedback error={validation.error("slots")}><button type="button" className="btn" onClick={generate}>Generate slots</button></FieldFeedback>
-      <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
-        const lastEnd = slots.at(-1)?.endTime || start;
-        if (!validation.check(['start', 'end', 'slotLength'])) return;
-        if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
-        changeSchedule(setSlots, [...slots, { slotCode: '', startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
-      }}>Add slot</button>
-    </div>{slots.map((slot, index) => <div className="experience-form-grid four" key={index}>
-      <Field label={`Slot ${index + 1} starts`} error={validation.error("slot-" + index + "-start")}><input type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} ends`} error={validation.error("slot-" + index + "-end")}><input type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} ${inventoryLabel}`} error={validation.error("slot-" + index + "-capacity")}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
-      <button type="button" className="btn small" onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove slot {index + 1}</button>
-    </div>)}</>}
-    <Field label="Valid on" error={validation.error("days")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
-    <details className="advanced-details"><summary>Blackout dates</summary><div className="experience-form-grid four">
-      <Field label="Blackout starts" error={validation.error("blackoutStart")}><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
-      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
-      <Field label="Blackout reason" error={validation.error("blackoutReason")}><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
-      <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
-    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}</details>
+    <small>This is the normal price. Adjust prices for specific dates and slots in the next step.</small>
     {conflict && onReviewCalendarConflict && <button type="button" className="btn" onClick={() => onReviewCalendarConflict(conflict)}>Discard rate edits and review calendar</button>}
-    <button type="button" className="btn primary" onClick={() => void save()}>{saving ? 'Saving…' : 'Save rate and schedule'}</button>
   </fieldset>;
 }
 
+function nextCode(used: Set<string>, variantCount = 0) {
+  // Product counts include archived variants, whose codes stay unique in the database.
+  let number = variantCount + 1;
+  while (used.has('RP-' + String(number).padStart(2, '0'))) number++;
+  return 'RP-' + String(number).padStart(2, '0');
+}
+
 export default function VendorRatePlanV2(props: WizardStepProps) {
-  const { snapshot, onError } = props;
+  const { snapshot, agreement, locked, onError, onPricingBusyChange, onSaveDraft, onPricingSaved, onPricingDirty, onRegisterPricingSave } = props;
   const productId = snapshot.product?.id;
-  const [options, setOptions] = useState<PriceOptions['options']>();
-  const [selectedId, setSelectedId] = useState('');
-  async function reloadOffers() {
-    if (!productId) return;
-    const response = await api.request<PriceOptions>(`/products/${productId}/prices-availability`);
-    setOptions(response.options);
+  const draft = snapshot.revision?.status === 'DRAFT';
+  const [offers, setOffers] = useState<PriceOptions['options']>();
+  const [loadError, setLoadError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const variantCount = snapshot.product?._count?.variants;
+  const [added, setAdded] = useState<string[]>(() => draft && !snapshot.variants.some(item => item.status === 'ACTIVE')
+    ? [nextCode(new Set(snapshot.variants.map(item => item.variantCode)), variantCount)] : []);
+  const archived = useRef(new Set<string>());
+  const [removed, setRemoved] = useState<ProductVariant[]>([]);
+  const [visitorChoice, setVisitorChoice] = useState<boolean>();
+  const handles = useRef(new Map<string, PlanHandle>());
+  const saving = useRef(false);
+  const applyRequest = useRef<{ body: string; key: string } | undefined>(undefined);
+  const [savingForm, setSavingForm] = useState(false);
+  const reserved = new Set([...snapshot.variants.map(variant => variant.variantCode), ...added, ...removed.map(variant => variant.variantCode)]);
+  const rows: PlanRow[] = snapshot.variants
+    .filter(variant => variant.status === 'ACTIVE' && !removed.some(item => item.id === variant.id))
+    .map(variant => ({ code: variant.variantCode, variant }));
+  for (const code of added) if (!rows.some(row => row.code === code)) rows.push({ code });
+  const different = visitorChoice ?? (props.revisionForm.hasDifferentialVisitorPricing ||
+    !!offers?.some(option => option.ratePlans.some(plan => plan.editable && plan.versions?.some(version =>
+      ['DRAFT', 'ACTIVE'].includes(version.status) && !!version.sourcePayload?.visitorPrices?.length))));
+  const disabled = locked || savingForm;
+
+  useEffect(() => {
+    let current = true;
+    setLoadError('');
+    if (productId) {
+      api.request<PriceOptions>(`/products/${productId}/prices-availability`).then(result => {
+        if (current) setOffers(result.options);
+      }).catch(error => { if (current) setLoadError(error.message); });
+    }
+    return () => { current = false; };
+  }, [productId, retry]);
+
+  function remove(row: PlanRow) {
+    const existing = handles.current.get(row.variant?.id || row.code)?.savedVariant();
+    if (existing && !window.confirm('Archive ' + existing.name + ' when you save? Existing bookings will be kept.')) return;
+    if (existing) setRemoved(items => [...items, existing]);
+    setAdded(items => items.filter(code => code !== row.code));
+    onPricingDirty?.();
   }
-  useEffect(() => { void reloadOffers().catch(error => { setOptions([]); onError(error.message); }); }, [productId, snapshot.variants.length]);
-  if (!snapshot.variants.length) return null;
-  if (!options) return <Loading text="Loading rates and schedules…" />;
-  const selected = snapshot.variants.find(variant => variant.id === selectedId) ?? snapshot.variants[0];
-  const offer = options.find(option => option.variantId === selected.id)?.ratePlans.find(plan => plan.editable);
-  return <div className="experience-step-stack">
-    {snapshot.variants.length > 1 && <Field label="Configure rate plan"><select value={selected.id} onChange={event => setSelectedId(event.target.value)}>{snapshot.variants.map(variant => <option key={variant.id} value={variant.id}>{variant.name}</option>)}</select></Field>}
-    <RatePlanForm key={selected.id + ':' + (offer?.versions?.[0]?.versionNumber || 0) + ':' + (offer?.schedules?.[0]?.version || 0)} {...props} variant={selected} offer={offer} reloadOffers={reloadOffers} />
+
+  async function save() {
+    if (saving.current || locked) return false;
+    if (!productId || !offers || loadError || !agreement?.model) {
+      onError('Wait for the rates and vendor agreement to load, then try again.');
+      return false;
+    }
+    const plans: PlanHandle[] = [];
+    for (const row of rows) {
+      const handle = handles.current.get(row.variant?.id || row.code);
+      if (!handle || !handle.validate()) return false;
+      plans.push(handle);
+    }
+    if (!plans.length) return false;
+    saving.current = true;
+    setSavingForm(true);
+    onPricingBusyChange?.(true);
+    let saved = false;
+    try {
+      if (draft && !await onSaveDraft()) return false;
+      const options = [];
+      for (const plan of plans) {
+        const option = await plan.prepare();
+        if (option) options.push(option);
+      }
+      for (const item of removed) {
+        if (archived.current.has(item.id)) continue;
+        await api.request(`/variants/${item.id}/archive`, { method: 'POST', body: JSON.stringify({ expectedVersion: item.version }) });
+        archived.current.add(item.id);
+      }
+      if (options.length) {
+        const body = JSON.stringify({ ...(options.some(option => option.agreementPricing) ? { hasDifferentialVisitorPricing: different } : {}), options });
+        if (applyRequest.current?.body !== body) applyRequest.current = { body, key: crypto.randomUUID() };
+        await api.request(`/products/${productId}/prices-availability/apply`, {
+          method: 'POST', headers: { 'Idempotency-Key': applyRequest.current.key }, body,
+        });
+        applyRequest.current = undefined;
+      }
+      saved = true;
+      await props.onRefresh();
+      try {
+        const result = await api.request<PriceOptions>(`/products/${productId}/prices-availability`);
+        setOffers(result.options);
+        setAdded([]);
+        setRemoved([]);
+        setVisitorChoice(undefined);
+      } catch {
+        setLoadError('Your changes were saved. Reload to see the latest rates.');
+      }
+      onPricingSaved?.();
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'MRP_BELOW_CALENDAR_OVERRIDE' && plans.some(plan => plan.showConflict(error))) return false;
+      onError((error as Error).message);
+      return false;
+    } finally {
+      saving.current = false;
+      setSavingForm(false);
+      onPricingBusyChange?.(false, saved);
+    }
+  }
+
+  useLayoutEffect(() => {
+    onRegisterPricingSave?.(save);
+    return () => onRegisterPricingSave?.(null);
+  });
+  if (loadError) return <div role="alert">{loadError} <button type="button" className="btn" onClick={() => setRetry(retry + 1)}>Retry</button></div>;
+  if (!offers) return <Loading text="Loading rates and schedules…" />;
+  return <div className="experience-step-stack plan-list">
+    {agreement ? <div className="plan-agreement">
+      <strong>Your agreement · {agreement.model === 'NET_RATE' ? 'Net rate' : 'Commission ' + agreement.commissionPercent + '%'}</strong>
+      <span>{agreement.model === 'NET_RATE' ? 'Enter what you receive and your public price (MRP).' : 'Enter what guests pay. You can offer higher commission for each rate plan.'} Prices include GST.</span>
+    </div> : <p role="status">A vendor agreement is required to save rates.</p>}
+    {rows.map((row, index) => {
+      const offer = offers.find(option => option.variantId === row.variant?.id)?.ratePlans.find(plan => plan.editable);
+      return <RatePlanForm key={[row.variant?.id || row.code, row.variant?.version, offer?.versions?.[0]?.versionNumber, offer?.schedules?.[0]?.version].join(':')}
+        {...props} locked={disabled} row={row} offer={offer} position={index + 1} different={different} visitorChanged={visitorChoice !== undefined}
+        register={handle => { if (handle) handles.current.set(row.variant?.id || row.code, handle); else handles.current.delete(row.variant?.id || row.code); }}
+        remove={rows.length > 1 ? () => remove(row) : undefined} />;
+    })}
+    {draft && <button type="button" className="btn plan-add" disabled={disabled} onClick={() => {
+      setAdded(items => [...items, nextCode(reserved, variantCount)]);
+      onPricingDirty?.();
+    }}>+ Add rate plan</button>}
+    <label className="wizard-check"><input type="checkbox" checked={different} disabled={disabled} onChange={event => {
+      setVisitorChoice(event.target.checked);
+      props.onRevisionChange('hasDifferentialVisitorPricing', event.target.checked);
+      onPricingDirty?.();
+    }} /> Different prices for Indian / foreign / SAARC visitors</label>
+    {!draft && !locked && rows.length > 0 && <button type="button" className="btn primary" disabled={disabled} onClick={() => void save()}>Save pricing</button>}
   </div>;
 }

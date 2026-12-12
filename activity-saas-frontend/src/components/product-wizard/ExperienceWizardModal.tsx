@@ -12,7 +12,7 @@ import BasicInfoStep from './BasicInfoStep';
 import { productEntryErrors } from './productEntryErrors';
 import ExperienceStep from './ExperienceStep';
 import PhotosStep from './PhotosStep';
-import OptionsStep, { type OptionSaveHandlers } from './OptionsStep';
+import OptionsStep from './OptionsStep';
 import ReviewSubmitStep from './ReviewSubmitStep';
 import VoucherStep from './VoucherStep';
 import WizardFooter from './WizardFooter';
@@ -100,10 +100,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [readyForQc, setReadyForQc] = useState(false);
   const [savedRevisionTick, setSavedRevisionTick] = useState(0);
   const unifiedInitialStep = singleProduct ? vendorStepForField(initialStep) : initialStep;
-  const ratesEdited = useRef(false);
   const [calendarFocus, setCalendarFocus] = useState<{ planId: string; date: string }>();
-  const optionSaveRef = useRef<OptionSaveHandlers | null>(null);
-  const registerOptionSave = useCallback((handlers: OptionSaveHandlers | null) => { optionSaveRef.current = handlers; }, []);
 
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
   const fields = singleProduct ? vendorSections[activeStep - 1].fields : [activeStep];
@@ -361,12 +358,10 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     return true;
   }
   async function persistStep() {
-    if (shows(4) && optionSaveRef.current && !optionSaveRef.current.validate()) return false;
     if (shows(2) && contentSaveRef.current && !await contentSaveRef.current()) return false;
     if (fields.some(step => [5, 6, 7].includes(step)) && pricingSaveRef.current) {
       if (!await pricingSaveRef.current()) return false;
     } else if (!await saveDraft()) return false;
-    if (shows(4) && optionSaveRef.current && !await optionSaveRef.current.save()) return false;
     return true;
   }
   function singleSectionErrors(step: WizardStep) {
@@ -421,7 +416,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   async function next() {
     if (singleProduct && activeStep === 4) { setActiveStep(5); return; }
     if (locked) return;
-    if (singleProduct ? ((activeStep <= 2 || (activeStep === 3 && !optionSaveRef.current)) && !validateSection(activeStep))
+    if (singleProduct ? (activeStep <= 2 && !validateSection(activeStep))
       : !validateStep(activeStep)) return;
     if (!await persistStep()) return;
     validation.clear();
@@ -430,7 +425,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   async function selectStep(step: WizardStep) {
     if (step === activeStep || busyRef.current) return;
     if (step !== 4 && calendarFocus) setCalendarFocus(undefined);
-    if (!locked && (!snapshot.product || dirty || (shows(4) && optionSaveRef.current))) {
+    if (!locked && (!snapshot.product || dirty)) {
       if (!snapshot.product && (!form.productName.trim() || !form.subType)) {
         if (singleProduct) validateSection(1);
         else setError('Enter a title and choose a product type to start the draft.');
@@ -453,7 +448,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const completed = new Set<number>(completedSteps);
   if (pricingSaved || snapshot.variants.some((variant) => (variant.ratePlans || []).length)) completed.add(5);
   const contentScore = productSetupProgress(completed, fulfilmentReady);
-  const stepProps = { snapshot, singleProduct, editorV2: singleProduct, agreement, fieldErrors, locked: locked || pricingBusy, adminContext, viewOnly, vendorNameOverride, revisionForm: form, fulfilment, contentSettings, onPricingBusyChange, onSaveDraft: async () => Boolean(await saveDraft()), onSaveDraftWithId: saveDraft, onContentDirty: () => { setDirty(true); setNotice(''); }, onRegisterContentSave: (handler: (() => Promise<boolean>) | null) => { contentSaveRef.current = handler; }, onRegisterPricingSave: (handler: (() => Promise<boolean>) | null) => { pricingSaveRef.current = handler; }, onRevisionChange, onFulfilmentChange: (nextValue: FulfilmentForm) => { setReadyForQc(false); setFulfilment(nextValue); setFulfilmentReady(false); setDirty(true); setError(''); setNotice(''); }, onRefresh: refresh, onError, onPricingDirty: () => { ratesEdited.current = true; setDirty(true); setError(''); setNotice(''); }, onPricingSaved: () => { ratesEdited.current = false; setPricingSaved(true); setDirty(false); setError(''); setNotice('Draft saved successfully. Pricing and availability saved.'); } };
+  const stepProps = { snapshot, singleProduct, editorV2: singleProduct, agreement, fieldErrors, locked: locked || pricingBusy, adminContext, viewOnly, vendorNameOverride, revisionForm: form, fulfilment, contentSettings, onPricingBusyChange, onSaveDraft: async () => Boolean(await saveDraft()), onSaveDraftWithId: saveDraft, onContentDirty: () => { setDirty(true); setNotice(''); }, onRegisterContentSave: (handler: (() => Promise<boolean>) | null) => { contentSaveRef.current = handler; }, onRegisterPricingSave: (handler: (() => Promise<boolean>) | null) => { pricingSaveRef.current = handler; }, onRevisionChange, onFulfilmentChange: (nextValue: FulfilmentForm) => { setReadyForQc(false); setFulfilment(nextValue); setFulfilmentReady(false); setDirty(true); setError(''); setNotice(''); }, onRefresh: refresh, onError, onPricingDirty: () => { setDirty(true); setError(''); setNotice(''); }, onPricingSaved: () => { setPricingSaved(true); setDirty(false); setError(''); setNotice('Draft saved successfully. Pricing and availability saved.'); } };
   // Keep the navigation wording identical to the Partner Hub prototype.
   const unifiedLabels = singleProduct ? vendorSections.map(section => section.label) : staffStepLabels;
   async function saveActiveStep() { const saved = await persistStep(); if (saved && !singleProduct) setCompletedSteps((current) => new Set(current).add(activeStep)); }
@@ -477,7 +472,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const stepGuidance = singleProduct ? [
     ['Basics', 'Set the title, category and location.'],
     ['Details & photos', 'What guests read on your listing. One item per line in lists.'],
-    ['Rate plans & pricing', 'Set tickets, venue or transfers, rates and operating hours for each plan.'],
+    ['Rate plans & pricing', 'A rate plan is one bookable version of your product, such as hotel pickup or meeting at the venue.'],
     ['Rates & availability', 'Override a date or slot, or continue with standard rates.'],
     ['Policies & submit', 'Set confirmation and cancellation policies, check the voucher, and submit for QC.'],
   ] : [
@@ -504,9 +499,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
             : <b>{stepGuidance[activeStep - 1][0]}</b>}<p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>
           {shows(1) && <BasicInfoStep {...stepProps} locked={stepProps.locked || busy} onSaveMeetingPoint={saveMeetingPoint} />}
           {shows(2) ? <ExperienceStep {...stepProps}>{photosStep}</ExperienceStep> : photosStep}
-          {shows(4) && <OptionsStep {...stepProps} beforeOptionSave={singleProduct ? async () => !ratesEdited.current || Boolean(await pricingSaveRef.current?.()) : undefined} onRegisterOptionSave={singleProduct ? registerOptionSave : undefined} />}
-          {shows(5) && (singleProduct ? <VendorRatePlanV2 {...stepProps} onReviewCalendarConflict={focus => { ratesEdited.current = false; setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
-          {singleProduct && shows(5) && <ProductAddOnsEditor fieldErrors={fieldErrors} value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked} />}
+          {shows(4) && !singleProduct && <OptionsStep {...stepProps} />}
+          {shows(5) && (singleProduct ? <VendorRatePlanV2 key={revision?.id} {...stepProps} onRefresh={() => refresh(true)} onReviewCalendarConflict={focus => { setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
+          {singleProduct && shows(5) && <ProductAddOnsEditor fieldErrors={fieldErrors} value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked || pricingBusy} />}
           {singleProduct && shows(6) && <div className="experience-step-card vendor-calendar-skip">
             <div><b>Same prices and capacity every day?</b><p>Your standard rates apply unless you edit a date or slot below.</p></div>
             <button type="button" className="btn primary" disabled={busy || pricingBusy} onClick={() => void next()}>Skip, use normal prices every day</button>
