@@ -1,10 +1,6 @@
 name: Deploy voya to Hostinger
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - .github/workflows/deploy-hdemo.yml
   workflow_dispatch:
     inputs:
       publish:
@@ -34,7 +30,7 @@ jobs:
       - name: Build and check the release on hdemo.dhisoft.in
         env:
           DEPLOY_KEY: ${{ secrets.HDEMO_DEPLOY_SSH_KEY }}
-          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           umask 077
