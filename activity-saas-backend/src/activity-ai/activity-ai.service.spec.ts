@@ -441,10 +441,10 @@ describe('ActivityAiService', () => {
   it('allows official terms for a named ticket but rejects a package the draft does not name', async () => {
     const config = { get: (key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED') };
     const sources = [{ title: 'Ramoji Studio Tour Packages', url: 'https://www.ramojifilmcity.com/studio-tour/ramoji-studio-tour-packages' }];
-    const provider = { generate: jest.fn().mockResolvedValue({
-      content: { text: 'PACKAGE: Ramoji Studio Tour\nBuffet lunch' },
-      webSources: sources,
-    }) };
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'PACKAGE: Ramoji Studio Tour\nBuffet lunch' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: 'PACKAGE: Ramoji Studio Tour\nTaxes apply.' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: 'PACKAGE: Ramoji Studio Tour\nBuffet lunch' }, webSources: sources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const input = { field: 'exclusion', text: '' } as const;
@@ -453,6 +453,7 @@ describe('ActivityAiService', () => {
       .rejects.toThrow('Could not verify what this ticket excludes');
     await expect(service.rewrite(vendor, { ...input, context: { description: 'The ticket is for the Ramoji Studio Tour.' } }))
       .resolves.toEqual({ text: 'Buffet lunch', sources, sourceBasis: 'package' });
+    expect(provider.generate).toHaveBeenCalledTimes(3);
   });
 
   it('does not enforce the persistent per-user limit when disabled', async () => {
