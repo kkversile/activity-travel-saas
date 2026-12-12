@@ -1,0 +1,67 @@
+import { Badge, Panel } from '../components/Ui';
+
+type Money = Array<{ currency: string; amount: string }> | null;
+type Channel = {
+  id: string; code: string; name: string; type: string; active: boolean; contracted: boolean;
+  products: number; calls: number; requestErrors: number; syncErrors: number; lastFeedAt: string | null; gmv: Money;
+};
+export type ChannelHealth = {
+  channels: Channel[]; legacySales: Array<{ code: string; gmv: Money }>;
+  failures: Array<{ sourceEventId: string; resourceType: string; resourceId: string; channelId: string | null;
+    errorCode: string; firstFailedAt: string; attempts: number }> | null;
+};
+type Credential = { channelId: string; keyPrefix: string; status: string; expiresAt?: string | null };
+const groups = [
+  ['DIRECT', 'Website & app'], ['INTERNAL_MARKETPLACE', 'Agent portal'], ['OTA', 'OTA channels'], ['PARTNER_API', 'Partner API'],
+];
+const time = (value: string) => new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+function money(amounts: Money) {
+  if (!amounts) return 'Restricted';
+  return amounts.length ? amounts.map(({ currency, amount }) =>
+    new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(amount))).join(' + ') : '—';
+}
+function status(channel: Channel) {
+  if (!channel.active) return 'Disabled';
+  if (channel.syncErrors) return `${channel.syncErrors} feed errors`;
+  if (!channel.contracted) return 'No active contract';
+  if (channel.requestErrors) return 'Request errors';
+  return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
+}
+
+export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onPartner }: {
+  health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
+  onProject: () => void; onPartner: () => void;
+}) {
+  const { channels, failures } = health;
+  const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
+  return <div className="channel-health">
+    <div className="channel-health-cards">
+      {groups.map(([type, label]) => {
+        const rows = channels.filter(c => c.type === type);
+        return rows.length ? rows.map(c => <article className="overview-card" key={c.id}>
+          <div><h3>{c.name}</h3><Badge value={status(c)} /></div>
+          <p>{c.products} live mapped products · GMV 30 d {money(c.gmv)}</p>
+          <small>{c.lastFeedAt ? 'Last feed update '+time(c.lastFeedAt) : 'No feed update recorded'}</small>
+        </article>) : <article className="overview-card" key={type}><h3>{label}</h3><p>No channel configured</p></article>;
+      })}
+    </div>
+    {health.legacySales.length > 0 && <details><summary>Bookings with unregistered channel codes</summary>
+      {health.legacySales.map(s => <p key={s.code}>{s.code} · GMV 30 d {money(s.gmv)}</p>)}
+    </details>}
+    {failures && <Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={onProject}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
+      {feedback && <p role="status">{feedback}</p>}
+      {failures.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th></tr></thead>
+        <tbody>{failures.map(f => <tr key={f.sourceEventId}><td>{f.resourceType}<small>{f.resourceId}</small></td><td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
+          <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td></tr>)}</tbody></table></div>
+        : <p>No outstanding feed sync errors.</p>}
+    </Panel>}
+    <Panel title="API partners" action={managing && <button className="btn small primary" onClick={onPartner}>+ New partner</button>}>
+      {partners.length ? <div className="table-wrap"><table><thead><tr><th>Partner</th><th>Active key prefixes</th><th>Live mapped products</th><th>Authenticated calls · 24 h</th><th>Errors · 24 h</th><th>Status</th></tr></thead>
+        <tbody>{partners.map(c => {
+          const keys = credentials.filter(k => k.channelId === c.id && k.status === 'ACTIVE' && (!k.expiresAt || new Date(k.expiresAt).getTime() > Date.now()));
+          return <tr key={c.id}><td>{c.name}<small>{c.code}</small></td><td>{keys.map(k => '••••'+k.keyPrefix.slice(-4)).join(', ') || '—'}</td><td>{c.products}</td>
+            <td>{c.calls}</td><td>{c.requestErrors}{c.calls > 0 && ` (${(100*c.requestErrors/c.calls).toFixed(1)}%)`}</td><td><Badge value={status(c)} /></td></tr>;
+        })}</tbody></table></div> : <p>No API partners configured.</p>}
+    </Panel>
+  </div>;
+}

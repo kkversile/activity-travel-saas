@@ -2116,6 +2116,7 @@ model DistributionChannel {
   active          Boolean                  @default(true)
   version         Int                      @default(1)
   description     String?
+  trafficMinutes  DistributionTrafficMinute[]
   mappings        RatePlanChannelMapping[]
   productMappings ProductChannelMapping[]
   variantMappings VariantChannelMapping[]
@@ -4160,4 +4161,27 @@ model VendorSocialDelivery {
 
   @@unique([postId, connectionId])
   @@index([status, nextAttempt])
+}
+model DistributionTrafficMinute {
+  channelId String
+  channel DistributionChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  minute DateTime
+  calls Int @default(0)
+  errors Int @default(0)
+
+  @@id([channelId, minute])
+  @@index([minute])
+}
+
+model DistributionProjectionFailure {
+  sourceEventId String @id
+  channelId String?
+  resourceType String
+  resourceId String
+  errorCode String
+  firstFailedAt DateTime @default(now())
+  lastFailedAt DateTime @default(now())
+  attempts Int @default(1)
+
+  @@index([channelId])
 }

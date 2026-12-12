@@ -4,6 +4,7 @@ import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
+import { hasPermission } from '../common/permissions';
 import { Permissions } from '../common/permissions.decorator';
 import { PermissionsGuard } from '../common/permissions.guard';
 import { Roles } from '../common/roles.decorator';
@@ -20,6 +21,9 @@ import { DistributionService } from './distribution.service';
 @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
 export class DistributionAdminController {
   constructor(private readonly service: DistributionService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly projector: DistributionEventProjectorService, private readonly events: DistributionEventService) {}
+  @Get('health') @Permissions('distribution.view') health(@CurrentUser() user: AuthUser) {
+    return this.service.channelHealth(hasPermission(user, 'booking.view.admin'), hasPermission(user, 'distribution.event.view'));
+  }
   @Get('overview') @Permissions('distribution.view') overview() { return this.service.overview(); }
   @Get('channels') @Permissions('distribution.view') channels() { return this.service.channels(); }
   @Post('channels') @Permissions('distribution.channel.manage') createChannel(@CurrentUser() user: AuthUser, @Body() dto: CreateChannelDto) { return this.service.createChannel(user, dto); }

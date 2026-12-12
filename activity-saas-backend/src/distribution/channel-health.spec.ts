@@ -1,0 +1,63 @@
+import { EventEmitter } from 'node:events';
+import { Prisma } from '@prisma/client';
+import { DistributionService } from './distribution.service';
+import { DistributionTraffic } from './distribution-traffic';
+import { DistributionEventProjectorService } from './distribution-event.service';
+
+describe('Channel health', () => {
+  it('attributes historical booking codes and keeps currencies separate', async () => {
+    const db = {
+      distributionChannel: { findMany: jest.fn().mockResolvedValue([{ id: 'c', code: 'WEB', name: 'Website', type: 'DIRECT', active: true, contracts: [{}] }]) },
+      productChannelMapping: { groupBy: jest.fn().mockResolvedValue([{ channelId: 'c', _count: 2 }]) },
+      distributionEvent: { groupBy: jest.fn().mockResolvedValue([]) },
+      distributionTrafficMinute: { groupBy: jest.fn().mockResolvedValue([{ channelId: 'c', _sum: { calls: 7, errors: 1 } }]) },
+      distributionProjectionFailure: { findMany: jest.fn().mockResolvedValue([{ channelId: 'c', errorCode: 'PROJECTION_FAILED' }]) },
+      booking: { groupBy: jest.fn().mockResolvedValue([
+        { distributionChannelId: null, channel: 'WEB', currency: 'INR', _sum: { amount: new Prisma.Decimal('112.25') } },
+        { distributionChannelId: 'c', channel: 'old', currency: 'INR', _sum: { amount: new Prisma.Decimal('15.10') } },
+        { distributionChannelId: 'c', channel: 'WEB', currency: 'USD', _sum: { amount: new Prisma.Decimal('7') } },
+        { distributionChannelId: null, channel: 'RETIRED', currency: 'USD', _sum: { amount: new Prisma.Decimal('8') } },
+      ]) },
+    };
+    const service = new DistributionService(db as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    const result = await service.channelHealth(true, true);
+    expect(result.channels[0]).toMatchObject({ products: 2, calls: 7, requestErrors: 1, syncErrors: 1,
+      gmv: [{ currency: 'INR', amount: '127.35' }, { currency: 'USD', amount: '7' }] });
+    expect(result.legacySales).toEqual([{ code: 'RETIRED', gmv: [{ currency: 'USD', amount: '8' }] }]);
+    db.booking.groupBy.mockClear();
+    const restricted = await service.channelHealth(false, false);
+    expect(restricted.channels[0].gmv).toBeNull(); expect(restricted.failures).toBeNull();
+    expect(db.booking.groupBy).not.toHaveBeenCalled();
+  });
+
+  it('counts completed authenticated requests using the actual HTTP outcome', () => {
+    const execute = jest.fn().mockResolvedValue(1);
+    const traffic = new DistributionTraffic({ $executeRaw: execute } as never);
+    const res = Object.assign(new EventEmitter(), { statusCode: 200 });
+    const req: { distributionContext?: { channelId: string } } = {};
+    traffic.use(req as never, res as never, jest.fn());
+    req.distributionContext = { channelId: 'c' }; res.statusCode = 422; res.emit('finish');
+    expect(execute.mock.calls[0].slice(1)).toEqual(['c', expect.any(Date), 1]);
+    traffic.use({} as never, res as never, jest.fn()); res.emit('finish');
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a failed feed event after rollback and clears it on a successful retry', async () => {
+    const event = { id: 'source', eventType: 'MAPPING_CHANGED', aggregateType: 'DistributionChannel', aggregateId: 'channel',
+      payload: { channelId: 'channel' }, createdAt: new Date() };
+    const tx = { $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
+      outboxEvent: { findMany: jest.fn().mockResolvedValue([event]) },
+      distributionProjectionCursor: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn() },
+      distributionChannel: { findUnique: jest.fn().mockResolvedValue({ id: 'channel' }) },
+      distributionEvent: { createMany: jest.fn().mockRejectedValueOnce(new Error('database failure')).mockResolvedValue({ count: 1 }) },
+      distributionProjectionFailure: { upsert: jest.fn(), deleteMany: jest.fn() } };
+    const projector = new DistributionEventProjectorService({ $transaction: (action: (db: typeof tx) => unknown) => action(tx) } as never);
+    await expect(projector.project()).rejects.toThrow('database failure');
+    expect(tx.distributionProjectionCursor.upsert).not.toHaveBeenCalled();
+    expect(tx.distributionProjectionFailure.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ sourceEventId: 'source', channelId: 'channel', errorCode: 'PROJECTION_FAILED' }) }));
+    await expect(projector.project()).resolves.toMatchObject({ inspected: 1, projected: 1 });
+    expect(tx.distributionEvent.createMany).toHaveBeenLastCalledWith(expect.objectContaining({ skipDuplicates: true }));
+    expect(tx.distributionProjectionFailure.deleteMany).toHaveBeenCalledWith({ where: { sourceEventId: { in: ['source'] } } });
+    expect(tx.distributionProjectionCursor.upsert).toHaveBeenCalledTimes(1);
+  });
+});
