@@ -202,11 +202,21 @@ describe('admin route authorization', () => {
 });
 
 describe('vendor navigation counts', () => {
-  it('counts only vendor-actionable bookings and all document expiry alerts', () => {
-    expect(partnerHubCountsFromDashboard({ vendorActionRequiredBookings: 2, pendingBookings: 5, draftListings: 1, expiredDocuments: 1, documentsExpiring: 2 })).toEqual({ bookings: 2, products: 1, kyc: 3 });
+  it('counts actionable bookings, rejected listings, expiry alerts and unanswered reviews', () => {
+    const summary = {
+      vendorActionRequiredBookings: 2,
+      pendingBookings: 5,
+      draftListings: 7,
+      rejectedListings: 1,
+      expiredDocuments: 1,
+      documentsExpiring: 2,
+      reviewsToReply: 4,
+    };
+    expect(partnerHubCountsFromDashboard(summary)).toEqual({ bookings: 2, products: 1, kyc: 3, reviews: 4 });
+    expect(partnerHubCountsFromDashboard({ ...summary, vendorActionRequiredBookings: 0 }).bookings).toBe(0);
   });
 
   it('uses the aggregate booking count only for older summary responses', () => {
-    expect(partnerHubCountsFromDashboard({ pendingBookings: 4 })).toEqual({ bookings: 4, products: 0, kyc: 0 });
+    expect(partnerHubCountsFromDashboard({ pendingBookings: 4 })).toEqual({ bookings: 4, products: 0, kyc: 0, reviews: 0 });
   });
 });

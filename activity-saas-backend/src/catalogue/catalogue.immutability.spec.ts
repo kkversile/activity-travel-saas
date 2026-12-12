@@ -11,10 +11,18 @@ const baseRevision = { id: 'r1', productId: 'p1', versionNumber: 1, status: Prod
 function make() {
   const tx: any = { productRevision: { findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn(), create: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _max: { versionNumber: 2 } }), findUniqueOrThrow: jest.fn() }, productMedia: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), createMany: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _max: { rank: 0 } }) }, fileAsset: { create: jest.fn() }, productVariant: { updateMany: jest.fn(), findUniqueOrThrow: jest.fn() }, product: { update: jest.fn(), findUniqueOrThrow: jest.fn() }, $queryRaw: jest.fn() };
   const prisma: any = { productRevision: { findFirst: jest.fn(), findFirstOrThrow: jest.fn() }, productMedia: { create: jest.fn() }, fileAsset: { findFirst: jest.fn() }, productVariant: { findFirst: jest.fn() }, product: { findFirst: jest.fn().mockResolvedValue({ id: 'p1', tenantId: 't1' }) }, $transaction: jest.fn((cb: any) => cb(tx)) };
-  const storage: any = { save: jest.fn().mockResolvedValue({ storageKey: 'product-media/x.jpg', sizeBytes: 10 }), remove: jest.fn() };
+  const storage: any = { save: jest.fn().mockResolvedValue({ storageKey: 'product-media/x.png', sizeBytes: 10 }), remove: jest.fn() };
   const audit: any = { write: jest.fn() }; const outbox: any = { enqueue: jest.fn() }; const catalogueEmail: any = { notifyAdminEdited: jest.fn().mockResolvedValue(undefined) };
   const catalogue = attachCatalogueTestOutletAccess(new CatalogueService(prisma, audit, outbox, storage, undefined, undefined, undefined, undefined, undefined, undefined, catalogueEmail));
   return { service: catalogue, prisma, tx, storage, audit, outbox, catalogueEmail };
+}
+
+function photoFixture() {
+  const buffer = Buffer.alloc(1024 * 1024);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer);
+  buffer.writeUInt32BE(1500, 16);
+  buffer.writeUInt32BE(1000, 20);
+  return { buffer, size: buffer.length, originalname: 'activity.png' };
 }
 
 describe('Phase 2.2 revision and media immutability', () => {
@@ -70,8 +78,22 @@ describe('Phase 2.2 revision and media immutability', () => {
   it.each([ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED, ProductRevisionStatus.PUBLISHED, ProductRevisionStatus.SUPERSEDED])('blocks external media on %s revisions', async (status) => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue({ ...baseRevision, status }); await expect(s.service.addMedia(vendor, 'r1', { kind: 'IMAGE', externalUrl: 'https://example.com/a.jpg' })).rejects.toMatchObject({ status: 409 }); expect(s.tx.productMedia.create).not.toHaveBeenCalled(); });
   it.each([ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED, ProductRevisionStatus.PUBLISHED])('blocks media archive on %s revisions', async (status) => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue({ ...baseRevision, status }); await expect(s.service.archiveMedia(vendor, 'r1', 'm1')).rejects.toMatchObject({ status: 409 }); expect(s.tx.productMedia.update).not.toHaveBeenCalled(); });
   it('rejects unverified external images on DRAFT revisions', async () => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision); await expect(s.service.addMedia(vendor, 'r1', { kind: 'IMAGE', externalUrl: 'https://example.com/a.jpg' })).rejects.toMatchObject({ status: 409 }); expect(s.tx.productMedia.create).not.toHaveBeenCalled(); });
-  it('cleans physical storage when media transaction fails', async () => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision); s.tx.productRevision.findFirst.mockResolvedValue(baseRevision); s.tx.fileAsset.create.mockRejectedValue(new Error('db failure')); await expect(s.service.uploadMedia(vendor, 'r1', { buffer: Buffer.from([0xff, 0xd8, 0xff, 0x00]), size: 4, originalname: 'claimed.png' }, { kind: 'IMAGE' } as any)).rejects.toThrow('db failure'); expect(s.storage.remove).toHaveBeenCalledWith('product-media/x.jpg'); });
-  it('does not accept upload media on UNDER_REVIEW even when the file is valid', async () => { const s = make(); s.prisma.productRevision.findFirst.mockResolvedValue({ ...baseRevision, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.uploadMedia(vendor, 'r1', { buffer: Buffer.from([0xff, 0xd8, 0xff]), size: 3 }, { kind: 'IMAGE' } as any)).rejects.toMatchObject({ status: 409 }); expect(s.storage.save).not.toHaveBeenCalled(); });
+  it('cleans physical storage when media transaction fails', async () => {
+    const s = make();
+    s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.fileAsset.create.mockRejectedValue(new Error('db failure'));
+    const photo = photoFixture();
+    await expect(s.service.uploadMedia(vendor, 'r1', photo, { kind: 'IMAGE' })).rejects.toThrow('db failure');
+    expect(s.storage.save).toHaveBeenCalledWith(photo.buffer, 'PRODUCT_MEDIA', '.png');
+    expect(s.storage.remove).toHaveBeenCalledWith('product-media/x.png');
+  });
+  it('does not accept upload media on UNDER_REVIEW even when the file is valid', async () => {
+    const s = make();
+    s.prisma.productRevision.findFirst.mockResolvedValue({ ...baseRevision, status: ProductRevisionStatus.UNDER_REVIEW });
+    await expect(s.service.uploadMedia(vendor, 'r1', photoFixture(), { kind: 'IMAGE' })).rejects.toThrow('Only a DRAFT revision can be changed');
+    expect(s.storage.save).not.toHaveBeenCalled();
+  });
   it('defaults correction source to a newer rejected revision', async () => { const s = make(); const rejected = { ...baseRevision, id: 'r2', versionNumber: 2, status: ProductRevisionStatus.REJECTED, description: 'Vendor correction', media: [] }; s.tx.productRevision.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(rejected); s.tx.productRevision.create.mockResolvedValue({ id: 'r3', productId: 'p1', versionNumber: 3, status: ProductRevisionStatus.DRAFT }); await expect(s.service.createRevision(vendor, 'p1')).resolves.toMatchObject({ versionNumber: 3 }); expect(s.tx.productRevision.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ description: 'Vendor correction', versionNumber: 3 }) })); });
   it('rejects an explicit source revision belonging to another Product', async () => { const s = make(); s.tx.productRevision.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null); await expect(s.service.createRevision(vendor, 'p1', { sourceRevisionId: 'other-product-revision' })).rejects.toMatchObject({ status: 409 }); expect(s.tx.productRevision.create).not.toHaveBeenCalled(); });
   it('rejects stale Variant updates atomically', async () => { const s = make(); s.prisma.productVariant.findFirst.mockResolvedValue({ id: 'v1', productId: 'p1', product: { tenantId: 't1' }, status: VariantStatus.ACTIVE, archivedAt: null, version: 3 }); s.tx.productVariant.updateMany.mockResolvedValue({ count: 0 }); await expect(s.service.updateVariant(vendor, 'v1', { expectedVersion: 2, name: 'stale' })).rejects.toMatchObject({ status: 409 }); });
