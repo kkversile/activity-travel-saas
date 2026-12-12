@@ -80,8 +80,8 @@ export default function Payouts() {
 
   return <>
     <header className="partner-page-header">
-      <div><span className="partner-eyebrow">Partner Hub</span><h1>Payments</h1><p>Track settlement statements, payout approvals and recorded payment evidence.</p></div>
-      <a className="btn" href={`${VENDOR_BASE}/vendor/reports`}>All statements</a>
+      <div><h1>Payments</h1><p>Track settlement statements, payout approvals and recorded payment evidence.</p></div>
+      <div className="partner-page-actions"><a className="btn" href={VENDOR_BASE + "/vendor/reports#tax-certificates"}>TDS / TCS certificates</a><a className="btn" href={VENDOR_BASE + "/vendor/reports#commission-invoices"}>Commission invoices</a></div>
     </header>
     <div className="kpi-row four">
       <div className="kpi-card"><span>Next payout</span><strong>{summary?.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{nextPayoutDetail}</small></div>
@@ -101,7 +101,7 @@ export default function Payouts() {
         <tbody>{settlementRows}</tbody>
       </table></div>
       {!batches.length && <div className="empty">No canonical settlements yet.</div>}
-      <p className="muted">Commission invoices, when recorded, are available in Reports. Adjustment-only settlements do not generate commission invoices. Statements show tax amounts only when captured in the settlement evidence.</p>
+      <p className="muted">Commission invoices, when recorded, are available in Reports. <a href={VENDOR_BASE + "/vendor/reports"}>All statements</a>. Adjustment-only settlements do not generate commission invoices. Statements show tax amounts only when captured in the settlement evidence.</p>
     </Panel>}
     {tab === 'releases' && <Panel title="Payout release history">
       <p className="muted">These rows record payout state and evidence in Voya. They do not represent a connected bank transfer.</p>

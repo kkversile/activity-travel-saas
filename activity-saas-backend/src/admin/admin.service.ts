@@ -2,6 +2,7 @@ import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
+import { requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
 import { randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -271,23 +272,45 @@ export class AdminService {
   }
 
   async createPlatformCoupon(actor: AuthUser, input: { code: string; name: string; discountType: string; discountValue: string; startsAt: string; endsAt: string; maxRedemptions?: number }) {
+    if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || !['REVENUE', 'AGENT_MANAGER'].includes(actor.staffRole || '')))
+      throw new ForbiddenException('Only Revenue or Agent Management can propose a platform coupon.');
     const code = input.code.trim().toUpperCase(); const name = input.name.trim(); const discountType = input.discountType.trim().toUpperCase(); const discountValue = Number(input.discountValue); const startsAt = new Date(input.startsAt); const endsAt = new Date(input.endsAt);
     if (!/^[A-Z0-9_-]{3,40}$/.test(code) || !name || !['PERCENT', 'FIXED'].includes(discountType) || !Number.isFinite(discountValue) || discountValue <= 0 || (discountType === 'PERCENT' && discountValue > 100) || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt) throw new ConflictException('Provide a valid coupon code, discount and date window.');
     return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.create({ data: { code, name, discountType, discountValue, startsAt, endsAt, maxRedemptions: input.maxRedemptions ?? null, createdById: actor.sub } }); const publicCode = await allocatePublicCode(tx, PublicEntity.PLATFORM_COUPON, 'CPN-', 4); await ensurePublicIdentifier(tx, PublicEntity.PLATFORM_COUPON, row.id, publicCode); await this.audit.write(tx, { actor, action: 'PLATFORM_COUPON_CREATED', entityType: 'PlatformCoupon', entityId: row.id, afterState: { publicCode, code, name, discountType, discountValue, startsAt, endsAt, status: row.status } }); return { ...row, publicCode }; });
   }
 
   async decidePlatformCoupon(actor: AuthUser, id: string, decision: 'APPROVE' | 'REJECT', reason?: string) {
-    const existing = await this.prisma.platformCoupon.findUnique({ where: { id } }); if (!existing) throw new NotFoundException('Platform coupon not found.');
-    if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException(`Coupon is already ${existing.status}.`);
+    requireApprovalReviewer(actor, 'PLATFORM_COUPON');
     if (decision === 'REJECT' && !reason?.trim()) throw new ConflictException('A rejection reason is required.');
-    if (decision === 'APPROVE' && existing.createdById === actor.sub) throw new ConflictException('A second Admin must approve a coupon created by this account.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.update({ where: { id }, data: { status: decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED, approvedById: decision === 'APPROVE' ? actor.sub : null, decisionReason: reason?.trim() || null } }); const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id); await this.audit.write(tx, { actor, action: decision === 'APPROVE' ? 'PLATFORM_COUPON_APPROVED' : 'PLATFORM_COUPON_REJECTED', entityType: 'PlatformCoupon', entityId: id, beforeState: { status: existing.status }, afterState: { publicCode, status: row.status, reason: row.decisionReason } }); return { ...row, publicCode }; });
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.platformCoupon.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundException('Platform coupon not found.');
+      if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException('This coupon is no longer awaiting approval.');
+      if (existing.createdById === actor.sub) throw new ConflictException('A different Super Admin must review this coupon.');
+      const status = decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED;
+      const update = await tx.platformCoupon.updateMany({ where: { id, status: PlatformCouponStatus.PENDING_APPROVAL },
+        data: { status, approvedById: decision === 'APPROVE' ? actor.sub : null, decisionReason: reason?.trim() || null } });
+      if (!update.count) throw new ConflictException('This coupon has already been reviewed.');
+      const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
+      const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id);
+      await this.audit.write(tx, { actor, action: decision === 'APPROVE' ? 'PLATFORM_COUPON_APPROVED' : 'PLATFORM_COUPON_REJECTED',
+        entityType: 'PlatformCoupon', entityId: id, reason, beforeState: { status: existing.status }, afterState: { publicCode, status } });
+      return { ...row, publicCode };
+    });
   }
 
   async setPlatformCouponStatus(actor: AuthUser, id: string, status: 'ACTIVE' | 'PAUSED') {
-    const existing = await this.prisma.platformCoupon.findUnique({ where: { id }, select: { id: true, status: true } }); if (!existing) throw new NotFoundException('Platform coupon not found.');
-    if (status === 'PAUSED' && existing.status !== PlatformCouponStatus.ACTIVE) throw new ConflictException('Only an active coupon can be paused.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.update({ where: { id }, data: { status } }); const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id); await this.audit.write(tx, { actor, action: status === 'ACTIVE' ? 'PLATFORM_COUPON_ACTIVATED' : 'PLATFORM_COUPON_PAUSED', entityType: 'PlatformCoupon', entityId: id, beforeState: existing, afterState: { ...row, publicCode } }); return { ...row, publicCode }; });
+    requireApprovalReviewer(actor, 'PLATFORM_COUPON');
+    return this.prisma.$transaction(async tx => {
+      const before = status === 'PAUSED' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.PAUSED;
+      const update = await tx.platformCoupon.updateMany({ where: { id, status: before, approvedById: { not: null } }, data: { status } });
+      if (!update.count) throw new ConflictException('Only an approved coupon can be paused or resumed.');
+      const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
+      const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id);
+      await this.audit.write(tx, { actor, action: status === 'ACTIVE' ? 'PLATFORM_COUPON_ACTIVATED' : 'PLATFORM_COUPON_PAUSED',
+        entityType: 'PlatformCoupon', entityId: id, beforeState: { status: before }, afterState: { ...row, publicCode } });
+      return { ...row, publicCode };
+    });
   }
 
   async impersonationTargets() {
@@ -622,21 +645,21 @@ export class AdminService {
       alerts: [pendingVendors ? `${pendingVendors} vendor onboarding reviews waiting` : null, reviewProducts ? `${reviewProducts} product submissions waiting` : null, pendingRefunds ? `${pendingRefunds} refunds need finance action` : null].filter(Boolean),
     };
   }
-  async approvals(type?: string, currentUserId?: string) {
+  async approvals(type?: string, currentUserId?: string, forEscalation = false) {
     const normalized = type?.trim().toUpperCase();
     const [vendors, products, agents, refunds, payouts, walletCredits, agentCommercialChanges, agentTierChanges] = await Promise.all([
       normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({ where: { verificationStatus: VendorVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
-      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: 100 }),
+      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({ where: { verificationStatus: AgentVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
-      normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({ where: { status: RefundStatus.PENDING }, select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true }, orderBy: { requestedAt: 'asc' }, take: 100 }),
-      normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({ where: { status: PayoutStatus.READY_TO_RELEASE }, select: { id: true, tenantId: true, amount: true, currency: true, status: true, dueDate: true, createdAt: true }, orderBy: { dueDate: 'asc' }, take: 100 }),
-      normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: 100 }),
-      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: 100 }),
-      normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: 100 }),
+      normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({ where: { status: RefundStatus.PENDING }, select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true }, orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({ where: { status: PayoutStatus.READY_TO_RELEASE }, select: { id: true, tenantId: true, amount: true, currency: true, status: true, dueDate: true, createdAt: true }, orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
     ]);
     const items = [
       ...vendors.map((row) => ({ id: row.id, type: 'VENDOR', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
-      ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId, ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, updatedAt: row.updatedAt })),
+      ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId, ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, updatedAt: row.submittedAt || row.updatedAt })),
       ...agents.map((row) => ({ id: row.id, type: 'AGENT', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
       ...refunds.map((row) => ({ id: row.id, type: 'REFUND', title: `Refund for ${row.bookingId}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId, updatedAt: row.requestedAt })),
       ...payouts.map((row) => ({ id: row.id, type: 'PAYOUT', title: `Payout ${row.id.slice(0, 8)}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, updatedAt: row.createdAt })),
@@ -644,7 +667,7 @@ export class AdminService {
       ...agentCommercialChanges.map((row) => ({ id: row.id, type: 'AGENT_COMMERCIAL', title: `Commercial terms · ${row.tenant.name}`, status: row.status, ownerId: row.tenantId, ownerName: row.tenant.name, requesterId: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.createdById), proposedConfiguration: row.proposedConfiguration, requestReason: row.requestReason, updatedAt: row.createdAt })),
       ...agentTierChanges.map((row) => ({ id: row.id, type: 'AGENT_TIER_DEFAULTS', title: 'Agent tier defaults', status: 'PENDING', ownerId: row.id, ownerName: 'All travel agents', requesterId: row.adminId, requesterName: row.adminId, canDecide: Boolean(currentUserId && currentUserId !== row.adminId), proposedConfiguration: (row.value as any).tiers, requestReason: (row.value as any).reason, updatedAt: row.updatedAt })),
     ].sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
-    if (!(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));
+    if (forEscalation || !(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
       const itemsWithCodes = await Promise.all(items.map(async (item) => {
@@ -963,6 +986,8 @@ export class AdminService {
     };
   }
   async requestVendorCommercialChange(actor: AuthUser, tenantId: string, input: { supplierModel: string; commissionPercent?: number; reason: string }) {
+    if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || actor.staffRole && actor.staffRole !== 'SUPPLY'))
+      throw new ForbiddenException('Only Supply can propose a vendor commercial change.');
     const model = input.supplierModel as SupplierCommercialModel;
     const commissionPercent = model === SupplierCommercialModel.COMMISSIONABLE ? Number(input.commissionPercent) : null;
     if (model !== SupplierCommercialModel.NET_RATE && model !== SupplierCommercialModel.COMMISSIONABLE) throw new ConflictException('Only net-rate and commission-on-sell-price models are supported');
@@ -987,6 +1012,8 @@ export class AdminService {
       await tx.$queryRaw`SELECT "id" FROM "VendorCommercialChangeRequest" WHERE "id" = ${requestId} AND "tenantId" = ${tenantId} FOR UPDATE`;
       const request = await tx.vendorCommercialChangeRequest.findFirst({ where: { id: requestId, tenantId, status: VendorCommercialChangeStatus.PENDING } });
       if (!request) throw new NotFoundException('Pending vendor commercial change not found');
+      const profile = await tx.vendorProfile.findUniqueOrThrow({ where: { tenantId }, select: { defaultSupplierCommissionPercent: true } });
+      requireApprovalReviewer(actor, 'VENDOR_COMMERCIAL', requiresSuperAdminForVendorChange(profile.defaultSupplierCommissionPercent, request.proposedCommissionPercent));
       if (request.createdById === actor.sub) throw new ConflictException('A different Admin must review this commercial change');
       if (decision === 'APPROVED') await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: request.proposedSupplierModel, defaultSupplierCommissionPercent: request.proposedCommissionPercent } });
       const updated = await tx.vendorCommercialChangeRequest.update({ where: { id: requestId }, data: { status: decision === 'APPROVED' ? VendorCommercialChangeStatus.APPROVED : VendorCommercialChangeStatus.REJECTED, reviewedById: actor.sub, reviewedAt: new Date(), reviewReason: reason?.trim() || null } });

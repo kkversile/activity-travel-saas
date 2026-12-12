@@ -1,4 +1,4 @@
-import { IsEmail, IsOptional, IsString, Length, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, IsUUID, Matches, Length, MaxLength, MinLength } from 'class-validator';
 
 export class RequestVendorLoginCodeDto {
   @IsEmail() email!: string;
@@ -15,6 +15,16 @@ export class LoginDto {
   password!: string;
 
   @IsOptional() @IsString() @MaxLength(128) deviceToken?: string;
+}
+
+export class StaffEnrollmentDto {
+  @IsUUID('4') challengeId!: string;
+  @IsString() @Matches(/^[A-Za-z0-9_-]{32,64}$/) setupCode!: string;
+}
+
+export class StaffVerificationDto {
+  @IsUUID('4') challengeId!: string;
+  @IsString() @Matches(/^\d{6}$/) code!: string;
 }
 
 export class VerifyVendorLoginDto {

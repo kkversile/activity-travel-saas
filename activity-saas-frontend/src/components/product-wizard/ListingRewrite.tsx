@@ -1,0 +1,73 @@
+import { useState } from 'react';
+import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
+import { sameTitleWording } from '../../../../activity-saas-backend/src/common/single-product-qc';
+import { api } from '../../api';
+
+type RewriteResponse = { text: string; sources?: Array<{ url: string; title: string }>; sourceBasis?: 'draft' | 'package' };
+
+export default function ListingRewrite({ field, label, value, context, onApply }: {
+  field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion';
+  label: string;
+  value: string;
+  context?: ListingDescriptionContext;
+  onApply: (suggestion: string) => void;
+}) {
+  const [result, setResult] = useState<RewriteResponse & { original: string; contextKey: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [tone, setTone] = useState<ListingRewriteTone>('professional');
+  const researchedList = field === 'highlights' || field === 'inclusion' || field === 'exclusion';
+  const researchesListing = field !== 'title';
+  const canImprove = value.trim() ||
+    (researchedList && (context?.title?.trim() || context?.summary?.trim() || context?.description?.trim()));
+  const contextKey = JSON.stringify(context);
+  const suggestion = result?.original === value && result.contextKey === contextKey ? result : undefined;
+  async function improve() {
+    setBusy(true);
+    setError('');
+    setResult(undefined);
+    try {
+      const response = await api.request<RewriteResponse>('/activity-ai/rewrite', {
+        method: 'POST',
+        body: JSON.stringify({ field, text: value, ...(researchedList ? {} : { tone }), ...(context ? { context } : {}) }),
+      });
+      if (field === 'title' && sameTitleWording(value, response.text)) {
+        setError('Add a detail about the experience to get a more specific title suggestion.');
+      } else if (response.text === value.trim() && !response.sources?.length) {
+        setError('The current wording is already clear.');
+      } else {
+        setResult({ ...response, original: value, contextKey });
+      }
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="voya-listing-rewrite">
+    <div className="voya-listing-rewrite-controls">
+      {!researchedList && <label>AI tone <select aria-label={'AI tone for ' + label} value={tone} disabled={busy} onChange={event => {
+        setTone(event.target.value as ListingRewriteTone);
+        setResult(undefined);
+        setError('');
+      }}>
+        {Object.entries(listingRewriteToneLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select></label>}
+      <button type="button" className="link-button" disabled={busy || !canImprove} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>
+        {busy ? (researchesListing ? 'Searching the web…' : 'Improving…') : 'Improve with AI'}
+      </button>
+    </div>
+    {error && <small role="status">{error}</small>}
+    {suggestion && <div className="experience-subcard">
+      <p className="voya-rewrite-suggestion">{suggestion.text}</p>
+      {suggestion.sources?.length ? <ul className="voya-rewrite-sources" aria-label="Web sources">
+        {suggestion.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}
+      </ul> : null}
+      <small>{suggestion.sourceBasis === 'draft' ? 'These terms come from your draft. The web sources provide context.' :
+        field === 'inclusion' || field === 'exclusion' ? 'Check that each item matches the ticket you sell.' :
+        'Check the suggestion for accuracy before using it.'}</small>
+      <button type="button" className="btn small" onClick={() => { onApply(suggestion.text); setResult(undefined); }}>Use suggestion</button>{' '}
+      <button type="button" className="link-button" onClick={() => setResult(undefined)}>Dismiss</button>
+    </div>}
+  </div>;
+}

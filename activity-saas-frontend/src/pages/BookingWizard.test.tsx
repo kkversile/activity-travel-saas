@@ -15,3 +15,56 @@ describe('Booking confirmation references', () => {
     if (publicCode) expect(screen.queryByRole('heading', { name: 'VY-INTERNAL' })).not.toBeInTheDocument();
   });
 });
+
+it('requires a pickup area confirmation and shows the single priced pickup fee after re-quote', async () => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async (_path, init) => {
+    const selected = JSON.parse(String(init?.body || '{}')).pickupOption === 'DISTANT';
+    return {
+      eligible: selected, requiresPickup: true, pickup: { standardAreas: 'Munnar town', distantFee: '180.00' },
+      questions: [
+        { code: 'traveller_name', label: 'Full name of each guest', appliesPerTraveller: true, required: true, type: 'TEXT' },
+        { code: 'mobile', label: 'Phone', appliesPerTraveller: false, required: true, type: 'TEXT' },
+      ],
+      price: { currency: 'INR', finalAmount: selected ? 1180 : 1000,
+        addOns: selected ? [{ id: 'distant-pickup', name: 'Distant pickup fee', quantity: 1, amount: '180.00' }] : [] },
+    } as never;
+  });
+  render(<BookingWizard product={{ name: 'Munnar tour' }} offer={{ ratePlanId: 'plan', sessionId: 'session' }}
+    context={{ serviceDate: '2026-12-15', travellers: [{ travellerType: 'ADULT', quantity: 2 }] }} onDone={vi.fn()} />);
+  const preview = screen.getByRole('button', { name: 'Preview current price & policy' });
+  fireEvent.click(preview);
+  const select = await screen.findByRole('combobox', { name: /Pickup area/ });
+  expect(screen.getByRole('button', { name: 'Create booking' })).toBeDisabled();
+  expect(screen.queryByText('Pickup hotel')).not.toBeInTheDocument();
+  expect(screen.getAllByRole('textbox', { name: 'Full name' })).toHaveLength(2);
+  expect(screen.getByRole('textbox', { name: 'Phone *' })).toBeRequired();
+  fireEvent.change(select, { target: { value: 'DISTANT' } });
+  fireEvent.click(preview);
+  expect(await screen.findByText('Distant pickup fee', { exact: false })).toBeInTheDocument();
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ pickupOption: 'DISTANT' });
+});
+
+it('sends the pickup PIN and invalidates the quote when the address changes', async () => {
+  const request = vi.spyOn(api, 'request').mockImplementation(async (_path, init) => {
+    const { pickupDetails } = JSON.parse(String(init?.body || '{}'));
+    return {
+      eligible: pickupDetails?.postalCode === '685561', requiresPickup: true,
+      pickup: { standardAreas: 'Munnar town', distantFee: '180.00', pricedByPostalCode: true },
+      price: { currency: 'INR', finalAmount: pickupDetails?.postalCode === '685561' ? 1180 : 1000 },
+    } as never;
+  });
+  render(<BookingWizard product={{ name: 'Munnar tour' }} offer={{ ratePlanId: 'plan', sessionId: 'session' }}
+    context={{ serviceDate: '2026-12-15', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }} onDone={vi.fn()} />);
+  const preview = screen.getByRole('button', { name: 'Preview current price & policy' });
+  fireEvent.click(preview);
+  const postalCode = await screen.findByRole('textbox', { name: /^Pickup PIN code/ });
+  expect(screen.queryByRole('combobox', { name: 'Pickup area' })).not.toBeInTheDocument();
+  fireEvent.change(postalCode, { target: { value: '685561' } });
+  fireEvent.click(preview);
+  expect(await screen.findByText('Ready to book')).toBeInTheDocument();
+  const packed = JSON.parse(String(request.mock.calls[1][1]?.body));
+  expect(packed.pickupDetails.postalCode).toBe('685561');
+  expect(packed).not.toHaveProperty('pickupOption');
+  fireEvent.change(postalCode, { target: { value: '685612' } });
+  expect(screen.queryByRole('button', { name: 'Create booking' })).not.toBeInTheDocument();
+});

@@ -1,3 +1,4 @@
+import { normaliseRefundPolicy } from '../common/activity-refund-policy';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { ChargeType, Prisma } from '@prisma/client';
 import { fingerprint } from './booking-fingerprint';
@@ -8,7 +9,16 @@ export class CancellationPolicyService {
     let rows: any[] = [];
     if (commercialVersionId && client.ratePlanCommercialVersion?.findUnique) {
       const version = await client.ratePlanCommercialVersion.findUnique({ where: { id: commercialVersionId }, select: { ratePlanId: true, sourcePayload: true } });
-      const snapshot = (version?.sourcePayload as any)?.bookingRules?.cancellationRules;
+      const bookingRules = (version?.sourcePayload as any)?.bookingRules;
+      if (version?.ratePlanId === ratePlanId && bookingRules?.refundPolicy) {
+        try {
+          const policy = [normaliseRefundPolicy(bookingRules.refundPolicy)];
+          return { policy, fingerprint: fingerprint(policy) };
+        } catch {
+          throw new ConflictException('CANCELLATION_POLICY_INVALID');
+        }
+      }
+      const snapshot = bookingRules?.cancellationRules;
       if (version?.ratePlanId === ratePlanId && Array.isArray(snapshot) && snapshot.length) rows = snapshot.map((rule: any, index: number) => ({ ...rule, id: `version:${commercialVersionId}:${index}` }));
     }
     if (!rows.length) rows = await client.cancellationRule.findMany({ where: { ratePlanId }, orderBy: [{ minDaysBefore: 'asc' }, { id: 'asc' }] });

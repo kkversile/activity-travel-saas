@@ -57,6 +57,7 @@ export function bulkRateOption(row: VendorBulkRateUpdateRowDto, version: BulkRat
     mrpAmount:row.mrpInr ?? source.mrpAmount, mrpProof:source.mrpProof,
     visitorPrices, visitorEligibilityBasis:source.visitorEligibilityBasis, visitorVerificationMode:source.visitorVerificationMode,
     cancellationRules:rules.cancellationRules ?? plan.cancellationRules,
+    refundPolicy:rules.refundPolicy,
   };
 }
 

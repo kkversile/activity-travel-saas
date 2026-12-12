@@ -4,6 +4,22 @@ import ProductListingPreview from './ProductListingPreview';
 import { emptyRevisionForm, type WizardSnapshot } from './types';
 
 const snapshot=():WizardSnapshot=>({product:null,revision:null,variants:[],schedules:[]});
+
+const sharedWalk: WizardSnapshot['variants'][number] = {
+  id: 'a',
+  productId: 'p1',
+  variantCode: 'SHARED',
+  name: 'Shared walk',
+  status: 'ACTIVE',
+  version: 1,
+  durationMinutes: 60,
+  pickupIncluded: false,
+  dropoffIncluded: false,
+  mealIncluded: false,
+  inclusions: [],
+  exclusions: [],
+  suitableFor: [],
+};
 describe('Voya working listing preview',()=>{
   it('uses persisted list formatting and shows an under-review revision as read-only',()=>{
     const current=snapshot();current.revision={status:'UNDER_REVIEW'} as NonNullable<WizardSnapshot['revision']>;
@@ -19,10 +35,12 @@ describe('Voya working listing preview',()=>{
     rerender(<ProductListingPreview form={{...emptyRevisionForm,productName:'Kochi through local eyes',cityName:'Kochi',stateName:'Kerala',shortDescription:'Walk with the people who call this city home.',highlights:'Spice market\nWaterfront stories\nLocal host\nExtra highlight',durationValue:'1',durationUnit:'HOURS'}} snapshot={snapshot()} />);
     expect(screen.getByRole('heading',{name:'Kochi through local eyes'})).toBeInTheDocument();
     expect(screen.getByText('Kochi, Kerala')).toBeInTheDocument();
-    expect(screen.getByText('1 hour')).toBeInTheDocument();
+    expect(screen.queryByText('1 hour')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
     expect(screen.queryByText('Extra highlight')).not.toBeInTheDocument();
-    expect(screen.getByText(/This does not publish your listing/)).toBeInTheDocument();
-    expect(screen.queryByText(/[₹$][0-9]/)).not.toBeInTheDocument();
+    expect(screen.getByText('Working draft')).toBeInTheDocument();
+    expect(screen.getByText('Price and duration reflect saved options.')).toBeInTheDocument();
+    expect(screen.queryByText(/^From /)).not.toBeInTheDocument();
   });
 
   it('uses the saved cover rank, falls back on failure and retries a new saved cover',()=>{
@@ -36,18 +54,17 @@ describe('Voya working listing preview',()=>{
     expect(screen.getByRole('img',{name:'Updated cover'})).toHaveAttribute('src',expect.stringContaining('/files/public/new-cover/content'));
   });
 
-  it.each([['1', '1 minute'], ['45', '45 minutes']])('previews %s with the minute unit', (durationValue, label) => {
-    render(<ProductListingPreview form={{ ...emptyRevisionForm, durationValue, durationUnit: 'MINUTES' }} snapshot={snapshot()} />);
-    expect(screen.getByText(label)).toBeInTheDocument();
-  });
-
   it('counts only active bookable options and treats entered markup as plain text',()=>{
-    const current=snapshot();current.variants=[{id:'a',name:'Shared walk',status:'ACTIVE'},{id:'b',name:'Old private walk',status:'ARCHIVED'}] as never;
+    const current = snapshot();
+    current.variants = [
+      sharedWalk,
+      { ...sharedWalk, id: 'b', variantCode: 'PRIVATE', name: 'Old private walk', status: 'ARCHIVED', durationMinutes: 180 },
+    ];
     render(<ProductListingPreview form={{...emptyRevisionForm,productName:'<img src=x onerror=alert(1)>',durationUnit:'FLEXIBLE'}} snapshot={current} />);
     expect(screen.getByText('1 bookable option')).toBeInTheDocument();
     expect(screen.getByText('Shared walk')).toBeInTheDocument();
     expect(screen.queryByText('Old private walk')).not.toBeInTheDocument();
-    expect(screen.getByText('Flexible duration')).toBeInTheDocument();
+    expect(screen.getByText('1 hour')).toBeInTheDocument();
     expect(screen.getByRole('heading',{name:'<img src=x onerror=alert(1)>'})).toBeInTheDocument();
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });

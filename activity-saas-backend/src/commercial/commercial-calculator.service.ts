@@ -23,7 +23,7 @@ export class CommercialCalculatorService {
 
     const unit = version?.pricingUnit;
     const travellers = input.travellers || [];
-    const visitorPayload = (version?.sourcePayload || {}) as { visitorPrices?: Array<{ travellerType: string; indian: string; foreign: string }>; visitorEligibilityBasis?: string; visitorVerificationMode?: string };
+    const visitorPayload = (version?.sourcePayload || {}) as { visitorPrices?: Array<{ travellerType: string; indian: string; foreign: string; saarc?: string }>; visitorEligibilityBasis?: string; visitorVerificationMode?: string };
     const maxPassengersPerResource = Number((version?.sourcePayload as any)?.maxPassengersPerResource);
     if (unit === 'PER_UNIT' && Number.isFinite(maxPassengersPerResource) && maxPassengersPerResource > 0) {
       const requestedPassengers = travellers.reduce((total, traveller) => total + Number(traveller.quantity || 0), 0);
@@ -37,7 +37,7 @@ export class CommercialCalculatorService {
       const ordinary = version?.travellerPrices?.find((p: any) => p.travellerType === type)?.amount;
       if (!input.visitorCategory || !visitorPrices.length) return ordinary;
       const visitor = visitorPrices.find((p) => p.travellerType === type);
-      return visitor?.[input.visitorCategory === 'INDIAN' ? 'indian' : 'foreign'] ?? ordinary;
+      return visitor?.[input.visitorCategory === 'INDIAN' ? 'indian' : input.visitorCategory === 'SAARC' ? 'saarc' : 'foreign'] ?? ordinary;
     };
     let supplierBasis = D(0);
     if (unit === 'PER_PERSON') {
@@ -86,8 +86,20 @@ export class CommercialCalculatorService {
       }
     }
 
+    const agreementCommission = version?.sourcePayload?.agreementPricing === true && version.supplierModel === 'COMMISSIONABLE';
+    if (agreementCommission && version.supplierCommissionPercent == null) add('SUPPLIER_MODEL_MISSING');
     const supplierCommission = version?.supplierModel === 'COMMISSIONABLE' ? supplierBasis.times(D(version.supplierCommissionPercent)).div(100) : D(0);
-    const vendorPayable = supplierBasis.minus(supplierCommission);
+    const commissionPrecision = version?.currency === 'INR' ? 0 : 2;
+    const commissionFor = (amount: Prisma.Decimal) => amount.times(D(version.supplierCommissionPercent))
+      .div(100).toDecimalPlaces(commissionPrecision, Prisma.Decimal.ROUND_HALF_UP);
+    let commission = supplierCommission;
+    if (agreementCommission) {
+      if (matchingPeriod || focApplied) commission = commissionFor(supplierBasis);
+      else if (unit === 'PER_PERSON') commission = travellers.reduce((sum, traveller) =>
+        sum.plus(commissionFor(D(priceFor(traveller.travellerType))).times(traveller.quantity)), D(0));
+      else commission = commissionFor(D(version.supplierBaseAmount)).times(input.units);
+    }
+    let vendorPayable = supplierBasis.minus(commission);
     const voyaRules = rules.filter((r) => r.rule.kind === 'VOYA_REVENUE');
     if (!voyaRules.length) add('VOYA_REVENUE_RULE_MISSING');
     const voyaConfig: any = voyaRules[0]?.config; let voyaRevenue = D(0); let voyaModel: any;
@@ -96,7 +108,8 @@ export class CommercialCalculatorService {
       if (voyaConfig.model === 'MARKUP_FIXED') voyaRevenue = D(voyaConfig.fixedAmount);
       else if (voyaConfig.model === 'MARKUP_PERCENT' || voyaConfig.model === 'COMMISSION_PERCENT') voyaRevenue = vendorPayable.times(D(voyaConfig.percent)).div(100);
     }
-    const platformCommercialBase = vendorPayable.plus(voyaRevenue);
+    if (agreementCommission) voyaRevenue = commission;
+    let platformCommercialBase = vendorPayable.plus(voyaRevenue);
 
     const agentRule = rules.find((r) => r.rule.kind === 'AGENT_COMMERCIAL');
     let agentMarkup = D(0); let agentCommission = D(0); let agentFacingPreTax = platformCommercialBase; let agentModel: any;
@@ -119,17 +132,97 @@ export class CommercialCalculatorService {
 
     const taxRule = rules.find((r) => r.rule.kind === 'TAX');
     if (!taxRule) add('TAX_CONFIGURATION_MISSING');
-    const tax: any = taxRule?.config; const taxMode = tax?.mode || 'NONE'; const roundingPolicy: TaxRoundingPolicy = tax?.roundingPolicy || 'HALF_UP'; let taxableBase = agentFacingPreTax;
+    const tax: any = taxRule?.config; const taxMode = agreementCommission && tax?.mode === 'EXCLUSIVE' ? 'INCLUSIVE' : tax?.mode || 'NONE'; const roundingPolicy: TaxRoundingPolicy = tax?.roundingPolicy || 'HALF_UP'; let taxableBase = agentFacingPreTax;
     if (tax) {
       if (tax.taxableBase === 'SUPPLIER_BASIS') taxableBase = supplierBasis;
       else if (tax.taxableBase === 'VENDOR_PAYABLE') taxableBase = vendorPayable;
       else if (tax.taxableBase === 'EXPLICIT_BASE') taxableBase = D(tax.explicitBase);
     }
 
+    const editorV2 = version?.sourcePayload?.editorV2 === true;
+    const ticketMrp = version?.sourcePayload?.ticketMrp;
+    if (editorV2 && version.supplierModel === 'NET_RATE') {
+      const items = unit === 'PER_PERSON' ? travellers : [{ travellerType: 'GROUP', quantity: input.units }];
+      if (items.some(item => ticketMrp?.[item.travellerType] == null)) add('TICKET_MRP_REQUIRED');
+      else {
+        const ceiling = items.reduce((sum, item) => sum.plus(D(ticketMrp[item.travellerType]).times(item.quantity)), D(0));
+        const taxFactor = D(1).plus(D(tax?.rate).div(100));
+        const fixedTaxBase = ['SUPPLIER_BASIS', 'VENDOR_PAYABLE', 'EXPLICIT_BASE'].includes(tax?.taxableBase);
+        const maxBeforeTax = taxMode !== 'EXCLUSIVE' ? ceiling : fixedTaxBase
+          ? ceiling.minus(roundCurrency(taxableBase.times(D(tax.rate)).div(100), roundingPolicy))
+          : ceiling.div(taxFactor).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+        if (agentFacingPreTax.greaterThan(maxBeforeTax)) {
+          const excess = agentFacingPreTax.minus(maxBeforeTax);
+          const absorbByAgent = Prisma.Decimal.min(agentMarkup, excess);
+          agentMarkup = agentMarkup.minus(absorbByAgent);
+          voyaRevenue = voyaRevenue.minus(excess.minus(absorbByAgent));
+          if (voyaRevenue.lessThan(0)) add('TICKET_MRP_BELOW_COST');
+          platformCommercialBase = vendorPayable.plus(voyaRevenue);
+          agentFacingPreTax = maxBeforeTax;
+          if (agentModel === 'SELLING_PRICE_COMMISSION') agentCommission = platformCommercialBase.times(D((agentRule?.config as any)?.commissionPercent)).div(100);
+          if (!fixedTaxBase) taxableBase = agentFacingPreTax;
+        }
+      }
+    }
+    let comparisonMrp: Prisma.Decimal | undefined;
+    if (editorV2 && agreementCommission) {
+      const ticket = (type: string, price: Prisma.Decimal, quantity: number) => ({
+        price: price.times(quantity),
+        cap: D(ticketMrp?.[type] ?? price).times(quantity),
+        hasAdvertisedMrp: ticketMrp?.[type] != null,
+      });
+      const tickets = unit === 'PER_PERSON'
+        ? travellers.map(item => ticket(item.travellerType, D(priceFor(item.travellerType)), item.quantity))
+        : [ticket('GROUP', D(version.supplierBaseAmount), input.units)];
+      const base = tickets.reduce((sum, item) => sum.plus(item.price), D(0));
+      if (base.gt(0)) {
+        // Attribute markups to individual tickets so one ticket cannot use another ticket's MRP headroom.
+        const excess = tickets.reduce((sum, item) => {
+          const share = agentFacingPreTax.times(item.price).div(base);
+          return sum.plus(Prisma.Decimal.max(0, share.minus(item.cap)));
+        }, D(0));
+        if (excess.gt(0)) {
+          const retained = agentFacingPreTax.minus(excess).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+          agentMarkup = Prisma.Decimal.max(0, agentMarkup.minus(agentFacingPreTax.minus(retained)));
+          agentFacingPreTax = retained;
+          if (!['SUPPLIER_BASIS', 'VENDOR_PAYABLE', 'EXPLICIT_BASE'].includes(tax?.taxableBase)) taxableBase = retained;
+        }
+      }
+      if (tickets.length && tickets.every(item => item.hasAdvertisedMrp)) {
+        comparisonMrp = tickets.reduce((sum, item) => sum.plus(item.cap), D(0));
+      }
+    }
     const promotions = rules.filter((r) => r.rule.kind === 'PROMOTION');
     let promotionPreTax = D(0); let promotionPostTax = D(0); let totalPromotionDiscount = D(0); const funding: Record<string, Prisma.Decimal> = { SUPPLIER: D(0), VOYA: D(0), AGENT: D(0) }; let promotionFunder: string | null = null; let promotionStage: string | null = null;
     for (const promotion of promotions) {
-      const c: any = promotion.config; const rawAmount = c.discountType === 'PERCENT' ? agentFacingPreTax.times(D(c.value)).div(100) : D(c.value); const remainingDiscount = agentFacingPreTax.minus(totalPromotionDiscount); const amount = rawAmount.greaterThan(remainingDiscount) ? remainingDiscount : rawAmount;
+      const c: any = promotion.config;
+      const channelDiscount = c.discountType === 'PERCENT' ? agentFacingPreTax.times(D(c.value)).div(100) : D(c.value);
+      const supplierShare = c.funder === 'SUPPLIER' ? D(1) : c.funder === 'SHARED' ? D(c.funding.vendorPercent).div(100) : D(0);
+      if (editorV2 && agreementCommission && supplierShare.gt(0)) {
+        // A vendor funds the promotion against its ticket rate. Channel markups and coupon stacking
+        // never change that commitment or the commission on the resulting vendor sale.
+        const vendorDiscount = c.discountType === 'PERCENT' ? supplierBasis.times(D(c.value)).div(100) : D(c.value);
+        const commitment = Prisma.Decimal.min(Prisma.Decimal.max(0, supplierBasis.minus(funding.SUPPLIER)), vendorDiscount.times(supplierShare)).toDecimalPlaces(2);
+        const room = Prisma.Decimal.max(0, agentFacingPreTax.minus(totalPromotionDiscount));
+        if (commitment.gt(room)) add('SELLING_PRICE_FLOOR');
+        const supplier = Prisma.Decimal.min(commitment, room).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+        const channelShare = c.funder === 'SHARED' ? channelDiscount.times(D(1).minus(supplierShare)) : D(0);
+        const other = Prisma.Decimal.min(room.minus(supplier), channelShare).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+        const discount = supplier.plus(other);
+        if (!discount.gt(0)) continue;
+        funding.SUPPLIER = funding.SUPPLIER.plus(supplier);
+        if (channelShare.gt(0)) {
+          const voyaShare = other.times(D(c.funding.voyaPercent)).div(D(100).minus(supplierShare.times(100))).toDecimalPlaces(2);
+          funding.VOYA = funding.VOYA.plus(voyaShare);
+          funding.AGENT = funding.AGENT.plus(other.minus(voyaShare));
+        }
+        totalPromotionDiscount = totalPromotionDiscount.plus(discount);
+        if (c.applicationStage === 'PRE_TAX') promotionPreTax = promotionPreTax.plus(discount); else promotionPostTax = promotionPostTax.plus(discount);
+        promotionFunder = promotionFunder && promotionFunder !== c.funder ? 'MULTIPLE' : c.funder;
+        promotionStage = promotionStage && promotionStage !== c.applicationStage ? 'MIXED' : c.applicationStage;
+        continue;
+      }
+      const amount = Prisma.Decimal.min(channelDiscount, agentFacingPreTax.minus(totalPromotionDiscount));
       if (!amount.greaterThan(0)) continue;
       totalPromotionDiscount = totalPromotionDiscount.plus(amount);
       if (c.applicationStage === 'PRE_TAX') promotionPreTax = promotionPreTax.plus(amount); else promotionPostTax = promotionPostTax.plus(amount);
@@ -137,12 +230,53 @@ export class CommercialCalculatorService {
       if (c.funder === 'SHARED') { const split = c.funding; funding.SUPPLIER = funding.SUPPLIER.plus(amount.times(D(split.vendorPercent)).div(100)); funding.VOYA = funding.VOYA.plus(amount.times(D(split.voyaPercent)).div(100)); funding.AGENT = funding.AGENT.plus(amount.times(D(split.agentPercent)).div(100)); }
       else if (c.funder === 'SUPPLIER') funding.SUPPLIER = funding.SUPPLIER.plus(amount); else if (c.funder === 'VOYA') funding.VOYA = funding.VOYA.plus(amount); else if (c.funder === 'AGENT') funding.AGENT = funding.AGENT.plus(amount);
     }
+    if (editorV2 && agreementCommission && funding.SUPPLIER.gt(0)) {
+      const discountedBasis = Prisma.Decimal.max(0, supplierBasis.minus(funding.SUPPLIER));
+      const reduction = commission.minus(commissionFor(discountedBasis));
+      commission = commission.minus(reduction);
+      vendorPayable = discountedBasis.minus(commission);
+      voyaRevenue = voyaRevenue.minus(reduction);
+      platformCommercialBase = discountedBasis;
+    }
     const rawPromotionTaxableBase = taxableBase.minus(promotionPreTax);
     const promotionTaxableBase = rawPromotionTaxableBase.lessThan(0) ? D(0) : rawPromotionTaxableBase;
-    const preTaxTax = taxMode === 'EXCLUSIVE' ? roundCurrency(promotionTaxableBase.times(D(tax?.rate)).div(100), roundingPolicy) : taxMode === 'INCLUSIVE' ? roundCurrency(promotionTaxableBase.minus(promotionTaxableBase.div(D(1).plus(D(tax?.rate || 0).div(100)))), roundingPolicy) : D(0);
-    const finalAmount = (taxMode === 'INCLUSIVE' ? agentFacingPreTax.minus(promotionPreTax) : agentFacingPreTax.minus(promotionPreTax).plus(preTaxTax)).minus(promotionPostTax).toDecimalPlaces(2);
+    let preTaxTax = taxMode === 'EXCLUSIVE' ? roundCurrency(promotionTaxableBase.times(D(tax?.rate)).div(100), roundingPolicy) : taxMode === 'INCLUSIVE' ? roundCurrency(promotionTaxableBase.minus(promotionTaxableBase.div(D(1).plus(D(tax?.rate || 0).div(100)))), roundingPolicy) : D(0);
+    let finalAmount = (taxMode === 'INCLUSIVE' ? agentFacingPreTax.minus(promotionPreTax) : agentFacingPreTax.minus(promotionPreTax).plus(preTaxTax)).minus(promotionPostTax).toDecimalPlaces(2);
+    const standardPercent = version?.agreementCommissionBeforeBoost;
+    const boostPoints = agreementCommission && Number.isFinite(standardPercent) ? Number(version.supplierCommissionPercent) - standardPercent : 0;
+    let agentBoostDiscount = D(0);
+    if (input.channel === 'VOYA_AGENT' && boostPoints > 0) {
+      const basisAfterPromotion = Prisma.Decimal.max(0, supplierBasis.minus(funding.SUPPLIER));
+      const standardCommission = basisAfterPromotion.times(D(standardPercent)).div(100).toDecimalPlaces(commissionPrecision);
+      const roomAboveFloor = finalAmount.minus(vendorPayable.times('1.05').toDecimalPlaces(2, Prisma.Decimal.ROUND_UP));
+      const availableRevenue = voyaRevenue.minus(agentCommission).minus(funding.VOYA);
+      agentBoostDiscount = Prisma.Decimal.max(0, Prisma.Decimal.min(commission.minus(standardCommission), roomAboveFloor, availableRevenue));
+      finalAmount = finalAmount.minus(agentBoostDiscount);
+      agentFacingPreTax = agentFacingPreTax.minus(agentBoostDiscount);
+      voyaRevenue = voyaRevenue.minus(agentBoostDiscount);
+    }
+    const minimumSellingPrice = version?.supplierModel === 'NET_RATE'
+      ? vendorPayable : vendorPayable.times(1.05).toDecimalPlaces(2, Prisma.Decimal.ROUND_UP);
+    if (editorV2 && finalAmount.lessThan(minimumSellingPrice)) add('SELLING_PRICE_FLOOR');
+    const ticketAmount = finalAmount;
+    const addOnLines = (input.pricedAddOns || []).map(item => {
+      const gross = D(item.price).times(item.quantity);
+      const taxFactor = D(1).plus(D(tax?.rate).div(100));
+      const taxPart = taxMode === 'NONE' ? D(0) : roundCurrency(gross.minus(gross.div(taxFactor)), roundingPolicy);
+      const supplierNet = gross.minus(taxPart);
+      const cut = version?.supplierModel === 'COMMISSIONABLE' ? roundCurrency(supplierNet.times(D(version.supplierCommissionPercent)).div(100)) : D(0);
+      supplierBasis = supplierBasis.plus(supplierNet);
+      commission = commission.plus(cut);
+      vendorPayable = vendorPayable.plus(supplierNet.minus(cut));
+      voyaRevenue = voyaRevenue.plus(cut);
+      platformCommercialBase = platformCommercialBase.plus(supplierNet);
+      agentFacingPreTax = agentFacingPreTax.plus(taxMode === 'INCLUSIVE' ? gross : supplierNet);
+      preTaxTax = preTaxTax.plus(taxPart);
+      finalAmount = finalAmount.plus(gross);
+      return { ...item, amount: money(gross), taxAmount: money(taxPart), supplierCommission: money(cut), vendorPayable: money(supplierNet.minus(cut)) };
+    });
     const appliedRules: AppliedRule[] = rules.map((r) => { const v = r.rule.versions?.[0] || r.rule; return { ruleId: r.rule.id, ruleVersionId: v.id, kind: r.rule.kind, scope: r.rule.scopeType, priority: v.priority, stackingMode: v.stackingMode, effectiveFrom: v.effectiveFrom, effectiveTo: v.effectiveTo, config: r.config }; });
     const ready = reasons.length === 0 && commercialEligibility !== 'DENIED' && commercialEligibility !== 'UNCONFIGURED';
-    return { ready, reasonCodes: reasons, ratePlanCommercialVersionId: version?.id, commercialVersionNumber: version?.versionNumber, currency: version?.currency || 'INR', pricingUnit: version?.pricingUnit, bookingMode: version?.bookingMode, supplier: { model: version?.supplierModel, grossBasis: money(supplierBasis), commission: money(supplierCommission), vendorPayable: money(vendorPayable) }, voya: { model: voyaModel, revenue: money(voyaRevenue) }, agent: { model: agentModel, markup: money(agentMarkup), commission: money(agentCommission), facingAmount: money(agentFacingPreTax) }, tax: { mode: taxMode, amount: money(preTaxTax), context: tax ? { rate: tax.rate, taxableBase: tax.taxableBase, accountableParty: tax.accountableParty, roundingPolicy: roundingPolicy } : undefined }, promotionAmount: money(promotionPreTax.plus(promotionPostTax)), promotionFunder, promotionApplicationStage: promotionStage, promotionFundingBreakdown: Object.fromEntries(Object.entries(funding).map(([key, value]) => [key, money(value)])), foc: { applied: focApplied, freeChargeableQuantity, discountAmount: money(focDiscount), funder: focFunder }, commercialEligibility, agentFacingAmount: money(agentFacingPreTax), focAmount: money(focDiscount), finalAmount: money(finalAmount), appliedRules, calculationInputs: input, calculationOutputs: { supplierBasis: money(supplierBasis), supplierCommission: money(supplierCommission), vendorPayable: money(vendorPayable), voyaRevenue: money(voyaRevenue), platformCommercialBase: money(platformCommercialBase), agentMarkup: money(agentMarkup), agentCommission: money(agentCommission), agentFacingPreTax: money(agentFacingPreTax), promotionPreTax: money(promotionPreTax), taxableBase: money(promotionTaxableBase), taxAmount: money(preTaxTax), promotionPostTax: money(promotionPostTax), finalAmount: money(finalAmount), visitorCategory: input.visitorCategory ?? null, visitorEligibilityBasis: visitorPayload.visitorEligibilityBasis ?? null, visitorVerificationMode: visitorPayload.visitorVerificationMode ?? null } };
+    return { ready, reasonCodes: reasons, ratePlanCommercialVersionId: version?.id, commercialVersionNumber: version?.versionNumber, currency: version?.currency || 'INR', pricingUnit: version?.pricingUnit, bookingMode: version?.bookingMode, supplier: { model: version?.supplierModel, grossBasis: money(supplierBasis), commission: money(commission), vendorPayable: money(vendorPayable) }, voya: { model: voyaModel, revenue: money(voyaRevenue) }, agent: { model: agentModel, markup: money(agentMarkup), commission: money(agentCommission), facingAmount: money(agentFacingPreTax) }, tax: { mode: taxMode, amount: money(preTaxTax), context: tax ? { rate: tax.rate, taxableBase: tax.taxableBase, accountableParty: tax.accountableParty, roundingPolicy: roundingPolicy } : undefined }, promotionAmount: money(promotionPreTax.plus(promotionPostTax)), promotionFunder, promotionApplicationStage: promotionStage, promotionFundingBreakdown: Object.fromEntries(Object.entries(funding).map(([key, value]) => [key, money(value)])), foc: { applied: focApplied, freeChargeableQuantity, discountAmount: money(focDiscount), funder: focFunder }, commercialEligibility, agentFacingAmount: money(agentFacingPreTax), focAmount: money(focDiscount), commissionBoostPoints: boostPoints, agentBoostDiscount: money(agentBoostDiscount), finalAmount: money(finalAmount), appliedRules, calculationInputs: input, calculationOutputs: { ...(comparisonMrp?.gt(ticketAmount) ? { ticketMrp: money(comparisonMrp) } : {}), ...(addOnLines.length ? { addOns: addOnLines, ticketAmount: money(ticketAmount) } : {}), supplierBasis: money(supplierBasis), supplierCommission: money(commission), vendorPayable: money(vendorPayable), voyaRevenue: money(voyaRevenue), platformCommercialBase: money(platformCommercialBase), agentMarkup: money(agentMarkup), agentCommission: money(agentCommission), agentFacingPreTax: money(agentFacingPreTax), agentBoostDiscount: money(agentBoostDiscount), promotionPreTax: money(promotionPreTax), taxableBase: money(promotionTaxableBase), taxAmount: money(preTaxTax), promotionPostTax: money(promotionPostTax), finalAmount: money(finalAmount), visitorCategory: input.visitorCategory ?? null, visitorEligibilityBasis: visitorPayload.visitorEligibilityBasis ?? null, visitorVerificationMode: visitorPayload.visitorVerificationMode ?? null } };
   }
 }

@@ -1,5 +1,5 @@
 import { CancellationFinancialState, CancellationInitiator, CancellationReasonCategory } from '@prisma/client';
-import { IsBoolean, IsEnum, IsOptional, IsString, Matches } from 'class-validator';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, Matches, Min } from 'class-validator';
 
 const INR_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 
@@ -15,6 +15,8 @@ export class AgentCancellationDto {
 }
 
 export class OperationalCancellationDto {
+  @IsOptional() @IsBoolean() noShow?: boolean;
+  @IsOptional() @IsInt() @Min(1) expectedBookingVersion?: number;
   @IsEnum(CancellationReasonCategory) reasonCategory!: CancellationReasonCategory;
   @IsString() reason!: string;
 }

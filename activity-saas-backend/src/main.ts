@@ -4,13 +4,13 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
-import { json } from 'express';
+import { json, type Request } from 'express';
 import { AppModule } from './app.module';
 import { CorrelationIdMiddleware } from './common/correlation-id.middleware';
 import { PrismaService } from './prisma/prisma.service';
 import { createSwaggerDemoUiScript } from './common/swagger-demo-ui';
 
-const swaggerDemoStorageKey = 'voya_swagger_demo_context';
+const swaggerDemoStorageKey = 'voya-new_swagger_demo_context';
 
 function swaggerDemoReplacements(context: Record<string, string>) {
   return {
@@ -140,8 +140,8 @@ async function hydrateSwaggerDocument(document: any, app: any) {
 }
 
 function swaggerRequestInterceptor(request: any) {
-  const token = window.localStorage.getItem('voya_swagger_access_token');
-  const storageKey = 'voya_swagger_demo_context';
+  const token = window.localStorage.getItem('voya-new_swagger_access_token');
+  const storageKey = 'voya-new_swagger_demo_context';
   let context: Record<string, string> = {};
   try { context = JSON.parse(window.localStorage.getItem(storageKey) || '{}'); } catch { context = {}; }
   const replacements: Record<string, string | undefined> = {
@@ -209,7 +209,7 @@ function swaggerRequestInterceptor(request: any) {
 }
 
 function swaggerResponseInterceptor(response: any) {
-  const storageKey = 'voya_swagger_demo_context';
+  const storageKey = 'voya-new_swagger_demo_context';
   let context: Record<string, string> = {};
   try { context = JSON.parse(window.localStorage.getItem(storageKey) || '{}'); } catch { context = {}; }
   const isLoginResponse = typeof response?.url === 'string' && response.url.includes('/api/auth/login');
@@ -218,7 +218,7 @@ function swaggerResponseInterceptor(response: any) {
       const raw = response.data ?? response.body;
       const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
       const token = payload?.accessToken;
-      if (token) window.localStorage.setItem('voya_swagger_access_token', token);
+      if (token) window.localStorage.setItem('voya-new_swagger_access_token', token);
     } catch {
       // Leave the response untouched if Swagger returns a non-JSON body.
     }
@@ -267,11 +267,16 @@ async function bootstrap() {
     origin: config.get<string>('CORS_ORIGINS', 'http://localhost:3007').split(',').map((v) => v.trim()),
     credentials: false,
   });
-  app.use(json({ limit: '2mb' }));
+  app.use(json({ limit: '2mb', verify: (req, _res, buffer) => {
+    if (/\/api\/storefront\/razorpay\/[^/]+\/webhook(?:\?|$)/.test(req.url || '')) {
+      (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
+    }
+  } }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
 
   const port = Number(config.get('PORT', 4007));
   const swaggerServerUrl = config.get<string>('SWAGGER_SERVER_URL') || `http://localhost:${port}`;
+  const swaggerPublicPath = new URL(swaggerServerUrl).pathname.replace(/\/$/, '');
   const swaggerServerDescription = config.get<string>('SWAGGER_SERVER_DESCRIPTION') || 'Configured API';
   const swaggerDemoEnabled = config.get<string>('SWAGGER_DEMO_ACCOUNTS_ENABLED', 'true') !== 'false';
   const swaggerDemoPassword = config.get<string>('SWAGGER_DEMO_PASSWORD') || config.get<string>('DEMO_PASSWORD') || '';
@@ -294,7 +299,7 @@ async function bootstrap() {
   });
   SwaggerModule.setup('api/docs', app, swaggerDocument, {
     customSiteTitle: 'Voya Vendor API Swagger',
-    customJs: '/api/docs/demo-login.js?v=4',
+    customJs: `${swaggerPublicPath}/api/docs/demo-login.js?v=4`,
     swaggerOptions: {
       persistAuthorization: true,
       displayRequestDuration: true,
@@ -304,6 +309,6 @@ async function bootstrap() {
     },
   });
 
-  await app.listen(port, '0.0.0.0');
+  await app.listen(port, config.get<string>('HOST') || '127.0.0.1');
 }
 bootstrap();

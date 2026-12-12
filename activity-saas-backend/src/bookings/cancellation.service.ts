@@ -1,3 +1,5 @@
+import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
+import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundStatus, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -10,12 +12,13 @@ import { fingerprint } from './booking-fingerprint';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
 import { allocatePublicCode, ensurePublicIdentifier, PublicEntity, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
+import { WeatherReschedulingService } from './weather-rescheduling.service';
 
 const bookingInclude: any = { operationalSnapshot: true, economicsSnapshot: true, travellers: { orderBy: { sequence: 'asc' } }, events: { orderBy: { createdAt: 'asc' } }, inventoryHolds: true, inventoryAllocations: true, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } }, cancellation: { include: { refund: true, financialEvents: true } } };
 
 @Injectable()
 export class CancellationService {
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly inventory: InventoryReservationService, private readonly fulfilment: FulfilmentLifecycleService = null as any, @Optional() private readonly outletAccess?: VendorOutletAccessService) {}
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly inventory: InventoryReservationService, private readonly fulfilment: FulfilmentLifecycleService = null as any, @Optional() private readonly outletAccess?: VendorOutletAccessService, @Optional() private readonly weatherRescheduling?: WeatherReschedulingService) {}
 
   async agentPreview(user: AuthUser, bookingId: string) {
     const tenantId = this.requireAgent(user);
@@ -61,12 +64,12 @@ export class CancellationService {
         if (!calculation.eligible && booking.status === BookingStatus.CONFIRMED) throw new ConflictException(calculation.reasonCodes[0]);
         if (dto.expectedCancellationFingerprint !== calculation.cancellationFingerprint) throw new ConflictException('CANCELLATION_TERMS_CHANGED');
         let allocationCount = 0;
-        if (booking.status === BookingStatus.CONFIRMED) {
+        if (booking.status === BookingStatus.CONFIRMED && !(booking.openValidFrom && !booking.sessionId)) {
           const allocations = await tx.inventoryAllocation.findMany({ where: { bookingId, status: 'CONFIRMED' } });
           if (!allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
           if (allocations.length > 1) throw new ConflictException('CANCELLATION_ALLOCATION_AMBIGUOUS');
           await this.inventory.releaseAllocationInTransaction(tx, allocations[0].id, 'agent cancellation', user); allocationCount = 1;
-        } else {
+        } else if (!booking.openValidFrom) {
           const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } });
           const hold = this.requirePendingHold(holds);
           await this.inventory.releaseHoldInTransaction(tx, hold.id, 'pending booking withdrawal', user); allocationCount = 0;
@@ -89,40 +92,107 @@ export class CancellationService {
     }
   }
 
-  async operationalCancel(user: AuthUser, bookingId: string, dto: OperationalCancellationDto, initiator: CancellationInitiator, idempotencyKey?: string, outletId?: string) {
+  async weatherRefund(user: AuthUser, bookingId: string, offerId: string) {
+    return this.operationalCancel(user, bookingId, { reasonCategory: CancellationReasonCategory.WEATHER, reason: 'Guest chose a full weather refund.' },
+      CancellationInitiator.AGENT, undefined, undefined, offerId);
+  }
+
+  async websitePreview(bookingId: string) {
+    const booking = await this.prisma.booking.findFirst({ where: { id: bookingId, channel: 'VENDOR_WEBSITE' }, include: bookingInclude });
+    if (!booking) throw new NotFoundException('Booking not found');
+    if (booking.status !== BookingStatus.CONFIRMED) return { eligible: false };
+    return this.agentCalculationProjection(booking, this.calculate(booking, new Date()));
+  }
+
+  async websiteWeatherRefund(bookingId: string, offerId: string) {
+    await this.operationalCancel(null, bookingId, { reasonCategory: CancellationReasonCategory.WEATHER,
+      reason: 'Guest chose a full weather refund.' }, CancellationInitiator.GUEST, undefined, undefined, offerId);
+  }
+
+  async websiteCancel(bookingId: string, expectedFingerprint: string) {
+    await this.operationalCancel(null, bookingId, { reasonCategory: CancellationReasonCategory.CUSTOMER_REQUEST,
+      reason: 'Guest cancelled from website checkout.' }, CancellationInitiator.GUEST, undefined, undefined, undefined, expectedFingerprint);
+  }
+
+  async operationalCancel(user: AuthUser | null, bookingId: string, dto: OperationalCancellationDto, initiator: CancellationInitiator, idempotencyKey?: string, outletId?: string, weatherOfferId?: string, guestFingerprint?: string) {
     if (!dto.reason?.trim()) throw new ConflictException('Cancellation reason is required');
-    const tenantId = initiator === CancellationInitiator.VENDOR ? this.requireVendor(user) : null;
+    const guest = initiator === CancellationInitiator.GUEST;
+    if (!user && !guest) throw new ForbiddenException('Cancellation actor is required');
+    const tenantId = initiator === CancellationInitiator.VENDOR ? this.requireVendor(user!) : null;
     const outletScope = initiator === CancellationInitiator.VENDOR
-      ? this.outletAccess ? await this.outletAccess.resolve(user, outletId, { mutation: true, existingObligation: true }) : null
+      ? this.outletAccess ? await this.outletAccess.resolve(user!, outletId, { mutation: true, existingObligation: true }) : null
       : null;
     if (initiator === CancellationInitiator.VENDOR && !outletScope) throw new ForbiddenException('Vendor outlet authorization is unavailable');
+    const refundAgent = weatherOfferId && !guest ? this.requireAgent(user!) : null;
     const now = new Date();
-    const existing = await this.prisma.bookingCancellation.findFirst({ where: { bookingId, ...(tenantId ? { booking: { vendorTenantId: tenantId, outletId: { in: outletScope!.outletIds! } } } : {}) }, include: { booking: { include: bookingInclude }, refund: true, financialEvents: true } });
+    const existing = !weatherOfferId && await this.prisma.bookingCancellation.findFirst({ where: { bookingId, ...(guest ? { booking: { channel: 'VENDOR_WEBSITE' } } : {}), ...(tenantId ? { booking: { vendorTenantId: tenantId, outletId: { in: outletScope!.outletIds! } } } : {}) }, include: { booking: { include: bookingInclude }, refund: true, financialEvents: true } });
     if (existing) return this.roleProjection(existing.booking, existing, initiator);
     const key = idempotencyKey?.trim() || null;
     const saved = await this.prisma.$transaction(async (tx) => {
       const booking = await this.lockBooking(tx, bookingId);
       if (tenantId && (booking.vendorTenantId !== tenantId || !outletScope!.outletIds?.includes(booking.outletId || ''))) throw new NotFoundException('Booking not found');
+      if (guest && booking.channel !== 'VENDOR_WEBSITE') throw new NotFoundException('Booking not found');
+      if (refundAgent && booking.agentTenantId !== refundAgent) throw new NotFoundException('Booking not found');
       if (booking.recordType !== BookingRecordType.CANONICAL) throw new ConflictException('LEGACY_CANCELLATION_COMPATIBILITY_ONLY');
+      const weatherOffer = weatherOfferId ? await tx.bookingWeatherReschedule.findFirst({ where: { id: weatherOfferId, bookingId } }) : null;
+      if (weatherOfferId && (!weatherOffer || !weatherOffer.refundAllowed)) throw new ConflictException('This weather offer does not allow a refund.');
       const already = await tx.bookingCancellation.findUnique({ where: { bookingId }, include: { refund: true, financialEvents: true } });
-      if (already) return { booking, cancellation: already };
-      if (![BookingStatus.CONFIRMED, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW].includes(booking.status as any)) throw new ConflictException('BOOKING_NOT_CANCELLABLE');
+      if (already && (!weatherOfferId || weatherOffer?.status === 'REFUNDED')) return { booking, cancellation: already };
+      if (weatherOfferId && (weatherOffer?.status !== 'PENDING' || booking.status !== BookingStatus.WEATHER_RESCHEDULING))
+        throw new ConflictException('The weather rescheduling offer is closed.');
+      const weatherCancellation = initiator === CancellationInitiator.VENDOR && !dto.noShow &&
+        [CancellationReasonCategory.WEATHER, CancellationReasonCategory.SAFETY].some(reason => reason === dto.reasonCategory);
+      if (weatherCancellation && booking.status === BookingStatus.WEATHER_RESCHEDULING) {
+        const offer = await tx.bookingWeatherReschedule.findFirstOrThrow({ where: { bookingId, status: 'PENDING' } });
+        return { weatherResult: { id: bookingId, bookingCode: booking.bookingCode, status: booking.status, weatherReschedule: offer } };
+      }
+      if (!weatherOffer && ![BookingStatus.CONFIRMED, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW].includes(booking.status as any)) throw new ConflictException('BOOKING_NOT_CANCELLABLE');
+      const policy = this.thresholdPolicy(booking.operationalSnapshot);
+      const weather = weatherCancellation && booking.status === BookingStatus.CONFIRMED ? policy?.weather : undefined;
+      const directWebsite = booking.channel === 'VENDOR_WEBSITE';
+      if (weather === 'RESCHEDULE_ONLY' || weather === 'RESCHEDULE_OR_REFUND') {
+        if (dto.expectedBookingVersion !== booking.version) throw new ConflictException('The booking changed. Review the cancellation again.');
+        if (!this.weatherRescheduling) throw new ConflictException('Weather rescheduling is unavailable.');
+        const weatherResult = await this.weatherRescheduling.offerInTransaction(tx, booking, user!, dto.reason.trim(), weather === 'RESCHEDULE_OR_REFUND');
+        return { weatherResult };
+      }
+      if (dto.noShow && (initiator !== CancellationInitiator.VENDOR || booking.status !== BookingStatus.CONFIRMED || !policy))
+        throw new ConflictException('A no-show requires a confirmed booking with a saved refund policy.');
+      if (dto.noShow) {
+        const serviceStart = this.refundServiceStart(booking.operationalSnapshot);
+        if (!serviceStart || now < serviceStart) throw new ConflictException('A no-show can only be recorded after the activity starts.');
+      }
+      const guestCalculation = guest && !weatherOffer ? this.calculate(booking, now) : null;
+      if (guestCalculation && (!guestCalculation.eligible || guestCalculation.cancellationFingerprint !== guestFingerprint)) {
+        throw new ConflictException(guestCalculation.reasonCodes[0] || 'Cancellation terms changed. Review them again.');
+      }
       const allocations = booking.status === BookingStatus.CONFIRMED ? await tx.inventoryAllocation.findMany({ where: { bookingId, status: 'CONFIRMED' } }) : [];
       if (allocations.length > 1) throw new ConflictException('CANCELLATION_ALLOCATION_AMBIGUOUS');
-      if (booking.status === BookingStatus.CONFIRMED && !allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
+      if (booking.status === BookingStatus.CONFIRMED && !booking.openValidFrom && !allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
       if (allocations.length) await this.inventory.releaseAllocationInTransaction(tx, allocations[0].id, `${initiator.toLowerCase()} cancellation`, user);
-      else { const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } }); const hold = this.requirePendingHold(holds); await this.inventory.releaseHoldInTransaction(tx, hold.id, `${initiator.toLowerCase()} cancellation`, user); }
+      else if (!weatherOffer) { const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } }); const hold = this.requirePendingHold(holds); await this.inventory.releaseHoldInTransaction(tx, hold.id, `${initiator.toLowerCase()} cancellation`, user); }
       const provenance = this.operationalProvenance(booking, now);
-      const cancellation: any = await tx.bookingCancellation.create({ data: { bookingId, initiator, initiatedByUserId: user.sub, initiatedByTenantId: tenantId, reasonCategory: dto.reasonCategory, reason: dto.reason.trim(), cancelledAt: now, serviceTimezone: provenance.serviceTimezone, serviceDateLocal: provenance.serviceDateLocal, cancellationDateLocal: provenance.cancellationDateLocal, daysBeforeService: provenance.daysBeforeService, policyFingerprint: null, matchedPolicyRule: Prisma.JsonNull, bookingAmount: booking.amount, currency: booking.currency, cancellationCharge: 0, refundEntitlement: 0, financialState: CancellationFinancialState.CANCELLED_PENDING_FINANCIAL, idempotencyKey: key, requestFingerprint: this.requestFingerprint(bookingId, key ?? 'operational', dto.reasonCategory, dto.reason), calculationSnapshot: { initiator, policy: 'not applied; financial responsibility pending', ...provenance } } });
+      const refundPct = dto.noShow ? policy!.finalRefundPct : weatherOffer || weather === 'FULL_REFUND' || (directWebsite && !guest) ? 100 : null;
+      const bookingAmount = this.money(booking.amount);
+      const refund = guestCalculation ? guestCalculation.refundEntitlement as Prisma.Decimal : refundPct == null ? this.money(0) : this.round(bookingAmount.mul(refundPct).div(100));
+      const charge = guestCalculation ? guestCalculation.cancellationCharge : refundPct == null ? this.money(0) : bookingAmount.minus(refund);
+      const financialState = refund.gt(0) ? CancellationFinancialState.REFUND_PENDING :
+        refundPct != null || guestCalculation ? CancellationFinancialState.CANCELLED_NO_REFUND : CancellationFinancialState.CANCELLED_PENDING_FINANCIAL;
+      const policyReason = guest ? 'GUEST_BOOKING_POLICY' : dto.noShow ? 'NO_SHOW' : weatherOffer ? 'WEATHER_REFUND_CHOSEN' : weather || (directWebsite ? 'WEBSITE_SERVICE_CANCELLED' : 'operational financial review');
+      const cancellationInitiator = weatherOffer ? CancellationInitiator.VENDOR : initiator;
+      const cancellation: any = await tx.bookingCancellation.create({ data: { bookingId, initiator: cancellationInitiator, initiatedByUserId: weatherOffer?.openedById ?? user?.sub, initiatedByTenantId: directWebsite || weatherOffer ? booking.vendorTenantId : tenantId, reasonCategory: dto.reasonCategory, reason: dto.reason.trim(), cancelledAt: now, serviceTimezone: provenance.serviceTimezone, serviceDateLocal: provenance.serviceDateLocal, cancellationDateLocal: provenance.cancellationDateLocal, daysBeforeService: provenance.daysBeforeService, policyFingerprint: refundPct == null && !guestCalculation ? null : (booking.operationalSnapshot as { cancellationPolicyFingerprint?: string })?.cancellationPolicyFingerprint, matchedPolicyRule: guestCalculation?.matchedPolicyRule ?? (refundPct == null ? Prisma.JsonNull : { refundPct, reason: policyReason }), bookingAmount, currency: booking.currency, cancellationCharge: charge, refundEntitlement: refund, financialState, idempotencyKey: key, requestFingerprint: this.requestFingerprint(bookingId, key ?? 'operational', dto.reasonCategory, dto.reason), calculationSnapshot: { initiator: cancellationInitiator, policy: policyReason, ...(weatherOffer ? { weatherOfferId: weatherOffer.id } : {}), ...provenance } } });
       const updated = await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.CANCELLED, version: { increment: 1 } } });
-        if (this.fulfilment) await this.fulfilment.voidForCancellationInTransaction(tx, bookingId, user, dto.reason.trim());
-      await this.addBookingEvent(tx, updated, initiator === CancellationInitiator.VENDOR ? 'VENDOR_CANCELLED' : 'ADMIN_CANCELLED', booking.status, BookingStatus.CANCELLED, user, dto.reason.trim());
-      await this.addFinancialEvent(tx, { eventKey: `booking:${bookingId}:cancelled`, bookingId, cancellationId: cancellation.id, type: FinancialEventType.BOOKING_CANCELLED, status: FinancialEventStatus.PENDING, currency: booking.currency, amount: null, components: { initiator, originalBookingAmount: booking.amount.toString(), currency: booking.currency, reasonCategory: dto.reasonCategory, financialState: CancellationFinancialState.CANCELLED_PENDING_FINANCIAL, economicsSnapshotId: (booking.economicsSnapshot as any)?.id ?? null }, reason: dto.reason.trim(), actorUserId: user.sub, occurredAt: now });
-      await this.audit.write(tx, { actor: user, tenantId: tenantId ?? undefined, action: initiator === CancellationInitiator.VENDOR ? 'BOOKING_CANCELLED_VENDOR' : 'BOOKING_CANCELLED_ADMIN', entityType: 'BookingCancellation', entityId: cancellation.id, reason: dto.reason });
-      await this.outbox.enqueue(tx, { tenantId: tenantId ?? undefined, eventType: initiator === CancellationInitiator.VENDOR ? 'BOOKING_CANCELLED_VENDOR' : 'BOOKING_CANCELLED_ADMIN', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode, financialState: CancellationFinancialState.CANCELLED_PENDING_FINANCIAL } });
-      return { booking: updated, cancellation };
+      if (weatherOffer) await tx.bookingWeatherReschedule.update({ where: { id: weatherOffer.id }, data: { status: 'REFUNDED', resolvedById: user?.sub, resolvedAt: now } });
+      else if (this.fulfilment) await this.fulfilment.voidForCancellationInTransaction(tx, bookingId, user, dto.reason.trim());
+      await this.addBookingEvent(tx, updated, weatherOffer ? 'BOOKING_WEATHER_REFUND_CHOSEN' : guest ? 'GUEST_CANCELLED' : initiator === CancellationInitiator.VENDOR ? 'VENDOR_CANCELLED' : 'ADMIN_CANCELLED', booking.status, BookingStatus.CANCELLED, user, dto.reason.trim());
+      await this.addFinancialEvent(tx, { eventKey: `booking:${bookingId}:cancelled`, bookingId, cancellationId: cancellation.id, type: FinancialEventType.BOOKING_CANCELLED, status: financialState === CancellationFinancialState.CANCELLED_PENDING_FINANCIAL ? FinancialEventStatus.PENDING : FinancialEventStatus.POSTED, currency: booking.currency, amount: financialState === CancellationFinancialState.CANCELLED_PENDING_FINANCIAL ? null : charge, components: { initiator: cancellationInitiator, originalBookingAmount: booking.amount.toString(), currency: booking.currency, reasonCategory: dto.reasonCategory, financialState, ...(refundPct == null && !guestCalculation ? {} : { refundEntitlement: refund.toString(), cancellationCharge: charge.toString(), refundPct, noShow: Boolean(dto.noShow) }), economicsSnapshotId: (booking.economicsSnapshot as any)?.id ?? null }, reason: dto.reason.trim(), actorUserId: user?.sub, occurredAt: now });
+      const refundRecord = refund.gt(0) ? await this.createRefund(tx, cancellation, refund, booking.currency, user?.sub, now) : null;
+      const eventType = guest ? 'BOOKING_CANCELLED_GUEST' : weatherOffer || initiator === CancellationInitiator.VENDOR ? 'BOOKING_CANCELLED_VENDOR' : 'BOOKING_CANCELLED_ADMIN';
+      await this.audit.write(tx, { actor: user ?? undefined, tenantId: directWebsite ? booking.vendorTenantId : tenantId ?? refundAgent ?? undefined, action: eventType, entityType: 'BookingCancellation', entityId: cancellation.id, reason: dto.reason });
+      await this.outbox.enqueue(tx, { tenantId: tenantId ?? (directWebsite || weatherOffer ? booking.vendorTenantId : undefined), eventType, aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode, financialState } });
+      return { booking: updated, cancellation: { ...cancellation, refund: refundRecord } };
     }, { timeout: 30000, maxWait: 30000 });
-    return this.roleProjection(saved.booking, saved.cancellation, initiator);
+    return saved.weatherResult ?? this.roleProjection(saved.booking, saved.cancellation, initiator);
   }
 
   async refunds() {
@@ -176,11 +246,19 @@ export class CancellationService {
     return saved;
   }
 
-  private async refundTransition(user: AuthUser, id: string, action: 'CONFIRM' | 'FAIL' | 'RETRY', value: string, note?: string) {
+  async resolveWebsiteRefund(id: string, reference: string, failed: boolean) {
+    return this.refundTransition(null, id, failed ? 'FAIL' : 'CONFIRM', reference, 'Vendor Razorpay refund');
+  }
+
+  private async refundTransition(user: AuthUser | null, id: string, action: 'CONFIRM' | 'FAIL' | 'RETRY', value: string, note?: string) {
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Refund" WHERE "id" = $1 FOR UPDATE`, id);
       if (!locked[0]) throw new NotFoundException('Refund not found');
       const refund = await tx.refund.findUniqueOrThrow({ where: { id }, include: { cancellation: true, booking: true } });
+      if (!user && (refund.booking.channel !== 'VENDOR_WEBSITE' || !refund.websiteAttemptedAt))
+        throw new NotFoundException('Website refund not found');
+      if (user && refund.booking.channel === 'VENDOR_WEBSITE' && refund.status === RefundStatus.PENDING && refund.websiteAttemptedAt)
+        throw new ConflictException('Razorpay refund reconciliation is in progress.');
       if (action === 'CONFIRM' && refund.status === RefundStatus.CONFIRMED) { if (refund.externalReference === value) return refund; throw new ConflictException('REFUND_ALREADY_CONFIRMED_DIFFERENT_REFERENCE'); }
       if (action === 'FAIL' && refund.status === RefundStatus.FAILED) return refund;
       if (action === 'RETRY' && refund.status !== RefundStatus.FAILED) throw new ConflictException('REFUND_RETRY_REQUIRES_FAILED');
@@ -190,23 +268,23 @@ export class CancellationService {
         const updated = await tx.refund.update({ where: { id }, data: { status: RefundStatus.PENDING, failureReason: null, failedAt: null, version: { increment: 1 } } });
         const restored = await tx.bookingCancellation.updateMany({ where: { id: refund.cancellationId, financialState: CancellationFinancialState.REFUND_FAILED }, data: { financialState: CancellationFinancialState.REFUND_PENDING } });
         if (restored.count !== 1) throw new ConflictException('REFUND_RETRY_STATE_MISMATCH');
-        await this.audit.write(tx, { actor: user, tenantId: refund.booking.vendorTenantId, action: 'REFUND_RETRIED', entityType: 'Refund', entityId: id, reason: note });
+        await this.audit.write(tx, { actor: user ?? undefined, tenantId: refund.booking.vendorTenantId, action: 'REFUND_RETRIED', entityType: 'Refund', entityId: id, reason: note });
         await this.outbox.enqueue(tx, { tenantId: refund.booking.vendorTenantId, eventType: 'REFUND_RETRIED', aggregateType: 'Refund', aggregateId: id, payload: { bookingId: refund.bookingId, cancellationId: refund.cancellationId, amount: refund.amount.toString() } });
         return updated;
       }
       const confirmed = action === 'CONFIRM';
-      const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user.sub, version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });
+      const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user?.sub, version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });
       await tx.bookingCancellation.update({ where: { id: refund.cancellationId }, data: { financialState: confirmed ? CancellationFinancialState.REFUNDED : CancellationFinancialState.REFUND_FAILED } });
       const eventType = confirmed ? FinancialEventType.REFUND_CONFIRMED : FinancialEventType.REFUND_FAILED;
-      await this.addFinancialEvent(tx, { eventKey: `refund:${id}:${confirmed ? 'confirmed' : 'failed'}:${refund.version + 1}`, bookingId: refund.bookingId, cancellationId: refund.cancellationId, refundId: id, type: eventType, status: confirmed ? FinancialEventStatus.POSTED : FinancialEventStatus.FAILED, currency: refund.currency, amount: refund.amount, components: { refundId: id, status: confirmed ? 'CONFIRMED' : 'FAILED' }, reason: confirmed ? note : value, reference: confirmed ? value : undefined, actorUserId: user.sub, occurredAt: now });
-      await tx.bookingEvent.create({ data: { bookingId: refund.bookingId, eventType: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', fromStatus: BookingStatus.CANCELLED, toStatus: BookingStatus.CANCELLED, actorUserId: user.sub, actorRole: user.role, reason: confirmed ? note : value, metadata: { refundId: id } } });
-      await this.audit.write(tx, { actor: user, tenantId: refund.booking.vendorTenantId, action: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', entityType: 'Refund', entityId: id, reason: confirmed ? note : value });
+      await this.addFinancialEvent(tx, { eventKey: `refund:${id}:${confirmed ? 'confirmed' : 'failed'}:${refund.version + 1}`, bookingId: refund.bookingId, cancellationId: refund.cancellationId, refundId: id, type: eventType, status: confirmed ? FinancialEventStatus.POSTED : FinancialEventStatus.FAILED, currency: refund.currency, amount: refund.amount, components: { refundId: id, status: confirmed ? 'CONFIRMED' : 'FAILED' }, reason: confirmed ? note : value, reference: confirmed ? value : undefined, actorUserId: user?.sub, occurredAt: now });
+      await tx.bookingEvent.create({ data: { bookingId: refund.bookingId, eventType: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', fromStatus: BookingStatus.CANCELLED, toStatus: BookingStatus.CANCELLED, actorUserId: user?.sub, actorRole: user?.role, reason: confirmed ? note : value, metadata: { refundId: id } } });
+      await this.audit.write(tx, { actor: user ?? undefined, tenantId: refund.booking.vendorTenantId, action: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', entityType: 'Refund', entityId: id, reason: confirmed ? note : value });
       await this.outbox.enqueue(tx, { tenantId: refund.booking.vendorTenantId, eventType: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', aggregateType: 'Refund', aggregateId: id, payload: { bookingId: refund.bookingId, cancellationId: refund.cancellationId, amount: refund.amount.toString(), reference: confirmed ? value : null, reason: confirmed ? note ?? null : value } });
       return updated;
     }, { timeout: 30000, maxWait: 30000 });
   }
 
-  private async createRefund(tx: ReservationTx, cancellation: any, amount: Prisma.Decimal, currency: string, userId: string, now: Date) { if (amount.lte(0)) throw new ConflictException('REFUND_AMOUNT_MUST_BE_POSITIVE'); const refund = await tx.refund.create({ data: { bookingId: cancellation.bookingId, cancellationId: cancellation.id, amount, currency, status: RefundStatus.PENDING, createdById: userId, requestedAt: now } }); const prefix = `RF-${String(now.getUTCFullYear()).slice(-2)}${String(now.getUTCMonth() + 1).padStart(2, '0')}`; await ensurePublicIdentifier(tx, PublicEntity.REFUND, refund.id, await allocatePublicCode(tx, PublicEntity.REFUND, prefix, 4)); await this.addFinancialEvent(tx, { eventKey: `refund:${refund.id}:created`, bookingId: cancellation.bookingId, cancellationId: cancellation.id, refundId: refund.id, type: FinancialEventType.REFUND_CREATED, status: FinancialEventStatus.PENDING, currency, amount, components: { refundId: refund.id, financialState: CancellationFinancialState.REFUND_PENDING }, occurredAt: now }); const booking = await tx.booking.findUniqueOrThrow({ where: { id: cancellation.bookingId }, select: { vendorTenantId: true } }); await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: 'REFUND_CREATED', aggregateType: 'Refund', aggregateId: refund.id, payload: { bookingId: cancellation.bookingId, cancellationId: cancellation.id, amount: amount.toString() } }); return { ...refund, publicCode: await publicIdentifier(tx, PublicEntity.REFUND, refund.id) }; }
+  private async createRefund(tx: ReservationTx, cancellation: any, amount: Prisma.Decimal, currency: string, userId: string | undefined, now: Date) { if (amount.lte(0)) throw new ConflictException('REFUND_AMOUNT_MUST_BE_POSITIVE'); const refund = await tx.refund.create({ data: { bookingId: cancellation.bookingId, cancellationId: cancellation.id, amount, currency, status: RefundStatus.PENDING, createdById: userId, requestedAt: now } }); const prefix = `RF-${String(now.getUTCFullYear()).slice(-2)}${String(now.getUTCMonth() + 1).padStart(2, '0')}`; await ensurePublicIdentifier(tx, PublicEntity.REFUND, refund.id, await allocatePublicCode(tx, PublicEntity.REFUND, prefix, 4)); await this.addFinancialEvent(tx, { eventKey: `refund:${refund.id}:created`, bookingId: cancellation.bookingId, cancellationId: cancellation.id, refundId: refund.id, type: FinancialEventType.REFUND_CREATED, status: FinancialEventStatus.PENDING, currency, amount, components: { refundId: refund.id, financialState: CancellationFinancialState.REFUND_PENDING }, occurredAt: now }); const booking = await tx.booking.findUniqueOrThrow({ where: { id: cancellation.bookingId }, select: { vendorTenantId: true } }); await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: 'REFUND_CREATED', aggregateType: 'Refund', aggregateId: refund.id, payload: { bookingId: cancellation.bookingId, cancellationId: cancellation.id, amount: amount.toString() } }); return { ...refund, publicCode: await publicIdentifier(tx, PublicEntity.REFUND, refund.id) }; }
   private async addFinancialEvent(tx: ReservationTx, data: any) {
     let booking: any = null;
     if (data.bookingId && (tx as any).booking?.findUnique) booking = await (tx as any).booking.findUnique({ where: { id: data.bookingId }, select: { vendorTenantId: true, outletId: true, agentTenantId: true } });
@@ -215,18 +293,53 @@ export class CancellationService {
     if (!create.vendorTenantId) throw new ConflictException('FINANCIAL_EVENT_VENDOR_TENANT_MISSING');
     return tx.financialEvent.upsert({ where: { eventKey: data.eventKey }, update: {}, create });
   }
-  private async addBookingEvent(tx: ReservationTx, booking: any, eventType: string, fromStatus: BookingStatus, toStatus: BookingStatus, actor: AuthUser, reason: string) { return tx.bookingEvent.create({ data: { bookingId: booking.id, eventType, fromStatus, toStatus, actorUserId: actor.sub, actorRole: actor.role, reason } }); }
+  private async addBookingEvent(tx: ReservationTx, booking: any, eventType: string, fromStatus: BookingStatus, toStatus: BookingStatus, actor: AuthUser | null, reason: string) { return tx.bookingEvent.create({ data: { bookingId: booking.id, eventType, fromStatus, toStatus, actorUserId: actor?.sub, actorRole: actor?.role, reason } }); }
   private async lockBooking(tx: ReservationTx, id: string) { if ((tx as any).$executeRawUnsafe) await (tx as any).$executeRawUnsafe('SET LOCAL search_path TO public'); const rows = await tx.$queryRawUnsafe<any[]>(`SELECT * FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, id); if (!rows[0]) throw new NotFoundException('Booking not found'); return tx.booking.findUniqueOrThrow({ where: { id }, include: bookingInclude }); }
   private calculate(booking: any, now: Date): any {
     const snapshot = booking.operationalSnapshot; const economics = booking.economicsSnapshot; if (!snapshot || !economics) return { eligible: false, reasonCodes: ['BOOKING_SNAPSHOT_MISSING'] };
     const session = snapshot.sessionSnapshot as any; const timezone = snapshot.serviceTimezone ?? session.timezone ?? booking.serviceTimezone ?? 'UTC'; const serviceDateLocal = dateOnly(session.serviceDate ?? booking.serviceDate, timezone); const cancellationDateLocal = localDate(now, timezone); const daysBeforeService = dateDifference(serviceDateLocal, cancellationDateLocal); const startsAt = session.startsAt ? new Date(session.startsAt) : null;
-    if (startsAt && now >= startsAt) return { eligible: false, reasonCodes: ['SERVICE_ALREADY_STARTED'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
-    const rules = Array.isArray(snapshot.cancellationPolicySnapshot) ? snapshot.cancellationPolicySnapshot : []; const matches = rules.filter((rule: any) => daysBeforeService >= Number(rule.minDaysBefore) && (rule.maxDaysBefore == null || daysBeforeService <= Number(rule.maxDaysBefore))); if (!matches.length) return { eligible: false, reasonCodes: ['CANCELLATION_POLICY_NO_MATCH'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService }; if (matches.length > 1) return { eligible: false, reasonCodes: ['CANCELLATION_POLICY_AMBIGUOUS'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
+    const policy = this.thresholdPolicy(snapshot);
+    const serviceStart = policy ? this.refundServiceStart(snapshot) : startsAt;
+    const unassigned = Boolean(booking.openValidFrom && !booking.sessionId);
+    if (unassigned && cancellationDateLocal > dateOnly(booking.openValidTo, 'UTC')) return { eligible: false, reasonCodes: ['OPEN_TICKET_EXPIRED'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
+    if (policy && !serviceStart && !unassigned) return { eligible: false, reasonCodes: ['CANCELLATION_START_TIME_MISSING'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
+    if (serviceStart && now >= serviceStart) return { eligible: false, reasonCodes: ['SERVICE_ALREADY_STARTED'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
+    const rules = Array.isArray(snapshot.cancellationPolicySnapshot) ? snapshot.cancellationPolicySnapshot : []; const hoursBeforeStart = serviceStart ? (serviceStart.valueOf() - now.valueOf()) / 3600000 : null;
+    const refundPct = policy ? (unassigned ? policy.finalRefundPct : hoursBeforeStart != null ? refundAt(policy, hoursBeforeStart) : null) : null;
+    const matches = refundPct != null
+      ? [{ chargeType: 'PERCENTAGE', chargeValue: 100 - refundPct, refundPct }]
+      : rules.filter((rule: any) => daysBeforeService >= Number(rule.minDaysBefore) && (rule.maxDaysBefore == null || daysBeforeService <= Number(rule.maxDaysBefore))); if (!matches.length) return { eligible: false, reasonCodes: ['CANCELLATION_POLICY_NO_MATCH'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService }; if (matches.length > 1) return { eligible: false, reasonCodes: ['CANCELLATION_POLICY_AMBIGUOUS'], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService };
     const rule = matches[0]; const bookingAmount = this.money(economics.finalAmount); const rawCharge = rule.chargeType === 'PERCENTAGE' ? bookingAmount.mul(this.money(rule.chargeValue)).div(100) : this.money(rule.chargeValue); const cancellationCharge = this.round(rawCharge.gt(bookingAmount) ? bookingAmount : rawCharge); const refundEntitlement = this.round(bookingAmount.minus(cancellationCharge)); const financialState = refundEntitlement.eq(0) ? CancellationFinancialState.CANCELLED_NO_REFUND : CancellationFinancialState.REFUND_PENDING; const base = { eligible: true, reasonCodes: [], serviceTimezone: timezone, serviceDateLocal, cancellationDateLocal, daysBeforeService, policyFingerprint: snapshot.cancellationPolicyFingerprint, matchedPolicyRule: rule, bookingAmount, currency: economics.currency, cancellationCharge, refundEntitlement, financialState }; return { ...base, cancellationFingerprint: this.hash({ bookingId: booking.id, status: booking.status, version: booking.version, policyFingerprint: base.policyFingerprint, matchedPolicyRule: rule, daysBeforeService, bookingAmount: bookingAmount.toString(), cancellationCharge: cancellationCharge.toString(), refundEntitlement: refundEntitlement.toString(), serviceTimezone: timezone }) };
   }
+  private refundServiceStart(snapshot: any) {
+    const session = snapshot?.sessionSnapshot;
+    if (session?.startsAt) return new Date(session.startsAt);
+    const timezone = snapshot?.serviceTimezone ?? session?.timezone ?? 'UTC';
+    const time = snapshot?.ratePlanSnapshot?.dateLevelCutoffTime;
+    return session?.serviceDate && time ? zonedTimeToUtc(new Date(dateOnly(session.serviceDate, timezone) + 'T00:00:00Z'), time, timezone) : null;
+  }
+
+  private thresholdPolicy(snapshot: any): ActivityRefundPolicy | undefined {
+    const policy = snapshot?.cancellationPolicySnapshot?.[0];
+    return policy?.kind === 'THRESHOLD_REFUND' ? policy : undefined;
+  }
+
   private operationalProvenance(booking: any, now: Date) { const snapshot = booking.operationalSnapshot as any; const session = snapshot?.sessionSnapshot as any; const serviceTimezone = snapshot?.serviceTimezone ?? session?.timezone ?? booking.serviceTimezone ?? 'UTC'; const serviceDateLocal = dateOnly(session?.serviceDate ?? booking.serviceDate, serviceTimezone); const cancellationDateLocal = localDate(now, serviceTimezone); return { serviceTimezone, serviceDateLocal, cancellationDateLocal, daysBeforeService: dateDifference(serviceDateLocal, cancellationDateLocal) }; }
   private pendingCalculation(booking: any, now: Date) { const provenance = this.operationalProvenance(booking, now); const base = { eligible: true, reasonCodes: [], ...provenance, policyFingerprint: null, matchedPolicyRule: null, bookingAmount: this.money(booking.amount), currency: booking.currency, cancellationCharge: this.money(0), refundEntitlement: this.money(0), financialState: CancellationFinancialState.CANCELLED_PENDING_FINANCIAL }; return { ...base, cancellationFingerprint: this.hash({ bookingId: booking.id, status: booking.status, version: booking.version, pendingWithdrawal: true, serviceTimezone: provenance.serviceTimezone }) }; }
-  private previewProjection(booking: any, initiator: CancellationInitiator) { if (booking.recordType !== BookingRecordType.CANONICAL) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: ['LEGACY_CANCELLATION_COMPATIBILITY_ONLY'] }; if (booking.cancellation) return this.roleProjection(booking, booking.cancellation, initiator); if (![BookingStatus.CONFIRMED, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW].includes(booking.status as any)) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: ['BOOKING_NOT_CANCELLABLE'], status: booking.status }; if (initiator !== CancellationInitiator.AGENT) return { eligible: true, bookingCode: booking.bookingCode, status: booking.status, initiator, financialState: CancellationFinancialState.CANCELLED_PENDING_FINANCIAL }; const calculation = booking.status === BookingStatus.CONFIRMED ? this.calculate(booking, new Date()) : this.pendingCalculation(booking, new Date()); return { ...this.agentCalculationProjection(booking, calculation), status: booking.status, initiator };
+  private previewProjection(booking: any, initiator: CancellationInitiator) { if (booking.recordType !== BookingRecordType.CANONICAL) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: ['LEGACY_CANCELLATION_COMPATIBILITY_ONLY'] }; if (booking.cancellation) return this.roleProjection(booking, booking.cancellation, initiator); if (![BookingStatus.CONFIRMED, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW].includes(booking.status as any)) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: ['BOOKING_NOT_CANCELLABLE'], status: booking.status }; if (initiator !== CancellationInitiator.AGENT) {
+      const policy = initiator === CancellationInitiator.VENDOR && booking.status === BookingStatus.CONFIRMED ? this.thresholdPolicy(booking.operationalSnapshot) : undefined;
+      const serviceStart = policy ? this.refundServiceStart(booking.operationalSnapshot) : null;
+      return {
+        eligible: true, bookingCode: booking.bookingCode, status: booking.status, initiator,
+        financialState: booking.channel === 'VENDOR_WEBSITE' ? CancellationFinancialState.REFUND_PENDING : CancellationFinancialState.CANCELLED_PENDING_FINANCIAL,
+        ...(booking.channel === 'VENDOR_WEBSITE' && { refundEntitlement: booking.amount?.toString(), websitePayment: true }),
+        weatherPolicy: policy?.weather,
+        bookingVersion: booking.version,
+        noShowRefundPct: serviceStart && serviceStart <= new Date() ? policy?.finalRefundPct : undefined,
+        refundBaseAmount: policy ? booking.amount?.toString() : undefined,
+        currency: booking.currency,
+      };
+    } const calculation = booking.status === BookingStatus.CONFIRMED ? this.calculate(booking, new Date()) : this.pendingCalculation(booking, new Date()); return { ...this.agentCalculationProjection(booking, calculation), status: booking.status, initiator };
   }
   private agentCalculationProjection(booking: any, calculation: any) { return { eligible: calculation.eligible, bookingCode: booking.bookingCode, serviceDate: booking.serviceDate, serviceTimezone: calculation.serviceTimezone, daysBeforeService: calculation.daysBeforeService, matchedPolicy: calculation.matchedPolicyRule ?? null, bookingAmount: calculation.bookingAmount?.toString() ?? null, cancellationCharge: calculation.cancellationCharge?.toString() ?? null, refundEntitlement: calculation.refundEntitlement?.toString() ?? null, currency: calculation.currency ?? booking.currency, financialState: calculation.financialState ?? null, cancellationFingerprint: calculation.cancellationFingerprint ?? null, reasonCodes: calculation.reasonCodes ?? [] }; }
   private agentProjection(booking: any, cancellation: any) { return { id: booking.id, bookingCode: booking.bookingCode, status: booking.status, serviceDate: booking.serviceDate, serviceTimezone: cancellation.serviceTimezone, financialState: cancellation.financialState, cancellation: { id: cancellation.id, initiator: cancellation.initiator, reasonCategory: cancellation.reasonCategory, reason: cancellation.reason, cancellationCharge: cancellation.cancellationCharge.toString(), refundEntitlement: cancellation.refundEntitlement.toString(), currency: cancellation.currency, cancelledAt: cancellation.cancelledAt, daysBeforeService: cancellation.daysBeforeService }, refund: cancellation.refund ? { id: cancellation.refund.id, amount: cancellation.refund.amount.toString(), currency: cancellation.refund.currency, status: cancellation.refund.status, externalReference: cancellation.refund.externalReference } : null }; }

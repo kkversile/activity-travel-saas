@@ -20,8 +20,8 @@ const PAYOUT_EVENTS = [
 const DOCUMENT_EVENTS = ['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3'];
 // Separate delivery events avoid replaying historical review decisions that the
 // old synchronous sender may already have emailed.
-const EVENT_TYPES = [...BOOKING_EVENTS, ...PAYOUT_EVENTS, ...DOCUMENT_EVENTS, 'PRODUCT_REVIEW_EMAIL_REQUESTED'];
-const LEASED_EVENTS = ['PRODUCT_REVIEW_EMAIL_REQUESTED'];
+const LEASED_EVENTS = ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED'];
+const EVENT_TYPES = [...BOOKING_EVENTS, ...PAYOUT_EVENTS, ...DOCUMENT_EVENTS, ...LEASED_EVENTS];
 
 @Injectable()
 export class VendorNotificationWorker {
@@ -105,6 +105,18 @@ export class VendorNotificationWorker {
   }
 
   private async resolveVendor(event: { tenantId: string | null; eventType: string; aggregateType: string; aggregateId: string | null; payload: unknown }) {
+    if (event.eventType === 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED') {
+      if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'OptionSpecialTerms') return null;
+      const request = await this.prisma.optionSpecialTerms.findFirst({
+        where: { id: event.aggregateId, product: { tenantId: event.tenantId, deletedAt: null } },
+        include: { product: { select: { productCode: true, outletId: true } } },
+      });
+      const decision = (event.payload as { decision?: string } | null)?.decision;
+      if (!request || (decision !== 'APPROVED' && decision !== 'REJECTED')) return null;
+      return { tenantId: event.tenantId, outletId: request.product.outletId, preferenceKey: 'reviewEmail',
+        label: decision === 'APPROVED' ? 'Special terms approved' : 'Special terms rejected', reference: request.product.productCode,
+        detail: `${request.optionName} · ${request.activityFrom.toISOString().slice(0, 10)} to ${request.activityTo.toISOString().slice(0, 10)}\nSupply manager comment: ${request.decisionComment}\nSign in to view the request and current pricing terms.` };
+    }
     if (event.eventType === 'PRODUCT_REVIEW_EMAIL_REQUESTED') {
       const payload = event.payload && typeof event.payload === 'object' ? event.payload as Record<string, unknown> : {};
       if (!event.tenantId || event.aggregateType !== 'ProductRevision' || !event.aggregateId || payload.revisionId !== event.aggregateId

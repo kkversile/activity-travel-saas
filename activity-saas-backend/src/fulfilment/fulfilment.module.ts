@@ -1,3 +1,4 @@
+import { InventoryModule } from "../inventory/inventory.module";
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { AuditModule } from '../audit/audit.module';
@@ -12,5 +13,5 @@ import { VoucherGenerationService } from './voucher-generation.service';
 import { VoucherGenerationWorker } from './voucher-generation.worker';
 import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
 
-@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, BookingsModule, VendorOutletsModule], controllers: [VendorFulfilmentController, AgentVoucherController, AdminFulfilmentController, ManifestController], providers: [FulfilmentReadinessService, VoucherGenerationService, FulfilmentService, VoucherGenerationWorker], exports: [FulfilmentService, FulfilmentReadinessService, VoucherGenerationService] })
+@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, BookingsModule, VendorOutletsModule, InventoryModule], controllers: [VendorFulfilmentController, AgentVoucherController, AdminFulfilmentController, ManifestController], providers: [FulfilmentReadinessService, VoucherGenerationService, FulfilmentService, VoucherGenerationWorker], exports: [FulfilmentService, FulfilmentReadinessService, VoucherGenerationService] })
 export class FulfilmentModule {}

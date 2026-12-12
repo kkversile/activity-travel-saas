@@ -1,3 +1,4 @@
+import { CommercialModule } from "../commercial/commercial.module";
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { EligibilityModule } from '../eligibility/eligibility.module';
@@ -9,5 +10,5 @@ import { DemandModule } from '../demand/demand.module';
 import { DistributionModule } from '../distribution/distribution.module';
 import { BuyBoxModule } from '../buy-box/buy-box.module';
 
-@Module({ imports: [PrismaModule, AuthModule, EligibilityModule, DemandModule, DistributionModule, BuyBoxModule], controllers: [MarketplaceController], providers: [MarketplaceService, MarketplaceRankingService] })
+@Module({ imports: [CommercialModule, PrismaModule, AuthModule, EligibilityModule, DemandModule, DistributionModule, BuyBoxModule], controllers: [MarketplaceController], providers: [MarketplaceService, MarketplaceRankingService] })
 export class MarketplaceModule {}

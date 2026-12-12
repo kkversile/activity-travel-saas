@@ -1,0 +1,63 @@
+.support-workspace .support-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; align-items:start; }
+.support-workspace .partner-page-column { display:grid; align-content:start; gap:14px; min-width:0; }
+.support-workspace .partner-growth-fields { display:grid; gap:8px; }
+.support-workspace .partner-growth-fields > label { display:grid; gap:4px; }
+.support-workspace .partner-growth-fields :is(input,select,textarea) { width:100%; }
+.support-list,.support-messages { list-style:none; padding:0; margin:10px 0; }
+.support-list li { margin-block:6px; }
+.support-list button { display:flex; width:100%; text-align:start; align-items:center; justify-content:space-between; gap:8px; }
+.support-list button[aria-pressed=true] { border-color:var(--voya-primary); }
+.support-list small,.support-messages small { display:block; color:var(--voya-muted); }
+.support-messages li { border-bottom:1px solid var(--voya-border); padding:10px 0; overflow-wrap:anywhere; }
+.support-messages p { margin:4px 0; white-space:pre-wrap; }
+.support-answers { margin-top:16px; }
+.social-account,.social-post-row { padding:8px 0; border-bottom:1px solid var(--voya-border); overflow-wrap:anywhere; }
+.social-account:last-child,.social-post-row:last-child { border-bottom:0; }
+.social-account button { margin-inline-start:6px; }
+.storefront {
+  color-scheme:light; background:#eef5f3; color:#14201e; min-height:100vh; padding:clamp(16px,4vw,60px);
+  font:400 16px/1.55 "IBM Plex Sans",system-ui,sans-serif;
+}
+.storefront-head,.storefront-about,.storefront-notice,.storefront-products { max-width:1080px; margin-inline:auto; }
+.storefront-head { padding:clamp(20px,4vw,60px); background:white; border:1px solid #d3e2de; border-bottom-width:6px; border-radius:16px; }
+.storefront-adventure .storefront-head { background:#d9eee9; }
+.storefront-head h1 { font:700 clamp(32px,6vw,64px)/1.03 "IBM Plex Sans",system-ui,sans-serif; margin:0; letter-spacing:-.04em; overflow-wrap:anywhere; }
+.storefront-head p { margin:0 0 8px; }
+.storefront-head p:last-child { margin:12px 0 0; }
+.storefront-about { margin-block:14px; max-width:1080px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.storefront-notice { padding:12px; margin-block:16px; background:#fff1d9; border-radius:8px; }
+.storefront-products { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; margin-top:18px; }
+.storefront-card { background:white; border:1px solid #d3e2de; border-radius:14px; overflow:hidden; }
+.storefront-card img { width:100%; aspect-ratio:2/1; display:block; object-fit:cover; }
+.storefront-card-content { padding:18px; }
+.storefront-card h2 { font:700 22px/1.25 "IBM Plex Sans",system-ui,sans-serif; margin:0; }
+.storefront .muted { color:#566663; }
+.storefront button { background:#0d5e55; color:white; border:1px solid #0d5e55; border-radius:8px; padding:10px 15px; min-height:44px; font:600 inherit; cursor:pointer; }
+.storefront button:disabled { opacity:.6; cursor:wait; }
+.storefront-form { margin-top:16px; display:grid; gap:10px; }
+.storefront-form label,.storefront-form fieldset { display:grid; min-width:0; gap:6px; }
+.storefront-form fieldset { margin:0; border:1px solid #d3e2de; border-radius:8px; padding:10px; }
+.storefront-form :is(input:not([type=checkbox]),select) { color:#14201e; background:white; border:1px solid #789d95; min-height:44px; width:100%; padding:8px; border-radius:6px; color-scheme:light; }
+.storefront-form .storefront-check { grid-template-columns:auto minmax(0,1fr); align-items:start; margin-top:12px; }
+.storefront-order { background:#e4f3ee; border-radius:9px; padding:12px; overflow-wrap:anywhere; }
+.manage-booking-shell { max-width:760px; margin-inline:auto; }
+.manage-booking-header { margin-bottom:18px; }
+.manage-booking-brand { margin:0 0 8px; color:#0d5e55; font-weight:800; font-size:20px; letter-spacing:-.05em; }
+.manage-booking h1 { margin:0; font-size:clamp(30px,5vw,48px); line-height:1.1; letter-spacing:-.04em; }
+.manage-booking-card { display:grid; gap:18px; padding:clamp(16px,4vw,36px); background:white; border:1px solid #d3e2de; border-radius:16px; }
+.manage-booking-title { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.manage-booking-title p,.manage-booking-card h2,.manage-booking-card h3,.manage-booking-card section p { margin:0; }
+.manage-booking-title h2 { line-height:1.2; margin-top:4px; overflow-wrap:anywhere; }
+.manage-booking-title > strong { color:#0d5e55; background:#e4f3ee; border-radius:8px; padding:5px 10px; }
+.manage-booking-details { display:flex; flex-wrap:wrap; gap:14px 36px; border-block:1px solid #e0ebe8; padding-block:14px; margin:0; }
+.manage-booking-details dt { color:#566663; font-size:14px; }
+.manage-booking-details dd { margin:0; font-weight:600; }
+.manage-booking-card section { margin:0; }
+.manage-booking-card section:not(.storefront-form) > p,.manage-booking-card section:not(.storefront-form) > .manage-booking-actions { margin-top:6px; }
+.manage-booking-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.manage-booking button.secondary { background:white; color:#0d5e55; }
+.website-parity-conflicts { margin:0; padding-inline-start:20px; }
+.website-parity-conflicts li + li { margin-top:12px; }
+.website-parity-conflicts li > :is(span,small,strong) { display:block; }
+@media(max-width:480px) { .manage-booking-actions > button { flex:1 1 100%; } }
+@media(max-width:850px) { .support-workspace .support-columns,.storefront-products { grid-template-columns:minmax(0,1fr); } }

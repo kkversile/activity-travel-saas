@@ -10,6 +10,7 @@ describe('VendorNotificationWorker', () => {
     booking: { findUnique: jest.fn() },
     product: { findFirst: jest.fn() },
     productRevision: { findFirst: jest.fn() },
+    optionSpecialTerms: { findFirst: jest.fn() },
     outboxEvent: { update: jest.fn() },
     vendorDocumentVersion: { findFirst: jest.fn() },
     payout: { findFirst: jest.fn() },
@@ -49,7 +50,7 @@ describe('VendorNotificationWorker', () => {
 
   it('sends a booking email to active vendor users and acknowledges the event', async () => {
     await worker.dispatch();
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['BOOKING_CONFIRMED']), ['PRODUCT_REVIEW_EMAIL_REQUESTED']);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['BOOKING_CONFIRMED']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED']);
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Booking update · BK-42' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-1');
   });
@@ -92,7 +93,7 @@ describe('VendorNotificationWorker', () => {
 
     await worker.dispatch();
 
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL']), ['PRODUCT_REVIEW_EMAIL_REQUESTED']);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED']);
     expect(prisma.product.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'product-1', tenantId: 'vendor-1' } }));
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Product sales paused · documents need attention · TA-GA-0001' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-2');
@@ -104,7 +105,7 @@ describe('VendorNotificationWorker', () => {
 
     await worker.dispatch();
 
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), ['PRODUCT_REVIEW_EMAIL_REQUESTED']);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED']);
     expect(prisma.vendorDocumentVersion.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'version-1', vendorDocument: { tenantId: 'vendor-1' } } }));
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Document expires in 30 days · PUBLIC LIABILITY INSURANCE' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-3');
@@ -165,7 +166,25 @@ describe('VendorNotificationWorker', () => {
     expect(outbox.markProcessed).toHaveBeenCalledWith('review-event');
   });
 
-  it('reclaims only the new review-delivery event type after an expired lease', async () => {
-    review(); await worker.dispatch(); expect(outbox.requeueExpiredProcessing).toHaveBeenCalledWith(['PRODUCT_REVIEW_EMAIL_REQUESTED']);
+  it('reclaims product and special-terms review emails after an expired lease', async () => {
+    review(); await worker.dispatch(); expect(outbox.requeueExpiredProcessing).toHaveBeenCalledWith(['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED']);
+  });
+
+  it('delivers a special-terms decision and the supply manager comment to the vendor', async () => {
+    const event = { id: 'terms-event', tenantId: 'vendor-1', eventType: 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED',
+      aggregateType: 'OptionSpecialTerms', aggregateId: 'terms-1', payload: { decision: 'REJECTED' }, attemptCount: 1 };
+    outbox.claimPending.mockResolvedValue([event]);
+    prisma.optionSpecialTerms.findFirst.mockResolvedValue({
+      optionName: 'Shared trek', activityFrom: new Date('2026-12-20'), activityTo: new Date('2026-12-21'),
+      decisionComment: 'Keep the contracted rate.', product: { productCode: 'TA-1', outletId: 'outlet-1' },
+    });
+    await worker.dispatch();
+    expect(prisma.optionSpecialTerms.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      id: 'terms-1', product: { tenantId: 'vendor-1', deletedAt: null },
+    } }));
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'owner@example.test', subject: 'Special terms rejected · TA-1', text: expect.stringContaining('Keep the contracted rate.'),
+    }));
+    expect(outbox.markProcessed).toHaveBeenCalledWith(event.id);
   });
 });

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api';
@@ -7,11 +7,13 @@ import { emptyFulfilmentForm, emptyRevisionForm } from './types';
 
 afterEach(() => vi.restoreAllMocks());
 
-function OptionsHarness({ onError }: { onError: (message: string) => void }) {
+function OptionsHarness({ onError, editorV2 }: { onError: (message: string) => void; editorV2?: boolean }) {
   const [variants, setVariants] = useState<any[]>([]);
   return <OptionsStep
     snapshot={{ product: { id: 'product-1' } as any, revision: null, variants, schedules: [] }}
     locked={false}
+    singleProduct={editorV2}
+    editorV2={editorV2}
     revisionForm={{ ...emptyRevisionForm }}
     fulfilment={{ ...emptyFulfilmentForm }}
     onRevisionChange={() => undefined}
@@ -104,6 +106,43 @@ describe('OptionsStep blueprint persistence recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save option' }));
     expect(onError).toHaveBeenCalledWith('Booking cutoff must be 0 hours or more, in whole-minute increments.');
     expect(request).not.toHaveBeenCalled();
+  });
+  it('focuses blank V2 ticket names before saving and clears row errors when fixed', async () => {
+    const onError = vi.fn();
+    const request = vi.spyOn(api, 'request')
+      .mockResolvedValueOnce({ id: 'variant-1', version: 1 } as never)
+      .mockResolvedValueOnce({} as never);
+    render(<OptionsHarness onError={onError} editorV2 />);
+    fireEvent.change(screen.getByPlaceholderText('OPT-SHARED'), { target: { value: 'RP-01' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rate plan name *' }), { target: { value: 'Standard shared' } });
+    fireEvent.change(screen.getByLabelText('Duration *'), { target: { value: '60' } });
+    fireEvent.change(screen.getByLabelText('Venue address *'), { target: { value: 'Visitor centre' } });
+    fireEvent.change(screen.getByLabelText('Venue latitude'), { target: { value: '10.089' } });
+    fireEvent.change(screen.getByLabelText('Venue longitude'), { target: { value: '77.059' } });
+    expect(screen.getByPlaceholderText('No upper age limit')).toHaveValue(null);
+    const add = screen.getByRole('button', { name: '+ Add ticket type' });
+    fireEvent.click(add);
+    fireEvent.click(add);
+    const [, childName, unusedName] = screen.getAllByPlaceholderText('Child');
+    fireEvent.change(childName, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create rate plan' }));
+    expect(request).not.toHaveBeenCalled();
+    await waitFor(() => expect(childName).toHaveFocus());
+    expect(childName).toHaveAttribute('aria-invalid', 'true');
+    expect(unusedName).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getAllByText('Enter a ticket type name or remove this row.')).toHaveLength(2);
+
+    fireEvent.change(childName, { target: { value: 'Child' } });
+    expect(childName).not.toHaveAttribute('aria-invalid');
+    expect(unusedName).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.click(within(unusedName.closest('.option-ticket-row') as HTMLElement).getByRole('button', { name: 'Remove' }));
+    expect(screen.queryByText('Enter a ticket type name or remove this row.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create rate plan' }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    const blueprint = JSON.parse(String(request.mock.calls[1][1]?.body));
+    expect(blueprint.ticketTypes.map((ticket: { name: string }) => ticket.name)).toEqual(['Adult', 'Child']);
+    expect(blueprint.ticketTypes[0].ageTo).toBe('');
+    expect(onError).not.toHaveBeenCalled();
   });
   it('retries a failed blueprint save against the created variant instead of creating a duplicate', async () => {
     const onError = vi.fn();

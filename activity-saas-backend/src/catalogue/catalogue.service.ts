@@ -1,4 +1,16 @@
-import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from "../common/product-photo";
+import { vendorGuestQuestions } from '../common/guest-question-presets';
+import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-editor-rules';
+import { groupGuestRule } from '../common/vendor-group-pricing';
+import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
+import { validMeetingPin } from '../common/single-product-qc';
+import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
+import { normalizeProductAddOns } from '../common/product-add-ons';
+import { convertHeic, isHeic } from './heic-photo';
+import { productQcChecks } from './product-qc-checklist';
+import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
+import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
+import { normaliseRefundPolicy } from '../common/activity-refund-policy';
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from "../common/product-photo";
 import {
   BadRequestException,
   ConflictException,
@@ -226,22 +238,26 @@ const readImageDimensions = (
   }
   if (
     mimeType === "image/webp" &&
-    buffer.length >= 25 &&
-    buffer.subarray(0, 4).toString() === "RIFF"
+    buffer.length >= 20 &&
+    buffer.subarray(0, 4).toString() === "RIFF" &&
+    buffer.subarray(8, 12).toString() === "WEBP"
   ) {
     const chunk = buffer.subarray(12, 16).toString();
+    const chunkSize = buffer.readUInt32LE(16);
+    if (chunkSize > buffer.length - 20) return null;
+    if (chunk === "VP8 " && chunkSize >= 10 &&
+        (buffer[20] & 1) === 0 && buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+    }
     if (chunk === "VP8X" && buffer.length >= 30) {
       const width = 1 + buffer[24] + (buffer[25] << 8) + (buffer[26] << 16);
       const height = 1 + buffer[27] + (buffer[28] << 8) + (buffer[29] << 16);
       return { width, height };
     }
-    if (chunk === "VP8L" && buffer[20] === 0x2f) {
-      const dimensions = buffer.readUInt32LE(21);
-      return { width: 1 + (dimensions & 0x3fff), height: 1 + ((dimensions >>> 14) & 0x3fff) };
-    }
-    if (chunk === "VP8 " && buffer.length >= 30 &&
-      buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
-      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+    if (chunk === "VP8L" && chunkSize >= 5 && buffer[20] === 0x2f) {
+      const header = buffer.readUInt32LE(21);
+      if ((header >>> 29) !== 0) return null;
+      return { width: 1 + (header & 0x3fff), height: 1 + ((header >>> 14) & 0x3fff) };
     }
   }
   return null;
@@ -331,9 +347,9 @@ const isProtectedLegacyRatePlan = (plan: any) => {
     payload.agentSpecific ||
     payload.promotional ||
     payload.protectedFromActivityEditor ||
-    (plan?.channelMappings || []).some(
+    (payload.vendorEditorV2 !== true && (plan?.channelMappings || []).some(
       (mapping: any) => mapping.status === "ACTIVE" || mapping.enabled === true,
-    ),
+    )),
   );
 };
 export const buildActivityEditorSourcePayload = (
@@ -357,6 +373,10 @@ export const buildActivityEditorSourcePayload = (
   return {
     ...sourcePayload,
     createdFromActivityEditor: true,
+    ...(option.editorV2 ? { editorV2: true } : {}),
+    ...(option.ticketMrp ? { ticketMrp: option.ticketMrp } : {}),
+    ...(option.availabilityBlackoutReasons ? { availabilityBlackoutReasons: option.availabilityBlackoutReasons } : {}),
+    ...(option.commissionBoost !== undefined ? { commissionBoost: option.commissionBoost } : {}),
     pricingTimezone: option.timezone || sourcePayload.pricingTimezone || "UTC",
     pricingDays: normalizedDays(option.pricingDays ?? sourcePayload.pricingDays),
     pricingSlotCodes: normalizedSlotCodes(option.pricingSlotCodes ?? sourcePayload.pricingSlotCodes),
@@ -379,7 +399,12 @@ export const buildActivityEditorSourcePayload = (
     ...(option.availabilityStates
       ? { availabilityStates: option.availabilityStates }
       : {}),
-    ...(bookingRulesSnapshot ? { bookingRules: bookingRulesSnapshot } : {}),
+    ...(bookingRulesSnapshot || option.refundPolicy ? { bookingRules: {
+      ...(sourcePayload.bookingRules || {}),
+      ...bookingRulesSnapshot,
+      ...(option.refundPolicy ? { refundPolicy: normaliseRefundPolicy(option.refundPolicy) } : {}),
+    } } : {}),
+    ...(option.agreementPricing ? { agreementPricing: true } : {}),
   };
 };
 
@@ -416,6 +441,17 @@ export class CatalogueService {
   /** Validate supplied/changed fields; incomplete drafts and unchanged legacy values remain supported. */
   private async normalizeEntry<T extends Record<string, any>>(input: T, previous?: Record<string, any>): Promise<T> {
     const dto = { ...input };
+    if (input.sourcePayload && Object.hasOwn(input.sourcePayload, 'guestEligibility')) {
+      try {
+        (dto as any).sourcePayload = { ...input.sourcePayload, guestEligibility: normaliseGuestEligibility(input.sourcePayload.guestEligibility) };
+      } catch (error) {
+        throw new BadRequestException((error as Error).message);
+      }
+    }
+    if (input.sourcePayload && Object.hasOwn(input.sourcePayload, 'addOns')) {
+      try { (dto as any).sourcePayload = { ...dto.sourcePayload, addOns: normalizeProductAddOns(input.sourcePayload.addOns) }; }
+      catch (error) { throw new BadRequestException((error as Error).message); }
+    }
     const fields: Record<string, string> = { type: 'type', subType: 'sub_type', durationValue: 'duration_value', durationUnit: 'duration_unit', guideIncluded: 'guide_included', meetingModel: 'meeting_model', voucherCodeSource: 'voucher_code_source', voucherAcceptedAs: 'voucher_accepted_as' };
     const row: Record<string, unknown> = { type: input.type ?? previous?.type };
     for (const [field, column] of Object.entries(fields)) if (input[field] !== undefined && (!previous || input[field] !== previous[field])) row[column] = input[field];
@@ -444,11 +480,12 @@ export class CatalogueService {
   }
 
   /** Validate the prototype's image quality contract before an asset reaches storage. */
-  validateMediaFile(file: any, kind: string) {
+  validateMediaFile(file: any, kind: string, editorV2 = false) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (file.buffer.length >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES)
-      throw new ConflictException("Product images must be smaller than 10 MB");
+    const maxMiB = editorV2 ? 30 : 10;
+    if (file.buffer.length > maxMiB * 1024 * 1024)
+      throw new ConflictException(`Product images must be ${maxMiB} MB or smaller`);
     if (kind !== "IMAGE")
       throw new ConflictException(
         "Only image uploads are supported; add video as an external URL",
@@ -532,6 +569,7 @@ export class CatalogueService {
     tx: Prisma.TransactionClient,
     revisionId: string,
     value: string,
+    editorV2: boolean,
   ) {
     const selected = new Set(
       value
@@ -539,7 +577,7 @@ export class CatalogueService {
         .map((item) => item.trim().toLowerCase())
         .filter(Boolean),
     );
-    const definitions = [
+    const legacy = [
       { label: "Lead name", code: "lead_name", appliesPerTraveller: false },
       { label: "Mobile", code: "mobile", appliesPerTraveller: false },
       {
@@ -555,8 +593,12 @@ export class CatalogueService {
       { label: "Govt ID", code: "govt_id", appliesPerTraveller: true },
       { label: "Age / DOB", code: "age_dob", appliesPerTraveller: true },
     ];
+    const definitions = editorV2 ? [...vendorGuestQuestions,
+      ...legacy.filter(question => !vendorGuestQuestions.some(field => field.code === question.code))
+        .map(question => ({ ...question, legacyOnly: true as const }))] : legacy;
     for (const [rank, definition] of definitions.entries()) {
-      if (selected.has(definition.label.toLowerCase())) {
+      const type = 'type' in definition ? definition.type as BookingQuestionType : BookingQuestionType.TEXT;
+      if (!('legacyOnly' in definition) && selected.has(definition.label.toLowerCase())) {
         await tx.productBookingQuestion.upsert({
           where: {
             productRevisionId_code: {
@@ -566,7 +608,7 @@ export class CatalogueService {
           },
           update: {
             label: definition.label,
-            type: BookingQuestionType.TEXT,
+            type,
             required: true,
             appliesPerTraveller: definition.appliesPerTraveller,
             rank,
@@ -576,7 +618,7 @@ export class CatalogueService {
             productRevisionId: revisionId,
             code: definition.code,
             label: definition.label,
-            type: BookingQuestionType.TEXT,
+            type,
             required: true,
             appliesPerTraveller: definition.appliesPerTraveller,
             rank,
@@ -595,7 +637,7 @@ export class CatalogueService {
     }
   }
 
-  private async product(user: AuthUser, id: string) {
+  async product(user: AuthUser, id: string) {
     const found = await this.prisma.product.findFirst({
       where: {
         id,
@@ -940,6 +982,7 @@ export class CatalogueService {
           id: true,
           status: true,
           revisionId: true,
+          durationMinutes: true,
           ratePlans: {
             where: { status: "ACTIVE" },
             select: {
@@ -1126,6 +1169,19 @@ export class CatalogueService {
     };
   }
 
+  async listingPreviewPrice(user: AuthUser, productId: string, revisionId: string) {
+    await this.product(user, productId);
+    const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, productId }, select: { sourcePayload: true } });
+    if (!revision) throw new NotFoundException('Product revision not found');
+    const variants = await this.prisma.productVariant.findMany({
+      where: { productId, revisionId, status: { notIn: [VariantStatus.INACTIVE, VariantStatus.ARCHIVED] }, archivedAt: null },
+      include: { ratePlans: { where: { status: 'ACTIVE' }, include: { commercialVersions: {
+        where: { status: { in: ['DRAFT', 'ACTIVE'] } }, orderBy: { versionNumber: 'desc' }, take: 1, include: { travellerPrices: true },
+      } } } },
+    });
+    return this.commercial?.listingPrices(variants, guestEligibilityOf(revision.sourcePayload)?.minAge) ?? [];
+  }
+
   private async toListingItem(user: AuthUser, product: any) {
     const revisions = product.revisions || [];
     const published =
@@ -1166,8 +1222,9 @@ export class CatalogueService {
           (variant: any) => variant.revisionId === working.id,
         )
       : [];
-    const displayVariants =
-      working && workingVariants.length ? workingVariants : publishedVariants;
+    const displayVariants = (working && workingVariants.length ? workingVariants : publishedVariants)
+      .filter((variant: any) => variant.status !== VariantStatus.INACTIVE);
+    const durations = displayVariants.map((variant: any) => variant.durationMinutes).filter((duration: any) => Number.isInteger(duration) && duration > 0);
     // Amounts are comparable only within a currency. Keep each minimum paired
     // with the commercial version that supplied it, including draft versions.
     const minimumByCurrency = new Map<string, number>();
@@ -1176,7 +1233,7 @@ export class CatalogueService {
         const version = plan.commercialVersions?.[0];
         const currency = String(version?.currency || plan.currency || "INR").trim().toUpperCase() || "INR";
         for (const price of version?.travellerPrices || []) {
-          if (price.amount == null || String(price.amount).trim() === "") continue;
+          if (version?.supplierModel === "NET_RATE" || price.amount == null || String(price.amount).trim() === "") continue;
           const amount = Number(price.amount);
           if (!Number.isFinite(amount)) continue;
           const minimum = minimumByCurrency.get(currency);
@@ -1184,7 +1241,9 @@ export class CatalogueService {
         }
       }
     }
-    const startingPrices = [...minimumByCurrency]
+    const startingPrices = this.commercial
+      ? await this.commercial.listingPrices(displayVariants, guestEligibilityOf((working || display)?.sourcePayload)?.minAge)
+      : [...minimumByCurrency]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([currency, amount]) => ({ currency, amount }));
     const singlePrice = startingPrices.length === 1 ? startingPrices[0] : null;
@@ -1242,6 +1301,8 @@ export class CatalogueService {
       startingPrice: singlePrice?.amount ?? null,
       startingPriceCurrency: singlePrice?.currency ?? null,
       startingPrices,
+      minDurationMinutes: durations.length ? Math.min(...durations) : null,
+      maxDurationMinutes: durations.length ? Math.max(...durations) : null,
       bookability: readiness,
       distribution,
       quality: this.contentScore(display),
@@ -1434,10 +1495,12 @@ export class CatalogueService {
         (revision: any) => revision.status === ProductRevisionStatus.REJECTED,
       );
     const allVariants = result.variants || [];
+    const sharesLivePlans = selectedRevision?.sourcePayload?.editorVersion === 2 && result.currentRevision?.status === ProductRevisionStatus.PUBLISHED;
     const revisionVariants = allVariants.filter(
       (variant: any) =>
         !selectedRevision ||
         variant.revisionId === selectedRevision.id ||
+        (sharesLivePlans && variant.revisionId === result.currentRevisionId) ||
         (!variant.revisionId &&
           result.currentRevisionId === selectedRevision.id),
     );
@@ -1784,6 +1847,7 @@ export class CatalogueService {
           tx,
           revision.id,
           dto.travellerDetails,
+          (revision.sourcePayload as any)?.editorVersion === 2,
         );
       await this.audit.write(tx, {
         actor: user,
@@ -2927,6 +2991,7 @@ export class CatalogueService {
     dto: CreateProductRevisionDto = {},
   ) {
     const product = await this.product(user, productId);
+    const clonedSchedules: Array<{ id: string; effectiveFrom: Date; effectiveTo: Date | null }> = [];
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`,
@@ -3094,7 +3159,8 @@ export class CatalogueService {
         return copy;
       };
       const ratePlanIdMap = new Map<string, string>();
-      for (const sourceVariant of (sourceVariants || []) as any[]) {
+      const reusesLivePlans = source.status === ProductRevisionStatus.PUBLISHED && (source.sourcePayload as any)?.editorVersion === 2;
+      for (const sourceVariant of (reusesLivePlans ? [] : sourceVariants || []) as any[]) {
         const sourcePlans = sourceVariant.ratePlans || [];
         const sourceSchedules = sourceVariant.schedules || [];
         const sourceTicketTypes = sourceVariant.ticketTypes || [];
@@ -3232,6 +3298,29 @@ export class CatalogueService {
                 : undefined,
             },
           } as any);
+          if ((source.sourcePayload as any)?.editorVersion === 2) {
+            clonedSchedules.push(clonedSchedule);
+            const [stock, prices, exceptions] = await Promise.all([
+              tx.scheduleCalendarOverride.findMany({ where: { scheduleTemplateId: sourceSchedule.id } }),
+              tx.ratePlanCalendarPrice.findMany({ where: { scheduleTemplateId: sourceSchedule.id } }),
+              tx.scheduleException.findMany({ where: { scheduleTemplateId: sourceSchedule.id, archivedAt: null } }),
+            ]);
+            if (stock.length) await tx.scheduleCalendarOverride.createMany({ data: stock.map(row => ({ ...row, scheduleTemplateId: clonedSchedule.id })) });
+            const planPrices = prices.flatMap(row => {
+              const ratePlanId = ratePlanIdMap.get(row.ratePlanId);
+              return ratePlanId ? [{ ...row, ratePlanId, scheduleTemplateId: clonedSchedule.id, prices: row.prices as Prisma.InputJsonValue }] : [];
+            });
+            if (planPrices.length) await tx.ratePlanCalendarPrice.createMany({ data: planPrices });
+            const newSlots = await tx.scheduleSlotTemplate.findMany({ where: { scheduleTemplateId: clonedSchedule.id } });
+            for (const exception of exceptions) {
+              const code = slotTemplates.find((slot: any) => slot.id === exception.slotTemplateId)?.slotCode;
+              const slotTemplateId = newSlots.find(slot => slot.slotCode === code)?.id;
+              if (exception.slotTemplateId && !slotTemplateId) continue;
+              await tx.scheduleException.create({ data: { scheduleTemplateId: clonedSchedule.id, slotTemplateId,
+                serviceDate: exception.serviceDate, type: exception.type, reason: exception.reason,
+                exceptionKey: clonedSchedule.id + ':' + exception.serviceDate.toISOString().slice(0, 10) + ':' + (slotTemplateId || 'ALL') } });
+            }
+          }
           for (const mapping of ratePlanMappings as any[]) {
             const clonedRatePlanId = ratePlanIdMap.get(mapping.ratePlanId);
             if (clonedRatePlanId)
@@ -3260,6 +3349,19 @@ export class CatalogueService {
       });
       return revision;
     });
+    if (this.schedules && this.materializer) {
+      const actor = user.tenantId ? user : { ...user, tenantId: product.tenantId };
+      for (const schedule of clonedSchedules) {
+        const current = await this.prisma.scheduleTemplate.findUniqueOrThrow({ where: { id: schedule.id } });
+        const active = await this.schedules.activate(actor, current.id, current.version);
+        const from = new Date(Math.max(schedule.effectiveFrom.getTime(), Date.parse(new Date().toISOString().slice(0, 10))));
+        const to = schedule.effectiveTo || new Date(from.getTime() + 90 * 86400000);
+        if (from <= to) await this.materializer.materialize(schedule.id, {
+          expectedVersion: active.version, dateFrom: from.toISOString().slice(0, 10),
+          dateTo: new Date(Math.min(to.getTime(), from.getTime() + 365 * 86400000)).toISOString().slice(0, 10),
+        });
+      }
+    }
     return result;
   }
 
@@ -3521,6 +3623,8 @@ export class CatalogueService {
           submittedPayload.admin = currentPayload.admin;
         if (currentPayload.adminEdit !== undefined)
           submittedPayload.adminEdit = currentPayload.adminEdit;
+        if (currentPayload.singleProductSpec === true)
+          submittedPayload.singleProductSpec = true;
         updateData.sourcePayload = submittedPayload as Prisma.InputJsonValue;
       }
       const adminActor = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
@@ -3574,6 +3678,7 @@ export class CatalogueService {
           tx,
           id,
           dto.travellerDetails || "",
+          (updated.sourcePayload as any)?.editorVersion === 2,
         );
       if (dto.fulfilmentPolicy) {
         const policyCheck = validateFulfilmentPolicy(dto.fulfilmentPolicy);
@@ -4078,10 +4183,11 @@ export class CatalogueService {
     productId: string,
     actorId: string,
     tenantId: string,
+    plans?: string[],
   ) {
     if (!tx.ratePlanCommercialVersion?.findMany) return;
     const pending: any[] = await tx.ratePlanCommercialVersion.findMany({
-      where: { status: "DRAFT", ratePlan: { variant: { productId } } },
+      where: { status: "DRAFT", ratePlan: { variant: { productId }, ...(plans ? { id: { in: plans } } : {}) } },
       include: { travellerPrices: true },
       orderBy: [
         { ratePlanId: "asc" },
@@ -4195,15 +4301,15 @@ export class CatalogueService {
   async review(
     user: AuthUser,
     id: string,
-    decision: "publish" | "reject",
-    dto?: RejectProductRevisionDto,
+    decision: "publish" | "reject" | "request-changes",
+    dto?: Partial<RejectProductRevisionDto> & { checklist?: string[] },
   ) {
     if (user.role !== UserRole.SUPER_ADMIN && user.role !== UserRole.ADMIN)
       throw new ConflictException(
         "Only platform reviewers can review product revisions",
       );
     if (
-      decision === "reject" &&
+      decision !== "publish" &&
       (!dto?.reason?.trim() || dto.reason.trim().length < 5)
     )
       throw new ConflictException(
@@ -4226,12 +4332,22 @@ export class CatalogueService {
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${candidate.productId} FOR UPDATE`,
       );
-      if (decision === "reject") {
+      const editorV2 = (candidate.sourcePayload as any)?.editorVersion === 2;
+      const checklist = productQcChecks.filter(check => dto?.checklist?.includes(check));
+      if (decision === "publish" && editorV2 && checklist.length !== productQcChecks.length) {
+        throw new ConflictException('Complete the product QC checklist in the Work queue before publishing.');
+      }
+      if (editorV2 || dto?.checklist || decision === "request-changes") {
+        const reviewState = { checklist, decision, decidedById: user.sub, decidedAt: new Date() };
+        await tx.adminWorkItem.upsert({ where: { type_referenceId: { type: 'PRODUCT', referenceId: id } },
+          create: { type: 'PRODUCT', referenceId: id, ...reviewState }, update: reviewState });
+      }
+      if (decision !== "publish") {
         const changed = await tx.productRevision.updateMany({
           where: { id, status: ProductRevisionStatus.UNDER_REVIEW },
           data: {
             status: ProductRevisionStatus.REJECTED,
-            rejectionReason: dto!.reason.trim(),
+            rejectionReason: dto!.reason!.trim(),
             reviewedAt: new Date(),
             reviewedById: user.sub,
           },
@@ -4243,7 +4359,7 @@ export class CatalogueService {
         await this.audit.write(tx, {
           actor: user,
           tenantId: candidate.product.tenantId,
-          action: "PRODUCT_REVISION_REJECTED",
+          action: decision === "request-changes" ? "PRODUCT_CHANGES_REQUESTED" : "PRODUCT_REVISION_REJECTED",
           entityType: "ProductRevision",
           entityId: id,
           reason: dto!.reason,
@@ -4257,10 +4373,14 @@ export class CatalogueService {
           aggregateId: id,
           payload: {
             productId: candidate.productId,
-            reason: dto!.reason.trim(),
+            reason: dto!.reason!.trim(),
           },
         });
       } else {
+        if ((candidate.sourcePayload as any)?.singleProductSpec === true && this.readinessService) {
+          const result = await this.readinessService.evaluate(user, candidate.productId, tx);
+          if (!result.ready) throw new ConflictException({ code: 'PRODUCT_NOT_READY', message: 'Product is not ready to publish.', details: result });
+        }
         await this.activateActivityEditorVersions(
           tx,
           candidate.productId,
@@ -4276,6 +4396,10 @@ export class CatalogueService {
           select: { id: true },
         });
         if (currentPublished) {
+          if (editorV2) await tx.productVariant.updateMany({
+            where: { productId: candidate.productId, revisionId: currentPublished.id, archivedAt: null },
+            data: { revisionId: id },
+          });
           const superseded = await tx.productRevision.updateMany({
             where: {
               id: currentPublished.id,
@@ -4603,6 +4727,18 @@ export class CatalogueService {
         errors.push(
           `options[${index}]: selling end must be after selling start (the end date is exclusive)`,
         );
+      if (option.editorV2 && option.availability) {
+        const scheduleFrom = option.availability.effectiveFrom ? new Date(option.availability.effectiveFrom) : from;
+        const scheduleEnd = option.availability.effectiveTo ? new Date(option.availability.effectiveTo) : to;
+        if (!Number.isFinite(+scheduleFrom) || !Number.isFinite(+scheduleEnd) || scheduleEnd <= scheduleFrom ||
+          new Date(+scheduleEnd - 86400000).toISOString().slice(0, 10) > sellingAnniversary(scheduleFrom.toISOString().slice(0, 10))) {
+          errors.push(`options[${index}]: selling dates must span at most one year`);
+        }
+      }
+      if (option.editorV2 && ((option.bookingMode && option.bookingMode !== BookingMode.INSTANT && option.bookingMode !== BookingMode.VENDOR_CONFIRMATION)
+        || (option.confirmationSlaMinutes != null && option.confirmationSlaMinutes !== vendorConfirmationMinutes))) {
+        errors.push(`options[${index}]: choose instant confirmation or vendor confirmation within 24 hours`);
+      }
       const prices = option.travellerPrices || [];
       const amounts = [
         ...prices.map(price => ({name: `${price.travellerType} price`, value: price.amount})),
@@ -4671,6 +4807,7 @@ export class CatalogueService {
       }
       if (
         option.pricingUnit === PricingUnit.PER_UNIT &&
+        !option.editorV2 &&
         option.maxPassengersPerResource == null
       )
         errors.push(
@@ -4736,7 +4873,22 @@ export class CatalogueService {
         errors.push(
           `options[${index}]: add a confirmation SLA for non-instant booking`,
         );
-      for (const rule of option.cancellationRules || []) {
+      const ranges = [...(option.cancellationRules || [])].sort((a, b) => a.minDaysBefore - b.minDaysBefore);
+      if (ranges.some((rule, i) => i > 0 && rule.minDaysBefore <= (ranges[i - 1].maxDaysBefore ?? Infinity))) {
+        errors.push('Option ' + (index + 1) + ': cancellation day ranges overlap. Use a distinct range for each charge.');
+      }
+      if (option.agreementPricing && (option.currency == null || option.currency === 'INR')) {
+        const invalid = option.pricingUnit === PricingUnit.PER_PERSON
+          ? (option.travellerPrices || []).some(price => !Number.isInteger(Number(price.amount)) || Number(price.amount) < (price.travellerType === TravellerType.INFANT ? 0 : 1))
+          : !Number.isInteger(Number(option.supplierBaseAmount)) || Number(option.supplierBaseAmount) < 1;
+        if (invalid || option.visitorPrices?.some(price => [price.indian, price.foreign].some(amount => !Number.isInteger(Number(amount)) || Number(amount) < (price.travellerType === TravellerType.INFANT ? 0 : 1))))
+          errors.push('Enter positive prices in whole rupees. Infant tickets can be free.');
+      }
+      if (option.refundPolicy) {
+        try { normaliseRefundPolicy(option.refundPolicy); }
+        catch (error) { errors.push((error as Error).message); }
+      }
+      for (const rule of ranges) {
         if (
           rule.maxDaysBefore != null &&
           rule.maxDaysBefore < rule.minDaysBefore
@@ -4802,6 +4954,25 @@ export class CatalogueService {
     return errors;
   }
 
+  private prepareActivitySlots(dto: ActivityPricesAvailabilityDto) {
+    const errors: string[] = [];
+    for (const option of dto.options ?? []) {
+      const availability = option.availability;
+      if (!availability) continue;
+      try {
+        if (availability.slotPattern) {
+          if (availability.operatingModel !== 'MULTIPLE_SLOTS') throw new Error('Interval generation requires timed slots.');
+          availability.slots = generateActivitySlots(availability.slotPattern);
+        }
+        if (availability.durationFromOption && availability.slots?.length) {
+          assertActivitySlots(availability.slots);
+          availability.slots = availability.slots.map(({ endTime, ...slot }) => slot);
+        }
+      } catch (error) { errors.push((error as Error).message); }
+    }
+    return errors;
+  }
+
   async previewActivityPricesAvailability(
     user: AuthUser,
     productId: string,
@@ -4814,12 +4985,14 @@ export class CatalogueService {
         status: { not: VariantStatus.ARCHIVED },
         archivedAt: null,
       },
-      select: { id: true, variantCode: true, name: true },
+      select: { id: true, variantCode: true, name: true, revision: { select: { sourcePayload: true } } },
     });
+    const slotErrors = this.prepareActivitySlots(dto);
     const errors = this.activityPriceInput(
       dto,
       new Map(variants.map((variant) => [variant.id, variant.name])),
     );
+    errors.push(...slotErrors);
     const allowed = new Set(variants.map((variant) => variant.id));
     for (const option of dto.options || [])
       if (!allowed.has(option.variantId))
@@ -4872,7 +5045,7 @@ export class CatalogueService {
         (plan.sourcePayload?.createdFromActivityEditor || plan.ratePlanCode?.startsWith('ACTIVITY-')))
         || (plans.length === 1 && !isProtectedLegacyRatePlan(plans[0]) ? plans[0] : undefined);
       try {
-        for (const segment of activityPricePatchSegments(plan?.commercialVersions || [], plan || {}, option)) {
+        for (const segment of activityPricePatchSegments(plan?.commercialVersions || [], plan || {}, option, (guestEligibilityOf(variants.find(variant => variant.id === option.variantId)?.revision?.sourcePayload)?.minAge ?? 0) >= 3)) {
           resolvedOptions.push(segment.option);
           errors.push(...this.activityPriceInput({ ...dto, options: [{ ...segment.option, ratePlanId: undefined }] }, new Map(variants.map(variant => [variant.id, variant.name]))));
         }
@@ -4911,6 +5084,7 @@ export class CatalogueService {
       supplierBaseAmount: option.supplierBaseAmount || null,
       bookingMode: option.bookingMode || BookingMode.INSTANT,
       cancellationRules: option.cancellationRules || [],
+      refundPolicy: option.refundPolicy ? normaliseRefundPolicy(option.refundPolicy) : null,
       travellerPrices: option.travellerPrices || [],
       visitorPrices: option.visitorPrices || [],
       pricingDays: normalizedDays(option.pricingDays),
@@ -5042,6 +5216,8 @@ export class CatalogueService {
               include: {
                 scheduleTemplate: {
                   include: {
+                    exceptions: { where: { slotTemplateId: null, type: 'BLACKOUT', archivedAt: null },
+                      orderBy: { serviceDate: 'asc' }, select: { serviceDate: true, reason: true } },
                     slotTemplates: {
                       where: { archivedAt: null },
                       orderBy: { rank: "asc" },
@@ -5087,6 +5263,7 @@ export class CatalogueService {
           return ordered.map((plan: any) => ({
             id: plan.id,
             code: plan.ratePlanCode,
+            dateLevelCutoffTime: plan.dateLevelCutoffTime,
             name: plan.name,
             selectable: !isProtectedLegacyRatePlan(plan),
             editable: plan.id === compatiblePlan?.id,
@@ -5126,6 +5303,68 @@ export class CatalogueService {
     };
   }
 
+  private async saveActivityBlackouts(
+    tx: Prisma.TransactionClient, user: AuthUser, tenantId: string, option: ActivityPriceOptionDto,
+  ) {
+    const scheduleId = option.blackoutScheduleId!;
+    if (!option.editorV2 || !option.ratePlanId || option.availability || !Array.isArray(option.availabilityBlackouts) ||
+        option.expectedBlackoutScheduleVersion == null)
+      throw new BadRequestException('Reload the rate plan before changing its blackout dates.');
+    if (!this.materializer) throw new ConflictException('Schedule updates are unavailable.');
+    await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
+    const mapping = await tx.ratePlanSchedule.findFirst({
+      where: { ratePlanId: option.ratePlanId, scheduleTemplateId: scheduleId, active: true,
+        ratePlan: { variantId: option.variantId }, scheduleTemplate: { variantId: option.variantId, status: 'ACTIVE', archivedAt: null } },
+      include: { scheduleTemplate: true },
+    });
+    if (!mapping) throw new ConflictException('The schedule is no longer active for this rate plan.');
+    const schedule = mapping.scheduleTemplate;
+    if (schedule.version !== option.expectedBlackoutScheduleVersion)
+      throw new ConflictException('The schedule changed. Reload the rate plan before changing its blackouts.');
+
+    const end = schedule.effectiveTo ?? dateOnly(option.effectiveTo!);
+    const existing = await tx.scheduleException.findMany({ where: {
+      scheduleTemplateId: scheduleId, slotTemplateId: null, archivedAt: null,
+      serviceDate: { gte: schedule.effectiveFrom, lt: end },
+    } });
+    const byDate = new Map(existing.map(row => [row.serviceDate.toISOString().slice(0, 10), row]));
+    const requested = new Map<string, string>();
+    for (const value of option.availabilityBlackouts) {
+      const day = value.slice(0, 10);
+      const date = dateOnly(day);
+      const reason = option.availabilityBlackoutReasons?.[day];
+      if (!Number.isFinite(+date) || date < schedule.effectiveFrom || date >= end || typeof reason !== 'string' || !reason.trim())
+        throw new BadRequestException('Enter a reason for every blackout and keep the dates inside the selling period.');
+      if (byDate.get(day)?.type === 'CLOSED')
+        throw new ConflictException(`The schedule already has an all-day closure on ${day}.`);
+      requested.set(day, reason.trim().slice(0, 300));
+    }
+    const changed = new Set<string>();
+    for (const [day, row] of byDate) {
+      if (row.type !== 'BLACKOUT' || requested.has(day)) continue;
+      await tx.scheduleException.update({ where: { id: row.id }, data: { archivedAt: new Date() } });
+      changed.add(day);
+    }
+    for (const [day, reason] of requested) {
+      if (byDate.get(day)?.reason === reason) continue;
+      const exceptionKey = `${scheduleId}:${day}:ALL`;
+      await tx.scheduleException.upsert({ where: { exceptionKey },
+        update: { type: 'BLACKOUT', reason, archivedAt: null },
+        create: { exceptionKey, scheduleTemplateId: scheduleId, serviceDate: dateOnly(day), type: 'BLACKOUT', reason } });
+      changed.add(day);
+    }
+    if (!changed.size) return;
+    const dates = [...changed].sort();
+    await this.materializer.materializeInTransaction(tx, scheduleId, {
+      dateFrom: dates[0], dateTo: dates[dates.length - 1], expectedVersion: schedule.version,
+    });
+    await this.audit.write(tx, { actor: user, tenantId, action: 'ACTIVITY_BLACKOUTS_UPDATED',
+      entityType: 'ScheduleTemplate', entityId: scheduleId,
+      afterState: { dates: dates.map(date => ({ date, reason: requested.get(date) ?? null })) } });
+    await this.outbox.enqueue(tx, { tenantId, eventType: 'SCHEDULE_EXCEPTION_CHANGED', aggregateType: 'ScheduleTemplate',
+      aggregateId: scheduleId, payload: { dates } });
+  }
+
   /**
    * The simplified editor writes the same canonical records as the detailed
    * wizard. Its generated plan/schedule codes are deliberately namespaced so
@@ -5139,6 +5378,8 @@ export class CatalogueService {
     bulk?: BulkRateApplyContext,
   ) {
     const product = await this.product(user, productId);
+    const errorsInSlots = this.prepareActivitySlots(dto);
+    if (errorsInSlots.length) throw new BadRequestException(errorsInSlots);
     const tenantId = product.tenantId;
     // Platform admins may edit vendor activities from the admin wizard. The
     // schedule service intentionally requires tenant scoping, so retain the
@@ -5157,8 +5398,9 @@ export class CatalogueService {
         status: { not: VariantStatus.ARCHIVED },
         archivedAt: null,
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, revision: { select: { sourcePayload: true } } },
     });
+    const excludedInfants = new Set(validationVariants.filter(variant => (guestEligibilityOf(variant.revision?.sourcePayload)?.minAge ?? 0) >= 3).map(variant => variant.id));
     const errors = this.activityPriceInput(
       dto,
       new Map(validationVariants.map((variant) => [variant.id, variant.name])),
@@ -5183,7 +5425,7 @@ export class CatalogueService {
       async (tx) => {
         // Serialize bulk saves for this product: concurrent identical retries
         // must see the committed result before checking mutable version numbers.
-        if (bulk || dto.options.some(option => option.updateMode === 'PATCH')) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
+        if (bulk || dto.options.some(option => option.updateMode === 'PATCH' || option.editorV2)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`);
         const prior = await tx.activityPriceApplyRequest.findUnique({
           where: { tenantId_idempotencyKey: { tenantId, idempotencyKey: key } },
         });
@@ -5209,8 +5451,22 @@ export class CatalogueService {
             status: { not: VariantStatus.ARCHIVED },
             archivedAt: null,
           },
+          include: { unitRows: { orderBy: { rank: 'asc' }, take: 1 } },
         });
         const byId = new Map(variants.map((variant) => [variant.id, variant]));
+        const agreement = dto.options.some(option => option.agreementPricing) ? await tx.vendorProfile.findUnique({
+          where: { tenantId }, select: { defaultSupplierModel: true, defaultSupplierCommissionPercent: true },
+        }) : null;
+        if (dto.options.some(option => option.agreementPricing) && (!agreement || !['NET_RATE','COMMISSIONABLE'].includes(agreement.defaultSupplierModel || '') ||
+          (agreement.defaultSupplierModel === 'COMMISSIONABLE' && (agreement.defaultSupplierCommissionPercent == null ||
+            Number(agreement.defaultSupplierCommissionPercent) < 0 || Number(agreement.defaultSupplierCommissionPercent) > 50)))) {
+          throw new ConflictException('Ask your account manager to configure the vendor pricing agreement before saving rates.');
+        }
+        const agreementTerms = (option: ActivityPriceOptionDto) => option.agreementPricing ? {
+          supplierModel: agreement!.defaultSupplierModel!,
+          supplierCommissionPercent: agreement!.defaultSupplierModel === 'COMMISSIONABLE' ? agreement!.defaultSupplierCommissionPercent : null,
+        } : {};
+
         if (dto.hasDifferentialVisitorPricing !== undefined) {
           const draftRevision = await tx.productRevision.findFirst({
             where: { productId, status: ProductRevisionStatus.DRAFT },
@@ -5233,6 +5489,7 @@ export class CatalogueService {
             });
           }
         }
+        const immediatePlanIds: string[] = [];
         const result: Array<{
           variantId: string;
           ratePlanId: string;
@@ -5240,12 +5497,20 @@ export class CatalogueService {
           scheduleId?: string;
           commercialVersionIds?: string[];
         }> = [];
-        for (const option of dto.options) {
+        for (const submittedOption of dto.options) {
+          const option = { ...submittedOption };
           const variant: any = byId.get(option.variantId);
           if (!variant)
             throw new NotFoundException(
               `Product option ${option.variantId} not found`,
             );
+          const groupPricing = option.editorV2 && option.pricingUnit && option.pricingUnit !== PricingUnit.PER_PERSON;
+          const primaryUnit = groupPricing ? variant.unitRows?.[0] : undefined;
+          if (option.editorV2 && option.pricingUnit === PricingUnit.PER_UNIT) {
+            option.maxPassengersPerResource = primaryUnit?.maxPax ?? option.maxPassengersPerResource;
+            if (!option.maxPassengersPerResource && !option.ratePlanId)
+              throw new BadRequestException('Save a unit with a guest limit before setting a per-unit price.');
+          }
           const safeCode =
             variant.variantCode
               .replace(/[^A-Za-z0-9]+/g, "-")
@@ -5271,7 +5536,7 @@ export class CatalogueService {
                 : option.pricingUnit === PricingUnit.GROUP
                   ? "group"
                   : "per_unit";
-          const travellerRules = travellerPrices.map((price) => ({
+          const travellerRules = groupPricing ? [groupGuestRule] : travellerPrices.map((price) => ({
             type: price.travellerType,
             displayName:
               price.travellerType[0] +
@@ -5288,6 +5553,13 @@ export class CatalogueService {
                 channelMappings: { where: { OR: [{ status: 'ACTIVE' }, { enabled: true }] }, select: { status: true, enabled: true } } },
             });
             plan = explicitActivityPlan(candidates, option);
+            if (option.blackoutScheduleId && !option.pricingUnit) {
+              const current = plan.commercialVersions[0];
+              if (!current) throw new ConflictException('Save the rate plan before setting its blackouts.');
+              await this.saveActivityBlackouts(tx, user, tenantId, option);
+              result.push({ variantId: variant.id, ratePlanId: plan.id, commercialVersionId: current.id, scheduleId: option.blackoutScheduleId });
+              continue;
+            }
           } else {
           plan = await tx.ratePlan.findFirst({
             where: { variantId: variant.id, ratePlanCode: planCode },
@@ -5356,7 +5628,13 @@ export class CatalogueService {
           }));
           // Prisma's subsequent plan update returns scalar fields only. Keep
           // the locked rule snapshot for validation inside this transaction.
-          const enabledTravellerRules = plan?.travellerRules || [];
+          const excludeInfants = !bulk && excludedInfants.has(option.variantId);
+          const replaceDraftPricingBasis = option.editorV2 && option.pricingUnit && plan?.unitType !== unitType &&
+            plan?.sourcePayload?.vendorEditorV2 === true && product.status === ProductStatus.DRAFT &&
+            variant.revisionId === product.currentRevisionId;
+          const enabledTravellerRules = replaceDraftPricingBasis ? [] : plan?.travellerRules || [];
+          if (replaceDraftPricingBasis && !option.availability)
+            throw new BadRequestException('Save the schedule with the new pricing basis.');
           const previousCancellationRules = (plan?.cancellationRules || []).map(
             (rule: any) => ({
               minDaysBefore: rule.minDaysBefore,
@@ -5402,9 +5680,14 @@ export class CatalogueService {
             currency:
               option.currency || plan?.currency || product.currency || "INR",
             unitType: option.updateMode === 'PATCH' && !option.pricingUnit && plan ? plan.unitType : unitType,
+            ...(option.availability?.dateLevelCutoffTime ? { dateLevelCutoffTime: option.availability.dateLevelCutoffTime } : {}),
             basePrice: (bulk || option.updateMode === 'PATCH') && plan ? plan.basePrice : baseAmount || plan?.basePrice || 0,
-            minPax: option.minPax ?? (option.updateMode === 'PATCH' ? plan?.minPax : variant.minPax) ?? plan?.minPax ?? 1,
-            maxPax: option.maxPax ?? (option.updateMode === 'PATCH' ? plan?.maxPax : variant.maxPax) ?? plan?.maxPax ?? 99,
+            minPax: primaryUnit?.minPax ?? option.minPax ?? (option.updateMode === 'PATCH' ? plan?.minPax : variant.minPax) ?? plan?.minPax ?? 1,
+            maxPax: primaryUnit?.maxPax ?? option.maxPax ?? (option.updateMode === 'PATCH' ? plan?.maxPax : variant.maxPax) ?? plan?.maxPax ?? 99,
+            ...(replaceDraftPricingBasis ? {
+              adultRequired: !groupPricing && travellerPrices.some(price => price.travellerType === TravellerType.ADULT),
+              minAdultRequired: !groupPricing && travellerPrices.some(price => price.travellerType === TravellerType.ADULT) ? 1 : 0,
+            } : {}),
             cutOffMinutes:
               option.cutOffMinutes ??
               (option.updateMode === 'PATCH' ? plan?.cutOffMinutes : variant.cutOffMinutes) ??
@@ -5419,6 +5702,7 @@ export class CatalogueService {
             sourcePayload: {
               ...((plan?.sourcePayload as any) || {}),
               ...(!option.ratePlanId ? { createdFromActivityEditor: true } : {}),
+              ...(option.editorV2 ? { vendorEditorV2: true } : {}),
             },
           };
           if (!plan) {
@@ -5461,13 +5745,16 @@ export class CatalogueService {
               where: { id: plan.id },
               data: planData,
             });
-            if (!bulk && option.updateMode !== 'PATCH') await tx.travellerRule.deleteMany({
+            if (!bulk && (option.updateMode !== 'PATCH' || replaceDraftPricingBasis)) await tx.travellerRule.deleteMany({
               where: { ratePlanId: plan.id },
+            });
+            if (excludeInfants && option.updateMode === 'PATCH') await tx.travellerRule.deleteMany({
+              where: { ratePlanId: plan.id, type: TravellerType.INFANT },
             });
             if (!bulk && travellerRules.length)
               await tx.travellerRule.createMany({
                 ...(option.updateMode === 'PATCH' ? { skipDuplicates: true } : {}),
-                data: travellerRules.map((rule) => ({
+                data: travellerRules.filter(rule => !excludeInfants || rule.type !== TravellerType.INFANT).map((rule) => ({
                   ...rule,
                   ratePlanId: plan.id,
                 })),
@@ -5540,6 +5827,7 @@ export class CatalogueService {
                     latestEditable?.confirmationSlaMinutes ??
                     null,
                   cancellationRules: option.cancellationRules || [],
+                  ...(option.refundPolicy ? { refundPolicy: normaliseRefundPolicy(option.refundPolicy) } : {}),
                 }
               : undefined;
           const latestSourcePayload = {
@@ -5578,6 +5866,17 @@ export class CatalogueService {
               bookingRulesSnapshot,
             ),
           };
+          Object.assign(candidateData, agreementTerms(option));
+          if (option.editorV2 && option.availabilityBookingType === 'OPEN') throw new BadRequestException('Choose a ticket for a specific date or time.');
+          if (option.commissionBoost) {
+            const boost = option.commissionBoost;
+            const validWindow = (!boost.from && !boost.to && !boost.weekdays?.length) ||
+              (boost.from && boost.to && boost.from <= boost.to && boost.weekdays?.length);
+            if (candidateData.supplierModel !== 'COMMISSIONABLE' || boost.percent <= Number(candidateData.supplierCommissionPercent) || !validWindow) {
+              throw new BadRequestException('A boost must exceed the agreement commission, stay at or below 40%, and use a complete date and weekday range.');
+            }
+          }
+          if (option.ticketMrp && Object.values(option.ticketMrp).some(amount => typeof amount !== 'string' || !/^\d{1,9}(\.\d{1,2})?$/.test(amount))) throw new BadRequestException('Enter a valid MRP for each priced ticket.');
           const history: ActivityPriceHistoryRange<any>[] = (bulk || option.updateMode === 'PATCH' ? bulkRateHistory(editableVersions).map(range => ({...range.value,effectiveFrom:range.effectiveFrom,effectiveTo:range.effectiveTo})) : editorHistory).map(
             (version) => ({
               effectiveFrom: version.effectiveFrom,
@@ -5613,7 +5912,7 @@ export class CatalogueService {
             }
           } else if (option.updateMode === 'PATCH') {
             desired = history;
-            for (const segment of activityPricePatchSegments(editableVersions, { ...plan, travellerRules: enabledTravellerRules }, option)) {
+            for (const segment of activityPricePatchSegments(editableVersions, { ...plan, travellerRules: enabledTravellerRules }, option, excludeInfants)) {
               const value = segment.option, saved = segment.version;
               const errors = this.activityPriceInput({ ...dto, options: [{ ...value, ratePlanId: undefined }] });
               if (errors.length) throw new BadRequestException({ code: 'ACTIVITY_PRICES_INVALID', message: 'Fix the highlighted prices and availability fields.', details: errors });
@@ -5622,6 +5921,7 @@ export class CatalogueService {
                 supplierModel: value.supplierModel, currency: value.currency, pricingUnit: value.pricingUnit,
                 supplierBaseAmount: value.supplierBaseAmount,
                 supplierCommissionPercent: value.supplierCommissionPercent,
+                ...agreementTerms(option),
                 bookingMode: value.bookingMode, confirmationSlaMinutes: value.confirmationSlaMinutes,
                 sourcePayload: buildActivityEditorSourcePayload({ ...saved.sourcePayload }, dto.hasDifferentialVisitorPricing, value, {
                   bookingMode: value.bookingMode, confirmationSlaMinutes: value.confirmationSlaMinutes ?? null,
@@ -5681,6 +5981,53 @@ export class CatalogueService {
                   effectiveFrom: range.effectiveFrom,
                   effectiveTo: range.effectiveTo,
                 };
+            if (!value && data.sourcePayload?.editorV2 && data.bookingMode === BookingMode.INSTANT) {
+              data.confirmationSlaMinutes = null;
+              if (data.sourcePayload.bookingRules) data.sourcePayload.bookingRules.confirmationSlaMinutes = null;
+            }
+            if (!value && data.sourcePayload?.editorV2) {
+              const prices = data.pricingUnit === 'PER_PERSON' ? (range.value?.option?.travellerPrices || travellerPrices) : [{ travellerType: 'GROUP', amount: data.supplierBaseAmount }];
+              const caps = data.sourcePayload.ticketMrp || {};
+              if (option.ticketMrp && Object.keys(caps).some(key => !prices.some((price: any) => price.travellerType === key))) throw new BadRequestException('Enter MRP only for tickets sold on this rate plan.');
+              for (const price of prices) {
+                const cap = caps[price.travellerType];
+                const bands = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === price.travellerType);
+                const maxNet = Math.max(Number(price.amount), Number(bands?.indian || 0), Number(bands?.foreign || 0), Number(bands?.saarc || 0));
+                if (data.supplierModel === 'NET_RATE' && (cap == null || new Prisma.Decimal(cap).lessThan(new Prisma.Decimal(maxNet)))) throw new BadRequestException(`MRP for ${price.travellerType.toLowerCase()} must be at least its highest net rate.`);
+                if (data.supplierModel === 'COMMISSIONABLE' && cap != null && (Number(cap) <= 0 || Number(cap) < maxNet)) throw new BadRequestException(`Selling price for ${price.travellerType.toLowerCase()} cannot exceed MRP.`);
+              }
+            }
+            if (!value && data.sourcePayload?.editorV2 && Object.keys(data.sourcePayload.ticketMrp || {}).length) {
+              const nowDate = new Date(new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(new Date()) + 'T00:00:00Z');
+              const from = data.effectiveFrom > nowDate ? data.effectiveFrom : nowDate;
+              const overrides = await tx.ratePlanCalendarPrice.findMany({
+                where: { ratePlanId: plan.id, serviceDate: { gte: from, ...(data.effectiveTo ? { lt: data.effectiveTo } : {}) },
+                  scheduleTemplate: { archivedAt: null, ratePlanMappings: { some: { ratePlanId: plan.id, active: true } } } },
+                select: { serviceDate: true, slotKey: true, prices: true,
+                  scheduleTemplate: { select: { operatingModel: true, slotTemplates: {
+                    where: { active: true, archivedAt: null }, select: { slotCode: true },
+                  } } } },
+                orderBy: [{ serviceDate: 'asc' }, { slotKey: 'asc' }],
+              });
+              for (const row of overrides) {
+                const schedule = row.scheduleTemplate;
+                if (row.slotKey !== '*' && (row.slotKey === 'DATE' ? schedule.operatingModel !== 'DATE_CAPACITY' :
+                  !schedule.slotTemplates.some(slot => slot.slotCode === row.slotKey))) continue;
+                for (const [ticket, amount] of Object.entries(row.prices as Record<string, string>)) {
+                  const cap = data.sourcePayload.ticketMrp[ticket];
+                  const visitor = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === ticket);
+                  if (cap != null && minimumMrpForOverride(amount, visitor).greaterThan(cap)) {
+                    const date = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(row.serviceDate);
+                    const slot = row.slotKey === '*' || row.slotKey === 'DATE' ? 'all day' : row.slotKey;
+                    throw new ConflictException({
+                      code: 'MRP_BELOW_CALENDAR_OVERRIDE',
+                      details: { planId: plan.id, date: row.serviceDate.toISOString().slice(0, 10), slot: row.slotKey, ticket },
+                      message: 'MRP is too low for the ' + ticket.toLowerCase() + ' override on ' + date + ' (' + slot + '). Lower or reset that override in the calendar, then save the MRP.',
+                    });
+                  }
+                }
+              }
+            }
             let version: any;
             if (existing) {
               used.add(existing.id);
@@ -5746,6 +6093,7 @@ export class CatalogueService {
               where: { id: version.id },
               data: { status: "RETIRED" },
             });
+          if (option.editorV2 && product.status === ProductStatus.LIVE && variant.revisionId === product.currentRevisionId) immediatePlanIds.push(plan.id);
           const version =
             candidateVersion ||
             (await tx.ratePlanCommercialVersion.findFirstOrThrow({
@@ -5791,6 +6139,10 @@ export class CatalogueService {
             },
           });
           let scheduleId: string | undefined;
+          if (option.blackoutScheduleId) {
+            await this.saveActivityBlackouts(tx, user, tenantId, option);
+            scheduleId = option.blackoutScheduleId;
+          }
           const availability: any = option.availability;
           if (availability) {
             const scheduleCode =
@@ -5814,7 +6166,9 @@ export class CatalogueService {
                 : "SESSION_SHARED");
             const capacitySourcePayload = {
               createdFromActivityEditor: true,
+              ...(availability.operatingStart && availability.operatingEnd ? { operatingStart: availability.operatingStart, operatingEnd: availability.operatingEnd } : {}),
               capacityScope,
+              ...(availability.durationFromOption ? { slotPattern: availability.slotPattern ?? null } : {}),
               capacitySemantics:
                 capacityScope === "RESOURCE_POOL"
                   ? "Capacity is a resource/vehicle pool; passenger limits are enforced per resource."
@@ -5852,6 +6206,7 @@ export class CatalogueService {
                             label: slot.label?.trim() || null,
                             startTime: slot.startTime,
                             endTime: slot.endTime || null,
+                            defaultCapacity: slot.defaultCapacity,
                             rank: index,
                           }),
                         ),
@@ -5869,7 +6224,7 @@ export class CatalogueService {
                 availability.capacityUnit !== undefined ||
                 availability.updateCapacity ||
                 (availability.slots?.length ?? 0) > 0;
-              if (schedule.status === ScheduleStatus.ACTIVE && structuralChange)
+              if (schedule.status === ScheduleStatus.ACTIVE && structuralChange && !replaceDraftPricingBasis)
                 throw new ConflictException(
                   "This availability is active. Deactivate the schedule before changing its dates, slots, operating days or capacity.",
                 );
@@ -5897,6 +6252,11 @@ export class CatalogueService {
                 where: { id: schedule.id },
                 data: { ...scheduleData, version: { increment: 1 } },
               });
+              if (availability.durationFromOption && availability.slots?.length) {
+                await tx.scheduleSlotTemplate.updateMany({ where: { scheduleTemplateId: schedule.id,
+                  slotCode: { notIn: availability.slots.map((slot: any) => slot.slotCode.trim()) }, archivedAt: null },
+                  data: { active: false, archivedAt: new Date() } });
+              }
               if (availability.slots?.length && tx.scheduleSlotTemplate) {
                 for (const [index, slot] of availability.slots.entries())
                   await tx.scheduleSlotTemplate.upsert({
@@ -5910,6 +6270,7 @@ export class CatalogueService {
                       label: slot.label?.trim() || null,
                       startTime: slot.startTime,
                       endTime: slot.endTime || null,
+                      defaultCapacity: slot.defaultCapacity,
                       rank: index,
                       active: true,
                       archivedAt: null,
@@ -5920,6 +6281,7 @@ export class CatalogueService {
                       label: slot.label?.trim() || null,
                       startTime: slot.startTime,
                       endTime: slot.endTime || null,
+                      defaultCapacity: slot.defaultCapacity,
                       rank: index,
                     },
                   });
@@ -5973,7 +6335,7 @@ export class CatalogueService {
                   where: { exceptionKey },
                   update: {
                     type: "BLACKOUT",
-                    reason: "Configured in the activity builder",
+                    reason: String(option.availabilityBlackoutReasons?.[serviceDate] || "Configured in the activity builder").slice(0, 300),
                     archivedAt: null,
                   },
                   create: {
@@ -5981,7 +6343,7 @@ export class CatalogueService {
                     serviceDate: date,
                     slotTemplateId: null,
                     type: "BLACKOUT",
-                    reason: "Configured in the activity builder",
+                    reason: String(option.availabilityBlackoutReasons?.[serviceDate] || "Configured in the activity builder").slice(0, 300),
                     exceptionKey,
                   },
                 });
@@ -6001,15 +6363,21 @@ export class CatalogueService {
                   slot.trim(),
                 ),
               );
-              for (const session of sessions) {
+              const overrides = option.editorV2 ? await tx.scheduleCalendarOverride.findMany({
+                where: { scheduleTemplateId: schedule.id, serviceDate: { gte: scheduleFrom, lt: scheduleTo } },
+              }) : [];
+              const stock = new Map(overrides.map(row => [row.serviceDate.toISOString().slice(0, 10) + '|' + row.slotKey, row.capacity]));
+              for (const session of sessions.sort((a, b) => a.id.localeCompare(b.id))) {
                 if (
                   allowedSlots.size &&
                   (!session.slotTemplate ||
                     !allowedSlots.has(session.slotTemplate.slotCode))
                 )
                   continue;
-                const state = session.inventoryState;
-                const total = Number(availability.defaultCapacity);
+                const day = session.serviceDate.toISOString().slice(0, 10);
+                const total = Number(stock.get(day + '|' + session.sessionKey) ?? stock.get(day + '|*') ?? session.slotTemplate?.defaultCapacity ?? availability.defaultCapacity);
+                const state = session.inventoryState && (await tx.$queryRaw<Array<{ id: string; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number }>>
+                  `SELECT "id", "blockedCapacity", "heldCapacity", "confirmedCapacity" FROM "InventoryState" WHERE "id" = ${session.inventoryState.id} FOR UPDATE`)[0];
                 if (
                   state &&
                   total <
@@ -6040,7 +6408,7 @@ export class CatalogueService {
             materializationRequests.push({
               scheduleId: schedule.id,
               dateFrom: scheduleFrom,
-              dateTo: scheduleTo,
+              dateTo: option.editorV2 ? new Date(+scheduleTo - 86400000) : scheduleTo,
               expectedVersion: schedule.version,
               status: schedule.status,
             });
@@ -6053,6 +6421,7 @@ export class CatalogueService {
             ...(scheduleId ? { scheduleId } : {}),
           });
         }
+        if (immediatePlanIds.length) await this.activateActivityEditorVersions(tx, productId, user.sub, tenantId, immediatePlanIds);
         const response: any = {
           productId,
           saved: result,
@@ -6337,9 +6706,29 @@ export class CatalogueService {
     return this.getVariantBlueprint(user, id);
   }
 
+  private validateVariantLogistics(sourcePayload: unknown, transfers: boolean | undefined, requireZones = false) {
+    const logistics = (sourcePayload as { editorLogistics?: { v2?: boolean; pinRequired?: boolean; latitude?: string; longitude?: string; farPickupFee?: string } } | undefined)?.editorLogistics;
+    const fee = logistics?.farPickupFee;
+    if (transfers && logistics?.v2 === true && fee != null && fee !== '' && (typeof fee !== 'string' || !distantPickupFeePattern.test(fee))) {
+      throw new BadRequestException('Enter a distant pickup fee with up to two decimal places.');
+    }
+    if (transfers && logistics?.v2 === true) {
+      const zones = pickupLogistics(sourcePayload)?.pickupPostalZones;
+      if (requireZones || zones !== undefined) {
+        const issue = pickupZoneError(zones ?? { standard: '', distant: '' }, Number(fee) > 0);
+        if (issue) throw new BadRequestException(issue);
+      }
+    }
+    if (!transfers && logistics?.v2 === true && (logistics.pinRequired || logistics.latitude || logistics.longitude)
+      && !validMeetingPin(logistics.latitude, logistics.longitude)) {
+      throw new BadRequestException('Pin the exact venue on the map or enter valid coordinates.');
+    }
+  }
+
   async createVariant(user: AuthUser, productId: string, dto: VariantDto) {
     const product = await this.product(user, productId);
     const { sourcePayload, ...rest } = dto;
+    this.validateVariantLogistics(sourcePayload, dto.pickupIncluded, true);
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const revision = await tx.productRevision.findFirst({
@@ -6414,6 +6803,8 @@ export class CatalogueService {
     if (!existing) throw new NotFoundException("Product variant not found");
     if (!Number.isInteger(dto.expectedVersion) || dto.expectedVersion < 1)
       throw new BadRequestException("expectedVersion is required");
+    this.validateVariantLogistics(dto.sourcePayload ?? existing.sourcePayload, dto.pickupIncluded ?? existing.pickupIncluded,
+      !existing.pickupIncluded || Boolean(pickupLogistics(existing.sourcePayload)?.pickupPostalZones));
     const attempted = dto as UpdateVariantDto & {
       variantCode?: string;
       status?: VariantStatus;
@@ -6632,45 +7023,49 @@ export class CatalogueService {
     dto: ProductMediaUploadDto,
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
-    if (!file?.buffer?.length)
-      throw new ConflictException("An image file is required");
-    if (file.buffer.length >= PRODUCT_PHOTO_UPLOAD_MAX_BYTES)
-      throw new ConflictException("Product images must be smaller than 10 MB");
-    if (dto.kind !== "IMAGE")
-      throw new ConflictException(
-        "Only image uploads are supported; add video as an external URL",
-      );
-    const detected =
-      file.buffer[0] === 0xff &&
-      file.buffer[1] === 0xd8 &&
-      file.buffer[2] === 0xff
-        ? { mimeType: "image/jpeg", extension: ".jpg" }
-        : file.buffer
-              .subarray(0, 8)
-              .equals(
-                Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-              )
-          ? { mimeType: "image/png", extension: ".png" }
-          : file.buffer.subarray(0, 4).toString() === "RIFF" &&
-              file.buffer.subarray(8, 12).toString() === "WEBP"
-            ? { mimeType: "image/webp", extension: ".webp" }
-            : null;
-    if (!detected)
-      throw new ConflictException(
-        "Unsupported or invalid image signature; JPEG, PNG, or WebP required",
-      );
+    const heic = isHeic(file?.buffer);
+    let detected = heic ? undefined : this.validateMediaFile(file, dto.kind, true);
     const revision = await this.prisma.productRevision.findFirst({
       where: { id: revisionId, product: { tenantId } },
     });
     if (!revision) throw new NotFoundException("Product revision not found");
+    const editorV2 = (revision.sourcePayload as any)?.editorVersion === 2;
+    const uploadId = editorV2 ? dto.uploadId : undefined;
+    if (uploadId) {
+      const previous = await this.prisma.productMedia.findUnique({ where: { id: uploadId } });
+      if (previous) {
+        if (previous.revisionId !== revisionId || previous.archivedAt) throw new ConflictException('This upload reference is already in use. Select the photo again.');
+        return previous;
+      }
+    }
     this.assertMutableRevision(revision);
+    if (heic) {
+      if (!editorV2 || dto.kind !== 'IMAGE') throw new ConflictException('HEIC uploads are available for photos in the new editor.');
+      const buffer = await convertHeic(file.buffer);
+      file = { ...file, buffer, size: buffer.length, originalname: String(file.originalname || 'photo.heic').replace(/\.[^.]+$/, '') + '.jpg' };
+      detected = this.validateMediaFile(file, dto.kind, true);
+    }
+    if (!detected) throw new ConflictException('This photo could not be read.');
+    if (!editorV2) {
+      if (file.size < 1024 * 1024) throw new ConflictException("Product images must be at least 1 MB");
+      if (file.size > 10 * 1024 * 1024) throw new ConflictException("Product images must be 10 MB or smaller");
+    }
     const saved = await this.storage.save(
       file.buffer,
       FilePurpose.PRODUCT_MEDIA,
       detected.extension,
     );
+    let outcome;
     try {
-      const media = await this.prisma.$transaction(async (tx) => {
+      outcome = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${revisionId} FOR UPDATE`;
+        if (uploadId) {
+          const previous = await tx.productMedia.findUnique({ where: { id: uploadId } });
+          if (previous) {
+            if (previous.revisionId !== revisionId || previous.archivedAt) throw new ConflictException('This upload reference is already in use. Select the photo again.');
+            return { media: previous, replay: true };
+          }
+        }
         const current = await tx.productRevision.findFirst({
           where: { id: revisionId, productId: revision.productId },
         });
@@ -6704,6 +7099,7 @@ export class CatalogueService {
             revisionId,
             kind: dto.kind,
             fileAssetId: asset.id,
+            ...(uploadId ? { id: uploadId } : {}),
             description: dto.description,
             seoTitle: dto.seoTitle,
             seoDescription: dto.seoDescription,
@@ -6724,14 +7120,15 @@ export class CatalogueService {
           },
         });
         await this.tagAdminRevisionEdit(tx, revisionId, user, [`photos.${media.id}`]);
-        return media;
+        return { media, replay: false };
       });
-      await this.notifyAdminRevisionEdited(revisionId, user);
-      return media;
     } catch (error) {
       await this.storage.remove(saved.storageKey);
       throw error;
     }
+    if (outcome.replay) await this.storage.remove(saved.storageKey);
+    else await this.notifyAdminRevisionEdited(revisionId, user);
+    return outcome.media;
   }
   async uploadRateProof(user: AuthUser, revisionId: string, file: any) {
     const tenantId = await this.tenantForRevision(user, revisionId);

@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ImpersonationSessionStatus } from '@prisma/client';
+import { isPlatformStaff } from './staff-totp';
 import { JwtService } from '@nestjs/jwt';
 import { AuthUser } from '../common/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
@@ -13,22 +14,28 @@ export class JwtAuthGuard implements CanActivate {
     const auth = request.headers.authorization;
     if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('Missing bearer token');
     try {
-      const payload = await this.jwt.verifyAsync<AuthUser>(auth.slice(7));
+      const payload = await this.jwt.verifyAsync<AuthUser & { impersonatorStaffFactorVersion?: number }>(auth.slice(7));
       const current = await this.prisma.user.findUnique({
         where: { id: payload.sub },
-        select: { id: true, email: true, fullName: true, role: true, tenantId: true, organizationRole: true, active: true, mustChangePassword: true },
+        select: { id: true, email: true, fullName: true, role: true, tenantId: true, organizationRole: true, staffRole: true, active: true, mustChangePassword: true },
       });
       if (!current?.active || current.role !== payload.role || current.tenantId !== payload.tenantId) {
         throw new UnauthorizedException('Session is no longer valid');
+      }
+      if (isPlatformStaff(current.role)) {
+        const factor = payload.staffFactorVersion && await this.prisma.staffAuthenticator.findUnique({ where: { userId: current.id }, select: { enabledAt: true } });
+        if (payload.isImpersonating || !factor || factor.enabledAt.getTime() !== payload.staffFactorVersion) {
+          throw new UnauthorizedException('Sign in with your staff authenticator.');
+        }
       }
       if (payload.isImpersonating) {
         if (!payload.impersonationSessionId || !payload.impersonatorId || payload.impersonatorId === payload.sub) throw new UnauthorizedException('Invalid impersonation session');
         const session = await this.prisma.impersonationSession.findUnique({ where: { id: payload.impersonationSessionId } });
         if (!session || session.status !== ImpersonationSessionStatus.ACTIVE || session.originalAdminId !== payload.impersonatorId || session.targetUserId !== current.id || session.expiresAt.getTime() <= Date.now()) throw new UnauthorizedException('Impersonation session is expired or revoked');
-        const original = await this.prisma.user.findFirst({ where: { id: session.originalAdminId, role: 'SUPER_ADMIN', active: true }, select: { id: true, email: true } });
-        if (!original) throw new UnauthorizedException('The original Super Admin session is no longer active');
+        const original = await this.prisma.user.findFirst({ where: { id: session.originalAdminId, role: 'SUPER_ADMIN', active: true }, select: { id: true, email: true, authenticator: { select: { enabledAt: true } } } });
+        if (!original?.authenticator || original.authenticator.enabledAt.getTime() !== payload.impersonatorStaffFactorVersion) throw new UnauthorizedException('The original Super Admin session is no longer active');
       }
-      request.user = { sub: current.id, email: current.email, fullName: current.fullName, role: current.role, tenantId: current.tenantId, organizationRole: current.organizationRole, active: current.active, mustChangePassword: current.mustChangePassword, isImpersonating: Boolean(payload.isImpersonating), impersonationSessionId: payload.impersonationSessionId, impersonatorId: payload.impersonatorId, impersonatorEmail: payload.impersonatorEmail };
+      request.user = { sub: current.id, email: current.email, fullName: current.fullName, role: current.role, staffRole: current.staffRole, staffFactorVersion: payload.staffFactorVersion, tenantId: current.tenantId, organizationRole: current.organizationRole, active: current.active, mustChangePassword: current.mustChangePassword, isImpersonating: Boolean(payload.isImpersonating), impersonationSessionId: payload.impersonationSessionId, impersonatorId: payload.impersonatorId, impersonatorEmail: payload.impersonatorEmail };
       if (payload.isImpersonating) {
         const method = (request.method || 'GET').toUpperCase();
         const path = (request.originalUrl || '').split('?')[0];

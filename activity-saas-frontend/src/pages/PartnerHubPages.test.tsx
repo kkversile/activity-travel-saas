@@ -85,7 +85,7 @@ describe('Partner Hub dashboard', () => {
     expect(screen.getByText('+12% vs same period last month')).toBeInTheDocument();
     expect(screen.getByText('9')).toBeInTheDocument();
     expect(screen.getByText('guests booked')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /3 new reviews to reply to/ })).toHaveAttribute('href', '/vendor/reports');
+    expect(screen.getByRole('link', { name: /3 new reviews to reply to/ })).toHaveAttribute('href', '/vendor/reviews');
     expect(screen.getByText('Average rating this month: 4.6')).toBeInTheDocument();
     expect(screen.getByText('Today’s departures')).toBeInTheDocument();
     const manifestDownload = vi.spyOn(api, 'blob').mockResolvedValue(new Blob(['bookingCode\nVOYA-1']));

@@ -42,6 +42,7 @@ import {
   VendorVerificationDto,
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
+import { WorkQueueService } from './work-queue.service';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
@@ -78,6 +79,7 @@ import { CatalogueService } from "../catalogue/catalogue.service";
 export class AdminController {
   constructor(
     private readonly service: AdminService,
+    private readonly workQueue: WorkQueueService,
     private readonly eligibility: EligibilityService,
     private readonly bookings: BookingsService,
     private readonly expiry: BookingExpiryService,
@@ -270,11 +272,11 @@ export class AdminController {
   ) {
     return this.service.dashboard(period);
   }
-  @Get("approvals") @Permissions("audit.view") approvals(
+  @Get("approvals") @Permissions("workQueue.view") approvals(
     @Query("type") type?: string,
     @CurrentUser() user?: AuthUser,
   ) {
-    return this.service.approvals(type, user?.sub);
+    return user?.staffRole ? this.workQueue.list(user, type) : this.service.approvals(type, user?.sub);
   }
   @Get("audit-log") @Permissions("audit.view") auditLog(
     @Query("action") action?: string,
@@ -443,10 +445,10 @@ export class AdminController {
   ) {
     return this.service.updatePromotion(user, id, dto);
   }
-  @Get("platform-coupons") @Permissions("product.view") platformCoupons() {
+  @Get("platform-coupons") @Permissions("workQueue.view") platformCoupons() {
     return this.service.platformCoupons();
   }
-  @Post("platform-coupons") @Permissions("product.edit") createPlatformCoupon(
+  @Post("platform-coupons") @Permissions("workQueue.view") createPlatformCoupon(
     @CurrentUser() user: AuthUser,
     @Body() dto: CreatePlatformCouponDto,
   ) {
@@ -740,7 +742,7 @@ export class AdminController {
     return this.service.vendor(tenantId);
   }
   @Patch("vendors/:tenantId/commercials")
-  @Permissions("commercial.internal.edit")
+  @Permissions("workQueue.view")
   requestVendorCommercialChange(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: VendorCommercialChangeDto) {
     return this.service.requestVendorCommercialChange(user, tenantId, dto);
   }

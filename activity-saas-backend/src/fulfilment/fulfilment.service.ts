@@ -1,7 +1,11 @@
+import { localPurchaseDate } from "../bookings/open-dated";
+import { bookingSessionSnapshot } from "../bookings/booking-snapshot.service";
+import { InventoryReservationService } from "../inventory/inventory-reservation.service";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { BookingFulfilmentStatus, BookingStatus, FilePurpose, FileVisibility, FulfilmentEvidenceKind, FulfilmentEvidenceStatus, Prisma, RedemptionMethod, UserRole, VoucherGenerationStatus, VoucherShareChannel, VoucherShareStatus, VoucherVersionStatus } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { csvCell } from '../common/csv';
+import { guestListLocation, savedPickupDetails, type GuestListLocation } from '../common/booking-pickup';
 import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -16,7 +20,7 @@ const include = { booking: { include: { operationalSnapshot: true, travellers: {
 
 @Injectable()
 export class FulfilmentService {
-  constructor(private readonly prisma: PrismaService, private readonly storage: StorageService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly readiness: FulfilmentReadinessService, private readonly generation: VoucherGenerationService, private readonly outletAccess?: VendorOutletAccessService) {}
+  constructor(private readonly prisma: PrismaService, private readonly storage: StorageService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly readiness: FulfilmentReadinessService, private readonly generation: VoucherGenerationService, private readonly outletAccess?: VendorOutletAccessService, private readonly inventory?: InventoryReservationService) {}
 
   async vendorList(user: AuthUser, query: FulfilmentQueryDto = {}) { const tenantId = this.vendor(user); const scope = this.outletAccess ? await this.outletAccess.resolve(user, query.outletId, { aggregateRead: true }) : null; const rows: any[] = await this.prisma.bookingFulfilment.findMany({ where: { ...(query.status ? { status: query.status } : {}), ...(query.generationStatus ? { generationStatus: query.generationStatus } : {}), ...(query.mode ? { mode: query.mode } : {}), booking: { vendorTenantId: tenantId, recordType: 'CANONICAL', ...(scope?.outletIds ? { outletId: { in: scope.outletIds } } : {}), ...(query.serviceDate ? { serviceDate: new Date(query.serviceDate) } : {}) } }, include, orderBy: { updatedAt: 'desc' }, take: 300 }); return rows.map((row) => this.projection(row)); }
   async adminList(query: FulfilmentQueryDto = {}) { const rows: any[] = await this.prisma.bookingFulfilment.findMany({ where: { ...(query.status ? { status: query.status } : {}), ...(query.generationStatus ? { generationStatus: query.generationStatus } : {}), ...(query.mode ? { mode: query.mode } : {}), ...(query.vendorTenantId ? { booking: { vendorTenantId: query.vendorTenantId } } : {}), ...(query.serviceDate ? { booking: { ...(query.vendorTenantId ? { vendorTenantId: query.vendorTenantId } : {}), serviceDate: new Date(query.serviceDate) } } : {}) }, include, orderBy: { updatedAt: 'desc' }, take: 500 }); return rows.map((row) => this.projection(row)); }
@@ -54,6 +58,9 @@ export class FulfilmentService {
             bookingCode: true,
             status: true,
             serviceDate: true,
+            sessionId: true,
+            openValidFrom: true,
+            openValidTo: true,
             customerName: true,
             redemption: { select: { id: true, redeemedAt: true } },
             product: { select: { currentRevision: { select: { productName: true } } } },
@@ -70,7 +77,8 @@ export class FulfilmentService {
       bookingId: voucher.booking.id,
       bookingCode: voucher.booking.bookingCode,
       status: voucher.booking.status,
-      serviceDate: voucher.booking.serviceDate,
+      serviceDate: voucher.booking.openValidFrom && !voucher.booking.sessionId ? null : voucher.booking.serviceDate,
+      ...(voucher.booking.openValidFrom ? { openValidFrom: voucher.booking.openValidFrom, openValidTo: voucher.booking.openValidTo } : {}),
       guestName: voucher.booking.customerName,
       productName: voucher.booking.product?.currentRevision?.productName || 'Experience',
       redeemed: Boolean(voucher.booking.redemption),
@@ -84,9 +92,100 @@ export class FulfilmentService {
     const queued = dto.channel !== VoucherShareChannel.DOWNLOAD; const recipientMasked = recipient ? `${recipient.slice(0, 2)}***${recipient.slice(-2)}` : null; const event = await this.prisma.$transaction(async (tx) => { const row = await tx.voucherShareEvent.create({ data: { bookingId, fulfilmentId: booking.fulfilment.id, voucherVersionId: voucher.id, channel: dto.channel, status: queued ? VoucherShareStatus.QUEUED : VoucherShareStatus.RECORDED, recipientMasked, actorUserId: user.sub } }); await this.audit.write(tx, { actor: user, tenantId: user.tenantId, action: 'VOUCHER_SHARED', entityType: 'VoucherVersion', entityId: voucher.id, metadata: { channel: dto.channel, shareEventId: row.id, status: row.status } }); if (queued) await this.outbox.enqueue(tx, { tenantId: user.tenantId, eventType: 'VOUCHER_SHARE_REQUESTED', aggregateType: 'VoucherShareEvent', aggregateId: row.id, payload: { bookingId, voucherVersionId: voucher.id, channel: dto.channel, recipientMasked } }); return row; }); return { status: event.status, shareEventId: event.id, voucherVersion: voucher.versionNumber };
   }
 
-  async manifest(user: AuthUser, serviceDate: string, filters: { productId?: string; variantId?: string; scheduleId?: string; sessionId?: string; outletId?: string } = {}) { const tenantId = this.vendor(user); const scope = this.outletAccess ? await this.outletAccess.resolve(user, filters.outletId, { aggregateRead: true }) : null; const rows: any[] = await this.prisma.bookingFulfilment.findMany({ where: { booking: { vendorTenantId: tenantId, recordType: 'CANONICAL', ...(scope?.outletIds ? { outletId: { in: scope.outletIds } } : {}), serviceDate: new Date(serviceDate), status: { in: [BookingStatus.CONFIRMED, BookingStatus.REDEEMED, BookingStatus.COMPLETED] }, ...(filters.productId ? { productId: filters.productId } : {}), ...(filters.variantId ? { variantId: filters.variantId } : {}), ...(filters.sessionId ? { sessionId: filters.sessionId } : {}), ...(filters.scheduleId ? { session: { scheduleTemplateId: filters.scheduleId } } : {}) } }, include }); const sessions = new Map<string, any>(); for (const row of rows) { const snapshot: any = row.booking.operationalSnapshot; const session = snapshot?.sessionSnapshot ?? {}; const sessionKey = row.booking.sessionId ?? 'unscheduled'; if (!sessions.has(sessionKey)) sessions.set(sessionKey, { sessionId: row.booking.sessionId, localStartTime: session.localStartTime ?? null, timezone: session.timezone ?? row.booking.serviceTimezone, product: snapshot?.productSnapshot ?? {}, variant: snapshot?.variantSnapshot ?? {}, pickupGroups: [] }); const sessionGroup = sessions.get(sessionKey); const pickupKey = this.pickupIdentity(snapshot?.pickupSnapshot); let group = sessionGroup.pickupGroups.find((item: any) => item.key === pickupKey); if (!group) { group = { key: pickupKey, meetingPoint: snapshot?.pickupSnapshot ?? null, bookings: [] }; sessionGroup.pickupGroups.push(group); } group.bookings.push(this.manifestBooking(row)); } return { serviceDate, sessions: [...sessions.values()] }; }
-  async manifestCsv(user: AuthUser, serviceDate: string, filters: any = {}) { const data = await this.manifest(user, serviceDate, filters); const headers = ['serviceDate', 'localStartTime', 'product', 'variant', 'session', 'bookingCode', 'pax', 'leadTravellerName', 'pickupMeetingPoint', 'pnr', 'voucherStatus', 'checkInStatus']; const lines = [headers.join(',')]; for (const session of data.sessions) for (const group of session.pickupGroups) for (const row of group.bookings) lines.push([serviceDate, session.localStartTime, session.product?.productName, session.variant?.name, session.sessionId, row.bookingCode, row.pax, row.leadTravellerName, JSON.stringify(row.meetingPoint ?? ''), row.pnrReference, row.voucherStatus, row.checkInStatus].map((value) => this.csv(value)).join(',')); return `${lines.join('\r\n')}\r\n`; }
-  async checkIn(user: AuthUser, bookingId: string, notes?: string) { const tenantId = this.vendor(user); return this.prisma.$transaction(async (tx) => { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, bookingId); if (!rows[0]) throw new NotFoundException('Booking not found'); const booking: any = await tx.booking.findFirst({ where: { id: bookingId, vendorTenantId: tenantId, recordType: 'CANONICAL' }, include: { fulfilment: { include: { evidence: { where: { status: FulfilmentEvidenceStatus.CURRENT } }, vouchers: { where: { status: VoucherVersionStatus.CURRENT } } } }, operationalSnapshot: true, redemption: true } }); if (!booking) throw new NotFoundException('Booking not found'); if (this.outletAccess) await this.outletAccess.resolve(user, booking.outletId, { mutation: true, existingObligation: true }); if (booking.redemption) return booking.redemption; if (booking.status !== BookingStatus.CONFIRMED) throw new ConflictException(booking.status === BookingStatus.CANCELLED ? 'BOOKING_CANCELLED' : 'CHECKIN_REQUIRES_CONFIRMED'); const readiness = this.readiness.evaluate({ booking, fulfilment: booking.fulfilment, evidence: booking.fulfilment?.evidence ?? [] }); if (!readiness.ready) throw new ConflictException('FULFILMENT_NOT_READY_FOR_CHECKIN'); const redemption = await tx.bookingRedemption.create({ data: { bookingId, fulfilmentId: booking.fulfilment.id, voucherVersionId: booking.fulfilment.vouchers?.[0]?.id ?? null, method: RedemptionMethod.MANUAL, actorUserId: user.sub, notes: notes?.trim() || null } }); await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.REDEEMED, version: { increment: 1 } } }); await tx.bookingEvent.create({ data: { bookingId, eventType: 'BOOKING_REDEEMED', fromStatus: BookingStatus.CONFIRMED, toStatus: BookingStatus.REDEEMED, actorUserId: user.sub, actorRole: user.role, metadata: { redemptionId: redemption.id } } }); await this.audit.write(tx, { actor: user, tenantId, action: 'BOOKING_REDEEMED', entityType: 'BookingRedemption', entityId: redemption.id }); await this.outbox.enqueue(tx, { tenantId, eventType: 'BOOKING_REDEEMED', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode } }); return redemption; }, { timeout: 30000, maxWait: 30000 }); }
+  async manifest(user: AuthUser, serviceDate: string, filters: { productId?: string; variantId?: string; scheduleId?: string; sessionId?: string; outletId?: string } = {}) {
+    const tenantId = this.vendor(user);
+    const scope = this.outletAccess ? await this.outletAccess.resolve(user, filters.outletId, { aggregateRead: true }) : null;
+    const rows = await this.prisma.bookingFulfilment.findMany({
+      where: { booking: {
+        vendorTenantId: tenantId, recordType: 'CANONICAL', serviceDate: new Date(serviceDate),
+        ...(scope?.outletIds ? { outletId: { in: scope.outletIds } } : {}),
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.REDEEMED, BookingStatus.COMPLETED] },
+        ...(filters.productId ? { productId: filters.productId } : {}),
+        ...(filters.variantId ? { variantId: filters.variantId } : {}),
+        sessionId: filters.sessionId || { not: null },
+        ...(filters.scheduleId ? { session: { scheduleTemplateId: filters.scheduleId } } : {}),
+      } },
+      include,
+      orderBy: [{ booking: { createdAt: 'asc' } }, { id: 'asc' }],
+    });
+    type ManifestBooking = ReturnType<FulfilmentService['manifestBooking']>;
+    type PickupGroup = { key: string; meetingPoint: unknown; location: GuestListLocation; bookings: ManifestBooking[] };
+    type ManifestSession = {
+      sessionId: string; localStartTime: string | null; timezone: string | null;
+      product: Record<string, unknown>; variant: Record<string, unknown>; groups: Map<string, PickupGroup>;
+    };
+    const sessions = new Map<string, ManifestSession>();
+    const normalized = (value?: string) => (value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+    for (const row of rows) {
+      const booking = row.booking;
+      const sessionId = booking.sessionId;
+      if (!sessionId) continue;
+      const snapshot = booking.operationalSnapshot;
+      const service = snapshot?.sessionSnapshot as { localStartTime?: string; timezone?: string } | null;
+      let session = sessions.get(sessionId);
+      if (!session) {
+        session = {
+          sessionId, localStartTime: service?.localStartTime ?? null, timezone: service?.timezone ?? booking.serviceTimezone,
+          product: (snapshot?.productSnapshot ?? {}) as Record<string, unknown>,
+          variant: (snapshot?.variantSnapshot ?? {}) as Record<string, unknown>,
+          groups: new Map(),
+        };
+        sessions.set(sessionId, session);
+      }
+      const manifestBooking = this.manifestBooking(row);
+      const location = guestListLocation(manifestBooking.meetingPoint, manifestBooking.pickup);
+      const key = JSON.stringify([location.kind, normalized(location.address), location.postalCode ?? '']);
+      let group = session.groups.get(key);
+      if (!group) {
+        group = { key, location, meetingPoint: manifestBooking.meetingPoint, bookings: [] };
+        session.groups.set(key, group);
+      }
+      group.bookings.push(manifestBooking);
+    }
+
+    const sorted = [...sessions.values()].sort((a, b) => (a.localStartTime ?? '').localeCompare(b.localStartTime ?? ''));
+    return { serviceDate, sessions: sorted.map(({ groups, ...session }) => ({ ...session, pickupGroups: [...groups.values()] })) };
+  }
+
+  async manifestCsv(user: AuthUser, serviceDate: string, filters: any = {}) {
+    const data = await this.manifest(user, serviceDate, filters);
+    const headers = ['serviceDate', 'localStartTime', 'product', 'variant', 'session', 'bookingCode', 'pax', 'leadTravellerName',
+      'pickupMeetingPoint', 'pnr', 'voucherStatus', 'checkInStatus', 'pickupAddress', 'pickupPin', 'pickupLandmark', 'pickupPhone'];
+    const lines = [headers.join(',')];
+    for (const session of data.sessions) {
+      for (const group of session.pickupGroups) {
+        for (const row of group.bookings) {
+          lines.push([serviceDate, session.localStartTime, session.product.productName, session.variant.name, session.sessionId,
+            row.bookingCode, row.pax, row.leadTravellerName, group.location.address, row.pnrReference, row.voucherStatus, row.checkInStatus,
+            row.pickup?.address, row.pickup?.postalCode, row.pickup?.landmark, row.pickup?.phone].map(value => this.csv(value)).join(','));
+        }
+      }
+    }
+    return `${lines.join('\r\n')}\r\n`;
+  }
+
+  private async admitOpenTicket(tx: Prisma.TransactionClient, booking: any, actor: AuthUser) {
+    if (!booking.fulfilment?.vouchers?.[0] || !this.inventory) throw new ConflictException('VOUCHER_NOT_READY');
+    const today = localPurchaseDate(new Date(), booking.serviceTimezone);
+    if (today < booking.openValidFrom) throw new ConflictException('OPEN_TICKET_NOT_YET_VALID');
+    if (today > booking.openValidTo) throw new ConflictException('OPEN_TICKET_EXPIRED');
+    const scheduleId = booking.operationalSnapshot.scheduleTemplateId;
+    const session = await tx.serviceSession.findFirst({
+      where: { scheduleTemplateId: scheduleId, serviceDate: today, sessionKey: 'DATE', status: 'OPEN',
+        archivedAt: null, scheduleTemplate: { status: 'ACTIVE', archivedAt: null } },
+      include: { scheduleTemplate: true },
+    });
+    if (!session) throw new ConflictException('OPEN_TICKET_ADMISSION_UNAVAILABLE_TODAY');
+    await this.inventory.confirmDirectInTransaction(tx, { sessionId: session.id, quantity: booking.capacityConsumption,
+      bookingId: booking.id, referenceKey: 'booking:' + booking.id, reason: 'open-dated ticket check-in', actor });
+    await tx.booking.update({ where: { id: booking.id }, data: { sessionId: session.id, serviceDate: today } });
+    await tx.bookingSnapshot.update({ where: { bookingId: booking.id }, data: {
+      sessionId: session.id, sessionSnapshot: bookingSessionSnapshot(session) as unknown as Prisma.InputJsonValue,
+    } });
+  }
+
+  async checkIn(user: AuthUser, bookingId: string, notes?: string) { const tenantId = this.vendor(user); return this.prisma.$transaction(async (tx) => { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, bookingId); if (!rows[0]) throw new NotFoundException('Booking not found'); const booking: any = await tx.booking.findFirst({ where: { id: bookingId, vendorTenantId: tenantId, recordType: 'CANONICAL' }, include: { fulfilment: { include: { evidence: { where: { status: FulfilmentEvidenceStatus.CURRENT } }, vouchers: { where: { status: VoucherVersionStatus.CURRENT } } } }, operationalSnapshot: true, redemption: true } }); if (!booking) throw new NotFoundException('Booking not found'); if (this.outletAccess) await this.outletAccess.resolve(user, booking.outletId, { mutation: true, existingObligation: true }); if (booking.redemption) return booking.redemption; if (booking.status !== BookingStatus.CONFIRMED) throw new ConflictException(booking.status === BookingStatus.CANCELLED ? 'BOOKING_CANCELLED' : 'CHECKIN_REQUIRES_CONFIRMED'); const readiness = this.readiness.evaluate({ booking, fulfilment: booking.fulfilment, evidence: booking.fulfilment?.evidence ?? [] }); if (!readiness.ready) throw new ConflictException('FULFILMENT_NOT_READY_FOR_CHECKIN'); if (booking.openValidFrom && !booking.sessionId) await this.admitOpenTicket(tx, booking, user); const redemption = await tx.bookingRedemption.create({ data: { bookingId, fulfilmentId: booking.fulfilment.id, voucherVersionId: booking.fulfilment.vouchers?.[0]?.id ?? null, method: RedemptionMethod.MANUAL, actorUserId: user.sub, notes: notes?.trim() || null } }); await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.REDEEMED, version: { increment: 1 } } }); await tx.bookingEvent.create({ data: { bookingId, eventType: 'BOOKING_REDEEMED', fromStatus: BookingStatus.CONFIRMED, toStatus: BookingStatus.REDEEMED, actorUserId: user.sub, actorRole: user.role, metadata: { redemptionId: redemption.id } } }); await this.audit.write(tx, { actor: user, tenantId, action: 'BOOKING_REDEEMED', entityType: 'BookingRedemption', entityId: redemption.id }); await this.outbox.enqueue(tx, { tenantId, eventType: 'BOOKING_REDEEMED', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode } }); return redemption; }, { timeout: 30000, maxWait: 30000 }); }
   async complete(user: AuthUser, bookingId: string, dto: CompleteBookingDto) { const tenantId = this.vendor(user); return this.prisma.$transaction(async (tx) => { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, bookingId); if (!rows[0]) throw new NotFoundException('Booking not found'); const booking: any = await tx.booking.findFirst({ where: { id: bookingId, vendorTenantId: tenantId, recordType: 'CANONICAL' }, include: { operationalSnapshot: true } }); if (!booking) throw new NotFoundException('Booking not found'); if (this.outletAccess) await this.outletAccess.resolve(user, booking.outletId, { mutation: true, existingObligation: true }); if (booking.status === BookingStatus.COMPLETED) return booking; if (booking.status !== BookingStatus.REDEEMED) throw new ConflictException('COMPLETION_REQUIRES_REDEEMED'); const session: any = booking.operationalSnapshot?.sessionSnapshot; const end = session?.endsAt ? new Date(session.endsAt) : null; if (end && new Date() < end) throw new ConflictException('SERVICE_NOT_ENDED'); if (!end && !dto.reason?.trim()) throw new ConflictException('COMPLETION_REASON_REQUIRED_WITHOUT_END_TIME'); const updated = await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.COMPLETED, version: { increment: 1 } } }); await tx.bookingEvent.create({ data: { bookingId, eventType: 'BOOKING_COMPLETED', fromStatus: BookingStatus.REDEEMED, toStatus: BookingStatus.COMPLETED, actorUserId: user.sub, actorRole: user.role, reason: dto.reason?.trim() || null } }); await this.audit.write(tx, { actor: user, tenantId, action: 'BOOKING_COMPLETED', entityType: 'Booking', entityId: bookingId, reason: dto.reason }); await this.outbox.enqueue(tx, { tenantId, eventType: 'BOOKING_COMPLETED', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode } }); return updated; }, { timeout: 30000, maxWait: 30000 }); }
 
   private async writeEvidence(user: AuthUser, bookingId: string, kind: FulfilmentEvidenceKind, referenceValue: string | null, file: any, travellerVisible: boolean, replacementId?: string) {
@@ -114,8 +213,7 @@ export class FulfilmentService {
   }
   private async loadVendor(user: AuthUser, bookingId: string) { const tenantId = this.vendor(user); const row: any = await this.prisma.bookingFulfilment.findFirst({ where: { bookingId, booking: { vendorTenantId: tenantId, recordType: 'CANONICAL' } }, include }); if (!row) throw new NotFoundException('Fulfilment not found'); if (this.outletAccess) await this.outletAccess.resolve(user, row.booking.outletId, { mutation: true, existingObligation: true }); return row; }
   private projection(row: any) { const readiness = this.readiness.evaluate({ booking: row.booking, fulfilment: row, evidence: row.evidence }); return { id: row.id, bookingId: row.bookingId, bookingCode: row.booking.bookingCode, status: row.status, mode: row.mode, generationStatus: row.generationStatus, generationAttempts: row.generationAttempts, lastGenerationError: row.lastGenerationError, readiness, evidence: row.evidence.map((item: any) => ({ id: item.id, kind: item.kind, versionNumber: item.versionNumber, status: item.status, referenceValue: item.referenceValue, fileAssetId: item.fileAssetId, travellerVisible: item.travellerVisible, createdAt: item.createdAt })), vouchers: row.vouchers.map((item: any) => ({ id: item.id, version: item.versionNumber, status: item.status, voucherCode: item.voucherCode, fileId: item.fileAssetId, generatedAt: item.generatedAt })), booking: { serviceDate: row.booking.serviceDate, status: row.booking.status, pax: row.booking.pax, snapshot: row.booking.operationalSnapshot } }; }
-  private manifestBooking(row: any) { const currentEvidence = row.evidence.filter((item: any) => item.status === FulfilmentEvidenceStatus.CURRENT); const readiness = this.readiness.evaluate({ booking: row.booking, fulfilment: row, evidence: currentEvidence }); const pnr = currentEvidence.find((item: any) => item.kind === FulfilmentEvidenceKind.PNR_REFERENCE && item.travellerVisible); const currentVoucher = row.vouchers.find((item: any) => item.status === VoucherVersionStatus.CURRENT); return { bookingCode: row.booking.bookingCode, pax: row.booking.pax, leadTravellerName: row.booking.travellers.find((item: any) => item.isLead)?.fullName ?? null, meetingPoint: row.booking.operationalSnapshot?.pickupSnapshot ?? null, fulfilmentStatus: row.status, fulfilmentReadiness: readiness, pnrReference: pnr?.referenceValue ?? null, voucherStatus: currentVoucher ? 'READY' : row.generationStatus, voucherVersion: currentVoucher?.versionNumber ?? null, checkInStatus: row.booking.redemption ? 'REDEEMED' : row.booking.status }; }
-  private pickupIdentity(pickup: any) { return pickup ? JSON.stringify({ type: pickup.type ?? null, label: pickup.label ?? pickup.name ?? pickup.address ?? null, address: pickup.address ?? null }) : 'COMMON_MEETING_POINT'; }
+  private manifestBooking(row: any) { const currentEvidence = row.evidence.filter((item: any) => item.status === FulfilmentEvidenceStatus.CURRENT); const readiness = this.readiness.evaluate({ booking: row.booking, fulfilment: row, evidence: currentEvidence }); const pnr = currentEvidence.find((item: any) => item.kind === FulfilmentEvidenceKind.PNR_REFERENCE && item.travellerVisible); const currentVoucher = row.vouchers.find((item: any) => item.status === VoucherVersionStatus.CURRENT); return { bookingCode: row.booking.bookingCode, pax: row.booking.pax, leadTravellerName: row.booking.travellers.find((item: any) => item.isLead)?.fullName ?? null, meetingPoint: row.booking.operationalSnapshot?.pickupSnapshot ?? null, pickup: savedPickupDetails(row.booking.operationalSnapshot?.pickupSnapshot), addOns: row.booking.operationalSnapshot?.addOns ?? [], fulfilmentStatus: row.status, fulfilmentReadiness: readiness, pnrReference: pnr?.referenceValue ?? null, voucherStatus: currentVoucher ? 'READY' : row.generationStatus, voucherVersion: currentVoucher?.versionNumber ?? null, checkInStatus: row.booking.redemption ? 'REDEEMED' : row.booking.status }; }
   private csv(value: unknown) { return csvCell(value, false); }
   private vendor(user: AuthUser) { if (user.role !== UserRole.VENDOR || !user.tenantId) throw new ForbiddenException('Vendor fulfilment access required'); return user.tenantId; }
   private detectFile(file: any) { if (!file?.buffer?.length) throw new ConflictException('A file is required'); if (file.size > 10 * 1024 * 1024) throw new ConflictException('Fulfilment files must be 10 MB or smaller'); const b = file.buffer; const detected = b.subarray(0, 5).toString() === '%PDF-' ? { mimeType: 'application/pdf', extension: '.pdf' } : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? { mimeType: 'image/jpeg', extension: '.jpg' } : b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? { mimeType: 'image/png', extension: '.png' } : null; if (!detected || (file.mimetype && file.mimetype !== detected.mimeType)) throw new ConflictException('Unsupported or spoofed fulfilment file; valid PDF, JPEG, or PNG required'); return detected; }

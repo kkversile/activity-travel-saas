@@ -8,9 +8,11 @@ const fixture = ['VITE_API_BASE_URL=/voya/api', ...['VENDOR', 'SUPER_ADMIN', 'AD
 ])].join('\n');
 
 test('loads all role shortcuts explicitly and parses quoted passwords', () => {
-  const env = demoBuildEnvironment(`${fixture}\nJWT_SECRET=must-not-load`, { PATH: 'retained', VITE_DEMO_VENDOR_EMAIL: 'stale@fixtures.invalid' });
+  const env = demoBuildEnvironment(`${fixture}\nVITE_BASE_PATH=/voya/\nJWT_SECRET=must-not-load`, { PATH: 'retained', VITE_DEMO_VENDOR_EMAIL: 'stale@fixtures.invalid' });
   assert.equal(env.VITE_DEMO_VENDOR_EMAIL, 'vendor@fixtures.invalid');
   assert.equal(env.VITE_DEMO_AGENT_PASSWORD, 'FixtureOnly#123');
+  assert.equal(env.VITE_BASE_PATH, '/voya/');
+  assert.equal(env.VITE_API_BASE_URL, '/voya/api');
   assert.equal(env.PATH, 'retained');
   assert.equal(env.NODE_ENV, 'production');
   assert.equal(env.JWT_SECRET, undefined);

@@ -85,10 +85,14 @@
     "class-validator": "^0.14.2",
     "exceljs": "^4.4.0",
     "helmet": "^8.1.0",
+    "jpeg-js": "0.4.4",
+    "libheif-js": "1.23.5",
     "nodemailer": "^10.1.2",
+    "open-location-code": "1.0.3",
     "pdf-lib": "^1.17.1",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2"
+    "rxjs": "^7.8.2",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@nestjs/cli": "^11.0.10",

@@ -12,7 +12,7 @@ describe('ActivityAiModal', () => {
     const onSaved = vi.fn(); render(<ActivityAiModal onClose={vi.fn()} onSaved={onSaved} />);
     fireEvent.change(screen.getByLabelText('Activity name'), { target: { value: 'Dream Land Fun and Adventure' } }); fireEvent.click(screen.getByRole('button', { name: 'Generate draft' }));
     await screen.findByText(/Review and accept the suggestions/);
-    expect(screen.getByText(/No verified exact address was found/)).toBeInTheDocument();
+    expect(screen.getByText(/Add the supplier’s meeting point in the product wizard/)).toBeInTheDocument();
     expect(screen.getByText('Suggested images')).toBeInTheDocument(); expect(screen.getByText('Park entrance')).toBeInTheDocument(); expect(screen.getByAltText('Park entrance')).toBeInTheDocument(); expect(screen.getByRole('link', { name: 'Open source' })).toHaveAttribute('href', 'https://example.com/park');
     expect(screen.getByRole('button', { name: 'Save draft & open product wizard' })).toBeDisabled();
     expect(screen.queryByText('Complete supplier information')).not.toBeInTheDocument();

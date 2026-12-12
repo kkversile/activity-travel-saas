@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { api, type User } from '../api';
 
-const ORIGINAL_TOKEN_KEY = 'voya_impersonation_original_token';
+const ORIGINAL_TOKEN_KEY = 'voya-new_impersonation_original_token';
 
 export default function ImpersonationBanner({ user, onEnded }: { user: User; onEnded: () => void }) {
   const [busy, setBusy] = useState(false);

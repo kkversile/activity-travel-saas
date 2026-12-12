@@ -1,3 +1,7 @@
+import { CommercialService } from "../commercial/commercial.service";
+import { availableProductAddOns } from '../common/product-add-ons';
+import { ageAssignedTicketBands } from "../common/vendor-editor-rules";
+import { guestEligibilityOf } from "../common/guest-eligibility";
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { FilePurpose, FileVisibility, ProductRevisionStatus, ProductStatus, RatePlanStatus, TenantKind, VariantStatus } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
@@ -17,7 +21,30 @@ type SearchOptions = { productId?: string };
 
 @Injectable()
 export class MarketplaceService {
-  constructor(private readonly prisma: PrismaService, private readonly eligibility: EligibilityService, private readonly ranking: MarketplaceRankingService, @Optional() private readonly buyBox: BuyBoxService = null as any, private readonly observations: DemandObservationService = null as any, @Optional() private readonly channelEligibility?: ChannelEligibilityService) {}
+  constructor(private readonly prisma: PrismaService, private readonly eligibility: EligibilityService, private readonly ranking: MarketplaceRankingService, @Optional() private readonly buyBox: BuyBoxService = null as any, private readonly observations: DemandObservationService = null as any, @Optional() private readonly channelEligibility?: ChannelEligibilityService, @Optional() private readonly commercial?: CommercialService) {}
+
+  private async attachListingSummaries(products: any[]) {
+    if (!products.length || !this.commercial) return;
+    const now = new Date();
+    const variants = await this.prisma.productVariant.findMany({
+      where: { productId: { in: products.map(product => product.id) }, status: 'ACTIVE', archivedAt: null,
+        revision: { status: 'PUBLISHED' } },
+      select: { id: true, productId: true, revisionId: true, durationMinutes: true, ratePlans: {
+        where: { status: 'ACTIVE', validTo: { gt: now } },
+        include: { commercialVersions: { where: { status: 'ACTIVE', OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] },
+          orderBy: { effectiveFrom: 'asc' }, take: 1, include: { travellerPrices: true } } },
+      } },
+    });
+    await Promise.all(products.map(async product => {
+      const options = variants.filter(variant => variant.productId === product.id &&
+        (!product._listingRevisionId || variant.revisionId === product._listingRevisionId));
+      const durations = options.flatMap(option => option.durationMinutes ? [option.durationMinutes] : []);
+      product.startingPrices = await this.commercial!.listingPrices(options, product.guestEligibility?.minAge);
+      product.minDurationMinutes = durations.length ? Math.min(...durations) : null;
+      product.maxDurationMinutes = durations.length ? Math.max(...durations) : null;
+      delete product._listingRevisionId;
+    }));
+  }
 
   private validatePriceCurrency(dto: MarketplaceSearchDto) {
     if ((dto.priceMin != null || dto.priceMax != null) && !dto.currency) throw new BadRequestException('MARKETPLACE_PRICE_CURRENCY_REQUIRED');
@@ -47,7 +74,7 @@ export class MarketplaceService {
   }
 
   private async findEligibleOffers(agentTenantId: string, dto: MarketplaceSearchDto | MarketplaceProductViewDto, options: SearchOptions = {}) {
-    const parsedDate = new Date(dto.serviceDate); const serviceDate = new Date(Date.UTC(parsedDate.getUTCFullYear(), parsedDate.getUTCMonth(), parsedDate.getUTCDate()));
+    const parsedDate = dto.openDated ? new Date() : new Date(dto.serviceDate); const serviceDate = new Date(Date.UTC(parsedDate.getUTCFullYear(), parsedDate.getUTCMonth(), parsedDate.getUTCDate()));
     const s: any = dto; const revisionWhere: any = { status: ProductRevisionStatus.PUBLISHED }; const variantWhere: any = { status: VariantStatus.ACTIVE, archivedAt: null, revision: { status: ProductRevisionStatus.PUBLISHED } };
     if (!options.productId) this.validatePriceCurrency(dto as MarketplaceSearchDto);
     if (s.durationMin != null && s.durationMax != null && s.durationMin > s.durationMax) throw new BadRequestException('durationMin must be less than or equal to durationMax');
@@ -63,8 +90,8 @@ export class MarketplaceService {
     const qaRatePlanIds = qaProductIds.length ? (await this.prisma.ratePlan.findMany({ where: { variant: { productId: { in: qaProductIds } } }, select: { id: true } })).map((plan) => plan.id) : [];
     const channelMappingFilter: any = { some: { channel: { code: 'VOYA_AGENT', active: true }, OR: [{ status: 'ACTIVE', enabled: true }, ...(qaRatePlanIds.length ? [{ status: 'DRAFT', enabled: true, ratePlanId: { in: qaRatePlanIds } }] : [])] } };
     const productFilter: any = { outlet: { status: 'ACTIVE' }, ...(options.productId ? { id: options.productId } : {}), OR: [{ status: ProductStatus.LIVE }, ...(qaProductIds.length ? [{ id: { in: qaProductIds }, status: ProductStatus.SUSPENDED }] : [])], currentRevision: revisionWhere, tenant: { kind: TenantKind.VENDOR, vendorProfile: { verificationStatus: 'VERIFIED' } } };
-    const where: any = { status: RatePlanStatus.ACTIVE, validFrom: { lte: serviceDate }, validTo: { gt: serviceDate }, channelMappings: channelMappingFilter, variant: { ...variantWhere, product: productFilter }, scheduleMappings: { some: { active: true, scheduleTemplate: { status: 'ACTIVE', effectiveFrom: { lte: serviceDate }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: serviceDate } }], sessions: { some: { serviceDate, status: 'OPEN', archivedAt: null } } } } } };
-    const include = { travellerRules: true, channelMappings: { where: { status: 'ACTIVE', enabled: true, channel: { code: 'VOYA_AGENT', active: true } }, include: { channel: true, inventoryRule: true } }, variant: { include: { product: { include: { experienceMaster: { include: { placements: true, buyBox: { include: { offers: { include: { bids: { where: { status: 'ACTIVE' }, orderBy: { submittedAt: 'desc' } } } } } } } }, currentRevision: { include: { media: { where: { archivedAt: null }, include: { fileAsset: { select: { id: true, visibility: true, purpose: true } } }, orderBy: { rank: 'asc' } } } } } } } }, scheduleMappings: { where: { active: true }, include: { scheduleTemplate: { include: { sessions: { where: { serviceDate, status: 'OPEN', archivedAt: null } } } } } } };
+    const where: any = { status: RatePlanStatus.ACTIVE, ...(!dto.openDated ? { validFrom: { lte: serviceDate }, validTo: { gt: serviceDate } } : { commercialVersions: { some: { status: 'ACTIVE', sourcePayload: { path: ['availabilityBookingType'], equals: 'OPEN' } } } }), channelMappings: channelMappingFilter, variant: { ...variantWhere, product: productFilter }, scheduleMappings: { some: { active: true, scheduleTemplate: { status: 'ACTIVE', ...(dto.openDated ? { operatingModel: 'ALL_DAY' } : { effectiveFrom: { lte: serviceDate }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: serviceDate } }], sessions: { some: { serviceDate, status: 'OPEN', archivedAt: null } } }) } } } };
+    const include = { travellerRules: true, channelMappings: { where: { status: 'ACTIVE', enabled: true, channel: { code: 'VOYA_AGENT', active: true } }, include: { channel: true, inventoryRule: true } }, variant: { include: { ticketTypes: true, product: { include: { experienceMaster: { include: { placements: true, buyBox: { include: { offers: { include: { bids: { where: { status: 'ACTIVE' }, orderBy: { submittedAt: 'desc' } } } } } } } }, currentRevision: { include: { media: { where: { archivedAt: null }, include: { fileAsset: { select: { id: true, visibility: true, purpose: true } } }, orderBy: { rank: 'asc' } } } } } } } }, scheduleMappings: { where: { active: true }, include: { scheduleTemplate: { include: { sessions: { where: { serviceDate, status: 'OPEN', archivedAt: null } } } } } } };
     const plans: any[] = []; const pageSize = 100; let cursor: string | undefined;
     do {
       const page: any[] = await this.prisma.ratePlan.findMany({ where, include, orderBy: { id: 'asc' }, take: pageSize, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}) } as any);
@@ -84,16 +111,21 @@ export class MarketplaceService {
       const currentRevision = plan.variant.product.currentRevision;
       if (s.subType && String(currentRevision.subType ?? '').toLowerCase() !== String(s.subType).toLowerCase()) continue;
       if ('childSuitable' in s && s.childSuitable === true && !plan.travellerRules.some((rule: any) => rule.type === 'CHILD' && rule.maxCount >= 1)) continue;
-      for (const mapping of plan.scheduleMappings) for (const session of mapping.scheduleTemplate.sessions) {
-        const result = await this.eligibility.evaluate({ agentTenantId, ratePlanId: plan.id, sessionId: session.id, travellers: s.travellers as any, units: s.units, channelCode: 'VOYA_AGENT' });
+      const sessions = dto.openDated
+        ? [{ id: undefined, serviceDate: null, scheduleTimezone: null }]
+        : plan.scheduleMappings.flatMap((mapping: any) => mapping.scheduleTemplate.sessions.map((session: any) =>
+            ({ ...session, scheduleTimezone: mapping.scheduleTemplate.timezone })));
+      for (const session of sessions) {
+        const result = await this.eligibility.evaluate({ agentTenantId, ratePlanId: plan.id, sessionId: session.id, openDated: dto.openDated ?? false, travellers: s.travellers as any, units: s.units, channelCode: 'VOYA_AGENT' });
         if (!result.eligible) { for (const gate of (result.gates ?? []).filter((entry) => entry.status === 'FAIL')) { countFailure(gate.code); if (gate.code === 'INSUFFICIENT_INVENTORY') soldOutSessionIds.add(session.id); } continue; }
         let exposedInventory = result.inventory;
         if (this.channelEligibility) {
-          const channelResult = await this.channelEligibility.evaluate({ channelCode: 'VOYA_AGENT', productId: plan.variant.product.id, variantId: plan.variant.id, ratePlanId: plan.id, currency: (result.commercial as any)?.currency, units: s.units, agentTenantId });
+          const channelResult = await this.channelEligibility.evaluate({ channelCode: 'VOYA_AGENT', productId: plan.variant.product.id, variantId: plan.variant.id, ratePlanId: plan.id, serviceDate: session.serviceDate ?? undefined, currency: (result.commercial as any)?.currency, units: s.units, agentTenantId });
           if (!channelResult.eligible) {
             for (const gate of (channelResult.gates ?? []).filter((entry: any) => entry.status === 'FAIL')) countFailure(gate.code);
             continue;
           }
+          if (!dto.openDated) {
           const channelMapping = plan.channelMappings?.[0];
           const inventoryRule = channelMapping?.inventoryRule;
           const available = Number((result.inventory as any)?.availableCapacity ?? 0);
@@ -104,13 +136,14 @@ export class MarketplaceService {
             continue;
           }
           exposedInventory = { ...(result.inventory ?? {}), availableCapacity: publishedAvailable, channelExposureMode: inventoryRule?.exposureMode };
+          }
         }
         const revision = plan.variant.product.currentRevision; const finalAmount = Number((result.commercial as any)?.finalAmount);
         if ('bookingMode' in s && s.bookingMode && result.bookingMode !== s.bookingMode) continue;
         if ('minRating' in s && s.minRating != null && Number(revision.starRating ?? 0) < s.minRating) continue;
         const media = revision.media.map((item: any) => this.safeMedia(item)).filter(Boolean);
         const adminMetadata = revision.sourcePayload && typeof revision.sourcePayload === 'object' ? (revision.sourcePayload as any).admin : null;
-        const item: any = { product: { id: plan.variant.product.id, productCode: plan.variant.product.productCode, publicCode: productPublicCodes.get(plan.variant.product.id) || null, name: revision.productName, shortDescription: revision.shortDescription, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, starRating: revision.starRating?.toString() ?? null, coverMedia: media[0] ?? null, experienceMaster: plan.variant.product.experienceMaster ? { id: plan.variant.product.experienceMaster.id, canonicalName: plan.variant.product.experienceMaster.canonicalName, displayMode: plan.variant.product.experienceMaster.displayMode, selectionPolicy: plan.variant.product.experienceMaster.selectionPolicy, placements: plan.variant.product.experienceMaster.placements } : null }, variant: this.safeVariant(plan.variant), offer: { ratePlanId: plan.id, ratePlanCode: plan.ratePlanCode, publicCode: ratePlanPublicCodes.get(plan.id) || null, name: plan.name, sessionId: session.id, serviceDate: session.serviceDate, localStartTime: session.localStartTime, localEndTime: session.localEndTime, timezone: mapping.scheduleTemplate.timezone, startsAt: session.startsAt, bookingMode: result.bookingMode, quoteFingerprint: (result.commercial as any)?.quoteFingerprint ?? null, price: result.commercial ? { currency: (result.commercial as any).currency, finalAmount: (result.commercial as any).finalAmount, tax: (result.commercial as any).tax, promotion: (result.commercial as any).promotion } : null, availability: exposedInventory, evaluatedAt: result.evaluatedAt }, _supplierId: plan.variant.product.tenant?.id ?? plan.variant.product.id, _commissionScore: Number((result as any).selectionMetrics?.netMarginAmount ?? 0), _adminRankingBoost: ['PLUS_ONE', 'PLUS_TWO'].includes(adminMetadata?.rankingBoost) ? adminMetadata.rankingBoost : 'NONE' };
+        const item: any = { product: { id: plan.variant.product.id, productCode: plan.variant.product.productCode, publicCode: productPublicCodes.get(plan.variant.product.id) || null, name: revision.productName, guestEligibility: guestEligibilityOf(revision.sourcePayload), _listingRevisionId: revision.id, shortDescription: revision.shortDescription, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, starRating: revision.starRating?.toString() ?? null, coverMedia: media[0] ?? null, experienceMaster: plan.variant.product.experienceMaster ? { id: plan.variant.product.experienceMaster.id, canonicalName: plan.variant.product.experienceMaster.canonicalName, displayMode: plan.variant.product.experienceMaster.displayMode, selectionPolicy: plan.variant.product.experienceMaster.selectionPolicy, placements: plan.variant.product.experienceMaster.placements } : null }, variant: this.safeVariant(plan.variant), offer: { ratePlanId: plan.id, ticketAgeBands: ageAssignedTicketBands(plan), ratePlanCode: plan.ratePlanCode, publicCode: ratePlanPublicCodes.get(plan.id) || null, name: plan.name, sessionId: session.id, serviceDate: session.serviceDate, localStartTime: session.localStartTime, localEndTime: session.localEndTime, timezone: session.scheduleTimezone, openDated: dto.openDated === true, openDatedValidityDays: (result.commercial as any)?.openDatedValidityDays, startsAt: session.startsAt, bookingMode: result.bookingMode, quoteFingerprint: (result.commercial as any)?.quoteFingerprint ?? null, price: result.commercial ? { currency: (result.commercial as any).currency, finalAmount: (result.commercial as any).finalAmount, ticketMrp: (result.commercial as any).ticketMrp, tax: (result.commercial as any).tax, promotion: (result.commercial as any).promotion } : null, availability: exposedInventory, evaluatedAt: result.evaluatedAt }, _supplierId: plan.variant.product.tenant?.id ?? plan.variant.product.id, _commissionBoostPoints: result.commissionBoostPoints, _commissionScore: Number((result as any).selectionMetrics?.netMarginAmount ?? 0), _adminRankingBoost: ['PLUS_ONE', 'PLUS_TWO'].includes(adminMetadata?.rankingBoost) ? adminMetadata.rankingBoost : 'NONE' };
         if (qaProductIds.includes(plan.variant.product.id)) { item.product.qaOnlyTestFixture = true; item.product.insuranceDocumentStatus = 'UNVERIFIED_TEST_FIXTURE'; item.offer.qaOnlyTestFixture = true; }
         item._connectionType = revision.voucherCodeSource ?? null;
         const offerCurrency = String((result.commercial as any)?.currency ?? '').toUpperCase();
@@ -235,8 +268,9 @@ export class MarketplaceService {
     const masterIds = [...new Set(result.offers.map((item: any) => item.product.experienceMaster?.id).filter(Boolean))];
     const existingLocks: any[] = dto.searchAttemptId && this.prisma.experienceSelectionLock?.findMany ? await this.prisma.experienceSelectionLock.findMany({ where: { agentTenantId, searchAttemptId: dto.searchAttemptId, experienceMasterId: { in: masterIds }, expiresAt: { gt: new Date() }, consumedAt: null } }) : [];
     const lockedSelections = new Map(existingLocks.map((lock) => [lock.experienceMasterId, lock]));
-    const sorted = await this.collapseLinkedOffers(this.ranking.sort(result.offers, dto.sort), selectionRules, lockedSelections);
-    if (dto.searchAttemptId && this.prisma.experienceSelectionLock?.upsert) {
+    const ranked = this.ranking.sort(result.offers, dto.sort);
+    const sorted = dto.openDated ? ranked : await this.collapseLinkedOffers(ranked, selectionRules, lockedSelections);
+    if (!dto.openDated && dto.searchAttemptId && this.prisma.experienceSelectionLock?.upsert) {
       for (const item of sorted) {
         if (!item.selection?.experienceMasterId) continue;
         const lockMinutes = Number(item.selection.lockMinutes) || 15;
@@ -255,7 +289,8 @@ export class MarketplaceService {
     const grouped = new Map<string, any>();
     for (const item of sorted) { let product = grouped.get(item.product.id); if (!product) { product = { ...item.product, variants: [] }; delete product.experienceMaster; grouped.set(item.product.id, product); } let variant = product.variants.find((entry: any) => entry.id === item.variant.id); if (!variant) { variant = { ...item.variant, offers: [] }; grouped.get(item.product.id).variants.push(variant); } variant.offers.push({ ...item.offer, matchReasons: item.matchReasons, selection: item.selection ?? null }); }
     const response = { serviceDate: dto.serviceDate, evaluatedAt: new Date().toISOString(), count: grouped.size, products: [...grouped.values()].slice(0, dto.limit ?? 50) };
-    if (this.observations) await this.observations.record(user, dto, { ...result.diagnostics, resultProductCount: response.count, resultOfferCount: response.products.reduce((sum, product) => sum + product.variants.reduce((inner: number, variant: any) => inner + variant.offers.length, 0), 0) });
+    await this.attachListingSummaries(response.products);
+    if (!dto.openDated && this.observations) await this.observations.record(user, dto, { ...result.diagnostics, resultProductCount: response.count, resultOfferCount: response.products.reduce((sum, product) => sum + product.variants.reduce((inner: number, variant: any) => inner + variant.offers.length, 0), 0) });
     return response;
   }
 
@@ -272,15 +307,17 @@ export class MarketplaceService {
     if (!source?.currentRevision) throw new NotFoundException('Published product not found');
     let selectedOffers = result.offers;
     let searchSelection: any = null;
-    if (dto.searchAttemptId && source.experienceMasterId) {
+    if (!dto.openDated && dto.searchAttemptId && source.experienceMasterId) {
       searchSelection = await this.prisma.experienceSelectionLock?.findFirst?.({ where: { agentTenantId, searchAttemptId: dto.searchAttemptId, experienceMasterId: source.experienceMasterId, productId: source.id, expiresAt: { gt: new Date() }, consumedAt: null } });
       if (!searchSelection) throw new BadRequestException('MARKETPLACE_SELECTION_LOCK_EXPIRED');
       selectedOffers = result.offers.filter((item: any) => item.offer.ratePlanId === searchSelection.ratePlanId && item.offer.sessionId === searchSelection.sessionId);
       if (!selectedOffers.length) throw new BadRequestException('MARKETPLACE_SELECTION_NO_LONGER_ELIGIBLE');
     }
     const selectionRules = await this.prisma.experienceSelectionRuleSet?.findFirst?.({ where: { scope: { in: ['VOYA_AGENT', 'GLOBAL'] }, status: 'LIVE' }, orderBy: { scope: 'desc' } }); const [publicProductCode] = await Promise.all([publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, [source.id])]); const revision = source.currentRevision; const grouped = new Map<string, any>();
-    for (const item of selectedOffers) { let variant = grouped.get(item.variant.id); if (!variant) { variant = { ...item.variant, offers: [] }; grouped.set(item.variant.id, variant); } variant.offers.push({ ...item.offer, selectionContext: source.experienceMasterId ? { experienceMasterId: source.experienceMasterId, ruleSetId: selectionRules?.id ?? null, ruleScope: selectionRules?.scope ?? null, allocation: selectionRules?.allocation ?? 'WINNER_TAKES_ALL', autoFailover: selectionRules?.autoFailover ?? false, absorbPriceGap: selectionRules?.absorbPriceGap ?? 'NEVER', lockMinutes: selectionRules?.lockMinutes ?? null, searchAttemptId: dto.searchAttemptId ?? null, lockedUntil: searchSelection?.expiresAt ?? null } : null }); }
+    for (const item of selectedOffers) { let variant = grouped.get(item.variant.id); if (!variant) { variant = { ...item.variant, offers: [] }; grouped.set(item.variant.id, variant); } variant.offers.push({ ...item.offer, selectionContext: !dto.openDated && source.experienceMasterId ? { experienceMasterId: source.experienceMasterId, ruleSetId: selectionRules?.id ?? null, ruleScope: selectionRules?.scope ?? null, allocation: selectionRules?.allocation ?? 'WINNER_TAKES_ALL', autoFailover: selectionRules?.autoFailover ?? false, absorbPriceGap: selectionRules?.absorbPriceGap ?? 'NEVER', lockMinutes: selectionRules?.lockMinutes ?? null, searchAttemptId: dto.searchAttemptId ?? null, lockedUntil: searchSelection?.expiresAt ?? null } : null }); }
     await this.prisma.productViewEvent.create({ data: { productId: source.id, vendorTenantId: source.tenantId, viewerTenantId: agentTenantId } });
-    return { id: source.id, productCode: source.productCode, publicCode: publicProductCode.get(source.id) || null, experienceMasterId: source.experienceMasterId || null, name: revision.productName, description: revision.description, shortDescription: revision.shortDescription, highlights: revision.highlights, inclusions: revision.included?.length ? revision.included : [...new Set(selectedOffers.flatMap((item: any) => item.variant.inclusions ?? []))], exclusions: revision.notIncluded?.length ? revision.notIncluded : [...new Set(selectedOffers.flatMap((item: any) => item.variant.exclusions ?? []))], terms: revision.terms, importantInfo: revision.importantInfo, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, media: revision.media.map((item: any) => this.safeMedia(item)).filter(Boolean), variants: [...grouped.values()], ...(qaOverrides.some((override) => override.productId === productId) ? { qaOnlyTestFixture: true, insuranceDocumentStatus: 'UNVERIFIED_TEST_FIXTURE' } : {}) };
+    const view = { availableAddOns: availableProductAddOns(revision.sourcePayload), _listingRevisionId: revision.id, id: source.id, productCode: source.productCode, publicCode: publicProductCode.get(source.id) || null, experienceMasterId: source.experienceMasterId || null, name: revision.productName, guestEligibility: guestEligibilityOf(revision.sourcePayload), description: revision.description, shortDescription: revision.shortDescription, highlights: revision.highlights, inclusions: revision.included?.length ? revision.included : [...new Set(selectedOffers.flatMap((item: any) => item.variant.inclusions ?? []))], exclusions: revision.notIncluded?.length ? revision.notIncluded : [...new Set(selectedOffers.flatMap((item: any) => item.variant.exclusions ?? []))], terms: revision.terms, importantInfo: revision.importantInfo, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, media: revision.media.map((item: any) => this.safeMedia(item)).filter(Boolean), variants: [...grouped.values()], ...(qaOverrides.some((override) => override.productId === productId) ? { qaOnlyTestFixture: true, insuranceDocumentStatus: 'UNVERIFIED_TEST_FIXTURE' } : {}) };
+    await this.attachListingSummaries([view]);
+    return view;
   }
 }

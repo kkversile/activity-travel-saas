@@ -276,13 +276,13 @@ describe('AdminService governance', () => {
     const tx: any = {
       $queryRaw: jest.fn(),
       vendorCommercialChangeRequest: { findFirst: jest.fn().mockResolvedValue(request), update: jest.fn().mockResolvedValue({ ...request, status: 'APPROVED', reviewedById: 'admin-2' }) },
-      vendorProfile: { update: jest.fn().mockResolvedValue({ tenantId: 'tenant-1' }) },
+      vendorProfile: { findUniqueOrThrow: jest.fn().mockResolvedValue({ defaultSupplierCommissionPercent: 14 }), update: jest.fn().mockResolvedValue({ tenantId: 'tenant-1' }) },
     };
     const prisma: any = { $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new AdminService(prisma, { write: jest.fn() } as any, { enqueue: jest.fn() } as any);
 
-    await expect(service.reviewVendorCommercialChange(actor, 'tenant-1', 'change-1', 'APPROVED')).rejects.toThrow('A different Admin must review');
-    await expect(service.reviewVendorCommercialChange({ ...actor, sub: 'admin-2' }, 'tenant-1', 'change-1', 'APPROVED')).resolves.toMatchObject({ status: 'APPROVED' });
+    await expect(service.reviewVendorCommercialChange({ ...actor, role: UserRole.SUPER_ADMIN }, 'tenant-1', 'change-1', 'APPROVED')).rejects.toThrow('A different Admin must review');
+    await expect(service.reviewVendorCommercialChange({ ...actor, sub: 'admin-2', role: UserRole.ADMIN, staffRole: 'REVENUE' }, 'tenant-1', 'change-1', 'APPROVED')).resolves.toMatchObject({ status: 'APPROVED' });
     expect(tx.vendorProfile.update).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1' }, data: { defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: 18 } });
   });
 

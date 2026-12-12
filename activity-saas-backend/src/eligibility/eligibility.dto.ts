@@ -48,6 +48,7 @@ export class EligibilityRequestDto {
 }
 
 export class MarketplaceSearchDto {
+  @IsOptional() @IsBoolean() openDated?: boolean;
   @IsDateString() @Matches(/^\d{4}-\d{2}-\d{2}$/) serviceDate!: string;
   @IsOptional() @IsString() destination?: string;
   @IsArray()
@@ -77,6 +78,7 @@ export class MarketplaceSearchDto {
 }
 
 export class MarketplaceProductViewDto {
+  @IsOptional() @IsBoolean() openDated?: boolean;
   @IsDateString() @Matches(/^\d{4}-\d{2}-\d{2}$/) serviceDate!: string;
   @IsOptional() @IsUUID("4") searchAttemptId?: string;
   @IsArray()

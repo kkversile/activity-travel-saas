@@ -37,6 +37,27 @@ describe('simplified prices and availability editor', () => {
     expect(result.valid).toBe(false);
     expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('valid selling start'), expect.stringContaining('reload saved pricing')]));
   });
+  it('rejects intersecting cancellation windows and accepts adjacent whole-day windows', async () => {
+    const { service, prisma } = makeService();
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    prisma.productVariant.findMany.mockResolvedValue([{ id: 'v1', name: 'Standard' }]);
+    const preview = (secondMinimum: number) => service.previewActivityPricesAvailability(vendor, 'p1', {
+      options: [{
+        variantId: 'v1', pricingUnit: PricingUnit.PER_PERSON, travellerPrices: [{ travellerType: 'ADULT', amount: '100' }],
+        cancellationRules: [
+          { minDaysBefore: 0, maxDaysBefore: 1, chargeType: 'PERCENTAGE', chargeValue: '100' },
+          { minDaysBefore: secondMinimum, chargeType: 'PERCENTAGE', chargeValue: '0' },
+        ],
+      }],
+    } as any);
+    for (const minimum of [0, 1]) {
+      const result = await preview(minimum);
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContainEqual(expect.stringContaining('cancellation day ranges overlap'));
+    }
+    expect((await preview(2)).valid).toBe(true);
+  });
+
   it.each([PricingUnit.GROUP, PricingUnit.PER_BOOKING, PricingUnit.PER_UNIT])('accepts mixed traveller and %s options without requiring unrendered foreign prices', async (unit) => {
     const { service, prisma } = makeService();
     prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });

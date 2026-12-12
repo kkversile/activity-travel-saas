@@ -1,0 +1,322 @@
+/* The product form and its preview share a row on desktop. */
+.single-product .voya-experience-ux .experience-wizard.single-product-wizard {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "steps" "work";
+  gap: 12px 20px;
+  padding: 0 20px 20px;
+}
+
+.single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
+  grid-template-columns: minmax(0, 1fr) clamp(248px, 23vw, 320px);
+  grid-template-areas: "steps preview" "work preview";
+}
+
+.single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
+  grid-area: steps;
+  position: static;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+  min-width: 0;
+  border: 1px solid var(--voya-border);
+  border-radius: 8px;
+  background: var(--voya-page);
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span {
+  white-space: normal;
+  text-wrap: balance;
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current="step"] {
+  background: var(--voya-primary-soft, var(--voya-raised));
+  color: var(--voya-surface-text);
+  font-weight: 700;
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step:focus-visible {
+  outline-offset: -2px;
+}
+
+.single-product .voya-experience-ux .single-product-wizard > .experience-wizard-content {
+  grid-area: work;
+  min-width: 0;
+  padding: 16px 4px 0;
+}
+
+.single-product .single-product-preview {
+  grid-area: preview;
+  position: sticky;
+  top: 20px;
+  align-self: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.single-product .voya-experience-ux .single-product-preview .experience-listing-preview {
+  grid-area: auto;
+  position: static;
+  margin: 0;
+  scroll-margin-top: 24px;
+}
+
+.single-product .single-product-preview .listing-preview-cover {
+  float: none;
+  width: auto;
+  margin: 0;
+}
+
+.single-product .single-product-preview .experience-score-card {
+  margin: 0;
+}
+
+@media (max-width: 1100px) {
+  .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "steps" "work" "preview";
+  }
+
+  .single-product .single-product-preview {
+    position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .single-product .voya-experience-ux .experience-wizard.single-product-wizard {
+    padding-inline: 12px;
+  }
+
+  .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
+    display: flex;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+  }
+
+  .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
+    flex: 0 0 auto;
+    width: auto;
+    padding-inline: 10px;
+  }
+
+  .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span {
+    white-space: nowrap;
+  }
+}
+
+.single-product .experience-wizard-content > .experience-step-stack + .experience-step-stack { margin-top: 1.5rem; }
+.single-product .activity-editor-section-operations > .activity-prices-card,
+.single-product .activity-editor-section-operations > .activity-prices-actions { display: none; }
+
+.activity-refund-rules { display:grid; gap:8px; margin-block:12px; }
+.activity-refund-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end; gap:8px; }
+.product-photo-picker {
+  display:grid;
+  justify-items:center;
+  gap:4px;
+  width:100%;
+  margin-top:12px;
+  padding:14px;
+  border:2px dashed var(--voya-border);
+  border-radius:12px;
+  background:var(--voya-surface);
+  color:var(--voya-surface-text);
+  font:inherit;
+  font-weight:700;
+  cursor:pointer;
+}
+.product-photo-picker small { font-weight:400; }
+.product-photo-picker:is(:hover,:focus-visible,.is-dragging):enabled {
+  border-color:var(--voya-primary);
+  background:var(--voya-raised);
+}
+.product-photo-picker:disabled { opacity:.7; cursor:wait; }
+.product-photo-failures { margin-top:8px; }
+.product-photo-grid { grid-template-columns:repeat(auto-fill,minmax(136px,1fr)); gap:8px; margin-top:10px; }
+.product-photo-grid:empty { display:none; }
+.product-photo-grid .media-preview-card { position:relative; min-width:0; }
+.product-photo-grid .media-preview-card :is(img,video) { height:auto; aspect-ratio:3/2; }
+.product-photo-grid .media-placeholder { display:grid; place-items:center; aspect-ratio:3/2; padding:8px; }
+.product-photo-cover,.product-photo-remove { position:absolute; top:6px; border-radius:5px; }
+.product-photo-cover { left:6px; padding:2px 7px; background:var(--voya-primary); color:var(--voya-primary-text,#fff); font-size:12px; }
+.product-photo-remove {
+  right:6px;
+  width:32px;
+  min-height:32px;
+  border:0;
+  background:#172724e0;
+  color:#fff;
+  font-size:21px;
+  cursor:pointer;
+}
+.product-photo-grid .media-preview-footer { padding:5px 8px; }
+.product-photo-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.product-photo-links { margin-top:12px; }
+.product-photo-links fieldset { border:0; margin:12px 0 0; padding:0; min-width:0; }
+.voya-experience-ux .activity-policy-field :is(input,select)[aria-invalid=true] { outline:2px solid var(--voya-error); outline-offset:1px; }
+.activity-agreement-prices { width:100%; }
+.activity-agreement-prices th { text-align:start; }
+.activity-agreement-prices :is(td, thead th):not(:first-child) { text-align:end; }
+.special-terms-request { border-block-start: 1px solid var(--border, #d8e2dd); padding-block: 12px; }
+.special-terms-details p { margin-block: 5px; }
+.special-terms-form { display: grid; gap: 10px; padding-block: 12px; }
+.special-terms-form .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; }
+@media (max-width:700px) {
+  .activity-refund-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+.vendor-calendar-changed { color: var(--accent, #106863); }
+.vendor-slot-table { margin: .75rem 0; }
+.vendor-slot-table td input:not([type="checkbox"]) { width: 100%; min-width: 6rem; }
+.vendor-slot-table th small { display: block; white-space: nowrap; }
+.vendor-slot-table th[scope="row"] { min-width: 7rem; }
+.vendor-price-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-bottom: .75rem; color: var(--muted); }
+
+.vendor-price-table th, .vendor-price-table td { white-space: nowrap; }
+.vendor-price-table td input { min-width: 6rem; width: 100%; }
+.voya-listing-rewrite { margin-block: .25rem .5rem; }
+.voya-listing-rewrite-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.voya-listing-rewrite-controls label { display: inline-flex; align-items: center; gap: .4rem; font-size: .85em; }
+.voya-listing-rewrite-controls select { width: auto; min-height: 2rem; }
+.voya-listing-rewrite small { display: block; }
+.voya-rewrite-suggestion { white-space: pre-wrap; }
+.voya-rewrite-sources { margin-block: .25rem .5rem; padding-inline-start: 1.25rem; overflow-wrap:anywhere; }
+.voya-rewrite-sources a { text-decoration:underline; }
+.vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.vendor-calendar-skip p { margin: .25rem 0 0; color: var(--muted); }
+.vendor-subcategories { border: 0; padding: 0; margin: 0; }
+
+.voya-experience-ux .vendor-editor-v2 :is(input, select, textarea, button)[aria-invalid="true"],
+.vendor-editor-v2 [data-invalid-field="true"] :is(.product-tags, .inline-fields > input) {
+  border-color: var(--voya-error) !important;
+  outline: 2px solid var(--voya-error) !important;
+  outline-offset: 1px;
+}
+.vendor-editor-v2 :is(td, .field, .inline-fields) > .field-error { display: block; }
+
+.vendor-editor-v2 .product-tags[data-invalid-field="true"] {
+  outline: 2px solid var(--voya-error);
+  outline-offset: 2px;
+}
+
+.vendor-editor-v2 .experience-step-title {
+  margin: 0 0 4px;
+  color: var(--voya-surface-text);
+  font-size: 20px;
+  letter-spacing: -.015em;
+}
+
+@media (max-width: 760px) {
+  .product-location-layout.activity-location-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.activity-location-candidate {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--voya-surface, #fff);
+  overflow-wrap: anywhere;
+}
+
+.location-search .activity-open-location-results {
+  position: static;
+  margin-top: 8px;
+}
+
+.activity-meeting-search-results {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+.activity-location-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
+
+.activity-location-candidate > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.activity-location-pin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.activity-location-pin-grid .activity-location-candidate {
+  grid-template-rows: auto auto auto 1fr auto;
+}
+
+.activity-location-map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voyaMapChoiceMarker span {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  border: 2px solid var(--voya-surface, #fff);
+  border-radius: 50%;
+  background: var(--voya-primary, #075d56);
+  color: var(--voya-primary-contrast, #fff);
+  box-shadow: 0 1px 5px #14213d66;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+@media (max-width: 560px) {
+  .activity-location-pin-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.activity-location-layout .location-search-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.activity-location-layout .location-search-spinner {
+  width: .9em;
+  height: .9em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: activity-location-search-spin .8s linear infinite;
+}
+
+@keyframes activity-location-search-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-location-layout .location-search-spinner {
+    animation: none;
+  }
+}

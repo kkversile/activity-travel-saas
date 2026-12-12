@@ -1,17 +1,22 @@
+import type { BookingAddOn } from '../common/add-on-selections.dto';
 import { BookingMode, CapacityUnit, TravellerType } from '@prisma/client';
 
 export type TravellerRequest = { travellerType: TravellerType; quantity: number };
 export type EligibilityInput = {
   agentTenantId?: string;
   ratePlanId: string;
-  sessionId: string;
+  sessionId?: string;
+  openDated?: boolean;
   travellers: TravellerRequest[];
   units?: number;
   channelCode?: string;
   skipAgentGovernance?: boolean;
   skipChannelGovernance?: boolean;
+  vendorWebsite?: boolean;
   now?: Date;
-  visitorCategory?: 'INDIAN' | 'FOREIGN';
+  addOns?: BookingAddOn[];
+  includeProductAddOns?: boolean;
+  visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC';
   visitorEligibilityVerified?: boolean;
 };
 export type GateStatus = 'PASS' | 'FAIL' | 'NOT_EVALUATED';
@@ -24,16 +29,18 @@ export type EligibilityResult = {
   gates: EligibilityGate[];
   commercial?: Record<string, unknown>;
   selectionMetrics?: { netMarginAmount: number; netMarginPercent: number };
+  commissionBoostPoints?: number;
   inventory?: Record<string, unknown>;
   resource?: Record<string, unknown>;
   productId?: string;
   variantId?: string;
   ratePlanId: string;
-  sessionId: string;
+  sessionId?: string;
   qaOnlyTestFixture?: boolean;
 };
 
 export const REASON_MESSAGES: Record<string, string> = {
+  INFANT_NOT_ELIGIBLE: 'Infant tickets are unavailable because of the minimum guest age.',
   AGENT_PROFILE_MISSING: 'The agent has no governance profile.',
   AGENT_NOT_APPROVED: 'The agent profile is not approved for marketplace access.',
   AGENT_SUSPENDED: 'The agent profile is suspended.',
@@ -92,6 +99,7 @@ export const REASON_MESSAGES: Record<string, string> = {
   CHANNEL_PRODUCT_STATE_NOT_DISTRIBUTABLE: 'The product is not distributable through this channel.',
   CHANNEL_VARIANT_STATE_NOT_DISTRIBUTABLE: 'The variant is not distributable through this channel.',
   CHANNEL_RATE_PLAN_STATE_NOT_DISTRIBUTABLE: 'The rate plan is not distributable through this channel.',
+  ADD_ON_NO_LONGER_AVAILABLE: 'A selected add-on is no longer available. Review the current extras and quote again.',
   CHANNEL_RATE_PLAN_OUTSIDE_EFFECTIVE_RANGE: 'The rate plan is outside its effective range.',
   CHANNEL_INVENTORY_NOT_EXPOSED: 'No channel inventory exposure rule is configured.',
   CHANNEL_MAX_UNITS_EXCEEDED: 'The requested units exceed the channel quote limit.',

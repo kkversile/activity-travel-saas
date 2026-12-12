@@ -46,8 +46,17 @@ export const PartnerEditProductPage = lazy(() => import('./pages/PartnerHubPages
 export const PartnerOnboardingPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerOnboardingPage })));
 export const PartnerPaymentsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerPaymentsPage })));
 export const PartnerProductsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerProductsPage })));
+export const PartnerAgreementPage = lazy(() => import('./pages/PartnerAgreement'));
 export const PartnerPromotionsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerPromotionsPage })));
 export const PartnerReportsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerReportsPage })));
+export const PartnerAvailabilityPage = lazy(() => import('./pages/PartnerVendorScreens').then(module => ({ default: module.PartnerAvailabilityPage })));
+export const PartnerReviewsPage = lazy(() => import('./pages/PartnerVendorScreens').then(module => ({ default: module.PartnerReviewsPage })));
+export const VendorStorefront = lazy(() => import('./pages/VendorStorefront'));
+export const ManageBooking = lazy(() => import('./pages/ManageBooking'));
+export const PartnerSupportPage = lazy(() => import('./pages/PartnerSupport'));
+export const PartnerWebsitePage = lazy(() => import('./pages/PartnerGrowthPages').then(module => ({ default: module.PartnerWebsitePage })));
+export const PartnerSocialPage = lazy(() => import('./pages/PartnerGrowthPages').then(module => ({ default: module.PartnerSocialPage })));
+export const PartnerHelpPage = lazy(() => import('./pages/PartnerVendorScreens').then(module => ({ default: module.PartnerHelpPage })));
 export const PartnerSettingsPage = lazy(() => import('./pages/PartnerHubPages').then((module) => ({ default: module.PartnerSettingsPage })));
 export const AgentDashboardPage = lazy(() => import('./pages/AgentPortalPages').then((module) => ({ default: module.AgentDashboardPage })));
 export const AgentFinancePage = lazy(() => import('./pages/AgentPortalPages').then((module) => ({ default: module.AgentFinancePage })));

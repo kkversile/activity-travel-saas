@@ -89,7 +89,7 @@ export class VoucherGenerationService {
     const howToRedeem = configuredInstructions.length
       ? configuredInstructions.flatMap(value => usesDefaultVoucherInstructions(value) ? defaultInstructions : [value])
       : defaultInstructions;
-    const base = { voucherCode: job.targetVoucherCode, voucherVersion: job.targetVersionNumber, bookingCode: job.booking.bookingCode, productName: snapshot?.productSnapshot?.productName ?? 'Activity', variantName: snapshot?.variantSnapshot?.name ?? 'Selected option', serviceDate: job.booking.serviceDate, localStartTime, timezone, meetingPoint: snapshot?.pickupSnapshot ?? null, pax: job.booking.pax, travellerSummary: snapshot?.travellerSummary ?? job.booking.paxBreakdown, leadTravellerName: job.booking.travellers?.find((item: any) => item.isLead)?.fullName ?? null, evidence: evidence.map((item: any) => ({ kind: item.kind, referenceValue: item.referenceValue?.trim() || null, fileAssetId: item.fileAssetId ?? null, versionNumber: item.versionNumber })), howToRedeem, voucherCodeSource: policy?.voucherCodeSource ?? null, voucherAcceptedAs: policy?.voucherAcceptedAs ?? null, emergencyContact: policy?.emergencyContact ?? null, operationsContact: policy?.operationsContact ?? null, voucherNotes: policy?.voucherNotes ?? [], agentOrganization: snapshot?.agentSnapshot?.tenantName ?? null, sourceEvidenceFingerprint: evidenceFingerprint(job.evidence ?? []), generatedAt: (job.claimGeneratedAt ?? new Date()).toISOString() };
+    const base = { voucherCode: job.targetVoucherCode, voucherVersion: job.targetVersionNumber, bookingCode: job.booking.bookingCode, productName: snapshot?.productSnapshot?.productName ?? 'Activity', variantName: snapshot?.variantSnapshot?.name ?? 'Selected option', serviceDate: job.booking.openValidFrom ? null : job.booking.serviceDate, openValidFrom: job.booking.openValidFrom, openValidTo: job.booking.openValidTo, localStartTime, timezone, meetingPoint: snapshot?.pickupSnapshot ?? null, pax: job.booking.pax, travellerSummary: snapshot?.travellerSummary ?? job.booking.paxBreakdown, leadTravellerName: job.booking.travellers?.find((item: any) => item.isLead)?.fullName ?? null, evidence: evidence.map((item: any) => ({ kind: item.kind, referenceValue: item.referenceValue?.trim() || null, fileAssetId: item.fileAssetId ?? null, versionNumber: item.versionNumber })), howToRedeem, voucherCodeSource: policy?.voucherCodeSource ?? null, voucherAcceptedAs: policy?.voucherAcceptedAs ?? null, emergencyContact: policy?.emergencyContact ?? null, operationsContact: policy?.operationsContact ?? null, voucherNotes: policy?.voucherNotes ?? [], agentOrganization: snapshot?.agentSnapshot?.tenantName ?? null, sourceEvidenceFingerprint: evidenceFingerprint(job.evidence ?? []), generatedAt: (job.claimGeneratedAt ?? new Date()).toISOString() };
     return { ...base, contentFingerprint: this.contentFingerprint(base) };
   }
 
@@ -129,7 +129,11 @@ export class VoucherGenerationService {
     line(`Booking ${payload.bookingCode}`); y -= 8;
     line(payload.productName, 15, true);
     line(payload.variantName);
-    line(`Service date: ${new Date(payload.serviceDate).toISOString().slice(0, 10)} ${payload.localStartTime ?? ''} ${payload.timezone}`);
+    if (payload.openValidFrom && payload.openValidTo) {
+      const day = (value: Date | string) => new Date(value).toISOString().slice(0, 10);
+      line('Valid ' + day(payload.openValidFrom) + ' to ' + day(payload.openValidTo) + ' inclusive (' + payload.timezone + ')');
+      line('Open-dated ticket. Admission is subject to operating days and capacity.');
+    } else line(`Service date: ${new Date(payload.serviceDate).toISOString().slice(0, 10)} ${payload.localStartTime ?? ''} ${payload.timezone}`);
     const travellers = Object.entries(payload.travellerSummary || {}).map(([kind, quantity]) => `${quantity} ${kind.toLowerCase()}`).join(', ');
     line(`Travellers: ${payload.pax}${travellers ? ` (${travellers})` : ''}`);
     if (payload.leadTravellerName) line(`Lead traveller: ${payload.leadTravellerName}`);

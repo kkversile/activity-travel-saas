@@ -21,6 +21,8 @@ import { CancellationService } from './cancellation.service';
 import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
 import { DistributionModule } from '../distribution/distribution.module';
 import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
+import { WeatherReschedulingService } from './weather-rescheduling.service';
+import { SchedulesModule } from '../schedules/schedules.module';
 
-@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, EligibilityModule, CommercialModule, InventoryModule, DistributionModule, VendorOutletsModule], controllers: [BookingsController, AgentBookingsController, VendorBookingsController], providers: [BookingsService, BookingExpiryService, BookingExpiryWorker, BookingSnapshotService, BookingProjectionService, CancellationPolicyService, CancellationService, FulfilmentLifecycleService, RolesGuard], exports: [BookingsService, BookingExpiryService, CancellationService, FulfilmentLifecycleService] })
+@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, EligibilityModule, CommercialModule, InventoryModule, DistributionModule, VendorOutletsModule, SchedulesModule], controllers: [BookingsController, AgentBookingsController, VendorBookingsController], providers: [BookingsService, BookingExpiryService, BookingExpiryWorker, BookingSnapshotService, BookingProjectionService, CancellationPolicyService, CancellationService, FulfilmentLifecycleService, WeatherReschedulingService, RolesGuard], exports: [BookingsService, BookingExpiryService, CancellationService, FulfilmentLifecycleService, WeatherReschedulingService] })
 export class BookingsModule {}

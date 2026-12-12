@@ -26,6 +26,7 @@ import {
   CreateCommercialVersionDto,
   QuoteDto,
   UpdateCommercialVersionDto,
+  VendorPromotionPreviewDto,
 } from "./commercial.dto";
 import { CommercialService } from "./commercial.service";
 import { swaggerExamples } from "../common/swagger-examples";
@@ -35,6 +36,12 @@ import { swaggerExamples } from "../common/swagger-examples";
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 export class CommercialController {
   constructor(private readonly service: CommercialService) {}
+  @Post("vendor/promotions/preview")
+  @Roles(UserRole.VENDOR)
+  @Permissions("product.edit")
+  previewPromotion(@CurrentUser() user: AuthUser, @Body() dto: VendorPromotionPreviewDto) {
+    return this.service.previewVendorPromotion(user, dto);
+  }
   @Get("rate-plans/:id/commercial")
   @Roles(UserRole.VENDOR)
   @Permissions("commercial.vendor.view")

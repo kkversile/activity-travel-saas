@@ -21,7 +21,7 @@ export class ImpersonationService {
     });
     if (!target) throw new NotFoundException('Target user was not found');
     if (!target.active) throw new ForbiddenException('The target user is inactive');
-    if (target.role === UserRole.SUPER_ADMIN) throw new ForbiddenException('Super Admin accounts cannot be impersonated');
+    if (target.role === UserRole.SUPER_ADMIN || target.role === UserRole.ADMIN) throw new ForbiddenException('Staff accounts cannot be impersonated');
 
     const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
     const normalizedReason = reason?.trim() || 'Support session started by Super Admin';
@@ -48,6 +48,7 @@ export class ImpersonationService {
       impersonationSessionId: session.id,
       impersonatorId: actor.sub,
       impersonatorEmail: actor.email,
+      impersonatorStaffFactorVersion: actor.staffFactorVersion,
     }, { expiresIn: SESSION_TTL_SECONDS });
 
     return {
