@@ -1,5 +1,6 @@
 generator client {
   provider = "prisma-client-js"
+  previewFeatures = ["views"]
 }
 
 datasource db {
@@ -2814,7 +2815,14 @@ model PricingRule {
   @@index([startsAt, endsAt])
 }
 
+view AdminBookingAttention {
+  bookingId String @unique
+  booking   Booking @relation(fields: [bookingId], references: [id])
+  reasons   String[]
+}
+
 model Booking {
+  adminAttention AdminBookingAttention?
   websiteOrder VendorWebsiteOrder?
   id                                      String                                   @id @default(uuid())
   weatherReschedules                      BookingWeatherReschedule[]
