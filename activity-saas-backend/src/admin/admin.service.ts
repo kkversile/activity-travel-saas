@@ -606,6 +606,29 @@ export class AdminService {
     const mapping = await this.distributionMappings.rate(actor, { channelId: channel.id, ratePlanId, externalRatePlanCode: current?.externalRatePlanCode || plan.ratePlanCode, status: enabled ? 'ACTIVE' as any : 'DISABLED' as any, ...(current ? { expectedVersion: current.version } : {}) });
     return { ...mapping, enabled: mapping.status === 'ACTIVE' };
   }
+  async catalogueUsage() {
+    const products = await this.prisma.product.findMany({
+      where: { status: ProductStatus.LIVE, deletedAt: null, tenant: { kind: TenantKind.VENDOR } },
+      select: { tenantId: true, currentRevision: { select: { category: true, countryName: true, stateName: true, cityName: true } } },
+    });
+    const categories = new Map<string, number>();
+    const destinations = new Map<string, { country: string; state: string; city: string; products: number; vendors: Set<string> }>();
+    for (const { currentRevision: revision, tenantId } of products) {
+      if (!revision) continue;
+      if (revision.category) categories.set(revision.category, (categories.get(revision.category) ?? 0) + 1);
+      const place = { country: revision.countryName, state: revision.stateName, city: revision.cityName };
+      const key = JSON.stringify([place.country, place.state, place.city].map(value => value.trim().toLowerCase()));
+      const row = destinations.get(key) ?? { ...place, products: 0, vendors: new Set<string>() };
+      row.products++;
+      row.vendors.add(tenantId);
+      destinations.set(key, row);
+    }
+    return {
+      categories: Object.fromEntries(categories),
+      destinations: Array.from(destinations.values(), ({ vendors, ...row }) => ({ ...row, vendors: vendors.size })),
+    };
+  }
+
   async dashboard(period = '30d') {
     const now = new Date();
     const since = period === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : period === 'fy' ? new Date(now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1, 3, 1) : new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);

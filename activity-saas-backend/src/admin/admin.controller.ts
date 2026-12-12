@@ -360,6 +360,12 @@ export class AdminController {
   ) {
     return this.service.updateActivityContentSettings(user, dto as any);
   }
+  @Get("catalogue/usage")
+  @Permissions("product.view")
+  catalogueUsage() {
+    return this.service.catalogueUsage();
+  }
+
   @Get("registration-offer-types")
   @Permissions("registration.offer-types.manage")
   registrationOfferTypes() {

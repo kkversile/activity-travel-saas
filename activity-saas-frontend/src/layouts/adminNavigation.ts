@@ -15,7 +15,7 @@ export const adminNavigation: AdminNavSection[] = [
     ['products', 'Products', '📦'],
     ['matching', 'Product matching', '🧩'],
     ['locations', 'Locations', '📍'],
-    ['registration-offers', 'Registration offer types', '🗂️'],
+    ['catalogue', 'Catalogue setup', '🗂️'],
   ] },
   { label: 'Sales & revenue', items: [
     ['agents', 'Travel agents', '🧳'],

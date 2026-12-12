@@ -15,12 +15,14 @@ function DestinationSelect({ label, value, values, disabled, onChange, error }: 
   return <div className="field destination-select"><label htmlFor={id}>{label}</label><input id={id} role="combobox" aria-invalid={error ? true : undefined} aria-describedby={error ? id + "-error" : undefined} aria-autocomplete="list" aria-expanded={open} aria-controls={`${id}-options`} aria-activedescendant={open && options[active] ? `${id}-${active}` : undefined} autoComplete="off" value={query} disabled={disabled} placeholder={`Search ${label.replace(' *','').toLowerCase()}`} onFocus={() => { setQuery(''); setOpen(true); setActive(0); }} onChange={event => { setQuery(event.target.value); setOpen(true); setActive(0); }} onBlur={() => { setOpen(false); setQuery(value); }} onKeyDown={event => { if (event.key==='Escape') { setOpen(false); setQuery(value); } if (event.key==='ArrowDown' || event.key==='ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => options.length ? (index + (event.key==='ArrowDown'?1:-1) + options.length)%options.length : 0); } if (event.key==='Enter' && open) { event.preventDefault(); if(options[active]) choose(options[active]); } }} />{error && <small className="field-error" id={id + "-error"} role="alert">{error}</small>}{open && <ul className="destination-options" id={`${id}-options`} role="listbox" aria-label={`${label} choices`}>{options.map((item,index)=><li key={item} role="option" aria-selected={index===active} id={`${id}-${index}`}><button type="button" tabIndex={-1} onMouseDown={event=>event.preventDefault()} onClick={()=>choose(item)}>{item}</button></li>)}{!options.length && <li>No matching destination. Ask your administrator to add it in Configuration.</li>}</ul>}</div>;
 }
 
-export function useDestinationCatalogue() {
+export function useDestinationCatalogue(revision = 0) {
   const [destinations, setDestinations] = useState<ProductDestination[]>(DEFAULT_PRODUCT_DESTINATIONS);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let current = true;
+    setLoading(true);
+    setError('');
     void api.request<{ destinations: ProductDestination[] }>('/product-entry/reference')
       .then(result => {
         if (!Array.isArray(result?.destinations)) throw new Error('Missing destination reference');
@@ -31,7 +33,7 @@ export function useDestinationCatalogue() {
       })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, []);
+  }, [revision]);
   return { destinations, error, loading };
 }
 

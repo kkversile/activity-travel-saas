@@ -1,3 +1,4 @@
+import { editorCategories, guideLanguageOptions, moreGuideLanguages, type Taxonomy } from './editorChoices';
 import ActivityLocationFields from './ActivityLocationFields';
 import DestinationPicker, { useDestinationCatalogue } from './DestinationPicker';
 import { PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
@@ -9,8 +10,6 @@ import type { WizardStepProps } from './types';
 const productTypeCards: Array<[string, string, string, string, string]> = [['ATTRACTION', 'Attraction ticket', 'Theme park, museum, ASI monument', 'ACTIVITY', 'ATTRACTION'], ['GUIDED_TOUR', 'Guided tour', 'Day tour, walking tour, city tour', 'ACTIVITY', 'GUIDED_TOUR'], ['EXPERIENCE', 'Activity', 'Scuba, paragliding, trek, workshop', 'ACTIVITY', 'EXPERIENCE'], ['TRANSFER', 'Transfer / ferry', 'Point-to-point, seat map, sectors', 'TRANSFER', 'POINT_TO_POINT'], ['COMBO', 'Combo', 'Two or more products sold together', 'PACKAGE_ADDON', 'EXCURSION']];
 const subTypeOptions = PRODUCT_SUBTYPES;
 const meetingOptions = [['FIXED_MEETING_POINT', 'Fixed meeting point'], ['PICKUP_AVAILABLE', 'Pickup available'], ['FLEXIBLE_ENTRY', 'Flexible entry']];
-const editorCategories = new Set(['ATTRACTIONS_LANDMARKS', 'THEME_WATER_PARKS', 'TOURS_SIGHTSEEING', 'ADVENTURE', 'WATER_SPORTS_BEACH', 'WILDLIFE_NATURE', 'CRUISES_BOAT_RIDES', 'CULTURE_WORKSHOPS', 'FOOD_DRINK', 'WELLNESS', 'SHOWS_EVENTS', 'TRANSFERS']);
-type Taxonomy = { id: string; code: string; name: string; subcategories: Array<{ id: string; code: string; name: string }> };
 
 function productTypeSelected(cardKey: string, type: string, subType: string) {
   const normalizedSubType = subType.trim().toUpperCase().replaceAll(' ', '_');
@@ -33,7 +32,6 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
   const selectedCategory = taxonomy.find((item) => item.code === form.category);
   const guideLanguages = form.guideLanguages.split(',').map((value) => value.trim()).filter(Boolean);
-  const guideLanguageOptions = ["English", "Hindi", "Bengali", "Marathi", "Telugu", "Tamil", "Gujarati", "Kannada", "Malayalam", "Odia", "Punjabi", "Assamese", "Urdu", "Konkani", "Nepali", "Kashmiri"];
   function selectProductType(subType: string, type: typeof form.type) {
     set('type', type);
     set('subType', subType);
@@ -106,7 +104,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           <div className="product-tags">{guideLanguageOptions.map(languageButton)}</div>
           <details className="advanced-details">
             <summary>More languages</summary>
-            <div className="product-tags">{['French', 'German', 'Spanish', 'Japanese'].map(languageButton)}</div>
+            <div className="product-tags">{moreGuideLanguages.map(languageButton)}</div>
           </details>
         </fieldset>}
       </div>
