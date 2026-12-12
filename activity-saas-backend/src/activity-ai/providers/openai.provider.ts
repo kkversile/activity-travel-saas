@@ -42,7 +42,7 @@ export class OpenAiProvider implements AiProvider {
     if (!apiKey) throw new ServiceUnavailableException('OpenAI activity creation is not configured.');
 
     const model = stripOuterQuotes(this.config.get<string>('OPENAI_MODEL')) || 'gpt-4.1-mini';
-    const timeoutMs = Number(this.config.get<string>('AI_REQUEST_TIMEOUT_MS', '30000')) || 30000;
+    const timeoutMs = Math.min(input.timeoutMs ?? Infinity, Number(this.config.get<string>('AI_REQUEST_TIMEOUT_MS', '30000')) || 30000);
     const maxOutputTokens = Number(this.config.get<string>('AI_MAX_COMPLETION_TOKENS', '3500')) || 3500;
     let response: Response;
     let result: OpenAiResponse;

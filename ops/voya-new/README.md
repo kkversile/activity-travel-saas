@@ -19,7 +19,7 @@ The initial database uses the repository's empty-database bootstrap. Subsequent 
 
 ## Acceptance checks
 
-Run `verify-flow.py` with Python, Playwright, Pillow and Chrome. Set `VOYA_NEW_VENDOR_PASSWORD` and `VOYA_NEW_ADMIN_PASSWORD` privately. Choose the hosted target with `VOYA_NEW_URL=https://demo.dhisoft.in/voya-new` or use the local default. Set `VOYA_NEW_RESULT` to a file path to capture the created product ID. Each run creates a labeled QA product.
+Run `verify-editor-v2.py` with Python, Playwright, Pillow and Chrome. Set `VOYA_NEW_VENDOR_PASSWORD` and `VOYA_NEW_ADMIN_PASSWORD` privately. Choose the hosted target with `VOYA_NEW_URL=https://demo.dhisoft.in/voya-new` or use the local default. Set `VOYA_NEW_RESULT` to a file path to capture the created product ID. Each run creates a labeled QA product.
 
 On the corresponding backend, run `node --env-file=<backend-env> scripts/verify-voya-new-sale.cjs <product-id>` with the vendor, admin and agent test passwords in their respective `VOYA_NEW_<ROLE>_PASSWORD` variables. This continues the review of that product, activates the demo agent channel, books one traveller and checks the voucher in twice to verify that redemption is idempotent. The script accepts only the dedicated Voya New databases and QA product names.
 

@@ -127,7 +127,7 @@ with sync_playwright() as playwright:
             page.get_by_role("button", name="Next →").click()
 
         step("Basics")
-        expect(page.get_by_role("button", name="Classic editor")).to_be_attached()
+        expect(page.get_by_role("button", name=re.compile(r"^(Classic|New) editor$"))).to_have_count(0)
         expect(page.locator(".single-product-preview")).to_have_count(0)
         if verify_net_floor or os.getenv("VOYA_NEW_SKIP_AI") == "true":
             field("Product title").fill(title)

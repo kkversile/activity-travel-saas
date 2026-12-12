@@ -84,10 +84,6 @@
   margin: 0;
 }
 
-.single-product .partner-product-builder-header-actions .single-product-preview-jump {
-  display: none;
-}
-
 @media (max-width: 1100px) {
   .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
     grid-template-columns: minmax(0, 1fr);
@@ -96,14 +92,6 @@
 
   .single-product .single-product-preview {
     position: static;
-  }
-
-  .single-product .partner-product-builder-header-actions .single-product-preview-toggle {
-    display: none;
-  }
-
-  .single-product .partner-product-builder-header-actions .single-product-preview-jump {
-    display: inline-flex;
   }
 }
 
@@ -182,7 +170,6 @@
 .activity-agreement-prices { width:100%; }
 .activity-agreement-prices th { text-align:start; }
 .activity-agreement-prices :is(td, thead th):not(:first-child) { text-align:end; }
-.single-product .qc-field-summary ul { margin-block:6px 0; }
 .special-terms-request { border-block-start: 1px solid var(--border, #d8e2dd); padding-block: 12px; }
 .special-terms-details p { margin-block: 5px; }
 .special-terms-form { display: grid; gap: 10px; padding-block: 12px; }
@@ -230,4 +217,106 @@
   color: var(--voya-surface-text);
   font-size: 20px;
   letter-spacing: -.015em;
+}
+
+@media (max-width: 760px) {
+  .product-location-layout.activity-location-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.activity-location-candidate {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--voya-surface, #fff);
+  overflow-wrap: anywhere;
+}
+
+.location-search .activity-open-location-results {
+  position: static;
+  margin-top: 8px;
+}
+
+.activity-meeting-search-results {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+.activity-location-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
+
+.activity-location-candidate > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.activity-location-pin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.activity-location-pin-grid .activity-location-candidate {
+  grid-template-rows: auto auto auto 1fr auto;
+}
+
+.activity-location-map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voyaMapChoiceMarker span {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  border: 2px solid var(--voya-surface, #fff);
+  border-radius: 50%;
+  background: var(--voya-primary, #075d56);
+  color: var(--voya-primary-contrast, #fff);
+  box-shadow: 0 1px 5px #14213d66;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+@media (max-width: 560px) {
+  .activity-location-pin-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.activity-location-layout .location-search-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.activity-location-layout .location-search-spinner {
+  width: .9em;
+  height: .9em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: activity-location-search-spin .8s linear infinite;
+}
+
+@keyframes activity-location-search-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-location-layout .location-search-spinner {
+    animation: none;
+  }
 }

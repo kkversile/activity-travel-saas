@@ -49,7 +49,7 @@ describe('new product outlet selection', () => {
 
   it('opens Step 1 for the sole active outlet and keeps the existing URL options', async () => {
     scope = { access: 'ALL', outlets: [{ ...outlets[0], name: 'Main outlet' }, outlets[2]] };
-    window.history.replaceState({}, '', '/vendor/products/new?editor=classic&outletId=inactive');
+    window.history.replaceState({}, '', '/vendor/products/new?q=coastal&outletId=inactive');
     const previousHistoryLength = window.history.length;
     render(<App />);
 
@@ -58,7 +58,7 @@ describe('new product outlet selection', () => {
     expect(screen.queryByRole('combobox', { name: 'Current outlet' })).not.toBeInTheDocument();
     expect(screen.getByText('Main outlet')).toBeInTheDocument();
     expect(api.activeOutletId).toBe('kochi');
-    expect(window.location.search).toBe('?editor=classic&outletId=kochi');
+    expect(window.location.search).toBe('?q=coastal&outletId=kochi');
     expect(window.history.length).toBe(previousHistoryLength);
   });
 

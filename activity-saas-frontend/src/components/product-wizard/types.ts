@@ -135,6 +135,8 @@ export type WizardSnapshot = {
 
 export type VendorAgreement = { model: 'NET_RATE' | 'COMMISSIONABLE'; commissionPercent: number | null };
 
+export type MeetingPointPin = Pick<RevisionForm, 'address' | 'lat' | 'lon'>;
+
 export type WizardStepProps = {
   editorV2?: boolean;
   singleProduct?: boolean;
@@ -149,6 +151,7 @@ export type WizardStepProps = {
   contentSettings?: ActivityContentSettings;
   onSaveDraft: () => Promise<boolean>;
   onSaveDraftWithId?: () => Promise<boolean | string>;
+  onSaveMeetingPoint?: (pin: MeetingPointPin) => Promise<boolean>;
   onRevisionChange: <K extends keyof RevisionForm>(key: K, value: RevisionForm[K]) => void;
   onFulfilmentChange: (next: FulfilmentForm) => void;
   onRefresh: () => Promise<void>;

@@ -845,6 +845,7 @@ model Tenant {
   reportSchedules                ReportSchedule[]
   reportExports                  VendorReportExport[]
   products                       Product[]
+  savedActivityLocations         SavedActivityLocation[]
   outlets                        VendorOutlet[]
   bankAccounts                   VendorBankAccount[]
   outletAccess                   UserOutletAccess[]
@@ -1839,6 +1840,55 @@ model ProductLocationVerification {
   verifiedAt        DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
+}
+
+model SavedActivityLocation {
+  id         String   @id @default(uuid())
+  tenantId   String
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name       String
+  nameKey    String
+  address    String
+  addressKey String
+  lat        Float
+  lon        Float
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([tenantId, nameKey, lat, lon])
+  @@index([tenantId, addressKey])
+}
+
+model OpenActivityLocation {
+  id               String   @id @default(uuid())
+  sourceKey        String   @unique
+  name             String
+  nameKey          String
+  aliases          String[]
+  aliasKeys        String[]
+  address          String
+  addressKey       String
+  locality         String
+  state            String
+  stateCode        String
+  category         String
+  lat              Float
+  lon              Float
+  pinType          String
+  addressPrecision String
+  source           String
+  sourceUrl        String
+  license          String
+  licenseUrl       String
+  osmUrl           String
+  wikidataUrl      String?
+  verification     String
+  verificationDetails Json?
+  createdAt        DateTime @default(now())
+
+  @@index([nameKey])
+  @@index([addressKey])
+  @@index([aliasKeys], type: Gin)
 }
 
 model VendorTeamInvitation {

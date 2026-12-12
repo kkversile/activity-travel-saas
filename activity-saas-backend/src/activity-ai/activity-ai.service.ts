@@ -1,10 +1,13 @@
 import { BadRequestException, ConflictException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthUser } from '../common/auth.types';
-import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiRewriteDto, ActivityAiSaveDraftDto, ActivityAiValidateDto, listingRewriteLimits } from './activity-ai.dto';
+import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiLocationCandidateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiRewriteDto, ActivityAiSaveDraftDto, ActivityAiValidateDto, listingRewriteLimits } from './activity-ai.dto';
 import { prepareImport, sanitizeDraft, validateDraft } from './activity-ai.mapper';
 import { normalizeTaxonomy } from './activity-ai.schema';
 import { AiProvider } from './providers/ai-provider.interface';
+import { OpenAiProvider } from './providers/openai.provider';
+import { stripOuterQuotes } from './providers/groq.provider';
+import { findPublishedLocation } from './activity-ai-geo-coordinates';
 import { CatalogueService } from '../catalogue/catalogue.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
@@ -211,7 +214,7 @@ function ensureContentSuggestions(draft: any, input: { activityName: string; cit
 }
 @Injectable()
 export class ActivityAiService {
-  constructor(private readonly config: ConfigService, private readonly catalogue: CatalogueService, private readonly prisma: PrismaService, @Inject('AI_PROVIDER') private readonly provider: AiProvider, private readonly researchService?: ActivityAiResearchService) {}
+  constructor(private readonly config: ConfigService, private readonly catalogue: CatalogueService, private readonly prisma: PrismaService, @Inject('AI_PROVIDER') private readonly provider: AiProvider, private readonly researchService?: ActivityAiResearchService, private readonly openAi?: OpenAiProvider) {}
   private enabled() { return this.config.get<string>('AI_ACTIVITY_ENABLED', 'false').toLowerCase() === 'true'; }
   private async geocodeBasicLocation(basic: Record<string, any>, context: { activityName?: string; city?: string; state?: string; country?: string } = {}) {
     if (basic.latitude !== undefined && basic.latitude !== null && basic.longitude !== undefined && basic.longitude !== null) return;
@@ -389,6 +392,17 @@ export class ActivityAiService {
       this.memoryUsage.set(limit.key, { day, count: count + 1 });
     }
   }
+  async locationCandidate(user: AuthUser, dto: ActivityAiLocationCandidateDto) {
+    requireTenant(user);
+    const query = dto.query.trim();
+    if (query.length < 3) throw new BadRequestException('Enter at least three characters to research a location.');
+    if (this.config.get<string>('AI_LOCATION_RESEARCH_ENABLED', 'true').toLowerCase() !== 'true'
+      || !this.openAi || !stripOuterQuotes(this.config.get<string>('OPENAI_API_KEY'))) return { candidate: null, lead: null };
+
+    await this.consume(user);
+    return findPublishedLocation(this.openAi, query);
+  }
+
   async rewrite(user: AuthUser, dto: ActivityAiRewriteDto) {
     const enabled = this.config.get<string>('AI_LISTING_REWRITE_ENABLED', String(this.enabled())).toLowerCase() === 'true';
     if (!enabled) throw new ServiceUnavailableException('AI activity editing is disabled by the administrator.');

@@ -10,11 +10,29 @@ import { requireTenant } from '../common/tenant';
 import { VendorOutletAccessService, OutletScope } from '../vendor-outlets/vendor-outlet-access.service';
 import { VENDOR_REPORT_TYPES, vendorReportTypesFor, canManageVendorReportSchedules } from '../common/vendor-report-permissions';
 import { csvCell } from '../common/csv';
+import { activityLocationKey, activityLocationParts, matchesActivityLocality } from '../common/activity-location-matching';
+import { validMeetingPin } from '../common/single-product-qc';
+import type { SaveActivityLocationDto } from './saved-activity-location.dto';
 
 type ReportFormat = 'CSV' | 'XLSX' | 'PDF';
 type ReportSnapshot = { id: string; name: string; type: string; format: ReportFormat; createdAt: string; status: 'READY'; rows: string[][] };
 type ReportExportRequest = { type: string; from?: string; to?: string; format?: string; outletId?: string };
 type LocationCandidate = { id: string; name: string; address: string; lat: number; lon: number; provider: string; providerPlaceId?: string; sourceUrl?: string };
+
+function verifiedPublicEntrance(details: unknown) {
+  if (!details || typeof details !== 'object' || !('publicEntrance' in details)) return;
+  const entrance = details.publicEntrance;
+  if (!entrance || typeof entrance !== 'object') return;
+  const { status, label, lat, lon, source, url } = entrance as Record<string, unknown>;
+  if (status !== 'verified_mapped_public_entrance' || typeof label !== 'string' || !label.trim() ||
+    typeof lat !== 'number' || typeof lon !== 'number' || !validMeetingPin(lat, lon) || typeof url !== 'string') return;
+  if (source !== 'OpenStreetMap' && source !== 'Wikidata') return;
+  const allowed = source === 'OpenStreetMap' ? /^https:\/\/www\.openstreetmap\.org\/node\/\d+$/ :
+    /^https:\/\/www\.wikidata\.org\/wiki\/Q\d+(?:#[\w$-]+)?$/;
+  if (!allowed.test(url)) return;
+  return { label, lat, lon, source, url };
+}
+
 const REPORT_TYPES = VENDOR_REPORT_TYPES;
 const VENDOR_NOTIFICATION_PREFERENCE_KEYS = ['bookingEmail', 'bookingWhatsapp', 'bookingSms', 'cancellationEmail', 'cancellationWhatsapp', 'cancellationSms', 'payoutEmail', 'payoutWhatsapp', 'payoutSms', 'documentExpiryEmail', 'documentExpiryWhatsapp', 'documentExpirySms', 'reviewEmail', 'reviewWhatsapp', 'reviewSms'] as const;
 
@@ -69,12 +87,12 @@ export class VendorToolsService {
     return this.prisma.activityCategory.findMany({ where: { active: true }, orderBy: { displayOrder: 'asc' }, include: { subcategories: { where: { active: true }, orderBy: { displayOrder: 'asc' } } } });
   }
 
-  async searchLocations(user: AuthUser, query: string): Promise<LocationCandidate[]> {
+  async searchLocations(user: AuthUser, query: string, openStreetMapOnly = false): Promise<LocationCandidate[]> {
     requireTenant(user);
     const q = String(query || '').trim();
     if (q.length < 3) throw new BadRequestException('Enter at least three characters to search for a location.');
     const key = process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY;
-    if (key) {
+    if (key && !openStreetMapOnly) {
       const response = await fetch(`https://maps.googleapis.com/maps/api/place/textsearch/json?query=${encodeURIComponent(q)}&key=${encodeURIComponent(key)}`);
       if (!response.ok) throw new ServiceUnavailableException('Google location search is unavailable.');
       const payload = await response.json() as { results?: Array<{ place_id: string; name: string; formatted_address: string; geometry?: { location?: { lat: number; lng: number } } }>; status?: string };
@@ -82,9 +100,57 @@ export class VendorToolsService {
       return (payload.results || []).flatMap((item) => item.geometry?.location ? [{ id: item.place_id, name: item.name, address: item.formatted_address, lat: item.geometry.location.lat, lon: item.geometry.location.lng, provider: 'GOOGLE_PLACES', providerPlaceId: item.place_id, sourceUrl: `https://www.google.com/maps/search/?api=1&query=Google&query_place_id=${encodeURIComponent(item.place_id)}` }] : []);
     }
     const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(q)}`, { headers: { 'User-Agent': 'VOYA-Vendor-Portal/1.0 location search' } });
-    if (!response.ok) throw new ServiceUnavailableException('Location search is unavailable. Configure GOOGLE_PLACES_API_KEY for production.');
+    if (!response.ok) throw new ServiceUnavailableException('OpenStreetMap location search is unavailable. Try again or set the pin on the map.');
     const payload = await response.json() as Array<{ place_id: number; display_name: string; lat: string; lon: string }>;
     return payload.flatMap((item) => { const lat = Number(item.lat); const lon = Number(item.lon); return Number.isFinite(lat) && Number.isFinite(lon) ? [{ id: String(item.place_id), name: item.display_name.split(',')[0], address: item.display_name, lat, lon, provider: 'OPENSTREETMAP_NOMINATIM', sourceUrl: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}` }] : []; });
+  }
+
+  async searchSavedActivityLocations(user: AuthUser, query?: string) {
+    const tenantId = requireTenant(user);
+    const [name, ...localities] = activityLocationParts(typeof query === 'string' ? query.slice(0, 500) : '');
+    if (!name || name.length < 3) return [];
+    const nameKey = activityLocationKey(name);
+    const fullKey = activityLocationKey([name, ...localities].join(' '));
+    const matches = await this.prisma.savedActivityLocation.findMany({
+      where: { tenantId, OR: [{ nameKey }, { nameKey: fullKey }, { addressKey: fullKey }] },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      select: { id: true, name: true, nameKey: true, address: true, addressKey: true, lat: true, lon: true },
+    });
+    const workspace = matches.filter(location => location.addressKey === fullKey || location.nameKey === fullKey ||
+      localities.every(locality => matchesActivityLocality(location, [locality]))).slice(0, 2)
+      .map(({ id, name, address, lat, lon }) => ({ id, name, address, lat, lon }));
+    const catalogue = await this.prisma.openActivityLocation.findMany({
+      where: { OR: [{ nameKey: { in: [nameKey, fullKey] } }, { addressKey: fullKey }, { aliasKeys: { hasSome: [nameKey, fullKey] } }] },
+      orderBy: [{ name: 'asc' }, { state: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, nameKey: true, aliasKeys: true, address: true, addressKey: true,
+        lat: true, lon: true, source: true, sourceUrl: true, license: true, licenseUrl: true, verificationDetails: true },
+    });
+    const exact = (location: typeof catalogue[number]) =>
+      location.addressKey === fullKey || location.nameKey === fullKey || location.nameKey === nameKey;
+    const references = catalogue.filter(location => location.addressKey === fullKey || location.nameKey === fullKey ||
+      location.aliasKeys.includes(fullKey) || localities.every(locality => matchesActivityLocality(location, [locality])))
+      .sort((a, b) => Number(exact(b)) - Number(exact(a)))
+      .slice(0, 5).map(({ nameKey: _nameKey, aliasKeys: _aliasKeys, addressKey: _addressKey, verificationDetails, ...result }) => {
+        const publicEntrance = verifiedPublicEntrance(verificationDetails);
+        return publicEntrance ? { ...result, publicEntrance } : result;
+      });
+    return workspace.length ? [...workspace, ...references.filter(result => 'publicEntrance' in result)].slice(0, 5) : references;
+  }
+
+  async saveActivityLocation(user: AuthUser, input: SaveActivityLocationDto) {
+    const tenantId = requireTenant(user);
+    const { lat, lon } = input;
+    const name = input.name.trim();
+    const address = input.address.trim();
+    const nameKey = activityLocationKey(name);
+    const addressKey = activityLocationKey(address);
+    if (!nameKey || !addressKey) throw new BadRequestException('Enter a venue name and address.');
+    return this.prisma.savedActivityLocation.upsert({
+      where: { tenantId_nameKey_lat_lon: { tenantId, nameKey, lat, lon } },
+      create: { tenantId, nameKey, name, addressKey, address, lat, lon },
+      update: { name, addressKey, address },
+      select: { id: true },
+    });
   }
 
   async saveLocation(user: AuthUser, input: Record<string, unknown>, outletId?: string) {
