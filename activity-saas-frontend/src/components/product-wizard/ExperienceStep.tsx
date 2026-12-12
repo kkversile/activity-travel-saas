@@ -34,9 +34,7 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
             context={field === 'description' || field === 'summary' ? {
               title: form.productName.length <= 80 ? form.productName : undefined,
               category: form.category.length <= 100 ? form.category : undefined,
-              destination: field === 'summary'
-                ? [form.cityName, form.stateName, form.countryName].filter(Boolean).join(', ').slice(0, 80)
-                : form.cityName.length <= 80 ? form.cityName : undefined,
+              destination: [form.cityName, form.stateName, form.countryName].filter(Boolean).join(', ').slice(0, 80),
               summary: field === 'description' && form.shortDescription.length <= 160 ? form.shortDescription : undefined,
             } : undefined}
             onApply={value => set(key, value)} />}

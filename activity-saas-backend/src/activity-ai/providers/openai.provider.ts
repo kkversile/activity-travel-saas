@@ -29,7 +29,7 @@ function readWebResult(parts: OutputPart[]) {
       if (characters.slice(start, end).join('').includes(url)) characters.splice(start, end - start);
     }
     return characters.join('');
-  }).join('').trim();
+  }).join('').replace(/[ \t]+(?=\r?\n)/g, '').trim();
   return { text, sources: [...sources.values()].reverse().slice(0, 3) };
 }
 

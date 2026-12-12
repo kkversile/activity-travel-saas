@@ -169,7 +169,7 @@ describe('ActivityAiService', () => {
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
     await expect(service.generate(vendor, { activityName: 'Tea walk' })).rejects.toThrow('creation is disabled');
-    for (const field of ['title', 'description', 'highlights', 'inclusion', 'exclusion'] as const) {
+    for (const field of ['title', 'highlights', 'inclusion', 'exclusion'] as const) {
       const text = 'tea garden walk Munnar';
       const input = ['highlights', 'inclusion', 'exclusion'].includes(field) ? { items: [text] } : { text };
       await expect(service.rewrite(vendor, { field, text })).resolves.toEqual({ text: 'Munnar tea garden walk' });
@@ -178,7 +178,7 @@ describe('ActivityAiService', () => {
         user: JSON.stringify({ task: 'rewrite-listing-field', field, ...input }),
       }));
     }
-    expect(provider.generate).toHaveBeenCalledTimes(5);
+    expect(provider.generate).toHaveBeenCalledTimes(4);
     values.AI_LISTING_REWRITE_ENABLED = 'false';
     values.AI_ACTIVITY_ENABLED = 'true';
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).rejects.toThrow('editing is disabled');
@@ -236,22 +236,24 @@ describe('ActivityAiService', () => {
     expect(provider.generate).toHaveBeenCalledTimes(2);
   });
 
-  it('uses vendor listing context to expand a rough description', async () => {
+  it('uses listing context to research a full description, preserving vendor details and sources', async () => {
     const enabled = new Set(['AI_LISTING_REWRITE_ENABLED']);
     const config = { get: jest.fn((key: string) => String(enabled.has(key))) };
-    const rewritten = 'Spend a full day on the tour, with food included as part of the experience. The day also includes an evening show.';
-    const provider = { generate: jest.fn().mockResolvedValue({ content: { text: rewritten } }) };
+    const rewritten = 'Spend a full day at Ramoji Film City, with food and an evening show included.\n\nThe Hyderabad film studio complex is known for its purpose-built movie sets.';
+    const webSources = [{ title: 'Ramoji Film City Studio Tour', url: 'https://www.ramojifilmcity.com/studio-tour/' }];
+    const provider = { generate: jest.fn().mockResolvedValueOnce({ content: { text: rewritten }, webSources })
+      .mockResolvedValueOnce({ content: { text: rewritten } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const text = 'full day tour with food and evening show';
-    await expect(service.rewrite(vendor, {
-      field: 'description', text, context: { title: ' Day Tour ', category: ' ', summary: 'An evening show is included.' },
-    })).resolves.toEqual({ text: rewritten });
+    const input = { field: 'description', text, context: { title: ' Ramoji Film City Day Tour ', category: ' ', destination: 'Hyderabad, India', summary: 'An evening show is included.' } } as const;
+    await expect(service.rewrite(vendor, input)).resolves.toEqual({ text: rewritten, sources: webSources });
     expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
-      system: expect.stringMatching(/short fragment[\s\S]*food and evening show[\s\S]*The description is the primary source/),
-      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'description', text, context: { title: 'Day Tour', summary: 'An evening show is included.' } }),
-      allowWebSearch: false,
+      system: expect.stringMatching(/First search the web[\s\S]*Keep supplied inclusions, exclusions, conditions and itinerary order/),
+      user: JSON.stringify({ task: 'research-listing-description', text, context: { title: 'Ramoji Film City Day Tour', destination: 'Hyderabad, India', summary: 'An evening show is included.' } }),
+      requireWebSearch: true,
     }));
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified full description');
   });
 
   it('returns one line per item from a structured list suggestion', async () => {
