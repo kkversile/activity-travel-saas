@@ -240,7 +240,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const onError = useCallback((message: string) => { setError(`Not saved — ${errorMessage(message)}`); setNotice(''); }, []);
   const onRevisionChange = <K extends keyof RevisionForm>(key: K, value: RevisionForm[K]) => {
     if (key === 'durationValue' || key === 'durationUnit') setDurationErrors({});
-    setForm(old => ({ ...old, [key]: value, ...((key === 'lat' || key === 'lon' || key === 'cityName') && old[key] !== value ? { meetingPinConfirmed: false } : {}) }));
+    setForm(old => ({ ...old, [key]: value, ...((key === 'lat' || key === 'lon') && old[key] !== value ? { meetingPinConfirmed: false } : {}) }));
     setDirty(true);
     setNotice('');
   };

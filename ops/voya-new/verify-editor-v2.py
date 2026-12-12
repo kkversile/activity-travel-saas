@@ -138,6 +138,7 @@ with sync_playwright() as playwright:
             expect(field("Product title")).to_have_value(title)
         field("Category").select_option(label="Adventure" if timed else "Attractions & landmarks")
         page.get_by_role("button", name="Trekking & hiking" if timed else "Museums & galleries", exact=True).click()
+        next_step()
         for name, value in [("Country", "India"), ("State / region", "Kerala"), ("Destination city", "Munnar")]:
             field(name).fill(value)
             page.get_by_role("option", name=value, exact=True).click()

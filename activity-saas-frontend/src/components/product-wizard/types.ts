@@ -135,7 +135,7 @@ export type WizardSnapshot = {
 
 export type VendorAgreement = { model: 'NET_RATE' | 'COMMISSIONABLE'; commissionPercent: number | null };
 
-export type MeetingPointPin = Pick<RevisionForm, 'address' | 'lat' | 'lon'>;
+export type MeetingPointPin = Pick<RevisionForm, 'address' | 'lat' | 'lon'> & Partial<Pick<RevisionForm, 'countryName' | 'stateName' | 'cityName'>>;
 
 export type WizardStepProps = {
   editorV2?: boolean;

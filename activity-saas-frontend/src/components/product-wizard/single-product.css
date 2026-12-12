@@ -219,10 +219,13 @@
   letter-spacing: -.015em;
 }
 
-@media (max-width: 760px) {
-  .product-location-layout.activity-location-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.activity-location-layout {
+  display: grid;
+  gap: 10px;
+}
+
+.activity-pin-coordinates {
+  margin-top: 10px;
 }
 
 .activity-location-candidate {

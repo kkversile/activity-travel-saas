@@ -127,16 +127,16 @@ export class VendorToolsService {
       where: { OR: [{ nameKey: { in: [nameKey, fullKey] } }, { addressKey: fullKey }, { aliasKeys: { hasSome: [nameKey, fullKey] } }] },
       orderBy: [{ name: 'asc' }, { state: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, nameKey: true, aliasKeys: true, address: true, addressKey: true,
-        lat: true, lon: true, source: true, sourceUrl: true, license: true, licenseUrl: true, verificationDetails: true },
+        lat: true, lon: true, locality: true, source: true, sourceUrl: true, license: true, licenseUrl: true, verificationDetails: true },
     });
     const exact = (location: typeof catalogue[number]) =>
       location.addressKey === fullKey || location.nameKey === fullKey || location.nameKey === nameKey;
     const references = catalogue.filter(location => location.addressKey === fullKey || location.nameKey === fullKey ||
       location.aliasKeys.includes(fullKey) || localities.every(locality => matchesActivityLocality(location, [locality])))
       .sort((a, b) => Number(exact(b)) - Number(exact(a)))
-      .slice(0, 5).map(({ nameKey: _nameKey, aliasKeys: _aliasKeys, addressKey: _addressKey, verificationDetails, ...result }) => {
+      .slice(0, 5).map(({ nameKey: _nameKey, aliasKeys: _aliasKeys, addressKey: _addressKey, locality, verificationDetails, ...result }) => {
         const publicEntrance = verifiedPublicEntrance(verificationDetails);
-        return publicEntrance ? { ...result, publicEntrance } : result;
+        return { ...result, ...(locality ? { locality } : {}), ...(publicEntrance ? { publicEntrance } : {}) };
       });
     return workspace.length ? [...workspace, ...references.filter(result => 'publicEntrance' in result)].slice(0, 5) : references;
   }
