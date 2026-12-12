@@ -111,12 +111,16 @@ export class VendorToolsService {
     if (!name || name.length < 3) return [];
     const nameKey = activityLocationKey(name);
     const fullKey = activityLocationKey([name, ...localities].join(' '));
+    const aliasMatch = { key: { in: [...new Set([nameKey, fullKey])] } };
     const matches = await this.prisma.savedActivityLocation.findMany({
-      where: { tenantId, OR: [{ nameKey }, { nameKey: fullKey }, { addressKey: fullKey }] },
+      where: { tenantId, OR: [{ nameKey }, { nameKey: fullKey }, { addressKey: fullKey }, { aliases: { some: aliasMatch } }] },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
-      select: { id: true, name: true, nameKey: true, address: true, addressKey: true, lat: true, lon: true },
+      select: { id: true, name: true, nameKey: true, address: true, addressKey: true, lat: true, lon: true,
+        aliases: { where: aliasMatch, select: { key: true } },
+      },
     });
     const workspace = matches.filter(location => location.addressKey === fullKey || location.nameKey === fullKey ||
+      location.aliases.some(alias => alias.key === fullKey) ||
       localities.every(locality => matchesActivityLocality(location, [locality]))).slice(0, 2)
       .map(({ id, name, address, lat, lon }) => ({ id, name, address, lat, lon }));
     const catalogue = await this.prisma.openActivityLocation.findMany({
@@ -145,11 +149,25 @@ export class VendorToolsService {
     const nameKey = activityLocationKey(name);
     const addressKey = activityLocationKey(address);
     if (!nameKey || !addressKey) throw new BadRequestException('Enter a venue name and address.');
-    return this.prisma.savedActivityLocation.upsert({
+    const searchName = input.searchName?.trim() ?? '';
+    const aliasKey = activityLocationKey(searchName);
+    const pin = {
       where: { tenantId_nameKey_lat_lon: { tenantId, nameKey, lat, lon } },
       create: { tenantId, nameKey, name, addressKey, address, lat, lon },
       update: { name, addressKey, address },
       select: { id: true },
+    } as const;
+    if (aliasKey.length < 3 || aliasKey === nameKey || aliasKey === addressKey) {
+      return this.prisma.savedActivityLocation.upsert(pin);
+    }
+    return this.prisma.$transaction(async tx => {
+      const location = await tx.savedActivityLocation.upsert(pin);
+      await tx.savedActivityLocationAlias.upsert({
+        where: { locationId_key: { locationId: location.id, key: aliasKey } },
+        create: { locationId: location.id, name: searchName, key: aliasKey },
+        update: { name: searchName },
+      });
+      return location;
     });
   }
 

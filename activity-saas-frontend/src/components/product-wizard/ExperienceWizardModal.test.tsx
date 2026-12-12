@@ -249,13 +249,17 @@ describe('activity location', () => {
   it('selects, confirms and saves the exact Ripple Adventures result in one click', async () => {
     const venue = { id: 'ripple', name: 'Ripple Adventures - Zipline In Munnar',
       address: 'Ellakkal, Devikulam, Idukki, Kerala, 685566, India', lat: 9.9797944, lon: 77.06135 };
+    const searchName = 'Ripple Adventures - Munnar Zipline Experience';
     const draft = { ...revision('ripple-draft', 'DRAFT'), productName: 'Munnar Activity', type: 'ACTIVITY',
       subType: 'ATTRACTION', meetingModel: 'FIXED_MEETING_POINT', sourcePayload: { editorVersion: 2, singleProductSpec: true } } as ProductRevision;
     const product: Product = { id: 'ripple-product', tenantId: 'vendor', productCode: 'PRD-RIPPLE',
       currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {
       if (path === '/products/ripple-product') return product as never;
-      if (path.startsWith('/vendor/locations/saved?')) return [venue] as never;
+      if (path === '/activity-ai/location-candidate') return { candidate: { ...venue,
+        source: { title: 'Ripple Adventures', url: 'https://example.org/ripple' },
+      }, lead: null } as never;
+      if (path.startsWith('/vendor/locations/saved?') || path.startsWith('/vendor/locations/search?')) return [] as never;
       if (path.endsWith('/activity-categories') || path.endsWith('/booking-questions')) return [] as never;
       if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
       if (path === '/product-entry/reference') return { destinations: [] } as never;
@@ -263,15 +267,18 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: venue.name } });
+    fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: searchName } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    const venueCard = within(await screen.findByRole('region', { name: venue.name }));
+    const venueCard = within(await screen.findByRole('region', { name: 'Suggested activity pin' }));
     fireEvent.click(venueCard.getByRole('button', { name: 'Use as meeting point' }));
 
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Meeting point confirmed' })).toBeDisabled();
     const saved = request.mock.calls.filter(([path]) => path === '/product-revisions/ripple-draft');
     expect(saved).toHaveLength(1);
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/locations/saved', {
+      method: 'POST', body: JSON.stringify({ name: venue.name, address: venue.address, lat: venue.lat, lon: venue.lon, searchName }),
+    }));
     expect(JSON.parse(String(saved[0][1]?.body))).toMatchObject({
       address: venue.address, lat: venue.lat, lon: venue.lon, sourcePayload: { meetingPinConfirmed: true },
     });
@@ -281,6 +288,7 @@ describe('activity location', () => {
     const venue = { id: 'charminar', name: 'Charminar', address: 'Hyderabad, Telangana, India', lat: 17.3616, lon: 78.4747,
       source: 'OpenStreetMap', publicEntrance: { label: 'Main public entrance', lat: 17.3618, lon: 78.47475,
         source: 'OpenStreetMap', url: 'https://www.openstreetmap.org/node/5554308056' } };
+    const searchName = 'Charminar - Historic Monument';
     const draft = { ...revision('meeting-pin-draft', 'DRAFT'), productName: 'Charminar tour',
       type: 'ACTIVITY', subType: 'ATTRACTION' } as ProductRevision;
     const product: Product = { id: 'meeting-pin-product', tenantId: 'vendor', productCode: 'PRD-PIN',
@@ -295,7 +303,7 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: venue.name } });
+    fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: searchName } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     const result = within(await screen.findByRole('region', { name: 'Charminar' }));
     expect(result.getByText('Verified public entrance available')).toBeInTheDocument();
@@ -313,10 +321,14 @@ describe('activity location', () => {
     fireEvent.click(map, { clientX: 36, clientY: 28 });
     expect(latitude).not.toHaveValue(venue.publicEntrance.lat);
     expect(request.mock.calls.some(([path]) => path === '/product-revisions/meeting-pin-draft')).toBe(false);
+    expect(request.mock.calls.some(([path]) => path === '/vendor/locations/saved')).toBe(false);
     const location = within(screen.getByRole('region', { name: 'Activity location' }));
     fireEvent.click(location.getByRole('button', { name: 'Use as meeting point' }));
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Meeting point confirmed' })).toBeDisabled();
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/locations/saved', {
+      method: 'POST', body: JSON.stringify({ name: venue.name, address: venue.address, lat: Number(latitude.value), lon: Number(longitude.value), searchName }),
+    }));
     const saved = request.mock.calls.find(([path]) => path === '/product-revisions/meeting-pin-draft');
     expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({
       address: venue.address, lat: Number(latitude.value), lon: Number(longitude.value), sourcePayload: { meetingPinConfirmed: true },
