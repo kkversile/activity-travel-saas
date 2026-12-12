@@ -22,7 +22,8 @@ type Version = {
 };
 type Schedule = {
   id: string; effectiveFrom: string; effectiveTo?: string; status?: string; operatingModel: string; operatingDays: string[];
-  defaultCapacity?: number; slotTemplates?: Slot[];
+  version?: number; defaultCapacity?: number; slotTemplates?: Slot[];
+  exceptions?: { serviceDate: string; reason: string }[];
   sourcePayload?: { operatingStart?: string; operatingEnd?: string };
 };
 export type Offer = { id: string; editable: boolean; versions?: Version[]; schedules?: Schedule[] };
@@ -58,7 +59,10 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [slots, setSlots] = useState<Slot[]>(schedule?.slotTemplates?.map(slot => ({
     ...slot, endTime: slot.endTime || clock(Math.min(1439, minutes(slot.startTime) + (variant.durationMinutes || 60))),
   })) || []);
-  const initialBlackouts = Object.fromEntries((source?.availabilityBlackouts || []).map(date => [date, source?.availabilityBlackoutReasons?.[date] || 'Unavailable']));
+  const initialBlackouts = Object.fromEntries(schedule?.exceptions
+    ?.filter(row => dateOnly(row.serviceDate) >= from && dateOnly(row.serviceDate) <= to)
+    .map(row => [dateOnly(row.serviceDate), row.reason])
+    ?? (source?.availabilityBlackouts || []).map(date => [date, source?.availabilityBlackoutReasons?.[date] || 'Unavailable']));
   const [blackouts, setBlackouts] = useState<Record<string, string>>(initialBlackouts);
   const [blackoutStart, setBlackoutStart] = useState('');
   const [blackoutEnd, setBlackoutEnd] = useState('');
@@ -80,6 +84,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [conflict, setConflict] = useState<{ planId: string; date: string }>();
   const [dirty, setDirty] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [blackoutsDirty, setBlackoutsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const net = agreement?.model === 'NET_RATE';
   const ticketKeys = (variant.ticketTypes || []).map(ticket => ticket.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')).filter(key =>
@@ -94,6 +99,12 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   function changeSchedule<T>(setter: (value: T) => void, value: T) {
     setScheduleDirty(true);
     change(setter, value);
+  }
+  function changeBlackouts(dates: Record<string, string>) {
+    setBlackouts(dates);
+    setBlackoutsDirty(true);
+    setConflict(undefined);
+    onPricingDirty?.();
   }
   function changeBasis(value: string) {
     if (!schedule && primaryUnit && (basis === 'PER_PERSON' || value === 'PER_PERSON')) {
@@ -119,34 +130,41 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     for (let day = new Date(blackoutStart + 'T00:00:00Z'); day.toISOString().slice(0, 10) <= last; day.setUTCDate(day.getUTCDate() + 1)) {
       dates[day.toISOString().slice(0, 10)] = blackoutReason.trim();
     }
-    changeSchedule(setBlackouts, dates);
+    changeBlackouts(dates);
     setBlackoutStart(''); setBlackoutEnd(''); setBlackoutReason('');
   }
   async function save() {
-    if (!snapshot.product || saving || !agreement?.model) return false;
-    if (!dirty && version && !guestLimitsChanged) return true;
+    const patchBlackouts = blackoutsDirty && !scheduleDirty && schedule?.status === 'ACTIVE' && schedule.version != null && Boolean(version);
+    const blackoutsOnly = patchBlackouts && !dirty && !guestLimitsChanged;
+    const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
+    if (!snapshot.product || saving || (!blackoutsOnly && !agreement?.model)) return false;
+    if (!dirty && !blackoutsDirty && version && !guestLimitsChanged) return true;
+    if (blackoutsDirty && !Object.keys(blackouts).every(date => date >= from && date <= to)) {
+      onError('Blackout dates must fall inside the selling period.');
+      return false;
+    }
     if (!from || !to || to < from || to > sellingAnniversary(from) || !start || !end || start >= end || !days.length || !/^\d+$/.test(capacity)) {
       onError('Set a selling period of up to one year, operating hours, weekdays, and a whole-number capacity.');
       return false;
     }
-    if (timed && (!slots.length || slots.some(slot => !slot.startTime || !slot.endTime || slot.startTime < start || slot.endTime > end || slot.endTime <= slot.startTime) ||
+    if (!blackoutsOnly && timed && (!slots.length || slots.some(slot => !slot.startTime || !slot.endTime || slot.startTime < start || slot.endTime > end || slot.endTime <= slot.startTime) ||
       new Set(slots.map(slot => slot.startTime)).size !== slots.length)) {
       onError('Add distinct slots with start and end times inside operating hours.');
       return false;
     }
-    if (keys.some(key => !money.test(amounts[key] || '') || (net && !money.test(mrps[key] || '')) ||
+    if (!blackoutsOnly && keys.some(key => !money.test(amounts[key] || '') || (net && !money.test(mrps[key] || '')) ||
         (different && basis === 'PER_PERSON' && (!money.test(visitorPrices[key]?.foreign || '') || !money.test(visitorPrices[key]?.saarc || ''))))) {
       onError('Enter a valid amount for every ticket, including the selected visitor bands and MRP when required.');
       return false;
     }
-    if (keys.some(key => (net || mrps[key]) && (!money.test(mrps[key]) || Number(mrps[key]) <= 0 ||
+    if (!blackoutsOnly && keys.some(key => (net || mrps[key]) && (!money.test(mrps[key]) || Number(mrps[key]) <= 0 ||
       Number(mrps[key]) < Math.max(Number(amounts[key]), Number(different && key !== 'GROUP' ? visitorPrices[key]?.foreign || 0 : 0), Number(different && key !== 'GROUP' ? visitorPrices[key]?.saarc || 0 : 0))))) {
       onError(net ? 'MRP must be at least the highest net rate for each ticket.' : 'Selling price cannot exceed the ticket MRP, including visitor prices.');
       return false;
     }
     const commissionBoost = !net && boost !== '' ? { percent: Number(boost),
       ...(boostPeriod === 'DATES' ? { from: boostFrom, to: boostTo, weekdays: boostDays } : {}) } : null;
-    if (commissionBoost && (!Number.isFinite(commissionBoost.percent) || commissionBoost.percent <= Number(agreement.commissionPercent) || commissionBoost.percent > 40 ||
+    if (!blackoutsOnly && commissionBoost && (!Number.isFinite(commissionBoost.percent) || commissionBoost.percent <= Number(agreement?.commissionPercent) || commissionBoost.percent > 40 ||
       (boostPeriod === 'DATES' && (!boostFrom || !boostTo || boostTo < boostFrom || !boostDays.length)))) {
       onError('The offered percentage must exceed your agreement and be at most 40%. Complete the date range and weekdays if selected.');
       return false;
@@ -158,21 +176,24 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     onPricingBusyChange?.(true);
     let saved = false;
     try {
-      if (snapshot.revision?.status === 'DRAFT' && !await onSaveDraft()) return false;
+      if (!blackoutsOnly && snapshot.revision?.status === 'DRAFT' && !await onSaveDraft()) return false;
       await api.request(`/products/${snapshot.product.id}/prices-availability/apply`, {
         method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ hasDifferentialVisitorPricing: different && basis === 'PER_PERSON', options: [{
+        body: JSON.stringify({ ...(!blackoutsOnly ? { hasDifferentialVisitorPricing: different && basis === 'PER_PERSON' } : {}), options: [{
           variantId: variant.id, ...(offer && version ? { ratePlanId: offer.id, expectedVersion: version.versionNumber, updateMode: 'PATCH' } : {}),
-          agreementPricing: true, editorV2: true, commissionBoost, pricingUnit, ...priceFields,
+          editorV2: true, effectiveFrom: from, effectiveTo: exclusiveEnd,
+          ...(patchBlackouts ? { blackoutScheduleId: schedule.id, expectedBlackoutScheduleVersion: schedule.version } : {}),
+          ...(writeSchedule || blackoutsDirty ? { availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts } : {}),
+          ...(!blackoutsOnly ? { agreementPricing: true, commissionBoost, pricingUnit, ...priceFields,
           ticketMrp: Object.fromEntries(keys.filter(key => net || mrps[key]).map(key => [key, mrps[key]])),
           ...(different && basis === 'PER_PERSON' ? { visitorPrices: keys.map(travellerType => ({
             travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
           })) } : {}),
           ...(!version ? { refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset) } : {}),
           bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: vendorConfirmationMinutes }),
-          effectiveFrom: from, effectiveTo: exclusiveEnd, availabilityBookingType: timed ? 'SLOT' : 'DATE',
-          availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts,
-          ...(!schedule || scheduleDirty ? { availability: {
+          availabilityBookingType: timed ? 'SLOT' : 'DATE',
+          } : {}),
+          ...(writeSchedule ? { availability: {
             operatingModel: timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
             operatingStart: start, operatingEnd: end, effectiveFrom: from, effectiveTo: exclusiveEnd, operatingDays: days,
             defaultCapacity: Number(capacity), updateCapacity: true,
@@ -182,7 +203,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
           } } : {}),
         }] }),
       });
-      setDirty(false); setScheduleDirty(false);
+      setDirty(false); setScheduleDirty(false); setBlackoutsDirty(false);
       saved = true;
       await reloadOffers();
       onPricingSaved?.();
@@ -197,7 +218,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     finally { setSaving(false); onPricingBusyChange?.(false, saved); }
   }
   useEffect(() => {
-    onRegisterPricingSave?.(dirty || !version || guestLimitsChanged ? save : null);
+    onRegisterPricingSave?.(dirty || blackoutsDirty || !version || guestLimitsChanged ? save : null);
     return () => onRegisterPricingSave?.(null);
   });
   const disabled = Boolean(locked || saving);
@@ -277,7 +298,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       <Field label="Blackout ends"><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
       <Field label="Blackout reason"><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
       <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
-    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeSchedule(setBlackouts, Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}</details>
+    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}</details>
     {conflict && onReviewCalendarConflict && <button type="button" className="btn" onClick={() => onReviewCalendarConflict(conflict)}>Discard rate edits and review calendar</button>}
     <button type="button" className="btn primary" onClick={() => void save()}>{saving ? 'Saving…' : 'Save rate and schedule'}</button>
   </fieldset>;
@@ -300,6 +321,6 @@ export default function VendorRatePlanV2(props: WizardStepProps) {
   const offer = options.find(option => option.variantId === selected.id)?.ratePlans.find(plan => plan.editable);
   return <div className="experience-step-stack">
     {snapshot.variants.length > 1 && <Field label="Configure rate plan"><select value={selected.id} onChange={event => setSelectedId(event.target.value)}>{snapshot.variants.map(variant => <option key={variant.id} value={variant.id}>{variant.name}</option>)}</select></Field>}
-    <RatePlanForm key={selected.id + ':' + (offer?.versions?.[0]?.versionNumber || 0)} {...props} variant={selected} offer={offer} reloadOffers={reloadOffers} />
+    <RatePlanForm key={selected.id + ':' + (offer?.versions?.[0]?.versionNumber || 0) + ':' + (offer?.schedules?.[0]?.version || 0)} {...props} variant={selected} offer={offer} reloadOffers={reloadOffers} />
   </div>;
 }

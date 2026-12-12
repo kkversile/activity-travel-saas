@@ -80,7 +80,7 @@ export class RatePlanCalendarService {
         orderBy: { versionNumber: 'desc' }, select: { effectiveFrom: true, effectiveTo: true, pricingUnit: true, supplierBaseAmount: true,
           travellerPrices: { select: { travellerType: true, amount: true } } } }),
     ]);
-    return { timezone: schedule.timezone, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo,
+    return { timezone: schedule.timezone, capacityUnit: schedule.capacityUnit, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo,
       scheduleVersion: schedule.version, canEditSellingPeriod, sessions, stock, prices, versions };
   }
 

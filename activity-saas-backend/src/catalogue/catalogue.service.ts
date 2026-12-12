@@ -236,23 +236,26 @@ const readImageDimensions = (
   }
   if (
     mimeType === "image/webp" &&
-    buffer.length >= 30 &&
-    buffer.subarray(0, 4).toString() === "RIFF"
+    buffer.length >= 20 &&
+    buffer.subarray(0, 4).toString() === "RIFF" &&
+    buffer.subarray(8, 12).toString() === "WEBP"
   ) {
     const chunk = buffer.subarray(12, 16).toString();
+    const chunkSize = buffer.readUInt32LE(16);
+    if (chunkSize > buffer.length - 20) return null;
+    if (chunk === "VP8 " && chunkSize >= 10 &&
+        (buffer[20] & 1) === 0 && buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+    }
     if (chunk === "VP8X" && buffer.length >= 30) {
       const width = 1 + buffer[24] + (buffer[25] << 8) + (buffer[26] << 16);
       const height = 1 + buffer[27] + (buffer[28] << 8) + (buffer[29] << 16);
       return { width, height };
     }
-    if (chunk === "VP8L" && buffer.length >= 25) {
-      const width = 1 + buffer[21] + ((buffer[22] & 0x3f) << 8);
-      const height =
-        1 +
-        ((buffer[22] >> 6) & 0x03) +
-        (buffer[23] << 2) +
-        ((buffer[24] & 0xf0) << 6);
-      return { width, height };
+    if (chunk === "VP8L" && chunkSize >= 5 && buffer[20] === 0x2f) {
+      const header = buffer.readUInt32LE(21);
+      if ((header >>> 29) !== 0) return null;
+      return { width: 1 + (header & 0x3fff), height: 1 + ((header >>> 14) & 0x3fff) };
     }
   }
   return null;
@@ -5130,6 +5133,8 @@ export class CatalogueService {
               include: {
                 scheduleTemplate: {
                   include: {
+                    exceptions: { where: { slotTemplateId: null, type: 'BLACKOUT', archivedAt: null },
+                      orderBy: { serviceDate: 'asc' }, select: { serviceDate: true, reason: true } },
                     slotTemplates: {
                       where: { archivedAt: null },
                       orderBy: { rank: "asc" },
@@ -5213,6 +5218,68 @@ export class CatalogueService {
         })(),
       })),
     };
+  }
+
+  private async saveActivityBlackouts(
+    tx: Prisma.TransactionClient, user: AuthUser, tenantId: string, option: ActivityPriceOptionDto,
+  ) {
+    const scheduleId = option.blackoutScheduleId!;
+    if (!option.editorV2 || !option.ratePlanId || option.availability || !Array.isArray(option.availabilityBlackouts) ||
+        option.expectedBlackoutScheduleVersion == null)
+      throw new BadRequestException('Reload the rate plan before changing its blackout dates.');
+    if (!this.materializer) throw new ConflictException('Schedule updates are unavailable.');
+    await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
+    const mapping = await tx.ratePlanSchedule.findFirst({
+      where: { ratePlanId: option.ratePlanId, scheduleTemplateId: scheduleId, active: true,
+        ratePlan: { variantId: option.variantId }, scheduleTemplate: { variantId: option.variantId, status: 'ACTIVE', archivedAt: null } },
+      include: { scheduleTemplate: true },
+    });
+    if (!mapping) throw new ConflictException('The schedule is no longer active for this rate plan.');
+    const schedule = mapping.scheduleTemplate;
+    if (schedule.version !== option.expectedBlackoutScheduleVersion)
+      throw new ConflictException('The schedule changed. Reload the rate plan before changing its blackouts.');
+
+    const end = schedule.effectiveTo ?? dateOnly(option.effectiveTo!);
+    const existing = await tx.scheduleException.findMany({ where: {
+      scheduleTemplateId: scheduleId, slotTemplateId: null, archivedAt: null,
+      serviceDate: { gte: schedule.effectiveFrom, lt: end },
+    } });
+    const byDate = new Map(existing.map(row => [row.serviceDate.toISOString().slice(0, 10), row]));
+    const requested = new Map<string, string>();
+    for (const value of option.availabilityBlackouts) {
+      const day = value.slice(0, 10);
+      const date = dateOnly(day);
+      const reason = option.availabilityBlackoutReasons?.[day];
+      if (!Number.isFinite(+date) || date < schedule.effectiveFrom || date >= end || typeof reason !== 'string' || !reason.trim())
+        throw new BadRequestException('Enter a reason for every blackout and keep the dates inside the selling period.');
+      if (byDate.get(day)?.type === 'CLOSED')
+        throw new ConflictException(`The schedule already has an all-day closure on ${day}.`);
+      requested.set(day, reason.trim().slice(0, 300));
+    }
+    const changed = new Set<string>();
+    for (const [day, row] of byDate) {
+      if (row.type !== 'BLACKOUT' || requested.has(day)) continue;
+      await tx.scheduleException.update({ where: { id: row.id }, data: { archivedAt: new Date() } });
+      changed.add(day);
+    }
+    for (const [day, reason] of requested) {
+      if (byDate.get(day)?.reason === reason) continue;
+      const exceptionKey = `${scheduleId}:${day}:ALL`;
+      await tx.scheduleException.upsert({ where: { exceptionKey },
+        update: { type: 'BLACKOUT', reason, archivedAt: null },
+        create: { exceptionKey, scheduleTemplateId: scheduleId, serviceDate: dateOnly(day), type: 'BLACKOUT', reason } });
+      changed.add(day);
+    }
+    if (!changed.size) return;
+    const dates = [...changed].sort();
+    await this.materializer.materializeInTransaction(tx, scheduleId, {
+      dateFrom: dates[0], dateTo: dates[dates.length - 1], expectedVersion: schedule.version,
+    });
+    await this.audit.write(tx, { actor: user, tenantId, action: 'ACTIVITY_BLACKOUTS_UPDATED',
+      entityType: 'ScheduleTemplate', entityId: scheduleId,
+      afterState: { dates: dates.map(date => ({ date, reason: requested.get(date) ?? null })) } });
+    await this.outbox.enqueue(tx, { tenantId, eventType: 'SCHEDULE_EXCEPTION_CHANGED', aggregateType: 'ScheduleTemplate',
+      aggregateId: scheduleId, payload: { dates } });
   }
 
   /**
@@ -5403,6 +5470,13 @@ export class CatalogueService {
                 channelMappings: { where: { OR: [{ status: 'ACTIVE' }, { enabled: true }] }, select: { status: true, enabled: true } } },
             });
             plan = explicitActivityPlan(candidates, option);
+            if (option.blackoutScheduleId && !option.pricingUnit) {
+              const current = plan.commercialVersions[0];
+              if (!current) throw new ConflictException('Save the rate plan before setting its blackouts.');
+              await this.saveActivityBlackouts(tx, user, tenantId, option);
+              result.push({ variantId: variant.id, ratePlanId: plan.id, commercialVersionId: current.id, scheduleId: option.blackoutScheduleId });
+              continue;
+            }
           } else {
           plan = await tx.ratePlan.findFirst({
             where: { variantId: variant.id, ratePlanCode: planCode },
@@ -5982,6 +6056,10 @@ export class CatalogueService {
             },
           });
           let scheduleId: string | undefined;
+          if (option.blackoutScheduleId) {
+            await this.saveActivityBlackouts(tx, user, tenantId, option);
+            scheduleId = option.blackoutScheduleId;
+          }
           const availability: any = option.availability;
           if (availability) {
             const scheduleCode =

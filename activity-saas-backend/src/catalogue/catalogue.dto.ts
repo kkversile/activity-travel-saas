@@ -400,6 +400,8 @@ export class ActivityPriceOptionDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(365) openDatedValidityDays?: number;
   @IsOptional() @IsArray() @IsDateString({}, { each: true }) availabilityBlackouts?: string[];
   @IsOptional() @IsObject() availabilityBlackoutReasons?: Record<string, string>;
+  @IsOptional() @IsString() blackoutScheduleId?: string;
+  @IsOptional() @IsInt() @Min(1) expectedBlackoutScheduleVersion?: number;
   /** Calendar status by ISO date, persisted with the version so the builder can restore Open/Low/Sold out/Blackout. */
   @IsOptional() @IsObject() availabilityStates?: Record<string, 'OPEN' | 'LOW' | 'SOLD_OUT' | 'BLACKOUT'>;
   @IsOptional() @ValidateNested() @Type(() => ActivityAvailabilityDto) availability?: ActivityAvailabilityDto;

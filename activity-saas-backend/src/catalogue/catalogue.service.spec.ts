@@ -138,4 +138,39 @@ describe('catalogue hierarchy and revision state machine', () => {
     expect(() => s.service.validateMediaFile(png(1500, 1000), 'IMAGE')).not.toThrow();
     expect(() => s.service.validateMediaFile(png(1499, 1000), 'IMAGE')).toThrow('1500');
   });
+
+  it('reads lossy WebP dimensions from a VP8 keyframe', () => {
+    const s = service();
+    const webp = (width: number, height: number) => {
+      const buffer = Buffer.alloc(30);
+      buffer.write('RIFF', 0);
+      buffer.writeUInt32LE(buffer.length - 8, 4);
+      buffer.write('WEBPVP8 ', 8);
+      buffer.writeUInt32LE(10, 16);
+      Buffer.from([0x9d, 0x01, 0x2a]).copy(buffer, 23);
+      buffer.writeUInt16LE(width | 0xc000, 26);
+      buffer.writeUInt16LE(height | 0x4000, 28);
+      return { buffer, size: buffer.length, originalname: 'activity.webp' };
+    };
+    expect(() => s.service.validateMediaFile(webp(1650, 1100), 'IMAGE', true)).not.toThrow();
+    expect(() => s.service.validateMediaFile(webp(320, 240), 'IMAGE', true)).toThrow('1500');
+    const invalid = webp(1650, 1100);
+    invalid.buffer[23] = 0;
+    expect(() => s.service.validateMediaFile(invalid, 'IMAGE', true)).toThrow('dimensions');
+  });
+
+  it('reads all 14 bits of a lossless WebP height', () => {
+    const s = service();
+    const buffer = Buffer.alloc(26);
+    buffer.write('RIFF', 0);
+    buffer.writeUInt32LE(buffer.length - 8, 4);
+    buffer.write('WEBPVP8L', 8);
+    buffer.writeUInt32LE(5, 16);
+    buffer[20] = 0x2f;
+    buffer.writeUInt32LE((1650 - 1) | ((1100 - 1) << 14) | (1 << 28), 21);
+    const file = { buffer, size: buffer.length, originalname: 'activity.webp' };
+    expect(() => s.service.validateMediaFile(file, 'IMAGE', true)).not.toThrow();
+    buffer.writeUInt32LE((1650 - 1) | ((999 - 1) << 14), 21);
+    expect(() => s.service.validateMediaFile(file, 'IMAGE', true)).toThrow('1650 × 999');
+  });
 });

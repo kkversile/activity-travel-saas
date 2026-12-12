@@ -1,5 +1,6 @@
 import { distantPickupFeePattern, pickupZoneError, type PickupPostalZones } from '../../../../activity-saas-backend/src/common/pickup-options';
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
+import { vendorGroupPricing } from '../../../../activity-saas-backend/src/common/vendor-group-pricing';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
 import { durationLabel, durationUnits } from "./duration";
 import { useEffect, useRef, useState } from 'react';
@@ -10,6 +11,14 @@ import { emptyVariantForm, splitList, toVariantForm } from './types';
 import { formatBookingCutoff, optionBookingDefaults } from './bookingDefaults';
 
 function bookingSummary(variant: ProductVariant) {
+  const plans = (variant.ratePlans ?? []).filter(plan => plan.status === 'ACTIVE');
+  const [plan] = plans;
+  if (plan && plans.length === 1) {
+    const group = vendorGroupPricing({ ...plan, variant });
+    if (group) return `Booking: ${group.minPax}–${group.maxPax} guests per ${group.perUnit ? 'unit' : 'group'} · cutoff ${formatBookingCutoff(plan.cutOffMinutes)}`;
+  } else if (plans.some(item => vendorGroupPricing({ ...item, variant }))) {
+    return 'Booking limits vary by rate plan. Review Rates for the applicable dates.';
+  }
   const limits = optionBookingDefaults(variant);
   if (Object.values(limits).some(value => value == null)) return 'Booking limits vary by rate plan. Review Rates for the applicable dates.';
   return `Booking: ${limits.minPax}–${limits.maxPax} travellers · cutoff ${formatBookingCutoff(Number(limits.cutOffMinutes))}`;

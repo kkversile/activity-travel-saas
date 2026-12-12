@@ -13,7 +13,7 @@ type Session = {
 type Version = { effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
   travellerPrices: { travellerType: string; amount: string }[] };
 type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[]; effectiveFrom?: string; effectiveTo?: string | null;
-  scheduleVersion?: number; canEditSellingPeriod?: boolean };
+  capacityUnit?: 'PERSON' | 'BOOKING' | 'UNIT'; scheduleVersion?: number; canEditSellingPeriod?: boolean };
 type Draft = { prices?: Record<string, string>; capacity?: string; open?: boolean };
 type Edit = { date: string; slot?: string; prices?: Record<string, string>; pricePatch?: Record<string, string | null>; capacity?: number | null; closed?: boolean };
 
@@ -22,14 +22,16 @@ const dateOnly = (value: string) => value.slice(0, 10);
 const inclusiveEnd = (value: string) => iso(new Date(Date.parse(dateOnly(value)) - 86400000));
 const dayName = (value: string) => new Intl.DateTimeFormat('en-IN', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(value + 'T00:00:00Z'));
 const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
-const ticketTitle = (key: string) => key[0] + key.slice(1).toLowerCase();
+const ticketTitle = (key: string, basis?: string) => key === 'GROUP'
+  ? basis === 'PER_UNIT' ? 'Unit' : basis ? 'Group' : 'Base'
+  : key[0] + key.slice(1).toLowerCase();
 const slotTitle = (row: Session) => row.sessionKey === 'DATE' ? 'Day' : [row.localStartTime, row.localEndTime].filter(Boolean).join('–') || row.sessionKey;
 const remaining = (row: Session) => {
   const stock = row.inventoryState;
   return row.status === 'OPEN' && stock ? Math.max(0, stock.totalCapacity - stock.heldCapacity - stock.confirmedCapacity - stock.blockedCapacity) : 0;
 };
 
-function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { path: string; defaults: Record<string, string>; locked: boolean; initialDate?: string; standalone?: boolean }) {
+function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standalone }: { path: string; defaults: Record<string, string>; pricingUnit?: string; locked: boolean; initialDate?: string; standalone?: boolean }) {
   const today = activityDate();
   const [month, setMonth] = useState(new Date((initialDate || today).slice(0, 7) + '-01T00:00:00Z'));
   const [calendar, setCalendar] = useState<Calendar>();
@@ -62,8 +64,15 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
   const stockRows = new Map((calendar?.stock ?? []).map(row => [dateOnly(row.serviceDate) + '|' + row.slotKey, row]));
   const changedDates = new Set([...priceRows.keys(), ...stockRows.keys()].map(key => key.split('|')[0]));
   const changes = [...new Set([...priceRows.keys(), ...stockRows.keys()])].sort();
+  const versionFor = (date: string) => calendar?.versions?.find(row => dateOnly(row.effectiveFrom) <= date && (!row.effectiveTo || date < dateOnly(row.effectiveTo)));
+  const basisFor = (date: string) => versionFor(date)?.pricingUnit ?? pricingUnit;
+  const firstBasis = basisFor(dates[0]);
+  const selectedBasis = dates.every(date => basisFor(date) === firstBasis) ? firstBasis : undefined;
+  const capacityName = calendar?.capacityUnit === 'UNIT' ? 'unit' : calendar?.capacityUnit === 'BOOKING' ? 'group' : 'spot';
+  const capacityLabel = capacityName[0].toUpperCase() + capacityName.slice(1) + 's';
+  const capacityText = (count: number) => `${count} ${capacityName}${count === 1 ? '' : 's'}`;
   const baseFor = (date: string) => {
-    const version = calendar?.versions?.find(row => dateOnly(row.effectiveFrom) <= date && (!row.effectiveTo || date < dateOnly(row.effectiveTo)));
+    const version = versionFor(date);
     if (!version) return defaults;
     return version.pricingUnit === 'PER_PERSON' ? Object.fromEntries(version.travellerPrices.map(item => [item.travellerType, item.amount]))
       : { GROUP: version.supplierBaseAmount ?? '' };
@@ -125,7 +134,7 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
   function apply() {
     if (Object.values(draft).some(row => row.capacity !== undefined && row.capacity !== '' && !/^\d+$/.test(row.capacity) ||
       Object.values(row.prices ?? {}).some(price => price !== '' && !/^\d{1,9}(\.\d{1,2})?$/.test(price)))) {
-      setError('Enter prices with up to two decimal places and a whole number of spots.'); return;
+      setError(`Enter prices with up to two decimal places and a whole number of ${capacityName}s.`); return;
     }
     const edits = dates.flatMap(date => slots.flatMap(({ sessionKey: slot }) => {
       const row = draft[slot];
@@ -181,7 +190,7 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
           const prices = open.map(row => pricesFor(date, row.sessionKey)[firstTicket]).filter(value => value != null && value !== '');
           const from = date >= today && prices.length ? Math.min(...prices.map(Number)) : null;
           const base = Number(baseFor(date)[firstTicket]);
-          const info = date < today ? 'Past' : open.length ? open.reduce((sum, row) => sum + remaining(row), 0) + ' spots' : rows.some(row => row.status === 'BLACKOUT') ? 'Blackout' : 'Closed';
+          const info = date < today ? 'Past' : open.length ? capacityText(open.reduce((sum, row) => sum + remaining(row), 0)) : rows.some(row => row.status === 'BLACKOUT') ? 'Blackout' : 'Closed';
           return <button type="button" className="vendor-calendar-day" data-date={date} aria-pressed={selected} aria-label={dayName(date) + ', ' + info}
             disabled={!rows.length || date < today || saving} key={date} onClick={() => selectDates(selected ? dates.filter(item => item !== date) : [...dates, date])}>
             <b>{index + 1}{changedDates.has(date) && <span className="vendor-calendar-changed" aria-label="Overrides"> •</span>}</b><small>{info}</small>
@@ -204,19 +213,19 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
             <button type="button" className="btn small" onClick={fillPrices}>Fill below</button>
           </div>
           <div className="table-wrap vendor-slot-table"><table>
-            <thead><tr><th scope="col">Slot</th>{ticketKeys.map(key => <th key={key} scope="col">{ticketTitle(key)} price</th>)}<th scope="col">Spots</th><th scope="col">Open</th></tr></thead>
+            <thead><tr><th scope="col">Slot</th>{ticketKeys.map(key => <th key={key} scope="col">{ticketTitle(key, selectedBasis)} price</th>)}<th scope="col">{capacityLabel}</th><th scope="col">Open</th></tr></thead>
             <tbody>{slots.map(slot => {
               const label = slotTitle(slot);
               const savedPrices = priceRows.get(dates[0] + '|' + slot.sessionKey)?.prices;
               const inherited = { ...baseFor(dates[0]), ...priceRows.get(dates[0] + '|*')?.prices };
               const row = draft[slot.sessionKey];
               const dayClosed = stockRows.get(dates[0] + '|*')?.closed;
-              return <tr key={slot.sessionKey}><th scope="row">{label}{dates.length === 1 && <small>{remaining(slot)} left{slot.status === 'BLACKOUT' ? ' · Blackout' : ''}</small>}</th>
-                {ticketKeys.map(ticket => <td key={ticket}><input inputMode="decimal" aria-label={ticketTitle(ticket) + ' price · ' + label}
+              return <tr key={slot.sessionKey}><th scope="row">{label}{dates.length === 1 && <small>{capacityText(remaining(slot))} left{slot.status === 'BLACKOUT' ? ' · Blackout' : ''}</small>}</th>
+                {ticketKeys.map(ticket => <td key={ticket}><input inputMode="decimal" aria-label={ticketTitle(ticket, selectedBasis) + ' price · ' + label}
                   value={row?.prices?.[ticket] ?? (dates.length === 1 ? savedPrices?.[ticket] ?? '' : '')}
                   placeholder={dates.length === 1 ? inherited[ticket] : 'Keep current'}
                   onChange={event => changeSlot(slot.sessionKey, { prices: { ...row?.prices, [ticket]: event.target.value } })} /></td>)}
-                <td><input type="number" min="0" aria-label={'Spots · ' + label} value={row?.capacity ?? (dates.length === 1 ? stockRows.get(dates[0] + '|' + slot.sessionKey)?.capacity ?? '' : '')}
+                <td><input type="number" min="0" aria-label={capacityLabel + ' · ' + label} value={row?.capacity ?? (dates.length === 1 ? stockRows.get(dates[0] + '|' + slot.sessionKey)?.capacity ?? '' : '')}
                   placeholder={dates.length === 1 ? String(slot.inventoryState?.totalCapacity ?? '') : 'Keep current'} onChange={event => changeSlot(slot.sessionKey, { capacity: event.target.value })} /></td>
                 <td>{dates.length === 1
                   ? <input type="checkbox" aria-label={'Open · ' + label} disabled={slot.status === 'BLACKOUT' || dayClosed} checked={row?.open ?? (slot.status === 'OPEN')} onChange={event => changeSlot(slot.sessionKey, { open: event.target.checked })} />
@@ -238,7 +247,7 @@ function CalendarGrid({ path, defaults, locked, initialDate, standalone }: { pat
           const [date, slot] = key.split('|');
           const stock = stockRows.get(key);
           const prices = priceRows.get(key)?.prices ?? {};
-          const summary = [...Object.entries(prices).map(([ticket, value]) => ticketTitle(ticket) + ' ' + rupees.format(Number(value))), ...(stock?.capacity != null ? [stock.capacity + ' spots'] : []), ...(stock?.closed ? ['Closed'] : [])];
+          const summary = [...Object.entries(prices).map(([ticket, value]) => ticketTitle(ticket, basisFor(date)) + ' ' + rupees.format(Number(value))), ...(stock?.capacity != null ? [capacityText(stock.capacity)] : []), ...(stock?.closed ? ['Closed'] : [])];
           const label = slot === '*' || slot === 'DATE' ? 'Day' : slot;
           return <tr key={key}><td>{dayName(date)}</td><td>{label}</td><td>{summary.join(' · ')}</td><td><button type="button" className="btn small" disabled={locked || saving} aria-label={'Reset ' + dayName(date) + ' · ' + label} onClick={() => reset([key])}>Reset</button></td></tr>;
         })}</tbody></table></div>
@@ -274,5 +283,5 @@ export default function VendorCalendarV2({ productId, locked, focus, standalone 
     </select></div> : <div className="product-tags" role="group" aria-label="Calendar rate plans">{plans.map(item =>
     <button key={item.id} type="button" className={'product-tag' + (item.id === plan.id ? ' selected' : '')} aria-pressed={item.id === plan.id}
       onClick={() => setOfferId(item.id)}>{item.name}</button>)}</div>}
-    <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} locked={locked} standalone={standalone} initialDate={focus?.planId === plan.id ? focus.date : undefined} /></>;
+    <CalendarGrid key={plan.id + schedule.id} path={`/products/${productId}/rate-plans/${plan.id}/calendar/${schedule.id}`} defaults={defaults} pricingUnit={version?.pricingUnit} locked={locked} standalone={standalone} initialDate={focus?.planId === plan.id ? focus.date : undefined} /></>;
 }

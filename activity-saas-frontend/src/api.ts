@@ -140,6 +140,8 @@ export type RatePlan = {
   ratePlanCode: string;
   name: string;
   status: string;
+  unitType?: string | null;
+  sourcePayload?: unknown;
   description?: string;
   validFrom: string;
   validTo: string;
