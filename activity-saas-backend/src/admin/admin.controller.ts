@@ -282,8 +282,10 @@ export class AdminController {
     @Query("action") action?: string,
     @Query("entityType") entityType?: string,
     @Query("limit") limit?: string,
+    @Query("people") people?: string,
+    @Query("q") search?: string,
   ) {
-    return this.service.auditLog({ action, entityType, limit });
+    return this.service.auditLog({ action, entityType, limit, people, search });
   }
   @Get("settings/appearance")
   @Permissions("platform.settings.manage")
