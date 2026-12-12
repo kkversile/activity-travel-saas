@@ -169,16 +169,16 @@ describe('ActivityAiService', () => {
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
     await expect(service.generate(vendor, { activityName: 'Tea walk' })).rejects.toThrow('creation is disabled');
-    for (const field of ['title', 'highlights', 'inclusion', 'exclusion'] as const) {
+    for (const field of ['title', 'exclusion'] as const) {
       const text = 'tea garden walk Munnar';
-      const input = ['highlights', 'inclusion', 'exclusion'].includes(field) ? { items: [text] } : { text };
+      const input = field === 'exclusion' ? { items: [text] } : { text };
       await expect(service.rewrite(vendor, { field, text })).resolves.toEqual({ text: 'Munnar tea garden walk' });
       expect(provider.generate).toHaveBeenLastCalledWith(expect.objectContaining({
         allowWebSearch: false,
         user: JSON.stringify({ task: 'rewrite-listing-field', field, ...input }),
       }));
     }
-    expect(provider.generate).toHaveBeenCalledTimes(4);
+    expect(provider.generate).toHaveBeenCalledTimes(2);
     values.AI_LISTING_REWRITE_ENABLED = 'false';
     values.AI_ACTIVITY_ENABLED = 'true';
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).rejects.toThrow('editing is disabled');
@@ -264,15 +264,52 @@ describe('ActivityAiService', () => {
       .mockResolvedValueOnce({ content: { text: ['Guided walk', 'Tea garden entry'] } })
       .mockResolvedValueOnce({ content: { text: ['Only one item'] } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
-    const original = { field: 'inclusion', text: 'Walk with guide\nTea garden entry', tone: 'luxury' } as const;
+    const original = { field: 'exclusion', text: 'Walk with guide\nTea garden entry', tone: 'luxury' } as const;
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
     await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Guided walk\nTea garden entry' });
     expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
-      system: expect.stringMatching(/booking covers[\s\S]*refined, understated[\s\S]*exactly 2 strings/),
-      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'inclusion', items: ['Walk with guide', 'Tea garden entry'] }),
+      system: expect.stringMatching(/booking does not cover[\s\S]*refined, understated[\s\S]*exactly 2 strings/),
+      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'exclusion', items: ['Walk with guide', 'Tea garden entry'] }),
     }));
     await expect(service.rewrite(vendor, original)).rejects.toThrow('usable suggestion');
+  });
+
+  it('researches three to six highlights from the product title without a tone or existing notes', async () => {
+    const config = { get: (key: string, fallback?: string) => ({ AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false' }[key] ?? fallback) };
+    const webSources = [{ title: 'Ramoji Film City FAQ', url: 'https://www.ramojifilmcity.com/faq' }];
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: '1. Purpose-built movie sets\n2. Themed gardens\n3. Film studio complex near Hyderabad' }, webSources })
+      .mockResolvedValueOnce({ content: { text: 'Purpose-built sets\nThemed gardens' }, webSources }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const input = { field: 'highlights', text: '', tone: 'luxury', context: { title: 'Ramoji Film City' } } as const;
+
+    await expect(service.rewrite(vendor, input)).resolves.toEqual({
+      text: 'Purpose-built movie sets\nThemed gardens\nFilm studio complex near Hyderabad', sources: webSources,
+    });
+    expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
+      requireWebSearch: true,
+      system: expect.stringContaining('Use clear, polished, matter-of-fact wording.'),
+      user: JSON.stringify({ task: 'research-listing-highlights', items: [], context: { title: 'Ramoji Film City' } }),
+    }));
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify enough highlights');
+  });
+
+  it('rejects extra inclusions in a supplied list and asks for package details when the source cannot verify them', async () => {
+    const config = { get: (key: string, fallback?: string) => ({ AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false' }[key] ?? fallback) };
+    const webSources = [{ title: 'Ramoji Film City Studio Tour', url: 'https://www.ramojifilmcity.com/studio-tour/' }];
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'Studio tour\nLunch' }, webSources })
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources })
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City studio tour' }, webSources }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const input = { field: 'inclusion', text: 'studio tour', context: { title: 'Ramoji Film City' } } as const;
+
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify what this ticket includes');
+    await expect(service.rewrite(vendor, { ...input, text: '' })).rejects.toThrow('Add the exact package name');
+    await expect(service.rewrite(vendor, input)).resolves.toEqual({ text: 'Ramoji Film City studio tour', sources: webSources });
   });
 
   it('does not enforce the persistent per-user limit when disabled', async () => {

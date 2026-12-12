@@ -13,11 +13,9 @@ import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-pro
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
 import { ActivityAiResearchService, ActivityResearchPacket } from './activity-ai-research.service';
 const SYSTEM_PROMPT_VERSION = 'v5-google-maps-photo-assets';
-type ResearchedListingField = 'summary' | 'description';
+type ResearchedListingField = 'summary' | 'description' | 'highlights' | 'inclusion';
 const LISTING_FIELD_GUIDANCE: Record<Exclude<ActivityAiRewriteDto['field'], ResearchedListingField>, string> = {
   title: `Write one distinctive, guest-facing title in sentence case. Start with the specific venue or place when supplied, then name what the guest will do and keep the booking format clear. Look for a tighter word order or a plain action verb that follows directly from the activity. For example, “Ramoji Film city day tour” can become “Ramoji Film City: Explore on a day tour”. A change limited to capitalization, punctuation, spacing or articles is not a rewrite. Keep names, duration and modifiers such as guided, private or admission-only when supplied. A day tour does not necessarily last a full day. Use 10–80 characters on one line, without a trailing period. Return the draft only if a different title would make it less accurate or less clear.`,
-  highlights: 'Start each item with its specific experience or feature. Keep each item scannable and at most 100 characters when the facts fit.',
-  inclusion: 'Write each item as a clear entry for what the booking covers. Keep all quantities, applicable options and conditions attached to that item.',
   exclusion: 'Write each item as a clear entry for what the booking does not cover. Preserve any optional charges, exceptions or distinctions between unavailable items and items offered at a separate cost. Avoid double negatives.',
 };
 
@@ -45,6 +43,8 @@ const LISTING_RESEARCH_GUIDANCE: Record<ResearchedListingField, string> = {
   description: `Expand the vendor’s rough text into a natural full description. Lead with the experience as described by the vendor. Keep supplied inclusions, exclusions, conditions and itinerary order. When food is mentioned without detail, keep it as food. The supplied summary is context for identifying the listing.
 Add two or three useful, verified details about the exact venue where the sources support them, such as the kind of venue and its permanent features. When the vendor supplies package details, write them in the first paragraph and put the sourced venue background in the following paragraph. Describe features as facts about the venue, for example “The studio has purpose-built film sets.” Do not tell guests they will visit those sets unless the vendor says so. When given only a venue name, write a venue overview.
 For a short draft, aim for 50–100 words if the evidence supports that length. Name the venue and city once, and avoid repeating features between paragraphs. Preserve the relevant detail in longer drafts. Keep the plain text at or below 10,000 characters.`,
+  highlights: `Write 3–6 distinct highlights of up to 100 characters each. Preserve recognizable details in the vendor’s notes and add specific details from verified sources about this exact experience or venue. For venue features, use descriptive phrases like “Purpose-built street and railway sets.” Avoid invitations or action verbs like “visit”, “see” or “explore” for features the vendor has not explicitly included. If the field is empty, research the named venue and suggest highlights from the evidence. If you cannot support at least three distinct highlights from the vendor’s notes and your research, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
+  inclusion: `Write only items included in this vendor’s ticket. If the vendor lists inclusions, rewrite each item on one line in the same order, preserving quantities and conditions. Use the sources to clarify names and verify matches, but never add a new inclusion to a vendor-supplied list. A venue name alone does not establish admission. If the vendor has no list, suggest inclusions only when an official source explicitly lists what is included in the exact named ticket or package supplied by the vendor. An attraction's general facilities, possible upgrades, separately sold activities, or other packages do not prove what this ticket includes. If the exact package does not match or there are no confirmed inclusions, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
 };
 
 const SYSTEM_PROMPT = `You are VOYA's tourism activity content assistant (prompt ${SYSTEM_PROMPT_VERSION}). Return JSON only; never return markdown, commentary, code fences, JavaScript, Python, SDK code, API instructions, curl commands, or sample programs.
@@ -379,29 +379,46 @@ export class ActivityAiService {
     const enabled = this.config.get<string>('AI_LISTING_REWRITE_ENABLED', String(this.enabled())).toLowerCase() === 'true';
     if (!enabled) throw new ServiceUnavailableException('AI activity editing is disabled by the administrator.');
     const text = dto.text.trim();
-    if (!text) throw new BadRequestException('Write something before requesting an improvement.');
-    const limit = listingRewriteLimits[dto.field];
+    const field = dto.field;
+    const researchedList = field === 'highlights' || field === 'inclusion';
+    const researchesListing = researchedList || field === 'summary' || field === 'description';
+    if (!text && !(researchedList && dto.context?.title?.trim())) {
+      throw new BadRequestException(researchedList ? 'Add the attraction or package name before searching.' : 'Write something before requesting an improvement.');
+    }
+    const limit = listingRewriteLimits[field];
     const tone = dto.tone ?? 'professional';
-    const listField = dto.field === 'highlights' || dto.field === 'inclusion' || dto.field === 'exclusion';
     const lines = (value: string) => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
-    const items = listField ? lines(text) : null;
-    const context = (dto.field === 'description' || dto.field === 'summary') && dto.context
+    const items = researchedList || field === 'exclusion' ? lines(text) : null;
+    const context = researchesListing && dto.context
       ? Object.fromEntries(Object.entries(dto.context).flatMap(([key, value]) =>
         typeof value === 'string' && value.trim() ? [[key, value.trim()]] : []))
       : {};
     await this.consume(user);
-    if (dto.field === 'summary' || dto.field === 'description') {
-      const field = dto.field;
+    if (researchesListing) {
       const result = await this.provider.generate({
-        system: [LISTING_RESEARCH_PROMPT, LISTING_RESEARCH_GUIDANCE[field], LISTING_TONE_GUIDANCE[tone]].join('\n\n'),
-        user: JSON.stringify({ task: `research-listing-${field}`, text, context: {
+        system: [LISTING_RESEARCH_PROMPT, LISTING_RESEARCH_GUIDANCE[field], LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone]].join('\n\n'),
+        user: JSON.stringify({ task: `research-listing-${field}`, ...(items ? { items } : { text }), context: {
           title: context.title, category: context.category, destination: context.destination,
-          ...(field === 'description' ? { summary: context.summary } : {}),
+          ...(field === 'summary' ? {} : { summary: context.summary }),
         } }),
         requireWebSearch: true,
       });
       const answer = (result.content as { text?: unknown } | null)?.text;
       const researched = typeof answer === 'string' ? answer.trim() : '';
+      if (researchedList) {
+        const suggestions = lines(researched).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
+        const suggestion = suggestions.join('\n');
+        const invalidHighlights = field === 'highlights' &&
+          (suggestions.length < 3 || suggestions.length > 6 || suggestions.some(line => line.length > 100));
+        const changedInclusionsCount = field === 'inclusion' && Boolean(items?.length) && items?.length !== suggestions.length;
+        if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedInclusionsCount ||
+            /https?:\/\/|\*\*|^NO_MATCH$/i.test(suggestion)) {
+          throw new BadRequestException(field === 'highlights'
+            ? 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.'
+            : 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.');
+        }
+        return { text: suggestion, sources: result.webSources };
+      }
       const invalidLength = field === 'summary'
         ? Boolean(summaryIssue(researched)) || /[\r\n]/.test(researched)
         : researched.length < 100 || researched.length > limit;
@@ -416,8 +433,8 @@ export class ActivityAiService {
     const request = {
       system: [
         LISTING_REWRITE_PROMPT,
-        LISTING_FIELD_GUIDANCE[dto.field],
-        ...(dto.field !== 'title' ? ['If the wording is already clear or cannot be changed without changing the meaning, return it as written.'] : []),
+        LISTING_FIELD_GUIDANCE[field],
+        ...(field !== 'title' ? ['If the wording is already clear or cannot be changed without changing the meaning, return it as written.'] : []),
         LISTING_TONE_GUIDANCE[tone],
         'Keep the total length at or below ' + limit + ' characters, counting a line break between list items.',
         format,
