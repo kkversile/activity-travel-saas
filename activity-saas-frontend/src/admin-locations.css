@@ -1,0 +1,251 @@
+.admin-shell .loc {
+  --line: var(--voya-border, #303b4d);
+  --soft: var(--voya-muted, #9aa9bf);
+  --paper: var(--voya-surface, #161f2d);
+  --ink: var(--voya-text, #e6e9f1);
+  color: var(--ink);
+  font-size: 14px;
+  min-width: 0;
+}
+.loc .loc-head,
+.loc .loc-bar,
+.loc .loc-actions,
+.loc .loc-footer,
+.loc .loc-bar form,
+.loc .loc-msg {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.loc .loc-head,
+.loc .loc-msg {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.loc .loc-head h2 {
+  font-size: 20px;
+  letter-spacing: -0.4px;
+  margin: 0 0 4px;
+  color: inherit;
+}
+.loc .loc-head span,
+.loc small,
+.loc dt {
+  color: var(--soft);
+  font-size: 13px;
+}
+.loc .loc-card,
+.loc .loc-modal {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 14px;
+  color: var(--ink);
+  overflow: hidden;
+}
+.loc .loc-filters,
+.loc .loc-form {
+  display: grid;
+  gap: 14px;
+  align-items: end;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+}
+.loc .loc-filters {
+  padding: 18px;
+}
+.loc .loc-search,
+.loc .loc-wide {
+  grid-column: 1/-1;
+}
+.loc label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+.loc :is(input, select, textarea, button) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 9px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--voya-page, #0e131d);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  line-height: 1.35;
+  height: auto;
+}
+.loc input.loc-search {
+  padding: 12px;
+  font-size: 14px;
+}
+.loc button {
+  cursor: pointer;
+  width: auto;
+  font-weight: 600;
+  background: transparent;
+  white-space: nowrap;
+}
+.loc button:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.loc button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.loc button.loc-primary,
+.loc button.loc-primary:hover:not(:disabled) {
+  background: #2166d7;
+  border-color: #2166d7;
+  color: white;
+  padding-inline: 16px;
+}
+.loc button.loc-danger,
+.loc [role='alert'] {
+  color: light-dark(#b42639, #ff9099);
+}
+.loc .loc-bar,
+.loc .loc-msg {
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.loc .loc-bar > span {
+  margin-right: auto;
+  font-weight: 600;
+}
+.loc .loc-bar label {
+  display: flex;
+  align-items: center;
+}
+.loc .loc-bar input {
+  width: 76px;
+}
+.loc .loc-bar select {
+  width: auto;
+}
+.loc .loc-table {
+  overflow: auto;
+  max-height: 66vh;
+}
+.loc .loc-table table {
+  width: 100%;
+  min-width: 900px;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.loc .loc-table :is(th, td) {
+  padding: 13px 12px;
+  text-align: left;
+  white-space: normal;
+  border: 0;
+  border-top: 1px solid var(--line);
+  vertical-align: middle;
+  font-size: 13px;
+}
+.loc .loc-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--voya-page, #0e131d);
+  color: var(--soft);
+  font-size: 12px;
+}
+.loc .loc-table td:first-child {
+  width: 30%;
+  overflow-wrap: anywhere;
+}
+.loc .loc-table small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.4;
+  font-size: 12px;
+}
+.loc a,
+.loc button.loc-name {
+  color: var(--voya-accent, #79bafa);
+  text-decoration: none;
+}
+.loc button.loc-name {
+  font-size: 14px;
+  white-space: normal;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+.loc a:hover,
+.loc button.loc-name:hover {
+  text-decoration: underline;
+}
+.loc .loc-actions {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.loc .loc-actions button {
+  padding: 6px 9px;
+}
+.loc .loc-empty {
+  text-align: center;
+  padding: 40px;
+}
+.loc dialog.loc-modal {
+  padding: 24px;
+  width: min(640px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+  box-sizing: border-box;
+  margin: auto;
+}
+.loc .loc-modal::backdrop {
+  background: #030913a8;
+}
+.loc .loc-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.loc .loc-modal dl > div {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.loc dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.loc .loc-modal a {
+  display: inline-block;
+  margin: 16px 14px 0 0;
+}
+.loc .loc-footer {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+@media (max-width: 1160px) {
+  .loc .loc-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  .loc .loc-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 12px;
+  }
+  .loc .loc-form {
+    grid-template-columns: 1fr;
+  }
+  .loc .loc-bar form {
+    gap: 6px;
+  }
+  .loc .loc-bar {
+    padding: 10px;
+  }
+  .loc .loc-bar input {
+    width: 62px;
+  }
+}

@@ -1,3 +1,4 @@
+import { LocationsController } from './locations.controller';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -14,5 +15,5 @@ import { CatalogueModule } from '../catalogue/catalogue.module';
 import { CommercialModule } from '../commercial/commercial.module';
 import { OnboardingModule } from '../onboarding/onboarding.module';
 
-@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminController, WorkQueueController], providers: [AdminService, WorkQueueService, ExperienceMatchingService] })
+@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [LocationsController, AdminController, WorkQueueController], providers: [AdminService, WorkQueueService, ExperienceMatchingService] })
 export class AdminModule {}
