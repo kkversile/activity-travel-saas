@@ -1,3 +1,4 @@
+import { InviteAgencyDto } from './governance.dto';
 import {
   Body,
   Controller,
@@ -646,6 +647,14 @@ export class AdminController {
   }
   @Get("agents") @Permissions("agent.governance.view") agents() {
     return this.service.agents();
+  }
+  @Post("agents/invitations") @Permissions("agent.governance.edit")
+  inviteAgency(@CurrentUser() user: AuthUser, @Body() dto: InviteAgencyDto) {
+    return this.service.inviteAgency(user, dto);
+  }
+  @Get("agents/:id/activity") @Permissions("agent.governance.view")
+  agentActivity(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.service.agentActivity(user, id);
   }
   @Get("agents/tiers") @Permissions("agent.governance.view") agentTiers() {
     return this.service.agentTiers();

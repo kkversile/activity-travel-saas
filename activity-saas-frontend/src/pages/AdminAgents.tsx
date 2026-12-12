@@ -1,22 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type ImpersonationTarget } from '../api';
-import { ErrorBox, Loading, Panel } from '../components/Ui';
+import { api } from '../api';
+import AgentInvitation from './AdminAgentInvitation';
+import AgentDetails from './AdminAgentDetails';
+import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 
 type Tier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
-type TravelAgent = {
-  id: string;
-  name: string;
-  publicCode?: string | null;
-  agentProfile?: { legalBusinessName?: string | null; operatingCity?: string | null; verificationStatus?: string | null } | null;
-  agentCommercialProfile?: { tier: string; commissionPercent: number | string; creditLimit: number | string; creditDays: number; walletBalance: number | string; creditOutstanding: number | string; markupAllowedPercent: number | string } | null;
-  bookings30d: number;
-  gmv30d: number;
-  users?: Array<ImpersonationTarget>;
-};
+import { agentStatus, money, salesTotal, type TravelAgent } from './admin-agent-data';
 
-const money = (value: number | string | null | undefined) => `₹${Math.round(Number(value || 0)).toLocaleString('en-IN')}`;
-
-export default function AdminAgents({ canImpersonate = false }: { canImpersonate?: boolean }) {
+export default function AdminAgents({ canImpersonate = false, canManage = false }: { canImpersonate?: boolean; canManage?: boolean }) {
+  const [tab, setTab] = useState<'Active' | 'Application' | 'All'>(() => new URLSearchParams(location.search).has('q') ? 'All' : 'Active');
+  const [inviting, setInviting] = useState(false);
+  const [editingTiers, setEditingTiers] = useState(false);
+  const [savedTiers, setSavedTiers] = useState<Tier[]>([]);
   const [agents, setAgents] = useState<TravelAgent[]>([]);
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -39,7 +34,7 @@ export default function AdminAgents({ canImpersonate = false }: { canImpersonate
     setLoading(true); setError('');
     try {
       const [agentRows, tierResponse] = await Promise.all([api.request<TravelAgent[]>('/admin/agents'), api.request<{ tiers: Tier[] }>('/admin/agents/tiers')]);
-      setAgents(agentRows); setTiers(tierResponse.tiers);
+      setAgents(agentRows); setTiers(tierResponse.tiers); setSavedTiers(tierResponse.tiers);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
   }
@@ -47,7 +42,7 @@ export default function AdminAgents({ canImpersonate = false }: { canImpersonate
 
   async function saveTiers() {
     setSaving(true); setError('');
-    try { const request = await api.request<{ publicCode?: string }>('/admin/agents/tiers', { method: 'PATCH', body: JSON.stringify({ tiers, reason: tierReason }) }); setTierReason(''); setNotice(`Tier defaults ${request.publicCode || ''} submitted. A different Admin must approve them before they take effect.`); }
+    try { const request = await api.request<{ publicCode?: string }>('/admin/agents/tiers', { method: 'PATCH', body: JSON.stringify({ tiers, reason: tierReason }) }); setTiers(savedTiers); setEditingTiers(false); setTierReason(''); setNotice(`Tier defaults ${request.publicCode || ''} submitted. A different Admin must approve them before they take effect.`); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setSaving(false); }
   }
@@ -92,19 +87,56 @@ export default function AdminAgents({ canImpersonate = false }: { canImpersonate
 
   if (loading) return <Loading />;
   const selected = agents.find((agent) => agent.id === selectedId) || null;
-  const filteredAgents = agents.filter((agent) => [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode, agent.users?.find((user) => user.active)?.email].some((value) => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
-  return <>
-    {error && <ErrorBox error={error} />}
-    {notice && <div className="alert success" role="status">{notice}</div>}
-    <div className="admin-hero"><div><h2>Travel agents</h2><p className="muted">B2B partners who book activities for their customers from the agent portal, paying from a wallet or credit line.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
-    <Panel title="Tiers & default commission" action={<button className="btn small primary" onClick={() => void saveTiers()} disabled={saving || tierReason.trim().length < 5}>{saving ? 'Submitting…' : 'Submit for approval'}</button>}>
+  const activeCount = agents.filter(agent => agentStatus(agent) === 'Active').length;
+  const month = new Intl.DateTimeFormat('en-IN', { year: 'numeric', month: '2-digit', timeZone: 'Asia/Kolkata' });
+  const currentMonth = month.format(new Date());
+  const approvedThisMonth = agents.filter(agent => agentStatus(agent) === 'Active' && agent.agentProfile?.reviewedAt
+    && month.format(new Date(agent.agentProfile.reviewedAt)) === currentMonth).length;
+  const wallet = agents.reduce((sum, agent) => sum + Number(agent.agentCommercialProfile?.walletBalance ?? 0), 0);
+  const creditAccounts = agents.filter(agent => Number(agent.agentCommercialProfile?.creditOutstanding ?? 0) > 0).length;
+  const filteredAgents = agents.filter(agent => (tab === 'All' || agentStatus(agent) === tab)
+    && [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode,
+      ...(agent.users ?? []).map(user => user.email)].some(value => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
+  function openAgent(agent: TravelAgent) {
+    setCreditAmount(''); setCreditReason(''); setCreditReference(''); setResetPassword(''); setResettingId(null);
+    setError(''); setNotice(''); setSelectedId(agent.id);
+  }
+  return <div className="admin-travel-agents">
+    {!selected && error && <ErrorBox error={error} />}
+    {!selected && notice && <div className="alert success" role="status">{notice}</div>}
+    <div className="admin-hero"><div><h2>Travel agents</h2><p className="muted">B2B partners who book on the agent portal, paying from wallet or credit.</p></div>
+      <div>{canManage && <button className="btn primary" onClick={() => setInviting(true)}>+ Invite agent</button>}</div></div>
+    {inviting && <AgentInvitation onClose={created => { setInviting(false); if (created) { setTab('Application'); void load(); } }} />}
+    <div className="agent-metrics">
+      <div className="kpi-card"><span>Active agents</span><strong>{activeCount}</strong><small>{approvedThisMonth} approved this month</small></div>
+      <div className="kpi-card"><span>Agent GMV · 30 d</span><strong>{salesTotal(agents)}</strong></div>
+      <div className="kpi-card"><span>Wallet balances</span><strong>{money(wallet)}</strong></div>
+      <div className="kpi-card"><span>Credit overdue</span><strong>{creditAccounts ? 'Unknown' : money(0)}</strong>
+        {creditAccounts > 0 && <small>Repayment due dates unavailable for {creditAccounts} {creditAccounts === 1 ? 'agency' : 'agencies'} with outstanding credit.</small>}</div>
+    </div>
+    <div className="admin-tabs" aria-label="Agency status">{(['Active', 'Application', 'All'] as const).map(key =>
+      <button key={key} aria-pressed={key === tab} className={key === tab ? 'active' : ''} onClick={() => setTab(key)}>{key === 'Application' ? 'Applications' : key}</button>)}</div>
+    <label className="agent-search"><input aria-label="Search travel agents" placeholder="Search by agency, city, public code or email" value={q} onChange={event => setQ(event.target.value)} /></label>
+    <Panel><div className="table-wrap"><table><thead><tr><th>Agency</th><th>Tier</th><th>Commission</th><th>Wallet</th><th>Credit used</th><th>GMV · 30 d</th><th>Status</th></tr></thead>
+      <tbody>{filteredAgents.map(agent => {
+        const profile = agent.agentCommercialProfile;
+        return <tr key={agent.id}><td><button className="agent-link" onClick={() => openAgent(agent)}>{agent.agentProfile?.legalBusinessName || agent.name}</button>
+          <small>{[agent.publicCode, agent.agentProfile?.operatingCity].filter(Boolean).join(' · ')}</small></td>
+          <td>{profile?.tier || 'Silver'}</td><td>{Number(profile?.commissionPercent ?? 0)}%</td><td>{money(profile?.walletBalance)}</td>
+          <td>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditOutstanding)} / ${money(profile?.creditLimit)}` : '—'}</td>
+          <td>{salesTotal([agent])}</td><td><Badge value={agentStatus(agent)} /></td></tr>;
+      })}</tbody></table>{!filteredAgents.length && <div className="empty">No travel agents match these filters.</div>}</div></Panel>
+    <Panel title="Tiers" action={canManage && <button className="btn small" onClick={() => { setEditingTiers(!editingTiers); setTiers(savedTiers); setTierReason(''); }}>
+      {editingTiers ? 'Cancel edit' : 'Edit (needs approval)'}</button>}>
+      {editingTiers ? <>
       <div className="table-wrap"><table><thead><tr><th>Tier</th><th>GMV threshold</th><th className="right">Commission %</th><th className="right">Credit limit</th><th className="right">Credit days</th></tr></thead><tbody>{tiers.map((tier, index) => <tr key={tier.name}><td><strong>{tier.name}</strong></td><td>{tier.threshold}</td><td><input className="admin-inline-input" type="number" min="0" max="100" value={tier.commissionPercent} onChange={(event) => setTiers(tiers.map((item, itemIndex) => itemIndex === index ? { ...item, commissionPercent: Number(event.target.value) } : item))} /></td><td><input className="admin-inline-input" type="number" min="0" value={tier.creditLimit} onChange={(event) => setTiers(tiers.map((item, itemIndex) => itemIndex === index ? { ...item, creditLimit: Number(event.target.value) } : item))} /></td><td><input className="admin-inline-input" type="number" min="0" value={tier.creditDays} onChange={(event) => setTiers(tiers.map((item, itemIndex) => itemIndex === index ? { ...item, creditDays: Number(event.target.value) } : item))} /></td></tr>)}</tbody></table></div>
       <label className="field"><span>Reason for changing the tier defaults</span><input required minLength={5} maxLength={500} value={tierReason} onChange={(event) => setTierReason(event.target.value)} placeholder="Why do these default terms need to change?" /></label>
+      <button className="btn primary" onClick={() => void saveTiers()} disabled={saving || tierReason.trim().length < 5}>{saving ? 'Submitting…' : 'Submit for approval'}</button>
+      </> : <div className="table-wrap"><table><thead><tr><th>Tier</th><th>Yearly GMV</th><th>Commission</th><th>Credit limit</th><th>Credit days</th></tr></thead>
+        <tbody>{savedTiers.map(tier => <tr key={tier.name}><td><b>{tier.name}</b></td><td>{tier.threshold}</td><td>{tier.commissionPercent}%</td><td>{money(tier.creditLimit)}</td><td>{tier.creditDays}</td></tr>)}</tbody></table></div>}
     </Panel>
-    <Panel title={`${filteredAgents.length} travel agents`}>
-      <div className="admin-toolbar"><input aria-label="Search travel agents" placeholder="Search by agency, city, public code or email" value={q} onChange={(event) => setQ(event.target.value)} /></div>
-      <div className="table-wrap"><table><thead><tr><th>Agency</th><th>City</th><th>Tier</th><th className="right">Commission</th><th className="right">Wallet</th><th className="right">Credit used</th><th className="right">GMV · 30 days</th><th>Status</th><th></th></tr></thead><tbody>{filteredAgents.map((agent) => { const profile = agent.agentCommercialProfile; const target = agent.users?.find((user) => user.active && user.id); const status = agent.agentProfile?.verificationStatus || 'PENDING'; return <tr key={agent.id}><td><strong>{agent.agentProfile?.legalBusinessName || agent.name}</strong><small className="mono">{agent.publicCode || 'No public code'} · {target?.email || 'No active login'}</small></td><td>{agent.agentProfile?.operatingCity || '—'}</td><td>{profile?.tier || 'Silver'}</td><td className="right">{Number(profile?.commissionPercent || 0)}%</td><td className="right">{money(profile?.walletBalance)}</td><td className="right">{money(profile?.creditOutstanding)}</td><td className="right">{money(agent.gmv30d)}</td><td><span className={'badge ' + status.toLowerCase()}>{status}</span></td><td className="right"><button className="btn small" onClick={() => setSelectedId(selectedId === agent.id ? null : agent.id)}>Open</button></td></tr>; })}</tbody></table>{!filteredAgents.length && <div className="empty">No travel agents match this search.</div>}</div>
-    </Panel>
-    {selected && <Panel title={`${selected.agentProfile?.legalBusinessName || selected.name} · commercial controls`}><form className="form-grid three" onSubmit={(event) => void saveCommercial(event, selected)}><label className="field"><span>Tier</span><select name="tier" defaultValue={selected.agentCommercialProfile?.tier || 'Silver'}>{tiers.map((tier) => <option key={tier.name}>{tier.name}</option>)}</select></label><label className="field"><span>Commission %</span><input name="commissionPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.commissionPercent || 0)} /></label><label className="field"><span>Markup allowed %</span><input name="markupAllowedPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.markupAllowedPercent || 0)} /></label><label className="field"><span>Credit limit (₹)</span><input name="creditLimit" type="number" min="0" defaultValue={Number(selected.agentCommercialProfile?.creditLimit || 0)} /></label><label className="field"><span>Credit days</span><input name="creditDays" type="number" min="0" defaultValue={selected.agentCommercialProfile?.creditDays || 0} /></label><label className="field"><span>Reason for change</span><input name="reason" required minLength={5} maxLength={500} placeholder="Why do these terms need to change?" /></label><div className="status-actions"><button className="btn primary" disabled={saving}>{saving ? 'Submitting…' : 'Submit for approval'}</button>{selected.agentProfile?.verificationStatus === 'PENDING' && <button type="button" className="btn primary" disabled={actionBusy === selected.id} onClick={() => void setVerification(selected.id, 'approve')}>Approve</button>}{selected.agentProfile?.verificationStatus === 'APPROVED' && <button type="button" className="btn" disabled={actionBusy === selected.id} onClick={() => void setVerification(selected.id, 'suspend')}>Suspend</button>}</div></form><p className="muted">Proposed commercial terms take effect only after an independent Admin approves them in Approvals.</p><form className="form-grid four" onSubmit={(event) => void creditWallet(event, selected)}><label className="field"><span>Manual wallet credit (₹)</span><input required min="1" type="number" value={creditAmount} onChange={(event) => setCreditAmount(event.target.value)} /></label><label className="field"><span>Reason</span><input required value={creditReason} onChange={(event) => setCreditReason(event.target.value)} /></label><label className="field"><span>Reference</span><input value={creditReference} onChange={(event) => setCreditReference(event.target.value)} placeholder="UTR / approval" /></label><button className="btn" disabled={saving}>Request credit approval</button></form><p className="muted">The wallet balance changes only after a different Admin approves the request in Approvals.</p>{canImpersonate && <div className="status-actions"><button className="btn small" disabled={!selected.users?.some((user) => user.active) || impersonatingId !== null} onClick={() => void loginAs(selected)}>{impersonatingId ? 'Opening…' : 'Login as'}</button>{selected.users?.find((user) => user.active && user.id) && <button className="btn small" disabled={!selected.users?.find((user) => user.active && user.id)} onClick={() => { const id = selected.users?.find((user) => user.active && user.id)?.id || null; setResettingId(resettingId === id ? null : id); setResetPassword(''); }}>Reset password</button>}</div>}{canImpersonate && selected.users?.find((user) => user.active && user.id)?.id === resettingId && <form className="form-grid three" onSubmit={(event) => void resetPasswordForAgent(event, resettingId)}><label className="field"><span>New password</span><input required minLength={8} type="password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button className="btn primary" disabled={resetBusy}>{resetBusy ? 'Saving…' : 'Set new password'}</button></form>}</Panel>}
-  </>;
+    {selected && <AgentDetails key={selected.id} agent={selected} onClose={() => setSelectedId(null)}>
+      {error && <ErrorBox error={error} />}{notice && <p role="status">{notice}</p>}
+      {canManage && <details><summary>Commercial terms and wallet credit</summary><form className="form-grid three" onSubmit={(event) => void saveCommercial(event, selected)}><label className="field"><span>Tier</span><select name="tier" defaultValue={selected.agentCommercialProfile?.tier || 'Silver'}>{tiers.map((tier) => <option key={tier.name}>{tier.name}</option>)}</select></label><label className="field"><span>Commission %</span><input name="commissionPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.commissionPercent || 0)} /></label><label className="field"><span>Markup allowed %</span><input name="markupAllowedPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.markupAllowedPercent || 0)} /></label><label className="field"><span>Credit limit (₹)</span><input name="creditLimit" type="number" min="0" defaultValue={Number(selected.agentCommercialProfile?.creditLimit || 0)} /></label><label className="field"><span>Credit days</span><input name="creditDays" type="number" min="0" defaultValue={selected.agentCommercialProfile?.creditDays || 0} /></label><label className="field"><span>Reason for change</span><input name="reason" required minLength={5} maxLength={500} placeholder="Why do these terms need to change?" /></label><div className="status-actions"><button className="btn primary" disabled={saving}>{saving ? 'Submitting…' : 'Submit for approval'}</button>{selected.agentProfile?.verificationStatus === 'PENDING' && <button type="button" className="btn primary" disabled={actionBusy === selected.id} onClick={() => void setVerification(selected.id, 'approve')}>Approve</button>}{selected.agentProfile?.verificationStatus === 'APPROVED' && <button type="button" className="btn" disabled={actionBusy === selected.id} onClick={() => void setVerification(selected.id, 'suspend')}>Suspend</button>}</div></form><p className="muted">Proposed commercial terms take effect only after an independent Admin approves them in Approvals.</p><form className="form-grid four" onSubmit={(event) => void creditWallet(event, selected)}><label className="field"><span>Manual wallet credit (₹)</span><input required min="1" type="number" value={creditAmount} onChange={(event) => setCreditAmount(event.target.value)} /></label><label className="field"><span>Reason</span><input required value={creditReason} onChange={(event) => setCreditReason(event.target.value)} /></label><label className="field"><span>Reference</span><input value={creditReference} onChange={(event) => setCreditReference(event.target.value)} placeholder="UTR / approval" /></label><button className="btn" disabled={saving}>Request credit approval</button></form><p className="muted">The wallet balance changes only after a different Admin approves the request in Approvals.</p></details>}{canImpersonate && <div className="status-actions"><button className="btn small" disabled={!selected.users?.some((user) => user.active) || impersonatingId !== null} onClick={() => void loginAs(selected)}>{impersonatingId ? 'Opening…' : 'Login as'}</button>{selected.users?.find((user) => user.active && user.id) && <button className="btn small" disabled={!selected.users?.find((user) => user.active && user.id)} onClick={() => { const id = selected.users?.find((user) => user.active && user.id)?.id || null; setResettingId(resettingId === id ? null : id); setResetPassword(''); }}>Reset password</button>}</div>}{canImpersonate && selected.users?.find((user) => user.active && user.id)?.id === resettingId && <form className="form-grid three" onSubmit={(event) => void resetPasswordForAgent(event, resettingId)}><label className="field"><span>New password</span><input required minLength={8} type="password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button className="btn primary" disabled={resetBusy}>{resetBusy ? 'Saving…' : 'Set new password'}</button></form>}</AgentDetails>}
+  </div>;
 }

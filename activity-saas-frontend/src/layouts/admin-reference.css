@@ -177,3 +177,19 @@ html[data-default-midnight] .admin-shell {
 .booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .booking-money { padding: 1rem; background: #f1f6f4; border-radius: .5rem; font-variant-numeric: tabular-nums; }
 .booking-staff-note p { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .25rem; }
+
+.agent-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-bottom: 16px; }
+.agent-metrics .kpi-card { min-width: 0; overflow-wrap: anywhere; }
+.agent-metrics .kpi-card small, .admin-travel-agents td small, .agent-entry small { display: block; }
+.agent-search { display: block; margin: 10px 0; max-width: 440px; }
+.admin-shell .admin-travel-agents .table-wrap { width: 100%; margin: 0; overflow: auto; }
+.admin-travel-agents .agent-link { border: 0; padding: 0; background: transparent; text-align: left; font: inherit; font-weight: 650; cursor: pointer; }
+.admin-travel-agents .agent-link:hover { text-decoration: underline; }
+.admin-shell .agent-detail { width: min(510px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; padding: 20px; border: 0; box-sizing: border-box; overflow: auto; }
+.agent-detail::backdrop { background: rgb(15 28 31 / 55%); }
+.agent-detail header, .agent-entry { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.agent-detail h4 { margin: 18px 0 8px; }
+.agent-entry { padding: 7px 0; border-bottom: 1px solid #dbe4e1; }
+.agent-entry b { white-space: nowrap; }
+.agent-detail summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+@media(max-width:780px) { .agent-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } }
