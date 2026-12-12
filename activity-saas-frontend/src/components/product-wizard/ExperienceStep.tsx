@@ -77,19 +77,28 @@ export function ItinerarySection({ revisionId, locked, singleProduct, adminConte
   return <section className="experience-subcard itinerary-section"><div className="experience-card-heading"><div><h4>Itinerary stops</h4><p>In visiting order.</p></div>{!locked && <button type="button" className="btn small" disabled={busy || !loaded} onClick={() => { onContentDirty?.(); setStops((current) => [...current, emptyItineraryStop()]); }}>+ Add stop</button>}</div>{loaded && <div className="itinerary-table-wrap"><table className="itinerary-table"><thead><tr><th>#</th><th>Stop</th><th>Nature of stop</th><th>Time at stop</th><th>Travel to next</th><th>Ticket</th><th /></tr></thead><tbody>{stops.map((stop, index) => <tr key={stop.id || index}><td>{index + 1}</td><td><input value={stop.stopName} disabled={locked} onChange={(e) => update(index, 'stopName', e.target.value)} placeholder="Meeting point or attraction" /></td><td><select value={stop.stopType} disabled={locked} onChange={(e) => update(index, 'stopType', e.target.value)}><option value="entry">Entry</option><option value="guided">Guided</option><option value="free_time">Free time</option><option value="photo">Photo stop</option><option value="pass_by">Pass by</option><option value="MEETING_POINT">Meeting point (legacy)</option><option value="ACTIVITY">Activity (legacy)</option><option value="MEAL">Meal (legacy)</option><option value="TRANSFER">Transfer (legacy)</option><option value="ATTRACTION">Attraction (legacy)</option><option value="FREE_TIME">Free time (legacy)</option></select></td><td><input type="number" min="0" value={stop.stayDurationMinutes} disabled={locked} onChange={(e) => update(index, 'stayDurationMinutes', e.target.value)} placeholder="min" /></td><td><input type="number" min="0" value={stop.travelTimeToNextMinutes} disabled={locked} onChange={(e) => update(index, 'travelTimeToNextMinutes', e.target.value)} placeholder="min" /></td><td><input value={stop.ticketPolicy} disabled={locked} onChange={(e) => update(index, 'ticketPolicy', e.target.value)} placeholder="Included / own expense" /></td><td>{!locked && <button type="button" className="link-button" onClick={() => { onContentDirty?.(); setStops((current) => current.filter((_, stopIndex) => stopIndex !== index)); }}>Remove</button>}</td></tr>)}</tbody></table></div>}{loaded && !stops.length && <p className="experience-help">No itinerary stops yet. Add only supplier-confirmed stops.</p>}{loaded && <details className="advanced-details"><summary>Replacement stops (optional)</summary><div className="experience-advanced-content">{stops.map((stop, index) => <Field key={stop.id || index} label={`${index + 1}. ${stop.stopName || 'Unnamed stop'}`} hint="Use only a supplier-confirmed replacement."><input value={stop.replacementStop} disabled={locked} onChange={(e) => update(index, 'replacementStop', e.target.value)} placeholder="If unavailable" /></Field>)}</div></details>}{!locked && <div className="experience-footer-actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save itinerary'}</button></div>}<p className="experience-help">Replacement stop if one is closed: <b>Enter a supplier-confirmed replacement.</b></p></section>;
 }
 
-export function MediaSection({ revision, locked, editorV2, onRefresh, onError }: { editorV2?: boolean; revision: NonNullable<WizardStepProps['snapshot']['revision']>; locked: boolean; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+export function MediaSection({ revision, locked, editorV2, onRefresh, onError, onUploadBusyChange }: {
+  editorV2?: boolean;
+  revision: NonNullable<WizardStepProps['snapshot']['revision']>;
+  locked: boolean;
+  onRefresh: () => Promise<void>;
+  onError: (message: string) => void;
+  onUploadBusyChange?: (busy: boolean) => void;
+}) {
   const [kind, setKind] = useState<'IMAGE' | 'VIDEO'>('IMAGE');
   const [url, setUrl] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [batch, setBatch] = useState<Array<{ id: string; file: File; error?: string }>>([]);
   const [batchStatus, setBatchStatus] = useState('');
+  const [dragActive, setDragActive] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
   const [mediaError, setMediaError] = useState('');
   const [validating, setValidating] = useState(false);
   const [fileDetails, setFileDetails] = useState('');
   const selectionSequence = useRef(0);
   const [busy, setBusy] = useState(false);
+  const uploadInFlight = useRef(false);
   const [removeTarget, setRemoveTarget] = useState<NonNullable<typeof revision.media>[number] | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
@@ -117,29 +126,33 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError }:
   }
   async function run(action: () => Promise<void>) { setBusy(true); setMediaError(''); try { await action(); } catch (e) { const message = e instanceof Error ? e.message : String(e); setMediaError(message); onError(message); } finally { setBusy(false); } }
   function selectBatch(files: FileList | null) {
-    if (!files?.length) return;
-    setMediaError('');
-    setBatchStatus('');
-    setBatch(Array.from(files).map(file => ({
-      id: crypto.randomUUID(), file, ...(file.size > 30 * 1024 * 1024 ? { error: 'Choose a file up to 30 MB.' } : {}),
-    })));
+    if (locked || busy || uploadInFlight.current || !files?.length) return;
+    const selected = Array.from(files, file => ({ id: crypto.randomUUID(), file }));
     if (uploadInputRef.current) uploadInputRef.current.value = '';
+    void uploadBatch(selected);
   }
 
-  async function uploadBatch() {
+  async function uploadBatch(items: typeof batch) {
+    if (locked || busy || uploadInFlight.current) return;
+    uploadInFlight.current = true;
     setBusy(true);
+    onUploadBusyChange?.(true);
     setMediaError('');
-    setBatchStatus('');
+    setBatch([]);
+    setBatchStatus(items.length === 1 ? 'Uploading 1 photo…' : `Uploading ${items.length} photos…`);
     try {
       let uploaded = 0;
       const failed: typeof batch = [];
-      for (const item of batch) {
-        if (item.file.size > 30 * 1024 * 1024) { failed.push(item); continue; }
+      for (const item of items) {
+        if (item.file.size > 30 * 1024 * 1024) {
+          failed.push({ ...item, error: 'Choose a file up to 30 MB.' });
+          continue;
+        }
         const body = new FormData();
         body.append('file', item.file);
         body.append('uploadId', item.id);
         body.append('kind', 'IMAGE');
-        body.append('description', description.trim() || item.file.name.replace(/\.[^.]+$/, ''));
+        body.append('description', item.file.name.replace(/\.[^.]+$/, ''));
         try {
           await api.request(`/product-revisions/${revision.id}/media/upload`, { method: 'POST', body });
           uploaded++;
@@ -148,9 +161,12 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError }:
       setBatch(failed);
       setBatchStatus(`${uploaded} uploaded${failed.length ? ` · ${failed.length} need attention` : ''}.`);
       if (uploaded) await onRefresh();
-      if (!failed.length) setDescription('');
     } catch (error) { setMediaError((error as Error).message); }
-    finally { setBusy(false); }
+    finally {
+      uploadInFlight.current = false;
+      setBusy(false);
+      onUploadBusyChange?.(false);
+    }
   }
 
   async function validateExternalImage(urlValue: string) {
@@ -182,18 +198,156 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError }:
       await onRefresh();
     });
   }
+  const orderedMedia = [...(revision.media || [])].sort((a, b) => a.rank - b.rank);
+  const firstPhotoId = orderedMedia.find(media => media.kind === 'IMAGE')?.id;
+  const addExternalMedia = () => run(async () => {
+    await validateExternalImage(url);
+    await api.request(`/product-revisions/${revision.id}/media`, {
+      method: 'POST',
+      body: JSON.stringify({
+        kind, externalUrl: url, sourceType: kind === 'IMAGE' ? 'MANUAL_URL' : 'MANUAL_VIDEO',
+        sourceUrl: url, rightsStatus: kind === 'IMAGE' ? 'PENDING_REVIEW' : undefined,
+        rightsNote: kind === 'IMAGE' ? 'Verify source rights before publishing.' : undefined, description,
+      }),
+    });
+    setUrl('');
+    setDescription('');
+    await onRefresh();
+  });
+  const externalMediaFields = <>
+    <Field label="Media type"><select value={kind} onChange={event => {
+      const next = event.target.value as 'IMAGE' | 'VIDEO';
+      setKind(next);
+      if (!editorV2 && next === 'VIDEO') void selectFile(null);
+    }}><option value="IMAGE">Image</option><option value="VIDEO">Video link</option></select></Field>
+    <Field label={`External ${kind === 'VIDEO' ? 'video' : 'image'} URL`}
+      hint={kind === 'IMAGE' ? (editorV2 ? 'Use a direct image URL at least 1500 × 1000 px.' : 'Use a direct image URL at least 1500 × 1000 px, or upload an original file between 1 and 10 MB.') : undefined}>
+      <input type="url" value={url} onChange={event => setUrl(event.target.value)} placeholder="https://…" />
+    </Field>
+  </>;
+  const descriptionField = <Field label="Description"><input value={description} onChange={event => setDescription(event.target.value)}
+    placeholder={`What does this ${kind === 'VIDEO' ? 'video' : 'image'} show?`} /></Field>;
+  const externalButton = <button type="button" className="btn" disabled={busy || !url}
+    onClick={() => void addExternalMedia()}>Add external {kind === 'VIDEO' ? 'video' : 'image'}</button>;
   return <section className="experience-step-card">
-    <div className="experience-card-heading"><div><h3>Photos &amp; video</h3><p>Cover every major stop and the transport used. First image is the cover.</p></div><div className="experience-header-actions">{!locked && <button type="button" className="btn small" onClick={() => uploadInputRef.current?.click()}>Upload</button>}<span className="experience-pill">{revision.media?.length || 0} assets</span></div></div><div className="experience-notice"><b>Image requirements:</b> {editorV2 ? 'JPEG, PNG, WebP or HEIC' : 'JPEG, PNG or WebP'} · 1500 × 1000 px minimum · {editorV2 ? 'up to 30 MB' : '1–10 MB'} per image. No watermarks or generic destination shots.</div>
-    {!revision.media?.some((media) => media.kind === 'IMAGE') && <p id="photo-step-next-hint" className="experience-step-requirement" role="note">Add at least one qualifying image to enable Next.</p>}
+    <div className="experience-card-heading">
+      <div><h3>{editorV2 ? 'Photos *' : 'Photos & video'}</h3>
+        {!editorV2 && <p>Cover every major stop and the transport used. First image is the cover.</p>}
+      </div>
+      {!editorV2 && <div className="experience-header-actions">
+        {!locked && <button type="button" className="btn small" onClick={() => uploadInputRef.current?.click()}>Upload</button>}
+        <span className="experience-pill">{orderedMedia.length} assets</span>
+      </div>}
+    </div>
+    {editorV2 && !locked ? <>
+      <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" onChange={event => selectBatch(event.target.files)} />
+      <button type="button" className={`product-photo-picker${dragActive ? ' is-dragging' : ''}`} disabled={busy}
+        aria-labelledby="photo-upload-label" aria-describedby="photo-upload-hint photo-upload-requirements" onClick={() => uploadInputRef.current?.click()}
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
+          if (!busy) setDragActive(true);
+        }}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragActive(false);
+        }}
+        onDrop={event => {
+          event.preventDefault();
+          setDragActive(false);
+          selectBatch(event.dataTransfer.files);
+        }}>
+        <span id="photo-upload-label"><span aria-hidden="true">↑ </span>Choose photos</span>
+        <small id="photo-upload-hint">or drop several at once · first photo is the cover</small>
+      </button>
+      <p className="experience-help" id="photo-upload-requirements">
+        JPEG, PNG, WebP, HEIC or HEIF · at least 1500 × 1000 px · up to 30 MB each. Use photos of the actual experience without watermarks.
+      </p>
+    </> : !editorV2 && <div className="experience-notice"><b>Image requirements:</b> JPEG, PNG or WebP · 1500 × 1000 px minimum · 1–10 MB per image. No watermarks or generic destination shots.</div>}
+    {!firstPhotoId && <p id="photo-step-next-hint" className="experience-step-requirement" role="note">Add at least one qualifying image to enable Next.</p>}
     {mediaError && <div id="media-upload-error" className="media-local-error" role="alert">{mediaError}</div>}
     {validating && <p role="status">Checking image dimensions…</p>}
     {fileDetails && <p className="media-selected-detail" role="status">{fileDetails}</p>}
-    <div className="media-preview-grid">{revision.media?.slice().sort((a, b) => a.rank - b.rank).map((media, index, ordered) => <div className="media-preview-card" key={media.id}>{media.externalUrl && media.kind === 'IMAGE' ? <img src={media.externalUrl} alt={media.description || 'Experience media'} loading="lazy" /> : media.externalUrl ? <a className="media-placeholder" href={media.externalUrl} target="_blank" rel="noreferrer">Open external {media.kind.toLowerCase()}</a> : media.kind === 'VIDEO' ? <video src={`${API_BASE}/files/public/${media.fileAssetId}/content`} controls /> : <img src={`${API_BASE}/files/public/${media.fileAssetId}/content`} alt={media.description || 'Experience media'} />}{!locked && <div className="media-preview-footer"><div><small><span className="experience-pill success">{index === 0 ? 'Cover' : `Photo ${index + 1}`}</span> {media.kind} · {media.description || 'No description'}{media.sourceType ? ` · ${media.sourceType}` : ''}</small>{media.sourceUrl && <a href={media.sourceUrl} target="_blank" rel="noreferrer">Source</a>}{media.rightsNote && <small>{media.rightsNote}</small>}</div><div className="media-order-actions"><button type="button" className="link-button" disabled={busy || index === 0} onClick={() => void reorderMedia(media.id, -1)} aria-label={`Move ${media.description || 'media'} up`}>↑</button><button type="button" className="link-button" disabled={busy || index === ordered.length - 1} onClick={() => void reorderMedia(media.id, 1)} aria-label={`Move ${media.description || 'media'} down`}>↓</button><button type="button" className="link-button" disabled={busy} onClick={() => setRemoveTarget(media)}>Remove</button></div></div>}</div>)}{file && previewUrl && <div className="media-preview-card media-upload-preview" aria-label="Selected image preview"><img src={previewUrl} alt="Selected upload preview" /><div className="media-preview-footer"><small>Selected image preview · {file.name}</small></div></div>}</div>
-    {!locked && <div className="experience-subcard media-entry"><h4>{revision.media?.length ? 'Add another asset' : 'Add an asset'}</h4>{revision.media?.length ? <p className="experience-help">Your saved assets are shown above. These empty fields are only for adding another image or video.</p> : null}<div className="experience-form-grid two"><Field label="Media type"><select value={kind} onChange={(e) => { const next = e.target.value as 'IMAGE' | 'VIDEO'; setKind(next); if (next === 'VIDEO') { void selectFile(null); setBatch([]); } }}><option value="IMAGE">Image</option><option value="VIDEO">Video link</option></select></Field><Field label={`External ${kind === 'VIDEO' ? 'video' : 'image'} URL`} hint={kind === 'IMAGE' ? 'Use a direct image URL at least 1500 × 1000 px, or upload an original file between 1 and 10 MB.' : undefined}><input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" /></Field>{kind === 'IMAGE' ? <Field label={editorV2 ? 'Choose photos' : 'Upload JPEG, PNG or WebP'}><input ref={uploadInputRef} type="file" multiple={editorV2} disabled={busy}
-      accept={editorV2 ? 'image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif' : 'image/jpeg,image/png,image/webp'} aria-describedby={mediaError ? 'media-upload-error' : undefined}
-      onChange={event => editorV2 ? selectBatch(event.target.files) : void selectFile(event.target.files?.[0] || null)} /></Field> : <p className="experience-help">Video uploads are not enabled by the current API. Add a YouTube, Vimeo, or hosted MP4 URL.</p>}<Field label="Description"><input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={`What does this ${kind === 'VIDEO' ? 'video' : 'image'} show?`} /></Field></div><div className="experience-footer-actions"><button type="button" className="btn" disabled={busy || !url} onClick={() => void run(async () => { await validateExternalImage(url); await api.request(`/product-revisions/${revision.id}/media`, { method: 'POST', body: JSON.stringify({ kind, externalUrl: url, sourceType: kind === 'IMAGE' ? 'MANUAL_URL' : 'MANUAL_VIDEO', sourceUrl: url, rightsStatus: kind === 'IMAGE' ? 'PENDING_REVIEW' : undefined, rightsNote: kind === 'IMAGE' ? 'Verify source rights before publishing.' : undefined, description }) }); setUrl(''); setDescription(''); await onRefresh(); })}>Add external {kind === 'VIDEO' ? 'video' : 'image'}</button>{kind === 'IMAGE' && <button type="button" className="btn primary" disabled={busy || validating || (editorV2 ? !batch.length : !file)} onClick={() => editorV2 ? void uploadBatch() : void run(async () => { const body = new FormData(); body.append('file', file!); body.append('kind', 'IMAGE'); body.append('description', description); await api.request(`/product-revisions/${revision.id}/media/upload`, { method: 'POST', body }); void selectFile(null); if (uploadInputRef.current) uploadInputRef.current.value = ''; setDescription(''); await onRefresh(); })}>{busy ? 'Uploading…' : editorV2 && batch.length > 1 ? 'Upload photos' : 'Upload image'}</button>}</div>
-    {editorV2 && batch.length > 0 && <ul className="staff-sla-list">{batch.map(item => <li key={item.id}><div><b>{item.file.name}</b>{item.error && <small className="field-error">{item.error}</small>}</div><button type="button" className="btn small" disabled={busy} onClick={() => setBatch(items => items.filter(entry => entry.id !== item.id))} aria-label={'Remove ' + item.file.name + ' from upload'}>Remove</button></li>)}</ul>}
-    {batchStatus && <p role="status">{batchStatus}</p>}</div>}
+    {batchStatus && <p className="media-selected-detail" role="status">{batchStatus}</p>}
+    {batch.length > 0 && <div className="product-photo-failures">
+      <ul className="staff-sla-list">{batch.map(item => <li key={item.id}>
+        <div><b>{item.file.name}</b><small className="field-error">{item.error}</small></div>
+        <button type="button" className="btn small" disabled={busy} onClick={() => {
+          setBatch(entries => entries.filter(entry => entry.id !== item.id));
+          setBatchStatus('');
+        }} aria-label={`Dismiss upload error for ${item.file.name}`}>Dismiss</button>
+      </li>)}</ul>
+      {batch.some(item => item.file.size <= 30 * 1024 * 1024) && <button type="button" className="btn small" disabled={busy || locked}
+        onClick={() => void uploadBatch(batch)}>Retry failed uploads</button>}
+    </div>}
+    <div className={`media-preview-grid${editorV2 ? ' product-photo-grid' : ''}`}>
+      {orderedMedia.map((media, index) => {
+        const cover = editorV2 ? media.id === firstPhotoId : index === 0;
+        const label = media.description || (media.kind === 'IMAGE' ? 'Experience photo' : 'Experience video');
+        const source = media.externalUrl || `${API_BASE}/files/public/${media.fileAssetId}/content`;
+        return <div className="media-preview-card" key={media.id}>
+          {media.kind === 'IMAGE' ? <img src={source} alt={media.description || 'Experience media'} loading={media.externalUrl ? 'lazy' : undefined} />
+            : media.externalUrl ? <a className="media-placeholder" href={media.externalUrl} target="_blank" rel="noreferrer">Open external video</a>
+              : <video src={source} controls />}
+          {editorV2 && cover && <span className="product-photo-cover">Cover</span>}
+          {editorV2 && !locked && <button type="button" className="product-photo-remove" disabled={busy}
+            onClick={() => setRemoveTarget(media)} aria-label={`Remove ${label}`}>×</button>}
+          {!locked && <div className="media-preview-footer">
+            <div>
+              {editorV2 ? <small className="product-photo-name" title={label}>{label}</small> :
+                <small><span className="experience-pill success">{cover ? 'Cover' : `Photo ${index + 1}`}</span> {media.kind} · {media.description || 'No description'}{media.sourceType ? ` · ${media.sourceType}` : ''}</small>}
+              {media.sourceUrl && <a href={media.sourceUrl} target="_blank" rel="noreferrer">Source</a>}
+              {media.rightsNote && <small>{media.rightsNote}</small>}
+            </div>
+            <div className="media-order-actions">
+              <button type="button" className="link-button" disabled={busy || index === 0} onClick={() => void reorderMedia(media.id, -1)}
+                aria-label={`Move ${media.description || 'media'} up`}>↑</button>
+              <button type="button" className="link-button" disabled={busy || index === orderedMedia.length - 1} onClick={() => void reorderMedia(media.id, 1)}
+                aria-label={`Move ${media.description || 'media'} down`}>↓</button>
+              {!editorV2 && <button type="button" className="link-button" disabled={busy} onClick={() => setRemoveTarget(media)}>Remove</button>}
+            </div>
+          </div>}
+        </div>;
+      })}
+      {file && previewUrl && <div className="media-preview-card media-upload-preview" aria-label="Selected image preview">
+        <img src={previewUrl} alt="Selected upload preview" />
+        <div className="media-preview-footer"><small>Selected image preview · {file.name}</small></div>
+      </div>}
+    </div>
+    {!locked && (editorV2 ? <details className="advanced-details product-photo-links">
+      <summary>Add an image or video by link</summary>
+      <fieldset className="experience-form-grid two" disabled={busy}>
+        {externalMediaFields}{descriptionField}
+      </fieldset>
+      <div className="experience-footer-actions">{externalButton}</div>
+    </details> : <div className="experience-subcard media-entry">
+      <h4>{orderedMedia.length ? 'Add another asset' : 'Add an asset'}</h4>
+      {orderedMedia.length > 0 && <p className="experience-help">Your saved assets are shown above. These empty fields are only for adding another image or video.</p>}
+      <div className="experience-form-grid two">
+        {externalMediaFields}
+        {kind === 'IMAGE' ? <Field label="Upload JPEG, PNG or WebP">
+          <input ref={uploadInputRef} type="file" disabled={busy} accept="image/jpeg,image/png,image/webp"
+            aria-describedby={mediaError ? 'media-upload-error' : undefined}
+            onChange={event => void selectFile(event.target.files?.[0] || null)} />
+        </Field> : <p className="experience-help">Video uploads are not enabled by the current API. Add a YouTube, Vimeo, or hosted MP4 URL.</p>}
+        {descriptionField}
+      </div>
+      <div className="experience-footer-actions">
+        {externalButton}
+        {kind === 'IMAGE' && <button type="button" className="btn primary" disabled={busy || validating || !file} onClick={() => void run(async () => {
+          const body = new FormData();
+          body.append('file', file!);
+          body.append('kind', 'IMAGE');
+          body.append('description', description);
+          await api.request(`/product-revisions/${revision.id}/media/upload`, { method: 'POST', body });
+          void selectFile(null);
+          if (uploadInputRef.current) uploadInputRef.current.value = '';
+          setDescription('');
+          await onRefresh();
+        })}>{busy ? 'Uploading…' : 'Upload image'}</button>}
+      </div>
+    </div>)}
     {removeTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setRemoveTarget(null); }}><div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="remove-media-title" onMouseDown={(event) => event.stopPropagation()}><div className="modal-head"><div><h3 id="remove-media-title">Remove media?</h3><p className="muted">This asset will be removed from the product draft.</p></div><button type="button" className="modal-close" disabled={busy} onClick={() => setRemoveTarget(null)} aria-label="Close confirmation">×</button></div><p>Remove “{removeTarget.description || `${removeTarget.kind.toLowerCase()} asset`}” from this experience?</p><div className="modal-actions"><button type="button" className="btn" disabled={busy} onClick={() => setRemoveTarget(null)}>Cancel</button><button type="button" className="btn primary" disabled={busy} onClick={() => void removeMedia()}>{busy ? 'Removing…' : 'Remove media'}</button></div></div></div>}
   </section>;
 }

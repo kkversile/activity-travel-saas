@@ -135,6 +135,49 @@
 
 .activity-refund-rules { display:grid; gap:8px; margin-block:12px; }
 .activity-refund-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end; gap:8px; }
+.product-photo-picker {
+  display:grid;
+  justify-items:center;
+  gap:4px;
+  width:100%;
+  margin-top:12px;
+  padding:14px;
+  border:2px dashed var(--voya-border);
+  border-radius:12px;
+  background:var(--voya-surface);
+  color:var(--voya-surface-text);
+  font:inherit;
+  font-weight:700;
+  cursor:pointer;
+}
+.product-photo-picker small { font-weight:400; }
+.product-photo-picker:is(:hover,:focus-visible,.is-dragging):enabled {
+  border-color:var(--voya-primary);
+  background:var(--voya-raised);
+}
+.product-photo-picker:disabled { opacity:.7; cursor:wait; }
+.product-photo-failures { margin-top:8px; }
+.product-photo-grid { grid-template-columns:repeat(auto-fill,minmax(136px,1fr)); gap:8px; margin-top:10px; }
+.product-photo-grid:empty { display:none; }
+.product-photo-grid .media-preview-card { position:relative; min-width:0; }
+.product-photo-grid .media-preview-card :is(img,video) { height:auto; aspect-ratio:3/2; }
+.product-photo-grid .media-placeholder { display:grid; place-items:center; aspect-ratio:3/2; padding:8px; }
+.product-photo-cover,.product-photo-remove { position:absolute; top:6px; border-radius:5px; }
+.product-photo-cover { left:6px; padding:2px 7px; background:var(--voya-primary); color:var(--voya-primary-text,#fff); font-size:12px; }
+.product-photo-remove {
+  right:6px;
+  width:32px;
+  min-height:32px;
+  border:0;
+  background:#172724e0;
+  color:#fff;
+  font-size:21px;
+  cursor:pointer;
+}
+.product-photo-grid .media-preview-footer { padding:5px 8px; }
+.product-photo-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.product-photo-links { margin-top:12px; }
+.product-photo-links fieldset { border:0; margin:12px 0 0; padding:0; min-width:0; }
 .voya-experience-ux .activity-policy-field :is(input,select)[aria-invalid=true] { outline:2px solid var(--voya-error); outline-offset:1px; }
 .activity-agreement-prices { width:100%; }
 .activity-agreement-prices th { text-align:start; }

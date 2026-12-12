@@ -250,7 +250,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     setDirty(true);
     setNotice('');
   };
-  async function refresh() { if (snapshot.product?.id) await reload(snapshot.product.id, dirtyRef.current); }
+  async function refresh(preserveEditor = dirtyRef.current) { if (snapshot.product?.id) await reload(snapshot.product.id, preserveEditor); }
   function revisionPayload() {
     const mode = fulfilment.mode; const evidence = mode === 'AUTO' ? [] : mode === 'PNR_ONLY' ? ['PNR_REFERENCE'] : mode === 'TICKET_QR' ? (fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)).length ? fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)) : ['TICKET_FILE']) : fulfilment.requiredEvidenceKinds;
     const sourcePayload: Record<string, unknown> = {
@@ -444,7 +444,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         {!singleProduct && <label className="experience-wizard-mobile-step">Step {activeStep} of {unifiedLabels.length}<select aria-label="Go to activity section" disabled={busy || pricingBusy} value={activeStep} onChange={(event) => void selectStep(Number(event.target.value) as WizardStep)}>{unifiedLabels.map((label, i) => <option key={label} value={i + 1}>{i + 1}. {label}</option>)}</select></label>}<div className="experience-step-context" role="note"><b>{stepGuidance[activeStep - 1][0]}</b><p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>
           {shows(1) && <BasicInfoStep {...stepProps} />}
           {shows(2) && <ExperienceStep {...stepProps} />}
-          {shows(3) && <PhotosStep {...stepProps} />}
+          {shows(3) && <PhotosStep {...stepProps} locked={editorV2 ? locked || busy : stepProps.locked}
+            onRefresh={editorV2 ? () => refresh(true) : refresh}
+            onUploadBusyChange={editorV2 ? value => onPricingBusyChange(value, true) : undefined} />}
           {shows(4) && <OptionsStep {...stepProps} beforeOptionSave={singleProduct ? async () => !ratesEdited.current || Boolean(await pricingSaveRef.current?.()) : undefined} onRegisterOptionSave={singleProduct ? registerOptionSave : undefined} />}
           {shows(5) && (editorV2 ? <VendorRatePlanV2 {...stepProps} onReviewCalendarConflict={focus => { ratesEdited.current = false; setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : (!singleProduct || snapshot.variants.length > 0) && <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
           {editorV2 && shows(5) && <ProductAddOnsEditor value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked} />}

@@ -22,6 +22,33 @@ function renderMedia() {
   return { input, refresh };
 }
 describe('Activity photo upload', () => {
+  it('uploads a selection immediately and retries only the failed photo with the same upload ID', async () => {
+    const request = vi.spyOn(api, 'request').mockResolvedValueOnce({} as never)
+      .mockRejectedValueOnce(new Error('Upload interrupted')).mockResolvedValueOnce({} as never);
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const onUploadBusyChange = vi.fn();
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={refresh} onError={vi.fn()} onUploadBusyChange={onUploadBusyChange} />);
+
+    const picker = screen.getByRole('button', { name: 'Choose photos' });
+    expect(picker).toHaveAccessibleDescription(/first photo is the cover/);
+    fireEvent.change(screen.getByLabelText('Photo files'), { target: { files: [
+      new File(['photo'], 'cover.heic', { type: 'image/heic' }),
+      new File(['photo'], 'second.webp', { type: 'image/webp' }),
+    ] } });
+    expect(picker).toBeDisabled();
+    expect(await screen.findByText('Upload interrupted')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('1 uploaded · 1 need attention');
+    await waitFor(() => expect(picker).toBeEnabled());
+    expect(refresh).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry failed uploads' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    const uploads = request.mock.calls.map(([, options]) => (options as { body: FormData }).body);
+    expect(uploads.map(body => (body.get('file') as File).name)).toEqual(['cover.heic', 'second.webp', 'second.webp']);
+    expect(uploads[1].get('uploadId')).toBe(uploads[2].get('uploadId'));
+    expect(screen.queryByText('Upload interrupted')).not.toBeInTheDocument();
+    expect(onUploadBusyChange.mock.calls).toEqual([[true], [false], [true], [false]]);
+  });
+
   it('rejects unsupported and undersized files before contacting the API', async () => {
     const request = vi.spyOn(api, 'request');
     const { input } = renderMedia();
