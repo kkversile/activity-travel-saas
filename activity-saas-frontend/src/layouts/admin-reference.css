@@ -121,3 +121,13 @@ html[data-default-midnight] .admin-shell {
 .admin-report-grid .overview-card { display: flex; flex-direction: column; align-items: flex-start; }
 .admin-report-grid .overview-card p { flex: 1; margin: 0 0 14px; }
 .admin-shell .admin-products-filter-row > select { width: auto; max-width: 100%; }
+
+.admin-shell .price-calculator-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.admin-shell .price-calculator-body .field { margin-bottom: 10px; }
+.admin-shell .price-calculator-body details > summary { cursor: pointer; margin: 8px 0; }
+.admin-shell .price-quote { background: var(--voya-page); border-radius: 8px; padding: 14px; overflow-wrap: anywhere; }
+.admin-shell .price-quote dl { display: grid; grid-template-columns: 1fr auto; gap: 9px; margin: 0 0 12px; }
+.admin-shell .price-quote dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.admin-pricing-dialog { width: min(780px, calc(100vw - 32px)); max-height: 85vh; padding: 0; background: var(--voya-surface); color: var(--voya-text); border: 1px solid var(--voya-border); border-radius: 12px; }
+.admin-pricing-dialog::backdrop { background: rgb(12 31 35 / 56%); }
+@media (max-width: 720px) { .admin-shell .price-calculator-body { grid-template-columns: minmax(0, 1fr); } }
