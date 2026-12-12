@@ -30,7 +30,7 @@ describe('BookingsService Admin API channel filters', () => {
     const where = prisma.booking.count.mock.calls[0][0].where;
     expect(where.AND).toHaveLength(2);
     expect(where.AND[0]).toEqual({ OR: [
-      { distributionChannel: { is: { type: 'PARTNER_API' } } },
+      { distributionChannel: { is: { type: 'PARTNER_API' } }, NOT: { distributionChannel: { is: { code: { in: ['VOYA_AGENT'] } } } } },
       { distributionChannelId: null, channel: 'VOYA_API' },
     ] });
     expect(where.AND[1].OR).toContainEqual({ bookingCode: { contains: 'APP-0003', mode: 'insensitive' } });
@@ -256,6 +256,23 @@ describe('BookingsService admin booking search parity', () => {
       take: 50,
     }));
     expect(result.pagination).toEqual({ page: 3, limit: 50, total: 321, totalPages: 7 });
+  });
+
+  it('counts views across the filtered dataset and paginates the selected view', async () => {
+    const prisma: any = {
+      booking: { count: jest.fn().mockResolvedValue(7), findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+    };
+    const service = new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { forAdmin: jest.fn() } as any);
+    const result = await service.adminList({ vendorTenantId: 'vendor', view: 'ATTENTION', page: 2, limit: 5, counts: '1' });
+    expect(prisma.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { AND: [{ vendorTenantId: 'vendor' }, { adminAttention: { isNot: null } }] }, skip: 5, take: 5,
+    }));
+    expect(result.counts).toEqual({ ATTENTION: 7, TODAY: 7, UPCOMING: 7, PAST: 7, ALL: 7 });
+    const today = prisma.booking.count.mock.calls[1][0].where.AND[1].serviceDate;
+    expect(prisma.booking.count.mock.calls[2][0].where.AND[1]).toEqual({ serviceDate: { gt: today } });
+    expect(prisma.booking.count.mock.calls[3][0].where.AND[1]).toEqual({ serviceDate: { lt: today } });
+    expect(prisma.booking.count.mock.calls[4][0].where).toEqual({ vendorTenantId: 'vendor' });
   });
 
   it('includes manual and vendor rejections in the combined rejected queue', async () => {

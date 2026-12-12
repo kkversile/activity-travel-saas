@@ -15,11 +15,27 @@ const booking = {
 };
 
 describe('Admin bookings search and channels', () => {
+  it('opens with attention reasons and carries the selected tab, vendor and source to the server', async () => {
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      items: [{ ...booking, attentionReasons: ['Open booking support ticket'] }],
+      counts: { ATTENTION: 1, TODAY: 0, UPCOMING: 2, PAST: 3, ALL: 5 },
+      filterOptions: { vendors: [{ id: 'v', name: 'Supplier One' }], channels: ['MakeMyTrip'] },
+      pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+    } as never);
+    render(<AdminBookings />);
+    expect(await screen.findByText('Open booking support ticket')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Needs attention 1' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Upcoming 2' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Vendor' }), { target: { value: 'v' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'source:MakeMyTrip' } });
+    await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('view=UPCOMING') && path.includes('vendorTenantId=v') && path.includes('channel=MakeMyTrip'))).toBe(true));
+  });
+
   it('filters cancellations and shows a no-refund outcome without a pending voucher or current margin', async () => {
     const cancelled = { ...booking, status: 'CANCELLED', economicsSnapshot: { voyaRevenue: '120' }, cancellation: { initiator: 'AGENT', reasonCategory: 'CUSTOMER_REQUEST', reason: 'Guest request', cancellationCharge: '1000', refundEntitlement: '0', financialState: 'CANCELLED_NO_REFUND', refund: null } };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => (path.includes('?') ? { items: [cancelled], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } } : cancelled) as never);
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancelled' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Booking status' }), { target: { value: 'CANCELLED' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('status=CANCELLED'))).toBe(true));
     const table = await screen.findByRole('table');
     expect(within(table).getByText('Voucher voided')).toBeInTheDocument();
@@ -59,10 +75,10 @@ describe('Admin bookings search and channels', () => {
     render(<AdminBookings />);
     expect(await screen.findByRole('cell', { name: 'Agents' })).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Booking ID, voucher code, guest, phone'), { target: { value: 'Asha' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'AGENT' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('q=Asha') && String(path).includes('channelType=INTERNAL_MARKETPLACE') && String(path).includes('limit=25'))).toBe(true));
     expect(screen.getByText('Page 1 of 3 · 51 results')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Website & app' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'WEBSITE' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('channelType=DIRECT'))).toBe(true));
   });
 
@@ -76,7 +92,7 @@ describe('Admin bookings search and channels', () => {
       items: [apiBooking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
     } as never);
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'API' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Channel' }), { target: { value: 'API' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('channelType=PARTNER_API'))).toBe(true));
     expect(screen.getByRole('cell', { name: /API/ })).toBeInTheDocument();
     expect(screen.getByText('APP-0003 · Blue Travel OTA')).toBeInTheDocument();
@@ -88,7 +104,7 @@ describe('Admin bookings search and channels', () => {
     } as never);
     render(<AdminBookings />);
     await screen.findByText('Harbour Kayak');
-    fireEvent.click(screen.getByRole('button', { name: 'Rejected' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Booking status' }), { target: { value: 'REJECTED' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('statusGroup=REJECTED'))).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('page=2'))).toBe(true));

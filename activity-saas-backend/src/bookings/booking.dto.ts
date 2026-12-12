@@ -1,3 +1,4 @@
+import { adminBookingViews, type AdminBookingView } from './admin-booking-views';
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
 import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
 import { pickupOptions, type PickupOption } from '../common/pickup-options';
@@ -48,6 +49,9 @@ export class BookingCreateDto extends BookingPreviewDto {
 }
 
 export class BookingListQueryDto {
+  @IsOptional() @IsIn([...adminBookingViews]) view?: AdminBookingView;
+  @IsOptional() @IsIn(['1']) counts?: string;
+  @IsOptional() @IsIn(['1']) filterOptions?: string;
   @IsOptional() @IsUUID() outletId?: string;
   @IsOptional() @IsEnum(BookingStatus) status?: BookingStatus;
   @IsOptional() @IsIn(['REJECTED']) statusGroup?: 'REJECTED';

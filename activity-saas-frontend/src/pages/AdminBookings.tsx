@@ -1,17 +1,19 @@
 import { bookingVisitLabel } from "../components/Ui";
-import { useEffect, useState } from 'react';
-import { api, type AdminBooking, type AdminBookingPage } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { api, type AdminBooking, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
 import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components/Ui';
 
 const queues = [['ALL', 'All'], ['PENDING_MANUAL_REVIEW', 'Manual Review'], ['PENDING_VENDOR_CONFIRMATION', 'Vendor Pending'], ['CONFIRMED', 'Confirmed'], ['REDEEMED', 'Redeemed'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['REJECTED', 'Rejected'], ['CONFIRMATION_EXPIRED', 'Expired'], ['LEGACY', 'Legacy']] as const;
-const channels = [['ALL', 'All channels'], ['WEBSITE', 'Website & app'], ['AGENT', 'Agents'], ['API', 'API']] as const;
+const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
+const channels = [['ALL', 'All channels'], ['WEBSITE', 'Website & app'], ['AGENT', 'Agent portal'], ['API', 'API partners']] as const;
 
 function channelLabel(row: AdminBooking) {
   const value = String(row.channel || row.bookingMode || '').toUpperCase();
   const type = String(row.snapshot?.channelSnapshot?.type || '').toUpperCase();
   if (type === 'INTERNAL_MARKETPLACE' || value.includes('AGENT')) return 'Agents';
   if (type === 'PARTNER_API' || value.includes('API')) return 'API';
-  return 'Website & app';
+  if (type === 'DIRECT' || ['VOYA_WEB', 'DIRECT - VOYA', 'VENDOR_WEBSITE'].includes(value)) return 'Website & app';
+  return row.snapshot?.channelSnapshot?.name || row.channel || 'Channel unknown';
 }
 
 function channelDisplay(row: AdminBooking) {
@@ -20,18 +22,6 @@ function channelDisplay(row: AdminBooking) {
   return label === 'API' && channel?.publicCode
     ? `${label} · ${channel.publicCode}${channel.name ? ` · ${channel.name}` : ''}`
     : label;
-}
-
-function bookingParams(search: string, queue: string, channel: string, page: number, limit: number) {
-  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
-  if (search.trim()) params.set('q', search.trim());
-  if (queue === 'LEGACY') params.set('recordType', 'LEGACY');
-  else if (queue === 'REJECTED') params.set('statusGroup', 'REJECTED');
-  else if (queue !== 'ALL') params.set('status', queue);
-  if (channel === 'API') params.set('channelType', 'PARTNER_API');
-  else if (channel === 'AGENT') params.set('channelType', 'INTERNAL_MARKETPLACE');
-  else if (channel === 'WEBSITE') params.set('channelType', 'DIRECT');
-  return params;
 }
 
 export function adminBookingsCsv(rows: AdminBooking[]) {
@@ -48,6 +38,11 @@ function downloadCsv(rows: AdminBooking[]) {
 
 export default function AdminBookings() {
   const [rows, setRows] = useState<AdminBooking[]>([]);
+  const [view, setView] = useState<BookingView>('ATTENTION');
+  const [vendor, setVendor] = useState('');
+  const [counts, setCounts] = useState<AdminBookingPage['counts']>();
+  const [options, setOptions] = useState<BookingFilterOptions>();
+  const requestId = useRef(0);
   const [queue, setQueue] = useState('ALL');
   const [channel, setChannel] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -64,32 +59,55 @@ export default function AdminBookings() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
+  function bookingParams(page: number, limit: number) {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    params.set('view', view);
+    if (vendor) params.set('vendorTenantId', vendor);
+    if (search.trim()) params.set('q', search.trim());
+    if (queue === 'LEGACY') params.set('recordType', 'LEGACY');
+    else if (queue === 'REJECTED') params.set('statusGroup', 'REJECTED');
+    else if (queue !== 'ALL') params.set('status', queue);
+    if (channel.startsWith('source:')) params.set('channel', channel.slice(7));
+    else if (channel === 'API') params.set('channelType', 'PARTNER_API');
+    else if (channel === 'AGENT') params.set('channelType', 'INTERNAL_MARKETPLACE');
+    else if (channel === 'WEBSITE') params.set('channelType', 'DIRECT');
+    return params;
+  }
+
   async function load() {
+    const id = ++requestId.current;
     setLoading(true);
+    setError('');
     try {
-      const result = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(search, queue, channel, page, 25)}`);
+      const params = bookingParams(page, 25);
+      params.set('counts', '1');
+      if (!options) params.set('filterOptions', '1');
+      const result = await api.request<AdminBookingPage>(`/admin/bookings?${params}`);
+      if (id !== requestId.current) return;
+      setCounts(result.counts);
+      if (result.filterOptions) setOptions(result.filterOptions);
       setRows(result.items);
       setPagination(result.pagination);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (id === requestId.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 250);
-    return () => window.clearTimeout(timer);
-  }, [search, queue, channel, page]);
+    return () => { window.clearTimeout(timer); requestId.current++; };
+  }, [search, queue, channel, vendor, view, page]);
 
   async function exportAll() {
     setExporting(true);
     setError('');
     try {
-      const first = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(search, queue, channel, 1, 100)}`);
+      const first = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(1, 100)}`);
       const allRows = [...first.items];
       for (let currentPage = 2; currentPage <= first.pagination.totalPages; currentPage += 1) {
-        const result = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(search, queue, channel, currentPage, 100)}`);
+        const result = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(currentPage, 100)}`);
         allRows.push(...result.items);
       }
       downloadCsv(allRows);
@@ -151,16 +169,29 @@ export default function AdminBookings() {
     }
   }
 
-  if (loading) return <Loading />;
   const pages = Math.max(1, pagination.totalPages);
   return <>{error && <ErrorBox error={error} />}
+    <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
+      <button className="btn" disabled={loading || exporting || pagination.total === 0} onClick={() => void exportAll()}>{exporting ? 'Exporting…' : 'Export'}</button>
+    </div>
+    <div className="admin-tabs booking-view-tabs" aria-label="Booking views">{views.map(([key, label]) =>
+      <button key={key} aria-label={counts ? `${label} ${counts[key]}` : label} aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => { setView(key); setPage(1); }}>
+        {label}{counts && <span className="booking-view-count">{counts[key]}</span>}
+      </button>)}</div>
     <div className="toolbar booking-toolbar">
       <input className="search" aria-label="Search bookings" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Booking ID, voucher code, guest, phone" />
-      <div className="chips">{channels.map(([value, label]) => <button key={value} className={`chip ${channel === value ? 'active' : ''}`} onClick={() => { setChannel(value); setPage(1); }}>{label}</button>)}</div>
-      <button className="btn small" disabled={exporting || pagination.total === 0} onClick={() => void exportAll()}>{exporting ? 'Exporting…' : 'Export'}</button>
+      <select aria-label="Channel" value={channel} onChange={e => { setChannel(e.target.value); setPage(1); }}>
+        {channels.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        {options && <optgroup label="Recorded booking sources">{options.channels.map(code => <option key={code} value={'source:' + code}>{code}</option>)}</optgroup>}
+      </select>
+      <select aria-label="Vendor" value={vendor} onChange={e => { setVendor(e.target.value); setPage(1); }}>
+        <option value="">All vendors</option>{options?.vendors.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+      <select aria-label="Booking status" value={queue} onChange={e => { setQueue(e.target.value); setPage(1); }}>
+        {queues.map(([key, label]) => <option key={key} value={key}>{key === 'ALL' ? 'All statuses' : label}</option>)}
+      </select>
     </div>
-    <div className="toolbar"><div className="chips">{queues.map(([value, label]) => <button key={value} className={`chip ${queue === value ? 'active' : ''}`} onClick={() => { setQueue(value); setPage(1); }}>{label}</button>)}</div></div>
-    <Panel title={`${pagination.total} bookings`}>
+    {loading ? <Loading /> : <Panel title={`${pagination.total} ${pagination.total === 1 ? 'booking' : 'bookings'}`}>
       <div className="table-wrap"><table><thead><tr><th>Booking</th><th>Channel</th><th>Activity · vendor</th><th>Date</th><th>Customer paid</th><th>Our margin</th><th>Status</th><th /></tr></thead><tbody>
         {rows.map((row) => <tr key={row.id}>
           <td className="mono">{row.publicCode || row.bookingCode}<small>{row.status === 'CANCELLED' ? 'Voucher voided' : row.voucherCode || 'Voucher pending'}</small></td>
@@ -169,12 +200,12 @@ export default function AdminBookings() {
           <td>{bookingVisitLabel(row)}</td>
           <td>{money(row.amount || 0)} {row.currency || ''}</td>
           <td>{row.status === 'CANCELLED' || row.economicsSnapshot?.voyaRevenue == null ? '—' : money(Number(row.economicsSnapshot.voyaRevenue))}</td>
-          <td><Badge value={row.status} /></td>
+          <td><Badge value={row.status} />{row.attentionReasons?.map(reason => <small key={reason}>{reason}</small>)}</td>
           <td><button className="btn small" onClick={() => api.request<AdminBooking>(`/admin/bookings/${row.id}`).then(setSelected).catch((e) => setError(e.message))}>View</button>{row.status === 'PENDING_MANUAL_REVIEW' && <><button className="btn accent small" onClick={() => void decide(row.id, 'confirm')}>Manual confirm</button><button className="btn small" onClick={() => void decide(row.id, 'reject')}>Manual reject</button></>}</td>
         </tr>)}
       </tbody></table>{!rows.length && <div className="empty">No bookings match these filters.</div>}</div>
       <div className="experience-footer-actions"><small>Page {page} of {pages} · {pagination.total} results</small><button className="btn" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button><button className="btn" disabled={page >= pagination.totalPages} onClick={() => setPage((current) => current + 1)}>Next</button></div>
-    </Panel>
+    </Panel>}
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" aria-label={selected.publicCode || selected.bookingCode} onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>{selected.publicCode || selected.bookingCode}</h3><button className="btn small" onClick={() => setSelected(null)}>Close</button></div>{cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<p className="muted">Booking reference: {selected.bookingCode}</p><p><Badge value={selected.status} /> · {selected.channel || selected.bookingMode}</p><p>{selected.snapshot?.productSnapshot?.productName} · {selected.snapshot?.variantSnapshot?.name}</p><p>{selected.customerPhone || 'Phone not provided'} · {selected.status === 'CANCELLED' ? 'Voucher voided' : selected.voucherCode || 'Voucher pending'}</p><p>{bookingVisitLabel(selected)} · {money(selected.amount || 0)} {selected.currency}</p>{cancelError && <ErrorBox error={cancelError} />}{selected.cancellation && <section><h4>Cancellation</h4><p>{selected.cancellation.initiator} · {selected.cancellation.reasonCategory.replaceAll('_', ' ')}</p><p>{selected.cancellation.reason}</p>{selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p> : <p>Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)} · Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)}</p>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p>{selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}<p className="muted">Booking amount and original margin are retained for reference. Cancellation settlement is handled separately in Finance.</p>{selected.economicsSnapshot?.voyaRevenue != null && <p>Original booking margin: {money(Number(selected.economicsSnapshot.voyaRevenue), selected.currency)}</p>}</section>}{!selected.cancellation && selected.recordType === 'CANONICAL' && ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'].includes(selected.status) && <section aria-label="Administrator cancellation"><h4>Cancel booking</h4><p className="muted">Admin cancellation releases the booking and voids its voucher. Finance reviews the refund separately; this step does not choose or issue a refund.</p>{cancelPreview ? <><p role="status">{cancelPreview.eligible ? `Eligible · ${cancelPreview.financialState?.replaceAll('_', ' ') || 'financial review required'}` : `Not eligible · ${(cancelPreview.reasonCodes || []).join(', ')}`}</p>{cancelPreview.eligible && <><label className="field"><span>Reason category</span><select value={cancelCategory} onChange={(e) => setCancelCategory(e.target.value)}><option value="CUSTOMER_REQUEST">Customer request</option><option value="VENDOR_OPERATIONAL">Vendor operational</option><option value="WEATHER">Weather</option><option value="SAFETY">Safety</option><option value="FORCE_MAJEURE">Force majeure</option><option value="DUPLICATE">Duplicate booking</option><option value="OTHER">Other</option></select></label><label className="field"><span>Reason</span><textarea required value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} /></label><button className="btn danger" disabled={cancelBusy || !cancelReason.trim()} onClick={() => void cancelAsAdmin()}>{cancelBusy ? 'Cancelling…' : 'Confirm admin cancellation'}</button></>}</> : <button className="btn" disabled={cancelBusy} onClick={() => void previewCancellation()}>{cancelBusy ? 'Checking…' : 'Preview cancellation'}</button>}</section>}<h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}><b>{event.eventType}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}</div></div>}
   </>;
 }

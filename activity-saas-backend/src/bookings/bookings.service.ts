@@ -1,3 +1,4 @@
+import { adminBookingViewFilters, adminBookingViews, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
 import { pickupOffer, resolvePickup } from '../common/pickup-options';
 import { findOpenAdmission } from "./open-dated";
@@ -690,14 +691,19 @@ export class BookingsService {
     const where: any = { ...(query.statusGroup === 'REJECTED' ? { status: { in: [BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED] } } : query.status ? { status: query.status } : {}), ...(query.recordType ? { recordType: query.recordType } : {}), ...(query.bookingMode ? { bookingMode: query.bookingMode } : {}), ...(query.channel ? { channel: query.channel } : {}), ...(query.vendorTenantId ? { vendorTenantId: query.vendorTenantId } : {}), ...(query.agentTenantId ? { agentTenantId: query.agentTenantId } : {}), ...(query.from || query.to ? { serviceDate: { ...(query.from ? { gte: new Date(query.from) } : {}), ...(query.to ? { lte: new Date(query.to) } : {}) } } : {}) };
     const additionalFilters: any[] = [];
     if (query.channelType) {
-      const legacyChannel = query.channelType === DistributionChannelType.PARTNER_API
-        ? 'VOYA_API'
-        : query.channelType === DistributionChannelType.INTERNAL_MARKETPLACE
-          ? 'VOYA_AGENT'
-          : query.channelType === DistributionChannelType.DIRECT ? 'VOYA_WEB' : null;
+      const byType = { distributionChannel: { is: { type: query.channelType } } };
+      // The original seeded agent marketplace used the generic partner type.
+      const agentCodes = ['VOYA_AGENT'];
+      const legacyCodes: Partial<Record<DistributionChannelType, string[]>> = {
+        DIRECT: ['VOYA_WEB', 'Direct - Voya', 'VENDOR_WEBSITE'], PARTNER_API: ['VOYA_API'],
+        INTERNAL_MARKETPLACE: agentCodes,
+      };
+      const aliases = legacyCodes[query.channelType] ?? [];
       additionalFilters.push({ OR: [
-        { distributionChannel: { is: { type: query.channelType } } },
-        ...(legacyChannel ? [{ distributionChannelId: null, channel: legacyChannel }] : []),
+        query.channelType === 'PARTNER_API'
+          ? { ...byType, NOT: { distributionChannel: { is: { code: { in: agentCodes } } } } } : byType,
+        ...(query.channelType === 'INTERNAL_MARKETPLACE' ? [{ distributionChannel: { is: { code: { in: agentCodes } } } }] : []),
+        ...aliases.map(channel => ({ distributionChannelId: null, channel })),
       ] });
     }
     if (search) {
@@ -719,10 +725,21 @@ export class BookingsService {
       else where.OR = searchFilter.OR;
     }
     if (additionalFilters.length) where.AND = [...(where.AND || []), ...additionalFilters];
-    const [total, rows] = await Promise.all([
-      this.prisma.booking.count({ where }),
-      this.prisma.booking.findMany({ where, include: bookingInclude, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
-    ]);
+    const viewFilters = adminBookingViewFilters();
+    const scoped = (view?: AdminBookingView) => !view || view === 'ALL' ? where : { AND: [where, viewFilters[view]] };
+    const view = query.view ?? 'ALL';
+    const list = this.prisma.booking.findMany({
+      where: scoped(view), include: query.view ? { ...bookingInclude, adminAttention: { select: { reasons: true } } } : bookingInclude,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit,
+    });
+    const countViews = query.counts ? adminBookingViews : [view];
+    const countQueries = countViews.map(key => this.prisma.booking.count({ where: scoped(key) }));
+    const [rows, ...values] = query.view
+      ? await this.prisma.$transaction([list, ...countQueries], { isolationLevel: 'RepeatableRead' })
+      : await Promise.all([list, ...countQueries] as const);
+    const total = values[countViews.indexOf(view)];
+    const counts = query.counts ? Object.fromEntries(countViews.map((key, i) => [key, values[i]])) : undefined;
+    const filterOptions = query.filterOptions ? await this.adminBookingFilterOptions() : undefined;
     const [bookingCodes, productCodes, ratePlanCodes, channelCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.id)),
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((row: any) => row.product?.id).filter((value: unknown): value is string => Boolean(value))),
@@ -738,9 +755,20 @@ export class BookingsService {
       if (channelSnapshot && channelId) row.operationalSnapshot = { ...row.operationalSnapshot, channelSnapshot: { ...channelSnapshot, publicCode: channelCodes.get(channelId) || channelSnapshot.publicCode || null } };
     });
     return {
-      items: rows.map((row) => this.projection.forAdmin(row)),
+      counts, filterOptions,
+      items: rows.map((row: any) => ({
+        ...this.projection.forAdmin(row),
+        ...(query.view && { attentionReasons: row.adminAttention?.reasons ?? [] }),
+      })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
+  }
+  private async adminBookingFilterOptions() {
+    const [vendors, channels] = await Promise.all([
+      this.prisma.tenant.findMany({ where: { vendorBookings: { some: {} } }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.booking.groupBy({ by: ['channel'], orderBy: { channel: 'asc' } }),
+    ]);
+    return { vendors, channels: channels.map(row => row.channel) };
   }
   async adminDetail(id: string) { const row: any = await this.prisma.booking.findUnique({ where: { id }, include: bookingInclude }); if (!row) throw new NotFoundException('Booking not found'); const [bookingCode, productCode, ratePlanCode] = await Promise.all([publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [row.id]), publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, row.product?.id ? [row.product.id] : []), publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, row.ratePlan?.id ? [row.ratePlan.id] : [])]); row.publicCode = bookingCode.get(row.id) || null; if (row.product) row.product.publicCode = productCode.get(row.product.id) || null; if (row.ratePlan) row.ratePlan.publicCode = ratePlanCode.get(row.ratePlan.id) || null; return this.projection.forAdmin(row); }
 
