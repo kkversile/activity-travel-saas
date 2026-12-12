@@ -22,7 +22,7 @@ import type { ActivityContentSettings, FulfilmentForm, MeetingPointPin, VendorAg
 import ProductAddOnsEditor, { type ProductAddOn } from './ProductAddOnsEditor';
 import VendorRatePlanV2 from './VendorRatePlanV2';
 import VendorCalendarV2 from './VendorCalendarV2';
-import { emptyFulfilmentForm, emptyRevisionForm, splitList, splitListingLines, toFulfilmentForm, toRevisionForm, vendorProductEditPath } from './types';
+import { emptyFulfilmentForm, splitList, splitListingLines, toFulfilmentForm, toRevisionForm, vendorProductEditPath } from './types';
 
 type Props = { product?: Product | null; initialStep?: WizardStep; preferredRevisionId?: string | null; onDone: () => void; onChanged: () => void; fullPage?: boolean; viewOnly?: boolean; adminContext?: boolean; vendorNameOverride?: string; reviewActions?: { onPublish: () => void; onReject: () => void } };
 
@@ -88,7 +88,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const singleProduct = !adminContext && !viewOnly;
   const [snapshot, setSnapshot] = useState<WizardSnapshot>({ product: product || null, revision: null, variants: product?.variants || [], schedules: [] });
   const [form, setForm] = useState<RevisionForm>(() => ({
-    ...emptyRevisionForm,
+    ...toRevisionForm(null, product, singleProduct),
     ...(!product && singleProduct
       ? { travellerDetails: defaultVendorGuestQuestions } : {}),
   }));
@@ -256,7 +256,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         meetingPinConfirmed: hasPin && form.meetingPinConfirmed, sameEnd: form.sameEnd, guestEligibility: normaliseGuestEligibility(form.guestEligibility),
       } : {}),
       hasDifferentialVisitorPricing: form.hasDifferentialVisitorPricing,
-      prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: singleProduct ? normalizeVendorGuestQuestions(form.travellerDetails) : form.travellerDetails, amendmentPolicy: form.amendmentPolicy },
+      prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded || undefined, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: singleProduct ? normalizeVendorGuestQuestions(form.travellerDetails) : form.travellerDetails, amendmentPolicy: form.amendmentPolicy },
     };
     if (adminContext) {
       const priorAdmin = sourcePayload.admin && typeof sourcePayload.admin === 'object' ? sourcePayload.admin as Record<string, unknown> : {};

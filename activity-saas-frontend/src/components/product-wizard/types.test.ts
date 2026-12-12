@@ -28,6 +28,11 @@ describe('product wizard channel selections', () => {
 });
 
 describe('product listing copy', () => {
+  it('keeps an explicitly cleared language selection and an unset guide on reload', () => {
+    const revision = { ...baseRevision, guideLanguages: [], sourcePayload: { prototype: { guideLanguages: '' } } };
+    expect(toRevisionForm(revision, null, true)).toMatchObject({ guideLanguages: '', guideIncluded: '' });
+  });
+
   it('reopens each V2 list item on its own line and preserves commas inside items', () => {
     const revision = {
       ...baseRevision,
