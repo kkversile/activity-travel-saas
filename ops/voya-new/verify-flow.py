@@ -25,9 +25,12 @@ def test(page):
     login.locator('input[type=password]').press("Enter")
     page.wait_for_url("**/vendor/**")
     page.goto(base + "/vendor/products/new?editor=classic", wait_until="domcontentloaded")
-    page.get_by_label("Outlet for new product").select_option(label="Main outlet")
-    page.get_by_role("button",name="Continue to product details").click()
     nav = page.get_by_role("navigation", name="Experience setup steps")
+    outlet_choice = page.get_by_label("Outlet for new product")
+    expect(nav.or_(outlet_choice)).to_be_visible()
+    if outlet_choice.is_visible():
+        outlet_choice.select_option(label="Main outlet")
+        page.get_by_role("button", name="Continue to product details").click()
     expect(nav.locator("button")).to_have_count(5)
     def active(label):
         expect(nav.locator('[aria-current=step]')).to_contain_text(label)

@@ -7,6 +7,7 @@ import { BEFORE_OUTLET_CHANGE } from './components/product-wizard/outletNavigati
 vi.mock('./lazyPages', async importOriginal => ({
   ...await importOriginal<typeof import('./lazyPages')>(),
   PartnerAddProductPage: () => <label>Product title<input /></label>,
+  PartnerProductsPage: ({ onAddProductRoute }: { onAddProductRoute: () => void }) => <button type="button" onClick={onAddProductRoute}>Add product</button>,
 }));
 
 const outlets = [
@@ -46,6 +47,35 @@ describe('new product outlet selection', () => {
     expect(screen.getByRole('combobox', { name: 'Current outlet' })).toHaveValue('kochi');
   });
 
+  it('opens Step 1 for the sole active outlet and keeps the existing URL options', async () => {
+    scope = { access: 'ALL', outlets: [{ ...outlets[0], name: 'Main outlet' }, outlets[2]] };
+    window.history.replaceState({}, '', '/vendor/products/new?editor=classic&outletId=inactive');
+    const previousHistoryLength = window.history.length;
+    render(<App />);
+
+    expect(await screen.findByLabelText('Product title')).toBeInTheDocument();
+    expect(screen.queryByText('Choose an outlet to create a product')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Current outlet' })).not.toBeInTheDocument();
+    expect(screen.getByText('Main outlet')).toBeInTheDocument();
+    expect(api.activeOutletId).toBe('kochi');
+    expect(window.location.search).toBe('?editor=classic&outletId=kochi');
+    expect(window.history.length).toBe(previousHistoryLength);
+  });
+
+  it('resolves the outlet when Add Product is opened from the combined products view', async () => {
+    scope = { access: 'ALL', outlets: [outlets[0]] };
+    window.history.replaceState({}, '', '/vendor/products');
+    render(<App />);
+
+    const addProduct = await screen.findByRole('button', { name: 'Add product' });
+    expect(api.activeOutletId).toBeNull();
+    fireEvent.click(addProduct);
+    expect(await screen.findByLabelText('Product title')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Outlet for new product' })).not.toBeInTheDocument();
+    expect(api.activeOutletId).toBe('kochi');
+    expect(window.location.pathname + window.location.search).toBe('/vendor/products/new?outletId=kochi');
+  });
+
   it('does not remount or change request scope when the editor cancels an outlet switch', async () => {
     window.history.replaceState({}, '', '/vendor/products/new?outletId=kochi');
     render(<App />);
@@ -70,6 +100,8 @@ describe('new product outlet selection', () => {
     render(<App />);
     expect(await screen.findByLabelText('Product title')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Choose an outlet to create a product' })).not.toBeInTheDocument();
+    expect(api.activeOutletId).toBe('kochi');
+    expect(new URLSearchParams(window.location.search).get('outletId')).toBe('kochi');
   });
 
   it('does not open a new editor for an inactive outlet or an account with no assignments', async () => {

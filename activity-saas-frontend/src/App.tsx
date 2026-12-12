@@ -55,6 +55,9 @@ export default function App() {
 
 function PartnerApp() {
     const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+  const addProductOutlets = page === 'add-product' ? outlets.filter(outlet => outlet.status === 'ACTIVE') : outlets;
+  const soleProductOutletId = page === 'add-product' && addProductOutlets.length === 1 ? addProductOutlets[0].id : null;
+
   useEffect(() => { if (!api.token) { setChecking(false); return; } api.request<User>('/auth/me').then((nextUser) => { setUser(nextUser); if (nextUser.mustChangePassword) { setChangePasswordOpen(true); if (nextUser.role === 'VENDOR') { setPage('onboarding'); window.history.replaceState({}, '', appPath(vendorPaths.onboarding)); } } }).catch(() => api.setToken(null)).finally(() => setChecking(false)); }, []);
   useEffect(() => { const onPopState = () => setPublicRoute(routePath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, []);
   useEffect(() => {
@@ -92,6 +95,18 @@ function PartnerApp() {
   }, [user?.id, activeOutletId, scopeReady]);
 
   useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword) return; if (routePath(window.location.pathname).startsWith('/site/')) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword]);
+  useLayoutEffect(() => {
+    if (!scopeReady || user?.role !== 'VENDOR' || user.mustChangePassword || !soleProductOutletId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('outletId') !== soleProductOutletId) {
+      url.searchParams.set('outletId', soleProductOutletId);
+      window.history.replaceState(window.history.state, '', url);
+    }
+    if (activeOutletId !== soleProductOutletId) {
+      api.setActiveOutletId(soleProductOutletId);
+      setActiveOutletId(soleProductOutletId);
+    }
+  }, [scopeReady, user?.role, user?.mustChangePassword, soleProductOutletId, activeOutletId]);
   useLayoutEffect(() => { if (user?.role === 'VENDOR') window.scrollTo(0, 0); }, [page, user?.role]);
   useLayoutEffect(() => {
     const anchor = window.location.hash.slice(1);
@@ -177,9 +192,11 @@ function PartnerApp() {
     else if (page === 'bookings') content = <PartnerBookingsPage onOpenGuestList={(!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)) ? () => navigateVendor('fulfilment') : undefined} />;
     else if (page === 'payouts') content = <PartnerPaymentsPage />;
     else if (page === 'onboarding') content = <PartnerOnboardingPage onNavigate={() => navigateVendor('products')} onStatusChange={setOnboardingStatus} />;
-    else if (page === 'add-product') content = outlets.some(outlet => outlet.id === activeOutletId && outlet.status === 'ACTIVE')
+    else if (page === 'add-product') content = addProductOutlets.some(outlet => outlet.id === activeOutletId)
       ? <PartnerAddProductPage onDone={() => navigateVendor('products')} onChanged={() => undefined} />
-      : <ProductOutletPrompt outlets={outlets} onSelect={changeVendorOutlet} />;
+      : soleProductOutletId
+        ? <Loading text="Opening Add Product..." />
+        : <ProductOutletPrompt outlets={addProductOutlets} onSelect={changeVendorOutlet} />;
     else if (page === 'bulk-upload') content = <PartnerBulkUploadPage onEditRoute={openVendorProduct} />;
     else if (page === 'agreement') content = <PartnerAgreementPage />;
     else if (page === 'promotions') content = <PartnerPromotionsPage />;
@@ -191,7 +208,7 @@ function PartnerApp() {
     const hubNav = partnerHubNavigation.filter(item => (item.key !== 'agreement' || canViewAgreement)
       && (canViewCatalogue || !['reviews', 'availability', 'website', 'social'].includes(item.key)))
       .map(item => ({ ...item, count: counts[item.key] }));
-    app = <VendorShell key={activeOutletId || 'all-outlets'} onboardingStatus={onboardingStatus} activeKey={page === 'fulfilment' ? 'bookings' : page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={outlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;
+    app = <VendorShell key={activeOutletId || 'all-outlets'} onboardingStatus={onboardingStatus} activeKey={page === 'fulfilment' ? 'bookings' : page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={addProductOutlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={soleProductOutletId ? undefined : changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;
   }
   const passwordDialog = user && changePasswordOpen ? <ChangePasswordDialog key={`${user.id || user.sub || user.email}-${Boolean(user.mustChangePassword)}`} theme={user.role === 'VENDOR' ? 'vendor' : 'console'} required={Boolean(user.mustChangePassword)} onClose={() => setChangePasswordOpen(false)} onChanged={() => setUser((current) => current ? { ...current, mustChangePassword: false } : current)} /> : null;
   return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={() => { setUser(null); window.location.assign(import.meta.env.BASE_URL); }} />{app}{passwordDialog}</> : <>{app}{passwordDialog}</>;

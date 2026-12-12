@@ -112,9 +112,12 @@ with sync_playwright() as playwright:
     try:
         vendor = login(page, "vendor")
         page.goto(base + "/vendor/products/new", wait_until="domcontentloaded")
-        page.get_by_label("Outlet for new product").select_option(label="Main outlet")
-        page.get_by_role("button", name="Continue to product details").click()
         nav = page.get_by_role("navigation", name="Experience setup steps")
+        outlet_choice = page.get_by_label("Outlet for new product")
+        expect(nav.or_(outlet_choice)).to_be_visible()
+        if outlet_choice.is_visible():
+            outlet_choice.select_option(label="Main outlet")
+            page.get_by_role("button", name="Continue to product details").click()
         def step(label):
             expect(nav.locator("[aria-current=step]")).to_contain_text(label, timeout=20000)
             print("Verified " + label, flush=True)
