@@ -24,6 +24,7 @@ class WorkQueueDecisionDto {
 export class WorkQueueController {
   constructor(private readonly queue: WorkQueueService, private readonly catalogue: CatalogueService) {}
   @Get() list(@CurrentUser() user: AuthUser, @Query('type') type?: string) { return this.queue.list(user, type); }
+  @Get('types') types(@CurrentUser() user: AuthUser) { return this.queue.availableTypes(user); }
   @Get('alerts') alerts(@CurrentUser() user: AuthUser) { return this.queue.alerts(user); }
   @Patch('alerts/read') readAll(@CurrentUser() user: AuthUser) { return this.queue.readAlerts(user); }
   @Patch('alerts/:id/read') readAlert(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.readAlerts(user, id); }
