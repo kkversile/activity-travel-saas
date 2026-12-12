@@ -19,6 +19,8 @@ type AdminProduct = {
   sellCurrency?: string | null;
   netMargin?: number | null;
   contentScore?: number | null;
+  category?: string | null;
+  bookings30d?: number;
   vendor: { id: string; name: string; verificationStatus?: string | null };
   optionCount: number;
   ratePlanCount: number;
@@ -42,7 +44,9 @@ type ProductAction = {
 };
 
 const statusLabel = (product: AdminProduct) =>
-  product.workingRevisionStatus === "UNDER_REVIEW"
+  product.workingRevisionStatus === "REJECTED" && ["DRAFT", "LIVE"].includes(product.productStatus)
+    ? "Needs changes"
+    : product.workingRevisionStatus === "UNDER_REVIEW"
     ? product.productStatus === "LIVE"
       ? "Changes pending"
       : "In QC"
@@ -61,6 +65,10 @@ export default function AdminProducts() {
     () => new URLSearchParams(window.location.search).get("vendorId") || "",
   );
   const [status, setStatus] = useState("");
+  const [city, setCity] = useState("");
+  const [category, setCategory] = useState("");
+  const [options, setOptions] = useState<{ cities: string[]; categories: string[] }>({ cities: [], categories: [] });
+  const [filterError, setFilterError] = useState("");
   const [page, setPage] = useState(1);
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -93,21 +101,31 @@ export default function AdminProducts() {
     return () => window.removeEventListener("popstate", syncVendorFromUrl);
   }, []);
   useEffect(() => {
+    let active = true;
+    api.request<typeof options>("/admin/products/filter-options")
+      .then(result => { if (active) { setOptions(result); setFilterError(""); } })
+      .catch(e => { if (active) setFilterError(e instanceof Error ? e.message : String(e)); });
+    return () => { active = false; };
+  }, [refreshKey]);
+  useEffect(() => {
+    let active = true;
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError("");
       const params = new URLSearchParams({ page: String(page), limit: "25" });
       if (search.trim()) params.set("search", search.trim());
+      if (city) params.set("city", city);
+      if (category) params.set("category", category);
       if (vendorId) params.set("vendorId", vendorId);
       if (status) params.set("status", status);
       api
         .request<ProductResponse>(`/admin/products?${params}`)
-        .then(setData)
-        .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-        .finally(() => setLoading(false));
+        .then(result => { if (active) setData(result); })
+        .catch(e => { if (active) setError(e instanceof Error ? e.message : String(e)); })
+        .finally(() => { if (active) setLoading(false); });
     }, 250);
-    return () => window.clearTimeout(timer);
-  }, [search, vendorId, status, page, refreshKey]);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [search, vendorId, status, city, category, page, refreshKey]);
   const updateFilter = (setter: (value: string) => void, value: string) => {
     setter(value);
     setPage(1);
@@ -181,6 +199,7 @@ export default function AdminProducts() {
   return (
     <div className="admin-products-page">
       {error && <ErrorBox error={error} />}{notice && <div className="alert success" role="status">{notice}</div>}
+      {filterError && <ErrorBox error={filterError} />}
       <section className="admin-products-filters" aria-label="Activity filters">
         <div className="admin-products-filter-row">
           <input
@@ -194,6 +213,7 @@ export default function AdminProducts() {
               ["", "All"],
               ["LIVE", "Live"],
               ["UNDER_REVIEW", "In QC"],
+              ["NEEDS_CHANGES", "Needs changes"],
               ["CHANGES_PENDING", "Changes pending"],
               ["SUSPENDED", "Paused"],
             ].map(([value, label]) => (
@@ -208,6 +228,14 @@ export default function AdminProducts() {
               </button>
             ))}
           </div>
+          <select aria-label="City" value={city} onChange={e => updateFilter(setCity, e.target.value)}>
+            <option value="">All cities</option>
+            {options.cities.map(value => <option key={value}>{value}</option>)}
+          </select>
+          <select aria-label="Category" value={category} onChange={e => updateFilter(setCategory, e.target.value)}>
+            <option value="">All categories</option>
+            {options.categories.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+          </select>
           {vendorId && (
             <button className="btn small" onClick={() => updateFilter(setVendorId, "")}>
               Clear vendor filter
@@ -226,11 +254,12 @@ export default function AdminProducts() {
             <table>
               <thead>
                 <tr>
-                  <th>Activity</th>
+                  <th>Product</th>
                   <th>Vendor</th>
                   <th>Channels</th>
                   <th>Sell price</th>
                   <th>Net margin</th>
+                  <th>Bookings 30 d</th>
                   <th>Content</th>
                   <th>Status</th>
                   <th>Actions</th>
@@ -245,7 +274,7 @@ export default function AdminProducts() {
                     <tr key={product.id}>
                       <td>
                         <b>{product.name}</b>
-                        <small className="mono">{product.publicCode || product.productCode}</small>
+                        <small className="mono">{[product.publicCode || product.productCode, product.category?.replaceAll("_", " "), product.subCategory].filter(Boolean).join(" · ")}</small>
                         <small>
                           {product.destination || "Destination not set"}
                         </small>
@@ -281,6 +310,9 @@ export default function AdminProducts() {
                         {product.netMargin != null
                           ? `${product.netMargin.toFixed(1)}%`
                           : "—"}
+                      </td>
+                      <td>
+                        {product.bookings30d ?? "—"}
                       </td>
                       <td>
                         {product.contentScore != null
@@ -345,7 +377,7 @@ export default function AdminProducts() {
           </div>
         ) : (
           <div className="empty">
-            {search || vendorId || status
+            {search || vendorId || status || city || category
               ? "No products match these filters."
               : "No products found."}
           </div>

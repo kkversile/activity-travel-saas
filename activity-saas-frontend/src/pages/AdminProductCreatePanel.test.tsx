@@ -35,7 +35,7 @@ describe('Admin activity product margin rule', () => {
       return {} as never;
     });
     render(<AdminProductCreatePanel onCreated={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '+ Create activity' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Create for a vendor' }));
 
     const vendors = await screen.findAllByRole('combobox', { name: 'Vendor' });
     fireEvent.change(vendors[0], { target: { value: 'vendor-1' } });

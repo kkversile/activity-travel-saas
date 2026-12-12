@@ -65,6 +65,8 @@ export class AdminProductListQueryDto {
   @IsOptional() @IsString() vendorId?: string;
   @IsOptional() @IsString() status?: string;
   @IsOptional() @IsEnum(ProductType) type?: ProductType;
+  @IsOptional() @IsString() @MaxLength(256) city?: string;
+  @IsOptional() @IsString() @MaxLength(256) category?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page = 1;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit = 25;
 }

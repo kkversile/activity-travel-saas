@@ -82,7 +82,7 @@ export default function AdminProductCreatePanel({ onCreated, canPublishDirectly 
   return <>
     {error && <ErrorBox error={error} />}
     {notice && <div className="alert success" role="status">{notice}</div>}
-    <div className="admin-hero"><div><h2>Activities</h2><p className="muted">All activities from all vendors. Admins can create on a vendor's behalf and edit anything a vendor uploaded.</p></div><button className="btn primary" onClick={() => setOpen((value) => !value)}>+ Create activity</button></div>
+    <div className="admin-hero"><div><h2>Products</h2><p className="muted">All activities from all vendors, with channel status and margin.</p></div><button className="btn primary" onClick={() => setOpen((value) => !value)}>+ Create for a vendor</button></div>
     {open && <section className="panel"><div className="panel-head"><h3>Create activity for a vendor</h3><span className="muted">Choose the vendor and the activity identity. The remaining content, options, rates, availability and policies are completed in the same 9-step wizard vendors use.</span></div><div className="panel-body"><div className="form-grid four">
       <label className="field"><span>Vendor</span><select value={form.tenantId} onChange={(e) => update('tenantId', e.target.value)}><option value="">Select vendor</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendorName(vendor)}</option>)}</select></label>
       <label className="field"><span>Activity name</span><input value={form.productName} onChange={(e) => update('productName', e.target.value)} /></label>

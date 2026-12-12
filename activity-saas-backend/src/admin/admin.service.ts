@@ -793,7 +793,29 @@ export class AdminService {
       };
     });
   }
-  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; page?: number; limit?: number }) {
+  // Use the same revision as the product list, including drafts without a published revision.
+  private productFilterSource() {
+    return Prisma.sql`
+      FROM "Product" p
+      JOIN "Tenant" t ON t.id = p."tenantId" AND t.kind = 'VENDOR'
+      LEFT JOIN LATERAL (
+        SELECT r.id, r.status, r."versionNumber" FROM "ProductRevision" r
+        WHERE r."productId" = p.id AND r.status IN ('DRAFT', 'UNDER_REVIEW', 'REJECTED')
+        ORDER BY r."versionNumber" DESC LIMIT 1
+      ) working ON true
+      JOIN "ProductRevision" display ON display.id = COALESCE(p."currentRevisionId", working.id)
+      WHERE p."deletedAt" IS NULL`;
+  }
+
+  async productFilterOptions() {
+    const pairs = await this.prisma.$queryRaw<Array<{ city: string | null; category: string | null }>>`
+      SELECT DISTINCT display."cityName" AS city, display.category ${this.productFilterSource()}`;
+    const values = (key: 'city' | 'category') =>
+      Array.from(new Set(pairs.flatMap(row => row[key] ? [row[key]] : []))).sort((a, b) => a.localeCompare(b));
+    return { cities: values('city'), categories: values('category') };
+  }
+
+  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; city?: string; category?: string; page?: number; limit?: number }) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
@@ -810,6 +832,14 @@ export class AdminService {
       ...(publicMatches.length ? [{ id: { in: publicMatches.map((row) => row.entityId) } }] : []),
       ] });
     }
+    if (query.city || query.category || query.status === 'NEEDS_CHANGES') {
+      const matching = await this.prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT p.id ${this.productFilterSource()}
+        ${query.city ? Prisma.sql`AND display."cityName" = ${query.city}` : Prisma.empty}
+        ${query.category ? Prisma.sql`AND display.category = ${query.category}` : Prisma.empty}
+        ${query.status === 'NEEDS_CHANGES' ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED' AND working."versionNumber" >= display."versionNumber"` : Prisma.empty}`;
+      where.AND.push({ id: { in: matching.map(product => product.id) } });
+    }
     if (query.type) where.AND.push({ currentRevision: { type: query.type } });
     if (query.status === 'LIVE') where.AND.push({ status: 'LIVE', currentRevision: { status: ProductRevisionStatus.PUBLISHED } });
     if (query.status === 'SUSPENDED' || query.status === 'ARCHIVED') where.AND.push({ status: query.status });
@@ -817,11 +847,12 @@ export class AdminService {
     if (query.status === 'CHANGES_PENDING') where.AND.push({ status: ProductStatus.LIVE, revisions: { some: { status: ProductRevisionStatus.UNDER_REVIEW } } });
     if (query.status === 'DRAFT') where.AND.push({ OR: [{ status: 'DRAFT' }, { revisions: { some: { status: ProductRevisionStatus.DRAFT } } }] });
     if (!query.status) where.AND.push({ OR: [{ status: { in: [ProductStatus.DRAFT, ProductStatus.LIVE, ProductStatus.SUSPENDED, ProductStatus.ARCHIVED] } }, { revisions: { some: { status: { in: [ProductRevisionStatus.DRAFT, ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED] } } } }] });
-    const revisionSelect = { id: true, versionNumber: true, status: true, productName: true, type: true, subCategory: true, cityName: true, stateName: true, countryName: true, channels: true, description: true, highlights: true, included: true, meetingPoint: true, sourcePayload: true };
+    const revisionSelect = { id: true, versionNumber: true, status: true, productName: true, type: true, category: true, subCategory: true, cityName: true, stateName: true, countryName: true, channels: true, description: true, highlights: true, included: true, meetingPoint: true, sourcePayload: true };
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit, select: {
-        id: true, productCode: true, status: true, updatedAt: true,
+        id: true, productCode: true, currency: true, status: true, updatedAt: true,
+        _count: { select: { bookings: { where: { createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
         tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } } } },
         currentRevision: { select: revisionSelect },
         revisions: { where: { status: { in: [ProductRevisionStatus.DRAFT, ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED] } }, orderBy: { versionNumber: 'desc' }, take: 1, select: revisionSelect },
@@ -830,7 +861,8 @@ export class AdminService {
     ]);
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((product: any) => product.id));
     const items = await Promise.all(rows.map(async (product: any) => {
-      const workingRevision = product.revisions[0] || product.currentRevision;
+      const latest = product.revisions[0];
+      const workingRevision = latest && (!product.currentRevision || latest.versionNumber >= product.currentRevision.versionNumber) ? latest : product.currentRevision;
       const revision: any = product.currentRevision || workingRevision;
       const plans = product.variants.flatMap((variant: any) => variant.ratePlans);
       const prices = plans.map((plan: any) => Number(plan.commercialVersions?.[0]?.travellerPrices?.[0]?.amount ?? plan.basePrice)).filter((value: number) => Number.isFinite(value) && value > 0);
@@ -842,7 +874,7 @@ export class AdminService {
       const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
       const contentFields = [revision?.productName, revision?.description, revision?.cityName, revision?.stateName, revision?.countryName, revision?.meetingPoint, ...(revision?.highlights || []), ...(revision?.included || [])];
       const contentScore = Math.round((contentFields.filter((value: unknown) => String(value || '').trim()).length / Math.max(contentFields.length, 1)) * 100);
-      return { id: product.id, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
+      return { id: product.id, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, bookings30d: product._count.bookings, category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
     }));
     return { items, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
   }
