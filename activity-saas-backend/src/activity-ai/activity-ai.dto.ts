@@ -19,6 +19,7 @@ export class ListingDescriptionContextDto implements ListingDescriptionContext {
   @IsOptional() @IsString() @MaxLength(100) category?: string;
   @IsOptional() @IsString() @MaxLength(80) destination?: string;
   @IsOptional() @IsString() @MaxLength(160) summary?: string;
+  @IsOptional() @IsString() @MaxLength(listingRewriteLimits.description) description?: string;
 }
 
 export class ActivityAiRewriteDto {

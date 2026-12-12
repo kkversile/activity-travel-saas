@@ -345,7 +345,7 @@ describe('ActivityAiService', () => {
     const webSources = [{ title: 'Ramoji Film City FAQ', url: 'https://www.ramojifilmcity.com/faq' }];
     const provider = { generate: jest.fn()
       .mockResolvedValueOnce({ content: { text: '1. Purpose-built movie sets\n2. Themed gardens\n3. Film studio complex near Hyderabad' }, webSources })
-      .mockResolvedValueOnce({ content: { text: 'Purpose-built sets\nThemed gardens' }, webSources }) };
+      .mockResolvedValue({ content: { text: 'Purpose-built sets\nThemed gardens' }, webSources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const input = { field: 'highlights', text: '', tone: 'luxury', context: { title: 'Ramoji Film City' } } as const;
@@ -359,6 +359,37 @@ describe('ActivityAiService', () => {
       user: JSON.stringify({ task: 'research-listing-highlights', items: [], context: { title: 'Ramoji Film City' } }),
     }));
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify enough highlights');
+  });
+
+  it('uses the current title, summary and description when highlights are empty, and retries an unsourced response', async () => {
+    const config = { get: (key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED') };
+    const summary = 'A full-day visit to Ramoji Film City.';
+    const description = 'Full-day visit to Ramoji Film City with food and an evening show.';
+    const context = { title: 'Munnar ACtivity', destination: 'Munnar, Kerala, India', summary, description };
+    const highlights = 'Full-day visit to Ramoji Film City\nFood and an evening show included\nPurpose-built film sets at the venue';
+    const sources = [{ title: 'About Ramoji Film City', url: 'https://www.ramojifilmcity.com/about-us' }];
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: highlights } })
+      .mockResolvedValue({ content: { text: highlights }, webSources: sources }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+
+    await expect(service.rewrite(vendor, { field: 'highlights', text: '', context }))
+      .resolves.toEqual({ text: highlights, sources });
+    expect(provider.generate).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      requireWebSearch: true,
+      user: JSON.stringify({ task: 'research-listing-highlights', items: [], context }),
+      system: expect.stringMatching(/read the full description, short summary, product title[\s\S]*search the specific attraction named in the full description or short summary by itself first/i),
+    }));
+    expect(provider.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      requireWebSearch: true,
+      system: expect.stringContaining('Include an inline source citation'),
+    }));
+    await expect(service.rewrite(vendor, { field: 'highlights', text: '', context: { description } }))
+      .resolves.toEqual({ text: highlights, sources });
+    await expect(service.rewrite(vendor, { field: 'highlights', text: '' }))
+      .rejects.toThrow('Add the attraction name or experience details');
+    expect(provider.generate).toHaveBeenCalledTimes(3);
   });
 
   it('rejects extra inclusions in a supplied list and asks for package details when the source cannot verify them', async () => {

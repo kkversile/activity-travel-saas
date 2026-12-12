@@ -42,7 +42,9 @@ const LISTING_RESEARCH_GUIDANCE: Record<ResearchedListingField, string> = {
   description: `Expand the vendor’s rough text into a natural full description. Lead with the experience as described by the vendor. Keep supplied inclusions, exclusions, conditions and itinerary order. When food is mentioned without detail, keep it as food. Use the supplied short summary to identify the listing only when it is consistent with the Full description text.
 Add two or three useful, verified details about the exact venue where the sources support them, such as the kind of venue and its permanent features. When the vendor supplies package details, write them in the first paragraph and put the sourced venue background in the following paragraph. Describe features as facts about the venue, for example “The studio has purpose-built film sets.” Do not tell guests they will visit those sets unless the vendor says so. When given only a venue name, write a venue overview.
 For a short draft, aim for 50–100 words if the evidence supports that length. Name the venue and city once, and avoid repeating features between paragraphs. Preserve the relevant detail in longer drafts. Keep the plain text at or below 10,000 characters.`,
-  highlights: `Write 3–6 distinct highlights of up to 100 characters each. Preserve recognizable details in the vendor’s notes and add specific details from verified sources about this exact experience or venue. For venue features, use descriptive phrases like “Purpose-built street and railway sets.” Avoid invitations or action verbs like “visit”, “see” or “explore” for features the vendor has not explicitly included. If the field is empty, research the named venue and suggest highlights from the evidence. If you cannot support at least three distinct highlights from the vendor’s notes and your research, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
+  highlights: `Write 3–6 distinct highlights of up to 100 characters each. Read the full description, short summary, product title and any existing highlights together. Even if the highlights are blank, start with the concrete details already in those fields.
+For this field, search the specific attraction named in the full description or short summary by itself first. Use the title to identify it if those fields do not name an attraction. A generic or conflicting title, category or draft location must not override an attraction identified in the description or summary. If the description and summary clearly name different attractions and you cannot identify which one the experience is about, return NO_MATCH.
+Keep vendor-stated experience details. Verify public venue facts and use relevant verified features to fill gaps. Cite at least one verified venue fact in the highlights. Describe public features as venue facts, for example “Purpose-built street and railway sets.” Use action verbs such as “visit” or “see” only for activities the vendor explicitly includes. If fewer than three distinct highlights can be supported by the listing details and verified facts, return NO_MATCH. Use one plain-text item per line, without bullet markers or numbering, and place citations after the relevant lines.`,
   inclusion: `Write only items included in this vendor’s ticket. If the vendor lists inclusions, rewrite each item on one line in the same order, preserving quantities and conditions. Use the sources to clarify names and verify matches, but never add a new inclusion to a vendor-supplied list. A venue name alone does not establish admission. If the vendor has no list, suggest inclusions only when an official source explicitly lists what is included in the exact named ticket or package supplied by the vendor. An attraction's general facilities, possible upgrades, separately sold activities, or other packages do not prove what this ticket includes. If the exact package does not match or there are no confirmed inclusions, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
   exclusion: `Write only items excluded from this vendor’s ticket. If the vendor lists exclusions, rewrite each item on one line in the same order, preserving quantities, conditions, and the distinction between unavailable items and optional extras sold separately. Use the sources to clarify names and context. Never add to the vendor’s list or infer extra charges. If the list is empty, suggest exclusions only when the official terms of the exact package named by the vendor explicitly identify which items are excluded or cost extra. An omission from the inclusions list, a restriction that applies to the venue generally, or a different package does not establish an exclusion. If you cannot verify any exclusions for the exact named package and the vendor supplied none, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after relevant lines.`,
 };
@@ -383,9 +385,6 @@ export class ActivityAiService {
     const text = dto.text.trim();
     const field = dto.field;
     const researchedList = field === 'highlights' || field === 'inclusion' || field === 'exclusion';
-    if (!text && !(researchedList && dto.context?.title?.trim())) {
-      throw new BadRequestException(researchedList ? 'Add the attraction or package name before searching.' : 'Write something before requesting an improvement.');
-    }
     const limit = listingRewriteLimits[field];
     const tone = dto.tone ?? 'professional';
     const lines = (value: string) => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
@@ -394,6 +393,11 @@ export class ActivityAiService {
       ? Object.fromEntries(Object.entries(dto.context).flatMap(([key, value]) =>
         typeof value === 'string' && value.trim() ? [[key, value.trim()]] : []))
       : {};
+    if (!text && !(researchedList && context.title) &&
+        !(field === 'highlights' && (context.summary || context.description))) {
+      throw new BadRequestException(field === 'highlights' ? 'Add the attraction name or experience details to the product title, short summary or full description.' :
+        researchedList ? 'Add the attraction or package name before searching.' : 'Write something before requesting an improvement.');
+    }
     await this.consume(user);
     if (field !== 'title') {
       const request = {
@@ -406,6 +410,7 @@ export class ActivityAiService {
         user: JSON.stringify({ task: `research-listing-${field}`, ...(researchedList ? { items } : { text }), context: {
           title: context.title, category: context.category, destination: context.destination,
           ...(field === 'summary' ? {} : { summary: context.summary }),
+          ...(field === 'highlights' ? { description: context.description } : {}),
         } }),
         requireWebSearch: true,
       };
@@ -438,10 +443,24 @@ export class ActivityAiService {
         const label = isSummary ? 'short summary' : 'full description';
         throw new BadRequestException('Could not create a verified ' + label + ". Add the attraction's city to the " + label + ' field, then try again.');
       }
-      const suggestions = lines(researched).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
-      const invalidHighlights = field === 'highlights' &&
-        (suggestions.length < 3 || suggestions.length > 6 || suggestions.some(line => line.length > 100));
-      const changedBookingItemsCount = field !== 'highlights' && items.length > 0 && items.length !== suggestions.length;
+      const listSuggestions = (value: string) => lines(value).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
+      const suggestions = listSuggestions(researched);
+      if (field === 'highlights') {
+        const validHighlights = (entries: string[], response: typeof result) => Boolean(response.webSources?.length) &&
+          entries.length >= 3 && entries.length <= 6 &&
+          entries.every(line => line.length <= 100 && !/https?:\/\/|\*\*|^NO_MATCH$/i.test(line)) &&
+          new Set(entries.map(line => line.toLowerCase().replace(/[.!?]+$/, ''))).size === entries.length;
+        if (validHighlights(suggestions, result)) return { text: suggestions.join('\n'), sources: result.webSources };
+
+        const retry = await this.provider.generate({
+          ...request,
+          system: request.system + '\n\nThe first attempt did not produce a usable sourced list. Search the attraction named in the description or summary again and write three short, distinct highlights from the listing and verified venue facts. Include an inline source citation for a venue fact.',
+        });
+        const entries = listSuggestions(researchText(retry));
+        if (validHighlights(entries, retry)) return { text: entries.join('\n'), sources: retry.webSources };
+        throw new BadRequestException('Could not verify enough highlights. Add the attraction name and more details to the short summary or full description, then try again.');
+      }
+      const changedBookingItemsCount = items.length > 0 && items.length !== suggestions.length;
       const reviewedItems = field === 'exclusion' && items.length && !changedBookingItemsCount
         ? suggestions.map((line, index) => {
           const original = items[index];
@@ -449,10 +468,9 @@ export class ActivityAiService {
         })
         : suggestions;
       const suggestion = reviewedItems.join('\n');
-      if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedBookingItemsCount ||
+      if (!result.webSources?.length || !suggestion || suggestion.length > limit || changedBookingItemsCount ||
           /https?:\/\/|\*\*/i.test(suggestion) || suggestions.some(line => /^NO_MATCH$/i.test(line))) {
         const message = {
-          highlights: 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.',
           inclusion: 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.',
           exclusion: 'Could not verify what this ticket excludes. Add the exact package name to the product title or list the items your ticket does not cover.',
         };

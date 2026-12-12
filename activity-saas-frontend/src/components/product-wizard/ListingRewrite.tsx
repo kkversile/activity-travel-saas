@@ -18,7 +18,8 @@ export default function ListingRewrite({ field, label, value, context, onApply }
   const [tone, setTone] = useState<ListingRewriteTone>('professional');
   const researchedList = field === 'highlights' || field === 'inclusion' || field === 'exclusion';
   const researchesListing = field !== 'title';
-  const canImprove = value.trim() || (researchedList && context?.title?.trim());
+  const canImprove = value.trim() || (researchedList && context?.title?.trim()) ||
+    (field === 'highlights' && (context?.summary?.trim() || context?.description?.trim()));
   const contextKey = JSON.stringify(context);
   const suggestion = result?.original === value && result.contextKey === contextKey ? result : undefined;
   async function improve() {
