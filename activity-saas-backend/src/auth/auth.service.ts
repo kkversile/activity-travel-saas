@@ -12,6 +12,7 @@ import { allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentif
 import { publicIdentifier } from '../common/public-identifiers';
 import { normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
 import { StaffSignInService } from './staff-sign-in.service';
+import { demoStaffAllowed, StaffRequest } from './demo-staff';
 import { isPlatformStaff } from './staff-totp';
 import { LoginDto } from './login.dto';
 import { ChangePasswordDto, RegisterDto, SetVendorPasswordDto } from './register.dto';
@@ -27,7 +28,7 @@ export class AuthService {
     return { items: normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
   }
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, request?: StaffRequest) {
     const identifier = dto.email.trim();
     let user: Awaited<ReturnType<PrismaService['user']['findUnique']>> = null;
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)) {
@@ -51,12 +52,13 @@ export class AuthService {
     if (!user || !user.active || !(await compare(dto.password, user.passwordHash))) {
       throw new UnauthorizedException('Invalid email/mobile or password');
     }
-    if (isPlatformStaff(user.role)) {
+    const demoStaff = demoStaffAllowed(user, request);
+    if (isPlatformStaff(user.role) && !demoStaff) {
       if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
       return this.staff.start(user);
     }
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    return this.issueToken(user);
+    return this.issueToken(user, undefined, demoStaff);
   }
 
   async enrollStaff(challengeId: string, setupCode: string) {
@@ -285,8 +287,8 @@ export class AuthService {
     return { email: invitation.email, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
   }
 
-  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, staffFactorVersion?: number) {
-    const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword, ...(staffFactorVersion ? { staffFactorVersion } : {}) };
+  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, staffFactorVersion?: number, demoStaff = false) {
+    const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword, ...(staffFactorVersion ? { staffFactorVersion } : {}), ...(demoStaff ? { demoStaff: true } : {}) };
     return { accessToken: await this.jwt.signAsync(payload), user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, staffRole: user.staffRole, active: user.active, mustChangePassword: user.mustChangePassword } };
   }
 
