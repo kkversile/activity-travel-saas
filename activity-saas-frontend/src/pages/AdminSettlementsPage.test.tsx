@@ -47,7 +47,7 @@ describe('Finance payout bank verification mapping', () => {
           supplierCommission: '100.00', gstOnCommissionAmount: '18.00', tds194OAmount: '20.00', gstTcsAmount: '10.00',
         } }],
       }] as never;
-      if (path === '/admin/vendors') return [{
+      if (path === '/admin/finance/vendors') return [{
         id: 'vendor-1', name: 'Coastal Adventures', vendorProfile: { payoutBankName: 'HDFC Bank', payoutAccountMasked: '••••4821' },
         vendorDocuments: [{ type: 'BANK_PROOF', currentStatus: 'VERIFIED', versions: [{ status: 'VERIFIED' }] }],
       }] as never;
@@ -74,7 +74,7 @@ describe('Finance wallet credit approvals', () => {
       return [] as never;
     });
     render(<AdminSettlements />);
-    fireEvent.click(await screen.findByRole('button', { name: /Wallet credits/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Agent wallets' }));
     expect(await screen.findByText('Verified receipt')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Verify & credit' }));
     expect(request).toHaveBeenCalledWith('/admin/agent-wallet-credit-requests/credit-1/approve', expect.objectContaining({ method: 'POST' }));
@@ -84,7 +84,7 @@ describe('Finance wallet credit approvals', () => {
 describe('Commission invoice register', () => {
   it('explains adjustment-only and incomplete batches instead of offering invalid invoice creation', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/vendors') return [{ id: 'v', name: 'Demo adventures' }] as never;
+      if (path === '/admin/finance/vendors') return [{ id: 'v', name: 'Demo adventures' }] as never;
       if (path === '/admin/settlements') return [
         { id: 'adjustment', publicCode: 'PB-02', vendorTenantId: 'v', status: 'RECONCILED', payout: { publicCode: 'PO-0003-2646' }, lines: [{ lineType: 'ADJUSTMENT' }] },
         { id: 'incomplete', publicCode: 'PB-03', vendorTenantId: 'v', status: 'RECONCILED', lines: [{ lineType: 'BOOKING', components: { supplierCommission: '10', gstOnCommissionAmount: null } }] },
@@ -93,7 +93,7 @@ describe('Commission invoice register', () => {
       return [] as never;
     });
     render(<AdminSettlements currentUserId="maker" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Commission invoices' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Invoices & tax' }));
     const eligibility = within(screen.getByRole('table', { name: 'Commission invoice eligibility' }));
     expect(eligibility.getByText('PO-0003-2646')).toBeInTheDocument();
     expect(eligibility.getByText(/Adjustments only/)).toBeInTheDocument();
@@ -110,7 +110,7 @@ describe('Commission invoice register', () => {
       if (path === '/admin/finance/configuration') return { paymentCollectionMode: 'UNCONFIGURED', baseCurrency: 'INR', version: 1 } as never;
       if (path === '/admin/agents') return [] as never;
       if (path === '/admin/settlements') return [{ id: 'batch-1', batchCode: 'PB-20261104', publicCode: 'PB-20261104', vendorTenantId: 'vendor-1', currency: 'INR', netPayable: '1000.00', status: 'RECONCILED', lineCount: 2, lines: [{ lineType: 'BOOKING', components: { supplierCommission: '100', gstOnCommissionAmount: '18' } }] }] as never;
-      if (path === '/admin/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
+      if (path === '/admin/finance/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
       if (path === '/admin/commission-invoices' && init?.method === 'POST') {
         const created = { id: 'invoice-1', invoiceNumber: 'INV/2627/000184', publicCode: 'INV/2627/000184', financialYear: '2627', settlementBatchId: 'batch-1', vendorTenantId: 'vendor-1', vendorLegalName: 'Coastal Adventures', currency: 'INR', commissionSubtotal: '100.00', gstOnCommissionAmount: '18.00', totalAmount: '118.00', status: 'DRAFT', createdById: 'maker-1' };
         stored = [created];
@@ -121,7 +121,7 @@ describe('Commission invoice register', () => {
     });
 
     render(<AdminSettlements currentUserId="maker-1" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Commission invoices' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Invoices & tax' }));
     fireEvent.change(screen.getByRole('combobox', { name: 'Reconciled settlement batch' }), { target: { value: 'batch-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create draft invoice' }));
 
@@ -135,11 +135,12 @@ describe('Commission invoice register', () => {
 describe('Settlement preview booking selection', () => {
   it('shows the public booking code and labels its selection checkbox', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/vendors') return [{ id: 'v', name: 'Blue Mountain Adventures' }] as never;
+      if (path === '/admin/finance/vendors') return [{ id: 'v', name: 'Blue Mountain Adventures' }] as never;
       if (path === '/admin/settlements/preview') return { currency: 'INR', previewFingerprint: 'unchanged', eligible: true, totals: { netPayable: '2998' }, eligibleLines: [{ bookingId: 'internal-booking-11', bookingPublicCode: 'AG-26110011', sourceEventIds: ['source-11'], lineType: 'BOOKING', vendorPayableBase: '2998', adjustmentAmount: '0', netVendorPayable: '2998' }], blocked: [{ eventId: 'blocked-event', bookingId: 'internal-booking-10', bookingPublicCode: 'AG-26110010', reasonCodes: ['SERVICE_NOT_COMPLETED'] }] } as never;
       return [] as never;
     });
     render(<AdminSettlements />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconciliation' }));
     fireEvent.change(await screen.findByRole('combobox', { name: 'Vendor' }), { target: { value: 'v' } });
     fireEvent.click(screen.getByRole('button', { name: 'Preview settlement' }));
     expect(await screen.findByRole('checkbox', { name: 'Include AG-26110011' })).toBeChecked();
@@ -255,10 +256,11 @@ describe('Settlement hold controls', () => {
 
   it('clears the old target on scope change and sends exactly the selected event target', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, _options?: any) => {
-      if (path === '/admin/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
+      if (path === '/admin/finance/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
       return [] as never;
     });
     render(<AdminSettlements />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconciliation' }));
     fireEvent.change(await screen.findByRole('combobox', { name: 'Vendor' }), { target: { value: 'vendor-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Holds' }));
     fireEvent.change(screen.getByRole('combobox', { name: 'Vendor' }), { target: { value: 'vendor-1' } });
@@ -279,5 +281,27 @@ describe('Settlement hold controls', () => {
     expect(screen.getByRole('button', { name: 'Request release approval' })).toBeDisabled();
     expect(screen.getByText('ON HOLD')).toBeInTheDocument();
     expect(screen.getByText('Fully held. Release the hold before submitting evidence.')).toBeInTheDocument();
+  });
+});
+
+describe('Finance overview', () => {
+  it('excludes unverified and blocked batches from the preview and separates payout weeks', async () => {
+    const makeBatch = (id: string, dueDate: string, currency: string, netPayable: string, verified: boolean) => ({
+      id, batchCode: id, vendorTenantId: 'v', outletId: 'outlet', currency, netPayable, status: 'READY_FOR_PAYOUT', lines: [],
+      payout: { id: 'p' + id, status: 'READY_TO_RELEASE', dueDate, beneficiarySnapshot: verified ? { accountNumberMasked: '••••1234' } : null },
+    });
+    const batches = [makeBatch('one', '2026-12-01', 'EUR', '750', false), makeBatch('two', '2026-12-09', 'INR', '99', true),
+      { ...makeBatch('three', '2026-12-01', 'EUR', '400', true), status: 'PAYOUT_BLOCKED' }];
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => path === '/admin/settlements' ? batches as never : [] as never);
+    render(<AdminSettlements financeStaff />);
+    const summary = (await screen.findByText('Payout batch due')).parentElement!;
+    expect(summary).toHaveTextContent('₹99.00');
+    expect(summary).not.toHaveTextContent('€');
+    fireEvent.change(screen.getByLabelText('Payout week'), { target: { value: '2026-11-30' } });
+    expect(summary).toHaveTextContent('₹0.00');
+    expect(screen.getByRole('button', { name: 'Preview bank file' })).toBeDisabled();
+    expect(request.mock.calls.map(([path]) => path)).not.toContain('/admin/vendors');
+    expect(request.mock.calls.map(([path]) => path)).not.toContain('/admin/financial-events');
+    expect(screen.queryByRole('button', { name: 'Bank verification' })).not.toBeInTheDocument();
   });
 });

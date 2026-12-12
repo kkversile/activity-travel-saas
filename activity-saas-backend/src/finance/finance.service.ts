@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -1391,6 +1392,17 @@ export class FinanceService {
     });
   }
 
+  vendorDirectory() {
+    return this.prisma.tenant.findMany({
+      where: { kind: 'VENDOR' }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true, name: true, vendorProfile: { select: { payoutBankName: true, payoutAccountMasked: true } },
+        vendorDocuments: { where: { type: 'BANK_PROOF' }, select: { currentStatus: true } },
+        outlets: { select: { id: true, name: true, status: true }, orderBy: { name: 'asc' } },
+      },
+    });
+  }
+
   async listBatches(vendorTenantId?: string) {
     const rows = await this.prisma.settlementBatch.findMany({
       where: vendorTenantId ? { vendorTenantId } : {},
@@ -1441,6 +1453,17 @@ export class FinanceService {
         netPayable: netPayable.toFixed(2),
         payout: row.payout ? { ...row.payout, publicCode: payoutCodes.get(row.payout.id) || null } : null,
       };
+    });
+  }
+
+  issuedInvoices(month: string) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new BadRequestException('Select a valid report month.');
+    const start = new Date(month + '-01T00:00:00.000Z');
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + 1);
+    return this.prisma.commissionInvoice.findMany({
+      where: { status: 'ISSUED', issuedAt: { gte: start, lt: end } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }],
+      select: { invoiceNumber: true, issuedAt: true, vendorLegalName: true, currency: true, commissionSubtotal: true, gstOnCommissionAmount: true, totalAmount: true },
     });
   }
 
