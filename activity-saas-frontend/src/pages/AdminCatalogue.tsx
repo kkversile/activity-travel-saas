@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import AdminRegistrationOfferTypes from './AdminRegistrationOfferTypes';
+import AdminRegistrationOfferTypes, { type OfferType } from './AdminRegistrationOfferTypes';
 import ProductDestinationSettings from '../components/ProductDestinationSettings';
 import { useDestinationCatalogue } from '../components/product-wizard/DestinationPicker';
 import { editorCategories, guideLanguageOptions, moreGuideLanguages, type Taxonomy } from '../components/product-wizard/editorChoices';
 
+type CatalogueCategory = Taxonomy & { mmtCategoryCode: string | null };
 type Place = { country: string; state: string; city: string };
 type Usage = { categories: Record<string, number>; destinations: Array<Place & { products: number; vendors: number }> };
 const placeKey = (p: Place) => JSON.stringify([p.country,p.state,p.city].map(value => value.trim().toLowerCase()));
@@ -27,28 +28,90 @@ function DestinationList({ canAdd, usage }: { canAdd: boolean; usage: Usage | nu
   </div>;
 }
 
-export default function AdminCatalogue({ canManageDestinations, canManageSignup }: { canManageDestinations: boolean; canManageSignup: boolean }) {
+function CategoryMapping({ category, canEdit, onSaved }: {
+  category: CatalogueCategory; canEdit: boolean; onSaved: (code: string | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function save() {
+    setBusy(true);
+    setError('');
+    try {
+      const saved = await api.request<{ mmtCategoryCode: string | null }>(`/admin/catalogue/categories/${encodeURIComponent(category.id)}/mmt-mapping`, {
+        method: 'PATCH', body: JSON.stringify({ code: draft.trim(), previousCode: category.mmtCategoryCode }),
+      });
+      onSaved(saved.mmtCategoryCode);
+      setEditing(false);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save the mapping.'); }
+    finally { setBusy(false); }
+  }
+  if (!editing) return <><td><span className="status-pill">{category.mmtCategoryCode || 'Unmapped'}</span></td><td>{canEdit &&
+    <button className="btn small" aria-label={`Edit mapping for ${category.name}`} onClick={() => { setDraft(category.mmtCategoryCode || ''); setError(''); setEditing(true); }}>Edit</button>}</td></>;
+  return <><td colSpan={2}><form onSubmit={event => { event.preventDefault(); void save(); }}>
+    <input aria-label={`MMT code for ${category.name}`} maxLength={64} pattern="([A-Z0-9][A-Z0-9_]*)?" value={draft} autoFocus
+      disabled={busy} onChange={event => setDraft(event.target.value.toUpperCase())} />
+    <button className="btn small primary" disabled={busy}>Save</button>
+    <button type="button" className="btn small" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+    {error && <span role="alert">{error}</span>}
+  </form></td></>;
+}
+
+export default function AdminCatalogue({ canManageDestinations, canManageSignup, canEditMapping }: { canManageDestinations: boolean; canManageSignup: boolean; canEditMapping: boolean }) {
   const [tab, setTab] = useState('Categories');
-  const [categories, setCategories] = useState<Taxonomy[]>([]);
+  const [categories, setCategories] = useState<CatalogueCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
-    api.request<Taxonomy[]>('/vendor/activity-categories').then(data => { if (active) setCategories(data.filter(row => editorCategories.has(row.code))); }).catch(() => { if (active) setError('Categories could not be loaded.'); }).finally(() => { if (active) setLoading(false); });
+    api.request<CatalogueCategory[]>('/vendor/activity-categories').then(data => { if (active) setCategories(data.filter(row => editorCategories.has(row.code))); }).catch(() => { if (active) setError('Categories could not be loaded.'); }).finally(() => { if (active) setLoading(false); });
     api.request<Usage>('/admin/catalogue/usage').then(data => { if (active) setUsage(data); }).catch(() => { if (active) setError('Catalogue usage could not be loaded.'); });
     return () => { active = false; };
   }, []);
+  const [options, setOptions] = useState<OfferType[]>([]);
+  const [signupBusy, setSignupBusy] = useState(false);
+  const [signupError, setSignupError] = useState('');
+  useEffect(() => {
+    if (!canManageSignup || tab !== 'Categories') return;
+    let active = true;
+    setSignupError('');
+    api.request<{ items: OfferType[] }>('/admin/registration-offer-types')
+      .then(data => { if (active) setOptions(data.items); })
+      .catch(() => { if (active) setSignupError('Vendor sign-up options could not be loaded.'); });
+    return () => { active = false; };
+  }, [canManageSignup, tab]);
+  async function changeSignup(option: OfferType) {
+    setSignupBusy(true);
+    setSignupError('');
+    try {
+      const saved = await api.request<{ items: OfferType[] }>(`/admin/registration-offer-types/${encodeURIComponent(option.id)}`, {
+        method: 'PATCH', body: JSON.stringify({ status: !option.status }),
+      });
+      setOptions(saved.items);
+    } catch (cause) { setSignupError(cause instanceof Error ? cause.message : 'Could not save the sign-up option.'); }
+    finally { setSignupBusy(false); }
+  }
   const tabs = ['Categories', 'Destinations', 'Languages', ...(canManageSignup ? ['Vendor sign-up'] : [])];
   return <section className="admin-catalogue">
     <div className="admin-hero"><div><h2>Catalogue setup</h2><p className="muted">Manage the lists used by vendors, agents and channels.</p></div></div>
     <div className="queue-filters" role="group" aria-label="Catalogue sections">{tabs.map(name => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {error && <p role="alert">{error}</p>}
-    {tab === 'Vendor sign-up' ? <AdminRegistrationOfferTypes /> : <div className="overview-card">
+    {signupError && <p role="alert">{signupError}</p>}
+    {tab === 'Vendor sign-up' ? <div className="overview-card"><p>Vendor sign-up uses the product categories selected in Catalogue setup.</p>
+      <button className="btn" onClick={() => setTab('Categories')}>Choose categories for sign-up</button>
+      <details><summary>Manage registration options and display order</summary><AdminRegistrationOfferTypes /></details></div> : <div className="overview-card">
       {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} /> :
         tab === 'Languages' ? <><h3>Guide languages</h3><ul className="catalogue-languages">{[...guideLanguageOptions,...moreGuideLanguages].map(language => <li key={language}>{language}</li>)}</ul></> :
-        loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No active product categories.</p> : <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th></tr></thead><tbody>
-          {categories.map(category => <tr key={category.id}><td>{category.name}</td><td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}</li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td></tr>)}
+        loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No active product categories.</p> : <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
+          {categories.map(category => {
+            const option = options.find(item => item.categoryId === category.id);
+            return <tr key={category.id}><td>{category.name}</td><td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}</li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td>
+              {canManageSignup && <td><input type="checkbox" role="switch" aria-label={`Show ${category.name} at sign-up`} checked={option?.status ?? false} disabled={!option || signupBusy} onChange={() => { if (option) void changeSignup(option); }} /></td>}
+              <CategoryMapping category={category} canEdit={canEditMapping} onSaved={code => setCategories(current => current.map(row => row.id === category.id ? { ...row, mmtCategoryCode: code } : row))} />
+            </tr>;
+          })}
         </tbody></table></div>}
     </div>}
   </section>;

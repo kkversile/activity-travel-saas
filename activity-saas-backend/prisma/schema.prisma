@@ -1782,6 +1782,7 @@ model ProductMedia {
 }
 
 model ActivityCategory {
+  mmtCategoryCode String?
   id            String                @id @default(uuid())
   code          String                @unique
   name          String

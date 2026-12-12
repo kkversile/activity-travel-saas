@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { DocumentReviewStatus, ProductType, VendorVerificationStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { CreateProductDraftDto } from '../catalogue/catalogue.dto';
 
 export class UpdatePlatformThemeDto {
@@ -11,6 +11,11 @@ export class UpdatePlatformThemeDto {
   @IsOptional() @Matches(/^#[\da-fA-F]{6}$/) raised?: string;
   @IsOptional() @Matches(/^#[\da-fA-F]{6}$/) primary?: string;
   @IsOptional() @Matches(/^#[\da-fA-F]{6}$/) accent?: string;
+}
+
+export class CategoryMappingDto {
+  @IsString() @Matches(/^(?:[A-Z0-9][A-Z0-9_]{0,63})?$/) code!: string;
+  @ValidateIf((_object, value) => value !== null) @IsString() @MaxLength(64) previousCode!: string | null;
 }
 
 export class VendorVerificationDto { @IsEnum(VendorVerificationStatus) status!: VendorVerificationStatus; @IsOptional() @IsString() @MinLength(5) reason?: string; }

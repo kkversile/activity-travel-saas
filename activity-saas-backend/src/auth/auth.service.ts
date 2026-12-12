@@ -10,7 +10,7 @@ import { hashOtp } from '../common/secret-crypto';
 import { renderVoyaVendorEmailCodeHtml } from '../common/voya-email-template';
 import { allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
 import { publicIdentifier } from '../common/public-identifiers';
-import { normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
+import { catalogueRegistrationOptions, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
 import { StaffSignInService } from './staff-sign-in.service';
 import { demoStaffAllowed, StaffRequest } from './demo-staff';
 import { isPlatformStaff } from './staff-totp';
@@ -25,7 +25,7 @@ export class AuthService {
 
   async registrationOfferTypes() {
     const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
-    return { items: normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
+    return { items: (await catalogueRegistrationOptions(this.prisma, setting?.value)).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
   }
 
   async login(dto: LoginDto, request?: StaffRequest) {
@@ -232,8 +232,8 @@ export class AuthService {
     const email = dto.email.toLowerCase();
     if (!dto.teamInviteToken) {
       if (!dto.category?.trim()) throw new BadRequestException('Select an active offer type before creating your account.');
-      const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
-      const allowedLabels = normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map((item) => item.label.toLocaleLowerCase());
+      const { items } = await this.registrationOfferTypes();
+      const allowedLabels = items.map(item => item.label.toLocaleLowerCase());
       if (!allowedLabels.includes(dto.category.trim().toLocaleLowerCase())) throw new BadRequestException('This offer type is no longer available. Choose an active offer type.');
     }
     if (await this.prisma.user.findUnique({ where: { email } })) throw new ConflictException('An account with this email already exists');
