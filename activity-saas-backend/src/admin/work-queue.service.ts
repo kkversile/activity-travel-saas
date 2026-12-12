@@ -62,9 +62,6 @@ export class WorkQueueService {
   private runningEscalation = false;
   constructor(private readonly db: PrismaService, private readonly admin: AdminService, private readonly audit: AuditService, private readonly commercial: CommercialService, private readonly matching: ExperienceMatchingService) {}
 
-  availableTypes(user: AuthUser) {
-    return queueTypes.filter(type => allowed(user, type));
-  }
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
     const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
