@@ -30,7 +30,7 @@ export default function AgentDetails({ agent, onClose, children }: { agent: Trav
     <Badge value={agentStatus(agent)} />
     <h4>Money</h4><dl className="booking-facts"><dt>Wallet balance</dt><dd>{money(profile?.walletBalance)}</dd>
       <dt>Credit limit / used</dt><dd>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditLimit)} / ${money(profile?.creditOutstanding)}` : 'Wallet only'}</dd>
-      <dt>Commission</dt><dd>{Number(profile?.commissionPercent ?? 0)}%</dd></dl>
+      <dt>Commission</dt><dd>{profile ? `${Number(profile.commissionPercent)}%` : 'No agency terms recorded'}</dd></dl>
     {error ? <ErrorBox error={error} /> : !activity ? <Loading /> : <>
       <h4>Last wallet entries</h4>{activity.ledger.length ? activity.ledger.map(row => <div className="agent-entry" key={row.id}>
         <span>{date(row.createdAt)} · {words(row.entryType)}<small>{row.paymentMethod} · Balance {money(row.balanceAfter)}</small></span><b>{money(row.amount)}</b></div>) : <p>No wallet entries recorded.</p>}
