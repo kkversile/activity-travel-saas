@@ -1,3 +1,5 @@
+import VendorItineraryField from './VendorItineraryField';
+import { loadItinerary } from './vendorItinerary';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
 import VendorListingFields from './VendorListingFields';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -13,7 +15,7 @@ function listField(value: string, set: (value: string) => void, label: string, d
 export default function ExperienceStep({ snapshot, locked, singleProduct, editorV2, fieldErrors, adminContext = false, revisionForm: form, onRevisionChange: set, onError, onRefresh, contentSettings, onRegisterContentSave, onContentDirty, children }: WizardStepProps & { children?: ReactNode }) {
   const revision = snapshot.revision;
   const overnight = form.overnight || { nights: '', stayType: '', meals: [] };
-  const [advancedOpen, setAdvancedOpen] = useState(() => form.followItinerary || Number(overnight.nights) > 0);
+  const [advancedOpen, setAdvancedOpen] = useState(() => !!form.itinerary?.text || Number(overnight.nights) > 0);
   const accessibilityOptions = ['Wheelchair accessible', 'Stroller friendly', 'Infant seats available', 'Not for back problems'];
   const accessibility = new Set(splitList(form.accessibility));
   const toggleAccessibility = (value: string) => set('accessibility', [...accessibility].includes(value) ? [...accessibility].filter((item) => item !== value).join(', ') : [...accessibility, value].join(', '));
@@ -34,7 +36,7 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
         <button type="button" className={!form.followItinerary ? 'active' : ''} aria-pressed={!form.followItinerary}
           onClick={() => set('followItinerary', false)} disabled={locked}>No, single location</button>
       </div>
-      <small>{editorV2 ? 'For multi-stop tours, add at least two stops and the time at each stop.' : 'Choose No for park tickets, monuments or single-spot activities. The stops section is then hidden.'}</small>
+      <small>Choose No for park tickets, monuments or single-spot activities. The stops section is then hidden.</small>
     </fieldset>
     {revision && form.followItinerary && <ItinerarySection revisionId={revision.id} locked={locked} singleProduct={singleProduct}
       adminContext={adminContext} onRefresh={onRefresh} onError={onError}
@@ -49,7 +51,8 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
       onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
       <summary>Advanced · Itinerary stops, overnight stays and accessibility</summary>
       <div className="vendor-advanced-fields">
-        {itinerary}
+        <VendorItineraryField value={form.itinerary ?? loadItinerary([])} errors={fieldErrors} locked={locked}
+          onChange={value => set('itinerary', value)} />
         <div className="experience-form-grid three">
           <Field label="Nights (overnight / multi-day only)" error={fieldErrors?.overnight}>
             <input type="number" min="0" max="30" value={overnight.nights}

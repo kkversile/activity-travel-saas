@@ -46,7 +46,17 @@ export type VendorOnboardingApplication = {
   hasSignature: boolean; documents: VendorOnboardingDocument[]; approvalBlockers?: string[];
 };
 
+export type RevisionItineraryStop = {
+  stopName: string;
+  stayDurationMinutes: number | null;
+  stopType?: string;
+  travelTimeToNextMinutes?: number | null;
+  ticketPolicy?: string | null;
+  replacementStop?: string | null;
+};
+
 export type ProductRevision = {
+  itineraryStops?: RevisionItineraryStop[];
   id: string;
   versionNumber: number;
   status: 'DRAFT' | 'UNDER_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SUPERSEDED';

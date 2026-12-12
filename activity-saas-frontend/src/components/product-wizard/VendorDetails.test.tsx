@@ -18,6 +18,7 @@ async function openDetails(overrides: Partial<ProductRevision> = {}, adminContex
   };
   const request = vi.spyOn(api, 'request').mockImplementation(async path => {
     if (path === '/products/details-product') return product as never;
+    if (path.endsWith('/prices-availability')) return { options: [] } as never;
     if (path.endsWith('/booking-questions') || path.startsWith('/vendor/itinerary/')) return [] as never;
     if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
     if (path === '/activity-ai/rewrite') return { text: 'See the museum galleries at your own pace.' } as never;
@@ -47,7 +48,13 @@ describe('Details & photos', () => {
     expect(photos.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.open).toBe(false);
     fireEvent.click(within(panel).getByText(/^Advanced ·/));
-    expect(within(panel).getByRole('button', { name: 'No, single location', pressed: true })).toBeVisible();
+    const input = within(panel).getByLabelText(/^Itinerary stops/);
+    expect(input).toBeVisible();
+    expect(input).toHaveValue('');
+    expect(input).toHaveAttribute('placeholder', 'Gateway of India | 30 min\nColaba Causeway | 45 min');
+    expect(screen.queryByText(/Does this activity follow an itinerary/)).toBeNull();
+    expect(screen.queryByText('Save itinerary')).toBeNull();
+    expect(screen.queryByText('Advanced stop details')).toBeNull();
     expect(within(panel).getByRole('button', { name: 'Wheelchair accessible' })).toBeVisible();
     expect(within(panel).getByRole('heading', { name: 'Booking questions' })).toBeVisible();
     expect(within(panel).getByRole('heading', { name: 'Additional content' })).toBeVisible();
@@ -85,18 +92,78 @@ describe('Details & photos', () => {
     }
   });
 
-  it('reveals and focuses invalid stops when saving a collapsed itinerary', async () => {
-    const request = await openDetails({ followItinerary: true });
-    await screen.findByText(/No itinerary stops yet/);
+  it('opens a collapsed itinerary for one stop and blocks invalid lines on Save draft and Next', async () => {
+    const request = await openDetails();
     const panel = advancedPanel();
-    expect(panel.open).toBe(true);
+    fireEvent.click(screen.getByText(/^Advanced ·/));
+    const input = screen.getByLabelText(/^Itinerary stops/);
+    fireEvent.change(input, { target: { value: 'Gallery | 30 min' } });
     fireEvent.click(screen.getByText(/^Advanced ·/));
     expect(panel.open).toBe(false);
     fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
     await waitFor(() => expect(panel.open).toBe(true));
-    expect(await screen.findByText('Add at least two itinerary stops.')).toBeVisible();
-    await waitFor(() => expect(screen.getByRole('button', { name: /Add stop/ })).toHaveFocus());
+    expect(await screen.findByText(/^Add at least two itinerary stops/)).toBeVisible();
+    await waitFor(() => expect(input).toHaveFocus());
+    for (const row of ['Garden | 0 min', 'Garden | -1', 'Garden | 2.5', 'Garden | soon', 'Garden']) {
+      fireEvent.change(input, { target: { value: 'Gallery | 30 min\n\n' + row } });
+      fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+      expect(await screen.findByText(/Line 3 needs a positive time/)).toBeVisible();
+    }
+    fireEvent.change(input, { target: { value: 'Gallery | 30 min\n | 30' } });
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    expect(await screen.findByText(/Line 2 needs a stop name/)).toBeVisible();
     expect(request.mock.calls.some(([, options]) => options?.method)).toBe(false);
+  });
+
+  it('uses one revision patch on Save draft and clears stops explicitly when the field is emptied', async () => {
+    const request = await openDetails({ itineraryStops: [] });
+    fireEvent.click(screen.getByText(/^Advanced ·/));
+    const input = screen.getByLabelText(/^Itinerary stops/);
+    fireEvent.change(input, { target: { value: 'Gallery | 30 min\n\nGarden | 1 hr 15 min' } });
+    fireEvent.click(screen.getByText('Advanced stop details'));
+    fireEvent.change(screen.getAllByLabelText('Ticket policy')[0], { target: { value: 'Included' } });
+    const save = () => fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+    save();
+    await screen.findByText('Draft saved successfully.');
+    const writes = () => request.mock.calls.filter(([, init]) => init?.method);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0][0]).toBe('/product-revisions/details-revision');
+    expect(JSON.parse(String(writes()[0][1]?.body))).toMatchObject({
+      followItinerary: true, sourcePayload: { prototype: { followItinerary: true } },
+      itineraryStops: [{ stopName: 'Gallery', stayDurationMinutes: 30, ticketPolicy: 'Included' }, { stopName: 'Garden', stayDurationMinutes: 75 }],
+    });
+    fireEvent.change(input, { target: { value: ' \n  ' } });
+    save();
+    await screen.findByText('Draft saved successfully.');
+    expect(JSON.parse(String(writes()[1][1]?.body))).toMatchObject({
+      followItinerary: false, sourcePayload: { prototype: { followItinerary: false } }, itineraryStops: [],
+    });
+  });
+
+  it('loads existing stops, preserves advanced details when reordered, and saves on Next', async () => {
+    const gallery = { stopName: 'Gallery', stayDurationMinutes: 30, stopType: 'ACTIVITY', ticketPolicy: 'Own expense', travelTimeToNextMinutes: 0, replacementStop: 'Courtyard' };
+    const request = await openDetails({ followItinerary: true, itineraryStops: [gallery, { stopName: 'Garden', stayDurationMinutes: 45, stopType: 'photo' }] });
+    expect(advancedPanel().open).toBe(true);
+    const input = screen.getByLabelText(/^Itinerary stops/);
+    expect(input).toHaveValue('Gallery | 30 min\nGarden | 45 min');
+    fireEvent.change(input, { target: { value: 'Garden | 45 min' } });
+    fireEvent.change(input, { target: { value: 'Garden | 60\nGallery | 30 min' } });
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    await screen.findByLabelText(/Rate plan name/);
+    const patch = request.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ followItinerary: true,
+      itineraryStops: [{ stopName: 'Garden', stopType: 'photo', stayDurationMinutes: 60 }, gallery] });
+  });
+
+  it('keeps a blank itinerary optional and does not replace unchanged stops with other edits', async () => {
+    const request = await openDetails({ itineraryStops: [] });
+    fireEvent.change(screen.getByLabelText(/^Short summary/), { target: { value: 'A leisurely walk through the gardens.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    await screen.findByLabelText(/Rate plan name/);
+    const patch = request.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    const saved = JSON.parse(String(patch?.[1]?.body));
+    expect(saved.followItinerary).toBe(false);
+    expect(saved).not.toHaveProperty('itineraryStops');
   });
 
   it('opens Advanced for an invalid overnight stay even when the panel was collapsed', async () => {
