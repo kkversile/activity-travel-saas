@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { api } from '../../api';
-import { ErrorBox, Loading } from '../Ui';
+import { useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../../api';
+import { ErrorBox, Field, FieldFeedback, Loading } from '../Ui';
+import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
 import { activityDate, type PriceOptions } from './VendorRatePlanV2';
 import { sellingAnniversary } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
@@ -41,6 +42,8 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const calendarRef = useRef<HTMLDivElement>(null);
+  const [serverErrors, setServerErrors] = useState<FieldErrors>({});
   const [selling, setSelling] = useState<{ from: string; through: string }>();
   const last = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0));
   const monthKey = iso(month).slice(0, 7);
@@ -82,12 +85,28 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
   const ticketKeys = Object.keys(baseFor(dates[0])).filter(key => dates.every(date => key in baseFor(date)));
   const openDates = [...days.keys()].filter(date => date >= today && days.get(date)?.some(row => row.status === 'OPEN'));
 
+  const errors: FieldErrors = {};
+  if (selling) {
+    if (!selling.from) errors.from = 'Enter the first selling date.';
+    if (!selling.through || (selling.from && (selling.through < selling.from || selling.through > sellingAnniversary(selling.from)))) {
+      errors.through = 'Choose an end date from the start date through the next year.';
+    }
+  }
+  if (!percent.trim() || !Number.isFinite(Number(percent)) || Number(percent) < -100) errors.percent = 'Enter a percentage of -100 or more.';
+  for (const [slot, row] of Object.entries(draft)) {
+    if (row.capacity && !/^\d+$/.test(row.capacity)) errors[slot + ':capacity'] = 'Enter a whole number of ' + capacityName + 's of 0 or more.';
+    for (const [ticket, value] of Object.entries(row.prices ?? {})) {
+      if (value && !/^\d{1,9}(\.\d{1,2})?$/.test(value)) errors[slot + ':' + ticket] = 'Enter a price with up to two decimal places.';
+    }
+  }
+  const validation = useInlineValidation(errors, calendarRef);
+  const clearServerError = (key: string) => setServerErrors(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== key)));
   function discardEdits() {
     return !Object.keys(draft).length || window.confirm('Discard the unsaved slot changes?');
   }
   function selectDates(value: string[]) {
     if (!discardEdits()) return;
-    setDates(value.sort()); setDraft({}); setNotice(''); setError('');
+    setDates(value.sort()); setDraft({}); setNotice(''); setError(''); setServerErrors({}); validation.clear();
   }
   function changeMonth(offset: number) {
     if (discardEdits()) setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1)));
@@ -96,8 +115,9 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
     setDraft(previous => ({ ...previous, [key]: { ...previous[key], ...fields } }));
   }
   function fillPrices() {
+    if (!validation.check(['percent'])) return;
     const multiplier = 1 + Number(percent) / 100;
-    if (!percent.trim() || !Number.isFinite(multiplier) || multiplier < 0) { setError('Enter a percentage of −100 or more.'); return; }
+    setServerErrors({});
     setError('');
     setDraft(previous => Object.fromEntries(slots.map(slot => {
       const prior = previous[slot.sessionKey];
@@ -107,20 +127,25 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
   }
   async function save(edits: Edit[], message: string) {
     if (!edits.length || saving || locked) return;
-    setSaving(true); setError(''); setNotice('');
+    setSaving(true); setError(''); setServerErrors({}); setNotice('');
     try {
       await api.request(path, { method: 'PATCH', body: JSON.stringify({ edits }) });
       setCalendar(await api.request<Calendar>(path + range)); setDraft({}); setNotice(message);
-    } catch (error) { setError((error as Error).message); }
+    } catch (error) {
+      const field = error instanceof ApiError ? error.details as { field?: string; slot?: string; ticket?: string } | undefined : undefined;
+      const key = field?.slot && field.field === 'capacity' ? field.slot + ':capacity'
+        : field?.slot && field.field === 'price' && field.ticket ? field.slot + ':' + field.ticket : undefined;
+      if (key && field?.slot && draft[field.slot]) {
+        setServerErrors({ [key]: (error as Error).message });
+        focusInvalid(calendarRef);
+      } else setError((error as Error).message);
+    }
     finally { setSaving(false); }
   }
   async function saveSellingPeriod() {
     const expectedVersion = calendar?.scheduleVersion;
     if (!selling || expectedVersion == null || locked || saving) return;
-    if (!selling.from || !selling.through || selling.through < selling.from || selling.through > sellingAnniversary(selling.from)) {
-      setError('Choose a selling period of up to one year from the start date.');
-      return;
-    }
+    if (!validation.check(['from', 'through'])) return;
     if (!discardEdits()) return;
     setSaving(true); setError(''); setNotice('');
     try {
@@ -132,10 +157,7 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
     } finally { setSaving(false); }
   }
   function apply() {
-    if (Object.values(draft).some(row => row.capacity !== undefined && row.capacity !== '' && !/^\d+$/.test(row.capacity) ||
-      Object.values(row.prices ?? {}).some(price => price !== '' && !/^\d{1,9}(\.\d{1,2})?$/.test(price)))) {
-      setError(`Enter prices with up to two decimal places and a whole number of ${capacityName}s.`); return;
-    }
+    if (!validation.check(Object.keys(errors).filter(key => key.includes(':')))) return;
     const edits = dates.flatMap(date => slots.flatMap(({ sessionKey: slot }) => {
       const row = draft[slot];
       if (!row) return [];
@@ -155,17 +177,17 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
     }), 'Selected overrides cleared.');
   }
   const monthText = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(month);
-  return <div className={standalone ? "partner-page-grid partner-calendar-split" : ""}><section className="experience-step-card vendor-v2-calendar">
+  return <div ref={calendarRef} className={standalone ? "partner-page-grid partner-calendar-split" : ""}><section className="experience-step-card vendor-v2-calendar">
     <div className="experience-card-heading"><div><h3>{monthText}</h3><p>Select one or more dates to edit each slot’s price, capacity and availability.</p></div>
       <div className="inline-fields"><button type="button" className="btn small" disabled={saving} aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
         <button type="button" className="btn small" disabled={saving} aria-label="Next month" onClick={() => changeMonth(1)}>›</button></div>
     </div>
     {calendar?.effectiveFrom && calendar.effectiveTo && calendar.canEditSellingPeriod && !standalone
       ? <div className="inline-fields">
-        <label>Selling from<input type="date" value={selling?.from ?? dateOnly(calendar.effectiveFrom)} disabled={locked || saving}
-          onChange={event => setSelling({ from: event.target.value, through: selling?.through ?? inclusiveEnd(calendar.effectiveTo!) })} /></label>
-        <label>Selling until<input type="date" value={selling?.through ?? inclusiveEnd(calendar.effectiveTo)} disabled={locked || saving}
-          onChange={event => setSelling({ from: selling?.from ?? dateOnly(calendar.effectiveFrom!), through: event.target.value })} /></label>
+        <Field label="Selling from" error={validation.error("from")}><input type="date" value={selling?.from ?? dateOnly(calendar.effectiveFrom)} disabled={locked || saving}
+          onChange={event => setSelling({ from: event.target.value, through: selling?.through ?? inclusiveEnd(calendar.effectiveTo!) })} /></Field>
+        <Field label="Selling until" error={validation.error("through")}><input type="date" value={selling?.through ?? inclusiveEnd(calendar.effectiveTo)} disabled={locked || saving}
+          onChange={event => setSelling({ from: selling?.from ?? dateOnly(calendar.effectiveFrom!), through: event.target.value })} /></Field>
         <button type="button" className="btn small" disabled={!selling || locked || saving} onClick={() => void saveSellingPeriod()}>Save selling dates</button>
       </div>
       : calendar?.effectiveFrom && <p className="muted">Selling from {dayName(dateOnly(calendar.effectiveFrom))}{calendar.effectiveTo && ' through ' + dayName(inclusiveEnd(calendar.effectiveTo))}.</p>}
@@ -209,7 +231,7 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
         {dates.length > 1 && <p className="muted">Only edited fields apply across the selection. Percentage fill uses the first selected date’s prices.</p>}
         <fieldset disabled={saving || locked}>
           {slots.length > 0 && <><div className="inline-fields vendor-calendar-actions">
-            <label>Quick price change (%) <input type="number" min="-100" value={percent} onChange={event => setPercent(event.target.value)} /></label>
+            <Field label="Quick price change (%)" error={validation.error("percent")}><input type="number" min="-100" value={percent} onChange={event => setPercent(event.target.value)} /></Field>
             <button type="button" className="btn small" onClick={fillPrices}>Fill below</button>
           </div>
           <div className="table-wrap vendor-slot-table"><table>
@@ -221,12 +243,12 @@ function CalendarGrid({ path, defaults, pricingUnit, locked, initialDate, standa
               const row = draft[slot.sessionKey];
               const dayClosed = stockRows.get(dates[0] + '|*')?.closed;
               return <tr key={slot.sessionKey}><th scope="row">{label}{dates.length === 1 && <small>{capacityText(remaining(slot))} left{slot.status === 'BLACKOUT' ? ' · Blackout' : ''}</small>}</th>
-                {ticketKeys.map(ticket => <td key={ticket}><input inputMode="decimal" aria-label={ticketTitle(ticket, selectedBasis) + ' price · ' + label}
+                {ticketKeys.map(ticket => <td key={ticket}><FieldFeedback error={validation.error(slot.sessionKey + ":" + ticket) || serverErrors[slot.sessionKey + ":" + ticket]}><input inputMode="decimal" aria-label={ticketTitle(ticket, selectedBasis) + ' price · ' + label}
                   value={row?.prices?.[ticket] ?? (dates.length === 1 ? savedPrices?.[ticket] ?? '' : '')}
                   placeholder={dates.length === 1 ? inherited[ticket] : 'Keep current'}
-                  onChange={event => changeSlot(slot.sessionKey, { prices: { ...row?.prices, [ticket]: event.target.value } })} /></td>)}
-                <td><input type="number" min="0" aria-label={capacityLabel + ' · ' + label} value={row?.capacity ?? (dates.length === 1 ? stockRows.get(dates[0] + '|' + slot.sessionKey)?.capacity ?? '' : '')}
-                  placeholder={dates.length === 1 ? String(slot.inventoryState?.totalCapacity ?? '') : 'Keep current'} onChange={event => changeSlot(slot.sessionKey, { capacity: event.target.value })} /></td>
+                  onChange={event => { clearServerError(slot.sessionKey + ':' + ticket); changeSlot(slot.sessionKey, { prices: { ...row?.prices, [ticket]: event.target.value } }); }} /></FieldFeedback></td>)}
+                <td><FieldFeedback error={validation.error(slot.sessionKey + ":capacity") || serverErrors[slot.sessionKey + ":capacity"]}><input type="number" min="0" aria-label={capacityLabel + ' · ' + label} value={row?.capacity ?? (dates.length === 1 ? stockRows.get(dates[0] + '|' + slot.sessionKey)?.capacity ?? '' : '')}
+                  placeholder={dates.length === 1 ? String(slot.inventoryState?.totalCapacity ?? '') : 'Keep current'} onChange={event => { clearServerError(slot.sessionKey + ':capacity'); changeSlot(slot.sessionKey, { capacity: event.target.value }); }} /></FieldFeedback></td>
                 <td>{dates.length === 1
                   ? <input type="checkbox" aria-label={'Open · ' + label} disabled={slot.status === 'BLACKOUT' || dayClosed} checked={row?.open ?? (slot.status === 'OPEN')} onChange={event => changeSlot(slot.sessionKey, { open: event.target.checked })} />
                   : <select aria-label={'Open · ' + label} value={row?.open === undefined ? '' : row.open ? 'OPEN' : 'CLOSED'}

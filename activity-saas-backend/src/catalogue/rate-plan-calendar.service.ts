@@ -212,7 +212,10 @@ export class RatePlanCalendarService {
               const cap = payload.ticketMrp?.[type];
               if (cap) {
                 const visitor = payload.visitorPrices?.find(item => item.travellerType === type);
-                if (minimumMrpForOverride(amount, visitor).greaterThan(cap)) throw new BadRequestException('The price override must fit within the ticket MRP.');
+                if (minimumMrpForOverride(amount, visitor).greaterThan(cap)) throw new BadRequestException({
+                  message: 'The price override must fit within the ticket MRP.',
+                  details: { field: 'price', slot: slotKey, ticket: type, date: edit.date },
+                });
               }
             }
           }
@@ -255,7 +258,10 @@ export class RatePlanCalendarService {
           const state = locked[0];
           if (capacity == null) throw new ConflictException('Set a default capacity before clearing this override.');
           if (state && capacity < state.blockedCapacity + state.heldCapacity + state.confirmedCapacity) {
-            throw new ConflictException(`Capacity on ${dateKey(session.serviceDate)} is below held or booked stock.`);
+            throw new ConflictException({
+              message: `Capacity on ${dateKey(session.serviceDate)} is below held or booked stock.`,
+              details: { field: 'capacity', slot: session.sessionKey, date: dateKey(session.serviceDate) },
+            });
           }
           if (!state || state.totalCapacity !== capacity) await tx.inventoryState.upsert({
             where: { sessionId: session.id }, create: { sessionId: session.id, totalCapacity: capacity },

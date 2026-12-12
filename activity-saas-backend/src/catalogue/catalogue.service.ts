@@ -5938,7 +5938,7 @@ export class CatalogueService {
                     const slot = row.slotKey === '*' || row.slotKey === 'DATE' ? 'all day' : row.slotKey;
                     throw new ConflictException({
                       code: 'MRP_BELOW_CALENDAR_OVERRIDE',
-                      details: { planId: plan.id, date: row.serviceDate.toISOString().slice(0, 10), slot: row.slotKey },
+                      details: { planId: plan.id, date: row.serviceDate.toISOString().slice(0, 10), slot: row.slotKey, ticket },
                       message: 'MRP is too low for the ' + ticket.toLowerCase() + ' override on ' + date + ' (' + slot + '). Lower or reset that override in the calendar, then save the MRP.',
                     });
                   }

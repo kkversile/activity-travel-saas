@@ -7,7 +7,7 @@ import { voucherSample } from './voucherSample';
 const codeSourceLabels: Record<string, string> = { PLATFORM: 'System-generated QR', SUPPLIER_BARCODE_POOL: 'Supplier barcode pool', SUPPLIER_API: 'Supplier API', NONE: 'No code; supplier name list' };
 const acceptedAsLabels: Record<string, string> = { MOBILE_VOUCHER: 'Mobile or printed', PRINTED_VOUCHER: 'Printed only', BOOKING_REFERENCE: 'Booking reference at counter' };
 
-export default function VoucherStep({ revisionForm: form, locked, onRevisionChange: set, snapshot }: WizardStepProps) {
+export default function VoucherStep({ revisionForm: form, locked, onRevisionChange: set, snapshot, fieldErrors }: WizardStepProps) {
   const productName = form.productName.trim() || snapshot.revision?.productName || 'Your marketplace experience';
   const optionId = snapshot.variants.find(variant => variant.status === 'ACTIVE')?.id;
   const [availability, setAvailability] = useState<{ variantId: string; schedules: Schedule[] } | null>(null);
@@ -34,7 +34,7 @@ export default function VoucherStep({ revisionForm: form, locked, onRevisionChan
         <Field label="Voucher accepted as"><select value={acceptedAs} onChange={event => set('voucherAcceptedAs', event.target.value as typeof form.voucherAcceptedAs)} disabled={locked}>
           <option value="MOBILE_VOUCHER">Mobile or printed</option><option value="PRINTED_VOUCHER">Printed only</option><option value="BOOKING_REFERENCE">Exchange at counter for physical ticket</option>
         </select></Field>
-        <div className="form-full"><Field label="Redemption instructions"><textarea rows={5} value={form.voucherInstructions} onChange={event => set('voucherInstructions', event.target.value)} disabled={locked} placeholder="Explain where guests should present their voucher and when to arrive." /></Field></div>
+        <div className="form-full"><Field label="Redemption instructions" error={fieldErrors?.voucherInstructions}><textarea rows={5} value={form.voucherInstructions} onChange={event => set('voucherInstructions', event.target.value)} disabled={locked} placeholder="Explain where guests should present their voucher and when to arrive." /></Field></div>
       </div>
     </div>
     <section className="experience-step-card prototype-voucher-preview" aria-label="Sample voucher preview">

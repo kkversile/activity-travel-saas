@@ -1,7 +1,8 @@
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type ProductVariant } from '../../api';
-import { Field, Loading } from '../Ui';
+import { Field, FieldFeedback, Loading } from '../Ui';
+import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
 import type { WizardStepProps } from './types';
 import { sellingAnniversary, vendorConfirmationMinutes, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
@@ -81,7 +82,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [boostFrom, setBoostFrom] = useState(source?.commissionBoost?.from || '');
   const [boostTo, setBoostTo] = useState(source?.commissionBoost?.to || '');
   const [boostDays, setBoostDays] = useState(source?.commissionBoost?.weekdays || weekdays);
-  const [conflict, setConflict] = useState<{ planId: string; date: string }>();
+  const [conflict, setConflict] = useState<{ planId: string; date: string; ticket: string; message: string }>();
   const [dirty, setDirty] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [blackoutsDirty, setBlackoutsDirty] = useState(false);
@@ -95,6 +96,58 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const groupMax = primaryUnit?.maxPax ?? version?.maxPax ?? variant.maxPax ?? 99;
   const guestLimitsChanged = Boolean(primaryUnit && version && basis !== 'PER_PERSON' &&
     (version.minPax !== groupMin || version.maxPax !== groupMax));
+  const formRef = useRef<HTMLFieldSetElement>(null);
+  const errors: FieldErrors = {};
+  if (!from) errors.from = 'Enter the first selling date.';
+  if (!to || (from && (to < from || to > sellingAnniversary(from)))) errors.to = 'Choose an end date from the start date through the next year.';
+  if (!start) errors.start = 'Enter the opening time.';
+  if (!end || (start && start >= end)) errors.end = 'Enter a closing time after opening.';
+  if (!days.length) errors.days = 'Choose at least one operating day.';
+  if (!/^\d+$/.test(capacity)) errors.capacity = 'Enter a whole number of ' + inventoryLabel + ' of 0 or more.';
+  if (!blackoutStart || (from && blackoutStart < from) || (to && blackoutStart > to)) errors.blackoutStart = 'Choose a blackout start inside the selling period.';
+  if (blackoutEnd && (blackoutEnd < blackoutStart || blackoutEnd > to)) errors.blackoutEnd = 'Choose an end date after the start and inside the selling period.';
+  if (!blackoutReason.trim()) errors.blackoutReason = 'Enter the blackout reason.';
+  if (Object.keys(blackouts).some(date => date < from)) errors.from = 'The start date must include existing blackouts.';
+  if (Object.keys(blackouts).some(date => date > to)) errors.to = 'The end date must include existing blackouts.';
+  if (timed && !slots.length) errors.slots = 'Generate slots or add at least one slot.';
+  if (timed && !errors.start && !errors.end) {
+    if (minutes(start) + slotLength > minutes(end)) errors.slotLength = 'Choose a slot length that fits inside operating hours.';
+    else if (Math.floor((minutes(end) - minutes(start)) / slotLength) > 60) errors.slotLength = 'Use a longer slot length to generate no more than 60 slots.';
+  }
+  if (timed) {
+    const seen = new Set<string>();
+    slots.forEach((slot, index) => {
+      if (!slot.startTime || slot.startTime < start || seen.has(slot.startTime)) errors['slot-' + index + '-start'] = 'Enter a distinct start time inside operating hours.';
+      if (!slot.endTime || slot.endTime > end || slot.endTime <= slot.startTime) errors['slot-' + index + '-end'] = 'Enter an end time after the slot start and no later than closing.';
+      if (slot.defaultCapacity != null && (!Number.isInteger(slot.defaultCapacity) || slot.defaultCapacity < 0)) errors['slot-' + index + '-capacity'] = 'Enter a whole number of 0 or more.';
+      seen.add(slot.startTime);
+    });
+  }
+  for (const key of keys) {
+    const differential = different && basis === 'PER_PERSON';
+    const amount = amounts[key] || '';
+    const mrp = mrps[key] || '';
+    const visitor = visitorPrices[key];
+    if (!money.test(amount)) errors[key + '-amount'] = 'Enter a price with up to two decimal places.';
+    if ((net || mrp) && (!money.test(mrp) || Number(mrp) <= 0)) errors[key + '-mrp'] = 'Enter a positive MRP with up to two decimal places.';
+    if ((net || mrp) && !errors[key + '-mrp'] &&
+      Number(mrp) < Math.max(Number(amount || 0), Number(differential ? visitor?.foreign || 0 : 0), Number(differential ? visitor?.saarc || 0 : 0))) {
+      errors[key + '-mrp'] = net ? 'Enter an MRP at least as high as the highest net rate.' : 'Enter an MRP at least as high as the highest selling price.';
+    }
+    if (differential && !money.test(visitor?.foreign || '')) errors[key + '-foreign'] = 'Enter the foreign visitor price.';
+    if (differential && !money.test(visitor?.saarc || '')) errors[key + '-saarc'] = 'Enter the SAARC visitor price.';
+  }
+  if (!net && boost !== '') {
+    if (!Number.isFinite(Number(boost)) || Number(boost) <= Number(agreement?.commissionPercent) || Number(boost) > 40) {
+      errors.boost = 'Enter a percentage above the agreement and up to 40%.';
+    }
+    if (boostPeriod === 'DATES') {
+      if (!boostFrom) errors.boostFrom = 'Enter the first boost date.';
+      if (!boostTo || boostTo < boostFrom) errors.boostTo = 'Enter an end date on or after the start.';
+      if (!boostDays.length) errors.boostDays = 'Choose at least one weekday.';
+    }
+  }
+  const validation = useInlineValidation(errors, formRef);
   function change<T>(setter: (value: T) => void, value: T) { setter(value); setConflict(undefined); setDirty(true); onPricingDirty?.(); }
   function changeSchedule<T>(setter: (value: T) => void, value: T) {
     setScheduleDirty(true);
@@ -113,8 +166,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     changeSchedule(setBasis, value);
   }
   function generate() {
-    if (!start || !end || minutes(start) + slotLength > minutes(end)) return onError('The operating window must fit at least one full slot.');
-    if (Math.floor((minutes(end) - minutes(start)) / slotLength) > 60) return onError('Choose a longer slot length or shorter operating hours to generate at most 60 slots.');
+    if (!validation.check(['start', 'end', 'slotLength'])) return;
     if (slots.length && !window.confirm('Replace the current slot rows?')) return;
     const generated: Slot[] = [];
     for (let cursor = minutes(start); cursor + slotLength <= minutes(end); cursor += slotLength) {
@@ -123,9 +175,8 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     changeSchedule(setSlots, generated);
   }
   function addBlackouts() {
-    if (!blackoutStart || (blackoutEnd && blackoutEnd < blackoutStart) || !blackoutReason.trim()) return onError('Enter a valid blackout range and a reason.');
+    if (!validation.check(['blackoutStart', 'blackoutEnd', 'blackoutReason'])) return;
     const last = blackoutEnd || blackoutStart;
-    if (blackoutStart < from || last > to) return onError('Blackout dates must fall inside the selling period.');
     const dates = { ...blackouts };
     for (let day = new Date(blackoutStart + 'T00:00:00Z'); day.toISOString().slice(0, 10) <= last; day.setUTCDate(day.getUTCDate() + 1)) {
       dates[day.toISOString().slice(0, 10)] = blackoutReason.trim();
@@ -139,36 +190,11 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
     if (!snapshot.product || saving || (!blackoutsOnly && !agreement?.model)) return false;
     if (!dirty && !blackoutsDirty && version && !guestLimitsChanged) return true;
-    if (blackoutsDirty && !Object.keys(blackouts).every(date => date >= from && date <= to)) {
-      onError('Blackout dates must fall inside the selling period.');
-      return false;
-    }
-    if (!from || !to || to < from || to > sellingAnniversary(from) || !start || !end || start >= end || !days.length || !/^\d+$/.test(capacity)) {
-      onError('Set a selling period of up to one year, operating hours, weekdays, and a whole-number capacity.');
-      return false;
-    }
-    if (!blackoutsOnly && timed && (!slots.length || slots.some(slot => !slot.startTime || !slot.endTime || slot.startTime < start || slot.endTime > end || slot.endTime <= slot.startTime) ||
-      new Set(slots.map(slot => slot.startTime)).size !== slots.length)) {
-      onError('Add distinct slots with start and end times inside operating hours.');
-      return false;
-    }
-    if (!blackoutsOnly && keys.some(key => !money.test(amounts[key] || '') || (net && !money.test(mrps[key] || '')) ||
-        (different && basis === 'PER_PERSON' && (!money.test(visitorPrices[key]?.foreign || '') || !money.test(visitorPrices[key]?.saarc || ''))))) {
-      onError('Enter a valid amount for every ticket, including the selected visitor bands and MRP when required.');
-      return false;
-    }
-    if (!blackoutsOnly && keys.some(key => (net || mrps[key]) && (!money.test(mrps[key]) || Number(mrps[key]) <= 0 ||
-      Number(mrps[key]) < Math.max(Number(amounts[key]), Number(different && key !== 'GROUP' ? visitorPrices[key]?.foreign || 0 : 0), Number(different && key !== 'GROUP' ? visitorPrices[key]?.saarc || 0 : 0))))) {
-      onError(net ? 'MRP must be at least the highest net rate for each ticket.' : 'Selling price cannot exceed the ticket MRP, including visitor prices.');
-      return false;
-    }
+    const scheduleKeys = ['from', 'to', 'start', 'end', 'days', 'capacity'];
+    const actionKeys = ['blackoutStart', 'blackoutEnd', 'blackoutReason', 'slotLength'];
+    if (!validation.check(blackoutsOnly ? scheduleKeys : Object.keys(errors).filter(key => !actionKeys.includes(key)))) return false;
     const commissionBoost = !net && boost !== '' ? { percent: Number(boost),
       ...(boostPeriod === 'DATES' ? { from: boostFrom, to: boostTo, weekdays: boostDays } : {}) } : null;
-    if (!blackoutsOnly && commissionBoost && (!Number.isFinite(commissionBoost.percent) || commissionBoost.percent <= Number(agreement?.commissionPercent) || commissionBoost.percent > 40 ||
-      (boostPeriod === 'DATES' && (!boostFrom || !boostTo || boostTo < boostFrom || !boostDays.length)))) {
-      onError('The offered percentage must exceed your agreement and be at most 40%. Complete the date range and weekdays if selected.');
-      return false;
-    }
     const pricingUnit = basis;
     const priceFields = basis === 'PER_PERSON' ? { travellerPrices: keys.map(travellerType => ({ travellerType, amount: amounts[travellerType] })) } : { supplierBaseAmount: amounts.GROUP };
     const exclusiveEnd = shiftDate(to, 1);
@@ -210,8 +236,14 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.code === 'MRP_BELOW_CALENDAR_OVERRIDE') {
-        const focus = error.details as { planId?: string; date?: string } | undefined;
-        if (focus?.planId && focus.date) setConflict({ planId: focus.planId, date: focus.date });
+        const focus = error.details as { planId?: string; date?: string; ticket?: string } | undefined;
+        const ticket = focus?.ticket ?? error.message.match(/the ([a-z]+) override/i)?.[1]?.toUpperCase();
+        if (focus?.planId && focus.date && ticket && keys.includes(ticket)) {
+          setConflict({ planId: focus.planId, date: focus.date, ticket, message: error.message });
+          focusInvalid(formRef);
+          return false;
+        }
+        if (focus?.planId && focus.date) setConflict({ planId: focus.planId, date: focus.date, ticket: '', message: error.message });
       }
       onError((error as Error).message); return false;
     }
@@ -225,7 +257,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const commissionPercent = boostPeriod === 'ALWAYS' && Number(boost) > Number(agreement?.commissionPercent) && Number(boost) <= 40
     ? Number(boost) : Number(agreement?.commissionPercent ?? 0);
   const rupees = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
-  return <fieldset className="experience-step-card vendor-rate-form" disabled={disabled}>
+  return <fieldset ref={formRef} className="experience-step-card vendor-rate-form" disabled={disabled}>
     <h3>{variant.name} · pricing and operating hours</h3>
     {agreement?.model && <p>{net ? 'Net rates and public MRP' : 'Commission agreement · ' + agreement.commissionPercent + '%'}</p>}
     <div className="experience-form-grid three">
@@ -250,9 +282,9 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
         const commission = Math.round(price * commissionPercent / 100);
         return <tr key={key}>
           <th scope="row">{name}</th>
-          <td><input aria-label={name + ' MRP'} inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></td>
-          <td><input aria-label={name + (net ? ' net rate' : ' selling price') + (differential ? ' · Indian' : '')} inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></td>
-          {differential && (['foreign', 'saarc'] as const).map(band => <td key={band}><input aria-label={name + (band === 'saarc' ? ' · SAARC' : ' · Foreign')} inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></td>)}
+          <td><FieldFeedback error={validation.error(key + "-mrp") || (conflict?.ticket === key ? conflict.message : undefined)}><input aria-label={name + ' MRP'} inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></FieldFeedback></td>
+          <td><FieldFeedback error={validation.error(key + "-amount")}><input aria-label={name + (net ? ' net rate' : ' selling price') + (differential ? ' · Indian' : '')} inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></FieldFeedback></td>
+          {differential && (['foreign', 'saarc'] as const).map(band => <td key={band}><FieldFeedback error={validation.error(key + "-" + band)}><input aria-label={name + (band === 'saarc' ? ' · SAARC' : ' · Foreign')} inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></FieldFeedback></td>)}
           {!net && <><td>{price > 0 && mrp > price ? <><del>{rupees(mrp)}</del> · {Math.round((1 - price / mrp) * 100)}% off</> : '—'}</td>
             <td>{price > 0 ? rupees(commission) : '—'}</td><td>{price > 0 ? <b>{rupees(price - commission)}</b> : '—'}</td></>}
         </tr>;
@@ -262,41 +294,42 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       ? 'MRP must be at least the highest net rate for each ticket.'
       : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price. Discount and commission use the Indian rate when visitor prices differ. Use Promotions for limited-time discounts.'}</p>
     {!net && agreement?.model === 'COMMISSIONABLE' && <details className="advanced-details"><summary>Offer higher commission</summary><p className="experience-help">Eligible boosts can move this plan up in search and lower the agent’s buy price. Confirmed bookings keep their original commission.</p><div className="experience-form-grid three">
-      <Field label="Offered commission %" hint="Optional. Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
+      <Field label="Offered commission %" error={validation.error("boost")} hint="Optional. Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
       <Field label="Applies"><select value={boostPeriod} onChange={event => change(setBoostPeriod, event.target.value)}><option value="ALWAYS">Always</option><option value="DATES">Activity dates and weekdays</option></select></Field>
-      {boostPeriod === 'DATES' && <><Field label="Boost starts"><input type="date" value={boostFrom} onChange={event => change(setBoostFrom, event.target.value)} /></Field><Field label="Boost ends"><input type="date" value={boostTo} onChange={event => change(setBoostTo, event.target.value)} /></Field>
-        <div className="product-tags" aria-label="Boost weekdays">{weekdays.map(day => <button type="button" className={'product-tag ' + (boostDays.includes(day) ? 'selected' : '')} aria-pressed={boostDays.includes(day)} key={day} onClick={() => change(setBoostDays, boostDays.includes(day) ? boostDays.filter(item => item !== day) : [...boostDays, day])}>{day}</button>)}</div></>}
+      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><input type="date" value={boostFrom} onChange={event => change(setBoostFrom, event.target.value)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><input type="date" value={boostTo} onChange={event => change(setBoostTo, event.target.value)} /></Field>
+        <Field label="Boost weekdays" error={validation.error("boostDays")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (boostDays.includes(day) ? 'selected' : '')} aria-pressed={boostDays.includes(day)} key={day} onClick={() => change(setBoostDays, boostDays.includes(day) ? boostDays.filter(item => item !== day) : [...boostDays, day])}>{day}</button>)}</div></Field></>}
     </div></details>}
     <h4>Operating hours &amp; slots</h4>
     <div className="experience-form-grid four">
-      <Field label="Sell from" hint={schedule?.status === 'ACTIVE' ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
-      <Field label="Sell through"><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
-      <Field label="Opens at"><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
-      <Field label="Closes at"><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
-      <Field label={timed ? `Default ${inventoryLabel} per slot` : `${ticketName(inventoryLabel.toUpperCase())} per day`}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
+      <Field label="Sell from" error={validation.error("from")} hint={schedule?.status === 'ACTIVE' ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
+      <Field label="Sell through" error={validation.error("to")}><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
+      <Field label="Opens at" error={validation.error("start")}><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
+      <Field label="Closes at" error={validation.error("end")}><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
+      <Field error={validation.error("capacity")} label={timed ? `Default ${inventoryLabel} per slot` : `${ticketName(inventoryLabel.toUpperCase())} per day`}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
     </div>
     <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => changeSchedule(setTimed, event.target.checked)} /> Use time slots</label>
     {timed && <><div className="inline-fields">
-      <Field label="Generate slots of"><select aria-label="Slot length in minutes" value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>
+      <Field label="Generate slots of" error={validation.error("slotLength")}><select aria-label="Slot length in minutes" value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>
         {vendorSlotLengths.map(length => <option key={length} value={length}>{length} min</option>)}
       </select></Field>
-      <button type="button" className="btn" onClick={generate}>Generate slots</button>
+      <FieldFeedback error={validation.error("slots")}><button type="button" className="btn" onClick={generate}>Generate slots</button></FieldFeedback>
       <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
         const lastEnd = slots.at(-1)?.endTime || start;
+        if (!validation.check(['start', 'end', 'slotLength'])) return;
         if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
         changeSchedule(setSlots, [...slots, { slotCode: '', startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
       }}>Add slot</button>
     </div>{slots.map((slot, index) => <div className="experience-form-grid four" key={index}>
-      <Field label={`Slot ${index + 1} starts`}><input type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} ends`}><input type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} ${inventoryLabel}`}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
+      <Field label={`Slot ${index + 1} starts`} error={validation.error("slot-" + index + "-start")}><input type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>
+      <Field label={`Slot ${index + 1} ends`} error={validation.error("slot-" + index + "-end")}><input type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></Field>
+      <Field label={`Slot ${index + 1} ${inventoryLabel}`} error={validation.error("slot-" + index + "-capacity")}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
       <button type="button" className="btn small" onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove slot {index + 1}</button>
     </div>)}</>}
-    <Field label="Valid on"><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
+    <Field label="Valid on" error={validation.error("days")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
     <details className="advanced-details"><summary>Blackout dates</summary><div className="experience-form-grid four">
-      <Field label="Blackout starts"><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
-      <Field label="Blackout ends"><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
-      <Field label="Blackout reason"><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
+      <Field label="Blackout starts" error={validation.error("blackoutStart")}><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
+      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
+      <Field label="Blackout reason" error={validation.error("blackoutReason")}><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
       <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
     </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}</details>
     {conflict && onReviewCalendarConflict && <button type="button" className="btn" onClick={() => onReviewCalendarConflict(conflict)}>Discard rate edits and review calendar</button>}

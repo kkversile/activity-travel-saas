@@ -57,10 +57,10 @@ describe('ActivityPricesAvailability basis, MRP and selected paste regressions',
     fireEvent.click(save);
 
     expect(details.open).toBe(true);
-    expect(cutoff).toHaveFocus();
+    await waitFor(() => expect(cutoff).toHaveFocus());
     expect(cutoff).toHaveAccessibleDescription(/whole number/);
     expect(refund).toHaveAttribute('aria-invalid', 'true');
-    expect(onError).toHaveBeenCalledWith('Review the highlighted cancellation and refund fields.');
+    expect(onError).not.toHaveBeenCalled();
     expect(saveDraft).not.toHaveBeenCalled();
     expect(request.mock.calls.some(([path]) => /\/(apply|preview)$/.test(path))).toBe(false);
 

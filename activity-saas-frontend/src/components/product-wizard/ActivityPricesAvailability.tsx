@@ -1,3 +1,4 @@
+import { focusInvalid } from './inline-validation';
 import { normalizeVendorGuestQuestions, vendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { vendorConfirmationMinutes } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 import { assertActivitySlots, defaultSlotPattern, generateActivitySlots, slotTime, type SlotPattern } from "../../../../activity-saas-backend/src/common/activity-slots";
@@ -768,13 +769,11 @@ export default function ActivityPricesAvailability({
   const validateRefundBeforeSaving = () => {
     if (!refundEditor || refundValidation.valid) return true;
     const section = refundSectionRef.current;
-    const input = section?.querySelector<HTMLElement>('[aria-invalid="true"]');
-    if (input) {
-      const policies = section?.closest('details');
+    if (section?.querySelector('[aria-invalid="true"]')) {
+      const policies = section.closest('details');
       if (policies) policies.open = true;
-      input.focus();
-    }
-    onError(input ? 'Review the highlighted cancellation and refund fields.' : refundValidation.message);
+      focusInvalid(refundSectionRef);
+    } else if (!editorV2) onError(refundValidation.message);
     return false;
   };
   const visitorAdultError = (row: PriceRow) => {

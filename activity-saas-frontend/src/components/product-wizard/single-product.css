@@ -211,3 +211,16 @@
 .vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
 .vendor-calendar-skip p { margin: .25rem 0 0; color: var(--muted); }
 .vendor-subcategories { border: 0; padding: 0; margin: 0; }
+
+.vendor-editor-v2 :is(input, select, textarea, button)[aria-invalid="true"],
+.vendor-editor-v2 [data-invalid-field="true"] :is(.product-tags, .inline-fields > input) {
+  border-color: var(--voya-error) !important;
+  outline: 2px solid var(--voya-error);
+  outline-offset: 1px;
+}
+.vendor-editor-v2 :is(td, .field, .inline-fields) > .field-error { display: block; }
+
+.vendor-editor-v2 .product-tags[data-invalid-field="true"] {
+  outline: 2px solid var(--voya-error);
+  outline-offset: 2px;
+}

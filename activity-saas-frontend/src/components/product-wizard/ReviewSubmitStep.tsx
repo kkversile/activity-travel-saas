@@ -38,12 +38,13 @@ const reasonLabels: Record<string, string> = {
   SHORT_SUMMARY_MISSING: 'Short summary is missing', HIGHLIGHTS_COUNT_INVALID: 'Add between 3 and 6 highlights', INCLUDED_MISSING: 'What is included is missing', NOT_INCLUDED_MISSING: 'What is not included is missing', END_POINT_MISSING: 'End point is missing', ITINERARY_STOPS_MISSING: 'Add itinerary stops or choose single-location activity', ITINERARY_STOP_NAME_MISSING: 'Every itinerary stop needs a name', CANCELLATION_POLICY_MISSING: 'Cancellation policy is missing', VOUCHER_CONFIGURATION_MISSING: 'Voucher configuration is incomplete', VOUCHER_INSTRUCTIONS_MISSING: 'Redemption instructions are missing', SUPPLIER_VOUCHER_INTEGRATION_MISSING: 'Supplier voucher integration is not configured', COVER_IMAGE_MISSING: 'Cover image is missing', EXTERNAL_IMAGE_QUALITY_UNVERIFIED: 'External image quality needs verification; upload a validated image', FULFILMENT_POLICY_MISSING: 'Fulfilment policy is missing', CHANNEL_PRODUCT_NOT_MAPPED: 'Product is not connected to the Agent Marketplace',
 };
 
-export default function ReviewSubmitStep({ snapshot, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
+export default function ReviewSubmitStep({ snapshot, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReadyChange, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep, needsFix?: boolean) => void; onReadyChange?: (ready: boolean) => void; savedRevisionTick?: number }) {
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const fulfilmentDetails = useRef<HTMLDetailsElement>(null);
   const loadSequence = useRef(0);
+  const [fulfilmentValidationRequest, requestFulfilmentValidation] = useState(0);
   const revisionStatus = snapshot.revision?.status;
   const reviewDescription = revisionStatus === 'PUBLISHED'
     ? 'This is the published product version. Create a working revision to prepare changes for review.'
@@ -79,8 +80,11 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
     const details = fulfilmentDetails.current;
     if (!details) return;
     details.open = true;
-    details.scrollIntoView({block: 'center'});
-    details.querySelector('select')?.focus();
+    if (editorV2) requestFulfilmentValidation(count => count + 1);
+    else {
+      details.scrollIntoView({block: 'center'});
+      details.querySelector('select')?.focus();
+    }
   };
 
   return (
@@ -118,7 +122,7 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
                       <div className="review-check-content"><b>{group.label}</b>
                         {codes.length > 0 && <ul>{codes.map(code => <li key={code}>{reasonLabels[code] || code.replaceAll('_',' ').toLowerCase()}</li>)}</ul>}
                       </div>
-                      <button type="button" className="link-button" aria-label={(codes.length ? 'Fix ' : 'Review ') + group.label} onClick={() => onNavigate(group.step)}>{codes.length ? 'Fix' : 'Review'}</button>
+                      <button type="button" className="link-button" aria-label={(codes.length ? 'Fix ' : 'Review ') + group.label} onClick={() => onNavigate(group.step, codes.length > 0)}>{codes.length ? 'Fix' : 'Review'}</button>
                     </div>;
                   }) : sectionLabels.map(([key, label, step]) => {
                     const item = data.sections[key];
@@ -155,7 +159,7 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
       <details ref={fulfilmentDetails} className="experience-step-card advanced-details review-fulfilment-details" open={!fulfilment.mode || data?.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_'))}>
         <summary>Fulfilment settings{!fulfilment.mode ? ' · Required before submission' : ''}</summary>
         <p className="experience-help">Choose when the booking voucher is issued and provide the supplier contacts guests can reach.</p>
-        <FulfilmentSection value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={async () => { const saved = await onSaveDraft(); if (saved) { await onRefresh(); await load(); } return saved; }} />
+        <FulfilmentSection validate={editorV2} validationRequest={fulfilmentValidationRequest} value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={async () => { const saved = await onSaveDraft(); if (saved) { await onRefresh(); await load(); } return saved; }} />
       </details>
     </div>
   );

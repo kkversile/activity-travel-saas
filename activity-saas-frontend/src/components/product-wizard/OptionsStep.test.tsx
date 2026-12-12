@@ -89,7 +89,7 @@ describe('OptionsStep blueprint persistence recovery', () => {
     fireEvent.change(childName, { target: { value: '   ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create rate plan' }));
     expect(request).not.toHaveBeenCalled();
-    expect(childName).toHaveFocus();
+    await waitFor(() => expect(childName).toHaveFocus());
     expect(childName).toHaveAttribute('aria-invalid', 'true');
     expect(unusedName).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getAllByText('Enter a ticket type name or remove this row.')).toHaveLength(2);
