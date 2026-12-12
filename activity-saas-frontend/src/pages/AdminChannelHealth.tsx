@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { Badge, Panel } from '../components/Ui';
 
 type Money = Array<{ currency: string; amount: string }> | null;
@@ -6,7 +7,7 @@ type Channel = {
   products: number; calls: number; requestErrors: number; syncErrors: number; lastFeedAt: string | null; gmv: Money;
 };
 export type ChannelHealth = {
-  channels: Channel[]; legacySales: Array<{ code: string; gmv: Money }>;
+  channels: Channel[]; legacySales: Array<{ code: string; name: string; type: string | null; gmv: Money }>;
   failures: Array<{ sourceEventId: string; resourceType: string; resourceId: string; channelId: string | null;
     errorCode: string; firstFailedAt: string; attempts: number }> | null;
 };
@@ -23,7 +24,7 @@ function money(amounts: Money) {
 function status(channel: Channel) {
   if (!channel.active) return 'Disabled';
   if (channel.syncErrors) return `${channel.syncErrors} feed errors`;
-  if (!channel.contracted) return 'No active contract';
+  if (channel.type !== 'DIRECT' && !channel.contracted) return 'No active contract';
   if (channel.requestErrors) return 'Request errors';
   return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
 }
@@ -33,20 +34,27 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
   onProject: () => void; onPartner: () => void;
 }) {
   const { channels, failures } = health;
+  const otherSales = health.legacySales.filter(s => !s.type);
   const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
   return <div className="channel-health">
     <div className="channel-health-cards">
       {groups.map(([type, label]) => {
         const rows = channels.filter(c => c.type === type);
-        return rows.length ? rows.map(c => <article className="overview-card" key={c.id}>
-          <div><h3>{c.name}</h3><Badge value={status(c)} /></div>
-          <p>{c.products} live mapped products · GMV 30 d {money(c.gmv)}</p>
-          <small>{c.lastFeedAt ? 'Last feed update '+time(c.lastFeedAt) : 'No feed update recorded'}</small>
-        </article>) : <article className="overview-card" key={type}><h3>{label}</h3><p>No channel configured</p></article>;
+        const recorded = health.legacySales.filter(s => s.type === type);
+        return <Fragment key={type}>
+          {recorded.map(s => <article className="overview-card" key={s.code}><h3>{s.name}</h3>
+            <p>GMV 30 d {money(s.gmv)}</p><small>Bookings recorded · No channel feed configured</small></article>)}
+          {rows.map(c => <article className="overview-card" key={c.id}>
+            <div><h3>{c.name}</h3><span data-health={status(c)}><Badge value={status(c)} /></span></div>
+            <p>{c.products} live mapped products · GMV 30 d {money(c.gmv)}</p>
+            <small>{c.lastFeedAt ? 'Last feed update '+time(c.lastFeedAt) : 'No feed update recorded'}</small>
+          </article>)}
+          {!recorded.length && !rows.length && <article className="overview-card"><h3>{label}</h3><p>No channel configured</p></article>}
+        </Fragment>;
       })}
     </div>
-    {health.legacySales.length > 0 && <details><summary>Bookings with unregistered channel codes</summary>
-      {health.legacySales.map(s => <p key={s.code}>{s.code} · GMV 30 d {money(s.gmv)}</p>)}
+    {otherSales.length > 0 && <details><summary>Other recorded booking sources</summary>
+      {otherSales.map(s => <p key={s.code}>{s.name} · GMV 30 d {money(s.gmv)}</p>)}
     </details>}
     {failures && <Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={onProject}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
       {feedback && <p role="status">{feedback}</p>}
