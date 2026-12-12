@@ -15,6 +15,7 @@ describe('Finance refund evidence', () => {
       return [] as never;
     });
     render(<AdminSettlements />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconciliation' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Resolve Vendor liability' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Resolve vendor liability' }));
     fireEvent.change(dialog.getByLabelText('Final Vendor payable'), { target: { value: '4000' } });
@@ -46,6 +47,7 @@ describe('Finance refund evidence', () => {
       return [] as never;
     });
     render(<AdminSettlements onOpenRefunds={openReview} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconciliation' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Resolve Vendor liability' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Resolve vendor liability' }));
     expect(dialog.getByText(/2,400.00/)).toBeInTheDocument();

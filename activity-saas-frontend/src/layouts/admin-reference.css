@@ -203,3 +203,9 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .admin-travel-agents .panel th, .admin-travel-agents .kpi-card > span { text-transform: none; letter-spacing: normal; }
 .admin-travel-agents .panel-body > .field, .admin-travel-agents .panel-body > .btn { margin: .75rem; }
 .admin-travel-agents .agent-metrics .kpi-card:has(strong + small):last-child { background: #fff7eb; }
+
+.admin-finance .queue-filters { margin: 14px 0; }
+.finance-flow { display: flex; flex-wrap: wrap; gap: 8px; list-style-position: inside; margin: 12px 0; padding: 0; }
+.finance-flow li { padding: 5px 10px; border: 1px solid var(--voya-border); border-radius: 6px; background: var(--voya-surface); }
+.admin-finance .admin-finance-operations-label { margin-top: 22px; }
+.finance-tax-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 12px 0; }
