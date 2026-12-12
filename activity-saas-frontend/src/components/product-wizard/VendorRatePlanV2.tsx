@@ -64,12 +64,13 @@ type PlanHandle = {
   showConflict: (error: ApiError) => boolean;
 };
 type Props = WizardStepProps & {
+  focusVariantId?: string;
   row: PlanRow; offer?: Offer; position: number; different: boolean; visitorChanged: boolean;
   register: (handle: PlanHandle | null) => void; remove?: () => void;
 };
 
 function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onError, onPricingDirty, onReviewCalendarConflict,
-  revisionForm, different, visitorChanged, register, remove }: Props) {
+  revisionForm, different, visitorChanged, register, remove, focusVariantId }: Props) {
   const { variant, code } = row;
   const revisionId = (variant as ProductVariant & { revisionId?: string } | undefined)?.revisionId;
   const setupLocked = locked || snapshot.revision?.status !== 'DRAFT' || !!(revisionId && revisionId !== snapshot.revision.id);
@@ -151,6 +152,12 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
   const guestLimitsChanged = Boolean(primaryUnit && version && basis !== 'PER_PERSON' &&
     (version.minPax !== groupMin || version.maxPax !== groupMax));
   const formRef = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (!focusVariantId || focusVariantId !== variant?.id) return;
+    const schedule = formRef.current?.querySelector<HTMLElement>('.plan-days');
+    schedule?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    schedule?.scrollIntoView?.({ block: 'center' });
+  }, [focusVariantId, variant?.id]);
   const { errors: setupErrors, pinRequired } = validateVariant(form, baseline, !!variant, code, infantsExcluded);
   const logistics = (form.sourcePayload.editorLogistics || {}) as PlanLogistics;
   const errors: FieldErrors = detailsChanged ? { ...setupErrors } : {};
@@ -489,7 +496,7 @@ function nextCode(used: Set<string>, variantCount = 0) {
   return 'RP-' + String(number).padStart(2, '0');
 }
 
-export default function VendorRatePlanV2(props: WizardStepProps) {
+export default function VendorRatePlanV2(props: WizardStepProps & { focusVariantId?: string }) {
   const { snapshot, agreement, locked, onError, onPricingBusyChange, onSaveDraft, onPricingSaved, onPricingDirty, onRegisterPricingSave } = props;
   const productId = snapshot.product?.id;
   const draft = snapshot.revision?.status === 'DRAFT';

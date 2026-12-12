@@ -102,6 +102,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [savedRevisionTick, setSavedRevisionTick] = useState(0);
   const unifiedInitialStep = singleProduct ? vendorStepForField(initialStep) : initialStep;
   const [calendarFocus, setCalendarFocus] = useState<{ planId: string; date: string }>();
+  const [ratePlanFocus, setRatePlanFocus] = useState<string>();
 
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
   const fields = singleProduct ? vendorSections[activeStep - 1].fields : [activeStep];
@@ -379,6 +380,10 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     return true;
   }
   async function persistStep() {
+    if (singleProduct && activeStep === 4) {
+      if (pricingSaveRef.current) return pricingSaveRef.current();
+      return !dirty;
+    }
     if (shows(2) && contentSaveRef.current && !await contentSaveRef.current()) return false;
     if (fields.some(step => [5, 6, 7].includes(step)) && pricingSaveRef.current) {
       if (!await pricingSaveRef.current()) return false;
@@ -436,7 +441,12 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }
 
   async function next() {
-    if (singleProduct && activeStep === 4) { setActiveStep(5); return; }
+    if (singleProduct && activeStep === 4) {
+      if (dirty && (locked || !await persistStep())) return;
+      setCalendarFocus(undefined);
+      setActiveStep(5);
+      return;
+    }
     if (locked) return;
     if (singleProduct ? (activeStep <= 2 && !validateSection(activeStep))
       : !validateStep(activeStep)) return;
@@ -446,7 +456,10 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }
   async function selectStep(step: WizardStep) {
     if (step === activeStep || busyRef.current) return;
-    if (step !== 4 && calendarFocus) setCalendarFocus(undefined);
+    if (singleProduct && activeStep === 4 && dirty && locked) {
+      if (!window.confirm('Discard the unsaved calendar changes?')) return;
+      setDirty(false);
+    }
     if (!locked && (!snapshot.product || dirty)) {
       if (!snapshot.product && (!form.productName.trim() || !form.subType)) {
         if (singleProduct) validateSection(1);
@@ -461,6 +474,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     setError('');
     validation.clear();
     setReadyForQc(false);
+    if (step !== 4) setCalendarFocus(undefined);
+    if (step !== 3) setRatePlanFocus(undefined);
     setActiveStep(step);
     return true;
   }
@@ -495,7 +510,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     ['Basics', 'Set the title, category and location.'],
     ['Details & photos', 'What guests read on your listing. One item per line in lists.'],
     ['Rate plans & pricing', 'A rate plan is one bookable version of your product, such as hotel pickup or meeting at the venue.'],
-    ['Rates & availability', 'Override a date or slot, or continue with standard rates.'],
+    ['Rates & availability', 'Change prices, capacity or opening status for specific dates or slots, such as weekends, festivals or sunset slots.'],
     ['Policies & submit', 'Set confirmation and cancellation policies, check the voucher, and submit for QC.'],
   ] : [
     ['Activity identity', 'Name the experience, choose its category and tell customers where it takes place.'],
@@ -516,19 +531,22 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       {!singleProduct && previewOpen && <ProductListingPreview form={form} snapshot={snapshot} />}
       <main className="experience-wizard-content">
         {!singleProduct && <label className="experience-wizard-mobile-step">Step {activeStep} of {unifiedLabels.length}<select aria-label="Go to activity section" disabled={busy || pricingBusy} value={activeStep} onChange={(event) => void selectStep(Number(event.target.value) as WizardStep)}>{unifiedLabels.map((label, i) => <option key={label} value={i + 1}>{i + 1}. {label}</option>)}</select></label>}<div className="experience-step-context" role="note">
-          {singleProduct && activeStep <= 2
+          {singleProduct && (activeStep <= 2 || activeStep === 4)
             ? <h2 className="experience-step-title">{stepGuidance[activeStep - 1][0]}</h2>
             : <b>{stepGuidance[activeStep - 1][0]}</b>}<p>{stepGuidance[activeStep - 1][1]}</p><span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span></div><>
           {shows(1) && <BasicInfoStep {...stepProps} locked={stepProps.locked || busy} onSaveMeetingPoint={saveMeetingPoint} />}
           {shows(2) ? <ExperienceStep {...stepProps} locked={stepProps.locked || busy}>{photosStep}</ExperienceStep> : photosStep}
           {shows(4) && !singleProduct && <OptionsStep {...stepProps} />}
-          {shows(5) && (singleProduct ? <VendorRatePlanV2 key={revision?.id} {...stepProps} onRefresh={() => refresh(true)} onReviewCalendarConflict={focus => { setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
+          {shows(5) && (singleProduct ? <VendorRatePlanV2 key={revision?.id} {...stepProps} focusVariantId={ratePlanFocus} onRefresh={() => refresh(true)} onReviewCalendarConflict={focus => { setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={viewOnly || (locked && snapshot.product?.status !== "LIVE")} /> : <ActivityPricesAvailability key="rates" {...stepProps} section="pricing" />)}
           {singleProduct && shows(5) && <ProductAddOnsEditor fieldErrors={fieldErrors} value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked || pricingBusy} />}
-          {singleProduct && shows(6) && <div className="experience-step-card vendor-calendar-skip">
-            <div><b>Same prices and capacity every day?</b><p>Your standard rates apply unless you edit a date or slot below.</p></div>
-            <button type="button" className="btn primary" disabled={busy || pricingBusy} onClick={() => void next()}>Skip, use normal prices every day</button>
+          {singleProduct && shows(6) && <div className="vendor-calendar-skip calendar-skip">
+            <div><b>Same price and capacity every day?</b><p>{dirty ? 'Save or discard your calendar edits before skipping.' : 'You can skip this step. Normal prices apply on unchanged dates. You can change dates later from Availability.'}</p></div>
+            <button type="button" className="btn primary" disabled={busy || pricingBusy || dirty} onClick={() => void next()}>Skip, use normal prices every day →</button>
           </div>}
-          {shows(6) && (singleProduct ? <VendorCalendarV2 productId={snapshot.product?.id} focus={calendarFocus} locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section="availability" />)}
+          {shows(6) && (singleProduct ? <VendorCalendarV2 key={snapshot.product?.id} productId={snapshot.product?.id} focus={calendarFocus}
+            onRegisterSave={stepProps.onRegisterPricingSave} onDirtyChange={setDirty} onBusyChange={onPricingBusyChange}
+            onEditPlan={async id => { if (await selectStep(3)) setRatePlanFocus(id); }}
+            locked={viewOnly || (!snapshot.product || snapshot.product.status === "ARCHIVED")} /> : <ActivityPricesAvailability {...stepProps} key="availability" section="availability" />)}
           {shows(7) && <ActivityPricesAvailability {...stepProps} section={singleProduct ? "operations" : "policies"} />}
           {shows(8) && <VoucherStep {...stepProps} />}
           {singleProduct && shows(9) && <div className="experience-step-card vendor-calendar-skip">
