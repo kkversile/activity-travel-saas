@@ -7,7 +7,7 @@ import { BEFORE_OUTLET_CHANGE } from './outletNavigation';
 const revision = (id: string, status: string) => ({ id, status } as ProductRevision);
 
 async function adjustLocationResult(name: RegExp, timeout = 3000) {
-  return within(await screen.findByRole('region', { name }, { timeout })).getByRole('button', { name: 'Adjust pin', exact: true });
+  return within(await screen.findByRole('region', { name }, { timeout })).getByRole('button', { name: 'Adjust pin' });
 }
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); window.history.replaceState({}, '', '/'); });
@@ -266,7 +266,7 @@ describe('activity location', () => {
     fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: venue.name } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     const venueCard = within(await screen.findByRole('region', { name: venue.name }));
-    fireEvent.click(venueCard.getByRole('button', { name: 'Use as meeting point', exact: true }));
+    fireEvent.click(venueCard.getByRole('button', { name: 'Use as meeting point' }));
 
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Meeting point confirmed' })).toBeDisabled();
@@ -297,7 +297,7 @@ describe('activity location', () => {
 
     fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: venue.name } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    const result = within(await screen.findByRole('region', { name: 'Charminar', exact: true }));
+    const result = within(await screen.findByRole('region', { name: 'Charminar' }));
     expect(result.getByText('Verified public entrance available')).toBeInTheDocument();
     fireEvent.click(result.getByRole('button', { name: 'Adjust pin' }));
     const entrance = within(screen.getByRole('region', { name: 'Verified public entrance' }));
@@ -314,7 +314,7 @@ describe('activity location', () => {
     expect(latitude).not.toHaveValue(venue.publicEntrance.lat);
     expect(request.mock.calls.some(([path]) => path === '/product-revisions/meeting-pin-draft')).toBe(false);
     const location = within(screen.getByRole('region', { name: 'Activity location' }));
-    fireEvent.click(location.getByRole('button', { name: 'Use as meeting point', exact: true }));
+    fireEvent.click(location.getByRole('button', { name: 'Use as meeting point' }));
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Meeting point confirmed' })).toBeDisabled();
     const saved = request.mock.calls.find(([path]) => path === '/product-revisions/meeting-pin-draft');

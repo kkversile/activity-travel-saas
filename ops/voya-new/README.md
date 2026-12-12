@@ -1,6 +1,6 @@
 # Voya New demo
 
-The current portal is served at `/voya/` on demo.dhisoft.in and its NestJS API uses `/voya/api/`. The original portal is archived at `/voya-old/` with its existing API and database. Links using `/voya-new/` redirect to the current portal. Requests to `/voya-new/api/` and `/voya-new/assets/` continue to work directly. Source lives on the `codex/voya-new` branch. Each environment has its own database, upload directory, signing keys and review accounts.
+The current portal is served at `/voya/` on demo.dhisoft.in and its NestJS API uses `/voya/api/`. The original portal is archived at `/voya-old/` with its existing API and database. Links using `/voya-new/` redirect to the current portal. Requests to `/voya-new/api/` and `/voya-new/assets/` continue to work directly. GitHub Actions deploys this portal when changes land on `main`. Each environment has its own database, upload directory, signing keys and review accounts.
 
 | Component | Local acceptance | Hosted demo |
 | --- | --- | --- |
@@ -12,6 +12,8 @@ The current portal is served at `/voya/` on demo.dhisoft.in and its NestJS API u
 | Uploads | Configured by `STORAGE_ROOT` | `/srv/voya-new/storage` |
 
 ## Build and deploy
+
+The Deploy Voya to demo workflow uses the main-only `voya-demo` GitHub environment and its `VOYA_DEMO_DEPLOY_SSH_KEY` secret. The demo host uses a dedicated SSH account with a forced command for the root-owned `/usr/local/sbin/voya-demo-deploy` installed from `ops/voya-new/deploy-demo.sh`. Install changes to that host script before relying on them in Actions. The workflow verifies the published commit at `/voya/release.txt` and checks API readiness after deployment.
 
 Use `npm ci` and `npm run build` in each app. Build the hosted demo frontend with `npm run build:demo -- /etc/voya-new/public-demo-build.env`. Set `VITE_BASE_PATH=/voya/` and `VITE_API_BASE_URL=/voya/api` in that file. It also supplies the four public preview accounts for the sign-in shortcuts. The hosted preview accounts are distinct from the private review accounts. Regular local builds default to `/voya-new/` and omit the shortcuts. On the demo host, use Node from `/opt/node-v22.23.5-linux-x64/bin`. The backend checkout is under `/srv/voya-new/release/activity-saas-backend`. Install its Linux dependencies, generate Prisma Client, build and restart `voya-new-api.service`. Publish the new frontend assets before replacing the index under `/srv/voya-new/web/voya`. The two configuration files in this directory record the service and Nginx locations.
 

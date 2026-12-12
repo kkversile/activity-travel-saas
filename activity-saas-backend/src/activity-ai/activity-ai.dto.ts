@@ -12,6 +12,7 @@ export class ActivityAiGenerateDto {
   @IsOptional() @IsString() @MaxLength(2000) vendorNotes?: string;
   @IsOptional() @IsIn(['FILL_MISSING', 'REFRESH_DESCRIPTION']) mode?: 'FILL_MISSING' | 'REFRESH_DESCRIPTION';
   @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(80, { each: true }) selectedFields?: string[];
+  @IsOptional() @IsObject() currentFields?: Record<string, unknown>;
 }
 export const listingRewriteLimits = { title: 80, summary: 160, description: 10000, highlights: 1000, inclusion: 5000, exclusion: 5000 } as const;
 export class ListingDescriptionContextDto implements ListingDescriptionContext {

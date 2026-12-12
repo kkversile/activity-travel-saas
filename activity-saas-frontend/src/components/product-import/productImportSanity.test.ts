@@ -52,7 +52,7 @@ describe('product import sanity checks', () => {
     const result = parse(w);
     expect(result.models).toHaveLength(0);
     expect(result.issues[0]).toMatchObject({ sheet: 'Products', cell: 'Q1', field: 'duration_units', correction: 'Rename this column to duration_unit. Use the exact template header.' });
-    expect(parseProductCsv(createSampleImportCsv().replace('duration_unit,', 'duration_units,')).issues[0].field).toBe('duration_units');
+    expect(parseProductCsv(createSampleImportCsv().replace('Duration Unit,', 'Duration Units,')).issues[0].field).toBe('duration_units');
   });
 
   it('rejects duplicate and missing required headers before parsing any products', () => {
@@ -98,10 +98,12 @@ describe('product import sanity checks', () => {
   });
 
   it('includes numeric stop rules in the downloaded Excel file', () => {
-    const zip = XLSX.CFB.read(createProductTemplateBytes(), { type: 'buffer' });
+    const bytes = createProductTemplateBytes();
+    const zip = XLSX.CFB.read(bytes, { type: 'buffer' });
+    const { SheetNames } = XLSX.read(bytes, { type: 'array', bookSheets: true });
     const sheet = (index: number) => new DOMParser().parseFromString(new TextDecoder().decode(new Uint8Array(zip.FileIndex[zip.FullPaths.findIndex((p: string) => p.endsWith(`/xl/worksheets/sheet${index}.xml`))].content)), 'application/xml');
-    expect(sheet(2).querySelector('dataValidation[type="decimal"][operator="greaterThan"] formula1')?.textContent).toBe('0');
-    expect(sheet(5).querySelector('dataValidation[type="custom"]')?.getAttribute('errorStyle')).toBe('stop');
-    expect(sheet(5).querySelector('dataValidation[type="custom"] formula1')?.textContent).toContain('<100000000000000');
+    expect(sheet(SheetNames.indexOf('Products') + 1).querySelector('dataValidation[type="decimal"][operator="greaterThan"] formula1')?.textContent).toBe('0');
+    expect(sheet(SheetNames.indexOf('Rates') + 1).querySelector('dataValidation[type="custom"]')?.getAttribute('errorStyle')).toBe('stop');
+    expect(sheet(SheetNames.indexOf('Rates') + 1).querySelector('dataValidation[type="custom"] formula1')?.textContent).toContain('<100000000000000');
   });
 });

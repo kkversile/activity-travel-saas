@@ -10,6 +10,7 @@ import { productQcChecks } from './product-qc-checklist';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
+import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from "../common/product-photo";
 import {
   BadRequestException,
   ConflictException,
@@ -23,6 +24,7 @@ import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, 
 import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
 import { ProductDestinationsService } from './product-destinations.service';
 import { fingerprint } from "../bookings/booking-fingerprint";
+import { ACTIVITY_CONTENT_SETTINGS_KEY, defaultActivityContentSettings, normalizeActivityContentSettings } from "../common/activity-content-settings";
 import {
   BookingMode,
   BookingQuestionType,
@@ -268,7 +270,7 @@ const startOfToday = () => {
 type BulkRateApplyContext = { payloadFingerprint: string; rows: Map<string, VendorBulkRateUpdateRowDto> };
 type ImportJsonRow = Record<string, unknown>;
 type ImportIdentity = {
-  sourceImportKey: string;
+  sourceImportKey?: string;
   importFingerprint: string;
   importIdempotencyKey?: string;
 };
@@ -481,10 +483,8 @@ export class CatalogueService {
   validateMediaFile(file: any, kind: string, editorV2 = false) {
     if (!file?.buffer?.length)
       throw new ConflictException("An image file is required");
-    if (!editorV2 && file.size < 1024 * 1024)
-      throw new ConflictException("Product images must be at least 1 MB");
     const maxMiB = editorV2 ? 30 : 10;
-    if (file.size > maxMiB * 1024 * 1024)
+    if (file.buffer.length > maxMiB * 1024 * 1024)
       throw new ConflictException(`Product images must be ${maxMiB} MB or smaller`);
     if (kind !== "IMAGE")
       throw new ConflictException(
@@ -514,7 +514,7 @@ export class CatalogueService {
       throw new ConflictException(
         "Unable to verify image dimensions; upload a valid JPEG, PNG, or WebP image",
       );
-    if (dimensions.width < 1500 || dimensions.height < 1000)
+    if (dimensions.width < PRODUCT_PHOTO_MIN_WIDTH || dimensions.height < PRODUCT_PHOTO_MIN_HEIGHT)
       throw new ConflictException(
         `Product images must be at least 1500 × 1000 pixels (received ${dimensions.width} × ${dimensions.height})`,
       );
@@ -1438,6 +1438,8 @@ export class CatalogueService {
           select: {
             serviceDate: true,
             status: true,
+            localStartTime: true,
+            localEndTime: true,
             inventoryState: {
               select: {
                 totalCapacity: true,
@@ -1925,7 +1927,7 @@ export class CatalogueService {
     });
   }
 
-  private async importIdempotencyReplay(user: AuthUser, productId: string) {
+  private async importIdempotencyReplay(user: AuthUser, productId: string, productRef?: string) {
     const product: any = await this.get(user, productId);
     const revision =
       product.revisions?.find((item: any) =>
@@ -1941,6 +1943,7 @@ export class CatalogueService {
     return {
       productId: product.id,
       productCode: product.productCode,
+      ...(productRef ? { productRef, publicCode: product.publicCode } : {}),
       revisionId: revision?.id || null,
       status: "DRAFT",
       duplicate: true,
@@ -2065,6 +2068,10 @@ export class CatalogueService {
     const basic = basicRows[0] ?? {};
     const experience = experienceRows[0] ?? {};
     const productKey = importText(basic, "product_key");
+    const productRef = importText(basic, "product_ref").toUpperCase();
+    if (productRef && productRef !== productKey.toUpperCase()) {
+      issue("Basic_Info", 3, "The workbook product_ref must match the linked product_key.");
+    }
     for (const [section, rows] of Object.entries({
       Experience: experienceRows,
       Options: options,
@@ -2077,7 +2084,7 @@ export class CatalogueService {
     })) {
       rows.forEach((row, index) => {
         const rowKey = importText(row, "product_key");
-        if (productKey && rowKey && rowKey !== productKey)
+        if (productRef ? rowKey.toUpperCase() !== productRef : productKey && rowKey && rowKey !== productKey)
           issue(section, index + 3, `product_key must be ${productKey}.`);
       });
     }
@@ -2207,7 +2214,9 @@ export class CatalogueService {
       });
 
     if (validateOnly) return { valid: true, productKey };
-    const sourceImportKey = productKey.toUpperCase();
+    // Prefilled references are reused in every workbook. The content fingerprint
+    // is the durable duplicate check for these rows.
+    const sourceImportKey = productRef ? undefined : productKey.toUpperCase();
     const importFingerprint = importContentFingerprint(basic);
     const stableIdempotencyKey = idempotencyKey?.trim() || undefined;
     if (stableIdempotencyKey) {
@@ -2221,14 +2230,13 @@ export class CatalogueService {
             message:
               "Idempotency-Key was already used for a different product import.",
           });
-        return this.importIdempotencyReplay(user, existingByIdempotency.id);
+        return this.importIdempotencyReplay(user, existingByIdempotency.id, productRef);
       }
     }
-    const existingByKey = await this.prisma.product.findFirst({
-      where: { tenantId, sourceImportKey },
-    });
-    if (existingByKey)
-      await this.importExistingProduct(user, existingByKey.id, "product_key");
+    if (sourceImportKey !== undefined) {
+      const existingByKey = await this.prisma.product.findFirst({ where: { tenantId, sourceImportKey } });
+      if (existingByKey) await this.importExistingProduct(user, existingByKey.id, "product_key");
+    }
     const existingByFingerprint = await this.prisma.product.findFirst({
       where: { tenantId, importFingerprint },
     });
@@ -2296,7 +2304,7 @@ export class CatalogueService {
           meetingPoint: importText(basic, "meeting_point"),
         },
         {
-          sourceImportKey,
+          ...(sourceImportKey === undefined ? {} : { sourceImportKey }),
           importFingerprint,
           ...(stableIdempotencyKey
             ? { importIdempotencyKey: stableIdempotencyKey }
@@ -2311,18 +2319,18 @@ export class CatalogueService {
               where: { tenantId, importIdempotencyKey: stableIdempotencyKey },
             })
           : await this.prisma.product.findFirst({
-              where: { tenantId, sourceImportKey },
+              where: sourceImportKey === undefined ? { tenantId, importFingerprint } : { tenantId, sourceImportKey },
             });
         if (
           concurrent?.importFingerprint === importFingerprint &&
           stableIdempotencyKey
         )
-          return this.importIdempotencyReplay(user, concurrent.id);
+          return this.importIdempotencyReplay(user, concurrent.id, productRef);
         if (concurrent)
           await this.importExistingProduct(
             user,
             concurrent.id,
-            stableIdempotencyKey ? "idempotency_key" : "product_key",
+            stableIdempotencyKey ? "idempotency_key" : sourceImportKey === undefined ? "content_fingerprint" : "product_key",
           );
       }
       throw error;
@@ -2667,6 +2675,7 @@ export class CatalogueService {
       return {
         productId: created.id,
         productCode: created.productCode,
+        ...(productRef ? { productRef, publicCode: product.publicCode } : {}),
         revisionId: revision.id,
         status: "DRAFT",
         variantIds,
@@ -2713,7 +2722,8 @@ export class CatalogueService {
         message: "A product import batch may contain at most 2,000 data rows.",
       });
 
-    const keys = products.map((product) => importText((product.Basic_Info || [])[0] as any, "product_key").toUpperCase());
+    const basicRows = products.map((product) => product.Basic_Info?.[0] || {});
+    const keys = basicRows.map((row) => importText(row, "product_key").toUpperCase());
     const duplicateKeys = keys.filter((key, index) => key && keys.indexOf(key) !== index);
     if (duplicateKeys.length)
       throw new BadRequestException({
@@ -2750,7 +2760,9 @@ export class CatalogueService {
       });
 
     const tenantId = requireTenant(user);
-    const fingerprints = products.map((product) => importContentFingerprint((product.Basic_Info || [])[0] as any));
+    const fingerprints = basicRows.map(importContentFingerprint);
+    const sourceKeys = keys.map((key, index) => importText(basicRows[index], "product_ref") ? undefined : key);
+    const legacyKeys = sourceKeys.filter((key): key is string => key !== undefined);
     const duplicateContent = fingerprints.flatMap((value,index) => {
       const first = fingerprints.indexOf(value);
       return first === index ? [] : [{productIndex:index+1,productKey:keys[index],issues:[{section:'Basic_Info',row:3,field:'product_name',message:`This product has the same name, type and destination as product ${first+1} (${keys[first]}).`,correction:'Remove the repeated product, or correct its name/type/destination if it is a different experience.'}]}];
@@ -2766,7 +2778,7 @@ export class CatalogueService {
         tenantId,
         deletedAt: null,
         OR: [
-          { sourceImportKey: { in: keys } },
+          ...(legacyKeys.length ? [{ sourceImportKey: { in: legacyKeys } }] : []),
           { importFingerprint: { in: fingerprints } },
         ],
       },
@@ -2776,7 +2788,11 @@ export class CatalogueService {
       throw new ConflictException({
         code: "IMPORT_BATCH_PRODUCT_ALREADY_EXISTS",
         message: "No products were saved because this create batch contains a product already imported for this vendor.",
-        products: products.flatMap((_product,index) => existing.some(item=>item.sourceImportKey===keys[index] || item.importFingerprint===fingerprints[index]) ? [duplicateIssue(index,existing.some(item=>item.sourceImportKey===keys[index])?'product_key':'product_name')] : []),
+        products: products.flatMap((_product, index) => {
+          if (sourceKeys[index] !== undefined && existing.some((item) => item.sourceImportKey === sourceKeys[index])) return [duplicateIssue(index, 'product_key')];
+          if (existing.some((item) => item.importFingerprint === fingerprints[index])) return [duplicateIssue(index, 'product_name')];
+          return [];
+        }),
       });
     for (let index = 0; index < products.length; index += 1) {
       const basic = (products[index].Basic_Info || [])[0] as any;
@@ -3361,6 +3377,58 @@ export class CatalogueService {
     });
   }
 
+  async seedBookingQuestionDefaults(user: AuthUser, revisionId: string) {
+    const tenantId = await this.tenantForRevision(user, revisionId);
+    const { questions, created } = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "public"."ProductRevision" WHERE "id" = ${revisionId} FOR UPDATE`,
+      );
+      const revision = await tx.productRevision.findFirst({
+        where: { id: revisionId, product: { tenantId } },
+        select: { productId: true, status: true },
+      });
+      if (!revision) throw new NotFoundException("Product revision not found");
+      this.assertMutableRevision(revision);
+
+      const existing = await tx.productBookingQuestion.findMany({
+        where: { productRevisionId: revisionId },
+        orderBy: [{ rank: "asc" }, { code: "asc" }],
+      });
+      // Archived rows also record that this revision has already had questions.
+      if (existing.length) {
+        return { questions: existing.filter((question) => !question.archivedAt), created: false };
+      }
+
+      const setting = await tx.globalSetting.findFirst({
+        where: { tenantId: null, key: ACTIVITY_CONTENT_SETTINGS_KEY },
+        select: { value: true },
+      });
+      const { bookingQuestions } = normalizeActivityContentSettings(setting?.value || defaultActivityContentSettings);
+      if (!bookingQuestions.length) return { questions: [], created: false };
+      const questions = await tx.productBookingQuestion.createManyAndReturn({
+        data: bookingQuestions.map((question, rank) => ({ ...question, productRevisionId: revisionId, rank })),
+        skipDuplicates: true,
+      });
+      questions.sort((left, right) => left.rank - right.rank);
+      for (const question of questions) {
+        await this.audit.write(tx, {
+          actor: user,
+          tenantId,
+          action: "BOOKING_QUESTION_CREATED",
+          entityType: "ProductBookingQuestion",
+          entityId: question.id,
+          metadata: { productId: revision.productId, revisionId, questionId: question.id, code: question.code },
+        });
+      }
+      if (questions.length) {
+        await this.tagAdminRevisionEdit(tx, revisionId, user, questions.map((question) => `bookingQuestions.${question.code}`));
+      }
+      return { questions, created: questions.length > 0 };
+    });
+    if (created) await this.notifyAdminRevisionEdited(revisionId, user);
+    return questions;
+  }
+
   async createBookingQuestion(
     user: AuthUser,
     revisionId: string,
@@ -3590,6 +3658,21 @@ export class CatalogueService {
         where: { id },
         data: updateData,
       });
+      if ([dto.meetingPoint, dto.address, dto.lat, dto.lon].some(value => value === null)) {
+        await tx.productLocationVerification.updateMany({
+          where: { productRevisionId: id },
+          data: {
+            meetingPoint: updated.meetingPoint,
+            address: updated.address,
+            lat: updated.lat,
+            lon: updated.lon,
+            provider: null,
+            providerPlaceId: null,
+            sourceUrl: null,
+            verifiedAt: null,
+          },
+        });
+      }
       if (dto.travellerDetails !== undefined)
         await this.syncTravellerDetailQuestions(
           tx,

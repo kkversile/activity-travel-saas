@@ -12,6 +12,10 @@ describe('shared product import contract', () => {
     expect(normalizeImportChoices('Rate_Plans',{adult_price:'0',mrp_amount:MAX_MONEY_AMOUNT}).issues).toEqual([]);
   });
   it.each(['hour', 'Hour', 'hOur', 'hr', 'hrs'])('canonicalizes %s', (value) => expect(canonicalDuration(value)).toBe('HOURS'));
+  it.each(['Minutes', 'minute', 'min', 'mins'])('accepts %s in shared import validation', (unit) => {
+    expect(normalizeImportChoices('Basic_Info', { duration_value: '45', duration_unit: unit }))
+      .toEqual({ row: { duration_value: '45', duration_unit: 'MINUTES' }, issues: [] });
+  });
   it('normalizes enum case and supported boolean aliases without accepting arbitrary text', () => {
     expect(normalizeImportChoices('Options', { sharing: 'private', pickup_included: 'YES', meal_included: 'n' })).toEqual({ row: { sharing: 'Private', pickup_included: true, meal_included: false }, issues: [] });
     expect(normalizeImportChoices('Options', { pickup_included: 'sometimes' }).issues[0]).toMatchObject({ field: 'pickup_included', correction: 'Choose true, false.' });
@@ -28,6 +32,9 @@ describe('shared product import contract', () => {
     const valid = plainToInstance(Constructor, { durationUnit: 'hour' });
     expect(valid.durationUnit).toBe('HOURS');
     expect((await validate(valid)).some((error) => error.property === 'durationUnit')).toBe(false);
+    const minutes = plainToInstance(Constructor, { durationUnit: 'min' });
+    expect(minutes.durationUnit).toBe('MINUTES');
+    expect((await validate(minutes)).some(error => error.property === 'durationUnit')).toBe(false);
     expect((await validate(plainToInstance(Constructor, { durationUnit: 'BANANAS' }))).some((error) => error.property === 'durationUnit')).toBe(true);
     expect((await validate(plainToInstance(Constructor, { durationUnit: '' }))).some((error) => error.property === 'durationUnit')).toBe(false);
   });

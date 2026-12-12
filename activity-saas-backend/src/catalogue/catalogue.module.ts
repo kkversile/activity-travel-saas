@@ -17,5 +17,5 @@ import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
 import { ProductDestinationsService } from './product-destinations.service';
 import { ProductReferenceController } from './product-reference.controller';
 
-@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, CommercialModule, DistributionModule, RatePlansModule, SchedulesModule, VendorOutletsModule], controllers: [CatalogueController, ProductReferenceController], providers: [RatePlanCalendarService, CatalogueService, CatalogueEmailService, ProductReadinessService, ProductDestinationsService], exports: [CatalogueService, ProductReadinessService] })
+@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, CommercialModule, DistributionModule, RatePlansModule, SchedulesModule, VendorOutletsModule], controllers: [CatalogueController, ProductReferenceController], providers: [RatePlanCalendarService, CatalogueService, CatalogueEmailService, ProductReadinessService, ProductDestinationsService], exports: [CatalogueService, ProductReadinessService, ProductDestinationsService] })
 export class CatalogueModule {}

@@ -153,7 +153,20 @@ describe('vendor rate update import', () => {
     const result = parseRateUpdateWorkbook(bytes);
     expect(result?.rows).toEqual([]);
     expect(result?.issues[0]?.message).toContain('Add at least one rate update row');
-    expect(createRateUpdateTemplateCsv()).toContain('adult_sell_inr');
+  });
+
+  it('downloads readable rate CSV headers and imports the same row with either header format', () => {
+    const readableHeader = createRateUpdateTemplateCsv();
+    expect(readableHeader.trim().split(',')).toEqual(['Product Code', 'Option Code', 'Valid From', 'Valid To', 'Adult Sell Price (INR)', 'Child Sell Price (INR)', 'Senior Sell Price (INR)', 'Base Sell Price (INR)', 'MRP (INR)']);
+
+    const data = 'PRD,001,2027-01-01,2027-02-01,750,0,,,1000';
+    const previousHeader = 'product_code,option_code,valid_from,valid_to,adult_sell_inr,child_sell_inr,senior_sell_inr,base_sell_inr,mrp_inr\n';
+    const readable = parseRateUpdateCsv(readableHeader + data);
+    expect(readable).toEqual({
+      rows: [{ productCode: 'PRD', optionCode: '001', validFrom: '2027-01-01', validTo: '2027-02-01', adultSellInr: '750', childSellInr: '0', mrpInr: '1000' }],
+      issues: [],
+    });
+    expect(parseRateUpdateCsv(previousHeader + data)).toEqual(readable);
   });
 
   it('enforces the 2,000-row limit for rate CSV and Excel imports', () => {

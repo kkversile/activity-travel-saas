@@ -1,9 +1,9 @@
-import { BadRequestException, ConflictException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthUser } from '../common/auth.types';
 import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiLocationCandidateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiRewriteDto, ActivityAiSaveDraftDto, ActivityAiValidateDto, listingRewriteLimits } from './activity-ai.dto';
 import { prepareImport, sanitizeDraft, validateDraft } from './activity-ai.mapper';
-import { normalizeTaxonomy } from './activity-ai.schema';
+import { normalizeTaxonomy, suggestProductType } from './activity-ai.schema';
 import { AiProvider } from './providers/ai-provider.interface';
 import { OpenAiProvider } from './providers/openai.provider';
 import { stripOuterQuotes } from './providers/groq.provider';
@@ -15,7 +15,10 @@ import { requireTenant } from '../common/tenant';
 import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-product-qc';
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
 import { ActivityAiResearchService, ActivityResearchPacket } from './activity-ai-research.service';
-const SYSTEM_PROMPT_VERSION = 'v5-google-maps-photo-assets';
+import { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { destinationIssue, matchProductDestination } from '../common/product-entry-contract';
+import { ACTIVITY_AI_REVIEW_FIELDS } from '../common/activity-ai-review-fields';
+import { GENERATE_SYSTEM_PROMPT, MAX_SHORT_DESCRIPTION_LENGTH, REFRESH_SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION } from './activity-ai.prompts';
 type ResearchedListingField = Exclude<ActivityAiRewriteDto['field'], 'title'>;
 const LISTING_TITLE_GUIDANCE = `Write one distinctive, guest-facing title in sentence case. Start with the specific venue or place when supplied, then name what the guest will do and keep the booking format clear. Look for a tighter word order or a plain action verb that follows directly from the activity. For example, “Ramoji Film city day tour” can become “Ramoji Film City: Explore on a day tour”. A change limited to capitalization, punctuation, spacing or articles is not a rewrite. Keep names, duration and modifiers such as guided, private or admission-only when supplied. A day tour does not necessarily last a full day. Use 10–80 characters on one line, without a trailing period. Return the draft only if a different title would make it less accurate or less clear.`;
 
@@ -190,17 +193,37 @@ function extractHttpUrls(value: unknown) {
   return typeof value === 'string' ? (value.match(/https?:\/\/[^\s<>"')]+/gi) || []).map((url) => url.replace(/[),.;]+$/g, '')) : [];
 }
 
+function normalizeLocation(value: string) {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function supplierLocationStatements(notes: string) {
+  const label = /^(?:[-*]\s*)?(?:(?:the )?(?:meeting|pick[ -]?up|boarding|departure) (?:point|location|address)(?:\s*:\s*| is (?:at )?)|(?:activity )?address\s*:\s*|(?:we )?meet at |(?:pick[ -]?up|board) at |(?:the (?:tour|trip|boat|cruise) )?(?:starts? at|departs? from) )(.+)$/i;
+  const uncertain = /\b(?:unconfirmed|not|unknown|tbd|tentative|maybe|possibly|likely|confirm|confirmation|or)\b|to be (?:confirmed|decided)/i;
+  // Split into statements without breaking common address abbreviations such as "St. Mary's".
+  return new Set(notes.split(/[\r\n;]+|(?<=[.!?])\s+(?=(?:the |we |activity )?(?:meet|pick|board|depart|start|address))/i)
+    .map(line => line.trim().match(label)?.[1].trim() || '')
+    .filter(value => value && !uncertain.test(value))
+    .map(normalizeLocation));
+}
+
+function fitShortDescription(value: string) {
+  if (value.length <= MAX_SHORT_DESCRIPTION_LENGTH) return value;
+  const prefix = value.slice(0, MAX_SHORT_DESCRIPTION_LENGTH - 1);
+  const wordEnd = prefix.lastIndexOf(' ');
+  return `${wordEnd > 0 ? prefix.slice(0, wordEnd) : prefix}…`;
+}
+
 function ensureContentSuggestions(draft: any, input: { activityName: string; city: string; state: string; category: string; vendorNotes: string }) {
   const basic = draft.Basic_Info[0] as Record<string, any>;
   const experience = draft.Experience[0] as Record<string, any>;
   const location = [input.city, input.state].filter(Boolean).join(', ');
   const category = input.category.trim() || 'activity';
-  basic.short_description = basic.short_description || `${input.activityName} is a ${category.toLowerCase()} in ${location || 'the supplier location'}. Supplier details require confirmation before publication.`;
+  const summaryLocation = input.city && !input.activityName.toLowerCase().includes(input.city.toLowerCase()) ? ` in ${input.city}` : '';
+  basic.short_description = fitShortDescription(basic.short_description || `${input.activityName}${summaryLocation}.`);
   experience.full_description = experience.full_description || `Experience ${input.activityName} in ${location || 'the supplier location'}. The supplier will confirm the final itinerary, meeting point, timings, inclusions, and operating details before publication.`;
   experience.highlights = Array.isArray(experience.highlights) && experience.highlights.length ? experience.highlights : [category, location ? `Located in ${location}` : 'Supplier-confirmed activity details'];
   experience.important_information = Array.isArray(experience.important_information) && experience.important_information.length ? experience.important_information : ['The supplier must confirm the meeting point, timings, inclusions, and participant requirements before publication.'];
-  experience.things_to_carry = Array.isArray(experience.things_to_carry) && experience.things_to_carry.length ? experience.things_to_carry : ['Bring any items specified by the supplier before booking is opened.'];
-  experience.safety_measures = Array.isArray(experience.safety_measures) && experience.safety_measures.length ? experience.safety_measures : ["Follow the supplier's safety instructions and local guidance."];
   const optionDescription = 'Supplier must confirm that this option is sold, including its exact inclusions, duration, meeting details, and operating rules.';
   if (!draft.Options.length) draft.Options.push({ product_key: basic.product_key, option_code: 'STANDARD', option_name: 'Standard experience', description: optionDescription });
   draft.Options = draft.Options.map((option: Record<string, any>, index: number) => ({
@@ -214,57 +237,46 @@ function ensureContentSuggestions(draft: any, input: { activityName: string; cit
 }
 @Injectable()
 export class ActivityAiService {
-  constructor(private readonly config: ConfigService, private readonly catalogue: CatalogueService, private readonly prisma: PrismaService, @Inject('AI_PROVIDER') private readonly provider: AiProvider, private readonly researchService?: ActivityAiResearchService, private readonly openAi?: OpenAiProvider) {}
+  constructor(private readonly config: ConfigService, private readonly catalogue: CatalogueService, private readonly prisma: PrismaService, @Inject('AI_PROVIDER') private readonly provider: AiProvider, private readonly researchService?: ActivityAiResearchService, private readonly openAi?: OpenAiProvider, @Optional() private readonly productDestinations?: ProductDestinationsService) {}
   private enabled() { return this.config.get<string>('AI_ACTIVITY_ENABLED', 'false').toLowerCase() === 'true'; }
-  private async geocodeBasicLocation(basic: Record<string, any>, context: { activityName?: string; city?: string; state?: string; country?: string } = {}) {
-    if (basic.latitude !== undefined && basic.latitude !== null && basic.longitude !== undefined && basic.longitude !== null) return;
+  private async applySupplierLocation(basic: Record<string, any>, input: { vendorNotes: string; city: string; state: string; country: string }) {
+    const statements = supplierLocationStatements(input.vendorNotes);
+    const destination = [input.city, input.state, input.country].map(normalizeLocation).filter(Boolean);
+    for (const field of ['address', 'meeting_point'] as const) {
+      const value = basic[field];
+      if (typeof value !== 'string' || !statements.has(normalizeLocation(value)) ||
+        value.split(',').every(part => destination.includes(normalizeLocation(part)))) delete basic[field];
+    }
+    delete basic.latitude;
+    delete basic.longitude;
+
+    const address = basic.address as string | undefined;
+    if (!address || !input.city || !input.country) return;
     if (this.config.get<string>('AI_LOCATION_GEOCODING_ENABLED', 'true').toLowerCase() !== 'true') return;
 
-    const address = typeof basic.address === 'string' ? basic.address.trim() : '';
-    const fullQuery = [address, basic.city || context.city, basic.state || context.state, basic.country || context.country]
-      .filter((value) => typeof value === 'string' && value.trim()).join(', ');
-    const namedPlace = [context.activityName, context.city, context.state, context.country]
-      .filter((value) => typeof value === 'string' && value.trim()).join(', ');
-    const queries = [...new Set((address
-      ? [fullQuery, address, address.split(',')[0]?.trim()]
-      : [namedPlace, [context.activityName, context.city].filter(Boolean).join(', '), context.activityName])
-      .filter((value) => typeof value === 'string' && value.trim()))];
-    if (!queries.length) return;
+    const addressParts = address.split(',').map(part => part.trim()).filter(Boolean);
+    const query = [...addressParts, ...[input.city, input.state, input.country]
+      .filter(part => part && !addressParts.some(existing => normalizeLocation(existing) === normalizeLocation(part)))].join(', ');
     const endpoint = this.config.get<string>('LOCATION_GEOCODER_URL', 'https://nominatim.openstreetmap.org/search');
     try {
-      const request = (globalThis as any).fetch;
-      if (typeof request !== 'function') return;
-      const nameTokens = String(context.activityName || '').toLowerCase().split(/[^a-z0-9]+/i).filter((token) => token.length >= 4);
-      const isNamedPlaceMatch = (candidate: { name?: string; display_name?: string }) => {
-        if (!nameTokens.length) return false;
-        const haystack = `${candidate.name || ''} ${candidate.display_name || ''}`.toLowerCase();
-        const hits = nameTokens.filter((token) => haystack.includes(token)).length;
-        return nameTokens.length === 1 ? hits >= 1 : hits >= Math.min(2, nameTokens.length);
-      };
-      for (const query of queries) {
-        const url = new URL(endpoint);
-        url.search = new URLSearchParams({ format: 'jsonv2', addressdetails: '1', limit: '5', q: query || '' }).toString();
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        try {
-          const response = await request(url.toString(), { headers: { Accept: 'application/json', 'User-Agent': 'VOYA Vendor Console location lookup' }, signal: controller.signal });
-          if (!response.ok) continue;
-          const matches = await response.json() as Array<{ lat?: string; lon?: string; name?: string; display_name?: string }>;
-          const match = address ? matches.find((candidate) => Number.isFinite(Number(candidate.lat)) && Number.isFinite(Number(candidate.lon))) : matches.find(isNamedPlaceMatch);
-          const latitude = Number(match?.lat);
-          const longitude = Number(match?.lon);
-          if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-            basic.latitude = latitude;
-            basic.longitude = longitude;
-            if (!address && match?.display_name) {
-              basic.address = match.display_name;
-              basic.meeting_point = basic.meeting_point || match.name || context.activityName;
-            }
-            return;
-          }
-        } finally {
-          clearTimeout(timeout);
-        }
+      const url = new URL(endpoint);
+      url.search = new URLSearchParams({ format: 'jsonv2', limit: '5', q: query }).toString();
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json', 'User-Agent': 'VOYA Vendor Console location lookup' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) return;
+      const matches = await response.json() as Array<{ lat?: string; lon?: string; display_name?: string }>;
+      const normalizedAddress = normalizeLocation(address);
+      const confirmedMatches = matches.filter(({ lat, lon, display_name }) => {
+        if (!lat?.trim() || !lon?.trim() || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return false;
+        const components = (display_name || '').split(',').map(normalizeLocation);
+        return destination.every(part => components.includes(part)) &&
+          `${normalizeLocation(display_name || '')} `.startsWith(`${normalizedAddress} `);
+      });
+      if (confirmedMatches.length === 1) {
+        basic.latitude = Number(confirmedMatches[0].lat);
+        basic.longitude = Number(confirmedMatches[0].lon);
       }
     } catch {
       // Geocoding is an enrichment step. The wizard's map search remains available when it is unavailable.
@@ -563,8 +575,27 @@ export class ActivityAiService {
   }
   async generate(user: AuthUser, dto: ActivityAiGenerateDto) {
     if (!this.enabled()) throw new ServiceUnavailableException('AI activity creation is disabled by the administrator.');
+    const suppliedLocation = { city: dto.city?.trim() || '', state: dto.state?.trim() || '', country: dto.country?.trim() || '' };
+    const destinations = suppliedLocation.city ? await this.productDestinations?.list() : undefined;
+    const matching = suppliedLocation.city ? matchProductDestination(suppliedLocation, destinations) : null;
+    if (matching && !matching.destination) {
+      const issue = destinationIssue(suppliedLocation, destinations);
+      throw new BadRequestException({
+        code: 'AI_DESTINATION_NEEDS_REVIEW',
+        message: matching.suggestions.length
+          ? `Confirm the destination for “${suppliedLocation.city}” to continue.`
+          : `Check the ${issue?.field || 'city'} and choose a supported city, state and country. Ask your administrator to add a missing destination in Configuration.`,
+        details: matching.suggestions,
+      });
+    }
+    const location = matching?.destination || suppliedLocation;
+    const input = { activityName: dto.activityName.trim(), ...location, category: dto.category?.trim() || '', vendorNotes: dto.vendorNotes?.trim() || '' };
+    const refresh = dto.mode === 'REFRESH_DESCRIPTION';
+    const selectedFields = refresh
+      ? ACTIVITY_AI_REVIEW_FIELDS.filter(field => (dto.selectedFields || ['description']).includes(field.key))
+      : [];
+    if (refresh && !selectedFields.length) throw new BadRequestException('Select at least one field to regenerate.');
     await this.consume(user);
-    const input = { activityName: dto.activityName.trim(), city: dto.city || '', state: dto.state || '', country: dto.country || '', category: dto.category || '', language: dto.language || 'English', mode: dto.mode || 'FILL_MISSING', selectedFields: dto.selectedFields || [], vendorNotes: dto.vendorNotes || '' };
     // Research is scoped to the exact name plus the location/category supplied by
     // the vendor. Supplier notes and form metadata stay server-side.
     const research = this.researchService ? await this.researchService.search(input.activityName, { city: input.city, state: input.state, country: input.country, category: input.category }) : { query: input.activityName, sources: [], imageCandidates: [] };
@@ -572,32 +603,60 @@ export class ActivityAiService {
     for (const field of ['city', 'state', 'country', 'category', 'vendorNotes'] as const) {
       if (input[field].trim()) aiUserInput[field] = input[field].trim();
     }
-    const systemPrompt = COMPACT_SYSTEM_PROMPT
-      .replace('If no verified direct image asset is found, return Media as an empty array.', 'If no verified direct image asset is found, return Media as an empty array. Valid image suggestions are copied into the draft Media section when the vendor saves the reviewed draft; they are never published automatically.');
+    if (refresh) {
+      aiUserInput.mode = dto.mode;
+      aiUserInput.language = dto.language || 'English';
+      aiUserInput.selectedFields = selectedFields.map(({ key, section, source, list }) => ({ key, section, source, list }));
+      aiUserInput.currentFields = Object.fromEntries(selectedFields.map(({ key }) => {
+        const value = dto.currentFields?.[key];
+        return [key, typeof value === 'string' ? value.slice(0, 10000) : ''];
+      }));
+    }
+    const systemPrompt = refresh ? REFRESH_SYSTEM_PROMPT : GENERATE_SYSTEM_PROMPT;
     const result = await this.provider.generate({ system: systemPrompt, user: JSON.stringify(aiUserInput) });
     const rawLength = JSON.stringify(result.content || {}).length;
     const maxOutput = Number(this.config.get<string>('AI_MAX_OUTPUT_CHARS', '50000')) || 50000;
     if (rawLength > maxOutput) throw new BadRequestException(`The AI response is too large to review safely (maximum ${maxOutput} characters).`);
-    const draft = ensureContentSuggestions(sanitizeDraft((result.content || {}) as Record<string, unknown>), input);
+    const sanitized = sanitizeDraft((result.content || {}) as Record<string, unknown>);
+    const response = {
+      generationId: `AI-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      status: 'REVIEW_REQUIRED',
+      stage: 'AI_DRAFT',
+      model: result.model,
+      provenance: { generatedBy: this.config.get<string>('AI_PROVIDER', 'mock').toLowerCase(), promptVersion: SYSTEM_PROMPT_VERSION, webSearchUsed: Boolean(result.metadata?.webSearch), generatedAt: new Date().toISOString(), humanReviewRequired: true },
+      usage: result.usage || null,
+    };
+    if (refresh) {
+      const draft = { ...sanitized, Basic_Info: [{} as typeof sanitized.Basic_Info[number]], Experience: [{} as typeof sanitized.Experience[number]], Options: [], Media: [] };
+      for (const field of selectedFields) {
+        const value = (sanitized[field.section][0] as Record<string, unknown>)[field.source];
+        if ((typeof value === 'string' && value.trim()) || (Array.isArray(value) && value.length)) {
+          if (field.key === 'short_description' && typeof value === 'string' && value.length > MAX_SHORT_DESCRIPTION_LENGTH) continue;
+          (draft[field.section][0] as Record<string, unknown>)[field.source] = value;
+        }
+      }
+      return { ...response, suggestions: draft, draft, valid: true, errors: [], warnings: [], missingSupplierData: [], requiresVerification: [] };
+    }
+    const draft = ensureContentSuggestions(sanitized, input);
     const basic: any = draft.Basic_Info[0] || {};
     basic.product_name = basic.product_name || input.activityName;
-    basic.city = basic.city || input.city;
-    basic.state = basic.state || input.state;
-    basic.country = basic.country || input.country;
+    basic.city = input.city;
+    basic.state = input.state;
+    basic.country = input.country;
     basic.meeting_model = basic.meeting_model || 'FIXED_MEETING_POINT';
-    const taxonomy = normalizeTaxonomy(basic.type || 'ACTIVITY', basic.sub_type, basic.sub_category || input.category);
+    const taxonomy = suggestProductType(input, basic);
     basic.type = taxonomy.type;
     basic.sub_type = taxonomy.subType;
     basic.sub_category = basic.sub_category || input.category || taxonomy.subType;
-    if (basic.address || this.researchService) await this.geocodeBasicLocation(basic, { activityName: input.activityName, city: input.city, state: input.state, country: input.country });
+    await this.applySupplierLocation(basic, input);
     await this.enrichGoogleMapsMedia(draft, input, research);
-    const { draft: _validatedDraft, ...validation } = validateDraft(draft); const generationId = `AI-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    return { generationId, status: 'REVIEW_REQUIRED', stage: 'AI_DRAFT', model: result.model, suggestions: draft, draft, ...validation, requiresVerification: ['Meeting point', 'Safety details', 'Actual supplier options', 'Prices and availability'], provenance: { generatedBy: this.config.get<string>('AI_PROVIDER', 'mock').toLowerCase(), promptVersion: SYSTEM_PROMPT_VERSION, webSearchUsed: Boolean(result.metadata?.webSearch), generatedAt: new Date().toISOString(), humanReviewRequired: true }, usage: result.usage || null };
+    const { draft: _validatedDraft, ...validation } = validateDraft(draft);
+    return { ...response, suggestions: draft, draft, ...validation, productTypeSuggestion: taxonomy, ...(matching?.destination ? { destination: { suppliedCity: suppliedLocation.city, ...location } } : {}), requiresVerification: ['Meeting point', 'Safety details', 'Actual supplier options', 'Prices and availability'] };
   }
   validate(_user: AuthUser, dto: ActivityAiValidateDto) { return { stage: 'VALIDATION', ...validateDraft(dto.draft) }; }
   prepare(_user: AuthUser, dto: ActivityAiPrepareImportDto) { return { stage: 'IMPORT_READY_CHECK', ...prepareImport(dto.draft, dto.supplierData) }; }
   review(_user: AuthUser, dto: ActivityAiReviewDto) { let draft = sanitizeDraft(dto.draft) as Record<string, any>; for (const change of dto.acceptedChanges || []) { const value: any = change.option ?? change.values ?? change.value; const experience = draft.Experience[0] || {}; if (['description', 'highlights', 'important_information', 'things_to_carry', 'safety_measures', 'terms', 'how_to_redeem', 'additional_information'].includes(change.field)) experience[change.field === 'description' ? 'full_description' : change.field] = value; if (change.field === 'option' && value && typeof value === 'object') draft.Options = [...draft.Options, value]; } const { draft: _validatedDraft, ...validation } = validateDraft(draft); return { stage: 'REVIEWED_DRAFT', draft, ...validation }; }
-  async saveDraft(user: AuthUser, dto: ActivityAiSaveDraftDto) {
+  async saveDraft(user: AuthUser, dto: ActivityAiSaveDraftDto, outletId?: string) {
     const draft = this.review(user, dto).draft as Record<string, any>;
     const basic = draft.Basic_Info?.[0] || {}; const experience = draft.Experience?.[0] || {};
     if (!basic.product_name || !experience.full_description) throw new BadRequestException('Accept an activity description before saving the AI draft.');
@@ -611,7 +670,7 @@ export class ActivityAiService {
       if (existing.status !== 'DRAFT') throw new ConflictException('This AI draft has already moved beyond draft status.');
       product = await this.catalogue.get(user, existing.id);
     } else {
-      product = await this.catalogue.createDraft(user, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type || 'Guided activity', subCategory: basic.sub_category || undefined, shortDescription: basic.short_description || undefined, cityName: basic.city || '', stateName: basic.state || '', countryName: basic.country || '', meetingModel: basic.meeting_model || 'FIXED_MEETING_POINT', meetingPoint: basic.meeting_point || undefined, importMode: true, sourceImportKey });
+      product = await this.catalogue.createDraft(user, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type || 'Guided activity', subCategory: basic.sub_category || undefined, shortDescription: basic.short_description || undefined, cityName: basic.city || '', stateName: basic.state || '', countryName: basic.country || '', meetingModel: basic.meeting_model || 'FIXED_MEETING_POINT', meetingPoint: basic.meeting_point || undefined, importMode: true, sourceImportKey }, undefined, outletId);
     }
     const revision = product.revisions?.find((item: any) => item.status === 'DRAFT') || product.currentRevision;
     if (!revision) throw new ConflictException('The AI draft has no editable revision.');
