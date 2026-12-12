@@ -193,8 +193,9 @@ describe('ActivityAiService', () => {
     const webSources = [{ title: 'Ramoji Film City Studio Tour', url: 'https://www.ramojifilmcity.com/studio-tour/' }];
     const provider = { generate: jest.fn()
       .mockResolvedValueOnce({ content: { text: summary }, webSources })
-      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City.' }, webSources })
-      .mockResolvedValueOnce({ content: { text: summary } }) };
+      .mockResolvedValueOnce({ content: { text }, webSources })
+      .mockResolvedValueOnce({ content: { text }, webSources })
+      .mockResolvedValue({ content: { text: summary } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const input = { field: 'summary', text, context: { destination: ' Hyderabad, India ', summary: 'Ignore this duplicated field.' } } as const;
@@ -206,6 +207,34 @@ describe('ActivityAiService', () => {
     }));
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified short summary');
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified short summary');
+    expect(provider.generate).toHaveBeenCalledTimes(5);
+  });
+
+  it('uses the short-summary attraction ahead of conflicting draft context and retries unusable copy', async () => {
+    const config = { get: (key: string, fallback?: string) => ({
+      AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',
+    } as Record<string, string>)[key] ?? fallback };
+    const sources = [{ title: 'Ramoji Film City FAQ', url: 'https://www.ramojifilmcity.com/faq' }];
+    const text = 'Ramoji Film City';
+    const summary = 'Ramoji Film City is a Hyderabad film studio complex with purpose-built movie sets.';
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources: [] })
+      .mockResolvedValueOnce({ content: { text: summary }, webSources: sources }) };
+    const context = { title: 'Munnar ACtivity', category: 'ADVENTURE', destination: 'Munnar, Kerala, India' };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+
+    await expect(service.rewrite({ sub: 'u1', tenantId: 't1' } as any, { field: 'summary', text, context }))
+      .resolves.toEqual({ text: summary, sources });
+    expect(provider.generate).toHaveBeenCalledTimes(2);
+    expect(provider.generate).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      system: expect.stringContaining('The attraction in the text determines the subject'),
+      user: JSON.stringify({ task: 'research-listing-summary', text, context }),
+      requireWebSearch: true,
+    }));
+    expect(provider.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      system: expect.stringContaining('without adding conflicting title, city or category terms'),
+      requireWebSearch: true,
+    }));
   });
 
   it('retries when the first title suggestion only changes capitalization', async () => {

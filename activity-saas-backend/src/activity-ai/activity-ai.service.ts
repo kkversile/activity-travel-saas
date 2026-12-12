@@ -36,7 +36,8 @@ Preserve the vendor’s clearly stated booking format and terms. Describe verifi
 Use plain text in the draft’s language. Return only the copy, with web citations attached to researched facts. Do not add headings, quotation marks, or a separate sources list. If a reliable match or useful fact cannot be verified, return NO_MATCH.`;
 
 const LISTING_RESEARCH_GUIDANCE: Record<ResearchedListingField, string> = {
-  summary: 'Write one self-contained sentence for a listing card. Name the attraction and add one distinctive fact you verified. Aim for 70–150 characters, with an absolute limit of 160 characters before citations. A name reformatted or repeated alone is insufficient.',
+  summary: `Write one self-contained sentence for a listing card. If the text names a specific attraction, search that exact name by itself first. The attraction in the text determines the subject. Use the product title, category and destination only when they match the verified attraction. Ignore conflicting context, including a different city or a draft title naming a different place. If the text names no attraction, use the context to identify the venue or experience.
+Name the attraction or experience and add one distinctive verified fact. Aim for 70-135 characters and stay within 160 characters of plain text before citations. Keep the copy on one line and cite the fact. If similarly named attractions cannot be distinguished, return NO_MATCH. A name reformatted or repeated alone is insufficient.`,
   description: `Expand the vendor’s rough text into a natural full description. Lead with the experience as described by the vendor. Keep supplied inclusions, exclusions, conditions and itinerary order. When food is mentioned without detail, keep it as food. The supplied summary is context for identifying the listing.
 Add two or three useful, verified details about the exact venue where the sources support them, such as the kind of venue and its permanent features. When the vendor supplies package details, write them in the first paragraph and put the sourced venue background in the following paragraph. Describe features as facts about the venue, for example “The studio has purpose-built film sets.” Do not tell guests they will visit those sets unless the vendor says so. When given only a venue name, write a venue overview.
 For a short draft, aim for 50–100 words if the evidence supports that length. Name the venue and city once, and avoid repeating features between paragraphs. Preserve the relevant detail in longer drafts. Keep the plain text at or below 10,000 characters.`,
@@ -394,16 +395,33 @@ export class ActivityAiService {
       : {};
     await this.consume(user);
     if (field !== 'title') {
-      const result = await this.provider.generate({
+      const request = {
         system: [LISTING_RESEARCH_PROMPT, LISTING_RESEARCH_GUIDANCE[field], LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone]].join('\n\n'),
         user: JSON.stringify({ task: `research-listing-${field}`, ...(researchedList ? { items } : { text }), context: {
           title: context.title, category: context.category, destination: context.destination,
           ...(field === 'summary' ? {} : { summary: context.summary }),
         } }),
         requireWebSearch: true,
-      });
-      const answer = (result.content as { text?: unknown } | null)?.text;
-      const researched = typeof answer === 'string' ? answer.trim() : '';
+      };
+      const result = await this.provider.generate(request);
+      const researchText = (response: typeof result) => {
+        const answer = (response.content as { text?: unknown } | null)?.text;
+        return typeof answer === 'string' ? answer.trim() : '';
+      };
+      const researched = researchText(result);
+      if (field === 'summary') {
+        const isValid = (suggestion: string, response: typeof result) => Boolean(response.webSources?.length) &&
+          !summaryIssue(suggestion) && !/[\r\n]|https?:\/\/|\*\*/i.test(suggestion) && !sameTitleWording(text, suggestion);
+        if (isValid(researched, result)) return { text: researched, sources: result.webSources };
+
+        const retry = await this.provider.generate({
+          ...request,
+          system: request.system + '\n\nThe first attempt did not produce a usable sourced card summary. Search again. Look up the attraction named in the field without adding conflicting title, city or category terms. Write one short sentence of 70-120 characters, include one citation, and omit explanatory text.',
+        });
+        const suggestion = researchText(retry);
+        if (isValid(suggestion, retry)) return { text: suggestion, sources: retry.webSources };
+        throw new BadRequestException("Could not create a verified short summary. Add the attraction's city to the short summary field, then try again.");
+      }
       if (researchedList) {
         const suggestions = lines(researched).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
         const invalidHighlights = field === 'highlights' &&
@@ -427,11 +445,9 @@ export class ActivityAiService {
         }
         return { text: suggestion, sources: result.webSources };
       }
-      const invalidLength = field === 'summary'
-        ? Boolean(summaryIssue(researched)) || /[\r\n]/.test(researched)
-        : researched.length < 100 || researched.length > limit;
-      if (!result.webSources?.length || invalidLength || sameTitleWording(text, researched) || /https?:\/\/|\*\*/i.test(researched)) {
-        throw new BadRequestException(`Could not create a verified ${field === 'summary' ? 'short summary' : 'full description'}. Add the exact attraction name and city, then try again.`);
+      if (!result.webSources?.length || researched.length < 100 || researched.length > limit ||
+        sameTitleWording(text, researched) || /https?:\/\/|\*\*/i.test(researched)) {
+        throw new BadRequestException('Could not create a verified full description. Add the exact attraction name and city, then try again.');
       }
       return { text: researched, sources: result.webSources };
     }
