@@ -53,7 +53,15 @@
 .plan-card .plan-slot-controls { align-items: end; }
 .plan-slot-controls .field { flex: 1 1 10rem; }
 .plan-card .table-wrap { min-width: 0; overflow-x: auto; }
-.plan-card .table-wrap table { width: 100%; }
+.plan-card .plan-days { border: 0; padding: 0; min-width: 0; }
+.plan-days legend { padding: 0 0 .5rem; font-weight: 600; font-size: .92rem; }
+.plan-card .table-wrap table { width: 100%; min-width: 0; }
+.plan-card .vendor-price-table :is(th, td) { white-space: normal; padding: .65rem; }
+.plan-card .plan-net-table table { table-layout: fixed; }
+.plan-card .plan-net-table th:first-child { width: 22%; overflow-wrap: anywhere; }
+.plan-card .plan-net-table td input { min-width: 0; }
+.plan-card .vendor-price-table .field-error { display: block; white-space: normal; overflow-wrap: anywhere; }
+.plan-card .plan-slot-table td { padding-inline: .35rem; }
 .plan-slot-table td { padding: .35rem .5rem; }
 .plan-slot-table input { width: 100%; min-width: 6rem; }
 .plan-card .product-tag[aria-pressed="true"] { border-color: var(--voya-primary, #0f766e); }
@@ -61,7 +69,7 @@
 @media (max-width: 700px) {
   .vendor-editor-v2 .plan-card .experience-form-grid { grid-template-columns: minmax(0, 1fr); }
   .vendor-editor-v2 .plan-inset { padding: .8rem; }
-  .plan-card .vendor-price-table th { white-space: normal; }
+  .plan-card .vendor-price-table :is(th, td) { padding-inline: .35rem; }
 }
 
 .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {

@@ -42,6 +42,20 @@ const clock = (value: number) => String(Math.floor(value / 60)).padStart(2, '0')
 const money = /^\d{1,9}(\.\d{1,2})?$/;
 const ticketName = (key: string) => key.slice(0, 1) + key.slice(1).toLowerCase();
 
+function WeekdayPicker({ label, value, onChange, error }: {
+  label: string; value: string[]; onChange: (days: string[]) => void; error?: string;
+}) {
+  return <fieldset className="plan-days" data-invalid-field={!!error}>
+    <legend>{label}</legend>
+    <div className="product-tags">{weekdays.map(day => {
+      const selected = value.includes(day);
+      return <button type="button" className={'product-tag ' + (selected ? 'selected' : '')} key={day}
+        aria-pressed={selected} onClick={() => onChange(selected ? value.filter(item => item !== day) : [...value, day])}>{day}</button>;
+    })}</div>
+    {error && <small className="field-error" role="alert">{error}</small>}
+  </fieldset>;
+}
+
 type PlanRow = { code: string; variant?: ProductVariant };
 type PlanHandle = {
   validate: () => boolean;
@@ -389,7 +403,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
         <span>{slots.length} {slots.length === 1 ? 'slot' : 'slots'} · {total} {inventoryLabel} a day</span>
       </div>
     </>}
-    <Field label="Valid on" error={validation.error("days")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>
+    <WeekdayPicker label="Valid on" value={days} onChange={value => changeSchedule(setDays, value)} error={validation.error("days")} />
     <div className="plan-inset"><strong>Blackout dates</strong>
       <div className="experience-form-grid four">
       <Field label="Blackout starts" error={validation.error("blackoutStart")}><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
@@ -429,11 +443,12 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
               <button type="button" className="product-tag" key={name} aria-pressed={values.length === boostDays.length && values.every(day => boostDays.includes(day))}
                 onClick={() => change(setBoostDays, values)}>{name}</button>)}
           </div>
-        <Field label="Boost weekdays" error={validation.error("boostDays")}><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (boostDays.includes(day) ? 'selected' : '')} aria-pressed={boostDays.includes(day)} key={day} onClick={() => change(setBoostDays, boostDays.includes(day) ? boostDays.filter(item => item !== day) : [...boostDays, day])}>{day}</button>)}</div></Field></>}
+          <WeekdayPicker label="Boost weekdays" value={boostDays} onChange={value => change(setBoostDays, value)} error={validation.error('boostDays')} />
+        </>}
         <small>Higher commission can improve visibility. Confirmed bookings keep their original commission.</small>
       </>}
     </div>}
-    <div className="table-wrap vendor-price-table"><table>
+    <div className={'table-wrap vendor-price-table' + (net && !(different && person) ? ' plan-net-table' : '')}><table>
       <thead><tr><th scope="col">{person ? 'Ticket' : 'Price for'}</th>
         {!net && <th scope="col">MRP (₹) · optional</th>}
         <th scope="col">{net ? 'Your net rate' : 'Selling price'}{different && person ? ' · Indian' : ''} (₹)</th>
