@@ -157,7 +157,7 @@ describe('ActivityAiService', () => {
     expect(catalogue.importJson).not.toHaveBeenCalled();
   });
 
-  it('enables the ordinary listing rewrites independently of full AI draft generation', async () => {
+  it('enables the title rewrite independently of full AI draft generation', async () => {
     const values: Record<string, string> = {
       AI_ACTIVITY_ENABLED: 'false',
       AI_LISTING_REWRITE_ENABLED: 'true',
@@ -169,16 +169,13 @@ describe('ActivityAiService', () => {
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
     await expect(service.generate(vendor, { activityName: 'Tea walk' })).rejects.toThrow('creation is disabled');
-    for (const field of ['title', 'exclusion'] as const) {
-      const text = 'tea garden walk Munnar';
-      const input = field === 'exclusion' ? { items: [text] } : { text };
-      await expect(service.rewrite(vendor, { field, text })).resolves.toEqual({ text: 'Munnar tea garden walk' });
-      expect(provider.generate).toHaveBeenLastCalledWith(expect.objectContaining({
-        allowWebSearch: false,
-        user: JSON.stringify({ task: 'rewrite-listing-field', field, ...input }),
-      }));
-    }
-    expect(provider.generate).toHaveBeenCalledTimes(2);
+    const text = 'tea garden walk Munnar';
+    await expect(service.rewrite(vendor, { field: 'title', text })).resolves.toEqual({ text: 'Munnar tea garden walk' });
+    expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
+      allowWebSearch: false,
+      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'title', text }),
+    }));
+    expect(provider.generate).toHaveBeenCalledTimes(1);
     values.AI_LISTING_REWRITE_ENABLED = 'false';
     values.AI_ACTIVITY_ENABLED = 'true';
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).rejects.toThrow('editing is disabled');
@@ -256,23 +253,29 @@ describe('ActivityAiService', () => {
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified full description');
   });
 
-  it('returns one line per item from a structured list suggestion', async () => {
+  it('researches exclusion wording without adding items or using the old tone preference', async () => {
     const config = { get: jest.fn((key: string, fallback?: string) => ({
       AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',
     } as Record<string, string>)[key] ?? fallback) };
+    const sources = [{ title: 'Ramoji Film City packages', url: 'https://rfcadmin.ramojifilmcity.com/daytour/packages' }];
     const provider = { generate: jest.fn()
-      .mockResolvedValueOnce({ content: { text: ['Guided walk', 'Tea garden entry'] } })
-      .mockResolvedValueOnce({ content: { text: ['Only one item'] } }) };
+      .mockResolvedValueOnce({ content: { text: '- Hotel pickup and drop-off\n- Optional arcade games, payable separately' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: 'Hotel pickup and drop-off\nArcade games\nDrinks' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources: sources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
-    const original = { field: 'exclusion', text: 'Walk with guide\nTea garden entry', tone: 'luxury' } as const;
+    const original = { field: 'exclusion', text: 'hotel pickup and drop off\npaid arcade games', tone: 'luxury',
+      context: { title: 'Ramoji Film City', destination: 'Hyderabad, India' } } as const;
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
-    await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Guided walk\nTea garden entry' });
+    await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Hotel pickup and drop-off\nOptional arcade games, payable separately', sources });
     expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
-      system: expect.stringMatching(/booking does not cover[\s\S]*refined, understated[\s\S]*exactly 2 strings/),
-      user: JSON.stringify({ task: 'rewrite-listing-field', field: 'exclusion', items: ['Walk with guide', 'Tea garden entry'] }),
+      requireWebSearch: true,
+      system: expect.stringMatching(/Never add to the vendor’s list[\s\S]*matter-of-fact wording/),
+      user: JSON.stringify({ task: 'research-listing-exclusion', items: ['hotel pickup and drop off', 'paid arcade games'],
+        context: original.context }),
     }));
-    await expect(service.rewrite(vendor, original)).rejects.toThrow('usable suggestion');
+    await expect(service.rewrite(vendor, original)).rejects.toThrow('Could not verify what this ticket excludes');
+    await expect(service.rewrite(vendor, { ...original, text: '' })).rejects.toThrow('Add the exact package name');
   });
 
   it('researches three to six highlights from the product title without a tone or existing notes', async () => {

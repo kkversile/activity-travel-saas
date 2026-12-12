@@ -31,12 +31,12 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
         ] as const).map(([key, field, label, hint]) => <div key={key} className={editorV2 || key === 'shortDescription' || key === 'highlights' ? 'form-full' : undefined}>
           {listField(form[key], value => set(key, value), label, locked, hint, fieldErrors?.[key])}
           {editorV2 && !locked && !adminContext && <ListingRewrite field={field} label={label.replace(/ \*$/, '')} value={form[key]}
-            context={field !== 'exclusion' ? {
+            context={{
               title: form.productName.length <= 80 ? form.productName : undefined,
               category: form.category.length <= 100 ? form.category : undefined,
               destination: [form.cityName, form.stateName, form.countryName].filter(Boolean).join(', ').slice(0, 80),
               summary: field !== 'summary' && form.shortDescription.length <= 160 ? form.shortDescription : undefined,
-            } : undefined}
+            }}
             onApply={value => set(key, value)} />}
         </div>)}
         {!editorV2 && <><Field label="Pickup / meeting point *" error={fieldErrors?.meetingPoint} hint="Pickup window and meeting instructions."><textarea className="meeting-instructions-field" rows={3} value={form.meetingPoint} onChange={(e) => set('meetingPoint', e.target.value)} disabled={locked} placeholder="Landmark, venue or pickup instructions" /></Field>

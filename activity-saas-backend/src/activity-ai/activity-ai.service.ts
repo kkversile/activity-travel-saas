@@ -13,11 +13,8 @@ import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-pro
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
 import { ActivityAiResearchService, ActivityResearchPacket } from './activity-ai-research.service';
 const SYSTEM_PROMPT_VERSION = 'v5-google-maps-photo-assets';
-type ResearchedListingField = 'summary' | 'description' | 'highlights' | 'inclusion';
-const LISTING_FIELD_GUIDANCE: Record<Exclude<ActivityAiRewriteDto['field'], ResearchedListingField>, string> = {
-  title: `Write one distinctive, guest-facing title in sentence case. Start with the specific venue or place when supplied, then name what the guest will do and keep the booking format clear. Look for a tighter word order or a plain action verb that follows directly from the activity. For example, “Ramoji Film city day tour” can become “Ramoji Film City: Explore on a day tour”. A change limited to capitalization, punctuation, spacing or articles is not a rewrite. Keep names, duration and modifiers such as guided, private or admission-only when supplied. A day tour does not necessarily last a full day. Use 10–80 characters on one line, without a trailing period. Return the draft only if a different title would make it less accurate or less clear.`,
-  exclusion: 'Write each item as a clear entry for what the booking does not cover. Preserve any optional charges, exceptions or distinctions between unavailable items and items offered at a separate cost. Avoid double negatives.',
-};
+type ResearchedListingField = Exclude<ActivityAiRewriteDto['field'], 'title'>;
+const LISTING_TITLE_GUIDANCE = `Write one distinctive, guest-facing title in sentence case. Start with the specific venue or place when supplied, then name what the guest will do and keep the booking format clear. Look for a tighter word order or a plain action verb that follows directly from the activity. For example, “Ramoji Film city day tour” can become “Ramoji Film City: Explore on a day tour”. A change limited to capitalization, punctuation, spacing or articles is not a rewrite. Keep names, duration and modifiers such as guided, private or admission-only when supplied. A day tour does not necessarily last a full day. Use 10–80 characters on one line, without a trailing period. Return the draft only if a different title would make it less accurate or less clear.`;
 
 const LISTING_TONE_GUIDANCE: Record<ListingRewriteTone, string> = {
   professional: 'Use clear, polished, matter-of-fact wording.',
@@ -45,6 +42,7 @@ Add two or three useful, verified details about the exact venue where the source
 For a short draft, aim for 50–100 words if the evidence supports that length. Name the venue and city once, and avoid repeating features between paragraphs. Preserve the relevant detail in longer drafts. Keep the plain text at or below 10,000 characters.`,
   highlights: `Write 3–6 distinct highlights of up to 100 characters each. Preserve recognizable details in the vendor’s notes and add specific details from verified sources about this exact experience or venue. For venue features, use descriptive phrases like “Purpose-built street and railway sets.” Avoid invitations or action verbs like “visit”, “see” or “explore” for features the vendor has not explicitly included. If the field is empty, research the named venue and suggest highlights from the evidence. If you cannot support at least three distinct highlights from the vendor’s notes and your research, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
   inclusion: `Write only items included in this vendor’s ticket. If the vendor lists inclusions, rewrite each item on one line in the same order, preserving quantities and conditions. Use the sources to clarify names and verify matches, but never add a new inclusion to a vendor-supplied list. A venue name alone does not establish admission. If the vendor has no list, suggest inclusions only when an official source explicitly lists what is included in the exact named ticket or package supplied by the vendor. An attraction's general facilities, possible upgrades, separately sold activities, or other packages do not prove what this ticket includes. If the exact package does not match or there are no confirmed inclusions, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after the relevant lines.`,
+  exclusion: `Write only items excluded from this vendor’s ticket. If the vendor lists exclusions, rewrite each item on one line in the same order, preserving quantities, conditions, and the distinction between unavailable items and optional extras sold separately. Use the sources to clarify names and context. Never add to the vendor’s list or infer extra charges. If the list is empty, suggest exclusions only when the official terms of the exact package named by the vendor explicitly identify which items are excluded or cost extra. An omission from the inclusions list, a restriction that applies to the venue generally, or a different package does not establish an exclusion. If you cannot verify any exclusions for the exact named package and the vendor supplied none, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after relevant lines.`,
 };
 
 const SYSTEM_PROMPT = `You are VOYA's tourism activity content assistant (prompt ${SYSTEM_PROMPT_VERSION}). Return JSON only; never return markdown, commentary, code fences, JavaScript, Python, SDK code, API instructions, curl commands, or sample programs.
@@ -380,24 +378,23 @@ export class ActivityAiService {
     if (!enabled) throw new ServiceUnavailableException('AI activity editing is disabled by the administrator.');
     const text = dto.text.trim();
     const field = dto.field;
-    const researchedList = field === 'highlights' || field === 'inclusion';
-    const researchesListing = researchedList || field === 'summary' || field === 'description';
+    const researchedList = field === 'highlights' || field === 'inclusion' || field === 'exclusion';
     if (!text && !(researchedList && dto.context?.title?.trim())) {
       throw new BadRequestException(researchedList ? 'Add the attraction or package name before searching.' : 'Write something before requesting an improvement.');
     }
     const limit = listingRewriteLimits[field];
     const tone = dto.tone ?? 'professional';
     const lines = (value: string) => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
-    const items = researchedList || field === 'exclusion' ? lines(text) : null;
-    const context = researchesListing && dto.context
+    const items = researchedList ? lines(text) : [];
+    const context = field !== 'title' && dto.context
       ? Object.fromEntries(Object.entries(dto.context).flatMap(([key, value]) =>
         typeof value === 'string' && value.trim() ? [[key, value.trim()]] : []))
       : {};
     await this.consume(user);
-    if (researchesListing) {
+    if (field !== 'title') {
       const result = await this.provider.generate({
         system: [LISTING_RESEARCH_PROMPT, LISTING_RESEARCH_GUIDANCE[field], LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone]].join('\n\n'),
-        user: JSON.stringify({ task: `research-listing-${field}`, ...(items ? { items } : { text }), context: {
+        user: JSON.stringify({ task: `research-listing-${field}`, ...(researchedList ? { items } : { text }), context: {
           title: context.title, category: context.category, destination: context.destination,
           ...(field === 'summary' ? {} : { summary: context.summary }),
         } }),
@@ -410,12 +407,15 @@ export class ActivityAiService {
         const suggestion = suggestions.join('\n');
         const invalidHighlights = field === 'highlights' &&
           (suggestions.length < 3 || suggestions.length > 6 || suggestions.some(line => line.length > 100));
-        const changedInclusionsCount = field === 'inclusion' && Boolean(items?.length) && items?.length !== suggestions.length;
-        if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedInclusionsCount ||
+        const changedBookingItemsCount = field !== 'highlights' && items.length > 0 && items.length !== suggestions.length;
+        if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedBookingItemsCount ||
             /https?:\/\/|\*\*|^NO_MATCH$/i.test(suggestion)) {
-          throw new BadRequestException(field === 'highlights'
-            ? 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.'
-            : 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.');
+          const message = {
+            highlights: 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.',
+            inclusion: 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.',
+            exclusion: 'Could not verify what this ticket excludes. Add the exact package name to the product title or list the items your ticket does not cover.',
+          };
+          throw new BadRequestException(message[field]);
         }
         return { text: suggestion, sources: result.webSources };
       }
@@ -427,42 +427,27 @@ export class ActivityAiService {
       }
       return { text: researched, sources: result.webSources };
     }
-    const format = items
-      ? 'Return one JSON object with a text array of exactly ' + items.length + ' strings. Rewrite each source item independently in the same order. Keep each string on one line without bullets or numbering. Never combine or split items.'
-      : 'Return exactly one JSON object shaped like {"text":"the rewritten wording"}.';
     const request = {
       system: [
         LISTING_REWRITE_PROMPT,
-        LISTING_FIELD_GUIDANCE[field],
-        ...(field !== 'title' ? ['If the wording is already clear or cannot be changed without changing the meaning, return it as written.'] : []),
+        LISTING_TITLE_GUIDANCE,
         LISTING_TONE_GUIDANCE[tone],
         'Keep the total length at or below ' + limit + ' characters, counting a line break between list items.',
-        format,
+        'Return exactly one JSON object shaped like {"text":"the rewritten wording"}.',
       ].join('\n\n'),
-      user: JSON.stringify({ task: 'rewrite-listing-field', field: dto.field, ...(items ? { items } : { text }) }),
+      user: JSON.stringify({ task: 'rewrite-listing-field', field, text }),
       allowWebSearch: false,
     };
     const suggestion = async (system: string) => {
       const result = await this.provider.generate({ ...request, system });
       const content = result.content as Record<string, unknown> | null;
-      return content?.text ?? content?.[dto.field];
+      return content?.text ?? content?.title;
     };
     let value = await suggestion(request.system);
-    if (dto.field === 'title') {
-      const isAlternative = (answer: unknown): answer is string => typeof answer === 'string'
-        && !/[\r\n]/.test(answer.trim()) && !titleIssue(answer) && !sameTitleWording(text, answer);
-      if (!isAlternative(value)) value = await suggestion(request.system + '\n\nTry a different construction, such as adding an activity verb or reordering the experience words. Supply a usable alternative if one follows from the draft.');
-      return { text: isAlternative(value) ? value.trim() : text };
-    }
-    let rewritten = typeof value === 'string' ? value.trim() : '';
-    if (items && Array.isArray(value) && value.every(item => typeof item === 'string' && item.trim() && !/[\r\n]/.test(item))) {
-      rewritten = value.join('\n');
-    }
-    if (items) rewritten = lines(rewritten).join('\n');
-    if (!rewritten || rewritten.length > limit || (items && lines(rewritten).length !== items.length)) {
-      throw new BadRequestException('AI did not return a usable suggestion for this field. Try again with a shorter draft.');
-    }
-    return { text: rewritten };
+    const isAlternative = (answer: unknown): answer is string => typeof answer === 'string'
+      && !/[\r\n]/.test(answer.trim()) && !titleIssue(answer) && !sameTitleWording(text, answer);
+    if (!isAlternative(value)) value = await suggestion(request.system + '\n\nTry a different construction, such as adding an activity verb or reordering the experience words. Supply a usable alternative if one follows from the draft.');
+    return { text: isAlternative(value) ? value.trim() : text };
   }
   async generate(user: AuthUser, dto: ActivityAiGenerateDto) {
     if (!this.enabled()) throw new ServiceUnavailableException('AI activity creation is disabled by the administrator.');
