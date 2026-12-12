@@ -29,6 +29,7 @@ export const adminNavigation: AdminNavSection[] = [
   ] },
   { label: 'Finance', items: [
     ['settlements', 'Payouts & finance', '💰'],
+    ['reports', 'Reports', '📊'],
   ] },
   { label: 'Admin', items: [
     ['users', 'Staff & roles', '👥'],

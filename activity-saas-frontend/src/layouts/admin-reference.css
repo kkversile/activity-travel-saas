@@ -114,3 +114,10 @@ html[data-default-midnight] .admin-shell {
 .audit-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
 .audit-filters .field { min-width: 120px; flex: 1; margin: 0; }
 .admin-shell .admin-team-page .table-wrap { position: relative; margin: 0; width: 100%; overflow: auto; }
+
+.admin-report-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+.admin-report-controls select, .admin-report-controls input { width: auto; max-width: 100%; }
+.admin-report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 12px; }
+.admin-report-grid .overview-card { display: flex; flex-direction: column; align-items: flex-start; }
+.admin-report-grid .overview-card p { flex: 1; margin: 0 0 14px; }
+.admin-shell .admin-products-filter-row > select { width: auto; max-width: 100%; }
