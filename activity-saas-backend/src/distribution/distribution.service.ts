@@ -63,6 +63,53 @@ export class DistributionService {
   async revokeCredential(user: AuthUser, id: string) {
     return this.prisma.$transaction(async (tx) => { const current = await tx.channelApiCredential.findUnique({ where: { id } }); if (!current) throw new NotFoundException('Channel credential not found'); if (current.status !== ChannelCredentialStatus.ACTIVE) return { id: current.id, status: current.status, revokedAt: current.revokedAt, idempotent: true }; const changed = await tx.channelApiCredential.updateMany({ where: { id, status: ChannelCredentialStatus.ACTIVE }, data: { status: ChannelCredentialStatus.REVOKED, revokedById: user.sub, revokedAt: new Date(), version: { increment: 1 } } }); if (changed.count !== 1) return { id: current.id, status: ChannelCredentialStatus.REVOKED, idempotent: true }; const credential = await tx.channelApiCredential.findUniqueOrThrow({ where: { id } }); await this.audit.write(tx, { actor: user, action: 'CHANNEL_CREDENTIAL_REVOKED', entityType: 'ChannelApiCredential', entityId: id, afterState: { status: credential.status, keyPrefix: credential.keyPrefix } }); await this.outbox.enqueue(tx, { eventType: 'CHANNEL_CREDENTIAL_REVOKED', aggregateType: 'ChannelApiCredential', aggregateId: id, payload: { channelId: credential.channelId, keyPrefix: credential.keyPrefix } }); return { id: credential.id, status: credential.status, revokedAt: credential.revokedAt, idempotent: false }; });
   }
+  async channelHealth(canSeeSales: boolean, canSeeEvents: boolean) {
+    const now = new Date();
+    const minute = new Date(now);
+    minute.setUTCSeconds(0, 0);
+    const trafficStart = new Date(minute.getTime() - (24 * 60 - 1) * 60000);
+    const [channels, mapped, feed, traffic, failures, sales] = await Promise.all([
+      this.prisma.distributionChannel.findMany({
+        select: { id: true, code: true, name: true, type: true, active: true,
+          contracts: { where: { status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] }, select: { id: true }, take: 1 } },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.productChannelMapping.groupBy({ by: ['channelId'], where: { status: 'ACTIVE', product: { status: 'LIVE', deletedAt: null } }, _count: true }),
+      this.prisma.distributionEvent.groupBy({ by: ['channelId'], _max: { createdAt: true } }),
+      this.prisma.distributionTrafficMinute.groupBy({ by: ['channelId'], where: { minute: { gte: trafficStart, lte: minute } }, _sum: { calls: true, errors: true } }),
+      this.prisma.distributionProjectionFailure.findMany({ orderBy: { firstFailedAt: 'asc' } }),
+      canSeeSales ? this.prisma.booking.groupBy({ by: ['distributionChannelId', 'channel', 'currency'],
+        where: { createdAt: { gte: new Date(+now - 30 * 86400000), lte: now }, vendorTenant: { kind: 'VENDOR' } }, _sum: { amount: true } }) : Promise.resolve([]),
+    ]);
+    const mappedById = new Map(mapped.map(row => [row.channelId, row._count]));
+    const feedById = new Map(feed.map(row => [row.channelId, row._max.createdAt]));
+    const trafficById = new Map(traffic.map(row => [row.channelId, row._sum]));
+    const idByCode = new Map(channels.map(row => [row.code, row.id]));
+    const registeredIds = new Set(idByCode.values());
+    const errorCounts = new Map<string, number>();
+    for (const failure of failures) {
+      if (failure.channelId) errorCounts.set(failure.channelId, (errorCounts.get(failure.channelId) ?? 0) + 1);
+    }
+    const totals = new Map<string, Map<string, Prisma.Decimal>>();
+    for (const row of sales) {
+      const key = row.distributionChannelId ?? idByCode.get(row.channel) ?? row.channel;
+      const sums = totals.get(key) ?? new Map<string, Prisma.Decimal>();
+      sums.set(row.currency, (sums.get(row.currency) ?? new Prisma.Decimal(0)).plus(row._sum.amount ?? 0));
+      totals.set(key, sums);
+    }
+    const gmv = (key: string) => canSeeSales ? Array.from(totals.get(key) ?? [], ([currency, amount]) => ({ currency, amount: amount.toString() })) : null;
+    return {
+      channels: channels.map(channel => ({
+        id: channel.id, code: channel.code, name: channel.name, type: channel.type, active: channel.active,
+        contracted: channel.contracts.length > 0, products: mappedById.get(channel.id) ?? 0,
+        lastFeedAt: feedById.get(channel.id) ?? null, calls: trafficById.get(channel.id)?.calls ?? 0,
+        requestErrors: trafficById.get(channel.id)?.errors ?? 0,
+        syncErrors: errorCounts.get(channel.id) ?? 0, gmv: gmv(channel.id),
+      })),
+      legacySales: Array.from(totals.keys()).filter(key => !registeredIds.has(key)).map(code => ({ code, gmv: gmv(code) })),
+      failures: canSeeEvents ? failures : null,
+    };
+  }
   overview() { return Promise.all([this.prisma.distributionChannel.count({ where: { active: true } }), this.prisma.channelContract.count({ where: { status: 'ACTIVE' } }), this.prisma.productChannelMapping.count({ where: { status: 'ACTIVE' } }), this.prisma.variantChannelMapping.count({ where: { status: 'ACTIVE' } }), this.prisma.ratePlanChannelMapping.count({ where: { status: 'ACTIVE' } })]).then(([activeChannels, activeContracts, mappedProducts, mappedVariants, mappedRatePlans]) => ({ activeChannels, activeContracts, mappedProducts, mappedVariants, mappedRatePlans })); }
   readiness(input: { channelId: string; productId: string; variantId: string; ratePlanId: string; currency?: string; units?: number }) { return this.eligibility.evaluate(input); }
 }
