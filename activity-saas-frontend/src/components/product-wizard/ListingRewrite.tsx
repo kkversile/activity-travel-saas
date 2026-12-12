@@ -53,7 +53,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
         {Object.entries(listingRewriteToneLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>}
       <button type="button" className="link-button" disabled={busy || !canImprove} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>
-        {busy ? (researchesListing ? 'Searching the web…' : 'Improving…') : field === 'highlights' ? 'Improve' : 'Improve with AI'}
+        {busy ? (researchesListing ? 'Searching the web…' : 'Improving…') : 'Improve with AI'}
       </button>
     </div>
     {error && <small role="status">{error}</small>}
