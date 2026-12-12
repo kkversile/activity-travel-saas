@@ -4,7 +4,7 @@ import { assertActivitySlots, defaultSlotPattern, generateActivitySlots, slotTim
 import ActivityRefundEditor, { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { AgreementPricing } from './AgreementPricing';
 import OptionSpecialTerms from './OptionSpecialTerms';
-import { normaliseRefundPolicy, type ActivityRefundPolicy } from '../../../../activity-saas-backend/src/common/activity-refund-policy';
+import { normaliseRefundPolicy, validateRefundPolicy, type ActivityRefundPolicy } from '../../../../activity-saas-backend/src/common/activity-refund-policy';
 import RatePlanEditor from './RatePlanEditor';
 import {
   useEffect,
@@ -313,6 +313,8 @@ export default function ActivityPricesAvailability({
   const refundEditor = singleProduct && section === "operations";
   const initialPreset = (revisionForm.cancellationPreset || "MODERATE") as RefundPreset;
   const [refund, setRefund] = useState<ActivityRefundPolicy>(() => refundPreset(initialPreset));
+  const refundValidation = validateRefundPolicy(refund);
+  const refundSectionRef = useRef<HTMLElement>(null);
   const refundFor = (variantId: string) => savedPriceData.current.options?.find(o => o.variantId === variantId)?.ratePlans?.find(plan => plan.editable)?.versions?.find(version => version.status === "DRAFT" || version.status === "ACTIVE")?.sourcePayload?.bookingRules?.refundPolicy as ActivityRefundPolicy | undefined;
 
   const isPolicies = section === "policies" || section === "operations";
@@ -743,10 +745,6 @@ export default function ActivityPricesAvailability({
     if (includeAvailability && !timed && !dateLevelCutoffTime) errors.push("Choose a local cutoff reference time.");
     if (singleProduct && isPricing && (!agreement || (agreement.model === "COMMISSIONABLE" && agreement.commissionPercent == null)))
       errors.push("Ask your account manager to configure your pricing agreement.");
-    if (refundEditor) {
-      try { normaliseRefundPolicy(refund); }
-      catch (error) { errors.push((error as Error).message); }
-    }
     if (!selectedVariantIds.length)
       errors.push("Select at least one option to update.");
     const missingVisitorPrices = isPricing
@@ -766,6 +764,18 @@ export default function ActivityPricesAvailability({
         "Select at least one time slot when using Selected time slots.",
       );
     return errors;
+  };
+  const validateRefundBeforeSaving = () => {
+    if (!refundEditor || refundValidation.valid) return true;
+    const section = refundSectionRef.current;
+    const input = section?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (input) {
+      const policies = section?.closest('details');
+      if (policies) policies.open = true;
+      input.focus();
+    }
+    onError(input ? 'Review the highlighted cancellation and refund fields.' : refundValidation.message);
+    return false;
   };
   const visitorAdultError = (row: PriceRow) => {
     if (
@@ -1258,6 +1268,7 @@ export default function ActivityPricesAvailability({
       .map((row) => rowPayload(row, proofOverride)),
   });
   async function runPreview() {
+    if (!validateRefundBeforeSaving()) return;
     const clientErrors = validationErrors();
     if (clientErrors.length) {
       onError(clientErrors.join(" "));
@@ -1278,6 +1289,7 @@ export default function ActivityPricesAvailability({
   async function saveAll(): Promise<boolean> {
     if (savingRef.current || busy) return false;
     if (loadingExisting) { onError("Wait for saved rates and availability to finish loading."); return false; }
+    if (!validateRefundBeforeSaving()) return false;
     if (!rows.some(row=>canEditStandard(row.variantId))) return Boolean(await onSaveDraft());
     const clientErrors = validationErrors();
     if (clientErrors.length) {
@@ -1449,7 +1461,7 @@ export default function ActivityPricesAvailability({
             Use explicit cancellation policy
           </label>}
         </div>
-        {refundEditor && <ActivityRefundEditor policy={refund} preset={initialPreset} onChange={(value, preset) => {
+        {refundEditor && <ActivityRefundEditor policy={refund} preset={initialPreset} validation={refundValidation} sectionRef={refundSectionRef} onChange={(value, preset) => {
           setRefund(value);
           onRevisionChange("cancellationPreset", preset);
           dirty("refundPolicy");

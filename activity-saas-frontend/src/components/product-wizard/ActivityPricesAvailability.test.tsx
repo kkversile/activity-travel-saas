@@ -36,6 +36,46 @@ function renderEditor(onError = vi.fn(), response: { options: unknown[] } = save
 afterEach(() => vi.restoreAllMocks());
 
 describe('ActivityPricesAvailability basis, MRP and selected paste regressions', () => {
+  it('focuses the unfinished refund field before saving and clears feedback as each rule is corrected', async () => {
+    const onError = vi.fn();
+    const saveDraft = vi.fn(async () => true);
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/prices-availability')) return { options: [saved.options[0]] } as never;
+      if (path.endsWith('/preview')) return { valid: true, errors: [] } as never;
+      return {} as never;
+    });
+    render(<EditorHarness onError={onError} onSaveDraft={saveDraft} editorVariants={[variants[0]]} section="operations" singleProduct />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Flexible' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add refund rule' }));
+    const cutoff = screen.getByRole('spinbutton', { name: 'Rule 2 cutoff' });
+    const refund = screen.getByRole('spinbutton', { name: 'Rule 2 refund (%)' });
+    const save = screen.getByRole('button', { name: 'Save all prices' });
+    fireEvent.change(refund, { target: { value: '101' } });
+    const details = cutoff.closest('details')!;
+    details.open = false;
+    fireEvent.click(save);
+
+    expect(details.open).toBe(true);
+    expect(cutoff).toHaveFocus();
+    expect(cutoff).toHaveAccessibleDescription(/whole number/);
+    expect(refund).toHaveAttribute('aria-invalid', 'true');
+    expect(onError).toHaveBeenCalledWith('Review the highlighted cancellation and refund fields.');
+    expect(saveDraft).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([path]) => /\/(apply|preview)$/.test(path))).toBe(false);
+
+    fireEvent.change(cutoff, { target: { value: '12' } });
+    expect(cutoff).not.toHaveAttribute('aria-invalid');
+    expect(refund).toHaveAccessibleDescription('Enter a whole refund percentage from 0 to 100.');
+    fireEvent.change(refund, { target: { value: '40' } });
+    expect(refund).not.toHaveAttribute('aria-invalid');
+    expect(screen.getByText(/40% refund at least 12 hours/)).toBeInTheDocument();
+    fireEvent.click(save);
+    await waitFor(() => expect(request.mock.calls.some(([path]) => path.endsWith('/apply'))).toBe(true));
+    const body = JSON.parse(String(request.mock.calls.find(([path]) => path.endsWith('/apply'))?.[1]?.body));
+    expect(body.options[0].refundPolicy.rules).toContainEqual({ value: 12, unit: 'hours', refundPct: 40 });
+  });
+
   it('shows the saved refund policy when the published rate cannot be edited', async () => {
     const refundPolicy = {
       kind: 'THRESHOLD_REFUND',

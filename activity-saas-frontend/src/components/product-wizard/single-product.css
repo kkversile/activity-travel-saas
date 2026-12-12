@@ -135,6 +135,7 @@
 
 .activity-refund-rules { display:grid; gap:8px; margin-block:12px; }
 .activity-refund-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end; gap:8px; }
+.voya-experience-ux .activity-policy-field :is(input,select)[aria-invalid=true] { outline:2px solid var(--voya-error); outline-offset:1px; }
 .activity-agreement-prices { width:100%; }
 .activity-agreement-prices th { text-align:start; }
 .activity-agreement-prices :is(td, thead th):not(:first-child) { text-align:end; }
