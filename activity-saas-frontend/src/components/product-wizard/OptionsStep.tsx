@@ -3,7 +3,7 @@ import { validMeetingPin } from '../../../../activity-saas-backend/src/common/si
 import { vendorGroupPricing } from '../../../../activity-saas-backend/src/common/vendor-group-pricing';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
 import { durationLabel, durationUnits } from "./duration";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api, type ProductVariant } from '../../api';
 import { Badge, Field } from '../Ui';
 import type { VariantForm, WizardStepProps } from './types';
@@ -45,10 +45,15 @@ function payload(form: VariantForm) {
   };
 }
 
-export default function OptionsStep({ snapshot, locked, singleProduct, editorV2, revisionForm, onRefresh, onError, onRegisterOptionSave, beforeOptionSave }: WizardStepProps & { beforeOptionSave?: () => Promise<boolean>; onRegisterOptionSave?: (handler: (() => Promise<boolean>) | null) => void }) {
+export type OptionSaveHandlers = { validate: () => boolean; save: () => Promise<boolean> };
+
+export default function OptionsStep({ snapshot, locked, singleProduct, editorV2, revisionForm, onRefresh, onError, onRegisterOptionSave, beforeOptionSave }: WizardStepProps & { beforeOptionSave?: () => Promise<boolean>; onRegisterOptionSave?: (handlers: OptionSaveHandlers | null) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const baseline = useRef<VariantForm>({ ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) });
   const [form, setForm] = useState<VariantForm>(baseline.current);
+  const [showTicketNameErrors, setShowTicketNameErrors] = useState(false);
+  const ticketNameId = useId();
+  const firstBlankTicketName = form.ticketTypes.findIndex(ticket => !ticket.name.trim());
   const infantsExcluded = singleProduct && Number(revisionForm.guestEligibility?.minAge ?? 0) >= 3;
   const ticketPresets = [
     { name: 'Adult', ageFrom: '13', ageTo: '', needsAdult: false, countsCapacity: true },
@@ -76,8 +81,18 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
   const addOptionRef = useRef<HTMLDivElement | null>(null);
   const variants = snapshot.variants;
   const update = <K extends keyof VariantForm>(key: K, value: VariantForm[K]) => setForm((old) => ({ ...old, [key]: value }));
-  function edit(variant: ProductVariant) { setDurationUnit("Minutes"); setEditing(variant.id); baseline.current = toVariantForm(variant); setForm(baseline.current); }
-  function reset() { setEditing(null); baseline.current = { ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) }; setForm(baseline.current); }
+  function edit(variant: ProductVariant) { setShowTicketNameErrors(false); setDurationUnit("Minutes"); setEditing(variant.id); baseline.current = toVariantForm(variant); setForm(baseline.current); }
+  function reset() { setShowTicketNameErrors(false); setEditing(null); baseline.current = { ...emptyVariantForm, ...(singleProduct ? { maxPax: "10", cutOffMinutes: revisionForm.subType === "ATTRACTION" ? "0" : "12" } : {}) }; setForm(baseline.current); }
+  function addTicket() {
+    if (firstBlankTicketName === -1) setShowTicketNameErrors(false);
+    setForm(old => ({ ...old, ticketTypes: [...old.ticketTypes, { name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }));
+  }
+  function validateTicketNames() {
+    if (!editorV2 || firstBlankTicketName === -1) return true;
+    setShowTicketNameErrors(true);
+    document.getElementById(`${ticketNameId}-${firstBlankTicketName}`)?.focus();
+    return false;
+  }
   function updateTicket(index: number, key: keyof VariantForm['ticketTypes'][number], value: string | boolean) { setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.map((ticket, ticketIndex) => ticketIndex === index ? { ...ticket, [key]: value } : ticket) })); }
   function updateUnit(index: number, key: keyof VariantForm['unitRows'][number], value: string) { setForm((old) => ({ ...old, unitRows: old.unitRows.map((unit, unitIndex) => unitIndex === index ? { ...unit, [key]: value } : unit) })); }
   function addUnit(name?: string) { setForm((old) => { const unitName = name || old.unitType || 'CAR'; return { ...old, unitType: old.unitType || unitName, unitRows: [...old.unitRows, { name: unitName, minPax: '1', maxPax: '4', paxIncluded: '4', extraPerPerson: '', unitsPerSlot: '1' }] }; }); }
@@ -101,11 +116,13 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     return code(number);
   };
   const optionCode = form.variantCode || (onRegisterOptionSave ? generatedCode() : '');
+  const needsOptionSave = form !== baseline.current || (editorV2 && editing !== null && firstBlankTicketName !== -1);
   useEffect(() => {
-    onRegisterOptionSave?.(form !== baseline.current ? async () => Boolean(await save()) : null);
+    onRegisterOptionSave?.(needsOptionSave ? { validate: validateTicketNames, save: async () => Boolean(await save()) } : null);
     return () => onRegisterOptionSave?.(null);
   });
   async function save() {
+    if (!validateTicketNames()) return false;
     if (!snapshot.product || !form.name.trim() || (!editing && !optionCode.trim())) { onError('Enter an option name and code before saving.'); return false; }
     if (singleProduct && (form.name.trim().length > 60 || !Number.isInteger(Number(form.durationMinutes)) || Number(form.durationMinutes) < 1)) {
       onError('Enter an option name up to 60 characters and a positive duration in whole minutes.');
@@ -202,7 +219,7 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
         {form.mealIncluded && <div className="experience-form-grid three"><Field label="Meal type"><input value={form.mealType} onChange={(e) => update('mealType', e.target.value)} /></Field><Field label="Menu"><input value={form.menu} onChange={(e) => update('menu', e.target.value)} placeholder="Tea, snack" /></Field><Field label="Meal variety"><input value={form.mealVariety} onChange={(e) => update('mealVariety', e.target.value)} /></Field></div>}
         <div className="experience-form-grid three">{(['inclusions', 'exclusions', 'suitableFor'] as const).map((key) => <Field key={key} label={key === 'suitableFor' ? 'Suitable for' : key[0].toUpperCase() + key.slice(1)} hint="Separate items with commas"><input value={form[key]} onChange={(e) => update(key, e.target.value)} /></Field>)}</div>
       </details>}
-      <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Ticket types</h4><p>Define age bands and whether each ticket consumes capacity.</p></div><button type="button" className="btn small" onClick={() => setForm((old) => ({ ...old, ticketTypes: [...old.ticketTypes, { name: '', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }] }))}>+ Add ticket type</button></div>
+      <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Ticket types</h4><p>Define age bands and whether each ticket consumes capacity.</p></div><button type="button" className="btn small" onClick={addTicket}>+ Add ticket type</button></div>
       {editorV2 && overlaps.length > 0 && <p role="status" className="experience-notice">Overlapping ages for {overlaps.join(', ')}. Checkout uses the matching band with the highest starting age, then the lowest ending age.</p>}
       {singleProduct && <Field label="Add a ticket preset"><select value="" onChange={event => {
         const preset = ticketPresets.find(item => item.name === event.target.value);
@@ -210,7 +227,26 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
       }}><option value="">Choose ticket type</option>{ticketPresets.filter(preset =>
         (!infantsExcluded || preset.name !== 'Infant') && !form.ticketTypes.some(ticket => ticket.name.toLowerCase() === preset.name.toLowerCase())
       ).map(preset => <option key={preset.name}>{preset.name}</option>)}</select></Field>}
-      {form.ticketTypes.map((ticket, index) => infantsExcluded && ticket.name.trim().toUpperCase() === 'INFANT' ? null : <div className="experience-form-grid five option-ticket-row" key={index}><Field label="Ticket type"><input value={ticket.name} onChange={(e) => updateTicket(index, 'name', e.target.value)} placeholder="Child" /></Field><Field label="Age from"><input type="number" min="0" value={ticket.ageFrom} onChange={(e) => updateTicket(index, 'ageFrom', e.target.value)} placeholder="0" /></Field><Field label={editorV2 ? "Age to (99 and above)" : "Age to"}><input type="number" min="0" value={ticket.ageTo} onChange={(e) => updateTicket(index, 'ageTo', e.target.value)} placeholder="12" /></Field><label className="wizard-check"><input type="checkbox" checked={ticket.needsAdult} onChange={(e) => updateTicket(index, 'needsAdult', e.target.checked)} /> Needs adult</label><label className="wizard-check"><input type="checkbox" checked={ticket.countsCapacity} onChange={(e) => updateTicket(index, 'countsCapacity', e.target.checked)} /> Counts capacity</label>{form.ticketTypes.length > 1 && <button type="button" className="link-button" onClick={() => setForm((old) => ({ ...old, ticketTypes: old.ticketTypes.filter((_, ticketIndex) => ticketIndex !== index) }))}>Remove</button>}</div>)}</section>
+      {form.ticketTypes.map((ticket, index) => {
+        if (infantsExcluded && ticket.name.trim().toUpperCase() === 'INFANT') return null;
+        const invalid = editorV2 && showTicketNameErrors && !ticket.name.trim();
+        const fieldId = `${ticketNameId}-${index}`;
+        const errorId = `${fieldId}-error`;
+        return <div className={`experience-form-grid five option-ticket-row${invalid ? ' option-ticket-row-invalid' : ''}`} key={index}>
+          <Field label="Ticket type">
+            <input id={fieldId} value={ticket.name} onChange={event => updateTicket(index, 'name', event.target.value)}
+              placeholder="Child" aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} />
+            {invalid && <small id={errorId} className="field-error" role="alert">Enter a ticket type name or remove this row.</small>}
+          </Field>
+          <Field label="Age from"><input type="number" min="0" value={ticket.ageFrom} onChange={event => updateTicket(index, 'ageFrom', event.target.value)} placeholder="0" /></Field>
+          <Field label={editorV2 ? 'Age to (99 and above)' : 'Age to'}><input type="number" min="0" value={ticket.ageTo} onChange={event => updateTicket(index, 'ageTo', event.target.value)} placeholder={editorV2 ? 'No upper age limit' : '12'} /></Field>
+          <label className="wizard-check"><input type="checkbox" checked={ticket.needsAdult} onChange={event => updateTicket(index, 'needsAdult', event.target.checked)} /> Needs adult</label>
+          <label className="wizard-check"><input type="checkbox" checked={ticket.countsCapacity} onChange={event => updateTicket(index, 'countsCapacity', event.target.checked)} /> Counts capacity</label>
+          {form.ticketTypes.length > 1 && <button type="button" className="link-button" onClick={() => setForm(old => ({
+            ...old, ticketTypes: old.ticketTypes.filter((_, ticketIndex) => ticketIndex !== index),
+          }))}>Remove</button>}
+        </div>;
+      })}</section>
       {form.unitType && <section className="option-ticket-config"><div className="experience-card-heading"><div><h4>Units and capacity</h4><p>Rates uses the guest limit in the first row. Create another rate plan to price a different unit.</p></div><button type="button" className="btn small" onClick={() => addUnit()}>+ Add unit</button></div><div className="unit-type-chips">{[['CAR','Car / cab'], ['BOAT','Boat'], ['YACHT','Yacht'], ['TENT','Tent / room'], ['CUSTOM','Other']].map(([value, label]) => <button type="button" key={value} className={`chip ${form.unitType === value ? 'selected' : ''}`} onClick={() => selectUnitType(value)}>{label}</button>)}</div>{form.unitRows.length ? <div className="unit-capacity-table"><div className="unit-capacity-head"><span>Unit</span><span>Min pax</span><span>Max pax</span><span>Pax included</span><span>Extra / person</span><span>Units / slot</span><span /></div>{form.unitRows.map((unit, index) => <div className="unit-capacity-row" key={`${index}-${unit.name}`}><input aria-label={`Unit ${index + 1}`} value={unit.name} onChange={(e) => updateUnit(index, 'name', e.target.value)} /><input aria-label={`Unit ${index + 1} minimum pax`} type="number" min="1" value={unit.minPax} onChange={(e) => updateUnit(index, 'minPax', e.target.value)} /><input aria-label={`Unit ${index + 1} maximum pax`} type="number" min="1" value={unit.maxPax} onChange={(e) => updateUnit(index, 'maxPax', e.target.value)} /><input aria-label={`Unit ${index + 1} pax included`} type="number" min="1" value={unit.paxIncluded} onChange={(e) => updateUnit(index, 'paxIncluded', e.target.value)} /><input aria-label={`Unit ${index + 1} extra per person`} type="number" min="0" value={unit.extraPerPerson} onChange={(e) => updateUnit(index, 'extraPerPerson', e.target.value)} /><input aria-label={`Unit ${index + 1} units per slot`} type="number" min="1" value={unit.unitsPerSlot} onChange={(e) => updateUnit(index, 'unitsPerSlot', e.target.value)} />{!locked && <button type="button" className="link-button" onClick={() => setForm((old) => ({ ...old, unitRows: old.unitRows.filter((_, unitIndex) => unitIndex !== index) }))}>Remove</button>}</div>)}</div> : <p className="experience-help">Choose a unit type and add a unit when this option is priced per unit.</p>}</section>}
       <button type="button" className="btn accent" disabled={busy || !form.name.trim() || (!editing && !optionCode.trim())} onClick={() => void save()}>{busy ? 'Saving…' : editing ? (editorV2 ? 'Save rate plan' : 'Save option') : (editorV2 ? 'Create rate plan' : 'Add option')}</button>
     </div>}

@@ -232,6 +232,7 @@ html[data-theme] :is(.auth-page,.onboarding-page,.partner-product-builder-shell)
 .voya-experience-ux .experience-step-footer { position:sticky; bottom:0; z-index:4; background:var(--voya-surface); }
 :is(.auth-page,.onboarding-page,.voya-experience-ux) :is(button,a,input,select,textarea,summary):focus-visible { outline:3px solid var(--voya-primary); outline-offset:3px; scroll-margin-block:90px; }
 :is(.auth-page,.onboarding-page,.voya-experience-ux) :is(input,select,textarea)[aria-invalid=true] { border-color:var(--voya-error); }
+.voya-experience-ux .option-ticket-row-invalid { outline:1px solid var(--voya-error); outline-offset:4px; border-radius:6px; }
 :is(.auth-page,.onboarding-page,.voya-experience-ux) button:disabled { cursor:not-allowed; }
 @media(min-width:1340px) {
   .partner-onboarding-shell .onboarding-layout { grid-template-columns:180px minmax(0,1fr) 212px; grid-template-areas:'steps work guide'; gap:20px; }

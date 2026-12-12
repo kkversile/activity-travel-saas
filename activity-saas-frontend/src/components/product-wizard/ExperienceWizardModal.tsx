@@ -10,7 +10,7 @@ import ActivityPricesAvailability from './ActivityPricesAvailability';
 import BasicInfoStep from './BasicInfoStep';
 import ExperienceStep from './ExperienceStep';
 import PhotosStep from './PhotosStep';
-import OptionsStep from './OptionsStep';
+import OptionsStep, { type OptionSaveHandlers } from './OptionsStep';
 import ReviewSubmitStep from './ReviewSubmitStep';
 import VoucherStep from './VoucherStep';
 import WizardFooter from './WizardFooter';
@@ -108,8 +108,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const unifiedInitialStep = singleProduct ? mappedSection(initialStep) : initialStep;
   const ratesEdited = useRef(false);
   const [calendarFocus, setCalendarFocus] = useState<{ planId: string; date: string }>();
-  const optionSaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const registerOptionSave = useCallback((handler: (() => Promise<boolean>) | null) => { optionSaveRef.current = handler; }, []);
+  const optionSaveRef = useRef<OptionSaveHandlers | null>(null);
+  const registerOptionSave = useCallback((handlers: OptionSaveHandlers | null) => { optionSaveRef.current = handlers; }, []);
 
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
   const fields = singleProduct ? sections[activeStep - 1].fields : [activeStep];
@@ -320,11 +320,12 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     return true;
   }
   async function persistStep() {
+    if (shows(4) && optionSaveRef.current && !optionSaveRef.current.validate()) return false;
     if (shows(2) && contentSaveRef.current && !await contentSaveRef.current()) return false;
     if (fields.some(step => [5, 6, 7].includes(step)) && pricingSaveRef.current) {
       if (!await pricingSaveRef.current()) return false;
     } else if (!await saveDraft()) return false;
-    if (shows(4) && optionSaveRef.current && !await optionSaveRef.current()) return false;
+    if (shows(4) && optionSaveRef.current && !await optionSaveRef.current.save()) return false;
     return true;
   }
   function validateSingleSection() {
