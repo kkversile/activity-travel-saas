@@ -319,3 +319,21 @@ describe('AdminService governance', () => {
     expect(outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_ARCHIVED' }));
   });
 });
+
+describe('Admin catalogue usage', () => {
+  it('counts each supplier once per destination across live products', async () => {
+    const revision = { countryName: 'India', stateName: 'Kerala', cityName: 'Munnar', category: 'ADVENTURE' };
+    const findMany = jest.fn().mockResolvedValue([
+      { tenantId: 'v1', currentRevision: revision },
+      { tenantId: 'v1', currentRevision: { ...revision, cityName: 'munnar' } },
+      { tenantId: 'v2', currentRevision: revision },
+      { tenantId: 'v2', currentRevision: null },
+    ]);
+    const service = new AdminService({ product: { findMany } } as never, {} as never, {} as never);
+    await expect(service.catalogueUsage()).resolves.toEqual({
+      categories: { ADVENTURE: 3 },
+      destinations: [{ country: 'India', state: 'Kerala', city: 'Munnar', products: 3, vendors: 2 }],
+    });
+    expect(findMany.mock.calls[0][0].where).toEqual({ status: ProductStatus.LIVE, deletedAt: null, tenant: { kind: 'VENDOR' } });
+  });
+});
