@@ -147,3 +147,10 @@ html[data-default-midnight] .admin-shell {
 .booking-view-tabs { display: flex; flex-wrap: wrap; }
 .booking-view-count { display: inline-block; margin-left: .4rem; padding: 0 .35rem; border-radius: 1rem; background: #e4eeeb; color: #234a45; font-size: .8em; }
 .booking-toolbar select { min-width: 0; max-width: 100%; }
+
+.admin-shell .admin-booking-backdrop { display: flex; justify-content: flex-end; align-items: stretch; padding: 0; }
+.admin-shell .admin-booking-backdrop > .booking-detail { width: min(100%, 500px); height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; }
+.booking-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
+.booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.booking-money { padding: 1rem; background: #f1f6f4; border-radius: .5rem; font-variant-numeric: tabular-nums; }
+.booking-staff-note p { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .25rem; }

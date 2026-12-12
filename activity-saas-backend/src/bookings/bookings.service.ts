@@ -34,7 +34,7 @@ import { ChannelEligibilityService } from '../distribution/channel-eligibility.s
 import { snapshotBookingTaxDeductions } from '../finance/booking-tax-snapshot';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 
-const bookingInclude: any = { weatherReschedules: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, reason: true, refundAllowed: true, createdAt: true, resolvedAt: true } }, events: { orderBy: { createdAt: 'asc' } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, economicsSnapshot: true, inventoryHolds: true, inventoryAllocations: true, fulfilment: { include: { vouchers: { where: { status: 'CURRENT' }, select: { voucherCode: true } } } }, cancellation: { include: { refund: true, financialEvents: true } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, agentUser: { select: { id: true, fullName: true, email: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } } };
+const bookingInclude = { weatherReschedules: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, reason: true, refundAllowed: true, createdAt: true, resolvedAt: true } }, events: { orderBy: { createdAt: 'asc' } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, economicsSnapshot: true, inventoryHolds: true, inventoryAllocations: true, fulfilment: { include: { vouchers: { where: { status: 'CURRENT' }, select: { voucherCode: true } } } }, cancellation: { include: { refund: true, financialEvents: true } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, agentUser: { select: { id: true, fullName: true, email: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } } } as const satisfies Prisma.BookingInclude;
 
 function serviceDateRange(from?: string, to?: string) {
   if (!from && !to) return undefined;
@@ -770,7 +770,45 @@ export class BookingsService {
     ]);
     return { vendors, channels: channels.map(row => row.channel) };
   }
-  async adminDetail(id: string) { const row: any = await this.prisma.booking.findUnique({ where: { id }, include: bookingInclude }); if (!row) throw new NotFoundException('Booking not found'); const [bookingCode, productCode, ratePlanCode] = await Promise.all([publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [row.id]), publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, row.product?.id ? [row.product.id] : []), publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, row.ratePlan?.id ? [row.ratePlan.id] : [])]); row.publicCode = bookingCode.get(row.id) || null; if (row.product) row.product.publicCode = productCode.get(row.product.id) || null; if (row.ratePlan) row.ratePlan.publicCode = ratePlanCode.get(row.ratePlan.id) || null; return this.projection.forAdmin(row); }
+  async adminDetail(id: string) {
+    const row = await this.prisma.booking.findUnique({
+      where: { id }, include: { ...bookingInclude, adminAttention: { select: { reasons: true } } },
+    });
+    if (!row) throw new NotFoundException('Booking not found');
+    const [bookingCodes, productCodes, planCodes, notes] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [id]),
+      publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, row.product ? [row.product.id] : []),
+      publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, row.ratePlan ? [row.ratePlan.id] : []),
+      this.prisma.auditLog.findMany({
+        where: { action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking', entityId: id },
+        select: { id: true, createdAt: true, reason: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+    const booking = { ...row, publicCode: bookingCodes.get(id) ?? null,
+      product: row.product && { ...row.product, publicCode: productCodes.get(row.product.id) ?? null },
+      ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
+    return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [], notes };
+  }
+
+  async addAdminNote(actor: AuthUser, id: string, input: { note: string; requestId: string }) {
+    const reason = input.note.trim();
+    if (!reason) throw new BadRequestException('Enter a booking note.');
+    return this.prisma.$transaction(async tx => {
+      await this.lockBooking(tx, id);
+      const existing = await tx.auditLog.findFirst({
+        where: { action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking', entityId: id, actorId: actor.sub,
+          metadata: { path: ['requestId'], equals: input.requestId } },
+        select: { id: true, createdAt: true, reason: true },
+      });
+      if (existing) {
+        if (existing.reason !== reason) throw new ConflictException('This request already saved a different note.');
+        return existing;
+      }
+      const note = await this.audit.write(tx, { actor, action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking',
+        entityId: id, reason, metadata: { requestId: input.requestId } });
+      return { id: note.id, createdAt: note.createdAt, reason: note.reason };
+    });
+  }
 
   async list(user: AuthUser, status?: BookingStatus, outletId?: string) { return this.vendorList(user, { status, outletId }); }
   async confirm(user: AuthUser, id: string, outletId?: string) { const tenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, false, true); const booking = await this.prisma.booking.findFirst({ where: { id, vendorTenantId: tenantId, outletId: { in: scope.outletIds! }, recordType: BookingRecordType.LEGACY, status: BookingStatus.PENDING } }); if (!booking) throw new ConflictException('Legacy booking cannot be confirmed'); return this.prisma.booking.update({ where: { id }, data: { status: BookingStatus.CONFIRMED, version: { increment: 1 } } }); }

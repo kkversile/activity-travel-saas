@@ -289,6 +289,27 @@ describe('BookingsService admin booking search parity', () => {
 });
 
 
+describe('Booking staff notes', () => {
+  it('stores one staff audit entry across retries and rejects changed text for the same request', async () => {
+    const tx = { $queryRawUnsafe: jest.fn().mockResolvedValue([{ id: 'b' }]),
+      booking: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'b' }) },
+      auditLog: { findFirst: jest.fn() } };
+    const db = { $transaction: (action: (db: typeof tx) => unknown) => action(tx) };
+    const saved = { id: 'note', createdAt: new Date(), reason: 'Called supplier' };
+    const audit = { write: jest.fn().mockResolvedValue(saved) };
+    const service = new BookingsService(db as any, {} as any, audit as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const actor = { sub: 'staff', role: 'ADMIN' } as any;
+    const draft = { requestId: 'r', note: ' Called supplier ' };
+    tx.auditLog.findFirst.mockResolvedValueOnce(null).mockResolvedValue(saved);
+    await expect(service.addAdminNote(actor, 'b', draft)).resolves.toEqual(saved);
+    await expect(service.addAdminNote(actor, 'b', draft)).resolves.toEqual(saved);
+    await expect(service.addAdminNote(actor, 'b', { ...draft, note: 'Different' })).rejects.toThrow('already saved');
+    await expect(service.addAdminNote(actor, 'b', { ...draft, note: ' ' })).rejects.toThrow('Enter a booking note');
+    expect(audit.write).toHaveBeenCalledTimes(1);
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking', entityId: 'b', reason: 'Called supplier' }));
+  });
+});
+
 describe('Agent public booking references', () => {
   it('searches public references while retaining agent and canonical-record scope', async () => {
     const prisma: any = {

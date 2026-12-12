@@ -31,6 +31,27 @@ describe('Admin bookings search and channels', () => {
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('view=UPCOMING') && path.includes('vendorTenantId=v') && path.includes('channel=MakeMyTrip'))).toBe(true));
   });
 
+  it('opens the money breakdown and saves a staff note on the selected booking', async () => {
+    const detail = { ...booking, economicsSnapshot: { currency: 'INR', vendorPayable: '850', agentCommission: '25', voyaRevenue: '125' }, notes: [] };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path.includes('?')) return { items: [booking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
+      if (path.endsWith('/notes')) return { id: 'n1', reason: 'Called supplier', createdAt: '2026-12-10' } as never;
+      return detail as never;
+    });
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('₹850.00')).toBeInTheDocument();
+    expect(dialog.getByText('₹25.00')).toBeInTheDocument();
+    expect(dialog.getByText('₹125.00')).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: 'Add note' }));
+    fireEvent.change(dialog.getByLabelText('Staff note'), { target: { value: 'Called supplier' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save note' }));
+    await dialog.findByRole('heading', { name: 'Staff notes' });
+    expect(dialog.getByText('Called supplier')).toBeInTheDocument();
+    expect(request.mock.calls.some(([path]) => path === '/admin/bookings/booking-1/notes')).toBe(true);
+  });
+
   it('filters cancellations and shows a no-refund outcome without a pending voucher or current margin', async () => {
     const cancelled = { ...booking, status: 'CANCELLED', economicsSnapshot: { voyaRevenue: '120' }, cancellation: { initiator: 'AGENT', reasonCategory: 'CUSTOMER_REQUEST', reason: 'Guest request', cancellationCharge: '1000', refundEntitlement: '0', financialState: 'CANCELLED_NO_REFUND', refund: null } };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => (path.includes('?') ? { items: [cancelled], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } } : cancelled) as never);

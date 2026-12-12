@@ -3,7 +3,7 @@ import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType,
 import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
 import { pickupOptions, type PickupOption } from '../common/pickup-options';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, MaxLength, ValidateNested } from 'class-validator';
 
 export class BookingTravellerDetailDto {
   @IsEnum(TravellerType) travellerType!: TravellerType;
@@ -66,6 +66,11 @@ export class BookingListQueryDto {
   @IsOptional() @IsEnum(DistributionChannelType) channelType?: DistributionChannelType;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
+}
+
+export class BookingNoteDto {
+  @IsString() @MaxLength(2000) note!: string;
+  @IsUUID() requestId!: string;
 }
 
 export class BookingDecisionDto {
