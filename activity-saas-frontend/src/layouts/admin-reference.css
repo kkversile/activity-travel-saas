@@ -146,9 +146,30 @@ html[data-default-midnight] .admin-shell {
 
 .booking-view-tabs { display: flex; flex-wrap: wrap; }
 .booking-view-count { display: inline-block; margin-left: .4rem; padding: 0 .35rem; border-radius: 1rem; background: #e4eeeb; color: #234a45; font-size: .8em; }
-.booking-toolbar select { min-width: 0; max-width: 100%; }
 
-.admin-shell .admin-booking-backdrop { display: flex; justify-content: flex-end; align-items: stretch; padding: 0; }
+.admin-shell .booking-toolbar {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(130px, .45fr) minmax(150px, .6fr) minmax(130px, .4fr);
+  gap: 8px;
+  margin-block: 12px;
+}
+.admin-shell .booking-toolbar :is(input.search, select) {
+  width: 100%; min-width: 0; max-width: none; height: 42px;
+  border: 1px solid #c6d7d3; border-radius: 8px; background: white;
+}
+.admin-shell .booking-list-panel .panel-body { padding: 0; }
+.admin-shell .booking-list-panel td small { display: block; margin-top: .2rem; }
+.admin-shell .booking-list-panel th { text-transform: none; letter-spacing: normal; background: #fff; }
+.admin-shell .booking-view-tabs button { background: transparent; box-shadow: none; }
+@media (max-width: 1080px) {
+  .admin-shell .booking-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .admin-shell .booking-toolbar input.search { grid-column: 1 / -1; }
+}
+
+
+.admin-shell .admin-booking-backdrop { z-index: 60; display: flex; justify-content: flex-end; align-items: stretch; padding: 0; }
 .admin-shell .admin-booking-backdrop > .booking-detail { width: min(100%, 500px); height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; }
 .booking-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
 .booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
