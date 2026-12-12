@@ -45,7 +45,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
     set('channels', form.channels.includes(channel) ? form.channels.filter((value) => value !== channel) : [...form.channels, channel]);
   }
   return <div className="experience-step-card">
-    <div className="experience-card-heading"><div><h3>Basics</h3><p>Identity of the product. {editorV2 ? 'Choose the matching catalogue category.' : 'Product type controls which later steps appear.'}</p></div><Badge value={snapshot.revision?.status || 'DRAFT'} /></div>
+    {!editorV2 && <div className="experience-card-heading"><div><h3>Basics</h3><p>Identity of the product. Product type controls which later steps appear.</p></div><Badge value={snapshot.revision?.status || 'DRAFT'} /></div>}
     <p className="experience-help">Fields marked * are required for review. You can save an incomplete draft and return later.</p>
     <div className="experience-divider" />
     <div className="experience-form-grid two">

@@ -8,6 +8,22 @@ const revision = (id: string, status: string) => ({ id, status } as ProductRevis
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); api.setActiveOutletId(null); window.history.replaceState({}, '', '/'); });
 
+it('shows one Basics heading and the draft guidance in the five-step editor', async () => {
+  window.history.replaceState({}, '', '?editor=v2');
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.endsWith('/activity-categories')) return [] as never;
+    if (path === '/product-entry/reference') return { destinations: [] } as never;
+    return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+  });
+  render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+
+  const step = within(await screen.findByRole('main'));
+  expect(step.getAllByText('Basics', { exact: true })).toHaveLength(1);
+  expect(step.getByRole('heading', { name: 'Basics' })).toBeInTheDocument();
+  expect(step.getByText('Set the title, category and location.')).toBeInTheDocument();
+  expect(step.getByText('Your first save creates a working draft.')).toBeInTheDocument();
+});
+
 describe('pricing save coordination', () => {
   it('keeps the selected outlet on the stable edit route after creating a full-page draft',async()=>{
     api.setActiveOutletId('fort-kochi');

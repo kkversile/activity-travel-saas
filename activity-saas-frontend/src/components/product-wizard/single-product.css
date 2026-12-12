@@ -224,3 +224,10 @@
   outline: 2px solid var(--voya-error);
   outline-offset: 2px;
 }
+
+.vendor-editor-v2 .experience-step-title {
+  margin: 0 0 4px;
+  color: var(--voya-surface-text);
+  font-size: 20px;
+  letter-spacing: -.015em;
+}
