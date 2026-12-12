@@ -1,4 +1,4 @@
-import { distantPickupFeePattern, pickupPostalCodePattern, pickupZoneError, type PickupPostalZones } from '../../../../activity-saas-backend/src/common/pickup-options';
+import { variantPayload as payload, validateVariant, ticketPresets, type PlanLogistics } from './variantFields';
 import { validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { vendorGroupPricing } from '../../../../activity-saas-backend/src/common/vendor-group-pricing';
 import { OnboardingLocationMap } from '../OnboardingLocationMap';
@@ -7,8 +7,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type ProductVariant } from '../../api';
 import { Badge, Field, FieldFeedback } from '../Ui';
 import type { VariantForm, WizardStepProps } from './types';
-import { emptyVariantForm, splitList, toVariantForm } from './types';
-import { useInlineValidation, type FieldErrors } from './inline-validation';
+import { emptyVariantForm, toVariantForm } from './types';
+import { useInlineValidation } from './inline-validation';
 import { formatBookingCutoff, optionBookingDefaults } from './bookingDefaults';
 
 function bookingSummary(variant: ProductVariant) {
@@ -25,27 +25,6 @@ function bookingSummary(variant: ProductVariant) {
   return `Booking: ${limits.minPax}–${limits.maxPax} travellers · cutoff ${formatBookingCutoff(Number(limits.cutOffMinutes))}`;
 }
 
-function payload(form: VariantForm) {
-  return {
-    variantCode: form.variantCode.trim(), name: form.name.trim(), description: form.description.trim() || undefined,
-    durationMinutes: form.durationMinutes ? Number(form.durationMinutes) : undefined,
-    ...(form.minPax !== '' ? { minPax: Number(form.minPax) } : {}),
-    ...(form.maxPax !== '' ? { maxPax: Number(form.maxPax) } : {}),
-    // The prototype asks the supplier for hours. The API/database keep the
-    // operational value in minutes so booking eligibility remains unchanged.
-    ...(form.cutOffMinutes !== '' ? { cutOffMinutes: Math.round(Number(form.cutOffMinutes) * 60) } : {}),
-    privateShared: form.privateShared || undefined, vehicleType: form.vehicleType.trim() || undefined,
-    pickupIncluded: form.pickupIncluded, pickupType: form.pickupIncluded ? form.pickupType.trim() || undefined : undefined,
-    pickupInput: form.pickupIncluded ? form.pickupInput.trim() || undefined : undefined,
-    pickupTimings: form.pickupIncluded ? form.pickupTimings.trim() || undefined : undefined,
-    dropoffIncluded: form.dropoffIncluded, dropoffTimings: form.dropoffIncluded ? form.dropoffTimings.trim() || undefined : undefined,
-    mealIncluded: form.mealIncluded, mealType: form.mealIncluded ? form.mealType.trim() || undefined : undefined,
-    menu: form.mealIncluded ? splitList(form.menu) : [], mealVariety: form.mealIncluded ? form.mealVariety.trim() || undefined : undefined,
-    pointsOfInterest: splitList(form.pointsOfInterest), inclusions: splitList(form.inclusions), exclusions: splitList(form.exclusions), suitableFor: splitList(form.suitableFor),
-    sourcePayload: { ...form.sourcePayload, prototype: { ticketTypes: form.ticketTypes, unitRows: form.unitRows, unitType: form.unitRows[0]?.name || form.unitType, unitMinPax: form.unitRows[0]?.minPax || form.unitMinPax, unitMaxPax: form.unitRows[0]?.maxPax || form.unitMaxPax, paxIncluded: form.unitRows[0]?.paxIncluded || form.paxIncluded, extraPerPerson: form.unitRows[0]?.extraPerPerson || form.extraPerPerson, unitsPerSlot: form.unitRows[0]?.unitsPerSlot || form.unitsPerSlot } },
-  };
-}
-
 export type OptionSaveHandlers = { validate: () => boolean; save: () => Promise<boolean> };
 
 export default function OptionsStep({ snapshot, locked, singleProduct, editorV2, revisionForm, fieldErrors, onRefresh, onError, onRegisterOptionSave, beforeOptionSave }: WizardStepProps & { beforeOptionSave?: () => Promise<boolean>; onRegisterOptionSave?: (handlers: OptionSaveHandlers | null) => void }) {
@@ -54,12 +33,6 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
   const [form, setForm] = useState<VariantForm>(baseline.current);
   const firstBlankTicketName = form.ticketTypes.findIndex(ticket => !ticket.name.trim());
   const infantsExcluded = singleProduct && Number(revisionForm.guestEligibility?.minAge ?? 0) >= 3;
-  const ticketPresets = [
-    { name: 'Adult', ageFrom: '13', ageTo: '', needsAdult: false, countsCapacity: true },
-    { name: 'Child', ageFrom: '3', ageTo: '12', needsAdult: true, countsCapacity: true },
-    { name: 'Infant', ageFrom: '0', ageTo: '2', needsAdult: true, countsCapacity: false },
-    { name: 'Senior', ageFrom: '60', ageTo: '', needsAdult: false, countsCapacity: true },
-  ];
   const savedTicketTypes = infantsExcluded ? form.ticketTypes.filter(ticket => ticket.name.trim().toUpperCase() !== 'INFANT') : form.ticketTypes;
   const labelledAgeBands = savedTicketTypes.filter(ticket => ticket.name.trim()).map(ticket => ({
     name: ticket.name.trim(), from: Number(ticket.ageFrom || 0),
@@ -68,7 +41,7 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
   const overlaps = labelledAgeBands.flatMap((band, index) => labelledAgeBands.slice(index + 1)
     .filter(other => band.from <= other.to && other.from <= band.to)
     .map(other => band.name + ' / ' + other.name));
-  const logistics = (form.sourcePayload.editorLogistics || {}) as { venue?: string; latitude?: string; longitude?: string; endVenue?: string; reportMinutes?: string; farPickupFee?: string; pickupPostalZones?: PickupPostalZones; pinRequired?: boolean };
+  const logistics = (form.sourcePayload.editorLogistics || {}) as PlanLogistics;
   const changeLogistics = (changes: Partial<typeof logistics>) => setForm(old => ({
     ...old, sourcePayload: { ...old.sourcePayload, editorLogistics: { ...(old.sourcePayload.editorLogistics as typeof logistics), ...changes } },
   }));
@@ -108,67 +81,7 @@ export default function OptionsStep({ snapshot, locked, singleProduct, editorV2,
     return code(number);
   };
   const optionCode = form.variantCode || (onRegisterOptionSave ? generatedCode() : '');
-  const oldLogistics = baseline.current.sourcePayload.editorLogistics as typeof logistics | undefined;
-  const pinRequired = !form.pickupIncluded && (!editing || baseline.current.pickupIncluded || logistics.venue !== oldLogistics?.venue || oldLogistics?.pinRequired === true);
-  const errors: FieldErrors = {};
-  if (!form.name.trim()) errors.name = 'Enter a rate plan name.';
-  else if (singleProduct && form.name.trim().length > 60) errors.name = 'Use at most 60 characters.';
-  if (!editing && !optionCode.trim()) errors.code = 'Enter a rate plan code.';
-  if (singleProduct && (!Number.isInteger(Number(form.durationMinutes)) || Number(form.durationMinutes) < 1)) {
-    errors.duration = 'Enter a positive duration in whole minutes.';
-  }
-  const minPax = Number(form.minPax), maxPax = Number(form.maxPax), cutOffHours = Number(form.cutOffMinutes);
-  if ((!editing || form.minPax !== '') && (!Number.isInteger(minPax) || minPax < 1)) errors.minPax = 'Enter a whole number of 1 or more.';
-  if ((!editing || form.maxPax !== '') && (!Number.isInteger(maxPax) || maxPax < (form.minPax === '' ? 1 : minPax))) {
-    errors.maxPax = 'Enter a whole number at least as large as the minimum.';
-  }
-  if ((!editing || form.cutOffMinutes !== '') && (!Number.isFinite(cutOffHours) || cutOffHours < 0 ||
-      Math.abs(cutOffHours * 60 - Math.round(cutOffHours * 60)) > 0.000001)) {
-    errors.cutoff = 'Booking cutoff must be 0 hours or more, in whole-minute increments.';
-  } else if (singleProduct && cutOffHours > 720) errors.cutoff = 'Enter a cutoff of at most 720 hours.';
-  if (editorV2) {
-    if (form.pickupIncluded) {
-      if (!form.pickupType) errors.pickupType = 'Choose a transfer type.';
-      if (!form.pickupInput.trim()) errors.pickupInput = 'Enter the standard pickup areas.';
-      const pinIssue = pickupZoneError(pickupPostalZones, Number(logistics.farPickupFee) > 0);
-      if (pinIssue) {
-        const codes = (value: string) => value.trim().split(/[\s,]+/).filter(Boolean);
-        const standard = codes(pickupPostalZones.standard), distant = codes(pickupPostalZones.distant);
-        if (!standard.length || standard.some(code => !pickupPostalCodePattern.test(code)) || pickupPostalZones.standard.length > 2000) errors.standard = pinIssue;
-        if ((!distant.length && Number(logistics.farPickupFee) > 0) || distant.some(code => !pickupPostalCodePattern.test(code) || standard.includes(code)) ||
-          pickupPostalZones.distant.length > 2000) errors.distant = pinIssue;
-      }
-      if (logistics.farPickupFee && !distantPickupFeePattern.test(logistics.farPickupFee)) errors.farPickupFee = 'Enter a valid pickup fee.';
-    } else {
-      if (!logistics.venue?.trim()) errors.venue = 'Enter the venue address.';
-      if ((pinRequired || logistics.latitude || logistics.longitude) && !validMeetingPin(logistics.latitude, logistics.longitude)) {
-        if (!logistics.latitude || Math.abs(Number(logistics.latitude)) > 90) errors.latitude = 'Pin the venue or enter a latitude from -90 to 90.';
-        if (!logistics.longitude || Math.abs(Number(logistics.longitude)) > 180) errors.longitude = 'Pin the venue or enter a longitude from -180 to 180.';
-        if (!errors.latitude && !errors.longitude) errors.latitude = 'Pin the exact venue on the map.';
-      }
-      if (logistics.reportMinutes && (!/^\d+$/.test(logistics.reportMinutes) || Number(logistics.reportMinutes) > 1440)) {
-        errors.reportMinutes = 'Enter between 0 and 1440 whole minutes.';
-      }
-    }
-  }
-  form.ticketTypes.forEach((ticket, index) => {
-    if (infantsExcluded && ticket.name.trim().toUpperCase() === 'INFANT') return;
-    const key = 'ticket-' + index;
-    if (!ticket.name.trim()) errors[key + '-name'] = 'Enter a ticket type name or remove this row.';
-    if (ticket.ageFrom !== '' && !/^\d+$/.test(ticket.ageFrom)) errors[key + '-from'] = 'Enter a whole age of 0 or more.';
-    if (ticket.ageTo !== '' && ticket.ageTo !== '99' && (!/^\d+$/.test(ticket.ageTo) || Number(ticket.ageTo) < Number(ticket.ageFrom))) {
-      errors[key + '-to'] = 'Enter a whole age at least as large as Age from, or leave it blank.';
-    }
-  });
-  form.unitRows.forEach((unit, index) => {
-    const key = 'unit-' + index;
-    if (!unit.name.trim()) errors[key + '-name'] = 'Enter the unit name.';
-    for (const field of ['minPax', 'maxPax', 'paxIncluded', 'unitsPerSlot'] as const) {
-      if (unit[field] !== '' && (!/^\d+$/.test(unit[field]) || Number(unit[field]) < 1)) errors[key + '-' + field] = 'Enter a whole number of 1 or more.';
-    }
-    if (!errors[key + '-maxPax'] && Number(unit.maxPax || 1) < Number(unit.minPax || 1)) errors[key + '-maxPax'] = 'Enter at least the minimum guest count.';
-    if (unit.extraPerPerson !== '' && (!Number.isFinite(Number(unit.extraPerPerson)) || Number(unit.extraPerPerson) < 0)) errors[key + '-extraPerPerson'] = 'Enter a non-negative amount.';
-  });
+  const { errors, pinRequired } = validateVariant(form, baseline.current, Boolean(editing), optionCode, Boolean(infantsExcluded), Boolean(singleProduct), Boolean(editorV2));
   const validation = useInlineValidation(errors, addOptionRef);
   const needsOptionSave = form !== baseline.current || (editorV2 && editing !== null && firstBlankTicketName !== -1);
   useEffect(() => {

@@ -1,0 +1,154 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, type ProductVariant } from '../../api';
+import VendorRatePlanV2 from './VendorRatePlanV2';
+import { emptyFulfilmentForm, emptyRevisionForm, type WizardStepProps } from './types';
+
+vi.mock('../OnboardingLocationMap', () => ({ OnboardingLocationMap: () => <div>Venue map</div> }));
+afterEach(() => vi.restoreAllMocks());
+
+const basics = { address: 'North entrance', lat: '9.9797944', lon: '77.06135', meetingPinConfirmed: true };
+const point = { venue: basics.address, latitude: basics.lat, longitude: basics.lon };
+const apply = '/products/p/prices-availability/apply';
+async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[] } = {}) {
+  let submit: (() => Promise<boolean>) | null = null;
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+    if (path.endsWith('/prices-availability')) return { options: [] } as never;
+    if (path.endsWith('/variants')) return { id: JSON.parse(String(init?.body)).variantCode, version: 1 } as never;
+    if (path.endsWith('/blueprint') && failBlueprint) { failBlueprint = false; throw new Error('Blueprint failed'); }
+    if (init?.method === 'PATCH') return { id: path.split('/').at(-1), version: 2 } as never;
+    return {} as never;
+  });
+  const onSaveDraft = vi.fn(async () => true);
+  const onError = vi.fn();
+  const props: WizardStepProps = {
+    snapshot: { product: { id: 'p' } as never, revision: { status: 'DRAFT', subType: 'ATTRACTION' } as never, schedules: [], variants },
+    revisionForm: { ...emptyRevisionForm, ...basics, subType: 'ATTRACTION', meetingPinConfirmed: confirmed },
+    fulfilment: emptyFulfilmentForm, locked: false, agreement: { model: 'NET_RATE', commissionPercent: null },
+    onSaveDraft, onError, onRevisionChange: vi.fn(), onRefresh: vi.fn(), onFulfilmentChange: vi.fn(),
+    onRegisterPricingSave: handler => { submit = handler; },
+  };
+  render(<VendorRatePlanV2 {...props} />);
+  await screen.findByText(/Rate plan 1 ·/);
+  return {
+    onError, onSaveDraft,
+    bodies: (path: string) => request.mock.calls.filter(([uri]) => uri === path).map(([, init]) => JSON.parse(String(init?.body))),
+    save: async () => { let result = false; await act(async () => { result = await submit!(); }); return result; },
+  };
+}
+const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
+const card = (position = 1) => within(screen.getByRole('group', { name: 'Rate plan ' + position }));
+function fill(position = 1) {
+  const scope = card(position);
+  change(scope.getByLabelText(/Rate plan name/), 'Admission ' + position);
+  change(scope.getByLabelText('Duration'), '90');
+  change(scope.getByLabelText('Adult net rate'), String(200 * position));
+  change(scope.getByLabelText('Adult MRP'), '500');
+}
+
+describe('single form per vendor rate plan', () => {
+  it('validates every plan before writing and submits both confirmed venues with their own rates in one batch', async () => {
+    const test = await setup();
+    expect(screen.queryByText('Create rate plan')).toBeNull();
+    expect(screen.queryByText('Save rate and schedule')).toBeNull();
+    expect(screen.getByText(basics.address)).toBeVisible();
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add rate plan' }));
+    expect(await test.save()).toBe(false);
+    expect(test.onSaveDraft).not.toHaveBeenCalled();
+    expect(test.bodies('/products/p/variants')).toHaveLength(0);
+    fill(2);
+    change(card(2).getByLabelText('Adult MRP'), '399');
+    expect(await test.save()).toBe(false);
+    expect(screen.getByText(/Enter an MRP at least/)).toBeVisible();
+    change(card(2).getByLabelText('Adult MRP'), '500');
+    expect(await test.save()).toBe(true);
+    expect(test.onSaveDraft).toHaveBeenCalledTimes(1);
+    const plans = test.bodies('/products/p/variants');
+    expect(plans.map(row => row.variantCode)).toEqual(['RP-01', 'RP-02']);
+    for (const plan of plans) expect(plan.sourcePayload.editorLogistics).toMatchObject({ ...point, useBasics: true, pinRequired: true });
+    expect(test.bodies(apply)).toMatchObject([{ options: [
+      { variantId: 'RP-01', travellerPrices: [{ amount: '200' }] },
+      { variantId: 'RP-02', travellerPrices: [{ amount: '400' }] },
+    ] }]);
+  });
+
+  it('requires a manual pin when the address is unconfirmed and retries a failed blueprint on the same variant', async () => {
+    const test = await setup({ confirmed: false, failBlueprint: true });
+    expect(screen.queryByText(basics.address)).toBeNull();
+    fill();
+    expect(await test.save()).toBe(false);
+    change(screen.getByLabelText(/Venue address/), 'Gate B');
+    change(screen.getByLabelText(/Venue latitude/), '11');
+    change(screen.getByLabelText(/Venue longitude/), '75');
+    expect(await test.save()).toBe(false);
+    expect(test.onError).toHaveBeenCalledWith('Blueprint failed');
+    expect(await test.save()).toBe(true);
+    expect(test.bodies('/products/p/variants')).toHaveLength(1);
+    expect(test.bodies('/variants/RP-01')[0]).toMatchObject({ expectedVersion: 1, sourcePayload: { editorLogistics: { venue: 'Gate B', latitude: '11', longitude: '75' } } });
+    expect(test.bodies(apply)).toHaveLength(1);
+  });
+
+  it('keeps transfer PIN validation, creates timed inventory, and validates group capacity', async () => {
+    const test = await setup();
+    fill();
+    const yes = (name: string) => fireEvent.click(within(screen.getByRole('group', { name })).getByRole('button', { name: 'Yes' }));
+    yes('Transfers included');
+    change(screen.getByLabelText(/Pickup areas/), 'Central hotels');
+    expect(await test.save()).toBe(false);
+    change(screen.getByLabelText(/Standard pickup PIN/), '685612');
+    yes('Does it run in time slots?');
+    change(screen.getByLabelText('Closes at'), '10:00');
+    fireEvent.click(screen.getByText('Generate slots'));
+    fireEvent.click(screen.getByText('Per group / vehicle / boat'));
+    expect(screen.getByText('2 slots · 20 groups a day')).toBeVisible();
+    change(screen.getByLabelText('Group net rate'), '200');
+    change(screen.getByLabelText('Group MRP'), '400');
+    change(screen.getByLabelText('Guests per group / vehicle / boat'), '0');
+    expect(await test.save()).toBe(false);
+    change(screen.getByLabelText('Guests per group / vehicle / boat'), '6');
+    expect(await test.save()).toBe(true);
+    expect(test.bodies(apply)[0].options[0]).toMatchObject({ pricingUnit: 'PER_BOOKING', maxPax: 6,
+      availability: { capacityUnit: 'BOOKING', slots: [{ startTime: '09:00' }, { startTime: '09:30' }] } });
+  });
+  it('applies visitor pricing across per-person plans and checks all ticket prices before saving', async () => {
+    const test = await setup();
+    fill();
+    fireEvent.click(screen.getByText('+ Add rate plan'));
+    fill(2);
+    fireEvent.click(screen.getByLabelText(/Different prices for Indian/));
+    expect(screen.getAllByLabelText('Adult · Foreign')).toHaveLength(2);
+    expect(await test.save()).toBe(false);
+    for (const position of [1, 2]) {
+      change(card(position).getByLabelText('Adult · Foreign'), '500');
+      change(card(position).getByLabelText('Adult · SAARC'), '450');
+    }
+    expect(await test.save()).toBe(true);
+    expect(test.bodies(apply)[0]).toMatchObject({ hasDifferentialVisitorPricing: true, options: [
+      { visitorPrices: [{ indian: '200', foreign: '500', saarc: '450' }] },
+      { visitorPrices: [{ indian: '400', foreign: '500', saarc: '450' }] },
+    ] });
+  });
+  it('refreshes linked coordinates after a change in Basics and retains the plan name and cutoff', async () => {
+    const variant = { id: 'v', status: 'ACTIVE', version: 1, variantCode: 'VIP', name: 'VIP', durationMinutes: 60, cutOffMinutes: 75,
+      sourcePayload: { editorLogistics: { venue: 'Old entrance', latitude: '10', longitude: '76', useBasics: true } },
+    } as unknown as ProductVariant;
+    const test = await setup({ variants: [variant] });
+    expect(screen.getByText(basics.address)).toBeVisible();
+    change(screen.getByLabelText('Adult net rate'), '300');
+    change(screen.getByLabelText('Adult MRP'), '500');
+    expect(await test.save()).toBe(true);
+    expect(test.bodies('/variants/v')[0]).toMatchObject({ name: 'VIP', cutOffMinutes: 75,
+      sourcePayload: { editorLogistics: { ...point, useBasics: true } } });
+  });
+  it('keeps a saved plan-specific venue when Basics has a different confirmed point', async () => {
+    const variant = { id: 'v', status: 'ACTIVE', version: 1, variantCode: 'VIP', name: 'VIP', durationMinutes: 60,
+      sourcePayload: { editorLogistics: { venue: 'South entrance', latitude: '10', longitude: '76', useBasics: false } },
+    } as unknown as ProductVariant;
+    const test = await setup({ variants: [variant] });
+    expect(screen.getByLabelText(/Venue address/)).toHaveValue('South entrance');
+    fill();
+    expect(await test.save()).toBe(true);
+    expect(test.bodies('/variants/v')[0].sourcePayload.editorLogistics).toMatchObject({ venue: 'South entrance', latitude: '10', longitude: '76' });
+  });
+});

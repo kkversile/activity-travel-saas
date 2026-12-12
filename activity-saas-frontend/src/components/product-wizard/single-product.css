@@ -6,6 +6,64 @@
   padding: 0 20px 20px;
 }
 
+/* Each vendor rate plan is one card, with the same width as Details. */
+.vendor-editor-v2 .plan-list, .vendor-editor-v2 .plan-card,
+.vendor-editor-v2 .plan-section, .vendor-editor-v2 .plan-inset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 1rem;
+}
+.vendor-editor-v2 .plan-list .plan-card {
+  margin: 0;
+  padding: clamp(.85rem, 2vw, 1.4rem);
+  border: 1px solid var(--voya-border);
+  border-radius: 14px;
+}
+.vendor-editor-v2 .plan-card > *, .vendor-editor-v2 .plan-heading h3 { min-width: 0; margin: 0; }
+.vendor-editor-v2 .plan-section { margin: 0; padding: 0; border: 0; }
+.vendor-editor-v2 .plan-card h4 {
+  font-size: 1.06rem;
+  margin: .35rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--voya-border);
+}
+.plan-heading, .plan-choices, .plan-slot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem 1rem;
+  align-items: center;
+}
+.plan-heading { justify-content: space-between; }
+.vendor-editor-v2 .plan-choices:has(h4) { border-top: 1px solid var(--voya-border); padding-top: 1rem; }
+.vendor-editor-v2 .plan-choices h4 { margin: 0; border: 0; padding: 0; }
+.plan-heading small { color: var(--muted); text-transform: uppercase; font-size: .7rem; vertical-align: middle; }
+.plan-agreement, .plan-venue { display: grid; gap: .25rem; overflow-wrap: anywhere; }
+.plan-agreement, .plan-inset {
+  border: 1px solid var(--voya-border);
+  padding: 1rem;
+  border-radius: 10px;
+}
+.plan-agreement { background: color-mix(in srgb, var(--voya-primary, #0f766e) 7%, transparent); }
+.plan-choices > strong, .plan-agreement span { font-size: .92rem; }
+.plan-quantity { display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, .65fr); gap: .6rem; }
+.plan-quantity > * { width: 100%; min-width: 0; }
+.plan-card .advanced-details > summary { cursor: pointer; }
+.plan-card .advanced-details[open] > * + * { margin-top: .8rem; }
+.plan-card .plan-slot-controls { align-items: end; }
+.plan-slot-controls .field { flex: 1 1 10rem; }
+.plan-card .table-wrap { min-width: 0; overflow-x: auto; }
+.plan-card .table-wrap table { width: 100%; }
+.plan-slot-table td { padding: .35rem .5rem; }
+.plan-slot-table input { width: 100%; min-width: 6rem; }
+.plan-card .product-tag[aria-pressed="true"] { border-color: var(--voya-primary, #0f766e); }
+.plan-list .plan-add { justify-self: start; }
+@media (max-width: 700px) {
+  .vendor-editor-v2 .plan-card .experience-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .vendor-editor-v2 .plan-inset { padding: .8rem; }
+  .plan-card .vendor-price-table th { white-space: normal; }
+}
+
 .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
   grid-template-columns: minmax(0, 1fr) clamp(248px, 23vw, 320px);
   grid-template-areas: "steps preview" "work preview";
