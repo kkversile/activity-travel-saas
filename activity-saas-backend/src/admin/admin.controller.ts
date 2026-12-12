@@ -1,4 +1,4 @@
-import { InviteAgencyDto } from './governance.dto';
+import { CategoryMappingDto, InviteAgencyDto } from './governance.dto';
 import {
   Body,
   Controller,
@@ -368,6 +368,12 @@ export class AdminController {
   ) {
     return this.service.updateActivityContentSettings(user, dto as any);
   }
+  @Patch("catalogue/categories/:id/mmt-mapping")
+  @Permissions("distribution.mapping.manage")
+  updateCategoryMapping(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: CategoryMappingDto) {
+    return this.service.updateCategoryMapping(user, id, dto);
+  }
+
   @Get("catalogue/usage")
   @Permissions("product.view")
   catalogueUsage() {
