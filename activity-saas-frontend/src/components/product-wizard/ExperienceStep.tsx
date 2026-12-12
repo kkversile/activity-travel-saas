@@ -1,6 +1,6 @@
 import { useInlineValidation, type FieldErrors } from './inline-validation';
-import ListingRewrite from './ListingRewrite';
-import { useEffect, useRef, useState } from 'react';
+import VendorListingFields from './VendorListingFields';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { API_BASE, api } from '../../api';
 import { OnboardingLocationMap, type ReverseGeocodeDetails } from '../OnboardingLocationMap';
 import { Badge, Field, FieldFeedback } from '../Ui';
@@ -10,53 +10,94 @@ function listField(value: string, set: (value: string) => void, label: string, d
   return <Field label={label} hint={hint} error={error}><textarea rows={2} value={value} onChange={(e) => set(e.target.value)} disabled={disabled} /></Field>;
 }
 
-export default function ExperienceStep({ snapshot, locked, singleProduct, editorV2, fieldErrors, adminContext = false, revisionForm: form, onRevisionChange: set, onError, onRefresh, contentSettings, onRegisterContentSave, onContentDirty }: WizardStepProps & { adminContext?: boolean }) {
+export default function ExperienceStep({ snapshot, locked, singleProduct, editorV2, fieldErrors, adminContext = false, revisionForm: form, onRevisionChange: set, onError, onRefresh, contentSettings, onRegisterContentSave, onContentDirty, children }: WizardStepProps & { children?: ReactNode }) {
   const revision = snapshot.revision;
   const overnight = form.overnight || { nights: '', stayType: '', meals: [] };
+  const [advancedOpen, setAdvancedOpen] = useState(() => form.followItinerary || Number(overnight.nights) > 0);
   const accessibilityOptions = ['Wheelchair accessible', 'Stroller friendly', 'Infant seats available', 'Not for back problems'];
   const accessibility = new Set(splitList(form.accessibility));
   const toggleAccessibility = (value: string) => set('accessibility', [...accessibility].includes(value) ? [...accessibility].filter((item) => item !== value).join(', ') : [...accessibility, value].join(', '));
+  const accessibilityField = <fieldset className="field listing-choice-group">
+    <legend>Accessibility</legend>
+    <div className="experience-chip-list">
+      {accessibilityOptions.map(option => <button type="button" key={option}
+        className={`experience-chip ${accessibility.has(option) ? 'active' : ''}`} aria-pressed={accessibility.has(option)}
+        onClick={() => toggleAccessibility(option)} disabled={locked}>{option}</button>)}
+    </div>
+  </fieldset>;
+  const itinerary = <>
+    <fieldset className="field listing-choice-group experience-itinerary-toggle">
+      <legend>Does this activity follow an itinerary?</legend>
+      <div className="experience-segmented">
+        <button type="button" className={form.followItinerary ? 'active' : ''} aria-pressed={form.followItinerary}
+          onClick={() => set('followItinerary', true)} disabled={locked}>Yes, multiple stops</button>
+        <button type="button" className={!form.followItinerary ? 'active' : ''} aria-pressed={!form.followItinerary}
+          onClick={() => set('followItinerary', false)} disabled={locked}>No, single location</button>
+      </div>
+      <small>{editorV2 ? 'For multi-stop tours, add at least two stops and the time at each stop.' : 'Choose No for park tickets, monuments or single-spot activities. The stops section is then hidden.'}</small>
+    </fieldset>
+    {revision && form.followItinerary && <ItinerarySection revisionId={revision.id} locked={locked} singleProduct={singleProduct}
+      adminContext={adminContext} onRefresh={onRefresh} onError={onError}
+      onRegisterContentSave={onRegisterContentSave} onContentDirty={onContentDirty} />}
+  </>;
+  const additionalContent = <section className="experience-subcard"><h4>Additional content</h4><div className="experience-form-grid two">{!editorV2 && listField(form.description, (v) => set('description', v), 'Full description *', locked, 'Required for marketplace readiness.', fieldErrors?.description)}{listField(form.importantInfo, (v) => set('importantInfo', v), 'Important information', locked)}{listField(form.thingsToCarry, (v) => set('thingsToCarry', v), 'Things to carry', locked)}{listField(form.safetyMeasures, (v) => set('safetyMeasures', v), 'Safety measures', locked)}{listField(form.terms, (v) => set('terms', v), 'Terms and conditions', locked)}{listField(form.howToRedeem, (v) => set('howToRedeem', v), 'How to redeem', locked)}{listField(form.additionalInfo, (v) => set('additionalInfo', v), 'Additional information', locked)}{listField(form.labels, (v) => set('labels', v), 'Internal labels', locked)}</div></section>;
+  const questions = revision && <BookingQuestionsSection revision={revision} locked={locked} defaults={contentSettings?.bookingQuestions || []} onRefresh={async () => { await onRefresh(); }} onError={onError} />;
+  if (editorV2) return <div className="experience-step-stack vendor-listing-details">
+    <VendorListingFields revisionForm={form} onRevisionChange={set} locked={locked} fieldErrors={fieldErrors} />
+    {children}
+    <details className="advanced-details vendor-listing-advanced" open={advancedOpen}
+      onToggle={event => setAdvancedOpen(event.currentTarget.open)}>
+      <summary>Advanced · Itinerary stops, overnight stays and accessibility</summary>
+      <div className="vendor-advanced-fields">
+        {itinerary}
+        <div className="experience-form-grid three">
+          <Field label="Nights (overnight / multi-day only)" error={fieldErrors?.overnight}>
+            <input type="number" min="0" max="30" value={overnight.nights}
+              onChange={event => set('overnight', { ...overnight, nights: event.target.value })} disabled={locked} />
+          </Field>
+          {Number(overnight.nights) > 0 && <>
+            <Field label="Stay type">
+              <input value={overnight.stayType} placeholder="Tent, homestay, houseboat…"
+                onChange={event => set('overnight', { ...overnight, stayType: event.target.value })} disabled={locked} />
+            </Field>
+            <fieldset className="field listing-choice-group">
+              <legend>Meals offered</legend>
+              <div className="product-tags">{['Veg', 'Non-veg', 'Jain', 'Vegan'].map(meal => {
+                const selected = overnight.meals.includes(meal);
+                return <button type="button" key={meal} aria-pressed={selected}
+                  className={'product-tag ' + (selected ? 'selected' : '')} disabled={locked}
+                  onClick={() => set('overnight', { ...overnight, meals: selected ? overnight.meals.filter(value => value !== meal) : [...overnight.meals, meal] })}>{meal}</button>;
+              })}</div>
+            </fieldset>
+          </>}
+        </div>
+        {accessibilityField}
+        {questions}
+        {additionalContent}
+      </div>
+    </details>
+  </div>;
+
   return <div className="experience-step-stack">
     <div className="experience-step-card">
       <div className="experience-card-heading"><div><h3>Content &amp; itinerary</h3><p>Describe what guests will experience. Include clear meeting instructions and an accurate itinerary.</p></div><Badge value={revision?.status || 'DRAFT'} /></div>
       <div className="experience-divider" />
-      <div className={"experience-form-grid two experience-content-grid" + (editorV2 ? " vendor-details-v2" : "")}>
-        {([
-          ['shortDescription', 'summary', 'Short summary *', 'Shown on listing cards. Max 160 characters.'],
-          ...(editorV2 ? [['description', 'description', 'Full description *', 'Describe what guests will experience.'] as const] : []),
-          ['highlights', 'highlights', 'Highlights (3–6) *', 'One item per line'],
-          ['included', 'inclusion', "What's included *", 'One item per line'],
-          ['notIncluded', 'exclusion', "What's not included *", 'One item per line.'],
-        ] as const).map(([key, field, label, hint]) => <div key={key} className={editorV2 || key === 'shortDescription' || key === 'highlights' ? 'form-full' : undefined}>
-          {listField(form[key], value => set(key, value), label, locked, hint, fieldErrors?.[key])}
-          {editorV2 && !locked && !adminContext && <ListingRewrite field={field} label={label.replace(/ \*$/, '')} value={form[key]}
-            context={{
-              title: form.productName.length <= 80 ? form.productName : undefined,
-              category: form.category.length <= 100 ? form.category : undefined,
-              destination: [form.cityName, form.stateName, form.countryName].filter(Boolean).join(', ').slice(0, 80),
-              summary: field !== 'summary' && form.shortDescription.length <= 160 ? form.shortDescription : undefined,
-              description: field !== 'summary' && field !== 'description' ? form.description.trim().slice(0, 10000) : undefined,
-            }}
-            onApply={value => set(key, value)} />}
-        </div>)}
-        {!editorV2 && <><Field label="Pickup / meeting point *" error={fieldErrors?.meetingPoint} hint="Pickup window and meeting instructions."><textarea className="meeting-instructions-field" rows={3} value={form.meetingPoint} onChange={(e) => set('meetingPoint', e.target.value)} disabled={locked} placeholder="Landmark, venue or pickup instructions" /></Field>
-        <Field label="End point *" error={fieldErrors?.endPoint}><textarea className="meeting-instructions-field" rows={3} value={form.endPoint} onChange={(e) => set('endPoint', e.target.value)} disabled={locked} placeholder="Where the experience ends" /></Field></>}
+      <div className="experience-form-grid two experience-content-grid">
+        <div className="form-full">{listField(form.shortDescription, value => set('shortDescription', value), 'Short summary *', locked, 'Shown on listing cards. Max 160 characters.', fieldErrors?.shortDescription)}</div>
+        <div className="form-full">{listField(form.highlights, value => set('highlights', value), 'Highlights (3–6) *', locked, 'One item per line', fieldErrors?.highlights)}</div>
+        {listField(form.included, value => set('included', value), "What's included *", locked, 'One item per line', fieldErrors?.included)}
+        {listField(form.notIncluded, value => set('notIncluded', value), "What's not included *", locked, 'One item per line.', fieldErrors?.notIncluded)}
+        <Field label="Pickup / meeting point *" error={fieldErrors?.meetingPoint} hint="Pickup window and meeting instructions."><textarea className="meeting-instructions-field" rows={3} value={form.meetingPoint} onChange={(e) => set('meetingPoint', e.target.value)} disabled={locked} placeholder="Landmark, venue or pickup instructions" /></Field>
+        <Field label="End point *" error={fieldErrors?.endPoint}><textarea className="meeting-instructions-field" rows={3} value={form.endPoint} onChange={(e) => set('endPoint', e.target.value)} disabled={locked} placeholder="Where the experience ends" /></Field>
         {listField(form.thingsToKnow, (v) => set('thingsToKnow', v), 'Things to know before the activity', locked, 'Dress code, fitness level, what to carry, weather impact.')}
-        <Field label="Accessibility"><div className="experience-chip-list">{accessibilityOptions.map((option) => <button type="button" key={option} className={`experience-chip ${accessibility.has(option) ? 'active' : ''}`} onClick={() => toggleAccessibility(option)} disabled={locked}>{option}</button>)}</div></Field>
+        {accessibilityField}
       </div>
-      <section className="experience-itinerary-toggle"><Field label="Does this activity follow an itinerary?"><div className="experience-segmented"><button type="button" className={form.followItinerary ? 'active' : ''} onClick={() => set('followItinerary', true)} disabled={locked}>Yes, multiple stops</button><button type="button" className={!form.followItinerary ? 'active' : ''} onClick={() => set('followItinerary', false)} disabled={locked}>No, single location</button></div><small>Choose No for park tickets, monuments or single-spot activities. The stops section is then hidden.</small></Field></section>
-      {revision && form.followItinerary && <ItinerarySection revisionId={revision.id} locked={locked} singleProduct={singleProduct} adminContext={adminContext} onRefresh={onRefresh} onError={onError} onRegisterContentSave={onRegisterContentSave} onContentDirty={onContentDirty} />}
-      <details open={!editorV2} className="advanced-details experience-advanced-content">
-        <summary>{editorV2 ? 'Advanced details' : 'Additional details and booking questions'}</summary>
-        {editorV2 && <div className="experience-form-grid three">
-          <Field label="Overnight stays (nights)" error={fieldErrors?.overnight}><input type="number" min="0" max="30" value={overnight.nights} onChange={event => set('overnight', { ...overnight, nights: event.target.value })} disabled={locked} /></Field>
-          {Number(overnight.nights) > 0 && <><Field label="Stay type"><input value={overnight.stayType} onChange={event => set('overnight', { ...overnight, stayType: event.target.value })} disabled={locked} /></Field>
-            <Field label="Meals"><div className="product-tags">{['Veg','Non-veg','Jain','Vegan'].map(meal => <button type="button" key={meal} aria-pressed={overnight.meals.includes(meal)} className={'product-tag ' + (overnight.meals.includes(meal) ? 'selected' : '')} disabled={locked}
-              onClick={() => set('overnight', { ...overnight, meals: overnight.meals.includes(meal) ? overnight.meals.filter(value => value !== meal) : [...overnight.meals, meal] })}>{meal}</button>)}</div></Field></>}
-        </div>}
-        {!editorV2 && <section className="experience-subcard product-location-section"><h4>Location &amp; meeting instructions</h4><div className="product-location-layout"><div className="experience-form-grid two"><Field label="Address"><input value={form.address} onChange={(e) => set('address', e.target.value)} disabled={locked} placeholder="Full address" /></Field><Field label="Latitude"><input type="number" step="any" value={form.lat} onChange={(e) => set('lat', e.target.value)} disabled={locked} /></Field><Field label="Longitude"><input type="number" step="any" value={form.lon} onChange={(e) => set('lon', e.target.value)} disabled={locked} /></Field></div><OnboardingLocationMap address={form.address} city={form.cityName} state={form.stateName} country={form.countryName} autoGeocodeAddress={!locked} interactive={!locked} latitude={form.lat} longitude={form.lon} searchId="product-location-search" mapLabel="Product meeting location map" onChange={(latitude, longitude) => { set('lat', latitude); set('lon', longitude); }} onReverseGeocode={(details: ReverseGeocodeDetails) => { if (details.address) set('address', details.address); if (details.city) set('cityName', details.city); if (details.state) set('stateName', details.state); if (details.country) set('countryName', details.country); }} /></div><small className="experience-help">Search or select a result, then adjust the pin if needed. The selected location fills the address and coordinates.</small></section>}
-        <section className="experience-subcard"><h4>Additional content</h4><div className="experience-form-grid two">{!editorV2 && listField(form.description, (v) => set('description', v), 'Full description *', locked, 'Required for marketplace readiness.', fieldErrors?.description)}{listField(form.importantInfo, (v) => set('importantInfo', v), 'Important information', locked)}{listField(form.thingsToCarry, (v) => set('thingsToCarry', v), 'Things to carry', locked)}{listField(form.safetyMeasures, (v) => set('safetyMeasures', v), 'Safety measures', locked)}{listField(form.terms, (v) => set('terms', v), 'Terms and conditions', locked)}{listField(form.howToRedeem, (v) => set('howToRedeem', v), 'How to redeem', locked)}{listField(form.additionalInfo, (v) => set('additionalInfo', v), 'Additional information', locked)}{listField(form.labels, (v) => set('labels', v), 'Internal labels', locked)}</div></section>
-        {revision && <BookingQuestionsSection revision={revision} locked={locked} defaults={contentSettings?.bookingQuestions || []} onRefresh={async () => { await onRefresh(); }} onError={onError} />}
+      {itinerary}
+      <details open className="advanced-details experience-advanced-content">
+        <summary>Additional details and booking questions</summary>
+        <section className="experience-subcard product-location-section"><h4>Location &amp; meeting instructions</h4><div className="product-location-layout"><div className="experience-form-grid two"><Field label="Address"><input value={form.address} onChange={(e) => set('address', e.target.value)} disabled={locked} placeholder="Full address" /></Field><Field label="Latitude"><input type="number" step="any" value={form.lat} onChange={(e) => set('lat', e.target.value)} disabled={locked} /></Field><Field label="Longitude"><input type="number" step="any" value={form.lon} onChange={(e) => set('lon', e.target.value)} disabled={locked} /></Field></div><OnboardingLocationMap address={form.address} city={form.cityName} state={form.stateName} country={form.countryName} autoGeocodeAddress={!locked} interactive={!locked} latitude={form.lat} longitude={form.lon} searchId="product-location-search" mapLabel="Product meeting location map" onChange={(latitude, longitude) => { set('lat', latitude); set('lon', longitude); }} onReverseGeocode={(details: ReverseGeocodeDetails) => { if (details.address) set('address', details.address); if (details.city) set('cityName', details.city); if (details.state) set('stateName', details.state); if (details.country) set('countryName', details.country); }} /></div><small className="experience-help">Search or select a result, then adjust the pin if needed. The selected location fills the address and coordinates.</small></section>
+        {additionalContent}
+        {questions}
       </details>
     </div>
   </div>;
@@ -80,7 +121,11 @@ export function ItinerarySection({ revisionId, locked, singleProduct, adminConte
   const validation = useInlineValidation(errors, itineraryRef);
   async function save(refresh = true): Promise<boolean> {
     if (!loaded) { onError('Wait for the itinerary to finish loading.'); return false; }
-    if (!validation.check()) return false;
+    if (!validation.check()) {
+      const advanced = itineraryRef.current?.closest('details');
+      if (advanced) advanced.open = true;
+      return false;
+    }
     setBusy(true); try { const path = adminContext ? `/admin/product-revisions/${revisionId}/itinerary` : `/vendor/itinerary/${revisionId}`; await api.request(path, { method: 'PUT', body: JSON.stringify({ stops: stops.map(({ id: _id, ...stop }) => ({ ...stop, stayDurationMinutes: stop.stayDurationMinutes || undefined, travelTimeToNextMinutes: stop.travelTimeToNextMinutes || undefined })) }) }); if (refresh) await onRefresh(); return true; } catch (e) { onError(e instanceof Error ? e.message : String(e)); return false; } finally { setBusy(false); } }
   useEffect(() => { onRegisterContentSave?.(() => save(false)); return () => onRegisterContentSave?.(null); }, [onRegisterContentSave, stops, loaded, revisionId, adminContext]);
   return <section ref={itineraryRef} className="experience-subcard itinerary-section"><div className="experience-card-heading"><div><h4>Itinerary stops</h4><p>In visiting order.</p></div>{!locked && <div><FieldFeedback error={validation.error('stops')}><button type="button" className="btn small" disabled={busy || !loaded} onClick={() => { onContentDirty?.(); setStops((current) => [...current, emptyItineraryStop()]); }}>+ Add stop</button></FieldFeedback></div>}</div>{loaded && <div className="itinerary-table-wrap"><table className="itinerary-table"><thead><tr><th>#</th><th>Stop</th><th>Nature of stop</th><th>Time at stop</th><th>Travel to next</th><th>Ticket</th><th /></tr></thead><tbody>{stops.map((stop, index) => <tr key={stop.id || index}><td>{index + 1}</td><td><FieldFeedback error={validation.error("name-" + index)}><input aria-label={"Stop name " + (index + 1)} value={stop.stopName} disabled={locked} onChange={(e) => update(index, 'stopName', e.target.value)} placeholder="Meeting point or attraction" /></FieldFeedback></td><td><select value={stop.stopType} disabled={locked} onChange={(e) => update(index, 'stopType', e.target.value)}><option value="entry">Entry</option><option value="guided">Guided</option><option value="free_time">Free time</option><option value="photo">Photo stop</option><option value="pass_by">Pass by</option><option value="MEETING_POINT">Meeting point (legacy)</option><option value="ACTIVITY">Activity (legacy)</option><option value="MEAL">Meal (legacy)</option><option value="TRANSFER">Transfer (legacy)</option><option value="ATTRACTION">Attraction (legacy)</option><option value="FREE_TIME">Free time (legacy)</option></select></td><td><FieldFeedback error={validation.error("stay-" + index)}><input aria-label={"Time at stop " + (index + 1)} type="number" min="0" value={stop.stayDurationMinutes} disabled={locked} onChange={(e) => update(index, 'stayDurationMinutes', e.target.value)} placeholder="min" /></FieldFeedback></td><td><input type="number" min="0" value={stop.travelTimeToNextMinutes} disabled={locked} onChange={(e) => update(index, 'travelTimeToNextMinutes', e.target.value)} placeholder="min" /></td><td><input value={stop.ticketPolicy} disabled={locked} onChange={(e) => update(index, 'ticketPolicy', e.target.value)} placeholder="Included / own expense" /></td><td>{!locked && <button type="button" className="link-button" onClick={() => { onContentDirty?.(); setStops((current) => current.filter((_, stopIndex) => stopIndex !== index)); }}>Remove</button>}</td></tr>)}</tbody></table></div>}{loaded && !stops.length && <p className="experience-help">No itinerary stops yet. Add only supplier-confirmed stops.</p>}{loaded && <details className="advanced-details"><summary>Replacement stops (optional)</summary><div className="experience-advanced-content">{stops.map((stop, index) => <Field key={stop.id || index} label={`${index + 1}. ${stop.stopName || 'Unnamed stop'}`} hint="Use only a supplier-confirmed replacement."><input value={stop.replacementStop} disabled={locked} onChange={(e) => update(index, 'replacementStop', e.target.value)} placeholder="If unavailable" /></Field>)}</div></details>}{!locked && <div className="experience-footer-actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save itinerary'}</button></div>}<p className="experience-help">Replacement stop if one is closed: <b>Enter a supplier-confirmed replacement.</b></p></section>;
