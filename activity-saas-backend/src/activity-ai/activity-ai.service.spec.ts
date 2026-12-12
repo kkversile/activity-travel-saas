@@ -261,7 +261,8 @@ describe('ActivityAiService', () => {
     const provider = { generate: jest.fn()
       .mockResolvedValueOnce({ content: { text: '- Hotel pickup and drop-off\n- Optional arcade games, payable separately' }, webSources: sources })
       .mockResolvedValueOnce({ content: { text: 'Hotel pickup and drop-off\nArcade games\nDrinks' }, webSources: sources })
-      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources: sources }) };
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: 'Hotel pickup and drop-off, available separately for an additional fee.\nArcade games' }, webSources: sources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const original = { field: 'exclusion', text: 'hotel pickup and drop off\npaid arcade games', tone: 'luxury',
       context: { title: 'Ramoji Film City', destination: 'Hyderabad, India' } } as const;
@@ -276,6 +277,7 @@ describe('ActivityAiService', () => {
     }));
     await expect(service.rewrite(vendor, original)).rejects.toThrow('Could not verify what this ticket excludes');
     await expect(service.rewrite(vendor, { ...original, text: '' })).rejects.toThrow('Add the exact package name');
+    await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: original.text, sources });
   });
 
   it('researches three to six highlights from the product title without a tone or existing notes', async () => {

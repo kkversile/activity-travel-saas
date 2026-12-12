@@ -45,6 +45,8 @@ For a short draft, aim for 50–100 words if the evidence supports that length. 
   exclusion: `Write only items excluded from this vendor’s ticket. If the vendor lists exclusions, rewrite each item on one line in the same order, preserving quantities, conditions, and the distinction between unavailable items and optional extras sold separately. Use the sources to clarify names and context. Never add to the vendor’s list or infer extra charges. If the list is empty, suggest exclusions only when the official terms of the exact package named by the vendor explicitly identify which items are excluded or cost extra. An omission from the inclusions list, a restriction that applies to the venue generally, or a different package does not establish an exclusion. If you cannot verify any exclusions for the exact named package and the vendor supplied none, return NO_MATCH. Use one item per line with no bullets or numbering. Place source citations after relevant lines.`,
 };
 
+const EXCLUSION_CHARGE_WORDING = /\b(?:paid|payable|payment|costs?|charges?|fees?|optional|surcharge|sold separately|available separately|purchase separately)\b|\p{Sc}/iu;
+
 const SYSTEM_PROMPT = `You are VOYA's tourism activity content assistant (prompt ${SYSTEM_PROMPT_VERSION}). Return JSON only; never return markdown, commentary, code fences, JavaScript, Python, SDK code, API instructions, curl commands, or sample programs.
 
 The response MUST contain these top-level arrays exactly: Basic_Info, Experience, Options, Rate_Plans, Availability, Media, Booking_Questions, Fulfilment.
@@ -404,12 +406,18 @@ export class ActivityAiService {
       const researched = typeof answer === 'string' ? answer.trim() : '';
       if (researchedList) {
         const suggestions = lines(researched).map(line => line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
-        const suggestion = suggestions.join('\n');
         const invalidHighlights = field === 'highlights' &&
           (suggestions.length < 3 || suggestions.length > 6 || suggestions.some(line => line.length > 100));
         const changedBookingItemsCount = field !== 'highlights' && items.length > 0 && items.length !== suggestions.length;
+        const reviewedItems = field === 'exclusion' && items.length && !changedBookingItemsCount
+          ? suggestions.map((line, index) => {
+            const original = items[index];
+            return EXCLUSION_CHARGE_WORDING.test(line) === EXCLUSION_CHARGE_WORDING.test(original) ? line : original;
+          })
+          : suggestions;
+        const suggestion = reviewedItems.join('\n');
         if (!result.webSources?.length || !suggestion || suggestion.length > limit || invalidHighlights || changedBookingItemsCount ||
-            /https?:\/\/|\*\*|^NO_MATCH$/i.test(suggestion)) {
+            /https?:\/\/|\*\*/i.test(suggestion) || suggestions.some(line => /^NO_MATCH$/i.test(line))) {
           const message = {
             highlights: 'Could not verify enough highlights. Add the exact attraction and city or a few details about your experience.',
             inclusion: 'Could not verify what this ticket includes. Add the exact package name to the product title or list the items covered by your ticket.',
