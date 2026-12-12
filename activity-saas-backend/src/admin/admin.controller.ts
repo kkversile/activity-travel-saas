@@ -46,6 +46,7 @@ import { WorkQueueService } from './work-queue.service';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
+  BookingNoteDto,
   BookingListQueryDto,
 } from "../bookings/booking.dto";
 import { BookingExpiryService } from "../bookings/booking-expiry.service";
@@ -182,6 +183,10 @@ export class AdminController {
     @Param("id") id: string,
   ) {
     return this.bookings.adminDetail(id);
+  }
+  @Post("bookings/:id/notes") @Permissions("booking.note.admin")
+  addBookingNote(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingNoteDto) {
+    return this.bookings.addAdminNote(user, id, dto);
   }
   @Post("bookings/:id/manual-confirm")
   @Permissions("booking.manual.decide")
