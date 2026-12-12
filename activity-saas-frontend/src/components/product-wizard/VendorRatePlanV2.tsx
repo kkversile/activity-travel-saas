@@ -13,6 +13,7 @@ type Version = {
   status: string; versionNumber: number; effectiveFrom: string; effectiveTo?: string;
   bookingMode: string; confirmationSlaMinutes?: number; pricingUnit: string; supplierBaseAmount?: string;
   travellerPrices: Prices[];
+  minPax?: number; maxPax?: number;
   sourcePayload?: {
     visitorPrices?: VisitorPrices[]; ticketMrp?: Record<string, string>;
     commissionBoost?: { percent: number; from?: string; to?: string; weekdays?: string[] };
@@ -43,6 +44,8 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const today = activityDate();
   const ticketOnly = snapshot.revision?.subType === 'ATTRACTION';
   const source = version?.sourcePayload;
+  const primaryUnit = variant.unitRows?.[0];
+  const initialBasis = version?.pricingUnit || (primaryUnit ? 'PER_UNIT' : 'PER_PERSON');
   const [from, setFrom] = useState(dateOnly(schedule?.effectiveFrom ?? version?.effectiveFrom) || today);
   const storedEnd = dateOnly(schedule?.effectiveTo ?? version?.effectiveTo);
   const [to, setTo] = useState(storedEnd ? shiftDate(storedEnd, -1) : sellingAnniversary(today));
@@ -50,7 +53,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [end, setEnd] = useState(schedule?.sourcePayload?.operatingEnd || '18:00');
   const [timed, setTimed] = useState(schedule ? schedule.operatingModel !== 'DATE_CAPACITY' : !ticketOnly);
   const [days, setDays] = useState(schedule?.operatingDays?.length ? schedule.operatingDays : weekdays);
-  const [capacity, setCapacity] = useState(String(schedule?.defaultCapacity ?? 10));
+  const [capacity, setCapacity] = useState(String(schedule?.defaultCapacity ?? (initialBasis === 'PER_PERSON' ? 10 : primaryUnit?.unitsPerSlot ?? 10)));
   const [slotLength, setSlotLength] = useState(30);
   const [slots, setSlots] = useState<Slot[]>(schedule?.slotTemplates?.map(slot => ({
     ...slot, endTime: slot.endTime || clock(Math.min(1439, minutes(slot.startTime) + (variant.durationMinutes || 60))),
@@ -60,7 +63,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const [blackoutStart, setBlackoutStart] = useState('');
   const [blackoutEnd, setBlackoutEnd] = useState('');
   const [blackoutReason, setBlackoutReason] = useState('');
-  const [basis, setBasis] = useState(version?.pricingUnit || 'PER_PERSON');
+  const [basis, setBasis] = useState(initialBasis);
   const [amounts, setAmounts] = useState<Record<string, string>>({
     ...(version?.supplierBaseAmount != null ? { GROUP: String(version.supplierBaseAmount) } : {}),
     ...Object.fromEntries((version?.travellerPrices || []).map(row => [row.travellerType, String(row.amount)])),
@@ -82,10 +85,21 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   const ticketKeys = (variant.ticketTypes || []).map(ticket => ticket.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')).filter(key =>
     ['ADULT', 'CHILD', 'INFANT', 'SENIOR', 'YOUTH'].includes(key));
   const keys = basis === 'PER_PERSON' ? [...new Set(ticketKeys.length ? ticketKeys : ['ADULT'])] : ['GROUP'];
+  const inventoryLabel = basis === 'PER_UNIT' ? 'units' : basis === 'PER_PERSON' ? 'spots' : 'groups';
+  const groupMin = primaryUnit?.minPax ?? version?.minPax ?? variant.minPax ?? 1;
+  const groupMax = primaryUnit?.maxPax ?? version?.maxPax ?? variant.maxPax ?? 99;
+  const guestLimitsChanged = Boolean(primaryUnit && version && basis !== 'PER_PERSON' &&
+    (version.minPax !== groupMin || version.maxPax !== groupMax));
   function change<T>(setter: (value: T) => void, value: T) { setter(value); setConflict(undefined); setDirty(true); onPricingDirty?.(); }
   function changeSchedule<T>(setter: (value: T) => void, value: T) {
     setScheduleDirty(true);
     change(setter, value);
+  }
+  function changeBasis(value: string) {
+    if (!schedule && primaryUnit && (basis === 'PER_PERSON' || value === 'PER_PERSON')) {
+      setCapacity(String(value === 'PER_PERSON' ? 10 : primaryUnit.unitsPerSlot));
+    }
+    changeSchedule(setBasis, value);
   }
   function generate() {
     if (!start || !end || minutes(start) + slotLength > minutes(end)) return onError('The operating window must fit at least one full slot.');
@@ -110,7 +124,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
   }
   async function save() {
     if (!snapshot.product || saving || !agreement?.model) return false;
-    if (!dirty && version) return true;
+    if (!dirty && version && !guestLimitsChanged) return true;
     if (!from || !to || to < from || to > sellingAnniversary(from) || !start || !end || start >= end || !days.length || !/^\d+$/.test(capacity)) {
       onError('Set a selling period of up to one year, operating hours, weekdays, and a whole-number capacity.');
       return false;
@@ -162,7 +176,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
             operatingModel: timed ? 'MULTIPLE_SLOTS' : 'DATE_CAPACITY', timezone: 'Asia/Kolkata',
             operatingStart: start, operatingEnd: end, effectiveFrom: from, effectiveTo: exclusiveEnd, operatingDays: days,
             defaultCapacity: Number(capacity), updateCapacity: true,
-            capacityUnit: basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
+            capacityUnit: basis === 'PER_UNIT' ? 'UNIT' : basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
             ...(!timed ? { dateLevelCutoffTime: end } : {}),
             slots: timed ? slots.map(slot => ({ slotCode: slot.startTime, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
           } } : {}),
@@ -183,7 +197,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     finally { setSaving(false); onPricingBusyChange?.(false, saved); }
   }
   useEffect(() => {
-    onRegisterPricingSave?.(dirty || !version ? save : null);
+    onRegisterPricingSave?.(dirty || !version || guestLimitsChanged ? save : null);
     return () => onRegisterPricingSave?.(null);
   });
   const disabled = Boolean(locked || saving);
@@ -194,9 +208,12 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     <h3>{variant.name} · pricing and operating hours</h3>
     {agreement?.model && <p>{net ? 'Net rates and public MRP' : 'Commission agreement · ' + agreement.commissionPercent + '%'}</p>}
     <div className="experience-form-grid three">
-      <Field label="Pricing basis"><select value={basis} onChange={event => changeSchedule(setBasis, event.target.value)}><option value="PER_PERSON">Per ticket</option><option value="PER_BOOKING">Per group</option>{basis === 'PER_UNIT' && <option value="PER_UNIT">Per unit</option>}</select></Field>
+      <Field label="Pricing basis"><select value={basis} onChange={event => changeBasis(event.target.value)}><option value="PER_PERSON">Per ticket</option><option value="PER_BOOKING">Per group</option>{basis === 'GROUP' && <option value="GROUP">Per group</option>}{(primaryUnit || basis === 'PER_UNIT') && <option value="PER_UNIT">Per unit</option>}</select></Field>
       <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">I confirm within 24 hours</option></select></Field>
     </div>
+    {basis !== 'PER_PERSON' && <p className="experience-help">
+      {basis === 'PER_UNIT' ? 'Guests per unit' : 'Guests per group'}{primaryUnit ? ` (${primaryUnit.name})` : ''} · {groupMin}–{groupMax}
+    </p>}
     {basis === 'PER_PERSON' && <label className="wizard-check"><input type="checkbox" checked={different} onChange={event => change(setDifferent, event.target.checked)} /> Separate Indian, foreign and SAARC rates</label>}
     <div className="table-wrap vendor-price-table"><table>
       <thead><tr><th scope="col">Ticket</th><th scope="col">MRP {net ? '' : '(optional)'}</th>
@@ -205,7 +222,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
         {!net && <><th scope="col">Discount</th><th scope="col">Commission {commissionPercent}%</th><th scope="col">You receive</th></>}
       </tr></thead>
       <tbody>{keys.map(key => {
-        const name = ticketName(key);
+        const name = key === 'GROUP' && basis === 'PER_UNIT' ? 'Unit' : ticketName(key);
         const differential = different && key !== 'GROUP';
         const price = Number(amounts[key]);
         const mrp = Number(mrps[key]);
@@ -235,7 +252,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
       <Field label="Sell through"><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
       <Field label="Opens at"><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
       <Field label="Closes at"><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
-      <Field label={timed ? 'Default spots per slot' : 'Spots per day'}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
+      <Field label={timed ? `Default ${inventoryLabel} per slot` : `${ticketName(inventoryLabel.toUpperCase())} per day`}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
     </div>
     <label className="wizard-check"><input type="checkbox" checked={timed} onChange={event => changeSchedule(setTimed, event.target.checked)} /> Use time slots</label>
     {timed && <><div className="inline-fields">
@@ -251,7 +268,7 @@ function RatePlanForm({ snapshot, agreement, variant, offer, reloadOffers, locke
     </div>{slots.map((slot, index) => <div className="experience-form-grid four" key={index}>
       <Field label={`Slot ${index + 1} starts`}><input type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></Field>
       <Field label={`Slot ${index + 1} ends`}><input type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></Field>
-      <Field label={`Slot ${index + 1} spots`}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
+      <Field label={`Slot ${index + 1} ${inventoryLabel}`}><input type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></Field>
       <button type="button" className="btn small" onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove slot {index + 1}</button>
     </div>)}</>}
     <Field label="Valid on"><div className="product-tags">{weekdays.map(day => <button type="button" className={'product-tag ' + (days.includes(day) ? 'selected' : '')} aria-pressed={days.includes(day)} key={day} onClick={() => changeSchedule(setDays, days.includes(day) ? days.filter(item => item !== day) : [...days, day])}>{day}</button>)}</div></Field>

@@ -7,7 +7,7 @@ import { ErrorBox, Loading, money } from '../components/Ui';
 
 type Product = { id: string; name: string; city?: string; summary?: string; imageId?: string };
 type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
-type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[]; ticketAgeBands?: TicketAgeBand[] };
+type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[]; ticketAgeBands?: TicketAgeBand[]; groupPricing?: boolean; minPax: number; maxPax: number };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
 type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption; pickupPostalCode?: string; pickupIssue?: string; pickupFee?: string; ticketMrp?: string; ticketAmount?: string; currency: string; context: string; policy: Policy[]; requiresPickup: boolean; questions: Question[];
   guestEligibility?: { minAge?: number; maxAge?: number; healthRestrictions?: string[] };
@@ -100,6 +100,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
   const [loadingSlots, setLoadingSlots] = useState(false);
   const attempt = useRef(crypto.randomUUID());
   const slot = slotIndex === '' ? undefined : slots[Number(slotIndex)];
+  const guestLimit = slot?.groupPricing ? slot.maxPax * (slot.unit === 'UNIT' ? units : 1) : 24;
   const ageBands = slot?.ticketAgeBands ?? [];
   const assignedTicket = (age: string) => age === '' ? undefined : ticketForAge(ageBands, Number(age));
   function changeOrder(saved: Order) {
@@ -250,13 +251,14 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
       {loadingSlots && <p role="status">Loading departures…</p>}
       {day && !loadingSlots && !slots.length && <p>No departures for this date.</p>}
       {slots.length > 0 && <label>Departure<select required value={slotIndex} onChange={event => {
-        setSlotIndex(event.target.value); setQuote(undefined); setPickupOption(''); setPickup({ address: '', landmark: '', phone: '', postalCode: '' }); setAccepted(false); setAddOns({}); setAnswers({});
+        setSlotIndex(event.target.value); setUnits(1); setQuote(undefined); setPickupOption(''); setPickup({ address: '', landmark: '', phone: '', postalCode: '' }); setAccepted(false); setAddOns({}); setAnswers({});
         setGuests(event.target.value === '' ? [] : [guest(slots[Number(event.target.value)].travellers[0] || 'ADULT')]);
       }}><option value="">Choose a departure</option>{slots.map((item, index) => <option key={item.id + item.ratePlanId} value={index}>{item.time || 'All day'} · {item.title}</option>)}</select></label>}
       {slot && <>
         {slot.unit === 'UNIT' && <label>Units<input type="number" min={1} max={Math.min(slot.available, 24)} value={units} onChange={event => { setUnits(event.target.valueAsNumber); setAccepted(false); }} /></label>}
+        {slot.groupPricing && <p>{slot.minPax}–{slot.maxPax} guests per {slot.unit === 'UNIT' ? 'unit' : 'group'}</p>}
         {guests.map((item, index) => <fieldset key={index}><legend>{index === 0 ? 'Lead guest' : 'Guest ' + (index + 1)}</legend>
-          {ageBands.length === 0 && <label>Ticket type<select value={item.travellerType} onChange={event => updateGuest(index, { travellerType: event.target.value }, true)}>
+          {ageBands.length === 0 && (!slot.groupPricing || slot.travellers.length > 1) && <label>Ticket type<select value={item.travellerType} onChange={event => updateGuest(index, { travellerType: event.target.value }, true)}>
             {slot.travellers.map(type => <option key={type} value={type}>{type[0] + type.slice(1).toLowerCase()}</option>)}</select></label>}
           <label>Full name<input required maxLength={100} value={item.fullName} onChange={event => updateGuest(index, { fullName: event.target.value })} /></label>
           <label>Age<input required={ageRequired} type="number" min={0} max={130} value={item.age} onChange={event => updateGuest(index, { age: event.target.value }, true)} /></label>
@@ -272,7 +274,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
             question={question} value={item.answers[question.code]} onChange={value => updateGuest(index, { answers: { ...item.answers, [question.code]: value } })} />)}
           {index > 0 && <button type="button" onClick={() => { setGuests(items => items.filter((_, i) => i !== index)); setAccepted(false); }}>Remove guest</button>}
         </fieldset>)}
-        <button type="button" disabled={guests.length >= 24} onClick={() => { setGuests(items => [...items, guest(slot.travellers[0] || 'ADULT')]); setAccepted(false); }}>Add guest</button>
+        <button type="button" disabled={guests.length >= Math.min(24, guestLimit)} onClick={() => { setGuests(items => [...items, guest(slot.travellers[0] || 'ADULT')]); setAccepted(false); }}>Add guest</button>
         <label>Email<input type="email" required maxLength={254} value={email} onChange={event => setEmail(event.target.value)} /></label>
         {quote?.requiresPickup && <fieldset><legend>Pickup details</legend>
           {quote.pickup && <PickupAreaChoice offer={quote.pickup} currency={quote.currency} option={pickupOption} postalCode={pickup.postalCode}

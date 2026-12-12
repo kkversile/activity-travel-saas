@@ -1,4 +1,5 @@
 import { ageAssignedTicketBands } from '../common/vendor-editor-rules';
+import { groupGuestRule, vendorGroupPricing } from '../common/vendor-group-pricing';
 import { findOpenAdmission } from "../bookings/open-dated";
 import { guestEligibilityOf } from "../common/guest-eligibility";
 import { Injectable } from '@nestjs/common';
@@ -34,7 +35,7 @@ export class EligibilityService {
     const add = (gate: string, status: EligibilityGate['status'], code?: string, details?: Record<string, unknown>) => gates.push({ gate, status, code, message: code ? messageFor(code) : 'Gate passed.', details });
     const notEvaluated = (gate: string) => add(gate, 'NOT_EVALUATED');
 
-    const plan: any = await db.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { travellerRules: true, scheduleMappings: { where: { active: true } }, channelMappings: { include: { channel: true } }, variant: { include: { ticketTypes: true, product: { include: productInclude } } } } } as any);
+    const plan: any = await db.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { travellerRules: true, scheduleMappings: { where: { active: true } }, channelMappings: { include: { channel: true } }, variant: { include: { ticketTypes: true, unitRows: { orderBy: { rank: 'asc' }, take: 1 }, product: { include: productInclude } } } } } as any);
     const session: any = input.openDated ? await findOpenAdmission(db, input.ratePlanId, now) : input.sessionId && await db.serviceSession.findUnique({ where: { id: input.sessionId }, include: { inventoryState: true, slotTemplate: true, scheduleTemplate: { include: { variant: { include: { product: { include: productInclude } } } } } } } as any);
     const agent: any = input.skipAgentGovernance || !input.agentTenantId ? null : await db.tenant.findUnique({ where: { id: input.agentTenantId }, include: { agentProfile: true } });
 
@@ -72,19 +73,25 @@ export class EligibilityService {
         const cut = this.cutoff.evaluate(session, plan.cutOffMinutes, plan.dateLevelCutoffTime, now);
         add('CUTOFF', cut.eligible ? 'PASS' : 'FAIL', cut.code, { cutoffAt: cut.cutoffAt?.toISOString() ?? null });
       }
-      const ruleMap = new Map<string, any>(plan.travellerRules.map((rule: any) => [rule.type, rule]));
+      const group = vendorGroupPricing(plan);
+      const unitInventory = session.scheduleTemplate.capacityUnit === CapacityUnit.UNIT;
+      const bookedUnits = group?.perUnit && unitInventory ? (input.units ?? 1) : 1;
+      const minPax = (group?.minPax ?? plan.minPax) * bookedUnits;
+      const maxPax = (group?.maxPax ?? plan.maxPax) * bookedUnits;
+      const rules = group && !plan.travellerRules.length ? [groupGuestRule] : plan.travellerRules;
+      const ruleMap = new Map<string, any>(rules.map((rule: any) => [rule.type, rule]));
       const ageAssignedPlan = ageAssignedTicketBands(plan).length > 0;
       let travellerCode: string | undefined;
-      if (travellers.totalPax < plan.minPax) travellerCode = 'PAX_BELOW_MINIMUM'; else if (travellers.totalPax > plan.maxPax) travellerCode = 'PAX_ABOVE_MAXIMUM'; else if (!ageAssignedPlan && plan.adultRequired && travellers.adultCount < 1) travellerCode = 'ADULT_REQUIRED'; else if (!ageAssignedPlan && travellers.adultCount < plan.minAdultRequired) travellerCode = 'MINIMUM_ADULTS_NOT_MET';
-      for (const rule of plan.travellerRules) { const quantity = (travellers.quantitiesByType as any)[rule.type] ?? 0; if (quantity < (ageAssignedPlan && rule.type === 'ADULT' ? 0 : rule.minCount) || quantity > rule.maxCount) travellerCode ??= 'TRAVELLER_COUNT_INVALID'; }
+      if (travellers.totalPax < minPax) travellerCode = 'PAX_BELOW_MINIMUM'; else if (travellers.totalPax > maxPax) travellerCode = 'PAX_ABOVE_MAXIMUM'; else if (!ageAssignedPlan && plan.adultRequired && travellers.adultCount < 1) travellerCode = 'ADULT_REQUIRED'; else if (!ageAssignedPlan && travellers.adultCount < plan.minAdultRequired) travellerCode = 'MINIMUM_ADULTS_NOT_MET';
+      for (const rule of rules) { const quantity = (travellers.quantitiesByType as any)[rule.type] ?? 0; if (quantity < (ageAssignedPlan && rule.type === 'ADULT' ? 0 : rule.minCount) || quantity > rule.maxCount) travellerCode ??= 'TRAVELLER_COUNT_INVALID'; }
       for (const item of travellers.normalizedTravellers) if (!ruleMap.has(item.travellerType)) travellerCode ??= 'TRAVELLER_COUNT_INVALID';
       if (travellers.quantitiesByType.INFANT && (guestEligibilityOf(revision?.sourcePayload)?.minAge ?? 0) >= 3)
         travellerCode = 'INFANT_NOT_ELIGIBLE';
       travellerPass = !travellerCode;
-      add('TRAVELLER', travellerPass ? 'PASS' : 'FAIL', travellerCode, { pax: travellers.totalPax, adultCount: travellers.adultCount, quantitiesByType: travellers.quantitiesByType, normalizedTravellers: travellers.normalizedTravellers });
+      add('TRAVELLER', travellerPass ? 'PASS' : 'FAIL', travellerCode, { pax: travellers.totalPax, minPax, maxPax, adultCount: travellers.adultCount, quantitiesByType: travellers.quantitiesByType, normalizedTravellers: travellers.normalizedTravellers });
       try {
         const requested = session.scheduleTemplate.capacityUnit === CapacityUnit.PERSON ? travellers.totalPax : session.scheduleTemplate.capacityUnit === CapacityUnit.BOOKING ? 1 : input.units;
-        if (session.scheduleTemplate.capacityUnit === CapacityUnit.UNIT && input.units == null) add('CAPACITY', 'FAIL', 'UNIT_QUANTITY_REQUIRED'); else if (requested == null || requested < 1) add('CAPACITY', 'FAIL', 'CAPACITY_CONSUMPTION_INVALID'); else { capacityConsumption = capacityQuantity(session.scheduleTemplate.capacityUnit, requested); add('CAPACITY', 'PASS', undefined, { requiredCapacity: capacityConsumption, capacityUnit: session.scheduleTemplate.capacityUnit }); }
+        if (unitInventory && input.units == null) add('CAPACITY', 'FAIL', 'UNIT_QUANTITY_REQUIRED'); else if (requested == null || requested < 1 || (group && !unitInventory && (input.units ?? 1) !== 1)) add('CAPACITY', 'FAIL', 'CAPACITY_CONSUMPTION_INVALID'); else { capacityConsumption = capacityQuantity(session.scheduleTemplate.capacityUnit, requested); add('CAPACITY', 'PASS', undefined, { requiredCapacity: capacityConsumption, capacityUnit: session.scheduleTemplate.capacityUnit }); }
       } catch { add('CAPACITY', 'FAIL', 'CAPACITY_CONSUMPTION_INVALID'); }
     } else { notEvaluated('CUTOFF'); notEvaluated('TRAVELLER'); notEvaluated('CAPACITY'); notEvaluated('INVENTORY'); }
 

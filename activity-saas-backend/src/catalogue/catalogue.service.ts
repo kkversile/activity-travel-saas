@@ -1,5 +1,6 @@
 import { vendorGuestQuestions } from '../common/guest-question-presets';
 import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-editor-rules';
+import { groupGuestRule } from '../common/vendor-group-pricing';
 import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
 import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
@@ -4720,6 +4721,7 @@ export class CatalogueService {
       }
       if (
         option.pricingUnit === PricingUnit.PER_UNIT &&
+        !option.editorV2 &&
         option.maxPassengersPerResource == null
       )
         errors.push(
@@ -5299,6 +5301,7 @@ export class CatalogueService {
             status: { not: VariantStatus.ARCHIVED },
             archivedAt: null,
           },
+          include: { unitRows: { orderBy: { rank: 'asc' }, take: 1 } },
         });
         const byId = new Map(variants.map((variant) => [variant.id, variant]));
         const agreement = dto.options.some(option => option.agreementPricing) ? await tx.vendorProfile.findUnique({
@@ -5344,12 +5347,20 @@ export class CatalogueService {
           scheduleId?: string;
           commercialVersionIds?: string[];
         }> = [];
-        for (const option of dto.options) {
+        for (const submittedOption of dto.options) {
+          const option = { ...submittedOption };
           const variant: any = byId.get(option.variantId);
           if (!variant)
             throw new NotFoundException(
               `Product option ${option.variantId} not found`,
             );
+          const groupPricing = option.editorV2 && option.pricingUnit && option.pricingUnit !== PricingUnit.PER_PERSON;
+          const primaryUnit = groupPricing ? variant.unitRows?.[0] : undefined;
+          if (option.editorV2 && option.pricingUnit === PricingUnit.PER_UNIT) {
+            option.maxPassengersPerResource = primaryUnit?.maxPax ?? option.maxPassengersPerResource;
+            if (!option.maxPassengersPerResource && !option.ratePlanId)
+              throw new BadRequestException('Save a unit with a guest limit before setting a per-unit price.');
+          }
           const safeCode =
             variant.variantCode
               .replace(/[^A-Za-z0-9]+/g, "-")
@@ -5375,7 +5386,7 @@ export class CatalogueService {
                 : option.pricingUnit === PricingUnit.GROUP
                   ? "group"
                   : "per_unit";
-          const travellerRules = travellerPrices.map((price) => ({
+          const travellerRules = groupPricing ? [groupGuestRule] : travellerPrices.map((price) => ({
             type: price.travellerType,
             displayName:
               price.travellerType[0] +
@@ -5461,7 +5472,12 @@ export class CatalogueService {
           // Prisma's subsequent plan update returns scalar fields only. Keep
           // the locked rule snapshot for validation inside this transaction.
           const excludeInfants = !bulk && excludedInfants.has(option.variantId);
-          const enabledTravellerRules = plan?.travellerRules || [];
+          const replaceDraftPricingBasis = option.editorV2 && option.pricingUnit && plan?.unitType !== unitType &&
+            plan?.sourcePayload?.vendorEditorV2 === true && product.status === ProductStatus.DRAFT &&
+            variant.revisionId === product.currentRevisionId;
+          const enabledTravellerRules = replaceDraftPricingBasis ? [] : plan?.travellerRules || [];
+          if (replaceDraftPricingBasis && !option.availability)
+            throw new BadRequestException('Save the schedule with the new pricing basis.');
           const previousCancellationRules = (plan?.cancellationRules || []).map(
             (rule: any) => ({
               minDaysBefore: rule.minDaysBefore,
@@ -5509,8 +5525,12 @@ export class CatalogueService {
             unitType: option.updateMode === 'PATCH' && !option.pricingUnit && plan ? plan.unitType : unitType,
             ...(option.availability?.dateLevelCutoffTime ? { dateLevelCutoffTime: option.availability.dateLevelCutoffTime } : {}),
             basePrice: (bulk || option.updateMode === 'PATCH') && plan ? plan.basePrice : baseAmount || plan?.basePrice || 0,
-            minPax: option.minPax ?? (option.updateMode === 'PATCH' ? plan?.minPax : variant.minPax) ?? plan?.minPax ?? 1,
-            maxPax: option.maxPax ?? (option.updateMode === 'PATCH' ? plan?.maxPax : variant.maxPax) ?? plan?.maxPax ?? 99,
+            minPax: primaryUnit?.minPax ?? option.minPax ?? (option.updateMode === 'PATCH' ? plan?.minPax : variant.minPax) ?? plan?.minPax ?? 1,
+            maxPax: primaryUnit?.maxPax ?? option.maxPax ?? (option.updateMode === 'PATCH' ? plan?.maxPax : variant.maxPax) ?? plan?.maxPax ?? 99,
+            ...(replaceDraftPricingBasis ? {
+              adultRequired: !groupPricing && travellerPrices.some(price => price.travellerType === TravellerType.ADULT),
+              minAdultRequired: !groupPricing && travellerPrices.some(price => price.travellerType === TravellerType.ADULT) ? 1 : 0,
+            } : {}),
             cutOffMinutes:
               option.cutOffMinutes ??
               (option.updateMode === 'PATCH' ? plan?.cutOffMinutes : variant.cutOffMinutes) ??
@@ -5568,7 +5588,7 @@ export class CatalogueService {
               where: { id: plan.id },
               data: planData,
             });
-            if (!bulk && option.updateMode !== 'PATCH') await tx.travellerRule.deleteMany({
+            if (!bulk && (option.updateMode !== 'PATCH' || replaceDraftPricingBasis)) await tx.travellerRule.deleteMany({
               where: { ratePlanId: plan.id },
             });
             if (excludeInfants && option.updateMode === 'PATCH') await tx.travellerRule.deleteMany({
@@ -6043,7 +6063,7 @@ export class CatalogueService {
                 availability.capacityUnit !== undefined ||
                 availability.updateCapacity ||
                 (availability.slots?.length ?? 0) > 0;
-              if (schedule.status === ScheduleStatus.ACTIVE && structuralChange)
+              if (schedule.status === ScheduleStatus.ACTIVE && structuralChange && !replaceDraftPricingBasis)
                 throw new ConflictException(
                   "This availability is active. Deactivate the schedule before changing its dates, slots, operating days or capacity.",
                 );

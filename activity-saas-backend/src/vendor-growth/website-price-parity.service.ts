@@ -2,6 +2,7 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma, TravellerType } from '@prisma/client';
 import { CommercialService, type QuoteRead } from '../commercial/commercial.service';
 import { guestEligibilityOf } from '../common/guest-eligibility';
+import { groupGuestRule, vendorGroupPricing } from '../common/vendor-group-pricing';
 import { CutoffService } from '../eligibility/cutoff.service';
 import { calculatedAvailable } from '../inventory/inventory.types';
 
@@ -69,7 +70,8 @@ export class WebsitePriceParityService {
       },
       orderBy: { id: 'asc' },
       include: { travellerRules: { orderBy: { type: 'asc' } },
-        variant: { select: { name: true, productId: true, product: { select: { currentRevision: { select: { productName: true, sourcePayload: true } } } } } },
+        variant: { select: { name: true, productId: true, unitRows: { orderBy: { rank: 'asc' }, take: 1 },
+          product: { select: { currentRevision: { select: { productName: true, sourcePayload: true } } } } } },
         scheduleMappings: { where: { active: true, scheduleTemplate: { status: 'ACTIVE', archivedAt: null, capacityUnitReviewRequired: false } },
           include: { scheduleTemplate: { include: {
             sessions: { where: { serviceDate: { gte: day }, status: 'OPEN', archivedAt: null, OR: [{ slotTemplateId: null }, { slotTemplate: { active: true, archivedAt: null } }] },
@@ -84,7 +86,9 @@ export class WebsitePriceParityService {
       if (!channels.length) continue;
       const revision = product.currentRevision;
       const minAge = guestEligibilityOf(revision?.sourcePayload)?.minAge ?? 0;
-      const partyPlan = { ...plan, travellerRules: minAge < 3 ? plan.travellerRules : plan.travellerRules.filter(rule => rule.type !== 'INFANT') };
+      const group = vendorGroupPricing(plan);
+      const rules = group && !plan.travellerRules.length ? [groupGuestRule] : plan.travellerRules;
+      const partyPlan = { ...plan, travellerRules: minAge < 3 ? rules : rules.filter(rule => rule.type !== 'INFANT') };
       departures: for (const { scheduleTemplate: schedule } of plan.scheduleMappings) {
         if (schedule.variantId !== plan.variantId) continue;
         for (const session of schedule.sessions) {
@@ -96,9 +100,14 @@ export class WebsitePriceParityService {
           const available = calculatedAvailable(stock.totalCapacity, stock.blockedCapacity, stock.heldCapacity, stock.confirmedCapacity, session.status);
           if (available < 1) continue;
           const read = sessionQuoteRead();
-          const parties = representativeParties(partyPlan, schedule.capacityUnit === 'PERSON' ? available : 24);
           const unitsToCheck = schedule.capacityUnit === 'UNIT' ? new Set([1, Math.min(available, 24)]) : [1];
-          for (const travellers of parties) for (const units of unitsToCheck) {
+          const parties = Array.from(unitsToCheck).flatMap(units => {
+            const pricedUnits = group?.perUnit && schedule.capacityUnit === 'UNIT' ? units : 1;
+            const limits = group ? { minPax: group.minPax * pricedUnits, maxPax: group.maxPax * pricedUnits } : {};
+            return representativeParties({ ...partyPlan, ...limits }, schedule.capacityUnit === 'PERSON' ? available : 24)
+              .map(travellers => ({ travellers, units }));
+          });
+          for (const { travellers, units } of parties) {
             const input = { ratePlanId: plan.id, serviceDate: date, activityStartsAt: session.startsAt,
               slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: schedule.id,
               units, travellers, channel: 'VOYA_WEB', agentFacingRequired: false, openDated: false };

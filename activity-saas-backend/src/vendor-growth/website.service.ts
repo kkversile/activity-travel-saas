@@ -5,6 +5,7 @@ import type { AuthUser } from '../common/auth.types';
 import { encryptSecret } from '../common/secret-crypto';
 import { requireTenant } from '../common/tenant';
 import { ageAssignedTicketBands } from '../common/vendor-editor-rules';
+import { groupGuestRule, vendorGroupPricing } from '../common/vendor-group-pricing';
 import { calculatedAvailable } from '../inventory/inventory.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { RazorpayGateway, storefrontBase } from './growth-providers';
@@ -167,6 +168,7 @@ export class WebsiteService {
     const product = await this.db.product.findFirst({ where: { ...productScope(site.tenantId), id: productId },
       include: { variants: { where: { status: 'ACTIVE', archivedAt: null }, include: {
         ticketTypes: true,
+        unitRows: { orderBy: { rank: 'asc' }, take: 1 },
         ratePlans: { where: { status: 'ACTIVE', currency: 'INR', validFrom: { lte: date }, validTo: { gt: date },
           commercialVersions: { some: { status: 'ACTIVE', bookingMode: 'INSTANT', effectiveFrom: { lte: date },
             OR: [{ effectiveTo: null }, { effectiveTo: { gt: date } }] } } },
@@ -183,9 +185,12 @@ export class WebsiteService {
         const available = stock ? calculatedAvailable(stock.totalCapacity, stock.blockedCapacity, stock.heldCapacity, stock.confirmedCapacity, session.status) : 0;
         if (!available || schedule.status !== 'ACTIVE' || schedule.archivedAt || date < schedule.effectiveFrom ||
           (schedule.effectiveTo && date >= schedule.effectiveTo) || (session.startsAt && session.startsAt <= new Date())) return [];
+        const group = vendorGroupPricing({ ...plan, variant });
+        const rules = group && !plan.travellerRules.length ? [groupGuestRule] : plan.travellerRules;
         return [{ id: session.id, ratePlanId: plan.id, title: variant.name + ' · ' + plan.name,
           time: session.localStartTime, timezone: schedule.timezone, available, unit: schedule.capacityUnit,
-          minPax: plan.minPax, maxPax: plan.maxPax, travellers: plan.travellerRules.map(row => row.type),
+          minPax: group?.minPax ?? plan.minPax, maxPax: group?.maxPax ?? plan.maxPax,
+          groupPricing: Boolean(group), travellers: rules.map(row => row.type),
           ticketAgeBands: ageAssignedTicketBands({ ...plan, variant }) }];
       }))));
   }

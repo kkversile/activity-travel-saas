@@ -4,6 +4,7 @@ import { findOpenAdmission } from "./open-dated";
 import { addDays } from "../schedules/schedule-utils";
 import { guestEligibilityIssues, guestEligibilityOf } from "../common/guest-eligibility";
 import { ageAssignedTicketBands, ticketAgeBands, ticketForAge } from '../common/vendor-editor-rules';
+import { vendorGroupPricing } from '../common/vendor-group-pricing';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, FinancialEventStatus, FinancialEventType, Prisma, ProductBookingQuestion, ProductRevisionStatus, TenantKind } from '@prisma/client';
@@ -89,7 +90,7 @@ export class BookingsService {
 
   private guestChecks(plan: any, dto: BookingPreviewDto) {
     const guestEligibility = guestEligibilityOf(plan.variant.product.currentRevision.sourcePayload);
-    const bands = ticketAgeBands(plan);
+    const bands = vendorGroupPricing(plan) ? [] : ticketAgeBands(plan);
     const details = dto.travellerDetails ?? dto.travellers;
     const issues = guestEligibilityIssues(guestEligibility, bands, details, dto.guestRestrictionsAcknowledged === true);
     if (guestEligibility || bands.some((band: any) => band.minAge != null || band.maxAge != null)) {
