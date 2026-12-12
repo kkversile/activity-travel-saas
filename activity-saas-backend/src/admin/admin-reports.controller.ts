@@ -1,0 +1,109 @@
+import { BadRequestException, Controller, ForbiddenException, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
+import { Prisma, UserRole } from '@prisma/client';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AuthUser } from '../common/auth.types';
+import { CurrentUser } from '../common/current-user.decorator';
+import { Permission, hasPermission } from '../common/permissions';
+import { Roles } from '../common/roles.decorator';
+import { RolesGuard } from '../common/roles.guard';
+import { PrismaService } from '../prisma/prisma.service';
+
+type Period = (column: Prisma.Sql) => Prisma.Sql;
+type Report = {
+  id: string;
+  name: string;
+  description: string;
+  permissions: Permission[];
+  columns: string[];
+  query: (period: Period) => Prisma.Sql;
+};
+
+const sql = Prisma.sql;
+const bookingDate = sql`b."createdAt"`;
+const reports: Report[] = [
+  { id: 'revenue', name: 'GMV & revenue', description: 'By booking day (UTC), channel, city, category and currency', permissions: ['booking.view.admin', 'commercial.internal.view'],
+    columns: ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue'],
+    query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, b.channel, r."cityName" city, r.category, b.currency, count(*)::int bookings,
+      sum(b.amount) gmv, sum(e."voyaRevenue") revenue FROM "Booking" b LEFT JOIN "ProductRevision" r ON r.id=b."productRevisionId"
+      LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
+  { id: 'vendors', name: 'Vendor performance', description: 'GMV, confirmations, cancellations and guest rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
+    columns: ['Vendor ID','Vendor','Currency','Bookings','GMV','Confirmed at any point','Cancelled','Average published rating in period'],
+    query: period => sql`WITH ratings AS (SELECT "tenantId", avg(rating) rating FROM "VendorReview" WHERE status='PUBLISHED' AND ${period(sql`"reviewedAt"`)} GROUP BY 1)
+      SELECT t.id, t.name,b.currency,count(*)::int bookings,sum(b.amount) gmv,count(b."confirmedAt")::int confirmed,
+      count(*) FILTER (WHERE b.status='CANCELLED')::int cancelled,round(max(r.rating),2) rating FROM "Booking" b JOIN "Tenant" t ON t.id=b."vendorTenantId"
+      LEFT JOIN ratings r ON r."tenantId"=t.id WHERE ${period(bookingDate)} GROUP BY t.id,t.name,b.currency ORDER BY 2,1,3` },
+  { id: 'funnel', name: 'Product funnel', description: 'Views, bookings and bookings per 100 views', permissions: ['product.view','booking.view.admin'],
+    columns: ['Product code','Product','Views','Bookings','Bookings per 100 views'],
+    query: period => sql`WITH views AS (SELECT "productId",count(*) n FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1),
+      bookings AS (SELECT "productId",count(*) n FROM "Booking" b WHERE ${period(bookingDate)} GROUP BY 1)
+      SELECT p."productCode",r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,round(100.0*coalesce(b.n,0)/nullif(v.n,0),2) ratio
+      FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
+      WHERE v.n IS NOT NULL OR b.n IS NOT NULL ORDER BY 1,p.id` },
+  { id: 'agents', name: 'Agent performance', description: 'Agency bookings and GMV by currency, with current tier', permissions: ['agent.governance.view','booking.view.admin'],
+    columns: ['Agent ID','Agency','Currency','Bookings','GMV','Current tier'],
+    query: period => sql`SELECT t.id,t.name,b.currency,count(*)::int bookings,sum(b.amount) gmv,c.tier FROM "Booking" b JOIN "Tenant" t ON t.id=b."agentTenantId"
+      LEFT JOIN "AgentCommercialProfile" c ON c."tenantId"=t.id WHERE ${period(bookingDate)} GROUP BY t.id,t.name,b.currency,c.tier ORDER BY 2,1,3` },
+  { id: 'channels', name: 'Channel report', description: 'Booking volume, outcomes and value per channel', permissions: ['distribution.view','booking.view.admin'],
+    columns: ['Channel','Booking status','Currency','Bookings','GMV'],
+    query: period => sql`SELECT b.channel,b.status::text,b.currency,count(*)::int bookings,sum(b.amount) gmv FROM "Booking" b WHERE ${period(bookingDate)} GROUP BY 1,2,3 ORDER BY 1,2,3` },
+  { id: 'payouts', name: 'Payouts', description: 'Payouts created in the period, batches, amounts held and references', permissions: ['payout.view','settlement.view'],
+    columns: ['Batch','Payout ID','Vendor','Currency','Amount','Held amount','Status','Release reference'],
+    query: period => sql`SELECT b."batchCode",p.id,t.name,p.currency,p.amount,p."heldAmount",p.status::text,p.reference FROM "Payout" p
+      JOIN "Tenant" t ON t.id=p."tenantId" LEFT JOIN "SettlementBatch" b ON b.id=p."settlementBatchId" WHERE ${period(sql`p."createdAt"`)} ORDER BY p."createdAt",p.id` },
+  { id: 'tax', name: 'Tax', description: 'Recorded commission GST, TDS 194-O and GST TCS per booking', permissions: ['reconciliation.view','settlement.view'],
+    columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
+    query: period => sql`SELECT b."bookingCode",e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
+      FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} ORDER BY b."createdAt",b.id` },
+  { id: 'refunds', name: 'Cancellations & refunds', description: 'Initiator, reason category, entitlement and refund status', permissions: ['refund.view'],
+    columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status'],
+    query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text
+      FROM "BookingCancellation" c JOIN "Booking" b ON b.id=c."bookingId" LEFT JOIN "Refund" r ON r."cancellationId"=c.id
+      WHERE ${period(sql`c."cancelledAt"`)} ORDER BY c."cancelledAt",c.id` },
+  { id: 'qc', name: 'QC & SLA', description: 'Reviewed revisions, elapsed review hours and reasons for return', permissions: ['product.publish'],
+    columns: ['Product code','Revision','Submitted (UTC)','Reviewed (UTC)','Review hours','Decision status','Return reason'],
+    query: period => sql`SELECT p."productCode",r."versionNumber",r."submittedAt",r."reviewedAt",round(extract(epoch from (r."reviewedAt"-r."submittedAt"))/3600,2) hours,r.status::text,r."rejectionReason"
+      FROM "ProductRevision" r JOIN "Product" p ON p.id=r."productId" WHERE ${period(sql`r."reviewedAt"`)} ORDER BY r."reviewedAt",r.id` },
+  { id: 'supply', name: 'Supply coverage', description: 'Current live products and vendors per city and category', permissions: ['product.view'],
+    columns: ['Country','State','City','Category','Live products','Distinct vendors'],
+    query: () => sql`SELECT r."countryName",r."stateName",r."cityName",r.category,count(*)::int products,count(distinct p."tenantId")::int vendors
+      FROM "Product" p JOIN "ProductRevision" r ON r.id=p."currentRevisionId" JOIN "Tenant" t ON t.id=p."tenantId"
+      WHERE p.status='LIVE' AND p."deletedAt" IS NULL AND t.kind='VENDOR' GROUP BY 1,2,3,4 ORDER BY 1,2,3,4` },
+];
+
+function isoDay(value: string): Date {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) throw new BadRequestException('Select valid start and end dates.');
+  const day = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) throw new BadRequestException('Invalid calendar date.');
+  return day;
+}
+
+@Controller('admin/reports')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+export class AdminReportsController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Get()
+  list(@CurrentUser() user: AuthUser) {
+    return reports.filter(report => report.permissions.every(permission => hasPermission(user, permission)))
+      .map(({ id, name, description }) => ({ id, name, description }));
+  }
+
+  @Get(':id')
+  async download(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('from') from: string, @Query('to') to: string) {
+    const report = reports.find(item => item.id === id);
+    if (!report) throw new NotFoundException('Unknown report.');
+    if (!report.permissions.every(permission => hasPermission(user, permission))) throw new ForbiddenException('This report requires additional permissions.');
+    const start = isoDay(from);
+    const end = isoDay(to);
+    end.setUTCDate(end.getUTCDate() + 1);
+    if (start >= end || end.getTime() - start.getTime() > 366 * 86400000) throw new BadRequestException('Choose a period from 1 to 366 days.');
+    const query = report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`);
+    // PostgreSQL preserves the SELECT order inside a JSON array built from explicit columns.
+    const aliases = report.columns.map((_, i) => Prisma.raw('c' + i));
+    const data = await this.prisma.$queryRaw<Array<{ cells: Array<string | number | null> }>>`
+      SELECT json_build_array(${Prisma.join(aliases)}) AS cells FROM (${query} LIMIT 10001) AS report_rows(${Prisma.join(aliases)})`;
+    if (data.length > 10000) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
+    return { columns: report.columns, rows: data.map(row => row.cells) };
+  }
+}
