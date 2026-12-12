@@ -49,6 +49,8 @@ function fill(position = 1) {
 describe('single form per vendor rate plan', () => {
   it('validates every plan before writing and submits both confirmed venues with their own rates in one batch', async () => {
     const test = await setup();
+    expect(screen.getAllByRole('heading', { name: /Are transfers included/ })).toHaveLength(1);
+    expect(within(screen.getByRole('group', { name: 'Valid on' })).getByRole('button', { name: 'MON' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('Create rate plan')).toBeNull();
     expect(screen.queryByText('Save rate and schedule')).toBeNull();
     expect(screen.getByText(basics.address)).toBeVisible();

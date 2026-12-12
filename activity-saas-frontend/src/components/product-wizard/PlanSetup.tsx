@@ -14,11 +14,11 @@ type PlanFields = {
   validation: ReturnType<typeof useInlineValidation>;
 };
 
-export function Choices({ label, options, value, onChange }: {
-  label: string; options: string[]; value: string; onChange: (choice: string) => void;
+export function Choices({ label, heading, options, value, onChange }: {
+  label: string; heading?: string; options: string[]; value: string; onChange: (choice: string) => void;
 }) {
   return <div className="plan-choices" role="group" aria-label={label}>
-    {label === 'Transfers included' ? <h4>1 · Are transfers included? *</h4> : <strong>{label}</strong>}
+    {heading ? <h4>{heading}</h4> : <strong>{label}</strong>}
     <div className="product-tags">{options.map(option =>
       <button key={option} type="button" className={'product-tag ' + (value === option ? 'selected' : '')}
         aria-pressed={value === option} onClick={() => { if (value !== option) onChange(option); }}>{option}</button>
@@ -55,8 +55,7 @@ export function PlanSetup({ form, setForm, validation, revisionForm }: PlanField
         </div>
       </Field>
     </div>
-    <h4>1 · Are transfers included? *</h4>
-    <Choices label="Transfers included" options={['Yes', 'No']} value={form.pickupIncluded ? 'Yes' : 'No'}
+    <Choices label="Transfers included" heading="1 · Are transfers included? *" options={['Yes', 'No']} value={form.pickupIncluded ? 'Yes' : 'No'}
       onChange={choice => setForm(old => ({ ...old, pickupIncluded: choice === 'Yes', pickupType: old.pickupType || 'Shared' }))} />
     {form.pickupIncluded ? <div className="plan-inset">
       <strong>Pickup &amp; transfer</strong>
