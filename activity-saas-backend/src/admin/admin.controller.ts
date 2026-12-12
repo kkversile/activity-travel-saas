@@ -396,6 +396,9 @@ export class AdminController {
   @Get("vendors") @Permissions("vendor.profile.view") vendors() {
     return this.service.vendors();
   }
+  @Get("products/filter-options") @Permissions("product.view") productFilterOptions() {
+    return this.service.productFilterOptions();
+  }
   @Get("products") @Permissions("product.view") products(
     @Query() query: AdminProductListQueryDto,
   ) {
