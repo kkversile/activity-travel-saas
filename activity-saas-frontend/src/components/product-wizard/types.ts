@@ -47,7 +47,7 @@ export type RevisionForm = {
   labels: string;
   hasDifferentialVisitorPricing: boolean;
   durationValue: string;
-  durationUnit: 'HOURS' | 'DAYS' | 'FLEXIBLE' | '';
+  durationUnit: 'MINUTES' | 'HOURS' | 'DAYS' | 'FLEXIBLE' | '';
   guideIncluded: 'WITH_GUIDE' | 'WITHOUT_GUIDE' | '';
   guideLanguages: string;
   included: string;

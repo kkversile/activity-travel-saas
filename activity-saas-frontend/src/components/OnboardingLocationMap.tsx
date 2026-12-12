@@ -80,7 +80,7 @@ type LocationMapProps = {
 
 export function OnboardingLocationMap({
   latitude, longitude, address, city, state, country, autoGeocodeAddress = false,
-  interactive = true, searchOnType = true, searchLabel = 'Search location', showDefaultMarker = true,
+  interactive = true, searchOnType = true, searchLabel = 'Search location', showDefaultMarker = false,
   collapsibleMap = false,
   onChange, onSelectAddress, onUsePublishedAddress, onConfirmCandidate, onUseAsMeetingPoint, onReverseGeocode, searchId = 'onboarding-location-search', mapLabel = 'Business location map',
 }: LocationMapProps) {

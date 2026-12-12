@@ -9,6 +9,7 @@ import { api, type Product, type ProductReadiness, type ProductRevision } from '
 import { ConfirmDialog, ErrorBox, Loading } from '../Ui';
 import ActivityPricesAvailability from './ActivityPricesAvailability';
 import BasicInfoStep from './BasicInfoStep';
+import { productEntryErrors } from './productEntryErrors';
 import ExperienceStep from './ExperienceStep';
 import PhotosStep from './PhotosStep';
 import OptionsStep, { type OptionSaveHandlers } from './OptionsStep';
@@ -95,6 +96,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const [contentSettings, setContentSettings] = useState<ActivityContentSettings>({ terms: [], howToRedeem: [], bookingQuestions: [] });
   const splitContentList = singleProduct ? splitListingLines : splitList;
   const [agreement, setAgreement] = useState<VendorAgreement | null>(null);
+  const [durationErrors, setDurationErrors] = useState<FieldErrors>({});
   const [readyForQc, setReadyForQc] = useState(false);
   const [savedRevisionTick, setSavedRevisionTick] = useState(0);
   const unifiedInitialStep = singleProduct ? vendorStepForField(initialStep) : initialStep;
@@ -237,6 +239,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const locked = viewOnly || Boolean(revision && revision.status !== 'DRAFT'); const adminEdit = (revision?.sourcePayload as any)?.adminEdit as { editedByAdmin?: boolean; lastEditedByName?: string; lastEditedAt?: string } | undefined; const publishDirectly = adminContext && (revision?.sourcePayload as any)?.admin?.approvalMode === 'PUBLISH_DIRECTLY';
   const onError = useCallback((message: string) => { setError(`Not saved — ${errorMessage(message)}`); setNotice(''); }, []);
   const onRevisionChange = <K extends keyof RevisionForm>(key: K, value: RevisionForm[K]) => {
+    if (key === 'durationValue' || key === 'durationUnit') setDurationErrors({});
     setForm(old => ({ ...old, [key]: value, ...((key === 'lat' || key === 'lon' || key === 'cityName') && old[key] !== value ? { meetingPinConfirmed: false } : {}) }));
     setDirty(true);
     setNotice('');
@@ -289,7 +292,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         setError(''); setNotice('');
         return false;
       }
-      setBusy(true); setError(''); setNotice('');
+      setBusy(true); setError(''); setNotice(''); setDurationErrors({});
       try {
         if (!snapshot.product) {
           const payload = revisionPayload(draftForm);
@@ -321,6 +324,14 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         if (!pricingBusyRef.current) { setDirty(false); setNotice('Draft saved successfully.'); }
         return true;
       } catch (e) {
+        const errors = productEntryErrors(e);
+        if (!singleProduct && (errors.durationValue || errors.durationUnit)) {
+          setActiveStep(1);
+          setDurationErrors(errors);
+          const field = errors.durationValue ? 'Duration value' : 'Duration unit';
+          window.requestAnimationFrame(() => dialogRef.current?.querySelector<HTMLElement>('[aria-label="' + field + '"]')?.focus());
+          return false;
+        }
         setError(`Not saved — ${errorMessage(e)}`);
         return false;
       } finally {
@@ -400,7 +411,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       const message = validation.error(key);
       return message ? [[key, message]] : [];
     }))
-    : undefined;
+    : durationErrors;
   function validateSection(step: WizardStep) {
     setError('');
     setNotice('');
