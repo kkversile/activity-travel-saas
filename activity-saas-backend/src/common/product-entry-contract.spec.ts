@@ -1,4 +1,4 @@
-import { destinationIssue, durationReadiness, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from './product-entry-contract';
+import { DEFAULT_PRODUCT_DESTINATIONS, destinationIssue, durationReadiness, matchActivityPinDestination, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from './product-entry-contract';
 import { normalizeImportChoices } from './product-import-contract';
 
 describe('shared product entry contract',()=>{
@@ -9,6 +9,19 @@ describe('shared product entry contract',()=>{
     expect(resolveProductDestination({country:'UAE',state:'Dubai',city:'Dubai'})).toEqual({country:'United Arab Emirates',state:'Dubai',city:'Dubai'});
     expect(resolveProductDestination({country:'India',state:'Goa',city:'Munnar'})).toBeNull();
     expect(destinationIssue({country:'India',state:'Goa',city:'Munnar'})?.field).toBe('city');
+  });
+  it('matches a saved activity address or its explicit venue locality against the configured destinations', () => {
+    const destinations = DEFAULT_PRODUCT_DESTINATIONS;
+    expect(matchActivityPinDestination('Museum Road, Munnar, Kerala 685565, India', destinations))
+      .toEqual({ country: 'India', state: 'Kerala', city: 'Munnar' });
+    expect(matchActivityPinDestination('Ellakkal, Devikulam, Idukki, Kerala, 685566, India', destinations, {
+      name: 'Ripple Adventures - Zipline In Munnar',
+    })).toEqual({ country: 'India', state: 'Kerala', city: 'Munnar' });
+    expect(matchActivityPinDestination('Cromwell Gardens, Greater London, England, United Kingdom', destinations))
+      .toEqual({ country: 'United Kingdom', state: 'England', city: 'London' });
+    expect(matchActivityPinDestination('Chicalim, Goa, 403711, India', destinations, { name: 'Goa Kayaking' })).toBeNull();
+    expect(matchActivityPinDestination('Kochi, Munnar, Kerala, India', destinations)).toBeNull();
+    expect(matchActivityPinDestination('Goa, India', destinations, { name: 'Zipline in Munnar' })).toBeNull();
   });
   it('permits incomplete drafts and accepts administrator-added destinations',()=>{
     expect(destinationIssue({country:'India',state:'',city:''})).toBeNull();

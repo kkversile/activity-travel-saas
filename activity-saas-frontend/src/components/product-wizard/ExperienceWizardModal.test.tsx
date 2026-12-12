@@ -25,6 +25,34 @@ it('shows one Basics heading and the draft guidance in the five-step editor', as
   expect(step.getByRole('heading', { name: 'Basics' })).toBeInTheDocument();
   expect(step.getByText('Set the title, category and location.')).toBeInTheDocument();
   expect(step.getByText('Your first save creates a working draft.')).toBeInTheDocument();
+  expect(step.getByRole('group', { name: 'Languages your staff or guide speak' })).toBeInTheDocument();
+  expect(step.queryByRole('button', { name: /^(With|Without) guide$/ })).not.toBeInTheDocument();
+});
+
+it.each(['WITH_GUIDE', 'WITHOUT_GUIDE'])('edits staff languages without changing an existing %s setting', async guideIncluded => {
+  const draft = {
+    ...revision('language-draft', 'DRAFT'), productName: 'Museum visit',
+    type: 'ACTIVITY', subType: 'ATTRACTION', guideIncluded, guideLanguages: ['English', 'Hindi'],
+  } as ProductRevision;
+  const product: Product = { id: 'museum', tenantId: 'vendor', productCode: 'MUSEUM', status: 'DRAFT', revisions: [draft], variants: [] };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/products/museum') return product as never;
+    if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    return {} as never;
+  });
+  render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+
+  const languages = within(await screen.findByRole('group', { name: 'Languages your staff or guide speak' }));
+  expect(screen.queryByRole('button', { name: /^(With|Without) guide$/ })).not.toBeInTheDocument();
+  expect(languages.getByRole('button', { name: 'English', pressed: true })).toBeEnabled();
+  fireEvent.click(languages.getByRole('button', { name: 'Hindi', pressed: true }));
+  fireEvent.click(languages.getByText('More languages'));
+  fireEvent.click(languages.getByRole('button', { name: 'French', pressed: false }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  const patch = request.mock.calls.find(([path]) => path === '/product-revisions/language-draft');
+  expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ guideIncluded, guideLanguages: ['English', 'French'] });
 });
 
 it.each([
@@ -81,7 +109,7 @@ describe('activity location', () => {
       if (path === '/vendor/profile') return { operatingCity: 'Kochi', operatingRegion: 'Kerala', address: 'Vendor Office, Kochi' } as never;
       if (path.endsWith('/activity-categories')) return [{ id: 'attractions', code: 'ATTRACTIONS_LANDMARKS', name: 'Attractions & landmarks', subcategories: [] }] as never;
       if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
-      if (path === '/product-entry/reference') return { destinations: [] } as never;
+      if (path === '/product-entry/reference') return { destinations: [{ country: 'India', state: 'Kerala', city: 'Munnar' }] } as never;
       if (path.startsWith('/vendor/locations/search?')) return [{ id: 'museum', name: 'Munnar Museum', address, lat: 10.0896, lon: 77.0647 }] as never;
       if (path === '/products/drafts' || path === '/products/location-product') return product as never;
       if (path.endsWith('/booking-questions')) return [] as never;
@@ -90,13 +118,11 @@ describe('activity location', () => {
     render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
     await screen.findByRole('option', { name: 'Attractions & landmarks' });
-    expect(screen.getByRole('textbox', { name: /^Activity address/ })).toHaveValue('');
-    expect(screen.getByRole('combobox', { name: 'Country *' })).toHaveValue('');
-    expect(screen.getByRole('combobox', { name: 'State / region *' })).toHaveValue('');
-    expect(screen.getByRole('combobox', { name: 'Destination city *' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: /^Location$/ })).toHaveValue('');
+    expect(screen.queryByRole('combobox', { name: 'Country *' })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Product title/), { target: { value: draft.productName } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Category *' }), { target: { value: 'ATTRACTIONS_LANDMARKS' } });
-    const search = screen.getByLabelText('Search activity address');
+    const search = screen.getByLabelText('Location');
     fireEvent.change(search, { target: { value: 'Munnar Museum' } });
     expect(request.mock.calls.some(([path]) => path.startsWith('/vendor/locations/search?'))).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
@@ -104,14 +130,18 @@ describe('activity location', () => {
 
     expect(request).toHaveBeenCalledWith('/vendor/locations/search?q=Munnar%20Museum&provider=openstreetmap');
     expect(request.mock.calls.some(([path]) => path === '/activity-ai/location-candidate')).toBe(false);
-    expect(screen.getByRole('textbox', { name: /^Activity address/ })).toHaveValue(address);
+    expect(screen.getByRole('textbox', { name: /^Location$/ })).toHaveValue(address);
+    expect(screen.queryByRole('combobox', { name: 'Country *' })).not.toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(10.0896);
     expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(77.0647);
     fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     const create = request.mock.calls.find(([path]) => path === '/products/drafts');
-    expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({ address, lat: 10.0896, lon: 77.0647 });
-    expect(screen.getByRole('textbox', { name: /^Activity address/ })).toHaveValue(address);
+    const payload = JSON.parse(String(create?.[1]?.body));
+    expect(payload).toMatchObject({ address, lat: 10.0896, lon: 77.0647, countryName: 'India', stateName: 'Kerala', cityName: 'Munnar' });
+    expect(payload).not.toHaveProperty('guideIncluded');
+    expect(payload.sourcePayload.prototype).not.toHaveProperty('guideIncluded');
+    expect(screen.getByRole('textbox', { name: /^Location$/ })).toHaveValue(address);
   });
 
   it.each([
@@ -127,7 +157,7 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText('Search activity address'), { target: { value: query } });
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: query } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
 
     expect(await screen.findByText(/No matching locations found/)).toBeInTheDocument();
@@ -148,7 +178,7 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText('Search activity address'), { target: { value: 'Bolgatty Palace & Island Resort, Kochi' } });
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Bolgatty Palace & Island Resort, Kochi' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await adjustLocationResult(/Bolghatty Palace & Island Resort/));
 
@@ -178,7 +208,7 @@ describe('activity location', () => {
     render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
     const search = screen.getByRole('button', { name: 'Search' });
-    fireEvent.change(screen.getByLabelText('Search activity address'), { target: { value: query } });
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: query } });
     fireEvent.click(search);
     const preview = within(await screen.findByRole('region', { name: 'Suggested activity pin' }));
     expect(preview.getByRole('link', { name: /Mapcarta/ })).toHaveAttribute('href', source.url);
@@ -190,12 +220,9 @@ describe('activity location', () => {
       ['/activity-ai/location-candidate', { method: 'POST', body: JSON.stringify({ query }) }],
     ]);
 
-    const latitude = screen.getByRole('spinbutton', { name: 'Latitude' });
-    const longitude = screen.getByRole('spinbutton', { name: 'Longitude' });
-    const addressField = screen.getByRole('textbox', { name: /^Activity address/ });
-    expect(latitude).toHaveValue(null);
-    expect(longitude).toHaveValue(null);
-    expect(addressField).toHaveValue('');
+    const addressField = screen.getByRole('textbox', { name: /^Location$/ });
+    expect(screen.queryByRole('spinbutton', { name: 'Latitude' })).not.toBeInTheDocument();
+    expect(addressField).toHaveValue(query);
     expect(fetchAddress).not.toHaveBeenCalled();
 
     const map = screen.getByLabelText('Activity location map');
@@ -203,17 +230,19 @@ describe('activity location', () => {
     expect(map).not.toBeVisible();
     fireEvent.click(toggle);
     expect(map).toBeVisible();
+    expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(null);
+    expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(null);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
     expect(map).not.toBeVisible();
 
     fireEvent.click(preview.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('region', { name: 'Suggested activity pin' })).not.toBeInTheDocument();
-    expect(latitude).toHaveValue(null);
+    expect(screen.queryByRole('spinbutton', { name: 'Latitude' })).not.toBeInTheDocument();
     fireEvent.click(search);
     fireEvent.click(within(await screen.findByRole('region', { name: 'Suggested activity pin' })).getByRole('button', { name: 'Adjust pin' }));
-    expect(latitude).toHaveValue(candidate.lat);
-    expect(longitude).toHaveValue(candidate.lon);
+    expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(candidate.lat);
+    expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(candidate.lon);
     await waitFor(() => expect(addressField).toHaveValue(address), { timeout: 3000 });
     expect(fetchAddress).toHaveBeenCalledWith(expect.stringContaining('lat=9.98514&lon=76.26759'), expect.anything());
     expect(request).toHaveBeenCalledWith('/vendor/locations/saved', { method: 'POST',
@@ -228,19 +257,20 @@ describe('activity location', () => {
       if (path.startsWith('/vendor/locations/saved?')) return [saved] as never;
       if (path.endsWith('/activity-categories')) return [] as never;
       if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
-      if (path === '/product-entry/reference') return { destinations: [] } as never;
+      if (path === '/product-entry/reference') return { destinations: [{ country: 'India', state: 'Kerala', city: 'Munnar' }] } as never;
       return {} as never;
     });
     const fetchAddress = vi.spyOn(globalThis, 'fetch');
     render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText('Search activity address'), { target: { value: saved.name } });
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: saved.name } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await adjustLocationResult(/Ripple Adventures/));
     expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(saved.lat);
     expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(saved.lon);
-    expect(screen.getByRole('textbox', { name: /^Activity address/ })).toHaveValue(saved.address);
+    expect(screen.getByRole('textbox', { name: /^Location$/ })).toHaveValue(saved.address);
     expect(screen.queryByText('Looking up the address…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Destination city *' })).not.toBeInTheDocument();
     expect(fetchAddress).not.toHaveBeenCalled();
     expect(request.mock.calls.filter(([path]) => path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate'))
       .toEqual([['/vendor/locations/saved?q=Ripple%20Adventures%20Zipline%20In%20Munnar']]);
@@ -249,13 +279,17 @@ describe('activity location', () => {
   it('selects, confirms and saves the exact Ripple Adventures result in one click', async () => {
     const venue = { id: 'ripple', name: 'Ripple Adventures - Zipline In Munnar',
       address: 'Ellakkal, Devikulam, Idukki, Kerala, 685566, India', lat: 9.9797944, lon: 77.06135 };
+    const searchName = 'Ripple Adventures - Munnar Zipline Experience';
     const draft = { ...revision('ripple-draft', 'DRAFT'), productName: 'Munnar Activity', type: 'ACTIVITY',
       subType: 'ATTRACTION', meetingModel: 'FIXED_MEETING_POINT', sourcePayload: { editorVersion: 2, singleProductSpec: true } } as ProductRevision;
     const product: Product = { id: 'ripple-product', tenantId: 'vendor', productCode: 'PRD-RIPPLE',
       currency: 'INR', status: 'DRAFT', revisions: [draft], variants: [] };
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {
       if (path === '/products/ripple-product') return product as never;
-      if (path.startsWith('/vendor/locations/saved?')) return [venue] as never;
+      if (path === '/activity-ai/location-candidate') return { candidate: { ...venue,
+        source: { title: 'Ripple Adventures', url: 'https://example.org/ripple' },
+      }, lead: null } as never;
+      if (path.startsWith('/vendor/locations/saved?') || path.startsWith('/vendor/locations/search?')) return [] as never;
       if (path.endsWith('/activity-categories') || path.endsWith('/booking-questions')) return [] as never;
       if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
       if (path === '/product-entry/reference') return { destinations: [] } as never;
@@ -263,15 +297,18 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: venue.name } });
+    fireEvent.change(await screen.findByLabelText('Location'), { target: { value: searchName } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    const venueCard = within(await screen.findByRole('region', { name: venue.name }));
+    const venueCard = within(await screen.findByRole('region', { name: 'Suggested activity pin' }));
     fireEvent.click(venueCard.getByRole('button', { name: 'Use as meeting point' }));
 
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Meeting point confirmed' })).toBeDisabled();
     const saved = request.mock.calls.filter(([path]) => path === '/product-revisions/ripple-draft');
     expect(saved).toHaveLength(1);
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/locations/saved', {
+      method: 'POST', body: JSON.stringify({ name: venue.name, address: venue.address, lat: venue.lat, lon: venue.lon, searchName }),
+    }));
     expect(JSON.parse(String(saved[0][1]?.body))).toMatchObject({
       address: venue.address, lat: venue.lat, lon: venue.lon, sourcePayload: { meetingPinConfirmed: true },
     });
@@ -281,6 +318,7 @@ describe('activity location', () => {
     const venue = { id: 'charminar', name: 'Charminar', address: 'Hyderabad, Telangana, India', lat: 17.3616, lon: 78.4747,
       source: 'OpenStreetMap', publicEntrance: { label: 'Main public entrance', lat: 17.3618, lon: 78.47475,
         source: 'OpenStreetMap', url: 'https://www.openstreetmap.org/node/5554308056' } };
+    const searchName = 'Charminar - Historic Monument';
     const draft = { ...revision('meeting-pin-draft', 'DRAFT'), productName: 'Charminar tour',
       type: 'ACTIVITY', subType: 'ATTRACTION' } as ProductRevision;
     const product: Product = { id: 'meeting-pin-product', tenantId: 'vendor', productCode: 'PRD-PIN',
@@ -295,7 +333,7 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(await screen.findByLabelText('Search activity address'), { target: { value: venue.name } });
+    fireEvent.change(await screen.findByLabelText('Location'), { target: { value: searchName } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     const result = within(await screen.findByRole('region', { name: 'Charminar' }));
     expect(result.getByText('Verified public entrance available')).toBeInTheDocument();
@@ -313,10 +351,14 @@ describe('activity location', () => {
     fireEvent.click(map, { clientX: 36, clientY: 28 });
     expect(latitude).not.toHaveValue(venue.publicEntrance.lat);
     expect(request.mock.calls.some(([path]) => path === '/product-revisions/meeting-pin-draft')).toBe(false);
+    expect(request.mock.calls.some(([path]) => path === '/vendor/locations/saved')).toBe(false);
     const location = within(screen.getByRole('region', { name: 'Activity location' }));
     fireEvent.click(location.getByRole('button', { name: 'Use as meeting point' }));
     expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Meeting point confirmed' })).toBeDisabled();
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/locations/saved', {
+      method: 'POST', body: JSON.stringify({ name: venue.name, address: venue.address, lat: Number(latitude.value), lon: Number(longitude.value), searchName }),
+    }));
     const saved = request.mock.calls.find(([path]) => path === '/product-revisions/meeting-pin-draft');
     expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({
       address: venue.address, lat: Number(latitude.value), lon: Number(longitude.value), sourcePayload: { meetingPinConfirmed: true },
@@ -347,9 +389,8 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    const searchInput = await screen.findByLabelText('Search activity address');
-    const addressInput = screen.getByRole('textbox', { name: /^Activity address/ });
-    await waitFor(() => expect(addressInput).toHaveValue(address));
+    const searchInput = await screen.findByLabelText('Location');
+    await waitFor(() => expect(searchInput).toHaveValue(address));
     fireEvent.change(searchInput, { target: { value: name } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('/activity-ai/location-candidate', expect.anything()));
@@ -365,17 +406,19 @@ describe('activity location', () => {
     expect(url.origin + url.pathname).toBe('https://www.google.com/maps/search/');
     expect(url.searchParams.get('query')).toBe(`${name}, ${venueAddress}`);
     expect(screen.queryByRole('button', { name: 'Confirm pin' })).not.toBeInTheDocument();
-    expect(addressInput).toHaveValue(address);
+    expect(searchInput).toHaveValue(name);
+    fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
     expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(draft.lat);
     expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(draft.lon);
 
     fireEvent.click(listing.getByRole('button', { name: 'Use address' }));
-    expect(addressInput).toHaveValue(venueAddress);
+    expect(searchInput).toHaveValue(venueAddress);
+    expect(screen.getByRole('combobox', { name: 'Destination city *' })).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(null);
     expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(null);
     expect(listing.getByText(/Address filled/)).toBeInTheDocument();
     expect(listing.getByRole('link', { name: 'Find on Google Maps' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Show map' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: 'Hide map' })).toHaveAttribute('aria-expanded', 'true');
 
     fireEvent.change(searchInput, { target: { value: 'A different venue' } });
     expect(screen.queryByRole('region', { name: 'Matching venue' })).not.toBeInTheDocument();
@@ -400,7 +443,7 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText('Search activity address'), { target: { value: name } });
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: name } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     const first = within(await screen.findByRole('region', { name: 'Pin 1' }));
     const second = within(screen.getByRole('region', { name: 'Pin 2' }));
@@ -439,6 +482,7 @@ describe('activity location', () => {
       })));
       render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
+      fireEvent.click(await screen.findByRole('button', { name: 'Show map' }));
       const latitude = await screen.findByRole('spinbutton', { name: 'Latitude' });
       const longitude = screen.getByRole('spinbutton', { name: 'Longitude' });
       const lat = '10.093263970038095';
@@ -455,7 +499,7 @@ describe('activity location', () => {
       expect(latitude).toHaveValue(Number(lat));
       expect(longitude).toHaveValue(Number(lon));
 
-      const field = screen.getByRole('textbox', { name: /^Activity address/ });
+      const field = screen.getByRole('textbox', { name: /^Location$/ });
       await waitFor(() => expect(field).toHaveValue(address), { timeout: 3000 });
       expect(fetchAddress).toHaveBeenCalledTimes(1);
       expect(fetchAddress).toHaveBeenCalledWith(
@@ -483,9 +527,11 @@ describe('activity location', () => {
     });
     render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
 
-    const activityAddress = await screen.findByRole('textbox', { name: /^Activity address/ });
+    const activityAddress = await screen.findByRole('textbox', { name: /^Location$/ });
     expect(activityAddress).toHaveValue(address);
     fireEvent.change(activityAddress, { target: { value: 'New museum entrance' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Use entered address' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
     expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(null);
     expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(null);
     fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);

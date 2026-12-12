@@ -1,5 +1,5 @@
 import type { Map as LeafletMap, Marker } from 'leaflet';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '../api';
 import type { PublishedLocationCandidate, PublishedLocationLead } from '../../../activity-saas-backend/src/activity-ai/activity-ai-location';
 import { activityLocationParts, matchesActivityLocality, matchesActivityVenue } from '../../../activity-saas-backend/src/common/activity-location-matching';
@@ -32,7 +32,8 @@ type PublishedLocationResult = {
   choices?: PublishedLocationCandidate[];
 };
 
-export type ActivityLocationSelection = { name: string; lat: number; lon: number; address?: string; saved?: boolean };
+export type ActivityLocationVenue = { name: string; locality?: string; searchName?: string; saved?: boolean };
+export type ActivityLocationSelection = ActivityLocationVenue & { lat: number; lon: number; address?: string };
 type PublicEntrance = { label: string; lat: number; lon: number; source: string; url: string };
 type SearchResult = ActivityLocationSelection & {
   id: string;
@@ -70,7 +71,9 @@ type LocationMapProps = {
   collapsibleMap?: boolean;
   onChange: (latitude: string, longitude: string) => void;
   onSelectAddress?: (address: string) => void;
-  onUsePublishedAddress?: (address: string) => void;
+  onUsePublishedAddress?: (address: string, venue: ActivityLocationVenue) => void;
+  onUseEnteredAddress?: (address: string) => void;
+  mapControls?: ReactNode;
   onConfirmCandidate?: (selection: ActivityLocationSelection) => void;
   onUseAsMeetingPoint?: (selection: ActivityLocationSelection) => void;
   onReverseGeocode?: (details: ReverseGeocodeDetails) => void;
@@ -82,7 +85,7 @@ export function OnboardingLocationMap({
   latitude, longitude, address, city, state, country, autoGeocodeAddress = false,
   interactive = true, searchOnType = true, searchLabel = 'Search location', showDefaultMarker = false,
   collapsibleMap = false,
-  onChange, onSelectAddress, onUsePublishedAddress, onConfirmCandidate, onUseAsMeetingPoint, onReverseGeocode, searchId = 'onboarding-location-search', mapLabel = 'Business location map',
+  onChange, onSelectAddress, onUsePublishedAddress, onUseEnteredAddress, mapControls, onConfirmCandidate, onUseAsMeetingPoint, onReverseGeocode, searchId = 'onboarding-location-search', mapLabel = 'Business location map',
 }: LocationMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap>(null);
@@ -90,7 +93,9 @@ export function OnboardingLocationMap({
   const onChangeRef = useRef(onChange);
   const onReverseGeocodeRef = useRef(onReverseGeocode);
   const confirmCandidateRef = useRef<(pin: PublishedLocationCandidate) => void>(() => {});
-  const [query, setQuery] = useState('');
+  const unifiedLocation = Boolean(onUseEnteredAddress);
+  const [query, setQuery] = useState(() => unifiedLocation ? address ?? '' : '');
+  useEffect(() => { if (unifiedLocation) setQuery(address ?? ''); }, [address, unifiedLocation]);
   const [mapExpanded, setMapExpanded] = useState(false);
   const mapVisible = !collapsibleMap || mapExpanded;
   const mapId = `${searchId}-map`;
@@ -348,7 +353,7 @@ export function OnboardingLocationMap({
 
   function confirmCandidate(pin: PublishedLocationCandidate) {
     if (!onConfirmCandidate) return;
-    onConfirmCandidate(pin);
+    onConfirmCandidate({ ...pin, searchName: query.trim() });
     setSuggestion(null);
     if (onUseAsMeetingPoint) setMapExpanded(true);
   }
@@ -356,10 +361,11 @@ export function OnboardingLocationMap({
   function selectResult(result: SearchResult, saveMeetingPoint = false) {
     ++searchSequence.current;
     if (canResearch && onConfirmCandidate) {
-      setSelectedVenue(result.publicEntrance ? result : null);
-      if (saveMeetingPoint && onUseAsMeetingPoint) onUseAsMeetingPoint(result);
+      const selection = { ...result, searchName: query.trim() };
+      setSelectedVenue(result.publicEntrance ? selection : null);
+      if (saveMeetingPoint && onUseAsMeetingPoint) onUseAsMeetingPoint(selection);
       else {
-        onConfirmCandidate(result.saved ? result : { ...result, lat: Number(result.lat.toFixed(6)), lon: Number(result.lon.toFixed(6)) });
+        onConfirmCandidate(result.saved ? selection : { ...selection, lat: Number(result.lat.toFixed(6)), lon: Number(result.lon.toFixed(6)) });
         if (onUseAsMeetingPoint) setMapExpanded(true);
       }
     } else {
@@ -386,11 +392,11 @@ export function OnboardingLocationMap({
   }
 
   return <div className="onboarding-location-widget">
-    {(interactive || searchOnType) && <form className="location-search" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void searchLocation(); }}>
+    {(interactive || searchOnType || unifiedLocation) && <form className="location-search" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void searchLocation(); }}>
       <label htmlFor={searchId}>{searchLabel}</label>
       <div className="location-search-row">
-        <input id={searchId} value={query} onChange={event => changeQuery(event.target.value)} placeholder={searchOnType ? "Type a city, address or landmark" : "Full address or venue name"} autoComplete="off" aria-autocomplete={searchOnType ? 'list' : undefined} aria-controls={results.length ? `${searchId}-results` : undefined} disabled={!interactive} />
-        {!searchOnType && <button className="btn location-search-button" type="submit" disabled={searching}>
+        <input id={searchId} value={query} onChange={event => changeQuery(event.target.value)} placeholder={searchOnType ? "Type a city, address or landmark" : "Search for an activity or enter its address"} autoComplete="off" aria-autocomplete={searchOnType ? 'list' : undefined} aria-controls={results.length ? `${searchId}-results` : undefined} disabled={!interactive} />
+        {!searchOnType && interactive && <button className="btn location-search-button" type="submit" disabled={searching}>
           {searching && <span className="location-search-spinner" aria-hidden="true" />}
           {searching ? 'Searching…' : 'Search'}
         </button>}
@@ -398,6 +404,12 @@ export function OnboardingLocationMap({
       </div>
       {!searchOnType && <span className="sr-only" role="status">{searching ? 'Searching for a location.' : ''}</span>}
       {searchError && <small className="field-error" role="alert">{searchError}</small>}
+      {onUseEnteredAddress && interactive && !searching && !results.length && !suggestion && query.trim() !== (address ?? '').trim() &&
+        <div className="activity-location-map-actions">
+          <button className="btn small" type="button" onClick={() => onUseEnteredAddress(query.trim())}>
+            {query.trim() ? 'Use entered address' : 'Clear location'}
+          </button>
+        </div>}
       {interactive && results.length > 0 && (onUseAsMeetingPoint
         ? <div id={`${searchId}-results`} className="activity-meeting-search-results" role="group" aria-label="Location search results">
           {results.map(result => <section key={result.id} className="activity-location-candidate" aria-label={result.name}>
@@ -442,7 +454,7 @@ export function OnboardingLocationMap({
         <a href={pin.source.url} target="_blank" rel="noreferrer">Source: {pin.source.title}</a>
         <div>
           {onUseAsMeetingPoint && <button className="btn primary small" type="button" onClick={() => {
-            onUseAsMeetingPoint(pin);
+            onUseAsMeetingPoint({ ...pin, searchName: query.trim() });
             setSuggestion(null);
           }}>Use as meeting point</button>}
           <button className={onUseAsMeetingPoint ? 'btn small' : 'btn primary small'} type="button" onClick={() => confirmCandidate(pin)}>
@@ -459,7 +471,7 @@ export function OnboardingLocationMap({
         ? 'Address filled. Set the pin on the map or enter coordinates.'
         : 'This listing has an address only.'}</small>
       {onUsePublishedAddress && !leadAddressFilled && <div>
-        <button className="btn primary small" type="button" onClick={() => onUsePublishedAddress(lead.address)}>Use address</button>
+        <button className="btn primary small" type="button" onClick={() => onUsePublishedAddress(lead.address, { name: lead.name, searchName: query.trim() })}>Use address</button>
       </div>}
       <a href={lead.source.url} target="_blank" rel="noreferrer">Source: {lead.source.title}</a>
       <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lead.name}, ${lead.address}`)}`}
@@ -474,5 +486,6 @@ export function OnboardingLocationMap({
     </div>}
     <div id={collapsibleMap ? mapId : undefined} className="onboarding-location-map"
       ref={containerRef} aria-label={mapLabel} hidden={!mapVisible} />
+    {mapVisible && mapControls}
   </div>;
 }

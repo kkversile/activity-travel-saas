@@ -195,9 +195,68 @@
 .voya-rewrite-suggestion { white-space: pre-wrap; }
 .voya-rewrite-sources { margin-block: .25rem .5rem; padding-inline-start: 1.25rem; overflow-wrap:anywhere; }
 .voya-rewrite-sources a { text-decoration:underline; }
+.vendor-editor-v2 .vendor-listing-details, .vendor-advanced-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+}
+.vendor-editor-v2 .vendor-listing-details > .experience-step-stack { min-width: 0; }
+.vendor-editor-v2 .vendor-listing-details > .experience-step-stack > .experience-step-card {
+  border: 0;
+  padding: 0;
+}
+.vendor-listing-field { min-width: 0; }
+.vendor-listing-field > label, .listing-choice-group > legend { font-weight: 600; font-size: .95rem; }
+.vendor-details-v2 .vendor-listing-field > :is(input, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 1rem;
+  line-height: 1.5;
+  padding: 9px 11px;
+}
+.vendor-details-v2 .vendor-listing-field > textarea {
+  field-sizing: content;
+  min-height: calc(3lh + 20px);
+  resize: vertical;
+}
+.vendor-details-v2 .vendor-listing-field > textarea[rows="4"] { min-height: calc(4lh + 20px); }
+.vendor-details-v2 .vendor-listing-field > textarea[rows="5"] { min-height: calc(5lh + 20px); }
+.vendor-field-tools, .listing-choice-group .experience-chip-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .65rem;
+}
+.vendor-field-tools .voya-listing-rewrite { display: contents; }
+.vendor-field-tools .voya-listing-rewrite-controls { margin-inline-start: auto; }
+.vendor-field-tools .voya-listing-rewrite-controls :is(select, button) {
+  font-size: .85rem;
+  min-height: 2rem;
+  padding-block: .25rem;
+}
+.vendor-field-tools .voya-listing-rewrite > :is(.experience-subcard, small) {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vendor-listing-advanced { margin: 0; border-top: 1px solid var(--voya-border); padding-top: 1rem; }
+.vendor-listing-advanced > summary { line-height: 1.5; }
+.vendor-advanced-fields { padding-top: .5rem; }
+.vendor-advanced-fields > * { min-width: 0; }
+.listing-choice-group { border: 0; min-width: 0; padding: 0; margin: 0; }
+.listing-choice-group > legend { padding: 0 0 .4rem; }
+.vendor-listing-details .vendor-advanced-fields .listing-choice-group.experience-itinerary-toggle {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .vendor-advanced-fields .experience-form-grid:is(.two, .three) { grid-template-columns: minmax(0, 1fr); }
+  .vendor-field-tools .voya-listing-rewrite-controls { margin-inline-start: 0; }
+}
 .vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
 .vendor-calendar-skip p { margin: .25rem 0 0; color: var(--muted); }
-.vendor-subcategories { border: 0; padding: 0; margin: 0; }
+.vendor-subcategories, .vendor-languages { border: 0; padding: 0; margin: 0; min-width: 0; }
 
 .voya-experience-ux .vendor-editor-v2 :is(input, select, textarea, button)[aria-invalid="true"],
 .vendor-editor-v2 [data-invalid-field="true"] :is(.product-tags, .inline-fields > input) {
@@ -219,10 +278,13 @@
   letter-spacing: -.015em;
 }
 
-@media (max-width: 760px) {
-  .product-location-layout.activity-location-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.activity-location-layout {
+  display: grid;
+  gap: 10px;
+}
+
+.activity-pin-coordinates {
+  margin-top: 10px;
 }
 
 .activity-location-candidate {
