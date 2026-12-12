@@ -140,6 +140,20 @@ describe('Details & photos', () => {
     });
   });
 
+  it('does not regenerate an older draft’s booking questions when saving stops', async () => {
+    const legacy = 'Lead name, Mobile, Pickup hotel';
+    const request = await openDetails({ travellerDetails: legacy, sourcePayload: { prototype: { travellerDetails: legacy } } });
+    fireEvent.click(screen.getByText(/^Advanced ·/));
+    fireEvent.change(screen.getByLabelText(/^Itinerary stops/), { target: { value: 'Gallery | 30 min\nGarden | 15 min' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+    await screen.findByText('Draft saved successfully.');
+    const patch = request.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    const saved = JSON.parse(String(patch?.[1]?.body));
+    expect(saved).not.toHaveProperty('travellerDetails');
+    expect(saved.sourcePayload.prototype.travellerDetails).toBe(legacy);
+    expect(saved.itineraryStops).toHaveLength(2);
+  });
+
   it('loads existing stops, preserves advanced details when reordered, and saves on Next', async () => {
     const gallery = { stopName: 'Gallery', stayDurationMinutes: 30, stopType: 'ACTIVITY', ticketPolicy: 'Own expense', travelTimeToNextMinutes: 0, replacementStop: 'Courtyard' };
     const request = await openDetails({ followItinerary: true, itineraryStops: [gallery, { stopName: 'Garden', stayDurationMinutes: 45, stopType: 'photo' }] });
