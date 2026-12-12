@@ -3,7 +3,7 @@ import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingR
 import { sameTitleWording } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import { api } from '../../api';
 
-type RewriteResponse = { text: string; sources?: Array<{ url: string; title: string }> };
+type RewriteResponse = { text: string; sources?: Array<{ url: string; title: string }>; sourceBasis?: 'draft' | 'package' };
 
 export default function ListingRewrite({ field, label, value, context, onApply }: {
   field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion';
@@ -18,8 +18,8 @@ export default function ListingRewrite({ field, label, value, context, onApply }
   const [tone, setTone] = useState<ListingRewriteTone>('professional');
   const researchedList = field === 'highlights' || field === 'inclusion' || field === 'exclusion';
   const researchesListing = field !== 'title';
-  const canImprove = value.trim() || (researchedList && context?.title?.trim()) ||
-    (field === 'highlights' && (context?.summary?.trim() || context?.description?.trim()));
+  const canImprove = value.trim() ||
+    (researchedList && (context?.title?.trim() || context?.summary?.trim() || context?.description?.trim()));
   const contextKey = JSON.stringify(context);
   const suggestion = result?.original === value && result.contextKey === contextKey ? result : undefined;
   async function improve() {
@@ -63,7 +63,9 @@ export default function ListingRewrite({ field, label, value, context, onApply }
       {suggestion.sources?.length ? <ul className="voya-rewrite-sources" aria-label="Web sources">
         {suggestion.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}
       </ul> : null}
-      <small>{field === 'inclusion' ? 'Check that each item is covered by your ticket.' : 'Check the suggestion for accuracy before using it.'}</small>
+      <small>{suggestion.sourceBasis === 'draft' ? 'These terms come from your draft. The web sources provide context.' :
+        field === 'inclusion' || field === 'exclusion' ? 'Check that each item matches the ticket you sell.' :
+        'Check the suggestion for accuracy before using it.'}</small>
       <button type="button" className="btn small" onClick={() => { onApply(suggestion.text); setResult(undefined); }}>Use suggestion</button>{' '}
       <button type="button" className="link-button" onClick={() => setResult(undefined)}>Dismiss</button>
     </div>}

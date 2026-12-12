@@ -408,6 +408,53 @@ describe('ActivityAiService', () => {
     await expect(service.rewrite(vendor, input)).resolves.toEqual({ text: 'Ramoji Film City studio tour', sources: webSources });
   });
 
+  it.each([
+    ['inclusion', 'The ticket includes a guided studio tour'],
+    ['exclusion', 'Hotel transfers are not included'],
+  ] as const)('uses the current listing to extract sourced %s terms without inventing them', async (field, term) => {
+    const config = { get: (key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED') };
+    const sources = [{ title: 'Ramoji Film City FAQ', url: 'https://www.ramojifilmcity.com/faq' }];
+    const context = {
+      title: 'Munnar Activity',
+      summary: 'A visit to Ramoji Film City',
+      description: 'The ticket includes a guided studio tour. Hotel transfers are not included. The venue features gardens and live entertainment.',
+    };
+    const answer = 'DRAFT\nThe ticket includes a guided studio tour\nHotel transfers are not included';
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: answer }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: answer + '\nBuffet lunch' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: answer } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const input = { field, text: '', context };
+
+    await expect(service.rewrite(vendor, input)).resolves.toEqual({ text: term, sources, sourceBasis: 'draft' });
+    expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
+      requireWebSearch: true,
+      system: expect.stringContaining('copy the shortest self-contained, verbatim phrase or clause'),
+      user: JSON.stringify({ task: 'research-listing-' + field, items: [], context }),
+    }));
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify what this ticket');
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify what this ticket');
+  });
+
+  it('allows official terms for a named ticket but rejects a package the draft does not name', async () => {
+    const config = { get: (key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED') };
+    const sources = [{ title: 'Ramoji Studio Tour Packages', url: 'https://www.ramojifilmcity.com/studio-tour/ramoji-studio-tour-packages' }];
+    const provider = { generate: jest.fn().mockResolvedValue({
+      content: { text: 'PACKAGE: Ramoji Studio Tour\nBuffet lunch' },
+      webSources: sources,
+    }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
+    const vendor = { sub: 'u1', tenantId: 't1' } as any;
+    const input = { field: 'exclusion', text: '' } as const;
+
+    await expect(service.rewrite(vendor, { ...input, context: { description: 'A visit to Ramoji Film City' } }))
+      .rejects.toThrow('Could not verify what this ticket excludes');
+    await expect(service.rewrite(vendor, { ...input, context: { description: 'The ticket is for the Ramoji Studio Tour.' } }))
+      .resolves.toEqual({ text: 'Buffet lunch', sources, sourceBasis: 'package' });
+  });
+
   it('does not enforce the persistent per-user limit when disabled', async () => {
     const prisma = { auditLog: { count: jest.fn().mockResolvedValue(1), create: jest.fn() } };
     const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_IMAGE_SEARCH_ENABLED: 'false', AI_RATE_LIMIT_ENABLED: 'false', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1' }[key] ?? fallback)) };
