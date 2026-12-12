@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import './destinations.css';
 import { api } from '../../api';
 import { DEFAULT_PRODUCT_DESTINATIONS, locationToken, type ProductDestination } from '../../../../activity-saas-backend/src/common/product-entry-contract';
+import { ADDITIONAL_GUIDE_LANGUAGES, STANDARD_GUIDE_LANGUAGES } from '../../../../activity-saas-backend/src/common/guide-languages';
 import type { RevisionForm } from './types';
 
 function DestinationSelect({ label, value, values, disabled, onChange, error }: { error?: string; label:string; value:string; values:string[]; disabled:boolean; onChange:(value:string)=>void }) {
@@ -16,6 +17,7 @@ function DestinationSelect({ label, value, values, disabled, onChange, error }: 
 }
 
 export function useDestinationCatalogue(revision = 0) {
+  const [guideLanguages, setGuideLanguages] = useState([...STANDARD_GUIDE_LANGUAGES, ...ADDITIONAL_GUIDE_LANGUAGES]);
   const [destinations, setDestinations] = useState<ProductDestination[]>(DEFAULT_PRODUCT_DESTINATIONS);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -23,10 +25,13 @@ export function useDestinationCatalogue(revision = 0) {
     let current = true;
     setLoading(true);
     setError('');
-    void api.request<{ destinations: ProductDestination[] }>('/product-entry/reference')
+    void api.request<{ destinations: ProductDestination[]; guideLanguages?: string[] }>('/product-entry/reference')
       .then(result => {
         if (!Array.isArray(result?.destinations)) throw new Error('Missing destination reference');
-        if (current) setDestinations(result.destinations);
+        if (current) {
+          setDestinations(result.destinations);
+          if (Array.isArray(result.guideLanguages)) setGuideLanguages(result.guideLanguages);
+        }
       })
       .catch(() => {
         if (current) setError('The latest destination list could not be loaded. Standard destinations are available; reload to retry.');
@@ -34,7 +39,7 @@ export function useDestinationCatalogue(revision = 0) {
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [revision]);
-  return { destinations, error, loading };
+  return { destinations, guideLanguages, error, loading };
 }
 
 export default function DestinationPicker({ form, locked, onChange, fieldErrors, catalogue, fallback }: {

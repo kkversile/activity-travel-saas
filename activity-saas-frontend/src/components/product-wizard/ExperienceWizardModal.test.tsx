@@ -36,6 +36,7 @@ it.each(['WITH_GUIDE', 'WITHOUT_GUIDE'])('edits staff languages without changing
   } as ProductRevision;
   const product: Product = { id: 'museum', tenantId: 'vendor', productCode: 'MUSEUM', status: 'DRAFT', revisions: [draft], variants: [] };
   const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/product-entry/reference') return { destinations: [], guideLanguages: ['English', 'Hindi', 'French', 'Swahili'] } as never;
     if (path === '/products/museum') return product as never;
     if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
     if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
@@ -49,10 +50,11 @@ it.each(['WITH_GUIDE', 'WITHOUT_GUIDE'])('edits staff languages without changing
   fireEvent.click(languages.getByRole('button', { name: 'Hindi', pressed: true }));
   fireEvent.click(languages.getByText('More languages'));
   fireEvent.click(languages.getByRole('button', { name: 'French', pressed: false }));
+  fireEvent.click(await languages.findByRole('button', { name: 'Swahili', pressed: false }));
   fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
   expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
   const patch = request.mock.calls.find(([path]) => path === '/product-revisions/language-draft');
-  expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ guideIncluded, guideLanguages: ['English', 'French'] });
+  expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ guideIncluded, guideLanguages: ['English', 'French', 'Swahili'] });
 });
 
 it.each([
