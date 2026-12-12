@@ -1,26 +1,78 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 
-type Summary = { vendors: number; pendingVendors: number; activities: number; reviewActivities: number; bookings: number; pendingBookings: number; gmv30d?: number; netRevenue30d?: number; periodLabel?: string; channelMix?: Array<{ channel: string; count: number }>; topVendors?: Array<{ name: string; category: string; bookings: number; value: number; netRevenue: number; margin: number | null; rating: number | null }>; approvals?: { total: number; vendors: number; products: number; agents: number; refunds: number; payouts: number }; alerts?: string[] };
+type Summary = { vendors: number; pendingVendors: number; products?: number; reviewActivities: number; bookings: number; pendingBookings: number; gmv30d?: number; netRevenue30d?: number; periodLabel?: string; periodBookings?: number; dailyGmv?: Array<{ date: string; value: number }>; channelMix?: Array<{ channel: string; count: number; value?: number }>; topVendors?: Array<{ name: string; category: string; bookings: number; value: number; netRevenue: number; margin: number | null; rating: number | null }>; approvals?: { total: number; vendors: number; products: number; agents: number; refunds: number; payouts: number }; alerts?: string[] };
 type LookupPage = 'vendors' | 'agents' | 'products' | 'matching' | 'bookings' | 'settlements' | 'commercial' | 'promotions' | 'approvals' | 'audit' | 'users' | 'distribution';
-type LookupRow = { id: string; entityType: string; publicCode: string; title: string; detail: string; page: LookupPage };
-
 export default function AdminDashboard({ onNavigate }: { onNavigate: (page: LookupPage | 'review', options?: { q?: string }) => void }) {
   const [data, setData] = useState<Summary | null>(null);
   const [period, setPeriod] = useState<'30d' | 'month' | 'fy'>('30d');
-  const [findCode, setFindCode] = useState('');
-  const [lookup, setLookup] = useState<LookupRow[]>([]);
-  const [lookupBusy, setLookupBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { setData(null); api.request<Summary>(`/admin/dashboard?period=${period}`).then(setData).catch((e) => setError((e as Error).message)); }, [period]);
-  async function searchByCode() { if (!findCode.trim()) { setLookup([]); return; } setLookupBusy(true); setError(''); try { const result = await api.request<{ items: LookupRow[] }>(`/admin/lookup?q=${encodeURIComponent(findCode.trim())}`); setLookup(result.items || []); } catch (e) { setError((e as Error).message); } finally { setLookupBusy(false); } }
+  useEffect(() => {
+    let active = true;
+    setData(null);
+    setError('');
+    api.request<Summary>(`/admin/dashboard?period=${period}`).then(result => {
+      if (active) setData(result);
+    }).catch((e: Error) => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [period]);
   if (error && !data) return <div className="alert error">{error}</div>; if (!data) return <div className="loading">Loading admin dashboard…</div>;
   const periodLabel = data.periodLabel || (period === '30d' ? 'last 30 days' : period === 'month' ? 'this month' : 'FY to date');
-  return <>
-    <div className="admin-hero"><div><h2>Marketplace overview</h2><p className="muted">All channels · live data · {periodLabel}</p></div><div className="admin-dashboard-tools"><label className="field"><span>Find by public ID</span><input value={findCode} onChange={(e) => setFindCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void searchByCode(); }} placeholder="Vendor, activity, booking, payout…" /></label><button className="btn" disabled={lookupBusy || !findCode.trim()} onClick={() => void searchByCode()}>Find</button><label className="field"><span>Period</span><select value={period} onChange={(e) => setPeriod(e.target.value as typeof period)}><option value="30d">Last 30 days</option><option value="month">This month</option><option value="fy">FY to date</option></select></label><button className="btn primary" onClick={() => onNavigate('approvals')}>Open approval queue</button></div></div>
-    {error && <div className="alert error">{error}</div>}
-    {findCode.trim() && <section className="panel admin-lookup-panel"><div className="panel-head"><h3>Public ID lookup</h3></div><div className="panel-body">{lookupBusy ? <div className="muted">Searching…</div> : lookup.length ? <div className="admin-lookup-list">{lookup.map((row) => <div key={`${row.entityType}-${row.id}`}><b>{row.title}</b><span className="mono">{row.publicCode}</span><small>{row.entityType.replaceAll('_', ' ')} · {row.detail}</small><button className="btn small" onClick={() => onNavigate(row.page, { q: row.publicCode })}>Open record</button></div>)}</div> : <div className="empty">No public ID matched that search.</div>}</div></section>}
-    <div className="kpi-row"><div className="kpi-card"><span>GMV · {periodLabel}</span><strong>₹{(data.gmv30d || 0).toLocaleString()}</strong><small>Booking value recorded</small></div><div className="kpi-card"><span>Net revenue · {periodLabel}</span><strong>₹{(data.netRevenue30d || 0).toLocaleString()}</strong><small>Current posted booking basis</small></div><div className="kpi-card"><span>Approvals waiting</span><strong className="warn">{data.approvals?.total || 0}</strong><small>{data.pendingVendors} vendors · {data.reviewActivities} products</small></div><div className="kpi-card"><span>Bookings</span><strong>{data.bookings}</strong><small>{data.pendingBookings} pending action</small></div></div>
-    <div className="grid-2"><div className="panel"><div className="panel-head"><h3>Approval queues</h3><span className="muted">SLA: 48 hours</span></div><div className="panel-body task-list"><button className="task" onClick={() => onNavigate('approvals')}><b>Review all approval work</b><span>{data.approvals?.vendors || 0} vendor · {data.approvals?.products || 0} product · {data.approvals?.agents || 0} agent · {data.approvals?.refunds || 0} refund · {data.approvals?.payouts || 0} payout items.</span></button><button className="task" onClick={() => onNavigate('review')}><b>Open product review queue</b><span>Approve or reject vendor activities with audit history.</span></button><button className="task" onClick={() => onNavigate('vendors')}><b>Review vendor onboarding</b><span>Verify business details and documents.</span></button></div></div><div className="panel"><div className="panel-head"><h3>Alerts</h3></div><div className="panel-body"><div className="muted">{data.channelMix?.length ? data.channelMix.map((item) => `${item.channel}: ${item.count}`).join(' · ') : 'No bookings recorded for this period.'}</div>{data.alerts?.length ? <ul className="admin-alert-list">{data.alerts.map((alert) => <li key={alert}>{alert}</li>)}</ul> : <p className="muted">No active operational alerts.</p>}</div></div></div><div className="panel"><div className="panel-head"><h3>Top vendors · {periodLabel}</h3></div><div className="panel-body"><div className="table-wrap"><table><thead><tr><th>Vendor</th><th>Category</th><th>Bookings</th><th>GMV</th><th>Net revenue</th><th>Margin</th><th>Rating</th></tr></thead><tbody>{(data.topVendors || []).map((vendor) => <tr key={vendor.name}><td>{vendor.name}</td><td>{vendor.category}</td><td>{vendor.bookings}</td><td>₹{vendor.value.toLocaleString()}</td><td>₹{vendor.netRevenue.toLocaleString()}</td><td>{vendor.margin == null ? '—' : `${vendor.margin.toFixed(1)}%`}</td><td>{vendor.rating == null ? '—' : vendor.rating.toFixed(1)}</td></tr>)}</tbody></table>{!data.topVendors?.length && <div className="empty">No vendor booking activity for this period.</div>}</div></div></div>
-  </>;
+  const money = (value: number) => '₹' + value.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const trend = data.dailyGmv || [];
+  const peak = Math.max(1, ...trend.map(day => day.value));
+  const counts = data.approvals;
+  const queue = [
+    ['Vendors', counts?.vendors], ['Products', counts?.products], ['Travel agents', counts?.agents],
+    ['Refunds', counts?.refunds], ['Payouts', counts?.payouts],
+  ] as const;
+  return <section className="admin-overview">
+    <div className="admin-hero">
+      <div><h2>Marketplace overview</h2><p className="muted">{periodLabel} · all channels</p></div>
+      <div className="admin-dashboard-tools">
+        <select aria-label="Period" value={period} onChange={event => setPeriod(event.target.value as typeof period)}>
+          <option value="30d">Last 30 days</option><option value="month">This month</option><option value="fy">FY to date</option>
+        </select>
+        <button className="btn primary" onClick={() => onNavigate('approvals')}>Open work queue</button>
+      </div>
+    </div>
+    <div className="kpi-row">
+      <div className="kpi-card"><span>GMV</span><strong>{money(data.gmv30d ?? 0)}</strong><small>{periodLabel}</small></div>
+      <div className="kpi-card"><span>Net revenue</span><strong>{money(data.netRevenue30d ?? 0)}</strong><small>Take rate {data.gmv30d && data.netRevenue30d != null ? (100 * data.netRevenue30d / data.gmv30d).toFixed(1) + '%' : '—'}</small></div>
+      <div className="kpi-card"><span>Bookings</span><strong>{data.periodBookings ?? data.channelMix?.reduce((sum, ch) => sum + ch.count, 0) ?? '—'}</strong><small>{periodLabel}</small></div>
+      <div className="kpi-card queue-total"><span>Work queue</span><strong>{counts?.total ?? '—'}</strong><small>Approvals waiting</small></div>
+    </div>
+    <div className="overview-columns">
+      <div className="overview-stack">
+        <section className="overview-card"><h3>GMV per day</h3>
+          {trend.length && trend.some(day => day.value !== 0) ? <>
+            <div className="overview-bars" role="img" aria-label={'Daily gross merchandise value, ' + periodLabel}>
+              {trend.map(day => <span key={day.date} title={day.date + ' · ' + money(day.value)} style={{ height: (100 * day.value / peak) + '%' }} />)}
+            </div>
+            <div className="overview-range"><small>{trend[0].date}</small><small>{trend[trend.length - 1].date}</small></div>
+            <details><summary>Daily amounts</summary><dl>{trend.map(day => <div key={day.date}><dt>{day.date}</dt><dd>{money(day.value)}</dd></div>)}</dl></details>
+          </> : <p className="muted">{trend.length ? 'No GMV recorded in this period.' : 'Daily totals unavailable.'}</p>}
+        </section>
+        <section className="overview-card"><h3>By channel</h3>
+          {data.channelMix?.length ? data.channelMix.map(ch => <div className="channel-value" key={ch.channel}>
+            <b>{ch.channel.replaceAll('_', ' ')}</b>
+            <progress aria-label={ch.channel + ' share of GMV'} value={ch.value ?? 0} max={Math.max(1, data.gmv30d ?? 0)} />
+            <span>{ch.value != null ? money(ch.value) : ch.count + ' bookings'}</span>
+          </div>) : <p className="muted">No bookings recorded for this period.</p>}
+        </section>
+        <section className="overview-card"><h3>Top vendors</h3><div className="table-wrap"><table>
+          <thead><tr><th>Vendor</th><th>GMV</th><th>Bookings</th><th>Net revenue</th><th>Margin</th><th>Rating</th></tr></thead>
+          <tbody>{data.topVendors?.map(v => <tr key={v.name}><td>{v.name}<small>{v.category}</small></td><td>{money(v.value)}</td><td>{v.bookings}</td><td>{money(v.netRevenue)}</td><td>{v.margin == null ? '—' : v.margin.toFixed(1) + '%'}</td><td>{v.rating == null ? '—' : v.rating.toFixed(1)}</td></tr>)}</tbody>
+        </table></div>{!data.topVendors?.length && <p className="muted">No vendor bookings in this period.</p>}</section>
+      </div>
+      <div className="overview-stack">
+        <section className="overview-card"><h3>Work queue</h3><dl>{queue.map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count ?? '—'}</dd></div>)}</dl><button className="btn small" onClick={() => onNavigate('review')}>Open product review queue</button></section>
+        <section className="overview-card"><h3>Alerts</h3>{data.alerts?.length ? <ul>{data.alerts.map(alert => <li key={alert}>{alert}</li>)}</ul> : <p className="muted">No active operational alerts.</p>}</section>
+        <section className="overview-card"><h3>Supply health</h3><dl>
+          <div><dt>Vendor accounts</dt><dd>{data.vendors}</dd></div><div><dt>Products</dt><dd>{data.products ?? '—'}</dd></div>
+          <div><dt>Pending vendor verification</dt><dd>{data.pendingVendors}</dd></div>
+        </dl><button className="btn small" onClick={() => onNavigate('vendors')}>Review vendor onboarding</button></section>
+      </div>
+    </div>
+  </section>;
 }

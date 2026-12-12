@@ -3,6 +3,8 @@ import './release-v2.css';
 import { Dashboard, Onboarding, Products, Inventory, Bookings, Payouts, Performance, AdminDashboard, AdminVendors, AdminProducts, AdminProductCreatePanel, AdminExperienceMatching, AdminReview, AdminCommercial, AdminEligibility, AdminBookings, AdminRefunds, FulfilmentCentre, AdminFulfilment, AdminSettlements, AdminQuality, AdminDemand, Opportunities, AdminDistribution, AdminUsers, AdminAgents, AdminBuyBox, AdminSettings, AdminRegistrationOfferTypes, AdminAuditLog, AdminPromotions, AdminApprovals, AdminDeveloperNotes, VendorBuyBox, AgentProductView, AgentBookings, DeveloperNotesPage, PartnerAddProductPage, PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage, PartnerPromotionsPage, PartnerAgreementPage, PartnerReportsPage, PartnerSettingsPage, AgentDashboardPage, AgentFinancePage, AgentReportsPage, AgentSettingsPage, AgentMarketplace } from './lazyPages';
 import { Loading } from './components/Ui';
 import { api, type User, type VendorOutlet, type VendorOutletList, type VendorProfile } from './api';
+import AdminTopbar from './layouts/AdminTopbar';
+import { adminNavigation } from './layouts/adminNavigation';
 import VendorShell from './layouts/VendorShell';
 import { partnerHubCountsFromDashboard, partnerHubNavigation } from './layouts/vendorNavigation';
 import ImpersonationBanner from './components/ImpersonationBanner';
@@ -22,6 +24,7 @@ import './layouts/partner-ux.css';
 import './pages/onboarding-ux.css';
 import './layouts/vendor-theme.css';
 import './layouts/console-theme.css';
+import './layouts/admin-reference.css';
 import './layouts/vendor-reference.css';
 import './layouts/vendor-growth.css';
 import { PartnerAvailabilityPage, PartnerHelpPage, PartnerReviewsPage, PartnerWebsitePage, PartnerSocialPage, VendorStorefront, PartnerSupportPage, ManageBooking } from './lazyPages';
@@ -231,17 +234,51 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   useEffect(() => { let active = true; const refreshApprovals = () => { api.request<{ approvals?: { total?: number } }>('/admin/dashboard').then((summary) => { if (active) setApprovalCount(summary.approvals?.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, page]);
   useEffect(() => { if (!mobileMenuOpen) return; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false); }; window.addEventListener('keydown', closeOnEscape); return () => window.removeEventListener('keydown', closeOnEscape); }, [mobileMenuOpen]);
   function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string }) { const safe = safePage(next); setPage(safe); setMobileMenuOpen(false); const params = new URLSearchParams(); if (options?.vendorId) params.set('vendorId', options.vendorId); if (options?.action) params.set('action', options.action); if (options?.q) params.set('q', options.q); const query = params.size ? `?${params.toString()}` : ''; const nextPath = `${appPath(adminPaths[safe])}${query}`; if (window.location.pathname + window.location.search !== nextPath) { window.history.pushState({}, '', nextPath); window.dispatchEvent(new PopStateEvent('popstate')); } }
-  const sections: Array<{ label?: string; items: Array<[AdminPage, string]> }> = [
-    { items: [['dashboard', 'Dashboard'], ['approvals', 'Work queue'], ['support', 'Support tickets']] },
-    { label: 'Supply', items: [['vendors', 'Vendors'], ['products', 'Activities'], ['locations', 'Locations'], ['matching', 'Multi-supplier engine'], ['bookings', 'Bookings']] },
-    { label: 'Revenue', items: [['commercial', 'Pricing & margins'], ['promotions', 'Promotions']] },
-    { label: 'Distribution', items: [['agents', 'Travel agents']] },
-    { label: 'Money', items: [['settlements', 'Finance']] },
-    { label: 'System', items: [['audit', 'Team & audit log'], ['registration-offers', 'Registration offer types'], ['settings', 'Configuration'], ['developer', 'Developer notes']] },
-  ];
-  const visibleSections = sections.map(section => ({ ...section, items: section.items.filter(([key]) => safePage(key) === key) })).filter(section => section.items.length > 0);
+  const visibleSections = adminNavigation
+    .map(section => ({ ...section, items: section.items.filter(([key]) => safePage(key) === key) }))
+    .filter(section => section.items.length > 0);
   const content = page === 'locations' ? <AdminLocations /> : page === 'support' ? <PartnerSupportPage staff /> : page === 'dashboard' ? <AdminDashboard onNavigate={navigate} /> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} currentUserId={user.id || user.sub} canManageStaff={canManageUsers} hideLegacyTerms={Boolean(user.staffRole)} /> : page === 'agents' ? <AdminAgents canImpersonate={user.role === 'SUPER_ADMIN'} /> : page === 'vendors' ? <AdminVendors canImpersonate={user.role === 'SUPER_ADMIN'} canCreateVendor={user.role === 'ADMIN' || user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub} onViewProducts={(vendorId) => navigate('products', { vendorId })} onCreateActivity={(vendorId) => navigate('products', { vendorId, action: 'create' })} /> : page === 'products' ? <><AdminProductCreatePanel canPublishDirectly={canManageUsers} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} /><AdminProducts /></> : page === 'matching' ? <AdminExperienceMatching canApprove={user.role === 'SUPER_ADMIN' || user.staffRole === 'QC'} /> : page === 'commercial' ? <AdminCommercial canApprove={user.role === 'ADMIN' || user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} /> : page === 'bookings' ? <><div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Support and finance act from here.</p></div></div><AdminBookings /></> : page === 'promotions' ? <><div className="admin-hero"><div><h2>Promotions</h2><p className="muted">Coupons we fund, and promotions vendors run on their own activities.</p></div></div><AdminPromotions showVendorPromotions={user.staffRole !== 'AGENT_MANAGER'} canProposeCoupon={user.role === 'SUPER_ADMIN' || ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole || '')} canManageCoupon={user.role === 'SUPER_ADMIN'} /></> : page === 'settlements' ? <><div className="admin-hero"><div><h2>Finance</h2><p className="muted">Vendor payouts, agent wallets, refunds and invoices. Releasing money needs two approvals.</p></div></div><AdminSettlements canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><div className="admin-hero"><div><h2>Team &amp; audit log</h2><p className="muted">Internal staff, what each role can do, and every change made on the platform.</p></div></div>{canManageUsers && <AdminUsers />}<AdminAuditLog /></div> : page === 'settings' ? <AdminSettings /> : page === 'registration-offers' ? <AdminRegistrationOfferTypes /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
-  return <div className="admin-shell"><aside className={`admin-sidebar${mobileMenuOpen ? ' mobile-menu-open' : ''}`}><div className="brand"><div className="brand-mark">A</div><div><b>Partner Hub Admin</b><small>Tours &amp; Attractions · internal</small></div><button type="button" className="admin-mobile-menu-toggle" aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'} aria-controls="admin-mobile-navigation" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((open) => !open)}>{mobileMenuOpen ? 'Close' : 'Menu'}</button></div><nav id="admin-mobile-navigation" className={`admin-nav${mobileMenuOpen ? ' is-open' : ''}`} aria-label="Admin navigation">{visibleSections.map((section) => <div className="admin-nav-section" key={section.label || 'primary'}>{section.label && <div className="admin-nav-label">{section.label}</div>}{section.items.map(([key, label]) => <button key={key} className={page === key ? 'active' : ''} aria-current={page === key ? 'page' : undefined} onClick={() => navigate(key)}>{label}{key === 'approvals' && approvalCount != null && <span className="admin-nav-count">{approvalCount}</span>}</button>)}</div>)}</nav><div className="sidebar-foot"><div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div><div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div><button type="button" className="admin-signout" onClick={logout}>Sign out</button></div></aside><main className="admin-main"><header className="topbar"><div><h1>{title}</h1><p>All channels · live data</p></div><div className="top-actions"><span className="verified">{roleLabel}</span><button className="logout" onClick={logout}>Sign out</button></div></header><div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div></main></div>;
+  return (
+    <div className="admin-shell">
+      <aside className={`admin-sidebar${mobileMenuOpen ? ' mobile-menu-open' : ''}`}>
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">V</div>
+          <div><b>Voya Admin</b><small>Marketplace console</small></div>
+          <button type="button" className="admin-mobile-menu-toggle"
+            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-controls="admin-mobile-navigation" aria-expanded={mobileMenuOpen}
+            onClick={() => setMobileMenuOpen(open => !open)}>
+            {mobileMenuOpen ? 'Close' : 'Menu'}
+          </button>
+        </div>
+        <nav id="admin-mobile-navigation" className={`admin-nav${mobileMenuOpen ? ' is-open' : ''}`} aria-label="Admin navigation">
+          {visibleSections.map(section => (
+            <div className="admin-nav-section" key={section.label}>
+              <div className="admin-nav-label">{section.label}</div>
+              {section.items.map(([key, label, icon]) => (
+                <button type="button" key={key} className={page === key ? 'active' : ''}
+                  aria-current={page === key ? 'page' : undefined} onClick={() => navigate(key)}>
+                  <span aria-hidden="true">{icon}</span>{label}
+                  {key === 'approvals' && approvalCount != null && approvalCount > 0 &&
+                    <span className="admin-nav-count">{approvalCount}</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
+          <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
+          <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
+        </div>
+      </aside>
+      <main className="admin-main">
+        <AdminTopbar key={page} title={title} role={user.staffRole || roleLabel} name={user.fullName || user.email}
+          canOpen={key => safePage(key) === key} navigate={navigate} logout={logout} />
+        <div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div>
+      </main>
+    </div>
+  );
 }
 
 function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () => void; onChangePassword: () => void }) {

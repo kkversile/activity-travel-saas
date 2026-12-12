@@ -39,6 +39,9 @@ export function applyTheme(theme: ThemeId, colors: ThemeColors = defaultThemeCol
   const root = document.documentElement;
   root.dataset.theme = theme;
   const safeColors = normalizeThemeColors(theme, colors);
+  const defaults = defaultThemeColors(theme);
+  root.toggleAttribute('data-default-midnight', theme === 'voya-midnight' &&
+    (Object.keys(defaults) as Array<keyof ThemeColors>).every(key => safeColors[key].toLowerCase() === defaults[key].toLowerCase()));
   root.style.setProperty('--voya-page', safeColors.page);
   root.style.setProperty('--voya-surface', safeColors.surface);
   root.style.setProperty('--voya-raised', safeColors.raised);
