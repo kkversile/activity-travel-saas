@@ -5,6 +5,16 @@ import AdminVendors from './AdminVendors';
 
 afterEach(() => vi.restoreAllMocks());
 
+const vendorRow = {
+  id: 'vendor-1', name: 'Coastal Adventures',
+  vendorProfile: { legalBusinessName: 'Coastal Adventures', verificationStatus: 'VERIFIED', accountManagerName: 'Mira Rao' },
+};
+const vendorOverview = {
+  ...vendorRow, products: [], payouts: null, bankVerificationStatus: 'VERIFIED',
+  payoutPolicy: { cycleMode: 'WEEKLY', weeklyDay: 2, active: true, reviewRequired: false },
+  ownerContact: { name: 'Vendor Owner', phone: '+919000000001' },
+};
+
 describe('Admin vendor list', () => {
   it('creates the vendor record and emails the owner a password setup code', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
@@ -31,17 +41,51 @@ describe('Admin vendor list', () => {
   it('provides the prototype create-activity action from the selected vendor detail', async () => {
     const createActivity = vi.fn();
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures', vendorProfile: { legalBusinessName: 'Coastal Adventures', verificationStatus: 'VERIFIED' } }] as never;
-      if (path === '/admin/vendors/vendor-1') return { id: 'vendor-1', name: 'Coastal Adventures', vendorProfile: { legalBusinessName: 'Coastal Adventures', verificationStatus: 'VERIFIED' }, users: [], products: [] } as never;
-      if (path.endsWith('/onboarding')) return { vendorOnboarding: null } as never;
+      if (path === '/admin/vendors') return [vendorRow] as never;
+      if (path === '/admin/vendors/vendor-1/overview') return vendorOverview as never;
       return {} as never;
     });
 
     render(<AdminVendors onCreateActivity={createActivity} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Create activity for them' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+    expect(drawer.getByText('Weekly · Tuesday')).toBeInTheDocument();
+    expect(drawer.getByText('Mira Rao')).toBeInTheDocument();
+    expect(drawer.getByRole('link', { name: '+919000000001' })).toHaveAttribute('href', 'tel:+919000000001');
+    fireEvent.click(drawer.getByRole('button', { name: 'Create activity for them' }));
 
     await waitFor(() => expect(createActivity).toHaveBeenCalledWith('vendor-1'));
+  });
+
+  it('keeps privileged actions out of the read-only vendor drawer', async () => {
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/vendors') return [vendorRow] as never;
+      return { ...vendorOverview, ownerContact: undefined } as never;
+    });
+    render(<AdminVendors canReviewVendor={false} onCreateActivity={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+    expect(drawer.getByText('Weekly · Tuesday')).toBeInTheDocument();
+    expect(drawer.queryByText('Owner')).not.toBeInTheDocument();
+    expect(drawer.queryByRole('button', { name: /Manage vendor|Propose change|Suspend vendor|Create activity/ })).not.toBeInTheDocument();
+    expect(request).not.toHaveBeenCalledWith('/admin/vendors/vendor-1');
+  });
+
+  it('opens the existing commercial proposal with the approved values from the summary', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/vendors') return [vendorRow] as never;
+      if (path === '/admin/vendors/vendor-1/overview') return vendorOverview as never;
+      if (path === '/admin/vendors/vendor-1') return {
+        ...vendorRow, commercialTerms: { model: 'COMMISSIONABLE', commissionPercent: 14 }, products: [],
+      } as never;
+      return { vendorOnboarding: null } as never;
+    });
+    render(<AdminVendors />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Propose change' }));
+    expect(await screen.findByRole('button', { name: 'Submit for review' })).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: 'Commission / markup' })).toHaveValue(14);
+    expect(screen.queryByText('Weekly · Tuesday')).not.toBeInTheDocument();
   });
 
   it('shows mixed effective commercial terms without presenting an average commission', async () => {
@@ -96,6 +140,7 @@ describe('Admin vendor list', () => {
     });
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
       if (path === '/admin/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures', vendorProfile: { legalBusinessName: 'Coastal Adventures', verificationStatus: 'VERIFIED' } }] as never;
+      if (path === '/admin/vendors/vendor-1/overview') return vendorOverview as never;
       if (path === '/admin/vendors/vendor-1') return vendor() as never;
       if (path.endsWith('/onboarding')) return { vendorOnboarding: { status: 'APPROVED', gstStatus: 'NOT_REGISTERED', documents: vendor().vendorDocuments.map(({ versions, ...document }) => ({ ...document, latestVersion: versions[0] })) } } as never;
       if (path.endsWith('/documents/versions/pan-version') && options?.method === 'PATCH') {
@@ -107,6 +152,7 @@ describe('Admin vendor list', () => {
 
     render(<AdminVendors />);
     fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage vendor' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Review full onboarding' }));
     fireEvent.click(screen.getByRole('button', { name: /KYC documents/ }));
     await screen.findByText('PAN document');
