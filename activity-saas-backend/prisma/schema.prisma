@@ -232,6 +232,8 @@ enum AgentVerificationStatus {
   PENDING
   APPROVED
   SUSPENDED
+  CHANGES_REQUESTED
+  REJECTED
 }
 
 enum ProductType {
@@ -1165,6 +1167,8 @@ model AgentProfile {
   tenant             Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   legalBusinessName  String
   verificationStatus AgentVerificationStatus @default(PENDING)
+  applicationEvidence Json?
+  applicationResponse String?
   reviewReason       String?
   reviewedAt         DateTime?
   reviewedById       String?

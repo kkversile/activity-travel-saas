@@ -1,14 +1,15 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { BookingRecordType, BookingStatus, TenantKind, UserRole } from '@prisma/client';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BookingRecordType, BookingStatus, Prisma, TenantKind, UserRole } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
 import { AuthUser } from '../common/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 
 const openStatuses: BookingStatus[] = [BookingStatus.NEW, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW, BookingStatus.CONFIRMED];
 
 @Injectable()
 export class AgentPortalService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
   private tenantId(user: AuthUser) {
     if (user.role !== UserRole.TRAVEL_AGENT || !user.tenantId) throw new ForbiddenException('Travel Agent access required');
@@ -92,7 +93,17 @@ export class AgentPortalService {
 
   async profile(user: AuthUser) {
     const tenantId = this.tenantId(user); await this.assertTenant(tenantId);
-    return this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, slug: true, agentProfile: { select: { legalBusinessName: true, verificationStatus: true, reviewReason: true, reviewedAt: true, updatedAt: true } } } });
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: {
+      id: true, name: true, slug: true, agentProfile: { select: {
+        legalBusinessName: true, verificationStatus: true, reviewReason: true, reviewedAt: true,
+        updatedAt: true, applicationEvidence: true,
+      } },
+    } });
+    if (!tenant?.agentProfile) return tenant;
+    const { applicationEvidence, ...profile } = tenant.agentProfile;
+    return { ...tenant, agentProfile: {
+      ...profile, legalNameLocked: Boolean(applicationEvidence && ['APPROVED', 'SUSPENDED'].includes(profile.verificationStatus)),
+    } };
   }
 
   async updateProfile(user: AuthUser, input: Record<string, unknown>) {
@@ -101,10 +112,39 @@ export class AgentPortalService {
     const displayName = String(input.displayName ?? '').trim();
     if (!legalBusinessName || legalBusinessName.length > 180) throw new BadRequestException('Legal business name is required and must be 180 characters or fewer.');
     if (!displayName || displayName.length > 120) throw new BadRequestException('Display name is required and must be 120 characters or fewer.');
-    await this.prisma.$transaction([
-      this.prisma.tenant.update({ where: { id: tenantId }, data: { name: displayName } }),
-      this.prisma.agentProfile.upsert({ where: { tenantId }, update: { legalBusinessName }, create: { tenantId, legalBusinessName } }),
-    ]);
+    await this.prisma.$transaction(async tx => {
+      await tx.tenant.update({ where: { id: tenantId }, data: { name: displayName } });
+      const existing = await tx.agentProfile.findUnique({ where: { tenantId } });
+      if (!existing) {
+        await tx.agentProfile.create({ data: { tenantId, legalBusinessName } });
+      } else if (existing.legalBusinessName !== legalBusinessName) {
+        if (existing.applicationEvidence && (existing.verificationStatus === 'APPROVED' || existing.verificationStatus === 'SUSPENDED'))
+          throw new ConflictException('Contact Voya to change the legal name on a reviewed application.');
+        await tx.agentProfile.update({ where: { tenantId }, data: {
+          legalBusinessName, applicationEvidence: Prisma.DbNull, applicationResponse: null,
+        } });
+      }
+    });
+    return this.profile(user);
+  }
+
+  async respondToDocumentRequest(user: AuthUser, input: { expectedUpdatedAt: string; response: string }) {
+    const tenantId = await this.requireOwner(user);
+    const response = input.response.trim();
+    if (response.length < 5) throw new BadRequestException('Add a case reference or a brief update about the documents you supplied.');
+    await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
+      const current = await tx.agentProfile.findUnique({ where: { tenantId } });
+      if (current?.verificationStatus !== 'CHANGES_REQUESTED' || current.updatedAt.getTime() !== Date.parse(input.expectedUpdatedAt))
+        throw new ConflictException('The document request changed. Reload your profile and try again.');
+      await tx.agentProfile.update({ where: { id: current.id }, data: { verificationStatus: 'PENDING', applicationResponse: response } });
+      await tx.adminWorkItem.updateMany({ where: { type: 'AGENT', referenceId: current.id }, data: {
+        decision: null, decidedAt: null, decidedById: null,
+      } });
+      await this.audit.write(tx, { actor: user, tenantId, entityType: 'AgentProfile', entityId: current.id,
+        action: 'AGENT_DOCUMENT_REQUEST_RESPONDED', beforeState: { verificationStatus: current.verificationStatus },
+        afterState: { verificationStatus: 'PENDING', applicationResponse: response } });
+    });
     return this.profile(user);
   }
 

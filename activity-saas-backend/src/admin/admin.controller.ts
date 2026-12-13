@@ -30,6 +30,8 @@ import {
   AdminProductListQueryDto,
   ProductTestDataDto,
   ProductVisibilityQueryDto,
+  AgentApplicationDecisionDto,
+  AgentApplicationReviewDto,
   AgentSuspensionDto,
   CouponDecisionDto,
   CouponStatusDto,
@@ -831,13 +833,24 @@ export class AdminController {
   agentWalletLedger() {
     return this.service.agentWalletLedger();
   }
+  @Get("agents/:tenantId/application-review")
+  @Permissions("agent.governance.view")
+  agentApplicationReview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
+    return this.service.agentApplicationReview(user, tenantId);
+  }
+  @Post("agents/:tenantId/application-review")
+  @Permissions("agent.governance.edit")
+  decideAgentApplication(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: AgentApplicationDecisionDto) {
+    return this.service.decideAgentApplication(user, tenantId, dto.decision, dto);
+  }
   @Post("agents/:tenantId/approve")
   @Permissions("agent.governance.edit")
   approveAgent(
     @CurrentUser() user: AuthUser,
     @Param("tenantId") tenantId: string,
+    @Body() dto: AgentApplicationReviewDto,
   ) {
-    return this.service.approveAgent(user, tenantId);
+    return this.service.decideAgentApplication(user, tenantId, 'APPROVE', dto);
   }
   @Post("agents/:tenantId/suspend")
   @Permissions("agent.governance.edit")

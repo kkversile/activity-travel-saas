@@ -25,6 +25,23 @@ export class CreateRegistrationOfferTypeDto { @IsString() @MinLength(2) @MaxLeng
 export class UpdateRegistrationOfferTypeDto { @IsOptional() @IsString() @MinLength(2) @MaxLength(80) label?: string; @IsOptional() @IsBoolean() status?: boolean; @IsOptional() @IsInt() @Min(0) sortOrder?: number; }
 
 export class AgentSuspensionDto { @IsString() @MinLength(5) reason!: string; }
+
+export class AgentApplicationReviewDto {
+  @IsDateString() expectedUpdatedAt!: string;
+  @IsBoolean() gstinVerified!: boolean;
+  @IsBoolean() panMatches!: boolean;
+  @IsBoolean() membershipVerified!: boolean;
+  @IsBoolean() directorKycVerified!: boolean;
+  @IsString() @MaxLength(160) evidenceReference!: string;
+  @IsString() @MaxLength(500) reason!: string;
+  @IsOptional() @IsString() @MaxLength(100) tier?: string;
+  @IsOptional() @IsIn(['WALLET_ONLY', 'CREDIT_LINE']) payment?: 'WALLET_ONLY' | 'CREDIT_LINE';
+}
+
+export class AgentApplicationDecisionDto extends AgentApplicationReviewDto {
+  @IsIn(['APPROVE', 'REQUEST_DOCUMENTS', 'REJECT']) decision!: 'APPROVE' | 'REQUEST_DOCUMENTS' | 'REJECT';
+}
+
 export class CreateAdminDto { @IsString() @MinLength(2) @MaxLength(120) fullName!: string; @IsEmail() @MaxLength(254) email!: string; @IsString() @MinLength(8) @MaxLength(128) password!: string; }
 export class InviteStaffDto extends CreateAdminDto { @IsIn(STAFF_ROLES) staffRole!: StaffRole; }
 export class AssignStaffRoleDto {

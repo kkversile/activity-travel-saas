@@ -349,6 +349,17 @@ html[data-default-midnight] .admin-shell {
 .support-priority.low { background: var(--grey-soft); color: var(--grey); }
 .admin-support .support-kpis { margin-top: 14px; }
 .queue-credit-drawer .modal-actions { justify-content: flex-start; }
+.agent-application-review fieldset {
+  min-width: 0;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--voya-border, #c9d9d4);
+  border-radius: 8px;
+}
+.agent-application-review legend { padding-inline: 4px; font-weight: 700; }
+.agent-application-review .wizard-check { display: flex; gap: 8px; margin-bottom: 10px; }
+.agent-application-review .field textarea { width: 100%; }
+.agent-application-review .modal-actions { flex-wrap: wrap; }
 .queue-term-changes { margin: 12px 0; padding: 10px 14px; list-style: none; background: var(--voya-surface-alt, #edf5f2); border-radius: 8px; }
 .queue-term-changes li + li { margin-top: 8px; }
 .queue-term-changes del { color: var(--voya-danger, #ac3725); }

@@ -49,6 +49,9 @@ export function salesTotal(agents: TravelAgent[]) {
 export function agentStatus(agent: TravelAgent) {
   const status = agent.agentProfile?.verificationStatus;
   if (status === 'APPROVED') return 'Active';
-  return status === 'SUSPENDED' ? 'Suspended' : 'Application';
+  if (status === 'SUSPENDED') return 'Suspended';
+  if (status === 'CHANGES_REQUESTED') return 'Documents requested';
+  if (status === 'REJECTED') return 'Rejected';
+  return 'Application';
 }
 
