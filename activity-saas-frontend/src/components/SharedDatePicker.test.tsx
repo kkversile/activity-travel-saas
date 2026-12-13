@@ -45,5 +45,10 @@ describe('SharedDatePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Effective from' }));
     fireEvent.click(screen.getByRole('button', { name: '15' }));
     expect(onChange).toHaveBeenCalledWith('2026-10-15T14:30');
+    fireEvent.click(screen.getByRole('button', { name: 'Effective from' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Time, 02:30 PM' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Increase minute' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update time' }));
+    expect(onChange).toHaveBeenLastCalledWith('2026-10-15T14:31');
   });
 });

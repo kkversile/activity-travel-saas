@@ -1,3 +1,4 @@
+import { TimePicker } from '../TimePicker';
 import { focusInvalid } from './inline-validation';
 import { normalizeVendorGuestQuestions, vendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { vendorConfirmationMinutes } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
@@ -2407,9 +2408,7 @@ export default function ActivityPricesAvailability({
               </option>
             </select>
           </Field>
-          {!timed && <Field label="Date-level cutoff reference" hint="Local time on the service date. The option booking cutoff is counted back from this time.">
-            <input type="time" value={dateLevelCutoffTime} onChange={event => { setDateLevelCutoffTime(event.target.value); setAvailabilityTouched(true); dirty("dateLevelCutoffTime"); }} required />
-          </Field>}
+          {!timed && <TimePicker label="Date-level cutoff reference" hint="Local time on the service date. The option booking cutoff is counted back from this time." value={dateLevelCutoffTime} onChange={value => { setDateLevelCutoffTime(value); setAvailabilityTouched(true); dirty("dateLevelCutoffTime"); }} required />}
           <Field label="Default capacity">
             <input
               type="number"
@@ -2510,8 +2509,8 @@ export default function ActivityPricesAvailability({
                 setAvailabilityTouched(true); dirty();
               }}><option value="manual">Manual start times</option><option value="interval">Every X minutes</option></select></Field>
               {slotPattern && <>
-                <Field label="First start"><input type="time" value={slotPattern.from} disabled={locked} onChange={event => { setSlotPattern({ ...slotPattern, from: event.target.value }); setAvailabilityTouched(true); dirty(); }} /></Field>
-                <Field label="Last start"><input type="time" value={slotPattern.to} disabled={locked} onChange={event => { setSlotPattern({ ...slotPattern, to: event.target.value }); setAvailabilityTouched(true); dirty(); }} /></Field>
+                <TimePicker label="First start" value={slotPattern.from} disabled={locked} onChange={value => { setSlotPattern({ ...slotPattern, from: value }); setAvailabilityTouched(true); dirty(); }} />
+                <TimePicker label="Last start" value={slotPattern.to} disabled={locked} onChange={value => { setSlotPattern({ ...slotPattern, to: value }); setAvailabilityTouched(true); dirty(); }} />
                 <Field label="Interval in minutes"><input type="number" min="5" max="240" value={slotPattern.interval || ""} disabled={locked} onChange={event => { setSlotPattern({ ...slotPattern, interval: Number(event.target.value) }); setAvailabilityTouched(true); dirty(); }} /></Field>
                 <button type="button" className="btn small" disabled={locked} onClick={() => {
                   try { setSlots(generateActivitySlots(slotPattern).map(slot => ({ ...slot, endTime: "" }))); }
@@ -2525,28 +2524,22 @@ export default function ActivityPricesAvailability({
                 className="activity-slot-row"
                 key={`${index}-${slot.slotCode}`}
               >
-                <Field label={`Slot ${index + 1} start`}>
-                  <input
-                    type="time"
+                <TimePicker label={`Slot ${index + 1} start`}
                     value={slot.startTime}
-                    onChange={(e) => {
+                    onChange={value => {
                       setAvailabilityTouched(true);
-                      updateSlot(index, "startTime", e.target.value);
+                      updateSlot(index, "startTime", value);
                     }}
                     disabled={locked || !!slotPattern}
                   />
-                </Field>
-                {!singleProduct && <Field label="End time">
-                  <input
-                    type="time"
+                {!singleProduct && <TimePicker label="End time"
                     value={slot.endTime}
-                    onChange={(e) => {
+                    onChange={value => {
                       setAvailabilityTouched(true);
-                      updateSlot(index, "endTime", e.target.value);
+                      updateSlot(index, "endTime", value);
                     }}
                     disabled={locked}
-                  />
-                </Field>}
+                  />}
                 {!locked && !slotPattern && (
                   <button
                     type="button"

@@ -1,3 +1,4 @@
+import { TimePicker } from '../components/TimePicker';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { ErrorBox, Panel } from '../components/Ui';
@@ -56,7 +57,7 @@ export default function PartnerSocialAutopilot({ accounts, editable, onChanged }
           <label>Posts per week<select value={settings.frequency} onChange={event => update({ frequency: Number(event.target.value) as Settings['frequency'] })}>
             <option value={3}>3 posts</option><option value={5}>5 posts</option><option value={7}>7 posts</option>
           </select></label>
-          <label>Posting time (India)<input required type="time" value={settings.time} onChange={event => update({ time: event.target.value })} /></label>
+          <TimePicker label="Posting time (India)" required value={settings.time} onChange={time => update({ time })} />
           <label>Approval<select value={String(settings.automatic)} onChange={event => update({ automatic: event.target.value === 'true', ...(event.target.value === 'true' && { aiCaptions: false }) })}>
             <option value="false">I approve each post</option><option value="true">Post automatically</option>
           </select></label>

@@ -1,3 +1,4 @@
+import { DateTimePicker } from '../components/DateTimePicker';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
@@ -180,7 +181,7 @@ export default function PartnerSocialPage({ workspace, readOnly }: WorkspaceProp
       </form>}
       {planning && <form onSubmit={schedule} className="partner-growth-fields">
         <p className="partner-social-caption">{planning.caption}</p>
-        <label>Scheduled date and time<input required type="datetime-local" value={when} onChange={event => setWhen(event.target.value)} /></label>
+        <DateTimePicker label="Scheduled date and time" required value={when} onChange={setWhen} />
         <small className="muted">Time zone {Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
         <fieldset className="partner-growth-fields"><legend>Publish on</legend>
           {value.connections.map(item => <label className="partner-social-channel" key={item.id}><input type="checkbox" checked={recipients.includes(item.id)}

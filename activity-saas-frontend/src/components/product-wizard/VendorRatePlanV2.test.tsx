@@ -217,7 +217,11 @@ describe('single form per vendor rate plan', () => {
     expect(await test.save()).toBe(false);
     change(screen.getByLabelText(/Standard pickup PIN/), '685612');
     yes('Does it run in time slots?');
-    change(screen.getByLabelText('Closes at'), '10:00');
+    fireEvent.click(screen.getByRole('button', { name: /^Closes at,/ }));
+    const time = within(screen.getByRole('dialog', { name: 'Closes at' }));
+    change(time.getByRole('textbox', { name: 'Hour' }), '10');
+    fireEvent.click(time.getByRole('button', { name: 'AM or PM, currently PM' }));
+    fireEvent.click(time.getByRole('button', { name: 'Update time' }));
     fireEvent.click(screen.getByText('Generate slots'));
     fireEvent.click(screen.getByText('Per group / vehicle / boat'));
     expect(screen.getByText('2 slots · 20 groups a day')).toBeVisible();

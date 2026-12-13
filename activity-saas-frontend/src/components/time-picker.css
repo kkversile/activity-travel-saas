@@ -1,0 +1,196 @@
+.field.voya-time-picker {
+  margin: 0;
+  position: relative;
+  min-width: 0;
+}
+
+.voya-time-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  min-height: 44px;
+  border: 1px solid var(--voya-control, #658c83);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--voya-raised, #a8d5cb) 43%, var(--voya-surface, #fff));
+  color: var(--voya-surface-text, var(--voya-text, #203731));
+  font: inherit;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.voya-time-trigger:is([aria-expanded="true"], :hover:not(:disabled)) {
+  border-color: var(--voya-primary);
+}
+
+.voya-time-trigger[aria-invalid="true"] {
+  border-color: var(--voya-error);
+}
+
+.voya-time-trigger:disabled {
+  cursor: default;
+  opacity: .7;
+}
+
+.voya-time-clock {
+  position: relative;
+  flex: 0 0 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  color: var(--voya-primary);
+}
+
+.voya-time-clock::after {
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 5px;
+  border-bottom: 1px solid currentColor;
+  border-left: 1px solid currentColor;
+  content: '';
+}
+
+.voya-time-panel {
+  position: fixed;
+  z-index: 100;
+  inset: auto;
+  margin: 0;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  display: grid;
+  gap: 12px;
+  width: min(248px, calc(100vw - 16px));
+  border: 1px solid var(--voya-border);
+  border-radius: 12px;
+  padding: 14px;
+  color: var(--voya-surface-text, var(--voya-text, #203731));
+  background: var(--voya-surface, #fff);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--voya-text) 18%, transparent);
+  text-align: center;
+}
+
+.voya-time-panel > strong {
+  color: var(--voya-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.voya-time-panel:focus {
+  outline: none;
+}
+
+.voya-time-controls {
+  display: grid;
+  grid-template-columns: minmax(48px, 1fr) auto minmax(48px, 1fr) minmax(48px, 1fr);
+  align-items: center;
+  justify-items: stretch;
+  gap: 8px;
+}
+
+.voya-time-stepper {
+  display: grid;
+  gap: 2px;
+}
+
+.voya-time-stepper button,
+.voya-time-period {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--voya-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.voya-time-stepper button i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid currentColor;
+  border-left: 2px solid currentColor;
+  transform: translateY(2px) rotate(45deg);
+}
+
+.voya-time-stepper button i.down {
+  transform: translateY(-2px) rotate(225deg);
+}
+
+.voya-time-picker .voya-time-stepper input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 0 4px;
+  border: 1px solid var(--voya-border, #a6c6be);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--voya-primary-soft, #c5e5dd) 45%, var(--voya-surface, #fff));
+  color: var(--voya-surface-text, var(--voya-text, #203731));
+  appearance: none;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.voya-time-period {
+  border-color: var(--voya-primary);
+  background: var(--voya-primary-soft);
+}
+
+.voya-time-stepper button:hover {
+  background: var(--voya-primary-soft);
+}
+
+.voya-time-panel .voya-time-apply {
+  width: 100%;
+  min-height: 44px;
+}
+
+.voya-time-clear {
+  justify-self: center;
+  min-height: 32px;
+}
+
+.voya-time-constraint {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+
+.voya-date-time {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  align-items: start;
+  gap: 8px;
+}
+
+.slot-form:has(.voya-time-picker) {
+  flex-wrap: wrap;
+}
+
+.slot-form .field.voya-time-picker {
+  min-width: 0;
+}
+
+.slot-action-list > .voya-inventory-slot-times {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 8px;
+}
+
+.field.voya-time-picker :is(button, input):focus-visible {
+  outline: 2px solid var(--voya-primary);
+  outline-offset: 2px;
+}

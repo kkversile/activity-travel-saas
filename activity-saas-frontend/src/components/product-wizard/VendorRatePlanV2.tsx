@@ -1,3 +1,4 @@
+import { TimePicker } from '../TimePicker';
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import { api, ApiError, type ProductVariant } from '../../api';
@@ -389,8 +390,8 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
       {validation.error('from') || validation.error('to')} Edit selling dates in Rates &amp; availability.
     </p>}
     <div className="experience-form-grid two">
-      <Field label="Opens at" error={validation.error("start")}><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
-      <Field label="Closes at" error={validation.error("end")}><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>
+      <TimePicker label="Opens at" error={validation.error("start")} value={start} onChange={value => changeSchedule(setStart, value)} />
+      <TimePicker label="Closes at" error={validation.error("end")} value={end} onChange={value => changeSchedule(setEnd, value)} />
     </div>
     <Choices label="Does it run in time slots?" value={timed ? 'Yes' : 'No'} options={['Yes','No']}
       onChange={choice => changeSchedule(setTimed, choice === 'Yes')} />
@@ -406,8 +407,8 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
       {!!slots.length && <div className="table-wrap plan-slot-table"><table>
         <thead><tr><th>Start</th><th>End</th><th>{ticketName(inventoryLabel.toUpperCase())}</th><th /></tr></thead>
         <tbody>{slots.map((slot, index) => <tr key={index}>
-      <td><FieldFeedback error={validation.error("slot-" + index + "-start")}><input aria-label={`Slot ${index + 1} starts`} type="time" value={slot.startTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: event.target.value } : row))} /></FieldFeedback></td>
-      <td><FieldFeedback error={validation.error("slot-" + index + "-end")}><input aria-label={`Slot ${index + 1} ends`} type="time" value={slot.endTime} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: event.target.value } : row))} /></FieldFeedback></td>
+      <td><TimePicker label={`Slot ${index + 1} starts`} hideLabel error={validation.error("slot-" + index + "-start")} value={slot.startTime} onChange={value => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: value } : row))} /></td>
+      <td><TimePicker label={`Slot ${index + 1} ends`} hideLabel error={validation.error("slot-" + index + "-end")} value={slot.endTime} onChange={value => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: value } : row))} /></td>
       <td><FieldFeedback error={validation.error("slot-" + index + "-capacity")}><input aria-label={`Slot ${index + 1} ${inventoryLabel}`} type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></FieldFeedback></td>
         <td><button type="button" className="link-button" aria-label={'Remove slot ' + (index + 1)} onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove</button></td>
         </tr>)}</tbody>

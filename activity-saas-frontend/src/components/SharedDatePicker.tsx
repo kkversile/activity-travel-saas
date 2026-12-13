@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { TimePicker } from './TimePicker';
 
 type SharedDatePickerProps = {
   value: string;
@@ -141,7 +142,9 @@ export function SharedDatePicker({ value, onChange, min, max, disabled = false, 
         const dateValue = toIso(date);
         const blocked = outside || isBefore(dateValue, min?.slice(0, 10)) || isAfter(dateValue, max?.slice(0, 10));
         return <button type="button" key={dateValue} className={`${selected && dateValue === value.slice(0, 10) ? 'is-selected ' : ''}${outside ? 'is-outside ' : ''}${blocked ? 'is-disabled' : ''}`} disabled={blocked} onClick={() => choose(date)}>{date.getDate()}</button>;
-      })}</div>{includeTime && <label className="shared-date-picker-time"><span>Time</span><input type="time" value={value.slice(11, 16)} onChange={(event) => { const dateValue = toIso(selected || month); onChange(`${dateValue}T${event.target.value}`); }} /></label>}
+      })}</div>{includeTime && <div className="shared-date-picker-time">
+        <TimePicker label="Time" value={value.slice(11, 16)} onChange={time => onChange(`${toIso(selected || month)}T${time || '00:00'}`)} />
+      </div>}
     </div>}
   </div>;
 }

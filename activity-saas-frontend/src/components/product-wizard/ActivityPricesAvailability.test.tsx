@@ -263,8 +263,8 @@ describe('ActivityPricesAvailability preserves canonical option booking limits',
     const current = { ...saved.options[1], ratePlans: [{ ...saved.options[1].ratePlans[0], schedules: [{ operatingDays: days, defaultCapacity: 12, slotTemplates: [{ slotCode: 'SUNSET', startTime: '16:00', endTime: '18:00' }] }] }] };
     vi.spyOn(api, 'request').mockImplementation(async (path) => path.endsWith('/prices-availability') ? { options: [historic, current] } as never : {} as never);
     render(<EditorHarness onError={vi.fn()} editorVariants={[variants[1]]} section="availability" />);
-    await waitFor(() => expect(screen.getByLabelText('Slot 1 start')).toHaveValue('16:00'));
-    expect(screen.getByLabelText('End time')).toHaveValue('18:00');
+    expect(await screen.findByRole('button', { name: 'Slot 1 start, 04:00 PM' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'End time, 06:00 PM' })).toBeInTheDocument();
     expect(screen.getByLabelText('Default capacity')).toHaveValue(12);
     expect(screen.getByRole('combobox', { name: 'Operating day preset' })).toHaveValue('ALL_DAYS');
   });
