@@ -1,0 +1,102 @@
+import { staffRoles } from '../components/staffRoles';
+
+export type AuditEvent = {
+  id: string;
+  publicCode: string | null;
+  actorName: string | null;
+  actorId: string | null;
+  actorRole: string | null;
+  actorStaffRole: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  targetName: string | null;
+  targetCode: string | null;
+  targetContext: string | null;
+  reason: string | null;
+  beforeState: unknown;
+  afterState: unknown;
+  metadata: unknown;
+  correlationId: string | null;
+  createdAt: string;
+};
+
+const labels: Record<string, string> = {
+  PRODUCT_CHANGES_REQUESTED: 'Requested product changes',
+  PRODUCT_REVISION_APPROVED: 'Approved product revision',
+  PRODUCT_REVISION_REJECTED: 'Rejected product revision',
+  PRODUCT_PUBLISHED: 'Published product',
+  PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY: 'Paused product after document expiry',
+  RATEPLAN_UPDATED: 'Updated rates',
+  RATE_PLAN_CALENDAR_UPDATED: 'Updated rates calendar',
+  VENDOR_CREATED: 'Created vendor',
+  VENDOR_COMMERCIAL_CHANGE_REQUESTED: 'Proposed vendor commercial terms',
+  VENDOR_COMMERCIAL_CHANGE_APPROVED: 'Approved vendor commercial terms',
+  BOOKING_VENDOR_CONFIRMED: 'Confirmed booking',
+  BOOKING_VENDOR_REJECTED: 'Declined booking',
+  IMPERSONATION_STARTED: 'Logged in as partner',
+  IMPERSONATION_ENDED: 'Ended partner session',
+  SETTLEMENT_BATCH_CREATED: 'Prepared settlement batch',
+  PAYOUT_RELEASE_REQUESTED: 'Submitted payout evidence',
+  PAYOUT_RELEASE_APPROVED: 'Approved payout evidence',
+  REFUND_CONFIRMED: 'Confirmed refund',
+  PLATFORM_COUPON_CREATED: 'Proposed Voya-funded coupon',
+  PLATFORM_COUPON_APPROVED: 'Approved Voya-funded coupon',
+  COMMERCIAL_RULE_CREATED: 'Created commercial rule',
+  COMMERCIAL_RULE_VERSION_CREATED: 'Drafted commercial rule',
+  STAFF_INVITED: 'Invited staff member',
+  STAFF_ROLE_CHANGED: 'Changed staff role',
+};
+
+export function auditLabel(value: string) {
+  const text = value.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('_', ' ').toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export const actionName = (action: string) => labels[action] ?? auditLabel(action);
+
+export function actorLabel(event: AuditEvent) {
+  const roles: Record<string, string> = { ADMIN: 'Admin', SUPER_ADMIN: 'Super Admin', TRAVEL_AGENT: 'Travel agent', VENDOR: 'Vendor' };
+  const staffRole = event.actorRole === 'ADMIN' && staffRoles.find(([role]) => role === event.actorStaffRole)?.[1];
+  return staffRole || (event.actorRole ? roles[event.actorRole] || auditLabel(event.actorRole) : 'Automation');
+}
+
+export function targetLabel(event: AuditEvent) {
+  return event.targetName || event.targetCode || event.targetContext || auditLabel(event.entityType);
+}
+
+function fields(value: unknown): Record<string, unknown> {
+  if (value === null || value === undefined) return {};
+  return typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : { value };
+}
+
+export function changedFields(event: AuditEvent) {
+  const before = fields(event.beforeState);
+  const after = fields(event.afterState);
+  const keys = new Set([...Object.keys(after), ...Object.keys(before)]);
+  return [...keys].filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+    .map(key => ({ key, before: before[key], after: after[key] }));
+}
+
+export function auditValue(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string') return value || '—';
+  return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
+}
+
+export function auditCsv(events: AuditEvent[]) {
+  const escape = (value: unknown) => {
+    const text = String(value ?? '');
+    const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
+  const header = ['When', 'Event ID', 'Action', 'Entity type', 'Entity ID', 'Actor ID', 'Actor name', 'Reason', 'Before', 'After',
+    'Action description', 'Target name', 'Target reference', 'Actor role'];
+  const rows = events.map(event => [
+    event.createdAt, event.publicCode || event.id, event.action, event.entityType, event.entityId, event.actorId,
+    event.actorName, event.reason, JSON.stringify(event.beforeState ?? {}), JSON.stringify(event.afterState ?? {}),
+    actionName(event.action), targetLabel(event), event.targetCode, actorLabel(event),
+  ]);
+  return '\uFEFF' + [header, ...rows].map(row => row.map(escape).join(',')).join('\r\n');
+}
