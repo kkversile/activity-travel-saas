@@ -135,7 +135,7 @@ function connectionLabel(value?: string | null) {
   return 'Not configured';
 }
 
-export default function AdminExperienceMatching({ canApprove = false }: { canApprove?: boolean }) {
+export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false }: { canApprove?: boolean; canReadAgents?: boolean }) {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [masters, setMasters] = useState<Master[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -199,7 +199,7 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
       api.request<Master[]>("/admin/experience-matching/masters"),
       api.request<ProductSearchPage>("/admin/experience-matching/products?limit=25"),
       api.request<any[]>("/admin/vendors"),
-      api.request<any[]>("/admin/agents"),
+      canReadAgents ? api.request<any[]>("/admin/agents") : Promise.resolve([]),
       api.request<SelectionRules>(
         `/admin/experience-matching/selection-rules?scope=${ruleScope}`,
       ),
@@ -688,7 +688,7 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
                   <option value="API">API partners</option>
                 </select>
               </Field>
-              {previewChannel === "AGENT" && (
+              {previewChannel === "AGENT" && canReadAgents && (
                 <Field label="Agent margin context">
                   <select
                     value={previewAgentTenantId}
