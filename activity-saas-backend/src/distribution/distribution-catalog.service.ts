@@ -1,23 +1,24 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { ChannelMappingStatus, CommercialVersionStatus, ProductRevisionStatus, ProductStatus, RatePlanStatus, TenantKind, VariantStatus, VendorVerificationStatus } from '@prisma/client';
+import { ChannelMappingStatus, CommercialVersionStatus, RatePlanStatus, VariantStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { DistributionAuthContext } from './distribution.types';
+import { isMakeMyTripChannel, liveFeedProduct } from './mmt-category-mappings';
 
 @Injectable()
 export class DistributionCatalogService {
   constructor(private readonly prisma: PrismaService) {}
   async products(auth: DistributionAuthContext, externalProductCode?: string) {
     const now = new Date();
-    const productMappings = await this.prisma.productChannelMapping.findMany({ where: { channelId: auth.channelId, status: ChannelMappingStatus.ACTIVE, product: { isTestData: false, deletedAt: null, outlet: { status: 'ACTIVE' } }, ...(externalProductCode ? { externalProductCode: externalProductCode.trim() } : {}) }, include: { product: { include: { tenant: { include: { vendorProfile: true } }, currentRevision: { include: { media: { where: { archivedAt: null }, include: { fileAsset: { select: { id: true, visibility: true } } }, orderBy: { rank: 'asc' } } } } } } }, orderBy: { externalProductCode: 'asc' } });
+    const productMappings = await this.prisma.productChannelMapping.findMany({ where: { channelId: auth.channelId, status: ChannelMappingStatus.ACTIVE, product: liveFeedProduct, ...(externalProductCode ? { externalProductCode: externalProductCode.trim() } : {}) }, include: { product: { include: { currentRevision: { include: { media: { where: { archivedAt: null }, include: { fileAsset: { select: { id: true, visibility: true } } }, orderBy: { rank: 'asc' } } } } } } }, orderBy: { externalProductCode: 'asc' } });
     const variantMappings = await this.prisma.variantChannelMapping.findMany({ where: { channelId: auth.channelId, status: ChannelMappingStatus.ACTIVE }, include: { variant: true } });
     const rateMappings = await this.prisma.ratePlanChannelMapping.findMany({ where: { channelId: auth.channelId, status: ChannelMappingStatus.ACTIVE, ratePlan: { status: RatePlanStatus.ACTIVE } }, include: { ratePlan: { include: { commercialVersions: { where: { status: CommercialVersionStatus.ACTIVE, effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] }, orderBy: { versionNumber: 'desc' }, take: 1 } } } } });
-    const mmt = ['MMT', 'MAKEMYTRIP'].includes(auth.channelCode.trim().toUpperCase());
+    const mmt = isMakeMyTripChannel(auth.channelCode);
     const categoryCodes = [...new Set(productMappings.flatMap(({ product }) => product.currentRevision?.category ? [product.currentRevision.category] : []))];
     const mappings = mmt && categoryCodes.length ? await this.prisma.activityCategory.findMany({
       where: { code: { in: categoryCodes } }, select: { code: true, mmtCategoryCode: true },
     }) : [];
     const channelCategories = new Map(mappings.map(row => [row.code, row.mmtCategoryCode]));
-    return productMappings.filter((mapping) => mapping.product.status === ProductStatus.LIVE && mapping.product.currentRevision?.status === ProductRevisionStatus.PUBLISHED && mapping.product.tenant.kind === TenantKind.VENDOR && mapping.product.tenant.vendorProfile?.verificationStatus === VendorVerificationStatus.VERIFIED).map((mapping) => {
+    return productMappings.filter(mapping => mapping.product.currentRevision).map((mapping) => {
       const revision: any = mapping.product.currentRevision;
       const variants = variantMappings.filter((item) => item.variant.productId === mapping.productId && item.variant.status === VariantStatus.ACTIVE && !item.variant.archivedAt).map((item) => {
         const rates = rateMappings.filter((rate) => rate.ratePlan.variantId === item.variantId);

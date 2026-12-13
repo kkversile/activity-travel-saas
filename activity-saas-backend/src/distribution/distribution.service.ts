@@ -13,6 +13,7 @@ import { ChannelEligibilityService } from './channel-eligibility.service';
 import { ChannelMappingService } from './channel-mapping.service';
 import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distribution.dto';
 import { feedVendorContext, requestFeedVendorFix } from './feed-vendor-follow-up';
+import { isMakeMyTripChannel, listMissingMmtMappings, liveFeedProduct } from './mmt-category-mappings';
 
 // Older bookings stored the retail source name, and the first agent channel used the
 // database default PARTNER_API. Resolve known Voya sources for reporting only.
@@ -138,13 +139,17 @@ export class DistributionService {
           contracts: { where: { status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] }, select: { id: true }, take: 1 } },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
       }),
-      this.prisma.productChannelMapping.groupBy({ by: ['channelId'], where: { status: 'ACTIVE', product: { status: 'LIVE', deletedAt: null } }, _count: true }),
+      this.prisma.productChannelMapping.groupBy({ by: ['channelId'], where: { status: 'ACTIVE', product: liveFeedProduct }, _count: true }),
       this.prisma.distributionEvent.groupBy({ by: ['channelId'], _max: { createdAt: true } }),
       this.prisma.distributionTrafficMinute.groupBy({ by: ['channelId'], where: { minute: { gte: trafficStart, lte: minute } }, _sum: { calls: true, errors: true } }),
       this.prisma.distributionProjectionFailure.findMany({ orderBy: { firstFailedAt: 'asc' } }),
       canSeeSales ? this.prisma.booking.groupBy({ by: ['distributionChannelId', 'channel', 'currency'],
         where: { createdAt: { gte: new Date(+now - 30 * 86400000), lte: now }, vendorTenant: { kind: 'VENDOR' } }, _sum: { amount: true } }) : Promise.resolve([]),
     ]);
+    const mmtCategoryIssues = canSeeEvents && channels.some(channel => channel.active && isMakeMyTripChannel(channel.code))
+      ? await listMissingMmtMappings(this.prisma, now) : [];
+    const mmtIssuesByChannel = new Map<string, number>();
+    for (const issue of mmtCategoryIssues) mmtIssuesByChannel.set(issue.channelId, (mmtIssuesByChannel.get(issue.channelId) ?? 0) + 1);
     const mappedById = new Map(mapped.map(row => [row.channelId, row._count]));
     const feedById = new Map(feed.map(row => [row.channelId, row._max.createdAt]));
     const trafficById = new Map(traffic.map(row => [row.channelId, row._sum]));
@@ -177,9 +182,10 @@ export class DistributionService {
         contracted: channel.contracts.length > 0, products: mappedById.get(channel.id) ?? 0,
         lastFeedAt: feedById.get(channel.id) ?? null, calls: trafficById.get(channel.id)?.calls ?? 0,
         requestErrors: trafficById.get(channel.id)?.errors ?? 0,
-        syncErrors: errorCounts.get(channel.id) ?? 0, gmv: gmv(channel.id),
+        syncErrors: errorCounts.get(channel.id) ?? 0, categoryIssues: mmtIssuesByChannel.get(channel.id) ?? 0, gmv: gmv(channel.id),
       })),
       legacySales: Array.from(recorded, ([key, source]) => ({ ...source, gmv: gmv(key) })),
+      mmtCategoryIssues: canSeeEvents ? mmtCategoryIssues : null,
       failures: canSeeEvents ? await Promise.all(failures.map(async failure => ({
         ...failure, ...await feedVendorContext(this.prisma, failure),
       }))) : null,

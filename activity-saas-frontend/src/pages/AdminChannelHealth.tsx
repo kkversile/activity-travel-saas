@@ -4,13 +4,15 @@ import { Badge, Panel } from '../components/Ui';
 type Money = Array<{ currency: string; amount: string }> | null;
 type Channel = {
   id: string; code: string; name: string; type: string; active: boolean; contracted: boolean;
-  products: number; calls: number; requestErrors: number; syncErrors: number; lastFeedAt: string | null; gmv: Money;
+  products: number; calls: number; requestErrors: number; syncErrors: number; categoryIssues?: number; lastFeedAt: string | null; gmv: Money;
 };
 export type ChannelHealth = {
   channels: Channel[]; legacySales: Array<{ code: string; name: string; type: string | null; gmv: Money }>;
   failures: Array<{ sourceEventId: string; resourceType: string; resourceId: string; channelId: string | null;
     errorCode: string; firstFailedAt: string; attempts: number;
     product?: { title: string; code: string; vendor: string } | null; vendorRequest?: { code: string } | null }> | null;
+  mmtCategoryIssues?: Array<{ productId: string; channelId: string; title: string; code: string; vendor: string;
+    category: { id: string; name: string } }> | null;
 };
 type Credential = { channelId: string; keyPrefix: string; status: string; expiresAt?: string | null };
 const groups = [
@@ -25,6 +27,7 @@ function money(amounts: Money) {
 function status(channel: Channel) {
   if (!channel.active) return 'Disabled';
   if (channel.syncErrors) return `${channel.syncErrors} feed errors`;
+  if (channel.categoryIssues) return `${channel.categoryIssues} category mapping ${channel.categoryIssues === 1 ? 'issue' : 'issues'}`;
   if (channel.type !== 'DIRECT' && !channel.contracted) return 'No active contract';
   if (channel.requestErrors) return 'Request errors';
   return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
@@ -37,6 +40,7 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
 }) {
   const [draft, setDraft] = useState<{ id: string; message: string }>();
   const { channels, failures } = health;
+  const categoryIssues = health.mmtCategoryIssues ?? [];
   const otherSales = health.legacySales.filter(s => !s.type);
   const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
   return <div className="channel-health">
@@ -61,8 +65,15 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
     </details>}
     {failures && <div id="sync-errors"><Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={() => onProject()}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
       {feedback && <p role="status">{feedback}</p>}
-      {failures.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th>{managing && <th>Action</th>}</tr></thead>
-        <tbody>{failures.map(f => <Fragment key={f.sourceEventId}>
+      {failures.length || categoryIssues.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th>{managing && <th>Action</th>}</tr></thead>
+        <tbody>{categoryIssues.map(issue => <tr key={issue.channelId + ':' + issue.productId}>
+          <td>{issue.title}<small>{issue.code} · {issue.vendor}</small></td>
+          <td>{channels.find(channel => channel.id === issue.channelId)?.name || 'MakeMyTrip'}</td>
+          <td>Category not mapped · {issue.category.name}</td><td>—</td><td>—</td>
+          {managing && <td><a className="btn small" href={import.meta.env.BASE_URL + 'admin/catalogue?' +
+            new URLSearchParams({ mapCategory: issue.category.id })}>Map category</a></td>}
+        </tr>)}
+        {failures.map(f => <Fragment key={f.sourceEventId}>
           <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
             <td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
             <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td>

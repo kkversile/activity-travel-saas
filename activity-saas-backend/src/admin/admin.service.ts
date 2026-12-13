@@ -1,5 +1,6 @@
 import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
+import { publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
@@ -1047,10 +1048,12 @@ export class AdminService {
         where: { id, active: true, mmtCategoryCode: input.previousCode }, data: { mmtCategoryCode: code },
       });
       if (!changed.count) throw new ConflictException('The mapping changed. Refresh the catalogue and try again.');
+      const category = await tx.activityCategory.findUniqueOrThrow({ where: { id }, select: { code: true } });
+      const refreshedListings = input.previousCode === code ? 0 : await publishMmtCategoryChanges(tx, this.outbox, category.code, new Date());
       await this.audit.write(tx, { actor, action: 'CATEGORY_MMT_MAPPING_UPDATED', entityType: 'ActivityCategory', entityId: id,
-        beforeState: { code: input.previousCode }, afterState: { code } });
-      return { id, mmtCategoryCode: code };
-    });
+        beforeState: { code: input.previousCode }, afterState: { code, refreshedListings } });
+      return { id, mmtCategoryCode: code, refreshedListings };
+    }, { timeout: 30000 });
   }
 
   async catalogueUsage() {
