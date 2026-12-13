@@ -35,6 +35,22 @@ async function openReview() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin work queue', () => {
+  it.each([
+    ['PAYOUT', 'RECONCILIATION_REQUIRED', 'settlements', { payoutId: 'work-record', tab: 'payouts' }],
+    ['REFUND', 'FAILED', 'refunds', { bookingId: 'booking-id', refundId: 'work-record', tab: 'failed' }],
+  ])('opens the exact %s record in its finance view', async (type, status, destination, selection) => {
+    const onNavigate = vi.fn();
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue') return [{ id: 'work-record', type, status, ownerId: 'booking-id',
+        title: 'Financial exception', updatedAt: '2026-11-01T00:00:00Z' }] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={onNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Financial exception' }));
+    expect(onNavigate).toHaveBeenCalledWith(destination, selection);
+  });
+
   it('opens the submitted revision and shows the diff in place', async () => {
     const request = mockRequests();
     const onNavigate = vi.fn();

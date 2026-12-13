@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminSettlements from './AdminSettlements';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  window.history.replaceState({}, '', '/');
+  vi.restoreAllMocks();
+});
 
 function mockFinanceApi() {
   return vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
@@ -38,6 +41,26 @@ describe('Finance configuration role controls', () => {
 });
 
 describe('Finance payout bank verification mapping', () => {
+  it('opens a linked payout exception and preserves its role-specific controls', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=payouts&payoutId=target');
+    const other = { id: 'other', publicCode: 'PO-001', amount: '5500', status: 'READY_TO_RELEASE',
+      tenantId: 'vendor-1', currency: 'INR' };
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/payouts') return [other,
+        { ...other, id: 'target', publicCode: 'PO-002', status: 'RECONCILIATION_REQUIRED' }] as never;
+      if (path === '/admin/finance/vendors') return [{ id: 'vendor-1', name: 'Coastal Adventures' }] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements financeStaff />);
+    expect(await screen.findByText('PO-002')).toBeVisible();
+    expect(screen.getByText('Coastal Adventures')).toBeVisible();
+    expect(screen.getByText('Super Admin review required')).toBeVisible();
+    expect(screen.queryByText('PO-001')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconcile' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all payouts' }));
+    expect(screen.getByText('PO-001')).toBeVisible();
+  });
+
   it('shows the persisted bank-proof verification status beside payout details', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path === '/admin/settlements') return [{

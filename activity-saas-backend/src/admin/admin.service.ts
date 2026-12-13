@@ -2,7 +2,7 @@ import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier
 import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
+import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { canProposePlatformCoupon, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
 import { createHash, randomBytes, randomUUID } from 'crypto';
@@ -994,18 +994,54 @@ export class AdminService {
       normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({ where: { verificationStatus: VendorVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
       normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({ where: { verificationStatus: AgentVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
-      normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({ where: { status: RefundStatus.PENDING }, select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true }, orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
-      normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({ where: { status: PayoutStatus.READY_TO_RELEASE }, select: { id: true, tenantId: true, amount: true, currency: true, status: true, dueDate: true, createdAt: true }, orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({
+        where: { status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] } },
+        select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true, failedAt: true, updatedAt: true,
+          booking: { select: { bookingCode: true } } },
+        orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100,
+      }),
+      normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({
+        where: { recordType: PayoutRecordType.CANONICAL,
+          status: { in: [PayoutStatus.READY_TO_RELEASE, PayoutStatus.RELEASE_FAILED, PayoutStatus.RECONCILIATION_REQUIRED] } },
+        select: { id: true, tenantId: true, amount: true, currency: true, status: true, createdAt: true,
+          tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } },
+          attempts: { orderBy: { attemptNumber: 'desc' }, take: 1, select: { occurredAt: true } },
+          releaseApprovalRequests: { orderBy: { createdAt: 'desc' }, take: 1, select: {
+            status: true, createdAt: true, requestedBy: { select: { fullName: true } },
+          } },
+        },
+        orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100,
+      }),
       normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+    ]);
+    const [bookingCodes, payoutCodes] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [...new Set(refunds.map(row => row.bookingId))]),
+      publicIdentifierMap(this.prisma, PublicEntity.PAYOUT, payouts.map(row => row.id)),
     ]);
     const items = [
       ...vendors.map((row) => ({ id: row.id, type: 'VENDOR', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
       ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId, ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, updatedAt: row.submittedAt || row.updatedAt })),
       ...agents.map((row) => ({ id: row.id, type: 'AGENT', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
-      ...refunds.map((row) => ({ id: row.id, type: 'REFUND', title: `Refund for ${row.bookingId}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId, updatedAt: row.requestedAt })),
-      ...payouts.map((row) => ({ id: row.id, type: 'PAYOUT', title: `Payout ${row.id.slice(0, 8)}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, updatedAt: row.createdAt })),
+      ...refunds.map(row => ({
+        id: row.id, type: 'REFUND', title: `${row.status === RefundStatus.FAILED ? 'Failed refund' : 'Refund'} · ${bookingCodes.get(row.bookingId) || row.booking.bookingCode}`,
+        status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId,
+        updatedAt: row.status === RefundStatus.FAILED ? row.failedAt ?? row.updatedAt : row.requestedAt,
+      })),
+      ...payouts.map(row => {
+        const ownerName = row.tenant.vendorProfile?.legalBusinessName || row.tenant.name;
+        const approval = row.releaseApprovalRequests[0];
+        const pendingApproval = row.status === PayoutStatus.READY_TO_RELEASE && approval?.status === PayoutReleaseApprovalStatus.PENDING;
+        const task = row.status === PayoutStatus.RELEASE_FAILED ? 'Failed payout'
+          : row.status === PayoutStatus.RECONCILIATION_REQUIRED ? 'Payout needs reconciliation'
+          : pendingApproval ? 'Payout release review' : 'Payout evidence needed';
+        const reference = payoutCodes.get(row.id);
+        return { id: row.id, type: 'PAYOUT', title: `${task} · ${reference || ownerName}`, status: row.status,
+          amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName,
+          requesterName: pendingApproval ? approval.requestedBy.fullName : undefined,
+          updatedAt: pendingApproval ? approval.createdAt : row.attempts[0]?.occurredAt ?? row.createdAt };
+      }),
       ...walletCredits.map((row) => ({ id: row.id, type: 'AGENT_WALLET_CREDIT', title: `Manual wallet credit · ${row.agentTenant.name}`, status: row.status, amount: Number(row.amount), currency: 'INR', paymentMethod: row.paymentMethod, reference: row.reference, requestReason: row.reason, ownerId: row.agentTenantId, ownerName: row.agentTenant.name, requesterId: row.requestedById, requesterName: row.requestedBy.fullName || row.requestedBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.requestedById), updatedAt: row.createdAt })),
       ...agentCommercialChanges.map((row) => {
         const creditOnly = changesOnlyAgentCredit(row.proposedConfiguration, row.tenant.agentCommercialProfile);
