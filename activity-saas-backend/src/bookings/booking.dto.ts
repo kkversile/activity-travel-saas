@@ -73,6 +73,13 @@ export class BookingNoteDto {
   @IsUUID() requestId!: string;
 }
 
+export class BookingReassignDto {
+  @IsString() @MaxLength(2000) reason!: string;
+  @IsString() @MaxLength(128) ratePlanId!: string;
+  @IsString() @MaxLength(128) sessionId!: string;
+  @IsInt() @Min(1) expectedVersion!: number;
+}
+
 export class BookingDecisionDto {
   @IsString() reason!: string;
 }
