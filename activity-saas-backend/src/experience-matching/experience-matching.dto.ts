@@ -1,7 +1,7 @@
 import { ExperienceDisplayMode, OfferSelectionPolicy } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min, MinLength } from 'class-validator';
-import { selectionObjectives, type SelectionObjective } from './selection-scoring';
+import { selectionFactorBases, selectionObjectives, type SelectionFactorBasis, type SelectionObjective } from './selection-scoring';
 
 export class ExperienceProductSearchDto {
   @IsOptional() @IsString() search?: string;
@@ -51,6 +51,7 @@ export class UpdateExperienceMasterDto {
 export class UpdateExperienceSelectionRulesDto {
   @IsOptional() @IsIn(['GLOBAL', 'VOYA_WEB', 'VOYA_AGENT', 'VOYA_API']) scope?: string;
   @IsOptional() @IsIn(selectionObjectives) objective?: SelectionObjective;
+  @IsOptional() @IsIn(selectionFactorBases) factorBasis?: SelectionFactorBasis;
   @IsOptional() @IsInt() @Min(0) @Max(100) priceWeight?: number;
   @IsOptional() @IsInt() @Min(0) @Max(100) ratingWeight?: number;
   @IsOptional() @IsInt() @Min(0) @Max(100) reliabilityWeight?: number;

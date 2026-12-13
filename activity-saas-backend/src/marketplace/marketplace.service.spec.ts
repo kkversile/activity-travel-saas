@@ -113,6 +113,52 @@ describe('MarketplaceService Phase 5.1', () => {
       expect(JSON.stringify(result)).not.toMatch(/vendorPayable|vendorCost|60\.00/);
     }
   });
+  it('filters unavailable offers and ranks by vendor acceptance and live inventory when approved', async () => {
+    const master = { id: 'master-1', displayMode: 'SINGLE_OFFER', selectionPolicy: 'CHEAPEST', placements: [] };
+    const items = ['a', 'b', 'c'].map(code => {
+      const item = plan(['session-'+code]);
+      item.id = 'plan-'+code;
+      item.ratePlanCode = 'RP-'+code;
+      Object.assign(item.variant.product, { id: code, productCode: 'P-'+code, experienceMaster: master });
+      Object.assign(item.variant.product.currentRevision, { voucherCodeSource: code === 'a' ? 'SUPPLIER_API' : 'PLATFORM' });
+      return item;
+    });
+    const { service, prisma, eligibility } = make(items);
+    const baseline = await eligibility.evaluate();
+    eligibility.evaluate.mockImplementation(async ({ ratePlanId }: { ratePlanId: string }) => ({
+      ...baseline, eligible: ratePlanId !== 'plan-c', selectionMetrics: { vendorPayable: '75.00' },
+    }));
+    prisma.vendorReview = { groupBy: jest.fn().mockResolvedValue([
+      { tenantId: 'a', _avg: { rating: 4 } }, { tenantId: 'b', _avg: { rating: 4 } },
+    ]) };
+    prisma.$queryRaw = jest.fn().mockResolvedValue([
+      { vendorId: 'a', accepted: 1, decisions: 4 }, { vendorId: 'b', accepted: 4, decisions: 4 },
+    ]);
+    const live = { status: 'LIVE', allocation: 'WINNER_TAKES_ALL', priceWeight: 40,
+      ratingWeight: 25, reliabilityWeight: 20, inventoryWeight: 15, contractWeight: 0, objective: 'LOWEST_VENDOR_COST' };
+    const findFirst = jest.fn().mockResolvedValue({ ...live, factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT' });
+    prisma.experienceSelectionRuleSet = { findFirst };
+    const selected = await service.search(user, dto);
+    expect(selected.products.map(product => product.id)).toEqual(['b']);
+    expect(prisma.vendorReview.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId: { in: ['a', 'b'] } }),
+    }));
+    expect(JSON.stringify(selected)).not.toMatch(/"acceptance"|"decisions"/);
+    findFirst.mockResolvedValue({ ...live, factorBasis: 'OPERATIONAL_QUALITY' });
+    const legacy = await service.search(user, dto);
+    expect(legacy.products.map(product => product.id)).toEqual(['a']);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+  it('filters slots with a published capacity below the requested party size', async () => {
+    const candidate = plan();
+    Object.assign(candidate, { channelMappings: [{ inventoryRule: { capacityBuffer: 4 } }] });
+    const { prisma, eligibility } = make([candidate]);
+    const baseline = await eligibility.evaluate();
+    eligibility.evaluate.mockResolvedValue({ ...baseline, capacityConsumption: 2 });
+    const channelEligibility = { evaluate: jest.fn().mockResolvedValue({ eligible: true }) };
+    const service = new MarketplaceService(prisma, eligibility, new MarketplaceRankingService(), undefined, undefined, channelEligibility as any);
+    expect((await service.search(user, dto)).products).toHaveLength(0);
+  });
   it('shows the published Vendor inclusions and exclusions even when option lists are empty', async () => {
     const offer = plan();
     offer.variant.inclusions = [];

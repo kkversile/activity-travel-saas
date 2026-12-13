@@ -42,11 +42,17 @@ const objectiveLabels = {
   LOWEST_PRICE: "Lowest customer price",
 };
 type SelectionObjective = keyof typeof objectiveLabels;
+const factorBasisLabels = {
+  OPERATIONAL_QUALITY: "Operational quality and supplier connection",
+  ACCEPTANCE_AND_LIVE_SLOT: "Vendor acceptance and live slot availability",
+};
+type SelectionFactorBasis = keyof typeof factorBasisLabels;
 type SelectionRules = {
   id?: string;
   updatedAt?: string;
   scope: string;
   objective: SelectionObjective;
+  factorBasis?: SelectionFactorBasis;
   priceWeight: number;
   ratingWeight: number;
   reliabilityWeight: number;
@@ -68,6 +74,7 @@ type MasterPreview = {
   serviceDate: string;
   channel: "WEB" | "AGENT" | "API";
   rulesStatus: string;
+  factorBasis?: SelectionFactorBasis;
   provisional?: boolean;
   marginFloorPercent?: number;
   allocationApplied?: boolean;
@@ -93,6 +100,7 @@ type MasterPreview = {
     ratingAvailable?: boolean;
     reliability?: number | null;
     reliabilityAvailable?: boolean;
+    acceptanceDecisions?: number;
     connectionType?: string | null;
     availableCapacity?: number;
     sessionId?: string | null;
@@ -266,7 +274,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       .then(result => { if (current) setPreview(result); })
       .catch(e => { if (current) setError((e as Error).message); });
     return () => { current = false; };
-  }, [previewMasterId, previewOptionCode, previewDate, previewChannel, previewAgentTenantId, selectionRules?.objective, selectionRules?.updatedAt]);
+  }, [previewMasterId, previewOptionCode, previewDate, previewChannel, previewAgentTenantId,
+    selectionRules?.objective, selectionRules?.factorBasis, selectionRules?.updatedAt]);
 
   const productA = products.find((item) => item.id === selectedProductA) || productsA.find((item) => item.id === selectedProductA) || productsB.find((item) => item.id === selectedProductA);
   const productB = products.find((item) => item.id === selectedProductB) || productsA.find((item) => item.id === selectedProductB) || productsB.find((item) => item.id === selectedProductB);
@@ -528,6 +537,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   const rankWeightInvalid = rankWeightChanged && (!/^\d+$/.test(commissionRankDraft) || Number(commissionRankDraft) > 100);
   const previewShowsBookingCounts = preview?.offers.some(offer => offer.vendorBookingsToday !== undefined);
   const previewShowsVendorCost = preview?.offers.some(offer => offer.vendorCost !== undefined);
+  const draftUsesAcceptance = ruleDraft?.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT";
+  const previewUsesAcceptance = preview?.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT";
 
   return (
     <div className="experience-matching-page">
@@ -671,8 +682,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
             <tbody>{([
               [objectiveLabels[selectionRules.objective], selectionRules.priceWeight],
               ["Vendor rating", selectionRules.ratingWeight],
-              ["Vendor reliability", selectionRules.reliabilityWeight],
-              ["Live availability", selectionRules.inventoryWeight],
+              [selectionRules.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT" ? "Acceptance rate (90 days)" : "Vendor reliability", selectionRules.reliabilityWeight],
+              [selectionRules.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT" ? "Has live availability for the slot" : "Supplier connection", selectionRules.inventoryWeight],
               ["Contract terms", selectionRules.contractWeight],
             ] as const).map(([label, weight]) => <tr key={label}><th scope="row">{label}</th>
               <td><meter min={0} max={100} value={weight} aria-label={`Weight for ${label}`} /> {weight}%</td>
@@ -772,7 +783,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                           {previewShowsVendorCost && <th scope="col">Net supplier cost</th>}
                           <th>Net margin</th>
                           <th>Rating</th>
-                          <th>Reliability</th>
+                          <th scope="col">{previewUsesAcceptance ? "Acceptance (90 days)" : "Reliability"}</th>
                           <th>Connection</th>
                           <th>Score</th>
                           {previewShowsBookingCounts && <th>Bookings today (IST)</th>}
@@ -807,7 +818,12 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                             {previewShowsVendorCost && <td>{offer.vendorCost == null ? "—" : `${offer.currency} ${offer.vendorCost.toLocaleString("en-IN")}`}</td>}
                             <td>{offer.netMarginPercent == null ? "Not evaluated" : `${offer.netMarginPercent.toFixed(1)}%`}</td>
                             <td>{offer.ratingAvailable && offer.rating != null ? offer.rating.toFixed(1) : "No data"}</td>
-                            <td>{offer.reliabilityAvailable && offer.reliability != null ? `${offer.reliability.toFixed(0)}%` : "No data"}</td>
+                            <td>
+                              {offer.reliabilityAvailable && offer.reliability != null ? `${offer.reliability.toFixed(0)}%` : "No data"}
+                              {previewUsesAcceptance && offer.acceptanceDecisions !== undefined && <div><small className="muted">
+                                {offer.acceptanceDecisions} {offer.acceptanceDecisions === 1 ? "decision" : "decisions"}
+                              </small></div>}
+                            </td>
                             <td>{connectionLabel(offer.connectionType)}</td>
                             <td>{offer.score}</td>
                             {previewShowsBookingCounts && <td>{offer.vendorBookingsToday ?? "—"}</td>}
@@ -1140,6 +1156,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
             <p className="muted">The current live rules remain active until a different Admin approves this proposal.</p>
             <div className="table-wrap"><table><tbody>
               <tr><td>Objective</td><td>{objectiveLabels[selectionRules.pendingConfiguration.objective ?? "MARGIN"]}</td></tr>
+              <tr><td>Factor inputs</td><td>{factorBasisLabels[selectionRules.pendingConfiguration.factorBasis ?? selectionRules.factorBasis ?? "OPERATIONAL_QUALITY"]}</td></tr>
               <tr><td>Weights</td><td>Price {selectionRules.pendingConfiguration.priceWeight}% · Rating {selectionRules.pendingConfiguration.ratingWeight}% · Reliability {selectionRules.pendingConfiguration.reliabilityWeight}% · Inventory {selectionRules.pendingConfiguration.inventoryWeight}% · Contract {selectionRules.pendingConfiguration.contractWeight}%</td></tr>
               {ruleScope === "GLOBAL" && selectionRules.pendingConfiguration.commissionRankWeightPercent != null &&
                 <tr><td>Commission boost ranking</td><td>{selectionRules.pendingConfiguration.commissionRankWeightPercent}%</td></tr>}
@@ -1180,15 +1197,26 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                 </Field>
                 {ruleDraft.objective === "LOWEST_VENDOR_COST" &&
                   <p className="muted">Compares the amount payable to each supplier for the quoted booking in the same currency.</p>}
+                <Field label="Factor inputs">
+                  <select aria-label="Factor inputs" value={ruleDraft.factorBasis ?? "OPERATIONAL_QUALITY"}
+                    onChange={event => setRuleDraft({ ...ruleDraft, factorBasis: event.target.value as SelectionFactorBasis })}>
+                    {Object.entries(factorBasisLabels).map(([choice, label]) => <option key={choice} value={choice}>{label}</option>)}
+                  </select>
+                </Field>
+                <button type="button" className="btn small" onClick={() => setRuleDraft({
+                  ...ruleDraft, objective: "LOWEST_VENDOR_COST", factorBasis: "ACCEPTANCE_AND_LIVE_SLOT",
+                  priceWeight: 40, ratingWeight: 25, reliabilityWeight: 20, inventoryWeight: 15, contractWeight: 0,
+                })}>Use net cost, acceptance and live slots</button>
+                {draftUsesAcceptance && <p className="muted">Vendor acceptance uses confirmed, declined and expired decisions recorded in the past 90 days. Live availability checks the selected slot.</p>}
                 <div className="rule-weight-list">
                   {(
                     [
                       ["priceWeight", objectiveLabels[ruleDraft.objective]],
-                      ["ratingWeight", "Rating & complaints"],
-                      ["reliabilityWeight", "Confirmation reliability"],
+                      ["ratingWeight", draftUsesAcceptance ? "Vendor rating" : "Rating & complaints"],
+                      ["reliabilityWeight", draftUsesAcceptance ? "Acceptance rate (90 days)" : "Confirmation reliability"],
                       [
                         "inventoryWeight",
-                        "Live inventory (API > barcode > manual)",
+                        draftUsesAcceptance ? "Has live availability for the slot" : "Supplier connection (API > barcode > manual)",
                       ],
                       ["contractWeight", "Contract priority"],
                     ] as const
@@ -1255,6 +1283,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     onClick={() =>
                       void updateSelectionRules({
                         objective: ruleDraft.objective,
+                        ...(ruleDraft.factorBasis && { factorBasis: ruleDraft.factorBasis }),
                         priceWeight: ruleDraft.priceWeight,
                         ratingWeight: ruleDraft.ratingWeight,
                         reliabilityWeight: ruleDraft.reliabilityWeight,

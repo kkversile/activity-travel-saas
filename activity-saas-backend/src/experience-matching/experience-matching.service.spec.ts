@@ -123,6 +123,18 @@ describe('ExperienceMatchingService selection-rule governance', () => {
     const result = await f.service.updateSelectionRules(admin, { scope: 'GLOBAL', commissionRankWeightPercent: 0, submitForApproval: true });
     expect(result).toMatchObject({ commissionRankWeightEffectivePercent: 25, pendingConfiguration: { commissionRankWeightPercent: 0 } });
   });
+
+  it('requires an independently approved proposal to change the matching factor inputs', async () => {
+    const f = make();
+    await expect(f.service.updateSelectionRules(superAdmin, { scope: 'VOYA_AGENT', factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT' }))
+      .rejects.toThrow('factor sources requires independent approval');
+    const pending = await f.service.updateSelectionRules(admin, { scope: 'VOYA_AGENT', factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT',
+      objective: 'LOWEST_VENDOR_COST', priceWeight: 40, ratingWeight: 25, reliabilityWeight: 20,
+      inventoryWeight: 15, contractWeight: 0, submitForApproval: true });
+    expect(pending).toMatchObject({ factorBasis: 'OPERATIONAL_QUALITY', pendingConfiguration: {
+      factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT', objective: 'LOWEST_VENDOR_COST', reliabilityWeight: 20, inventoryWeight: 15,
+    } });
+  });
 });
 
 describe('ExperienceMatchingService offer unlink integrity', () => {
@@ -357,5 +369,24 @@ describe('ExperienceMatchingService selection preview', () => {
     const mixed = await service.preview('master-1', scenario, { includeVendorCost: true });
     expect(mixed.vendorCostComparable).toBe(false);
     expect(mixed.offers.filter(offer => offer.eligible).map(offer => offer.score)).toEqual([0, 0]);
+  });
+
+  it('shows the sampled decision count and uses the same published ratings and acceptance as offer selection', async () => {
+    const { service, prisma } = previewFixture();
+    prisma.experienceSelectionRuleSet.findFirst.mockResolvedValue({
+      scope: 'GLOBAL', status: 'LIVE', allocation: 'WINNER_TAKES_ALL', objective: 'LOWEST_PRICE',
+      factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT', priceWeight: 40, ratingWeight: 25, reliabilityWeight: 20, inventoryWeight: 15, contractWeight: 0,
+    });
+    prisma.vendorReview = { groupBy: jest.fn().mockResolvedValue([
+      { tenantId: 'vendor-a', _avg: { rating: 4 } }, { tenantId: 'vendor-b', _avg: { rating: 5 } },
+    ]) };
+    prisma.$queryRaw = jest.fn().mockResolvedValue([
+      { vendorId: 'vendor-a', accepted: 1, decisions: 4 }, { vendorId: 'vendor-b', accepted: 5, decisions: 5 },
+    ]);
+    const preview = await service.preview('master-1', { serviceDate: '2026-11-01', channel: 'WEB' });
+    expect(preview).toMatchObject({ winnerProductId: 'product-b', factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT' });
+    expect(preview.offers.find(offer => offer.productId === 'product-a')).toMatchObject({ reliability: 25, acceptanceDecisions: 4, rating: 4 });
+    expect(preview.offers.find(offer => offer.productId === 'product-b')).toMatchObject({ reliability: 100, acceptanceDecisions: 5, rating: 5 });
+    expect(prisma.supplierQualitySnapshot.findFirst).not.toHaveBeenCalled();
   });
 });
