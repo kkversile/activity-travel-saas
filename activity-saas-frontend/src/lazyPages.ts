@@ -11,6 +11,7 @@ export const Performance = lazy(() => import('./pages/Performance'));
 export const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 export const AdminVendors = lazy(() => import('./pages/AdminVendors'));
 export const AdminVendorVerification = lazy(() => import('./pages/AdminVendorVerification'));
+export const PartnerSupportPreview = lazy(() => import('./pages/PartnerSupportPreview'));
 export const AdminProducts = lazy(() => import('./pages/AdminProducts'));
 export const AdminProductCreatePanel = lazy(() => import('./pages/AdminProductCreatePanel'));
 export const AdminExperienceMatching = lazy(() => import('./pages/AdminExperienceMatching'));

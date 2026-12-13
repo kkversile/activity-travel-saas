@@ -11,9 +11,12 @@ export type User = {
   active?: boolean;
   mustChangePassword?: boolean;
   isImpersonating?: boolean;
+  partnerSupportPreview?: boolean;
+  impersonationExpiresAt?: string;
   impersonationSessionId?: string;
   impersonatorId?: string;
   impersonatorEmail?: string;
+  impersonatorRole?: string;
 };
 
 export type VendorOutlet = { id: string; tenantId: string; outletCode: string; name: string; location?: string | null; status: 'ACTIVE' | 'INACTIVE'; isDefault: boolean; bankAccount?: { id: string; accountNumberMasked: string; bankName: string; verificationStatus: 'PENDING' | 'VERIFIED' | 'REJECTED'; active: boolean } | null };
@@ -231,7 +234,7 @@ export class ApiError extends Error {
 }
 
 class ApiClient {
-  token = localStorage.getItem('voya-new_token');
+  token = sessionStorage.getItem('voya-new_partner_session_token') || localStorage.getItem('voya-new_token');
   activeOutletId: string | null = null;
 
   setActiveOutletId(id: string | null) { this.activeOutletId = id; }
@@ -247,10 +250,26 @@ class ApiClient {
   }
 
   setToken(token: string | null) {
+    sessionStorage.removeItem('voya-new_partner_session_token');
     this.token = token;
     this.activeOutletId = null;
     if (token) localStorage.setItem('voya-new_token', token);
     else localStorage.removeItem('voya-new_token');
+  }
+
+  startPartnerSession(token: string) {
+    sessionStorage.setItem('voya-new_partner_session_token', token);
+    this.token = token;
+    this.activeOutletId = null;
+  }
+
+  restoreAdminSession() {
+    const legacyOriginal = sessionStorage.getItem('voya-new_impersonation_original_token');
+    const partnerSession = sessionStorage.getItem('voya-new_partner_session_token');
+    if (!legacyOriginal && !partnerSession) return false;
+    sessionStorage.removeItem('voya-new_impersonation_original_token');
+    this.setToken(legacyOriginal || localStorage.getItem('voya-new_token'));
+    return Boolean(this.token);
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {

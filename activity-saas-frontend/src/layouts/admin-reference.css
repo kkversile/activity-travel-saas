@@ -90,6 +90,13 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .admin-vendor-verification th[scope="row"] { text-transform: none; letter-spacing: normal; font-size: inherit; }
 .admin-vendor-verification th small { display: block; color: var(--voya-muted); }
 .admin-vendor-verification td details ul { display: grid; gap: 7px; padding-left: 16px; }
+.partner-support-dialog { padding: 20px; }
+.admin-shell.partner-support-shell { display: block; }
+.partner-support-shell .partner-support-preview {
+  box-sizing: border-box; max-width: 1150px; margin-inline: auto; padding: 24px 16px 48px;
+}
+.partner-support-preview .panel + .panel { margin-top: 14px; }
+.partner-support-preview .table-wrap table { min-width: 360px; }
 .vendor-pipeline { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
 .vendor-pipeline .overview-card { min-height: 9rem; padding: 12px; }
 .vendor-pipeline h3 { font-size: 1rem; }
