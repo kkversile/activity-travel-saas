@@ -20,6 +20,7 @@ type Suggestion = {
   id: string;
   confidence: number;
   fingerprint: string;
+  existingMasterName?: string | null;
   source: Product;
   candidate: Product;
 };
@@ -134,7 +135,7 @@ function connectionLabel(value?: string | null) {
   return 'Not configured';
 }
 
-export default function AdminExperienceMatching({ canApprove = false }: { canApprove?: boolean }) {
+export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false }: { canApprove?: boolean; canReadAgents?: boolean }) {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [masters, setMasters] = useState<Master[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -198,7 +199,7 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
       api.request<Master[]>("/admin/experience-matching/masters"),
       api.request<ProductSearchPage>("/admin/experience-matching/products?limit=25"),
       api.request<any[]>("/admin/vendors"),
-      api.request<any[]>("/admin/agents"),
+      canReadAgents ? api.request<any[]>("/admin/agents") : Promise.resolve([]),
       api.request<SelectionRules>(
         `/admin/experience-matching/selection-rules?scope=${ruleScope}`,
       ),
@@ -325,12 +326,12 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
 
   async function accept(suggestion: Suggestion) {
     await run(async () => {
-      await api.request<Master>(`/admin/mapping-suggestions/${suggestion.id}/decide`, {
+      const master = await api.request<Master>(`/admin/mapping-suggestions/${suggestion.id}/decide`, {
         method: "POST",
         body: JSON.stringify({ decision: "ACCEPT", canonicalName: suggestion.source.name }),
       });
       setNotice(
-        `Created a new experience master for ${suggestion.source.name} and linked both products.`,
+        `Linked ${suggestion.source.name} to ${master.canonicalName}.`,
       );
     });
   }
@@ -496,7 +497,7 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
     <div className="experience-matching-page">
       <div className="admin-hero">
         <div>
-          <h2>Multi-supplier engine</h2>
+          <h2>Product matching</h2>
           <p className="muted">
             One listing per experience on every channel. Vendors' rate plans are
             mapped to master options, and the engine picks which vendor gets
@@ -557,7 +558,7 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
       <div
         className="admin-tabs"
         role="tablist"
-        aria-label="Multi-supplier engine sections"
+        aria-label="Product matching sections"
       >
         <button
           className={activeTab === "map" ? "active" : ""}
@@ -596,58 +597,48 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
       {error && <ErrorBox error={error} />}
       {notice && <div className="alert info">{notice}</div>}
       <div className={activeTab === "map" ? "" : "admin-tab-panel-hidden"}>
-        <Panel title="Possible same experiences">
+        <Panel title="Suggested matches">
           <p className="muted">
-            Suggestions use an exact normalized match of product name, type,
-            city, state and country, and only compare different vendors. Nothing
-            is linked automatically.
+            Suggestions compare product names, category, duration and location across vendors. A reviewer confirms each link.
           </p>
           {suggestions.length ? (
-            <div className="matching-suggestion-list">
-              {suggestions.map((item) => (
-                <div className="matching-suggestion" key={item.id}>
-                  <div>
-                    <b>{item.source.name}</b>
-                    <small>
-                      {item.source.vendor.name} · {item.source.destination}
-                    </small>
-                  </div>
-                  <span className="matching-arrow">↔</span>
-                  <div>
-                    <b>{item.candidate.name}</b>
-                    <small>
-                      {item.candidate.vendor.name} ·{" "}
-                      {item.candidate.destination}
-                    </small>
-                  </div>
-                  <span className="matching-confidence">
-                    {item.confidence}% match
-                  </span>
-                  <div className="row-actions">
-                    <button
-                      className="btn primary small"
-                      disabled={busy}
-                      onClick={() => void accept(item)}
-                    >
-                      Create master
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Vendor product</th><th>Possible master</th><th>Similarity</th>{canApprove && <th>Decision</th>}</tr></thead>
+                <tbody>{suggestions.map(item => <tr key={item.id}>
+                  <td><b>{item.source.name}</b><small>{item.source.vendor.name} · {item.source.destination}</small></td>
+                  <td><b>{item.existingMasterName || item.candidate.name}</b>
+                    <small>{item.candidate.vendor.name} · {item.candidate.destination}</small></td>
+                  <td>{item.confidence}%</td>
+                  {canApprove && <td><div className="row-actions">
+                    <button className="btn primary small" disabled={busy} onClick={() => void accept(item)}>
+                      {item.existingMasterName ? "Link" : "Create master"}
                     </button>
-                    <button
-                      className="btn small"
-                      disabled={busy}
-                      onClick={() => void reject(item.id)}
-                    >
-                      Not the same
-                    </button>
-                  </div>
-                </div>
-              ))}
+                    <button className="btn small" disabled={busy} onClick={() => void reject(item.id)}>Different</button>
+                  </div></td>}
+                </tr>)}</tbody>
+              </table>
             </div>
           ) : (
             <div className="empty">
-              No new cross-vendor exact matches found.
+              No suggested matches are waiting for review.
             </div>
           )}
         </Panel>
+        {selectionRules && <Panel title="Who gets the booking">
+          <p className="muted">The engine scores eligible vendor offers using the live rules for {selectionRules.scope.replaceAll("_", " ")}.</p>
+          <div className="table-wrap"><table><thead><tr><th>Selection factor</th><th>Weight</th></tr></thead>
+            <tbody>{([
+              [selectionRules.objective === "MARGIN" ? "Net margin" : "Price", selectionRules.priceWeight],
+              ["Vendor rating", selectionRules.ratingWeight],
+              ["Vendor reliability", selectionRules.reliabilityWeight],
+              ["Live availability", selectionRules.inventoryWeight],
+              ["Contract terms", selectionRules.contractWeight],
+            ] as const).map(([label, weight]) => <tr key={label}><th scope="row">{label}</th>
+              <td><meter min={0} max={100} value={weight} aria-label={`Weight for ${label}`} /> {weight}%</td>
+            </tr>)}</tbody>
+          </table></div>
+        </Panel>}
       </div>
       <div className={activeTab === "master" ? "" : "admin-tab-panel-hidden"}>
         {masters.length > 0 && (
@@ -697,7 +688,7 @@ export default function AdminExperienceMatching({ canApprove = false }: { canApp
                   <option value="API">API partners</option>
                 </select>
               </Field>
-              {previewChannel === "AGENT" && (
+              {previewChannel === "AGENT" && canReadAgents && (
                 <Field label="Agent margin context">
                   <select
                     value={previewAgentTenantId}
