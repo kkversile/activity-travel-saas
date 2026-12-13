@@ -32,6 +32,9 @@ export class WorkQueueController {
   @Patch('staff/:id') @Roles(UserRole.SUPER_ADMIN) setRole(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: StaffRoleDto) { return this.queue.setStaffRole(user, id, dto); }
   @Get('product/:id') @Permissions('product.publish') productReview(@Param('id') id: string) { return this.queue.productReview(id); }
   @Post('product/:id/decision') @Permissions('product.publish') decide(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ProductQcDecisionDto) { return this.catalogue.review(user, id, dto.decision, dto); }
+  @Get('vendor-commercial/:id/review') vendorCommercialReview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.queue.vendorCommercialReview(user, id);
+  }
   @Post(':type/:id/decision') decideApproval(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: WorkQueueDecisionDto) { return this.queue.decideRoutedApproval(user, type, id, dto.decision, dto.reason); }
   @Post(':type/:id/claim') claim(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string) {
     return this.queue.claim(user, type, id);

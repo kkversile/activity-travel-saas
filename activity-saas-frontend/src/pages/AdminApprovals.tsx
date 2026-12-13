@@ -11,6 +11,7 @@ import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import type { RefundReviewState } from './AdminRefundCompletion';
 import { formatBoostRevenue } from './AdminPriceCalculator';
+import AdminVendorCommercialReview, { type VendorCommercialReview } from './AdminVendorCommercialReview';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
@@ -152,6 +153,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [refundReviewId, setRefundReviewId] = useState<string>();
   const reviewDrawer = useRef<HTMLDialogElement>(null);
   const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
+  const [vendorCommercial, setVendorCommercial] = useState<{ id: string; data?: VendorCommercialReview; error?: string }>();
+  const [commercialReadAttempt, setCommercialReadAttempt] = useState(0);
   const [reviewReason, setReviewReason] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
@@ -174,7 +177,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
   }, []);
   const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
-  const drawerId = agentReviewId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
+  const vendorCommercialId = decisionRow?.type === 'VENDOR_COMMERCIAL' ? decisionRow.id : undefined;
+  const drawerId = agentReviewId ?? vendorCommercialId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
   useEffect(() => {
     setAgentReview(undefined);
     if (!agentReviewId) return;
@@ -185,11 +189,21 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     return () => { active = false; };
   }, [agentReviewId]);
   useEffect(() => {
+    setVendorCommercial(undefined);
+    if (!vendorCommercialId) return;
+    let active = true;
+    void api.request<VendorCommercialReview>(`/admin/work-queue/vendor-commercial/${encodeURIComponent(vendorCommercialId)}/review`)
+      .then(data => { if (active) setVendorCommercial({ id: vendorCommercialId, data }); })
+      .catch(cause => { if (active) setVendorCommercial({ id: vendorCommercialId, error: (cause as Error).message }); });
+    return () => { active = false; };
+  }, [vendorCommercialId, commercialReadAttempt]);
+  useEffect(() => {
     const dialog = reviewDrawer.current;
     if (drawerId && dialog && !dialog.open) dialog.showModal();
     return () => { if (dialog?.open) dialog.close(); };
   }, [drawerId]);
   const commercialReview = agentReviewId && agentReview?.id === agentReviewId ? agentReview : undefined;
+  const vendorTerms = vendorCommercialId && vendorCommercial?.id === vendorCommercialId ? vendorCommercial : undefined;
   const types = Array.from(new Set([...rows.map(queueTab), ...(type ? [type] : [])]));
   function matchesQueue(row: Approval) {
     if (type && type !== queueTab(row) && !(type === 'PRODUCT' && row.type === 'PRODUCT')) return false;
@@ -396,7 +410,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
 
   async function decide(row: Approval, decision: 'approve' | 'reject') {
     if (busyId) return;
-    if (!row.ownerId) return;
+    if (row.type === 'VENDOR_COMMERCIAL' ? !vendorTerms?.data?.canDecide
+      : row.canDecide === false || (!routedApproval(row.type) && !row.ownerId)) return;
     const reason = usesReviewNotes(row.type) ? reviewReason.trim() : decision === 'reject' ? window.prompt(`Reason for rejecting ${row.title}`)?.trim() : '';
     if (decision === 'reject' && !reason) return;
     setBusyId(`${row.type}-${row.id}`); setError('');
@@ -413,6 +428,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         openTarget(row); return;
       }
       setDecisionRow(undefined);
+      if (row.type === 'VENDOR_COMMERCIAL') setQueueNotice(decision === 'approve' ? 'Vendor commercial change approved.' : 'Vendor commercial change rejected.');
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
@@ -422,22 +438,29 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     finally { setBusyId(''); }
   }
 
-  const decisionDisabled = Boolean(busyId) || decisionRow?.canDecide === false || Boolean(agentReviewId && !commercialReview?.data);
+  const canDecide = vendorCommercialId ? vendorTerms?.data?.canDecide : decisionRow?.canDecide;
+  const decisionDisabled = Boolean(busyId) || canDecide === false || Boolean(agentReviewId && !commercialReview?.data)
+    || Boolean(vendorCommercialId && !vendorTerms?.data);
   const decisionContent = decisionRow && <>
     <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
-    {agentReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+    {vendorCommercialId ? <p className="muted">{[decisionRow.ownerName, decisionRow.publicCode, decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : agentReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
       : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
     {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
-    {decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
+    {!vendorCommercialId && decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
     {agentReviewId ? <>
       {commercialReview?.data && <AgentCreditReview review={commercialReview.data} />}
       {commercialReview?.error && <ErrorBox error={commercialReview.error} />}
       {!commercialReview && <Loading text="Loading agency terms…" />}
+    </> : vendorCommercialId ? <>
+      {vendorTerms?.data && <AdminVendorCommercialReview review={vendorTerms.data} />}
+      {vendorTerms?.error && <><ErrorBox error={vendorTerms.error} /><button className="btn small" onClick={() => setCommercialReadAttempt(attempt => attempt + 1)}>Retry review</button></>}
+      {!vendorTerms && <Loading text="Loading vendor commercial terms…" />}
     </> : decisionRow.type === 'COMMISSION_BOOST' ? <CommissionBoostReview row={decisionRow} />
       : decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
-    {decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
-    {decisionRow.canDecide === false && <p>{decisionRow.superOnly ? 'A different Super Admin must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
-    {usesReviewNotes(decisionRow.type) && decisionRow.canDecide !== false && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
+    {!vendorCommercialId && decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+    {canDecide === false && <p>{(vendorTerms?.data?.superOnly ?? decisionRow.superOnly) ? 'A different Super Admin must review this change.' : vendorCommercialId ? 'A different Revenue reviewer must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
+    {usesReviewNotes(decisionRow.type) && canDecide !== false && (!vendorCommercialId || vendorTerms?.data) && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
     {error && <ErrorBox error={error} />}
     <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
       ? <><button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
