@@ -41,6 +41,9 @@ export class WorkQueueController {
   }
   @Post('vendor-channel-request/:id/acknowledge') acknowledgeChannel(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeChannelRequest(user, id); }
   @Post('commission-boost/:id/acknowledge') acknowledge(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeBoost(user, id); }
+  @Get('commission-boost/:id/history') boostHistory(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.queue.commissionBoostHistory(user, id);
+  }
   @Post('commission-boost/:id/flag') flagBoost(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: FlagCommissionBoostDto) {
     return this.queue.flagCommissionBoost(user, id, dto);
   }

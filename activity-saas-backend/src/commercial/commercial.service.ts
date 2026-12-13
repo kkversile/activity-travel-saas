@@ -29,6 +29,16 @@ import { OptionSpecialTermsService } from './option-special-terms.service';
 // makes Prisma reject every readiness/listing query at runtime.
 const versionSelect = { travellerPrices: true } as const;
 export type QuoteRead = <T>(key: string, lookup: () => Promise<T>) => Promise<T>;
+export function cacheQuoteReads(): QuoteRead {
+  const reads = new Map<string, Promise<unknown>>();
+  return <T>(key: string, lookup: () => Promise<T>) => {
+    const prior = reads.get(key);
+    if (prior) return prior as Promise<T>;
+    const result = lookup();
+    reads.set(key, result);
+    return result;
+  };
+}
 const loadQuoteData: QuoteRead = (_key, lookup) => lookup();
 type CommissionBoostPreview = { versionId: string; expectedBookings?: number };
 type CommercialPreview = { vendorPromotion?: VendorPromotionPreviewDto | null; commissionBoost?: CommissionBoostPreview };

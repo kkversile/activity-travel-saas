@@ -10,6 +10,7 @@ import { OverdueAgentCredit } from './AgentCreditAging';
 import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import type { RefundReviewState } from './AdminRefundCompletion';
+import { formatBoostRevenue } from './AdminPriceCalculator';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
@@ -41,6 +42,45 @@ function formatBoostDate(value: string) {
   return Number.isNaN(day.getTime()) ? value : boostDate.format(day);
 }
 
+type BoostHistory = {
+  period: { from: string; to: string } | null;
+  bookingCount: number;
+  estimate: { pricedBookings: number; totals: { currency: string; amount: string }[] } | null;
+};
+
+function CommissionBoostHistory({ id }: { id: string }) {
+  const [history, setHistory] = useState<BoostHistory>();
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError('');
+    setHistory(undefined);
+    void api.request<BoostHistory>('/admin/work-queue/commission-boost/' + encodeURIComponent(id) + '/history')
+      .then(data => { if (active) setHistory(data); })
+      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
+    return () => { active = false; };
+  }, [id, attempt]);
+  if (error) return <div><ErrorBox error={error} />
+    <button className="btn small" type="button" onClick={() => setAttempt(attempt + 1)}>Retry estimate</button></div>;
+  if (!history) return <Loading text="Checking comparable bookings…" />;
+  const { bookingCount, period, estimate } = history;
+  return <dl className="queue-review-details">
+    <div><dt>Bookings on comparable dates last year</dt><dd><b>{bookingCount.toLocaleString('en-IN')}</b>
+      <small>{period ? `${formatBoostDate(period.from)} – ${formatBoostDate(period.to)} · 52 weeks earlier` : 'No comparable dates have passed yet.'}</small>
+    </dd></div>
+    <div><dt>Extra Voya revenue (est.)</dt><dd>{bookingCount === 0 ? 'No comparable bookings' :
+      !estimate ? 'Available to staff with pricing access' :
+      !estimate.pricedBookings ? 'Pricing unavailable for the comparable bookings' : <>
+        <b>{estimate.totals.map(({ amount, currency }) => formatBoostRevenue(amount, currency)).join(' · ')}</b>
+        <small>{estimate.pricedBookings < bookingCount
+          ? `${estimate.pricedBookings.toLocaleString('en-IN')} of ${bookingCount.toLocaleString('en-IN')} bookings priced using the current terms`
+          : 'Comparable bookings priced using the current terms'}</small>
+      </>}
+    </dd></div>
+  </dl>;
+}
+
 function CommissionBoostReview({ row }: { row: Approval }) {
   const boost = row.commissionBoost;
   return <>
@@ -55,6 +95,7 @@ function CommissionBoostReview({ row }: { row: Approval }) {
       <div><dt>Supply manager</dt><dd>{boost.recipient?.fullName ?? 'No active Supply manager assigned'}
         {row.assigneeName && row.assigneeId !== boost.recipient?.id && <small>Work queue assignee · {row.assigneeName}</small>}</dd></div>
     </dl>}
+    <CommissionBoostHistory key={row.id} id={row.id} />
     {row.handoffSent && <p role="status" className="alert success">Flagged to {boost?.recipient?.fullName}.</p>}
   </>;
 }
