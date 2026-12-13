@@ -4,7 +4,7 @@ import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, FieldFeedback, Loading } from '../Ui';
 import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
 import type { VendorAgreement, WizardStepProps } from './types';
-import { sellingAnniversary, vendorConfirmationMinutes, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
+import { sellingAnniversary, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
 import { emptyVariantForm, toVariantForm, type VariantForm } from './types';
 import { confirmedVenue, validateVariant, variantPayload, type PlanLogistics } from './variantFields';
@@ -15,7 +15,7 @@ type Prices = { travellerType: string; amount: string };
 type VisitorPrices = { travellerType: string; indian: string; foreign: string; saarc?: string };
 type Version = {
   status: string; versionNumber: number; effectiveFrom: string; effectiveTo?: string;
-  bookingMode: string; confirmationSlaMinutes?: number; pricingUnit: string; supplierBaseAmount?: string;
+  pricingUnit: string; supplierBaseAmount?: string;
   supplierModel?: VendorAgreement['model']; supplierCommissionPercent?: string | number | null;
   travellerPrices: Prices[];
   minPax?: number; maxPax?: number;
@@ -115,9 +115,9 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
   const tickets = form.ticketTypes.filter(ticket => !infantsExcluded || ticket.name.trim().toUpperCase() !== 'INFANT');
   const primaryUnit = form.unitRows[0];
   const initialBasis = version?.pricingUnit || (primaryUnit ? 'PER_UNIT' : 'PER_PERSON');
-  const [from, setFrom] = useState(dateOnly(schedule?.effectiveFrom ?? version?.effectiveFrom) || today);
+  const from = dateOnly(schedule?.effectiveFrom ?? version?.effectiveFrom) || today;
   const storedEnd = dateOnly(schedule?.effectiveTo ?? version?.effectiveTo);
-  const [to, setTo] = useState(storedEnd ? shiftDate(storedEnd, -1) : sellingAnniversary(today));
+  const to = storedEnd ? shiftDate(storedEnd, -1) : sellingAnniversary(from);
   const [start, setStart] = useState(schedule?.sourcePayload?.operatingStart || '09:00');
   const [end, setEnd] = useState(schedule?.sourcePayload?.operatingEnd || '18:00');
   const [timed, setTimed] = useState(schedule ? schedule.operatingModel !== 'DATE_CAPACITY' : !ticketOnly);
@@ -142,7 +142,6 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
   });
   const [mrps, setMrps] = useState(source?.ticketMrp || {});
   const [visitorPrices, setVisitorPrices] = useState<Record<string, VisitorPrices>>(Object.fromEntries((source?.visitorPrices || []).map(row => [row.travellerType, row])));
-  const [bookingMode, setBookingMode] = useState(version?.bookingMode && version.bookingMode !== 'INSTANT' ? 'VENDOR_CONFIRMATION' : 'INSTANT');
   const [boost, setBoost] = useState(source?.commissionBoost ? String(source.commissionBoost.percent) : '');
   const [boostPeriod, setBoostPeriod] = useState(source?.commissionBoost?.from ? 'DATES' : 'ALWAYS');
   const [boostFrom, setBoostFrom] = useState(source?.commissionBoost?.from || '');
@@ -333,8 +332,10 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
       ...(different && basis === 'PER_PERSON' ? { visitorPrices: keys.map(travellerType => ({
         travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
       })) } : {}),
-      ...(!version ? { refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset) } : {}),
-      bookingMode, ...(bookingMode === 'INSTANT' ? {} : { confirmationSlaMinutes: vendorConfirmationMinutes }),
+      ...(!version ? {
+        bookingMode: 'INSTANT',
+        refundPolicy: refundPreset((snapshot.revision?.cancellationPreset || (ticketOnly ? 'NON_REFUNDABLE' : 'MODERATE')) as RefundPreset),
+      } : {}),
       availabilityBookingType: timed ? 'SLOT' : 'DATE',
       } : {}),
       ...(writeSchedule ? { availability: {
@@ -377,16 +378,16 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
     <fieldset disabled={setupLocked} className="plan-section">
       <PlanSetup {...fields} revisionForm={revisionForm} />
     </fieldset>
-    <details className="advanced-details"><summary>Booking limits, confirmation &amp; selling dates</summary>
-      <div className="experience-form-grid three">
+    <details className="advanced-details"><summary>Traveller limits</summary>
+      <div className="experience-form-grid two">
         <Field label="Minimum travellers" error={validation.error('minPax')}><input type="number" disabled={setupLocked} min="1" value={form.minPax} onChange={event => setForm({...form, minPax: event.target.value})} /></Field>
         <Field label="Maximum travellers" error={validation.error('maxPax')}><input type="number" disabled={setupLocked} min="1" value={form.maxPax} onChange={event => setForm({...form, maxPax: event.target.value})} /></Field>
-      <Field label="Confirmation"><select value={bookingMode} onChange={event => change(setBookingMode, event.target.value)}><option value="INSTANT">Instant</option><option value="VENDOR_CONFIRMATION">I confirm within 24 hours</option></select></Field>
-      <Field label="Sell from" error={validation.error("from")} hint={schedule?.status === 'ACTIVE' ? 'Edit selling dates in Rates & availability.' : undefined}><input type="date" value={from} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setFrom, event.target.value)} /></Field>
-      <Field label="Sell through" error={validation.error("to")}><input type="date" value={to} disabled={schedule?.status === 'ACTIVE'} onChange={event => changeSchedule(setTo, event.target.value)} /></Field>
       </div>
     </details>
     <h4>2 · Operating hours &amp; slots</h4>
+    {(validation.error('from') || validation.error('to')) && <p className="field-error" role="alert">
+      {validation.error('from') || validation.error('to')} Edit selling dates in Rates &amp; availability.
+    </p>}
     <div className="experience-form-grid two">
       <Field label="Opens at" error={validation.error("start")}><input type="time" value={start} onChange={event => changeSchedule(setStart, event.target.value)} /></Field>
       <Field label="Closes at" error={validation.error("end")}><input type="time" value={end} onChange={event => changeSchedule(setEnd, event.target.value)} /></Field>

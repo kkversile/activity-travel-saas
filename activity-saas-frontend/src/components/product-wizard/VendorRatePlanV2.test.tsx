@@ -10,13 +10,13 @@ const basics = { address: 'North entrance', lat: '9.9797944', lon: '77.06135', m
 const point = { venue: basics.address, latitude: basics.lat, longitude: basics.lon };
 const apply = '/products/p/prices-availability/apply';
 async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[],
-  locationResults = {} as Record<string, unknown> } = {}) {
+  locationResults = {} as Record<string, unknown>, options = [] as unknown[] } = {}) {
   let submit: (() => Promise<boolean>) | null = null;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
     if (path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate') {
       return (locationResults[path] ?? []) as never;
     }
-    if (path.endsWith('/prices-availability')) return { options: [] } as never;
+    if (path.endsWith('/prices-availability')) return { options } as never;
     if (path.endsWith('/variants')) return { id: JSON.parse(String(init?.body)).variantCode, version: 1 } as never;
     if (path.endsWith('/blueprint') && failBlueprint) { failBlueprint = false; throw new Error('Blueprint failed'); }
     if (init?.method === 'PATCH') return { id: path.split('/').at(-1), version: 2 } as never;
@@ -130,6 +130,40 @@ describe('rate plan venue search', () => {
 });
 
 describe('single form per vendor rate plan', () => {
+  it('keeps saved traveller limits visible and preserves booking policies and selling dates on a price edit', async () => {
+    const variant: ProductVariant = {
+      id: 'v', productId: 'p', status: 'ACTIVE', version: 1, variantCode: 'RP-01', name: 'Entry', durationMinutes: 60,
+      minPax: 1, maxPax: 8,
+      pickupIncluded: false, dropoffIncluded: false, mealIncluded: false, inclusions: [], exclusions: [], suitableFor: [],
+      sourcePayload: { editorLogistics: { ...point, useBasics: true } },
+    };
+    const period = { effectiveFrom: '2026-12-15', effectiveTo: '2027-03-16' };
+    const test = await setup({ variants: [variant], options: [{ variantId: 'v', ratePlans: [{
+      id: 'plan', editable: true,
+      versions: [{ ...period, status: 'DRAFT', versionNumber: 3, pricingUnit: 'PER_PERSON', supplierModel: 'NET_RATE',
+        bookingMode: 'VENDOR_CONFIRMATION', confirmationSlaMinutes: 1440, minPax: 1, maxPax: 8,
+        travellerPrices: [{ travellerType: 'ADULT', amount: '250' }], sourcePayload: { ticketMrp: { ADULT: '500' } },
+      }],
+      schedules: [{ ...period, id: 'schedule', status: 'ACTIVE', operatingModel: 'DATE_CAPACITY' }],
+    }] }] });
+
+    const plan = card();
+    fireEvent.click(plan.getByText('Traveller limits'));
+    expect(plan.getByLabelText('Minimum travellers')).toHaveValue(1);
+    expect(plan.getByLabelText('Maximum travellers')).toHaveValue(8);
+    expect(plan.queryByLabelText('Confirmation')).toBeNull();
+    expect(plan.queryByLabelText('Sell from')).toBeNull();
+    expect(plan.queryByLabelText('Sell through')).toBeNull();
+
+    change(plan.getByLabelText('Adult net rate'), '300');
+    expect(await test.save()).toBe(true);
+    const [saved] = test.bodies(apply)[0].options;
+    expect(saved).toMatchObject({ ...period, ratePlanId: 'plan', updateMode: 'PATCH' });
+    for (const field of ['bookingMode', 'confirmationSlaMinutes', 'minPax', 'maxPax', 'availability']) {
+      expect(saved).not.toHaveProperty(field);
+    }
+  });
+
   it('validates every plan before writing and submits both confirmed venues with their own rates in one batch', async () => {
     const test = await setup();
     expect(screen.getAllByRole('heading', { name: /Are transfers included/ })).toHaveLength(1);
