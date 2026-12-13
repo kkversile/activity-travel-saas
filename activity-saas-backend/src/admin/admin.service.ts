@@ -4,7 +4,7 @@ import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { liveFeedProduct, publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
@@ -41,6 +41,8 @@ import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
 import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
 import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
+import { activeSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
+import { vendorSetupUrl } from '../common/vendor-portal-url';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -150,9 +152,9 @@ export class AdminService {
     return { ...normalizeVisitorPricingSettings(setting?.value || defaultVisitorPricingSettings), updatedAt: setting?.updatedAt || null, updatedById: setting?.adminId || null };
   }
 
-  async registrationOfferTypes() {
-    const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true, updatedAt: true } });
-    return { items: await catalogueRegistrationOptions(this.prisma, setting?.value), updatedAt: setting?.updatedAt || null };
+  async registrationOfferTypes(db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
+    const setting = await db.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true, updatedAt: true } });
+    return { items: await catalogueRegistrationOptions(db, setting?.value), updatedAt: setting?.updatedAt || null };
   }
 
   private async changeRegistrationOfferTypes(actor: AuthUser, action: string, mutate: (items: RegistrationOfferType[]) => RegistrationOfferType[]) {
@@ -563,11 +565,31 @@ export class AdminService {
     });
   }
 
-  async createVendor(actor: AuthUser, input: { vendorName: string; ownerName?: string; cityName?: string; mobile?: string; supplierType?: string; email: string; commercialModel?: string; commissionPercent?: number; accountManagerName?: string }) {
+  private assertVendorInvitationAccess(actor: AuthUser) {
+    if (!canProposeVendorCommercial(actor) || !hasPermission(actor, 'vendor.profile.edit')) {
+      throw new ForbiddenException('Only Supply and authorized admins can invite vendors.');
+    }
+  }
+
+  async vendorInvitationOptions(actor: AuthUser) {
+    this.assertVendorInvitationAccess(actor);
+    const [managers, { items }] = await Promise.all([supplyManagerChoices(this.prisma), this.registrationOfferTypes()]);
+    return { managers, categories: items.filter(item => item.status).map(({ id, label }) => ({ id, label })) };
+  }
+
+  async createVendor(actor: AuthUser, input: { vendorName: string; ownerName?: string; cityName?: string; mobile?: string; supplierType?: string; email: string; commercialModel?: string; commissionPercent?: number; accountManagerName?: string; accountManagerId?: string; offerTypeId?: string }) {
+    this.assertVendorInvitationAccess(actor);
     const vendorName = input.vendorName.trim();
     const ownerName = input.ownerName?.trim() || vendorName;
     const cityName = input.cityName?.trim() || 'Not set';
     const email = input.email.trim().toLowerCase();
+    const invitation = Boolean(input.accountManagerId || input.offerTypeId);
+    const mobile = invitation ? vendorInvitationPhone(input.mobile) : input.mobile?.trim() || null;
+    if (!vendorName) throw new BadRequestException('Enter the vendor name.');
+    if (invitation && (!input.accountManagerId || !input.offerTypeId || !mobile)) {
+      throw new BadRequestException('Choose a Supply manager, a main category and a valid owner mobile number.');
+    }
+    const setupUrl = invitation ? vendorSetupUrl() : undefined;
     const commissionPercent = input.commissionPercent == null ? null : Number(input.commissionPercent);
     if (commissionPercent != null && (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100)) throw new ConflictException('Commission must be between 0 and 100 percent');
     if (input.commercialModel === 'COMMISSIONABLE' && commissionPercent == null) throw new ConflictException('Commission percent is required for a commission model');
@@ -575,17 +597,58 @@ export class AdminService {
     const passwordHash = await hash(randomBytes(32).toString('base64url'), 10);
     const slugBase = vendorName.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'vendor';
     const created = await this.prisma.$transaction(async (tx) => {
-      const tenant = await tx.tenant.create({ data: { name: vendorName, slug: `${slugBase}-${Date.now().toString(36)}`, kind: TenantKind.VENDOR } });
+      const [manager, category] = invitation ? await Promise.all([
+        tx.user.findFirst({ where: { id: input.accountManagerId, ...activeSupplyManager }, select: { id: true, fullName: true } }),
+        this.registrationOfferTypes(tx).then(({ items }) => items.find(item => item.id === input.offerTypeId && item.status)),
+      ]) : [null, null];
+      if (invitation && (!manager || !category)) throw new ConflictException('The selected Supply manager or main category is unavailable. Refresh the choices and try again.');
+      const tenant = await tx.tenant.create({ data: { name: vendorName, slug: `${slugBase}-${randomBytes(4).toString('hex')}`, kind: TenantKind.VENDOR } });
       await tx.vendorOutlet.create({ data: { tenantId: tenant.id, outletCode: 'MAIN', name: vendorName, isDefault: true } });
       await ensurePublicIdentifier(tx, PublicEntity.VENDOR, tenant.id, await allocatePublicCode(tx, PublicEntity.VENDOR, 'SUP-', 4));
       const user = await tx.user.create({ data: { tenantId: tenant.id, email, passwordHash, fullName: ownerName, role: UserRole.VENDOR, organizationRole: 'OWNER', active: true, mustChangePassword: true }, select: { id: true, email: true, fullName: true, role: true, tenantId: true, active: true } });
       await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
-      await tx.vendorProfile.create({ data: { tenantId: tenant.id, legalBusinessName: vendorName, operatingCity: cityName, operatingRegion: cityName, registrationMobile: input.mobile?.trim() || null, supplierType: input.supplierType || null, accountManagerName: input.accountManagerName?.trim() || null, defaultSupplierModel: input.commercialModel as any, defaultSupplierCommissionPercent: commissionPercent, voucherShortCode: await allocateVendorVoucherShortCode(tx) } });
-      await this.audit.write(tx, { actor, tenantId: tenant.id, action: 'VENDOR_CREATED', entityType: 'User', entityId: user.id, afterState: { email: user.email, fullName: user.fullName, role: user.role, tenantId: tenant.id, active: user.active } });
+      const accountManagerName = manager?.fullName ?? (input.accountManagerName?.trim() || null);
+      await tx.vendorProfile.create({ data: { tenantId: tenant.id, legalBusinessName: vendorName, operatingCity: cityName,
+        operatingRegion: invitation ? 'Not set' : cityName, registrationMobile: mobile, supplierType: input.supplierType || null,
+        accountManagerName, ...(manager ? { accountManagerId: manager.id } : {}), ...(category ? { category: category.label } : {}),
+        defaultSupplierModel: input.commercialModel as SupplierCommercialModel | undefined, defaultSupplierCommissionPercent: commissionPercent,
+        voucherShortCode: await allocateVendorVoucherShortCode(tx) } });
+      if (invitation) {
+        const [firstName, ...lastName] = ownerName.split(/\s+/);
+        await tx.vendorOnboardingApplication.create({ data: { tenantId: tenant.id, legalBusinessName: vendorName, businessDisplayName: vendorName,
+          city: cityName, firstName, lastName: lastName.join(' ') || null, contactNumber: mobile } });
+      }
+      await this.audit.write(tx, { actor, tenantId: tenant.id, action: 'VENDOR_CREATED', entityType: 'User', entityId: user.id,
+        afterState: { email: user.email, fullName: user.fullName, role: user.role, tenantId: tenant.id, active: user.active,
+          ...(manager && { accountManagerId: manager.id, accountManagerName }), ...(category && { category: category.label }) } });
       await this.outbox.enqueue(tx, { tenantId: tenant.id, eventType: 'VENDOR_CREATED', aggregateType: 'User', aggregateId: user.id, payload: { email: user.email, role: user.role } });
       return { ...user, vendorName };
     });
-    return { ...created, inviteRequired: true };
+    return { ...created, inviteRequired: true, ...(invitation && { mobile, setupUrl }) };
+  }
+
+  async vendorInvitation(actor: AuthUser, tenantId: string) {
+    this.assertVendorInvitationAccess(actor);
+    const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR },
+      select: { name: true, vendorProfile: { select: { registrationMobile: true } }, users: {
+        where: { role: UserRole.VENDOR, organizationRole: 'OWNER', active: true, mustChangePassword: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 1, select: { id: true, fullName: true, email: true },
+      } } });
+    const owner = tenant?.users[0];
+    if (!tenant || !owner) throw new NotFoundException('This vendor has no pending owner setup.');
+    const email = await this.prisma.auditLog.findFirst({ where: { tenantId, action: 'VENDOR_INVITATION_EMAILED',
+      entityType: 'User', entityId: owner.id }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+    return { id: owner.id, tenantId, vendorName: tenant.name, fullName: owner.fullName, email: owner.email,
+      mobile: vendorInvitationPhone(tenant.vendorProfile?.registrationMobile), setupUrl: vendorSetupUrl(),
+      emailLastSentAt: email?.createdAt ?? null };
+  }
+
+  async sendVendorInvitation(actor: AuthUser, tenantId: string) {
+    const invitation = await this.vendorInvitation(actor, tenantId);
+    if (!this.onboardingEmail) throw new ServiceUnavailableException('Email delivery is not configured');
+    await this.onboardingEmail.notifyInvitation(invitation.email, invitation.vendorName, invitation.setupUrl);
+    await this.audit.write(this.prisma, { actor, tenantId, action: 'VENDOR_INVITATION_EMAILED', entityType: 'User', entityId: invitation.id });
+    return { sent: true };
   }
 
   async setAdminStatus(actor: AuthUser, id: string, active: boolean) {
@@ -1616,7 +1679,21 @@ export class AdminService {
   }
   async vendor(tenantId: string) {
     const asOf = new Date();
-    const vendor = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, include: { ...documentsInclude, vendorProfile: { select: profileSelect }, vendorCommercialChangeRequests: { where: { status: VendorCommercialChangeStatus.PENDING }, include: { createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'desc' } }, users: { select: { id: true, email: true, fullName: true, active: true } }, products: { where: { deletedAt: null }, include: { currentRevision: true, variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, include: { ratePlans: { where: { status: 'ACTIVE' }, include: { commercialVersions: { where: { status: 'ACTIVE', effectiveFrom: { lte: asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }] }, orderBy: { versionNumber: 'desc' }, take: 1 } } } } } }, orderBy: { updatedAt: 'desc' } }, _count: { select: { vendorBookings: true, payouts: true } } } });
+    const vendor = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, include: {
+      ...documentsInclude, vendorProfile: { select: profileSelect },
+      vendorCommercialChangeRequests: { where: { status: VendorCommercialChangeStatus.PENDING },
+        include: { createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'desc' } },
+      users: { select: { id: true, email: true, fullName: true, active: true, role: true, organizationRole: true, mustChangePassword: true } },
+      products: { where: { deletedAt: null }, include: { currentRevision: true, variants: {
+        where: { status: { not: 'ARCHIVED' }, archivedAt: null }, include: { ratePlans: {
+          where: { status: 'ACTIVE' }, include: { commercialVersions: {
+            where: { status: 'ACTIVE', effectiveFrom: { lte: asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }] },
+            orderBy: { versionNumber: 'desc' }, take: 1,
+          } },
+        } },
+      } }, orderBy: { updatedAt: 'desc' } },
+      _count: { select: { vendorBookings: true, payouts: true } },
+    } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     const from = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const bookings = await this.prisma.booking.findMany({ where: { ...productionBookingWhere, vendorTenantId: tenantId, createdAt: { gte: from } }, select: { id: true, status: true, bookingMode: true, confirmedAt: true, amount: true, cancellation: { select: { initiator: true } } } });
@@ -1644,6 +1721,7 @@ export class AdminService {
     return {
       ...vendor,
       publicCode: vendorPublicCode,
+      invitationPending: vendorUsers.some(user => user.role === 'VENDOR' && user.organizationRole === 'OWNER' && user.active && user.mustChangePassword),
       products: enriched,
       metrics,
       commercialTerms,
@@ -1670,22 +1748,12 @@ export class AdminService {
         where: { tenantId, status: VendorCommercialChangeStatus.PENDING },
         select: { proposedSupplierModel: true, proposedCommissionPercent: true },
       }),
-      canAssignManager ? this.prisma.user.findMany({
-        where: { role: UserRole.ADMIN, staffRole: 'SUPPLY', active: true },
-        select: { id: true, fullName: true, email: true }, orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
-      }) : [],
+      canAssignManager ? supplyManagerChoices(this.prisma) : [],
     ]);
-    const names = new Map<string, number>();
-    for (const manager of managers) {
-      const name = manager.fullName.toLowerCase();
-      names.set(name, (names.get(name) ?? 0) + 1);
-    }
     return {
       supplierModel: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent,
       managerId: profile.accountManagerId, managerName: profile.accountManager?.fullName || profile.accountManagerName,
-      managers: managers.map(({ id, fullName, email }) => ({
-        id, fullName, ...((names.get(fullName.toLowerCase()) ?? 0) > 1 ? { email } : {}),
-      })), payout, canPropose, canAssignManager, canEditPayout: hasPermission(actor, 'settlement.policy.manage'),
+      managers, payout, canPropose, canAssignManager, canEditPayout: hasPermission(actor, 'settlement.policy.manage'),
       pending: pending && {
         ...pending, reviewer: requiresSuperAdminForVendorChange(profile.defaultSupplierCommissionPercent, pending.proposedCommissionPercent)
           ? 'SUPER_ADMIN' : 'REVENUE',
@@ -1705,7 +1773,7 @@ export class AdminService {
       const conflict = 'The Supply manager changed. Review the current assignment and try again.';
       if (profile.accountManagerId !== input.expectedManagerId) throw new ConflictException(conflict);
       const manager = input.managerId === null ? null : await tx.user.findFirst({
-        where: { id: input.managerId, role: UserRole.ADMIN, staffRole: 'SUPPLY', active: true },
+        where: { id: input.managerId, ...activeSupplyManager },
         select: { fullName: true },
       });
       if (input.managerId !== null && !manager) throw new BadRequestException('Select an active Supply manager.');

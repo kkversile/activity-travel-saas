@@ -16,26 +16,47 @@ const vendorOverview = {
 };
 
 describe('Admin vendor list', () => {
-  it('creates the vendor record and emails the owner a password setup code', async () => {
+  it('creates a categorized vendor with a Supply manager and retries email without creating a second account', async () => {
+    let attempts = 0;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
-      if (path === '/admin/vendors' && options?.method === 'POST') return { vendorName: 'Konkan Kayak Co.', email: 'owner@example.com', inviteRequired: true } as never;
+      if (path === '/admin/vendors/invitation-options') return {
+        managers: [{ id: 'staff-1', fullName: 'Mira Rao' }],
+        categories: [{ id: 'adventure', label: 'Adventure' }],
+      } as never;
+      if (path === '/admin/vendors' && options?.method === 'POST') return {
+        tenantId: 'vendor-1', vendorName: 'Konkan Kayak Co.', email: 'owner@example.com', mobile: '+919422018833',
+        setupUrl: 'https://portal.example.test/voya/#vendor-setup',
+      } as never;
       if (path === '/admin/vendors') return [] as never;
-      if (path === '/auth/vendor/email/request') return { message: 'sent' } as never;
+      if (path === '/admin/vendors/vendor-1/invitation/email') {
+        if (++attempts === 1) throw new Error('Email delivery failed');
+        return { sent: true } as never;
+      }
       return {} as never;
     });
     render(<AdminVendors canCreateVendor />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Create vendor' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Legal name' }), { target: { value: 'Konkan Kayak Co.' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add vendor' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Business name' }), { target: { value: 'Konkan Kayak Co.' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Owner name' }), { target: { value: 'Rahul Sawant' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Main city' }), { target: { value: 'Malvan' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Email' }), { target: { value: 'owner@example.com' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Mobile' }), { target: { value: '+91 94220 18833' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create & send invite' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'City' }), { target: { value: 'Malvan' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Main category' }), { target: { value: 'adventure' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Supply manager' }), { target: { value: 'staff-1' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Owner email' }), { target: { value: 'owner@example.com' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Owner mobile' }), { target: { value: '+91 94220 18833' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and send invite' }));
 
-    expect(await screen.findByText('Vendor created and activation email sent.')).toBeInTheDocument();
-    expect(request).toHaveBeenCalledWith('/auth/vendor/email/request', { method: 'POST', body: JSON.stringify({ email: 'owner@example.com' }) });
-    const createCall = request.mock.calls.find(([path, options]) => path === '/admin/vendors' && options?.method === 'POST');
-    expect(JSON.parse(String(createCall?.[1]?.body))).not.toHaveProperty('password');
+    expect(await screen.findByText(/The invitation email could not be sent/)).toBeInTheDocument();
+    const link = new URL(screen.getByRole('link', { name: 'Open WhatsApp invitation' }).getAttribute('href')!);
+    expect(link.hostname).toBe('wa.me');
+    expect(link.pathname).toBe('/919422018833');
+    expect(link.searchParams.get('text')).toContain('https://portal.example.test/voya/#vendor-setup');
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation email' }));
+    expect(await screen.findByText('Invitation email sent.')).toBeInTheDocument();
+    const createCalls = request.mock.calls.filter(([path, options]) => path === '/admin/vendors' && options?.method === 'POST');
+    expect(createCalls).toHaveLength(1);
+    const body = JSON.parse(String(createCalls[0][1]?.body));
+    expect(body).toMatchObject({ offerTypeId: 'adventure', accountManagerId: 'staff-1', email: 'owner@example.com' });
+    expect(body).not.toHaveProperty('password');
   });
 
   it('provides the prototype create-activity action from the selected vendor detail', async () => {

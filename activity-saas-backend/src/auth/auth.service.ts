@@ -8,6 +8,7 @@ import nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashOtp } from '../common/secret-crypto';
 import { renderVoyaVendorEmailCodeHtml } from '../common/voya-email-template';
+import { vendorPortalUrl } from '../common/vendor-portal-url';
 import { allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
 import { publicIdentifier } from '../common/public-identifiers';
 import { catalogueRegistrationOptions, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
@@ -293,13 +294,8 @@ export class AuthService {
   }
 
   private vendorLoginVerificationUrl(token: string) {
-    const configuredBase = process.env.VENDOR_PORTAL_URL?.trim();
-    const fallbackBase = process.env.CORS_ORIGINS?.split(',').map((value) => value.trim()).find(Boolean) || (process.env.NODE_ENV === 'production' ? 'https://demo.dhisoft.in' : 'http://localhost:3007');
-    const url = new URL(configuredBase || fallbackBase);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new ServiceUnavailableException('Vendor portal URL must use HTTP or HTTPS');
-    if (!configuredBase && process.env.NODE_ENV === 'production' && !url.pathname.replace(/\/+$/, '')) url.pathname = '/voya';
+    const url = vendorPortalUrl();
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/register`.replace(/\/{2,}/g, '/');
-    url.search = '';
     url.hash = new URLSearchParams({ emailVerify: token }).toString();
     return url.toString();
   }

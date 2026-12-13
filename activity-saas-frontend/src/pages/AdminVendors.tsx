@@ -3,6 +3,7 @@ import { api, distributionReasonLabel, type VendorOnboardingApplication } from '
 import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
 import PartnerSupportButton from '../components/PartnerSupportButton';
 import AdminVendorNotes from '../components/AdminVendorNotes';
+import AdminVendorInvitation from './AdminVendorInvitation';
 import { VendorDirectory, VendorOverviewDrawer, vendorAcceptance, vendorDisplayRating, vendorSales,
   type VendorDirectoryRow, type VendorFilter, type VendorOverview } from './AdminVendorDirectory';
 
@@ -31,11 +32,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const [error, setError] = useState('');
   const [documentActionError, setDocumentActionError] = useState('');
   const [verifyingDocumentId, setVerifyingDocumentId] = useState<string | null>(null);
-  const [createForm, setCreateForm] = useState({ vendorName: '', ownerName: '', cityName: '', mobile: '', supplierType: 'DIRECT_OPERATOR', email: '', commercialModel: 'COMMISSIONABLE', commissionPercent: '18', accountManagerName: '' });
-  const [createdInvite, setCreatedInvite] = useState<{ vendorName: string; email: string; sent: boolean } | null>(null);
-  const [inviteBusy, setInviteBusy] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [invitation, setInvitation] = useState<{ tenantId?: string }>();
   const [resetVendorOpen, setResetVendorOpen] = useState(false);
   const [resetVendorPassword, setResetVendorPassword] = useState('');
   const [resetVendorBusy, setResetVendorBusy] = useState(false);
@@ -173,23 +170,6 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     } catch (error) { setError((error as Error).message); }
   }
   async function reopenOnboarding() { if (!selected) return; try { await api.request('/admin/vendors/' + selected.id + '/onboarding/reopen', { method: 'POST' }); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
-  async function createVendor(e: FormEvent) {
-    e.preventDefault();
-    setCreating(true); setError(''); setCreatedInvite(null);
-    try {
-      const result = await api.request<{ vendorName: string; email: string; inviteRequired: boolean }>('/admin/vendors', { method: 'POST', body: JSON.stringify({ ...createForm, commissionPercent: createForm.commercialModel === 'COMMISSIONABLE' ? Number(createForm.commissionPercent) : undefined }) });
-      setCreatedInvite({ vendorName: result.vendorName, email: result.email, sent: false }); setCreateForm({ vendorName: '', ownerName: '', cityName: '', mobile: '', supplierType: 'DIRECT_OPERATOR', email: '', commercialModel: 'COMMISSIONABLE', commissionPercent: '18', accountManagerName: '' }); await load();
-      try { await api.requestVendorEmailCode(result.email); setCreatedInvite({ vendorName: result.vendorName, email: result.email, sent: true }); }
-      catch (inviteError) { setError(`Vendor created, but the activation email could not be sent: ${(inviteError as Error).message}`); }
-    } catch (e) { setError((e as Error).message); } finally { setCreating(false); }
-  }
-  async function resendVendorInvite() {
-    if (!createdInvite) return;
-    setInviteBusy(true); setError('');
-    try { await api.requestVendorEmailCode(createdInvite.email); setCreatedInvite({ ...createdInvite, sent: true }); }
-    catch (e) { setError(`Vendor exists, but the activation email could not be sent: ${(e as Error).message}`); }
-    finally { setInviteBusy(false); }
-  }
   async function resetVendorPasswordForUser(e: FormEvent, userId: string) {
     e.preventDefault();
     setResetVendorBusy(true); setError('');
@@ -229,7 +209,6 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       setReasonModal(null); setReasonText('');
     } catch (e) { setReasonError((e as Error).message); } finally { setReasonBusy(false); }
   }
-  function closeCreate() { setCreateOpen(false); setCreatedInvite(null); setCreateForm({ vendorName: '', ownerName: '', cityName: '', mobile: '', supplierType: 'DIRECT_OPERATOR', email: '', commercialModel: 'COMMISSIONABLE', commissionPercent: '18', accountManagerName: '' }); }
   async function preview(version: any) { try { const blob = await api.blob(`/files/${version.fileAsset.id}/content`); if (viewing) URL.revokeObjectURL(viewing.url); setViewing({ fileName: version.fileAsset.originalName, url: URL.createObjectURL(blob), mimeType: version.fileAsset.mimeType }); } catch (e) { setError((e as Error).message); } }
   function closePreview() { if (viewing) URL.revokeObjectURL(viewing.url); setViewing(null); }
   const directoryRecord = vendors.find(vendor => vendor.id === selected?.id);
@@ -237,7 +216,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     {error && <div className="alert error">{error}</div>}
     <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
       onOpen={id => void openOverview(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
-      onCreate={() => { setError(''); setCreatedInvite(null); setCreateOpen(true); }} />
+      onCreate={() => { setError(''); setInvitation({}); }} />
     {overview && <VendorOverviewDrawer vendor={overview} onClose={closeOverview} pendingAction={overviewAction} detailError={overviewError}
       onCreateActivity={canReviewVendor ? onCreateActivity : undefined}
       onManageVendor={canReviewVendor ? () => void open(overview.id, 'manage') : undefined}
@@ -256,18 +235,11 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
         {!!selected.vendorCommercialChangeRequests?.length && <><h4>Pending commercial review</h4>{selected.vendorCommercialChangeRequests.map((request: any) => { const isMaker = request.createdById === currentUserId; return <div className="admin-listing" key={request.id}><div><b>{request.proposedSupplierModel.replaceAll('_', ' ')}{request.proposedCommissionPercent == null ? '' : ` · ${Number(request.proposedCommissionPercent)}%`}</b><small>{request.requestReason}</small><small>Requested by {request.createdBy?.fullName || request.createdBy?.email || 'Admin'} · {new Date(request.createdAt).toLocaleString()}</small>{isMaker && <small className="muted">You submitted this request and cannot review it.</small>}</div><div className="status-actions"><button className="btn small primary" disabled={commercialBusy || isMaker} onClick={() => void approveCommercialChange(request.id)}>Approve</button><button className="btn small" disabled={commercialBusy || isMaker} onClick={() => openReasonModal({ kind: 'commercial', requestId: request.id })}>Reject</button></div></div>; })}</>}
         <h4>Onboarding application</h4>{onboarding ? <><div className="onboarding-admin-summary"><span className="badge">{onboarding.status.replaceAll('_', ' ')}</span><small>Step {onboarding.currentStep || 1} of 8 · Last updated {new Date(onboarding.updatedAt).toLocaleString()}</small>{onboarding.reviewReason && <small>Review note: {onboarding.reviewReason}</small>}</div><div className="status-actions"><button className="btn small primary" onClick={() => setOnboardingReviewOpen(true)}>Review full onboarding</button></div></> : <p className="muted">No onboarding application has been started.</p>}{canResetPassword && selected.users?.find((item: any) => item.active && item.id) && <div className="admin-password-reset"><h4>Vendor access</h4><button className="btn small" onClick={() => { setResetVendorOpen(!resetVendorOpen); setResetVendorPassword(''); }}>{resetVendorOpen ? 'Cancel reset' : 'Reset password'}</button>{resetVendorOpen && <form className="form-grid three" onSubmit={(event) => { const target = selected.users?.find((item: any) => item.active && item.id); if (target) void resetVendorPasswordForUser(event, target.id); }}><label className="field"><span>New password</span><input required minLength={8} type="password" value={resetVendorPassword} onChange={(event) => setResetVendorPassword(event.target.value)} /></label><button className="btn primary" disabled={resetVendorBusy}>{resetVendorBusy ? 'Saving…' : 'Set new password'}</button></form>}</div>}
         <h4>Products ({selected.products?.length || 0})</h4>{selected.products?.map((p: any) => <div className="admin-listing" key={p.id}><div><b>{p.currentRevision?.productName || p.productCode}</b><span className="mono muted">{p.publicCode || p.productCode}</span><span className={'badge ' + p.status.toLowerCase().replace('_', '-')}>{p.status}</span><span className={'badge ' + (p.distribution?.ready ? 'verified' : 'pending')}>{p.distribution?.ready ? 'Agent ready' : 'Distribution pending'}</span><small>{p.variants?.reduce((n: number, v: any) => n + (v.ratePlans?.length || 0), 0) || 0} rate plans{p.distribution?.reasonCodes?.length ? ` · ${distributionReasonLabel[p.distribution.reasonCodes[0]] || p.distribution.reasonCodes[0].replaceAll('_', ' ')}` : ''}</small></div>{p.status === 'LIVE' && !p.distribution?.ready && <button className="btn small primary" onClick={() => void activateForAgents(p.id)}>Enable for Agents</button>}</div>)}
+        {canCreateVendor && selected.invitationPending && <button type="button" className="btn small"
+          onClick={() => setInvitation({ tenantId: selected.id })}>Open owner invitation</button>}
       </div></div></div>}
-    {canCreateVendor && createOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCreate(); }}><div className="modal-card vendor-create-modal" role="dialog" aria-modal="true" aria-labelledby="create-vendor-title"><div className="panel-head"><div><h3 id="create-vendor-title">Create a vendor</h3><p className="muted">Use this for suppliers you sign offline. We’ll email the owner a code to set their password and access the completed vendor profile.</p></div><button type="button" className="modal-close" onClick={closeCreate} aria-label="Close">×</button></div><div className="panel-body"><form onSubmit={(event) => void createVendor(event)}><div className="form-grid three">
-      <label className="field"><span>Legal name</span><input required minLength={2} value={createForm.vendorName} onChange={(event) => setCreateForm((current) => ({ ...current, vendorName: event.target.value }))} placeholder="Konkan Kayak Co." /></label>
-      <label className="field"><span>Supplier type</span><select value={createForm.supplierType} onChange={(event) => setCreateForm((current) => ({ ...current, supplierType: event.target.value }))}><option value="DIRECT_OPERATOR">Direct operator</option><option value="ATTRACTION_VENUE">Attraction / venue</option><option value="AGGREGATOR_DMC">Aggregator / DMC</option><option value="GOVERNMENT_BODY">Government body</option></select></label>
-      <label className="field"><span>Main city</span><input required minLength={2} value={createForm.cityName} onChange={(event) => setCreateForm((current) => ({ ...current, cityName: event.target.value }))} placeholder="Malvan" /></label>
-      <label className="field"><span>Owner name</span><input required minLength={2} value={createForm.ownerName} onChange={(event) => setCreateForm((current) => ({ ...current, ownerName: event.target.value }))} placeholder="Rahul Sawant" /></label>
-      <label className="field"><span>Email</span><input required type="email" value={createForm.email} onChange={(event) => setCreateForm((current) => ({ ...current, email: event.target.value }))} placeholder="owner@example.com" /></label>
-      <label className="field"><span>Mobile</span><input required type="tel" value={createForm.mobile} onChange={(event) => setCreateForm((current) => ({ ...current, mobile: event.target.value }))} placeholder="+91 94220 18833" /></label>
-      <label className="field"><span>Commercial model</span><select value={createForm.commercialModel} onChange={(event) => setCreateForm((current) => ({ ...current, commercialModel: event.target.value }))}><option value="COMMISSIONABLE">Commission on sell price</option><option value="NET_RATE">Net rate</option></select></label>
-      <label className="field"><span>Commission %</span><input type="number" min="0" max="100" step="0.01" disabled={createForm.commercialModel === 'NET_RATE'} value={createForm.commissionPercent} onChange={(event) => setCreateForm((current) => ({ ...current, commissionPercent: event.target.value }))} /></label>
-      <label className="field"><span>Account manager</span><input value={createForm.accountManagerName} onChange={(event) => setCreateForm((current) => ({ ...current, accountManagerName: event.target.value }))} placeholder="Assigned staff member" /></label>
-      </div><div className="modal-actions"><button type="button" className="btn" onClick={closeCreate}>Cancel</button><button className="btn primary" disabled={creating}>{creating ? 'Creating…' : 'Create & send invite'}</button></div></form>{createdInvite && <div className={`alert ${createdInvite.sent ? 'success' : 'info'} vendor-credentials`}><b>{createdInvite.sent ? 'Vendor created and activation email sent.' : 'Vendor account created.'}</b><span>{createdInvite.vendorName} · {createdInvite.email}</span><span>The vendor sets their password with the emailed code on the sign-in page.</span>{!createdInvite.sent && <button type="button" className="btn small" disabled={inviteBusy} onClick={() => void resendVendorInvite()}>{inviteBusy ? 'Sending…' : 'Send invite again'}</button>}</div>}</div></div></div>}
+    {canCreateVendor && invitation && <AdminVendorInvitation tenantId={invitation.tenantId}
+      onCreated={() => { setQ(''); setStatusFilter('VERIFY'); void load(); }} onClose={() => setInvitation(undefined)} />}
     {viewing && <div className={`doc-preview-backdrop${onboardingReviewOpen ? ' admin-onboarding-document-preview' : ''}`} onClick={closePreview}><div className="doc-preview" onClick={(e) => e.stopPropagation()}><div className="panel-head"><h3>{viewing.fileName}</h3><span className="doc-preview-actions"><a className="btn small" href={viewing.url} target="_blank" rel="noreferrer">Open in new tab</a><a className="btn small" href={viewing.url} download={viewing.fileName}>Download</a><button className="btn small" onClick={closePreview}>Close</button></span></div>{viewing.mimeType === 'application/pdf' ? <iframe title={viewing.fileName} src={viewing.url} /> : <img alt={viewing.fileName} src={viewing.url} />}</div></div>}
     {onboardingReviewOpen && onboarding && selected && <AdminOnboardingReviewModal application={onboarding} tenantId={selected.id} vendorName={selected.vendorProfile?.legalBusinessName || selected.name || 'Vendor'} onClose={() => setOnboardingReviewOpen(false)} onReview={reviewOnboarding} onReopen={() => { setOnboardingReviewOpen(false); void reopenOnboarding(); }} documentActions={{ onView: (fileAssetId, fileName, mimeType) => void preview({ fileAsset: { id: fileAssetId, originalName: fileName, mimeType } }), onVerify: (versionId) => void verifyDocument(versionId), onReject: rejectOnboardingDocument, verifyingVersionId: verifyingDocumentId, error: documentActionError }} />}
     {reasonModal && (

@@ -146,7 +146,11 @@ export class AdminController {
   createAdmin(@CurrentUser() user: AuthUser, @Body() dto: CreateAdminDto) {
     return this.service.createAdmin(user, dto);
   }
-  @Post("vendors")
+  @Get("vendors/invitation-options") @Permissions("vendor.profile.edit")
+  vendorInvitationOptions(@CurrentUser() user: AuthUser) {
+    return this.service.vendorInvitationOptions(user);
+  }
+  @Post("vendors") @Permissions("vendor.profile.edit")
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiBody({
     schema: {
@@ -160,12 +164,21 @@ export class AdminController {
         email: "vendor@example.com",
         commercialModel: "COMMISSIONABLE",
         commissionPercent: 18,
-        accountManagerName: "Operations One",
+        accountManagerId: "00000000-0000-4000-8000-000000000111",
+        offerTypeId: "adventure-water-sports",
       },
     },
   })
   createVendor(@CurrentUser() user: AuthUser, @Body() dto: CreateVendorDto) {
     return this.service.createVendor(user, dto);
+  }
+  @Get("vendors/:tenantId/invitation") @Permissions("vendor.profile.edit") @Header("Cache-Control", "private, no-store")
+  vendorInvitation(@CurrentUser() user: AuthUser, @Param("tenantId", ParseUUIDPipe) tenantId: string) {
+    return this.service.vendorInvitation(user, tenantId);
+  }
+  @Post("vendors/:tenantId/invitation/email") @Permissions("vendor.profile.edit")
+  sendVendorInvitation(@CurrentUser() user: AuthUser, @Param("tenantId", ParseUUIDPipe) tenantId: string) {
+    return this.service.sendVendorInvitation(user, tenantId);
   }
   @Patch("platform-admins/:id/status")
   @Roles(UserRole.SUPER_ADMIN)
