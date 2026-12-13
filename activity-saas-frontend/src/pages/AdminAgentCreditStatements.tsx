@@ -169,7 +169,7 @@ function AgencyStatements({ agency, currentUserId, refreshAccounts, initialState
         </button></td>
       </tr>)}</tbody>
     </table></div> : <p>No credit statements recorded.</p>}
-    <dialog ref={dialog} className="modal-card admin-pricing-dialog agent-credit-statement-dialog" aria-label="Review agent credit statement"
+    <dialog ref={dialog} className="modal-card agent-credit-statement-dialog" aria-label="Review agent credit statement"
       onCancel={event => { if (busy) event.preventDefault(); }} onClose={() => { setReview(undefined); setError(''); }}>
       {review && <div className="modal-body">
         <h3>Agent credit statement</h3>
@@ -178,12 +178,13 @@ function AgencyStatements({ agency, currentUserId, refreshAccounts, initialState
         {Number(review.undatedBalance) > 0 && <p>{money(review.undatedBalance)} without due dates</p>}
         {review.reviewReason && <p>{review.reviewReason}</p>}
         {error && <ErrorBox error={error} />}
-        <div className="table-wrap"><table aria-label="Statement invoices"><thead>
+        {review.invoices.length ? <div className="table-wrap" role="region" aria-label="Invoice rows" tabIndex={0}>
+          <table aria-label="Statement invoices"><thead>
           <tr><th>Invoice</th><th>Issued on</th><th>Due on</th><th>Amount</th><th>Outstanding</th><th>Paid in full</th></tr>
         </thead><tbody>{review.invoices.map(row => <tr key={row.reference}>
           <td>{row.reference}</td><td>{row.issuedOn}</td><td>{row.dueOn}</td><td>{money(row.amount)}</td>
           <td>{money(row.outstanding)}</td><td>{row.paidOn ?? '—'}</td>
-        </tr>)}</tbody></table></div>
+        </tr>)}</tbody></table></div> : <p>No dated invoices in this statement.</p>}
         {review.status === 'PENDING' && !canReview && <p>A different Admin must review this statement.</p>}
         {canReview && <Field label="Reason if rejecting"><textarea value={reason} maxLength={500} onChange={event => setReason(event.target.value)} /></Field>}
         <div className="modal-actions">
