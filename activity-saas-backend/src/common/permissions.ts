@@ -12,7 +12,7 @@ export const PERMISSIONS = [
   'distribution.view', 'distribution.channel.manage', 'distribution.contract.manage', 'distribution.mapping.manage', 'distribution.inventory-rule.manage', 'distribution.credential.manage', 'distribution.event.view', 'distribution.inspect',
   'buybox.admin.view', 'buybox.admin.manage', 'buybox.vendor.view', 'buybox.vendor.bid', 'platform.settings.manage', 'registration.offer-types.manage',
   'agent.dashboard.view', 'agent.finance.view', 'agent.reports.view', 'agent.profile.view', 'agent.profile.edit', 'agent.team.manage',
-  'admin.vendor.verification.view', 'commercial.rules.view', 'platform.coupon.view',
+  'admin.vendor.verification.view', 'commercial.rules.view', 'platform.coupon.view', 'agent.credit.statement.manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -41,7 +41,7 @@ const staffPermissions: Record<StaffRole, Permission[]> = {
   SUPPLY: ['admin.vendor.directory', 'vendor.profile.view', 'vendor.profile.edit', 'document.view', 'document.review', 'product.view', 'product.edit', 'commercial.vendor.view', 'commercial.rules.view', 'admin.booking.read'],
   QC: ['admin.vendor.directory', 'vendor.profile.view', 'product.view', 'product.edit', 'product.publish', 'selection.rules.propose', 'rateplan.view', 'schedule.view', 'inventory.view'],
   OPERATIONS: ['admin.vendor.directory', 'admin.agent.directory', 'admin.booking.read', 'booking.view.admin', 'booking.cancel.admin', 'booking.manual.decide', 'booking.note.admin', 'refund.view', 'fulfilment.view.admin', 'product.view'],
-  FINANCE: ['admin.vendor.directory', 'admin.agent.directory', 'refund.view', 'refund.manage', 'payout.view', 'payout.release.request', 'payout.release.approve', 'settlement.view', 'settlement.manage', 'settlement.hold', 'agent.governance.view', 'agent.commercial.review', 'reconciliation.view', 'audit.view', 'admin.booking.read', 'platform.coupon.view'],
+  FINANCE: ['admin.vendor.directory', 'admin.agent.directory', 'refund.view', 'refund.manage', 'payout.view', 'payout.release.request', 'payout.release.approve', 'settlement.view', 'settlement.manage', 'settlement.hold', 'agent.governance.view', 'agent.commercial.review', 'agent.credit.statement.manage', 'reconciliation.view', 'audit.view', 'admin.booking.read', 'platform.coupon.view'],
   REVENUE: ['admin.agent.directory', 'admin.vendor.verification.view', 'commercial.rules.view', 'commercial.internal.view', 'commercial.internal.edit', 'commercial.quote.internal', 'commercial.vendor.view', 'agent.governance.view', 'distribution.view', 'product.view', 'selection.rules.propose', 'platform.coupon.view'],
   AGENT_MANAGER: ['admin.agent.directory', 'agent.governance.view', 'agent.governance.edit', 'agent.commercial.review', 'admin.booking.read', 'booking.view.admin', 'platform.coupon.view'],
 };

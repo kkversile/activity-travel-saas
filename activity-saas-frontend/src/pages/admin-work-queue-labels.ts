@@ -8,5 +8,6 @@ export const queueLabels: Record<string, string> = {
   REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
   COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',
   FINANCE_STATEMENT_DIFFERENCE: 'Finance reconciliation',
+  AGENT_CREDIT_STATEMENT: 'Agent credit statement',
   ...Object.fromEntries(additionalTypes),
 };

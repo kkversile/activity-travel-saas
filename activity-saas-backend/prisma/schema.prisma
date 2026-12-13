@@ -828,6 +828,7 @@ model Tenant {
   agentCommercialChangeRequests  AgentCommercialChangeRequest[]
   agentWalletLedger              AgentWalletLedger[]
   agentWalletCreditRequests      AgentWalletCreditApprovalRequest[]
+  agentCreditStatements          AgentCreditStatement[]
   vendorBookings                 Booking[]                                @relation("BookingVendor")
   agentBookings                  Booking[]                                @relation("BookingAgent")
   payouts                        Payout[]
@@ -928,6 +929,8 @@ model User {
   reviewedPayoutReleases          PayoutReleaseApprovalRequest[]     @relation("PayoutReleaseReviewedBy")
   requestedAgentWalletCredits     AgentWalletCreditApprovalRequest[] @relation("AgentWalletCreditRequestedBy")
   reviewedAgentWalletCredits      AgentWalletCreditApprovalRequest[] @relation("AgentWalletCreditReviewedBy")
+  submittedAgentCreditStatements AgentCreditStatement[]             @relation("AgentCreditStatementSubmittedBy")
+  reviewedAgentCreditStatements  AgentCreditStatement[]             @relation("AgentCreditStatementReviewedBy")
   createdAgentCommercialChanges   AgentCommercialChangeRequest[]     @relation("AgentCommercialChangeCreatedBy")
   reviewedAgentCommercialChanges  AgentCommercialChangeRequest[]     @relation("AgentCommercialChangeReviewedBy")
   createdProductChannelMappings   ProductChannelMapping[]            @relation("ProductChannelMappingCreatedBy")
@@ -1178,6 +1181,37 @@ model AgentCommercialProfile {
   categoryOverrides    Json     @default("{}")
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
+}
+
+enum AgentCreditStatementStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model AgentCreditStatement {
+  id                 String                     @id
+  tenantId           String
+  tenant             Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  statementDate      DateTime                   @db.Date
+  reference          String
+  undatedBalance     Decimal                    @db.Decimal(18, 2)
+  priorBalance       Decimal                    @db.Decimal(18, 2)
+  proposedBalance    Decimal                    @db.Decimal(18, 2)
+  invoices           Json
+  inputFingerprint   String
+  status             AgentCreditStatementStatus @default(PENDING)
+  version            Int?
+  submittedById      String
+  submittedBy        User                       @relation("AgentCreditStatementSubmittedBy", fields: [submittedById], references: [id], onDelete: Restrict)
+  reviewedById       String?
+  reviewedBy         User?                      @relation("AgentCreditStatementReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewReason       String?
+  reviewedAt         DateTime?
+  createdAt          DateTime                   @default(now())
+
+  @@unique([tenantId, version])
+  @@index([tenantId, status, version])
 }
 
 model AgentCommercialChangeRequest {

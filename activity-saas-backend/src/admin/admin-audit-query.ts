@@ -94,6 +94,10 @@ const auditTarget = Prisma.sql`
   SELECT c.name, NULL, 'PROMOTION', c.id, NULL
   FROM "Promotion" c WHERE a."entityType" = 'Promotion' AND c.id = a."entityId"
   UNION ALL
+  SELECT t.name || ' · ' || s.reference, NULL, 'AGENT', t.id, NULL
+  FROM "AgentCreditStatement" s JOIN "Tenant" t ON t.id = s."tenantId"
+  WHERE a."entityType" = 'AgentCreditStatement' AND s.id = a."entityId"
+  UNION ALL
   SELECT c.name, c.code, 'COMMERCIAL_RULE', c.id, NULL
   FROM "CommercialRule" c WHERE a."entityType" = 'CommercialRule' AND c.id = a."entityId"
   UNION ALL

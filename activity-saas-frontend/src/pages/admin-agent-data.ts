@@ -1,5 +1,16 @@
 import type { ImpersonationTarget } from '../api';
 
+export type CreditAging = {
+  overdue: string; oldestDaysOverdue: number | null; undatedBalance: string; statementDate: string | null;
+  paid: number; paidOnTime: number;
+};
+
+export type AgentCreditAccount = {
+  creditAging?: CreditAging;
+  creditStatementPending?: boolean;
+  agentCommercialProfile?: { creditOutstanding?: string | number } | null;
+};
+
 export type TravelAgent = {
   id: string;
   name: string;
@@ -11,10 +22,21 @@ export type TravelAgent = {
   sales30d: Array<{ amount: string; currency: string }>;
   users?: Array<ImpersonationTarget & { lastLoginAt?: string | null }>;
   userSummary?: { active: number; total: number; lastLoginAt?: string | null };
-};
+} & AgentCreditAccount;
 
 export const money = (value: number | string | null | undefined, currency = 'INR') =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(Number(value ?? 0));
+
+export function creditAgingTotals(agents: AgentCreditAccount[]) {
+  return agents.reduce((total, agent) => {
+    const overdue = Number(agent.creditAging?.overdue ?? 0);
+    const undated = Number(agent.creditAging?.undatedBalance ?? agent.agentCommercialProfile?.creditOutstanding ?? 0);
+    return { overdue: total.overdue + overdue, overdueAccounts: total.overdueAccounts + Number(overdue > 0),
+      undatedAccounts: total.undatedAccounts + Number(undated > 0) };
+  }, { overdue: 0, overdueAccounts: 0, undatedAccounts: 0 });
+}
+
+export const creditStatementDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' });
 
 export function salesTotal(agents: TravelAgent[]) {
   const totals = new Map<string, number>();

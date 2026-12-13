@@ -7,7 +7,8 @@ import AdminAgentGroups from './AdminAgentGroups';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 
 type Tier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
-import { agentStatus, money, salesTotal, type TravelAgent } from './admin-agent-data';
+import { agentStatus, creditAgingTotals, money, salesTotal, type TravelAgent } from './admin-agent-data';
+import { OverdueAgentCredit } from './AgentCreditAging';
 
 export default function AdminAgents({ canImpersonate = false, canResetPassword = false, canManage = false, canManageGroups = false }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canManage?: boolean; canManageGroups?: boolean;
@@ -98,7 +99,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const approvedThisMonth = agents.filter(agent => agentStatus(agent) === 'Active' && agent.agentProfile?.reviewedAt
     && month.format(new Date(agent.agentProfile.reviewedAt)) === currentMonth).length;
   const wallet = agents.reduce((sum, agent) => sum + Number(agent.agentCommercialProfile?.walletBalance ?? 0), 0);
-  const creditAccounts = agents.filter(agent => Number(agent.agentCommercialProfile?.creditOutstanding ?? 0) > 0).length;
+  const credit = creditAgingTotals(agents);
   const filteredAgents = agents.filter(agent => (tab === 'All' || agentStatus(agent) === tab)
     && [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode,
       ...(agent.users ?? []).map(user => user.email)].some(value => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
@@ -116,8 +117,9 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
       <div className="kpi-card"><span>Active agents</span><strong>{activeCount}</strong>{(!hasUndatedApproval || approvedThisMonth > 0) && <small>{hasUndatedApproval ? 'At least ' : ''}{approvedThisMonth} approved this month</small>}</div>
       <div className="kpi-card"><span>Agent GMV · 30 d</span><strong>{salesTotal(agents)}</strong></div>
       <div className="kpi-card"><span>Wallet balances</span><strong>{money(wallet)}</strong></div>
-      <div className="kpi-card"><span>Credit overdue</span><strong>{creditAccounts ? 'Unknown' : money(0)}</strong>
-        {creditAccounts > 0 && <small>Repayment due dates unavailable for {creditAccounts} {creditAccounts === 1 ? 'agency' : 'agencies'} with outstanding credit.</small>}</div>
+      <div className="kpi-card"><span>Credit overdue</span><strong>{credit.undatedAccounts && !credit.overdue ? 'Unknown' : money(credit.overdue)}</strong>
+        {credit.overdueAccounts > 0 && <small>{credit.overdueAccounts} {credit.overdueAccounts === 1 ? 'agency' : 'agencies'}</small>}
+        {credit.undatedAccounts > 0 && <small>Due dates unavailable for balances at {credit.undatedAccounts} {credit.undatedAccounts === 1 ? 'agency' : 'agencies'}.</small>}</div>
     </div>
     <div className="agent-list-tools"><div className="admin-tabs" aria-label="Agency status">{(['Active', 'Application', 'All'] as const).map(key =>
       <button key={key} aria-pressed={key === tab} className={key === tab ? 'active' : ''} onClick={() => setTab(key)}>{key === 'Application' ? 'Applications' : key}</button>)}</div>
@@ -128,7 +130,9 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
         return <tr key={agent.id}><td><button className="agent-link" onClick={() => openAgent(agent)}>{agent.agentProfile?.legalBusinessName || agent.name}</button>
           <small>{[agent.publicCode, agent.agentProfile?.operatingCity].filter(Boolean).join(' · ')}</small></td>
           <td>{profile?.tier || 'Unassigned'}</td><td>{profile ? `${Number(profile.commissionPercent)}%` : '—'}</td><td>{money(profile?.walletBalance)}</td>
-          <td>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditOutstanding)} / ${money(profile?.creditLimit)}` : '—'}</td>
+          <td>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditOutstanding)} / ${money(profile?.creditLimit)}` : '—'}
+            <OverdueAgentCredit aging={agent.creditAging} outstanding={profile?.creditOutstanding} empty={null} />
+          </td>
           <td>{salesTotal([agent])}</td><td><Badge value={agentStatus(agent)} /></td></tr>;
       })}</tbody></table>{!filteredAgents.length && <div className="empty">No travel agents match these filters.</div>}</div></Panel>
     <Panel title="Tiers" action={canManage && <button className="btn small" onClick={() => { setEditingTiers(!editingTiers); setTiers(savedTiers); setTierReason(''); }}>
