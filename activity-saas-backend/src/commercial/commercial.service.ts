@@ -1,3 +1,4 @@
+import { agentPromotion } from './agent-promotion';
 import { pickupOffer, type PickupOption } from '../common/pickup-options';
 import { vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
@@ -468,12 +469,7 @@ export class CommercialService {
       promotion: {
         amount: result.promotionAmount,
         funder: result.promotionFunder,
-        ...(result.promotionDisplay ? {
-          name: result.promotionDisplay.name,
-          originalAmount: result.promotionDisplay.originalAmount,
-          savings: result.promotionDisplay.savings,
-          discountPercent: result.promotionDisplay.discountPercent,
-        } : {}),
+        ...agentPromotion(result.promotionDisplay),
       },
       commercialEligibility: result.commercialEligibility,
       ratePlanCommercialVersionId: result.ratePlanCommercialVersionId,
@@ -582,7 +578,11 @@ export class CommercialService {
       voyaRevenueModel: quote.voya?.model, voyaRevenue: quote.voya?.revenue || '0.00', agentCommercialModel: quote.agent?.model,
       agentFacingAmount: quote.agentFacingAmount, agentCommission: quote.agent?.commission || '0.00', taxMode: quote.tax?.mode || 'NONE',
       taxAmount: quote.tax?.amount || '0.00', taxContext: quote.tax?.context || quote.tax || {}, promotionAmount: quote.promotionAmount,
-      promotionFunder: ['SUPPLIER', 'VOYA', 'AGENT', 'SHARED'].includes(quote.promotionFunder) ? quote.promotionFunder : null, promotionContext: { applicationStage: quote.promotionApplicationStage, fundingBreakdown: quote.promotionFundingBreakdown, vendorPromotionId: quote.appliedRules?.find((rule: any) => rule.config?.vendorPromotionId)?.config?.vendorPromotionId ?? null },
+      promotionFunder: ['SUPPLIER', 'VOYA', 'AGENT', 'SHARED'].includes(quote.promotionFunder) ? quote.promotionFunder : null, promotionContext: {
+        applicationStage: quote.promotionApplicationStage, fundingBreakdown: quote.promotionFundingBreakdown,
+        vendorPromotionId: quote.appliedRules?.find((rule: any) => rule.config?.vendorPromotionId)?.config?.vendorPromotionId ?? null,
+        ...(quote.promotionDisplay ? { display: agentPromotion(quote.promotionDisplay) } : {}),
+      },
       focAmount: quote.foc?.discountAmount || quote.focAmount || '0.00', focContext: quote.foc || {}, finalAmount: quote.finalAmount,
       commercialEligibility: { decision: quote.commercialEligibility }, calculationInputs: quote.calculationInputs, calculationOutputs: quote.calculationOutputs, ruleTrace: quote.appliedRules,
     };
