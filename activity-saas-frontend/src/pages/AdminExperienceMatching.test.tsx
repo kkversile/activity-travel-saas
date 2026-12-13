@@ -102,7 +102,7 @@ it('shows live weights and lets QC link a suggestion without access to agent acc
   render(<AdminExperienceMatching canApprove />);
   expect(await screen.findByText('92%')).toBeVisible();
   expect(screen.getByRole('meter', { name: 'Weight for Net margin' })).toHaveAttribute('value', '40');
-  fireEvent.click(screen.getByRole('button', { name: 'Link', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Link' }));
   expect(await screen.findByText('Linked Sunset kayak trip to Sunset kayak experience.')).toBeVisible();
   expect(request).toHaveBeenCalledWith('/admin/mapping-suggestions/suggestion/decide', expect.objectContaining({ method: 'POST' }));
   expect(request).not.toHaveBeenCalledWith('/admin/agents');
