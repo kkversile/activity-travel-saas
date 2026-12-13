@@ -2,7 +2,7 @@ import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier
 import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
+import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { canProposePlatformCoupon, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
 import { createHash, randomBytes, randomUUID } from 'crypto';
@@ -26,6 +26,7 @@ import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdmi
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
+import { readPlatformCouponUsage } from './platform-coupon-usage';
 import { readAdminDashboard } from './admin-dashboard';
 import { readVendorDirectory } from './vendor-directory';
 import { productionBookingWhere } from '../common/booking-reporting';
@@ -373,28 +374,20 @@ export class AdminService {
   async platformCoupons() {
     const rows = await this.prisma.platformCoupon.findMany({ orderBy: [{ status: 'asc' }, { startsAt: 'desc' }, { createdAt: 'desc' }] });
     if (!rows.length) return [];
-    const ids = rows.map(row => row.id);
-    const [codes, totals] = await Promise.all([
-      publicIdentifierMap(this.prisma, PublicEntity.PLATFORM_COUPON, ids),
-      this.prisma.platformCouponRedemption.groupBy({ by: ['couponId', 'status', 'alreadyCounted'],
-        where: { couponId: { in: ids }, status: { in: ['APPROVED', 'PENDING'] } }, _count: { _all: true }, _sum: { amount: true } }),
+    const [codes, usage] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.PLATFORM_COUPON, rows.map(row => row.id)),
+      readPlatformCouponUsage(this.prisma, rows),
     ]);
-    const amounts = new Map(totals.map(total => [`${total.couponId}:${total.status}:${total.alreadyCounted}`, total]));
-    return rows.map(row => {
-      const historical = amounts.get(row.id + ':APPROVED:true');
-      const additional = amounts.get(row.id + ':APPROVED:false');
-      const matched = historical?._count._all ?? 0;
-      const extra = additional?._count._all ?? 0;
-      const verifiedCount = matched + extra;
-      const bookings = Math.max(row.redeemedCount, matched) + extra;
-      const redemptionsWithoutAmount = bookings - verifiedCount;
-      const verifiedSpend = new Prisma.Decimal(historical?._sum.amount ?? 0).plus(additional?._sum.amount ?? 0).toFixed(2);
-      const pendingRedemptions = (amounts.get(row.id + ':PENDING:true')?._count._all ?? 0) +
-        (amounts.get(row.id + ':PENDING:false')?._count._all ?? 0);
-      return { ...row, publicCode: codes.get(row.id) ?? null, bookings, verifiedCount, verifiedSpend, redemptionsWithoutAmount,
-        pendingRedemptions,
-        budgetUsed: redemptionsWithoutAmount ? null : verifiedSpend };
-    });
+    return rows.map((row, index) => ({ ...row, publicCode: codes.get(row.id) ?? null, ...usage[index] }));
+  }
+
+  private async requireCouponCapacity(tx: Prisma.TransactionClient, coupon: PlatformCoupon) {
+    if (coupon.endsAt && coupon.endsAt.getTime() < Date.now())
+      throw new ConflictException('The coupon’s validity period has ended.');
+    const [usage] = await readPlatformCouponUsage(tx, [coupon]);
+    if (usage.budgetExhausted) throw new ConflictException('This coupon has reached its budget.');
+    if (usage.useLimitReached) throw new ConflictException('This coupon has reached its redemption limit.');
+    if (usage.budgetNeedsReconciliation) throw new ConflictException('Reconcile historical coupon spend before activating this coupon.');
   }
 
   async createPlatformCoupon(actor: AuthUser, input: CreatePlatformCouponDto) {
@@ -442,10 +435,12 @@ export class AdminService {
     requireApprovalReviewer(actor, 'PLATFORM_COUPON');
     if (decision === 'REJECT' && !reason?.trim()) throw new ConflictException('A rejection reason is required.');
     return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "PlatformCoupon" WHERE id = ${id} FOR UPDATE`;
       const existing = await tx.platformCoupon.findUnique({ where: { id } });
       if (!existing) throw new NotFoundException('Platform coupon not found.');
       if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException('This coupon is no longer awaiting approval.');
       if (existing.createdById === actor.sub) throw new ConflictException('A different Super Admin must review this coupon.');
+      if (decision === 'APPROVE') await this.requireCouponCapacity(tx, existing);
       const status = decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED;
       const update = await tx.platformCoupon.updateMany({ where: { id, status: PlatformCouponStatus.PENDING_APPROVAL },
         data: { status, approvedById: decision === 'APPROVE' ? actor.sub : null, decisionReason: reason?.trim() || null } });
@@ -462,6 +457,12 @@ export class AdminService {
     requireApprovalReviewer(actor, 'PLATFORM_COUPON');
     return this.prisma.$transaction(async tx => {
       const before = status === 'PAUSED' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.PAUSED;
+      if (status === 'ACTIVE') {
+        await tx.$queryRaw`SELECT id FROM "PlatformCoupon" WHERE id = ${id} FOR UPDATE`;
+        const coupon = await tx.platformCoupon.findFirst({ where: { id, status: before, approvedById: { not: null } } });
+        if (!coupon) throw new ConflictException('Only an approved coupon can be paused or resumed.');
+        await this.requireCouponCapacity(tx, coupon);
+      }
       const update = await tx.platformCoupon.updateMany({ where: { id, status: before, approvedById: { not: null } }, data: { status } });
       if (!update.count) throw new ConflictException('Only an approved coupon can be paused or resumed.');
       const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
