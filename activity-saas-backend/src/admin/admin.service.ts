@@ -22,7 +22,9 @@ import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor
 import { assertVendorOnboardingDocumentsApproved } from './vendor-onboarding-approval';
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
-import type { CreatePlatformCouponDto } from './governance.dto';
+import type { CreateAdminDto, CreatePlatformCouponDto, InviteStaffDto } from './governance.dto';
+import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
+import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
 import { readAdminDashboard } from './admin-dashboard';
 import { readVendorDirectory } from './vendor-directory';
@@ -269,6 +271,16 @@ export class AdminService {
     return rows.map((row) => ({ ...row, publicCode: codes.get(row.id) || null }));
   }
 
+  async staffDirectory(actor: AuthUser) {
+    this.assertSuperAdmin(actor);
+    const rows = await this.prisma.user.findMany({
+      where: { role: { in: [UserRole.SUPER_ADMIN, UserRole.ADMIN] }, tenantId: null },
+      select: staffDirectorySelect,
+      orderBy: [{ role: 'asc' }, { fullName: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(staffDirectoryEntry);
+  }
+
   async auditLog(input: { action?: string; entityType?: string; limit?: string; people?: string; search?: string }) {
     const parsedLimit = Number(input.limit);
     const take = Number.isInteger(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 100;
@@ -421,21 +433,75 @@ export class AdminService {
     return rows.map((row) => ({ ...row, publicCode: codes.get(row.id) || null }));
   }
 
-  async createAdmin(actor: AuthUser, input: { fullName: string; email: string; password: string }) {
+  async createAdmin(actor: AuthUser, input: CreateAdminDto) {
     this.assertSuperAdmin(actor);
+    return this.createAdminAccount(actor, input);
+  }
+
+  async inviteStaff(actor: AuthUser, input: InviteStaffDto) {
+    this.assertSuperAdmin(actor);
+    if (!STAFF_ROLES.includes(input.staffRole)) throw new BadRequestException('Choose a staff role');
+    if (Buffer.byteLength(input.password, 'utf8') > 72) throw new BadRequestException('Use a shorter temporary password');
+    return this.createAdminAccount(actor, input, input.staffRole);
+  }
+
+  private async createAdminAccount(actor: AuthUser, input: CreateAdminDto, staffRole?: StaffRole) {
     const fullName = input.fullName.trim();
+    if (fullName.length < 2) throw new BadRequestException('Enter the staff member’s full name');
     const email = input.email.trim().toLowerCase();
     if (email === actor.email.toLowerCase()) throw new ConflictException('This account is already the signed-in Super Admin');
     if (await this.prisma.user.findUnique({ where: { email }, select: { id: true } })) throw new ConflictException('An account with this email already exists');
     const passwordHash = await hash(input.password, 10);
-    const created = await this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({ data: { email, passwordHash, fullName, role: UserRole.ADMIN, tenantId: null, organizationRole: null, active: true, mustChangePassword: true }, select: { id: true, email: true, fullName: true, role: true, active: true, createdAt: true, updatedAt: true } });
-      await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'STF-', 4));
-      await this.audit.write(tx, { actor, action: 'ADMIN_CREATED', entityType: 'User', entityId: user.id, afterState: { email: user.email, fullName: user.fullName, role: user.role, active: user.active } });
-      await this.outbox.enqueue(tx, { eventType: 'ADMIN_CREATED', aggregateType: 'User', aggregateId: user.id, payload: { email: user.email, role: user.role } });
-      return user;
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({ data: { email, passwordHash, fullName, role: UserRole.ADMIN, staffRole, tenantId: null, organizationRole: null, active: true, mustChangePassword: true }, select: { id: true, email: true, fullName: true, role: true, active: true, createdAt: true, updatedAt: true } });
+        const publicCode = await allocatePublicCode(tx, PublicEntity.USER, 'STF-', 4);
+        await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, publicCode);
+        const setup = staffRole ? await issueStaffSetup(tx, user.id) : undefined;
+        await this.audit.write(tx, { actor, action: staffRole ? 'STAFF_INVITED' : 'ADMIN_CREATED', entityType: 'User', entityId: user.id,
+          afterState: { email, fullName, role: user.role, active: user.active, ...(setup && { staffRole, setupExpiresAt: setup.expiresAt.toISOString() }) } });
+        await this.outbox.enqueue(tx, { eventType: 'ADMIN_CREATED', aggregateType: 'User', aggregateId: user.id, payload: { email, role: user.role } });
+        return { ...user, publicCode, ...(setup && { staffRole, ...setup }) };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' &&
+          Array.isArray(error.meta?.target) && error.meta.target.includes('email')) {
+        throw new ConflictException('An account with this email already exists');
+      }
+      throw error;
+    }
+  }
+
+  async assignStaffRole(actor: AuthUser, id: string, staffRole: StaffRole, expectedStaffRole: string | null) {
+    this.assertSuperAdmin(actor);
+    if (!STAFF_ROLES.includes(staffRole)) throw new BadRequestException('Choose a staff role');
+    return this.prisma.$transaction(async tx => {
+      const account = await tx.user.findFirst({ where: { id, role: UserRole.ADMIN, tenantId: null }, select: staffDirectorySelect });
+      if (!account) throw new NotFoundException('Staff account not found');
+      if (account.staffRole !== expectedStaffRole) throw new ConflictException('The staff role changed. Refresh and try again.');
+      if (account.staffRole === staffRole) return staffDirectoryEntry(account);
+      const changed = await tx.user.updateMany({ where: { id, role: UserRole.ADMIN, tenantId: null, staffRole: expectedStaffRole }, data: { staffRole } });
+      if (changed.count !== 1) throw new ConflictException('The staff role changed. Refresh and try again.');
+      await this.audit.write(tx, { actor, action: 'STAFF_ROLE_CHANGED', entityType: 'User', entityId: id,
+        beforeState: { staffRole: account.staffRole }, afterState: { staffRole } });
+      return staffDirectoryEntry(await tx.user.findUniqueOrThrow({ where: { id }, select: staffDirectorySelect }));
     });
-    return { ...created, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, created.id) };
+  }
+
+  async reissueStaffSetup(actor: AuthUser, id: string) {
+    this.assertSuperAdmin(actor);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${id} FOR UPDATE`;
+      const account = await tx.user.findFirst({
+        where: { id, role: UserRole.ADMIN, tenantId: null, active: true }, select: staffDirectorySelect,
+      });
+      if (!account) throw new NotFoundException('Active staff account not found');
+      if (account.authenticator) throw new ConflictException('This staff account already has an authenticator');
+      const setup = await issueStaffSetup(tx, id);
+      await this.audit.write(tx, { actor, action: 'STAFF_SETUP_CODE_ISSUED', entityType: 'User', entityId: id,
+        afterState: { setupExpiresAt: setup.expiresAt.toISOString() } });
+      return setup;
+    });
   }
 
   async createVendor(actor: AuthUser, input: { vendorName: string; ownerName?: string; cityName?: string; mobile?: string; supplierType?: string; email: string; commercialModel?: string; commissionPercent?: number; accountManagerName?: string }) {

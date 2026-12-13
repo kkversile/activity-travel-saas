@@ -19,7 +19,10 @@ export type User = {
 export type VendorOutlet = { id: string; tenantId: string; outletCode: string; name: string; location?: string | null; status: 'ACTIVE' | 'INACTIVE'; isDefault: boolean; bankAccount?: { id: string; accountNumberMasked: string; bankName: string; verificationStatus: 'PENDING' | 'VERIFIED' | 'REJECTED'; active: boolean } | null };
 export type VendorOutletList = { access: 'ALL' | 'ASSIGNED'; outlets: VendorOutlet[] };
 
-export type PlatformAdmin = { id: string; publicCode?: string | null; email: string; fullName: string; role: 'SUPER_ADMIN' | 'ADMIN'; active: boolean; createdAt: string; updatedAt: string };
+export type PlatformStaff = {
+  id: string; email: string; fullName: string; role: 'SUPER_ADMIN' | 'ADMIN'; staffRole: string | null;
+  active: boolean; lastLoginAt: string | null; twoStepEnabled: boolean; setupExpiresAt: string | null;
+};
 export type ImpersonationTarget = { id: string; publicCode?: string | null; email: string; fullName: string; role: 'ADMIN' | 'VENDOR' | 'TRAVEL_AGENT'; tenantId: string | null; organizationRole?: User['organizationRole']; active: boolean; createdAt: string };
 
 export type VendorProfile = {

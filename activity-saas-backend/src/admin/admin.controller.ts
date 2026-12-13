@@ -34,12 +34,14 @@ import {
   CouponDecisionDto,
   CouponStatusDto,
   CommercialGuardrailConfigurationDto,
+  AssignStaffRoleDto,
   CreateAdminDto,
   CreatePlatformCouponDto,
   CreateRegistrationOfferTypeDto,
   CreateVendorDto,
   DocumentReviewDto,
   EligibilityInspectDto,
+  InviteStaffDto,
   ResetAdminPasswordDto,
   UpdateAdminStatusDto,
   UpdateRegistrationOfferTypeDto,
@@ -101,6 +103,22 @@ export class AdminController {
   ) {}
   @Get("platform-admins") @Roles(UserRole.SUPER_ADMIN) platformAdmins() {
     return this.service.platformAdmins();
+  }
+  @Get("staff") @Roles(UserRole.SUPER_ADMIN) @Header("Cache-Control", "private, no-store")
+  staffDirectory(@CurrentUser() user: AuthUser) {
+    return this.service.staffDirectory(user);
+  }
+  @Post("staff/invitations") @Roles(UserRole.SUPER_ADMIN) @Header("Cache-Control", "private, no-store")
+  inviteStaff(@CurrentUser() user: AuthUser, @Body() dto: InviteStaffDto) {
+    return this.service.inviteStaff(user, dto);
+  }
+  @Patch("staff/:id/role") @Roles(UserRole.SUPER_ADMIN)
+  assignStaffRole(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: AssignStaffRoleDto) {
+    return this.service.assignStaffRole(user, id, dto.staffRole, dto.expectedStaffRole);
+  }
+  @Post("staff/:id/setup-code") @Roles(UserRole.SUPER_ADMIN) @Header("Cache-Control", "private, no-store")
+  reissueStaffSetup(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.service.reissueStaffSetup(user, id);
   }
   @Get("impersonation/targets")
   @Roles(UserRole.SUPER_ADMIN)

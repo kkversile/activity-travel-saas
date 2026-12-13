@@ -1,5 +1,6 @@
 import { OrganizationRole, UserRole } from '@prisma/client';
 import { hasPermission } from './permissions';
+import { STAFF_ROLES } from './staff-roles';
 
 const user = (role: UserRole, organizationRole: OrganizationRole | null = null) => ({ role, organizationRole });
 
@@ -44,6 +45,15 @@ describe('Phase 1 permission matrix', () => {
     expect(hasPermission(user(UserRole.ADMIN), 'payout.release.approve')).toBe(true);
     expect(hasPermission(user(UserRole.ADMIN), 'payout.release')).toBe(false);
     expect(hasPermission(user(UserRole.SUPER_ADMIN), 'payout.release')).toBe(true);
+  });
+
+  it('lets Finance staff request or check a payout release without one-step access', () => {
+    for (const staffRole of STAFF_ROLES) {
+      const staff = { ...user(UserRole.ADMIN), staffRole };
+      expect(hasPermission(staff, 'payout.release.request')).toBe(staffRole === 'FINANCE');
+      expect(hasPermission(staff, 'payout.release.approve')).toBe(staffRole === 'FINANCE');
+      expect(hasPermission(staff, 'payout.release')).toBe(false);
+    }
   });
 
   it('allows staff dashboards without granting audit access or booking changes', () => {

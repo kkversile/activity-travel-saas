@@ -144,6 +144,24 @@ html[data-default-midnight] .admin-shell {
 .audit-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
 .audit-filters .field { min-width: 120px; flex: 1; margin: 0; }
 .admin-shell .admin-team-page .table-wrap { position: relative; margin: 0; width: 100%; overflow: auto; }
+.admin-shell .admin-staff-page { min-width: 0; }
+.admin-shell .staff-table, .admin-shell .staff-matrix { padding: 0; margin-bottom: 14px; }
+.staff-table table { min-width: 630px; }
+.staff-matrix table { min-width: 760px; }
+.staff-matrix h3 { margin: 0; padding: 14px 14px 4px; }
+.admin-shell :is(.staff-table, .staff-matrix) .table-wrap :is(th, td) { padding: 10px; }
+.admin-shell :is(.staff-table, .staff-matrix) th {
+  text-transform: none; letter-spacing: normal; font-size: 12px; background: var(--voya-surface);
+}
+.admin-shell :is(.staff-table, .staff-matrix) th[scope="row"] { color: var(--voya-text); }
+.admin-shell .staff-matrix :is(td, th:not(:first-child)) { text-align: center; }
+.staff-table th small { display: block; font-weight: normal; }
+.admin-shell .staff-name { border: 0; padding: 0; background: transparent; color: inherit; font-weight: 700; cursor: pointer; text-align: left; }
+.admin-shell .staff-name:hover { text-decoration: underline; }
+.admin-shell .staff-drawer { padding: 20px; }
+.staff-drawer fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.staff-drawer .platform-setting-form + .platform-setting-form { margin-top: 18px; }
+.staff-account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
 
 .admin-report-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
 .admin-report-controls select, .admin-report-controls input { width: auto; max-width: 100%; }

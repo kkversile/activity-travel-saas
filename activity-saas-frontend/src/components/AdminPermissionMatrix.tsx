@@ -1,23 +1,28 @@
-import { Panel } from './Ui';
+const roles = ['Super Admin', 'Supply', 'QC', 'Ops & Support', 'Finance', 'Revenue', 'Agent mgr'];
 
 const permissionRows = [
-  ['Approve vendors', '✓', '✓', '—', '—', '—', '—', '—'],
-  ['Approve activities and changes', '✓', '✓', '✓', '—', '—', '—', '—'],
-  ['Edit any activity', '✓', '✓', '✓', '—', '—', '—', '—'],
-  ['Vendor commission', '✓', 'Propose', '—', 'Approve', 'View', '—', '—'],
-  ['Pricing rules', '✓', 'View', '—', 'Propose', 'Approve', '—', '—'],
-  ['Approve agents, agent commission', '✓', '—', '—', 'View', '—', '✓', '—'],
-  ['Release payouts', '✓', '—', '—', '—', 'Maker / checker', '—', '—'],
-  ['Refunds', '✓', '—', '—', '—', 'Approve', '—', 'Raise'],
-  ['Cancel or amend bookings', '✓', 'View', '—', '—', 'View', 'View', '✓'],
-  ['Log in as vendor or agent', '✓', '✓', '—', '—', '—', '✓', '✓'],
-  ['Configuration and staff', '✓', '—', '—', '—', '—', '—', '—'],
+  ['Approve vendors & KYC', '✓', '✓', '—', '—', '—', '—', '—'],
+  ['Approve products & edits', '✓', 'View', '✓', '—', '—', '—', '—'],
+  ['Edit any product', '✓', '✓', '✓', '—', '—', '—', '—'],
+  ['Set vendor commercial terms', '✓', 'Propose', '—', '—', 'View', 'Approve', '—'],
+  ['Pricing & margin rules', '✓', '—', '—', '—', 'Approve', 'Propose', '—'],
+  ['Approve agents & credit', '✓', '—', '—', '—', 'Approve credit', 'View', '✓'],
+  ['Cancel / amend bookings', '✓', 'View', '—', '✓', 'View', '—', 'View'],
+  ['Refunds', '✓', '—', '—', 'Raise', 'Approve', '—', '—'],
+  ['Release payouts (2 people)', '✓', '—', '—', '—', 'Maker / checker', '—', '—'],
+  ['Coupons (Voya-funded)', 'Approve', '—', '—', '—', '—', 'Propose', 'Propose'],
+  ['Log in as vendor / agent', '✓', '—', '—', '—', '—', '—', '—'],
+  ['Staff, roles & settings', '✓', '—', '—', '—', '—', '—', '—'],
 ] as const;
 
 export default function AdminPermissionMatrix() {
-  return (
-    <Panel title="Permission matrix">
-      <div className="table-wrap"><table><thead><tr><th>Permission</th><th>Super admin</th><th>Supply manager</th><th>QC / content</th><th>Revenue</th><th>Finance</th><th>Agent manager</th><th>Support</th></tr></thead><tbody>{permissionRows.map((row) => <tr key={row[0]}><td><strong>{row[0]}</strong></td>{row.slice(1).map((value, index) => <td key={`${row[0]}-${index}`} className={value === '—' ? 'muted' : undefined}>{value}</td>)}</tr>)}</tbody></table></div>
-    </Panel>
-  );
+  return <section className="overview-card staff-matrix" aria-labelledby="staff-matrix-title">
+    <h3 id="staff-matrix-title">What each role can do</h3>
+    <div className="table-wrap"><table>
+      <thead><tr><th scope="col">Permission</th>{roles.map(role => <th scope="col" key={role}>{role}</th>)}</tr></thead>
+      <tbody>{permissionRows.map(([label, ...values]) => <tr key={label}>
+        <th scope="row">{label}</th>{values.map((value, index) => <td key={roles[index]} className={value === '—' ? 'muted' : undefined}>{value}</td>)}
+      </tr>)}</tbody>
+    </table></div>
+  </section>;
 }

@@ -3,6 +3,7 @@ import { DocumentReviewStatus, ProductType, VendorVerificationStatus } from '@pr
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { CreateProductDraftDto } from '../catalogue/catalogue.dto';
+import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 
 export class UpdatePlatformThemeDto {
   @IsIn(['voya-midnight', 'revspine-warm', 'lagoon', 'canopy']) theme!: 'voya-midnight' | 'revspine-warm' | 'lagoon' | 'canopy';
@@ -25,6 +26,11 @@ export class UpdateRegistrationOfferTypeDto { @IsOptional() @IsString() @MinLeng
 
 export class AgentSuspensionDto { @IsString() @MinLength(5) reason!: string; }
 export class CreateAdminDto { @IsString() @MinLength(2) @MaxLength(120) fullName!: string; @IsEmail() @MaxLength(254) email!: string; @IsString() @MinLength(8) @MaxLength(128) password!: string; }
+export class InviteStaffDto extends CreateAdminDto { @IsIn(STAFF_ROLES) staffRole!: StaffRole; }
+export class AssignStaffRoleDto {
+  @IsIn(STAFF_ROLES) staffRole!: StaffRole;
+  @ValidateIf((_object, value) => value !== null) @IsString() @MaxLength(80) expectedStaffRole!: string | null;
+}
 export class CreateVendorDto {
   @IsString() @MinLength(2) @MaxLength(160) vendorName!: string;
   @IsString() @MinLength(2) @MaxLength(120) ownerName!: string;

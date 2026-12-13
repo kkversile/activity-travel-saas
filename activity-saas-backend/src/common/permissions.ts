@@ -1,5 +1,6 @@
 import { OrganizationRole, UserRole } from '@prisma/client';
 import { AuthUser } from './auth.types';
+import { STAFF_ROLES, StaffRole } from './staff-roles';
 
 export const PERMISSIONS = [
   'vendor.profile.view', 'vendor.profile.edit', 'vendor.outlet.view', 'vendor.outlet.manage', 'vendor.bank.manage', 'vendor.team.manage', 'vendor.bank.verify', 'document.view', 'document.upload', 'document.review',
@@ -35,17 +36,21 @@ const agent: Record<OrganizationRole, Permission[]> = {
   FINANCE: ['agent.dashboard.view', 'agent.finance.view', 'agent.reports.view', 'agent.profile.view', 'booking.view.own'],
 };
 
-const staffPermissions: Record<string, Permission[]> = {
+const staffPermissions: Record<StaffRole, Permission[]> = {
   SUPPLY: ['admin.vendor.directory', 'vendor.profile.view', 'vendor.profile.edit', 'document.view', 'document.review', 'product.view', 'product.edit', 'commercial.vendor.view', 'admin.booking.read'],
   QC: ['admin.vendor.directory', 'vendor.profile.view', 'product.view', 'product.edit', 'product.publish', 'selection.rules.propose', 'rateplan.view', 'schedule.view', 'inventory.view'],
   OPERATIONS: ['admin.vendor.directory', 'admin.agent.directory', 'admin.booking.read', 'booking.view.admin', 'booking.cancel.admin', 'booking.manual.decide', 'booking.note.admin', 'refund.view', 'fulfilment.view.admin', 'product.view'],
-  FINANCE: ['admin.vendor.directory', 'admin.agent.directory', 'refund.view', 'refund.manage', 'payout.view', 'payout.release.approve', 'settlement.view', 'settlement.manage', 'settlement.hold', 'agent.governance.view', 'agent.commercial.review', 'reconciliation.view', 'audit.view', 'admin.booking.read'],
+  FINANCE: ['admin.vendor.directory', 'admin.agent.directory', 'refund.view', 'refund.manage', 'payout.view', 'payout.release.request', 'payout.release.approve', 'settlement.view', 'settlement.manage', 'settlement.hold', 'agent.governance.view', 'agent.commercial.review', 'reconciliation.view', 'audit.view', 'admin.booking.read'],
   REVENUE: ['admin.agent.directory', 'commercial.internal.view', 'commercial.internal.edit', 'commercial.quote.internal', 'commercial.vendor.view', 'agent.governance.view', 'distribution.view', 'product.view', 'selection.rules.propose'],
   AGENT_MANAGER: ['admin.agent.directory', 'agent.governance.view', 'agent.governance.edit', 'agent.commercial.review', 'admin.booking.read', 'booking.view.admin'],
 };
 export function permissionsFor(user: Pick<AuthUser, 'role' | 'organizationRole' | 'staffRole'>): Set<Permission> {
   if (user.role === UserRole.SUPER_ADMIN) return new Set(PERMISSIONS);
-  if (user.role === UserRole.ADMIN) return new Set(user.staffRole ? ['workQueue.view', 'admin.dashboard.view', ...(staffPermissions[user.staffRole] || [])] : normalAdmin);
+  if (user.role === UserRole.ADMIN) {
+    if (!user.staffRole) return new Set(normalAdmin);
+    const role = STAFF_ROLES.find(value => value === user.staffRole);
+    return new Set(['workQueue.view', 'admin.dashboard.view', ...(role ? staffPermissions[role] : [])]);
+  }
   if (user.role === UserRole.TRAVEL_AGENT) return new Set(user.organizationRole ? agent[user.organizationRole] : []);
   if (user.role !== UserRole.VENDOR) return new Set();
   const qualityOwn: Permission[] = ['supplier.quality.view.own']; const demandVendorView: Permission[] = ['demand.view.vendor']; const demandVendorRespond: Permission[] = ['demand.respond.vendor']; const vendorBuyBox: Permission[] = ['buybox.vendor.view', 'buybox.vendor.bid'];
