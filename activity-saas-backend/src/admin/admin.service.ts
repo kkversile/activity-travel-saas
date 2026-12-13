@@ -23,6 +23,7 @@ import { assertVendorOnboardingDocumentsApproved } from './vendor-onboarding-app
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
 import type { CreatePlatformCouponDto } from './governance.dto';
+import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -624,7 +625,37 @@ export class AdminService {
     });
   }
 
+  async agentCommercialReview(actor: AuthUser, requestId: string) {
+    const request = await this.prisma.agentCommercialChangeRequest.findFirst({
+      where: { id: requestId, status: AgentCommercialChangeStatus.PENDING },
+      include: { tenant: { select: { kind: true, agentCommercialProfile: true } } },
+    });
+    if (!request || request.tenant.kind !== TenantKind.TRAVEL_AGENT) throw new NotFoundException('Pending agent commercial change not found.');
+    const profile = request.tenant.agentCommercialProfile;
+    if (actor.staffRole === 'FINANCE' && !changesOnlyAgentCredit(request.proposedConfiguration, profile)) {
+      throw new ForbiddenException('Finance can review credit limit and credit days changes.');
+    }
+    const now = new Date();
+    const gmv = await this.prisma.$queryRaw<Array<{ currency: string; amount: string }>>`
+      SELECT b.currency, sum(b.amount)::text AS amount
+      FROM "Booking" b
+      WHERE b."agentTenantId" = ${request.tenantId}
+        AND b."createdAt" BETWEEN (${now}::timestamp - INTERVAL '12 months') AND ${now}
+        AND NOT EXISTS (
+          SELECT 1 FROM "BookingSnapshot" snapshot WHERE snapshot."bookingId" = b.id
+            AND snapshot."productSnapshot"->'qaOnlyTestFixture' = 'true'::jsonb
+        )
+      GROUP BY b.currency ORDER BY b.currency
+    `;
+    return {
+      changes: agentTermChanges(request.proposedConfiguration, profile),
+      gmv,
+      creditOutstanding: profile?.creditOutstanding.toString() ?? '0',
+    };
+  }
+
   async approveAgentCommercialChange(actor: AuthUser, requestId: string) {
+    if (!hasPermission(actor, 'agent.commercial.review')) throw new ForbiddenException('Your staff role cannot approve agent commercial changes.');
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "AgentCommercialChangeRequest" WHERE "id" = ${requestId} FOR UPDATE`;
       const request = await tx.agentCommercialChangeRequest.findUnique({ where: { id: requestId }, include: { tenant: { select: { id: true, kind: true } } } });
@@ -634,6 +665,9 @@ export class AdminService {
       if (request.tenant.kind !== TenantKind.TRAVEL_AGENT) throw new ConflictException('AGENT_COMMERCIAL_TENANT_NOT_AGENT');
       const data = request.proposedConfiguration as Prisma.AgentCommercialProfileUncheckedUpdateInput;
       const before = await tx.agentCommercialProfile.findUnique({ where: { tenantId: request.tenantId } });
+      if (actor.staffRole === 'FINANCE' && !changesOnlyAgentCredit(request.proposedConfiguration, before)) {
+        throw new ForbiddenException('Finance can only approve credit limit and credit days changes.');
+      }
       const proposed = request.proposedConfiguration as Record<string, string | number>;
       const profile = await tx.agentCommercialProfile.upsert({ where: { tenantId: request.tenantId }, update: data, create: { tenantId: request.tenantId, ...proposed } as Prisma.AgentCommercialProfileUncheckedCreateInput });
       const reviewed = await tx.agentCommercialChangeRequest.update({ where: { id: request.id }, data: { status: AgentCommercialChangeStatus.APPROVED, reviewedById: actor.sub, reviewedAt: new Date() } });
@@ -643,6 +677,7 @@ export class AdminService {
   }
 
   async rejectAgentCommercialChange(actor: AuthUser, requestId: string, reason: string) {
+    if (!hasPermission(actor, 'agent.commercial.review')) throw new ForbiddenException('Your staff role cannot reject agent commercial changes.');
     const trimmed = reason?.trim();
     if (!trimmed || trimmed.length < 3 || trimmed.length > 500) throw new ConflictException('A rejection reason between 3 and 500 characters is required.');
     return this.prisma.$transaction(async (tx) => {
@@ -651,6 +686,12 @@ export class AdminService {
       if (!request) throw new NotFoundException('Agent commercial change request not found');
       if (request.status !== AgentCommercialChangeStatus.PENDING) throw new ConflictException('AGENT_COMMERCIAL_CHANGE_NOT_PENDING');
       if (request.createdById === actor.sub) throw new ConflictException('AGENT_COMMERCIAL_MAKER_CANNOT_REJECT');
+      if (actor.staffRole === 'FINANCE') {
+        const profile = await tx.agentCommercialProfile.findUnique({ where: { tenantId: request.tenantId } });
+        if (!changesOnlyAgentCredit(request.proposedConfiguration, profile)) {
+          throw new ForbiddenException('Finance can only reject credit limit and credit days changes.');
+        }
+      }
       const reviewed = await tx.agentCommercialChangeRequest.update({ where: { id: request.id }, data: { status: AgentCommercialChangeStatus.REJECTED, reviewedById: actor.sub, reviewedAt: new Date(), reviewReason: trimmed } });
       await this.audit.write(tx, { actor, tenantId: request.tenantId, action: 'AGENT_COMMERCIAL_CHANGE_REJECTED', entityType: 'AgentCommercialChangeRequest', entityId: request.id, reason: trimmed, beforeState: { status: request.status }, afterState: { status: reviewed.status, reason: trimmed } });
       return reviewed;
@@ -842,7 +883,7 @@ export class AdminService {
       normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({ where: { status: RefundStatus.PENDING }, select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true }, orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({ where: { status: PayoutStatus.READY_TO_RELEASE }, select: { id: true, tenantId: true, amount: true, currency: true, status: true, dueDate: true, createdAt: true }, orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
-      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
     ]);
     const items = [
@@ -852,7 +893,13 @@ export class AdminService {
       ...refunds.map((row) => ({ id: row.id, type: 'REFUND', title: `Refund for ${row.bookingId}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId, updatedAt: row.requestedAt })),
       ...payouts.map((row) => ({ id: row.id, type: 'PAYOUT', title: `Payout ${row.id.slice(0, 8)}`, status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, updatedAt: row.createdAt })),
       ...walletCredits.map((row) => ({ id: row.id, type: 'AGENT_WALLET_CREDIT', title: `Manual wallet credit · ${row.agentTenant.name}`, status: row.status, amount: Number(row.amount), currency: 'INR', paymentMethod: row.paymentMethod, reference: row.reference, requestReason: row.reason, ownerId: row.agentTenantId, ownerName: row.agentTenant.name, requesterId: row.requestedById, requesterName: row.requestedBy.fullName || row.requestedBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.requestedById), updatedAt: row.createdAt })),
-      ...agentCommercialChanges.map((row) => ({ id: row.id, type: 'AGENT_COMMERCIAL', title: `Commercial terms · ${row.tenant.name}`, status: row.status, ownerId: row.tenantId, ownerName: row.tenant.name, requesterId: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.createdById), proposedConfiguration: row.proposedConfiguration, requestReason: row.requestReason, updatedAt: row.createdAt })),
+      ...agentCommercialChanges.map((row) => {
+        const creditOnly = changesOnlyAgentCredit(row.proposedConfiguration, row.tenant.agentCommercialProfile);
+        return { id: row.id, type: 'AGENT_COMMERCIAL', title: `${creditOnly ? 'Credit terms' : 'Commercial terms'} · ${row.tenant.name}`,
+          status: row.status, ownerId: row.tenantId, ownerName: row.tenant.name, requesterId: row.createdById,
+          requesterName: row.createdBy.fullName || row.createdBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.createdById),
+          creditOnly, proposedConfiguration: row.proposedConfiguration, requestReason: row.requestReason, updatedAt: row.createdAt };
+      }),
       ...agentTierChanges.map((row) => ({ id: row.id, type: 'AGENT_TIER_DEFAULTS', title: 'Agent tier defaults', status: 'PENDING', ownerId: row.id, ownerName: 'All travel agents', requesterId: row.adminId, requesterName: row.adminId, canDecide: Boolean(currentUserId && currentUserId !== row.adminId), proposedConfiguration: (row.value as any).tiers, requestReason: (row.value as any).reason, updatedAt: row.updatedAt })),
     ].sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
     if (forEscalation || !(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));

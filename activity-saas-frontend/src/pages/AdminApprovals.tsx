@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type VendorOnboardingApplication } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
 import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
 import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
+import { money } from './admin-agent-data';
 
 const additionalTypes = [
   ['VENDOR_COMMERCIAL', 'Vendor commercial changes'], ['PRICING_RULE', 'Pricing rules'],
@@ -13,14 +14,50 @@ const additionalTypes = [
 type RoutedApproval = typeof additionalTypes[number][0];
 const queueLabels: Record<string, string> = {
   VENDOR: 'Vendor', PRODUCT: 'Product QC', AGENT: 'Agent application',
-  AGENT_COMMERCIAL: 'Agent commercial terms', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
+  AGENT_COMMERCIAL: 'Agent commercial terms', CREDIT_LIMIT: 'Credit limit', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
   REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
   COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',
   FINANCE_STATEMENT_DIFFERENCE: 'Finance reconciliation',
   ...Object.fromEntries(additionalTypes),
 };
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+
+const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.type;
+const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
+const agentTermLabels = {
+  tier: 'Tier', commissionPercent: 'Commission', creditLimit: 'Credit limit',
+  creditDays: 'Credit days', markupAllowedPercent: 'Allowed markup',
+};
+type AgentTerm = keyof typeof agentTermLabels;
+type AgentCommercialReview = {
+  changes: { field: AgentTerm; current: string; proposed: string }[];
+  gmv: { currency: string; amount: string }[];
+  creditOutstanding: string;
+};
+
+function termValue(field: AgentTerm, value: string) {
+  if (field === 'creditLimit') return money(value);
+  if (field === 'commissionPercent' || field === 'markupAllowedPercent') return `${value}%`;
+  return value;
+}
+
+function AgentCreditReview({ review }: { review: AgentCommercialReview }) {
+  return <>
+    {review.changes.length ? <ul className="queue-term-changes" aria-label="Proposed changes">
+      {review.changes.map(({ field, current, proposed }) => <li key={field}>
+        <b>{agentTermLabels[field]}</b>{' '}
+        <del>{termValue(field, current)}</del><span aria-label="to"> → </span><ins>{termValue(field, proposed)}</ins>
+      </li>)}
+    </ul> : <p className="muted">The proposal matches the current terms.</p>}
+    <dl className="queue-review-details">
+      <div><dt>GMV last 12 months</dt><dd>{review.gmv.map(sale => money(sale.amount, sale.currency)).join(' · ') || money(0)}</dd></div>
+      <div><dt>Credit outstanding</dt><dd>{money(review.creditOutstanding)}</dd></div>
+      <div><dt>Paid on time</dt><dd>Payment history unavailable</dd></div>
+      <div><dt>Currently overdue</dt><dd>{Number(review.creditOutstanding) > 0 ? 'Repayment due dates unavailable' : money(0)}</dd></div>
+    </dl>
+  </>;
+}
 
 export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: { hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean; onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements') => void }) {
   const [rows, setRows] = useState<Approval[]>([]);
@@ -29,6 +66,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
+  const creditDrawer = useRef<HTMLDialogElement>(null);
+  const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
   const [reviewReason, setReviewReason] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
@@ -49,9 +88,25 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   useEffect(() => {
     void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
   }, []);
-  const types = Array.from(new Set([...rows.map(row => row.type), ...(type ? [type] : [])]));
+  const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
+  useEffect(() => {
+    setAgentReview(undefined);
+    if (!agentReviewId) return;
+    let active = true;
+    void api.request<AgentCommercialReview>(`/admin/agent-commercial-change-requests/${agentReviewId}/review`)
+      .then(data => { if (active) setAgentReview({ id: agentReviewId, data }); })
+      .catch(cause => { if (active) setAgentReview({ id: agentReviewId, error: (cause as Error).message }); });
+    return () => { active = false; };
+  }, [agentReviewId]);
+  useEffect(() => {
+    const dialog = creditDrawer.current;
+    if (agentReviewId && dialog && !dialog.open) dialog.showModal();
+    return () => { if (dialog?.open) dialog.close(); };
+  }, [agentReviewId]);
+  const commercialReview = agentReviewId && agentReview?.id === agentReviewId ? agentReview : undefined;
+  const types = Array.from(new Set([...rows.map(queueTab), ...(type ? [type] : [])]));
   function matchesQueue(row: Approval) {
-    if (type && row.type !== type) return false;
+    if (type && type !== queueTab(row)) return false;
     if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
     if (queueView === 'MINE') return row.assigneeId ? row.assigneeId === currentUserId : row.canDecide !== false;
     return true;
@@ -156,7 +211,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   async function decide(row: Approval, decision: 'approve' | 'reject') {
     if (busyId) return;
     if (!row.ownerId) return;
-    const reason = routedApproval(row.type) ? reviewReason.trim() : decision === 'reject' ? window.prompt(`Reason for rejecting ${row.title}`)?.trim() : '';
+    const reason = usesReviewNotes(row.type) ? reviewReason.trim() : decision === 'reject' ? window.prompt(`Reason for rejecting ${row.title}`)?.trim() : '';
     if (decision === 'reject' && !reason) return;
     setBusyId(`${row.type}-${row.id}`); setError('');
     try {
@@ -187,6 +242,29 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     finally { setBusyId(''); }
   }
 
+  const decisionDisabled = Boolean(busyId) || decisionRow?.canDecide === false || Boolean(agentReviewId && !commercialReview?.data);
+  const decisionContent = decisionRow && <>
+    <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
+    {agentReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
+    {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
+    {decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
+    {agentReviewId ? <>
+      {commercialReview?.data && <AgentCreditReview review={commercialReview.data} />}
+      {commercialReview?.error && <ErrorBox error={commercialReview.error} />}
+      {!commercialReview && <Loading text="Loading agency terms…" />}
+    </> : decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
+    {decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+    {decisionRow.canDecide === false && <p>{decisionRow.superOnly ? 'A different Super Admin must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
+    {usesReviewNotes(decisionRow.type) && decisionRow.canDecide !== false && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
+    {error && <ErrorBox error={error} />}
+    <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
+      ? <button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
+      : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
+        {decisionRow.type !== 'AGENT' && <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button>}</>}
+    </div>
+  </>;
+
   return <div className="admin-products-page admin-work-queue">
     {error && <ErrorBox error={error} />}
     <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
@@ -201,7 +279,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
         <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
           <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}</td>
-          <td>{queueLabels[row.type] || row.type}</td>
+          <td>{queueLabels[queueTab(row)] || row.type}</td>
           <td>{row.requesterName || row.ownerName || '—'}<small>{new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}</small></td>
           <td><span className={'queue-sla ' + (row.sla || '').toLowerCase()}>{row.sla === 'OVERDUE' ? 'Overdue' : row.sla === 'DUE_SOON' ? 'Due soon' : 'On track'}</span><small>{Math.floor((row.ageMinutes || 0) / 60)} h of {row.slaHours || 48} h</small></td>
           <td>{staff.length ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={busyId === row.id} onChange={event => void assign(row, event.target.value)}><option value="">Unassigned</option>{staff.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}</select> : row.assigneeName || 'Unassigned'}</td>
@@ -210,22 +288,15 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     </Panel>
     <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} />
     {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} onClose={() => setQc(undefined)} onDecided={() => { setQc(undefined); void load(); }} />}
-    {decisionRow && <div className="modal-backdrop"><section className="modal-card" role="dialog" aria-modal="true" aria-label={decisionRow.title}>
-      <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" onClick={() => setDecisionRow(undefined)}>Close review</button></div>
-      {decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
-      {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
-      {decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
-      {decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
-      {decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
-      {decisionRow.canDecide === false && <p>{decisionRow.superOnly ? 'A different Super Admin must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
-      {routedApproval(decisionRow.type) && decisionRow.canDecide !== false && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={1000} onChange={event => setReviewReason(event.target.value)} /></label>}
-      {error && <ErrorBox error={error} />}
-      <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
-        ? <button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
-        : <><button type="button" className="btn primary" disabled={Boolean(busyId) || decisionRow.canDecide === false} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
-          {decisionRow.type !== 'AGENT' && <button type="button" className="btn" disabled={Boolean(busyId) || decisionRow.canDecide === false || routedApproval(decisionRow.type) && !reviewReason.trim()} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button>}</>}
-      </div>
-    </section></div>}
+    {decisionRow && (agentReviewId
+      ? <dialog ref={creditDrawer} className="queue-credit-drawer" aria-label={decisionRow.title}
+        onCancel={event => { event.preventDefault(); if (!busyId) setDecisionRow(undefined); }}
+        onClick={event => {
+          if (!busyId && event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) {
+            setDecisionRow(undefined);
+          }
+        }}>{decisionContent}</dialog>
+      : <div className="modal-backdrop"><section className="modal-card" role="dialog" aria-modal="true" aria-label={decisionRow.title}>{decisionContent}</section></div>)}
     {canManageStaff && <details className="advanced-details"><summary>Staff roles</summary><div className="form-grid three">
       {staff.map(user => <div key={user.id}><label className="field"><span>{user.fullName}</span>
         {user.role === 'SUPER_ADMIN' ? <small>Super Admin</small> : <select value={user.staffRole || ''} onChange={event => void changeRole(user.id, event.target.value)}><option value="" disabled>Legacy admin</option>

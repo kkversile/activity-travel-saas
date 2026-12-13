@@ -3,6 +3,7 @@ import { AdminService } from './admin.service';
 
 const maker = { sub: 'admin-maker', email: 'maker@test', role: UserRole.ADMIN, tenantId: null } as any;
 const checker = { sub: 'admin-checker', email: 'checker@test', role: UserRole.ADMIN, tenantId: null } as any;
+const finance = { ...checker, staffRole: 'FINANCE' };
 
 function setup() {
   const request = { id: 'commercial-request-1', tenantId: 'agent-1', proposedConfiguration: { commissionPercent: 12 }, requestReason: 'Agreed annual rate', status: AgentCommercialChangeStatus.PENDING, createdById: maker.sub, tenant: { id: 'agent-1', kind: 'TRAVEL_AGENT', name: 'Demo Agent' } };
@@ -14,7 +15,7 @@ function setup() {
   };
   const prisma: any = { tenant: { findFirst: jest.fn().mockResolvedValue({ id: 'agent-1', name: 'Demo Agent' }) }, $transaction: jest.fn((callback: any) => callback(tx)) };
   const audit: any = { write: jest.fn().mockResolvedValue(undefined) };
-  return { service: new AdminService(prisma, audit, {} as any), prisma, tx, audit };
+  return { service: new AdminService(prisma, audit, {} as any), prisma, tx, audit, request };
 }
 
 describe('Admin agent commercial maker-checker', () => {
@@ -42,5 +43,38 @@ describe('Admin agent commercial maker-checker', () => {
     const s = setup();
     await expect(s.service.rejectAgentCommercialChange(checker, 'commercial-request-1', ' ')).rejects.toThrow('A rejection reason');
     await expect(s.service.rejectAgentCommercialChange(maker, 'commercial-request-1', 'Needs revision')).rejects.toThrow('AGENT_COMMERCIAL_MAKER_CANNOT_REJECT');
+  });
+
+  it('permits Finance to review a credit change with unchanged commercial fields', async () => {
+    const s = setup();
+    Object.assign(s.request, { proposedConfiguration: { commissionPercent: 5, creditLimit: 500000 } });
+    await expect(s.service.approveAgentCommercialChange(finance, s.request.id)).resolves.toMatchObject({ status: 'APPROVED' });
+    expect(s.tx.agentCommercialProfile.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      update: { commissionPercent: 5, creditLimit: 500000 },
+    }));
+  });
+
+  it('prevents Finance from deciding a request that also changes other terms', async () => {
+    const s = setup();
+    Object.assign(s.request, { proposedConfiguration: { commissionPercent: 12, creditLimit: 500000 } });
+    await expect(s.service.approveAgentCommercialChange(finance, s.request.id)).rejects.toThrow('Finance can only approve');
+    await expect(s.service.rejectAgentCommercialChange(finance, s.request.id, 'Review needed')).rejects.toThrow('Finance can only reject');
+    expect(s.tx.agentCommercialProfile.upsert).not.toHaveBeenCalled();
+    expect(s.tx.agentCommercialChangeRequest.update).not.toHaveBeenCalled();
+  });
+
+  it('returns a current-term diff, the outstanding balance and GMV by currency', async () => {
+    const s = setup();
+    const gmv = [{ currency: 'INR', amount: '8420000' }, { currency: 'USD', amount: '14000' }];
+    s.prisma.agentCommercialChangeRequest = { findFirst: jest.fn().mockResolvedValue({
+      ...s.request, proposedConfiguration: { commissionPercent: 5, creditLimit: 500000 },
+      tenant: { kind: 'TRAVEL_AGENT', agentCommercialProfile: { creditLimit: '200000.00', commissionPercent: '5.00', creditOutstanding: '38400.00' } },
+    }) };
+    s.prisma.$queryRaw = jest.fn().mockResolvedValue(gmv);
+    await expect(s.service.agentCommercialReview(finance, s.request.id)).resolves.toEqual({
+      changes: [{ field: 'creditLimit', current: '200000.00', proposed: '500000' }],
+      creditOutstanding: '38400.00',
+      gmv,
+    });
   });
 });
