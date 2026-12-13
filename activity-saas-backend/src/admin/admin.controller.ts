@@ -443,7 +443,7 @@ export class AdminController {
   configurationOverview() {
     return this.service.configurationOverview();
   }
-  @Get("vendors") @Permissions("vendor.profile.view") vendors() {
+  @Get("vendors") @Permissions("admin.vendor.directory") vendors() {
     return this.service.vendors();
   }
   @Patch("products/:id/test-data") @Permissions("distribution.mapping.manage")
@@ -459,8 +459,8 @@ export class AdminController {
   ) {
     return this.service.products(query, hasPermission(user, 'distribution.view'));
   }
-  @Get("lookup") @Permissions("product.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
-    return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN);
+  @Get("lookup") @Permissions("admin.dashboard.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
+    return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN, user);
   }
   @Get("product-vendors") @Permissions("product.edit")
   productVendors(@Query("vendorId") vendorId?: string) {
@@ -700,18 +700,18 @@ export class AdminController {
   ) {
     return this.service.archiveProduct(user, id);
   }
-  @Get("agents") @Permissions("agent.governance.view") agents() {
-    return this.service.agents();
+  @Get("agents") @Permissions("admin.agent.directory") agents(@CurrentUser() user: AuthUser) {
+    return this.service.agents(hasPermission(user, 'agent.governance.view'));
   }
   @Post("agents/invitations") @Permissions("agent.governance.edit")
   inviteAgency(@CurrentUser() user: AuthUser, @Body() dto: InviteAgencyDto) {
     return this.service.inviteAgency(user, dto);
   }
-  @Get("agents/:id/activity") @Permissions("agent.governance.view")
+  @Get("agents/:id/activity") @Permissions("admin.agent.directory")
   agentActivity(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.service.agentActivity(user, id);
   }
-  @Get("agents/tiers") @Permissions("agent.governance.view") agentTiers() {
+  @Get("agents/tiers") @Permissions("admin.agent.directory") agentTiers() {
     return this.service.agentTiers();
   }
   @Patch("agents/tiers") @Permissions("agent.governance.edit") updateAgentTiers(
@@ -818,6 +818,10 @@ export class AdminController {
       now: dto.now ? new Date(dto.now) : undefined,
       channelCode: "VOYA_AGENT",
     });
+  }
+  @Get("vendors/:tenantId/overview") @Permissions("admin.vendor.directory")
+  vendorOverview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
+    return this.service.vendorOverview(user, tenantId);
   }
   @Get("vendors/:tenantId")
   @Permissions("vendor.profile.view", "document.view")

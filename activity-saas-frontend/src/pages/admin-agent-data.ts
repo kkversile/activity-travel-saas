@@ -10,6 +10,7 @@ export type TravelAgent = {
   gmv30d: number;
   sales30d: Array<{ amount: string; currency: string }>;
   users?: Array<ImpersonationTarget & { lastLoginAt?: string | null }>;
+  userSummary?: { active: number; total: number; lastLoginAt?: string | null };
 };
 
 export const money = (value: number | string | null | undefined, currency = 'INR') =>

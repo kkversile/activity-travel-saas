@@ -1,6 +1,7 @@
 import { BookingStatus, Prisma } from '@prisma/client';
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
+import { productionBookingWhere } from '../common/booking-reporting';
 import { referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import type { PrismaService } from '../prisma/prisma.service';
 
@@ -21,12 +22,6 @@ function bounds(period: string, now: Date) {
   return { label: 'last 30 days', start: new Date(today - 29 * msPerDay) };
 }
 
-const productionBookings = {
-  vendorTenant: { kind: 'VENDOR' },
-  product: { isTestData: false },
-  NOT: { operationalSnapshot: { is: { productSnapshot: { path: ['qaOnlyTestFixture'], equals: true } } } },
-} satisfies Prisma.BookingWhereInput;
-
 const liveProducts = { status: 'LIVE', deletedAt: null, isTestData: false, tenant: { kind: 'VENDOR' } } satisfies Prisma.ProductWhereInput;
 
 type MoneyBasis = { gmv: number; bookings: number; cancelled: number; netRevenue: number; revenueRecorded: number };
@@ -40,14 +35,14 @@ type DashboardAlert = { count: number; singular: string; plural: string; page: '
 async function marketplace(prisma: PrismaService, start: Date, now: Date, compare: boolean, showRevenue: boolean, showDisputes: boolean) {
   const [bookings, previous] = await Promise.all([
     prisma.booking.findMany({
-      where: { ...productionBookings, createdAt: { gte: start, lte: now } },
+      where: { ...productionBookingWhere, createdAt: { gte: start, lte: now } },
       select: { id: true, vendorTenantId: true, createdAt: true, amount: true, currency: true, status: true, channel: true,
         vendorTenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true, operatingCity: true } } } },
         ...(showRevenue ? { economicsSnapshot: { select: { voyaRevenue: true } } } : {}),
       },
     }),
     compare ? prisma.booking.groupBy({
-      by: ['currency'], where: { ...productionBookings, createdAt: { gte: new Date(start.getTime() - 30 * msPerDay), lt: start } },
+      by: ['currency'], where: { ...productionBookingWhere, createdAt: { gte: new Date(start.getTime() - 30 * msPerDay), lt: start } },
       orderBy: { currency: 'asc' }, _sum: { amount: true },
     }) : [],
   ]);
@@ -141,7 +136,7 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
       WHERE t.kind='VENDOR' AND NOT p."isTestData" AND r."reviewedAt" BETWEEN ${start} AND ${now}
         AND r."submittedAt" <= r."reviewedAt"
     ` : undefined,
-    watchBookings ? prisma.booking.count({ where: { ...productionBookings, status: 'PENDING_VENDOR_CONFIRMATION',
+    watchBookings ? prisma.booking.count({ where: { ...productionBookingWhere, status: 'PENDING_VENDOR_CONFIRMATION',
       confirmationDueAt: { gte: now, lte: new Date(now.getTime() + 2 * 3600000) } } }) : 0,
     watchDocuments ? prisma.$queryRaw<Array<{ name: string; count: number }>>`
       SELECT t.name, COUNT(*)::int count FROM "VendorDocument" d JOIN "Tenant" t ON t.id=d."tenantId"

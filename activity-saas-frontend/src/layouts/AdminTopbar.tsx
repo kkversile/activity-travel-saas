@@ -10,7 +10,7 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
   role: string;
   name: string;
   canOpen: (page: AdminPage) => boolean;
-  navigate: (page: AdminPage, options?: { q?: string }) => void;
+  navigate: (page: AdminPage, options?: { q?: string; bookingId?: string }) => void;
   logout: () => void;
 }) {
   const [panel, setPanel] = useState<'search' | 'alerts' | 'profile' | null>(null);
@@ -80,7 +80,7 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
         <button type="button" onClick={logout}>Sign out</button></> :
         busy ? <span>Loading…</span> : error ? <span role="alert">{error}</span> :
         panel === 'alerts' ? <><strong>Alerts</strong>{alerts.length ? alerts.map(alert => <span key={alert.id}>{alert.title}</span>) : <span>No escalation alerts.</span>}</> :
-        rows.length ? rows.map(row => <button key={row.entityType + row.id} onClick={() => { close(); navigate(row.page, { q: row.publicCode }); }}>{row.title} · {row.publicCode}<small>{row.detail}</small></button>) : <span>No matching records.</span>}
+        rows.length ? rows.map(row => <button key={row.entityType + row.id} onClick={() => { close(); navigate(row.page, row.page === 'bookings' ? { bookingId: row.id } : { q: row.publicCode }); }}>{row.title} · {row.publicCode}<small>{row.detail}</small></button>) : <span>No matching records.</span>}
     </section>}
   </header>;
 }

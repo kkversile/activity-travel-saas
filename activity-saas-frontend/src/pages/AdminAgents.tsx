@@ -40,6 +40,14 @@ export default function AdminAgents({ canImpersonate = false, canManage = false,
     finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    function followLink() {
+      const query = new URLSearchParams(location.search).get('q');
+      if (query != null) { setQ(query); setTab('All'); }
+    }
+    window.addEventListener('popstate', followLink);
+    return () => window.removeEventListener('popstate', followLink);
+  }, []);
 
   async function saveTiers() {
     setSaving(true); setError('');

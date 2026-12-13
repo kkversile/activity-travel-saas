@@ -38,7 +38,7 @@ describe('Admin vendor list', () => {
     });
 
     render(<AdminVendors onCreateActivity={createActivity} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Create activity for them' }));
 
     await waitFor(() => expect(createActivity).toHaveBeenCalledWith('vendor-1'));
@@ -69,12 +69,12 @@ describe('Admin vendor list', () => {
 
     render(<AdminVendors />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Active' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Active/ }));
     expect(screen.getByText('Coastal Adventures')).toBeInTheDocument();
     expect(screen.queryByText('Mountain Walks')).not.toBeInTheDocument();
     expect(screen.queryByText('Island Ferries')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'In verification' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Onboarding/ }));
     expect(screen.getByText('Mountain Walks')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Search vendor, city or ID'), { target: { value: 'SUP-0002' } });
     expect(screen.getByText('Mountain Walks')).toBeInTheDocument();
@@ -106,7 +106,7 @@ describe('Admin vendor list', () => {
     });
 
     render(<AdminVendors />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Review full onboarding' }));
     fireEvent.click(screen.getByRole('button', { name: /KYC documents/ }));
     await screen.findByText('PAN document');
