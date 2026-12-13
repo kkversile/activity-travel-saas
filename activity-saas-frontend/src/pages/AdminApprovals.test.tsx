@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import AdminApprovals from './AdminApprovals';
 
 const product = { id: 'revision-8', type: 'PRODUCT', title: 'Munnar Sunrise Walk', ownerName: 'Munnar Adventures', updatedAt: '2026-11-01T00:00:00Z' };
@@ -35,6 +35,60 @@ async function openReview() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin work queue', () => {
+  it('claims an available review in Mine and sends the displayed owner when reassigning', async () => {
+    const currentId = 'admin-current';
+    const reviewerId = 'admin-next';
+    let assigneeId: string | null = null;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [
+        { id: currentId, fullName: 'Current reviewer' }, { id: reviewerId, fullName: 'Next reviewer' },
+      ] as never;
+      if (path.endsWith('/claim')) { assigneeId = currentId; return {} as never; }
+      if (path.endsWith('/assignment')) {
+        const change = JSON.parse(String(options?.body));
+        expect(change).toEqual({ assigneeId: reviewerId, expectedAssigneeId: currentId });
+        assigneeId = reviewerId;
+        return {} as never;
+      }
+      if (path === '/admin/work-queue') return [
+        { ...product, canAssign: true, canClaim: assigneeId === null, assigneeId, slaHours: 48, ageMinutes: 300 },
+        { ...other, canClaim: false, canAssign: false },
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId={currentId} onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mine' }));
+    expect(screen.queryByText(other.title)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: `Assign to me · ${product.title}` }));
+    await screen.findByText(`Assigned ${product.title} to you.`);
+    expect(screen.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/work-queue/PRODUCT/' + product.id + '/claim', { method: 'POST' });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Assignee for ' + product.title }), { target: { value: reviewerId } });
+    await screen.findByText('No work items match this filter.');
+  });
+
+  it('refreshes a stale claim and shows the reviewer who claimed it first', async () => {
+    let alreadyClaimed = false;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path.endsWith('/claim')) {
+        alreadyClaimed = true;
+        throw new ApiError(409, 'Another reviewer already claimed this item.');
+      }
+      if (path === '/admin/work-queue') return [{
+        ...product, canAssign: true, canClaim: !alreadyClaimed, assigneeId: alreadyClaimed ? 'other-admin' : null,
+        assigneeName: alreadyClaimed ? 'Priya Nair' : null,
+      }] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="admin-current" onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `Assign to me · ${product.title}` }));
+    expect(await screen.findByText('Another reviewer already claimed this item.')).toBeVisible();
+    expect(screen.getByText('Priya Nair')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
+  });
+
   it.each([
     ['PAYOUT', 'RECONCILIATION_REQUIRED', 'settlements', { payoutId: 'work-record', tab: 'payouts' }],
     ['REFUND', 'FAILED', 'refunds', { bookingId: 'booking-id', refundId: 'work-record', tab: 'failed' }],

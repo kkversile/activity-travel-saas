@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type VendorOnboardingApplication } from '../api';
+import { api, ApiError, type VendorOnboardingApplication } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
 import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
@@ -12,7 +12,15 @@ import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
 type RoutedApproval = typeof additionalTypes[number][0];
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+type Approval = {
+  id: string; publicCode?: string | null;
+  type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval;
+  details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null;
+  ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
+  amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
+  assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
+  ageMinutes?: number; slaHours?: number; sla?: string;
+};
 
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.type;
 const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
@@ -74,6 +82,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [documentActionError, setDocumentActionError] = useState('');
   const [documentPreview, setDocumentPreview] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
   const [error, setError] = useState('');
+  const [assignmentNotice, setAssignmentNotice] = useState('');
   const [vendorReview, setVendorReview] = useState<{ row: Approval; vendorName: string; application: VendorOnboardingApplication | null; loading: boolean; error: string } | null>(null);
 
   async function load() {
@@ -107,7 +116,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   function matchesQueue(row: Approval) {
     if (type && type !== queueTab(row)) return false;
     if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
-    if (queueView === 'MINE') return row.assigneeId ? row.assigneeId === currentUserId : row.canDecide !== false;
+    if (queueView === 'MINE') return row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true;
     return true;
   }
   const slaProgress = (row: Approval) => (row.ageMinutes ?? 0) / Math.max(1, (row.slaHours ?? 48) * 60);
@@ -116,13 +125,25 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     setQueueView(view);
     setType(nextType);
   }
-  async function assign(row: Approval, assigneeId: string) {
-    setBusyId(row.id); setError('');
+  async function assign(row: Approval, assigneeId?: string) {
+    if (busyId) return;
+    const claim = assigneeId === undefined;
+    const path = '/admin/work-queue/' + row.type + '/' + row.id;
+    setBusyId(row.id);
+    setError('');
+    setAssignmentNotice('');
     try {
-      await api.request('/admin/work-queue/' + row.type + '/' + row.id + '/assignment', { method: 'PATCH', body: JSON.stringify({ assigneeId: assigneeId || null }) });
+      if (claim) await api.request(path + '/claim', { method: 'POST' });
+      else await api.request(path + '/assignment', {
+        method: 'PATCH',
+        body: JSON.stringify({ assigneeId: assigneeId || null, expectedAssigneeId: row.assigneeId ?? null }),
+      });
       await load();
-    } catch (error) { setError((error as Error).message); }
-    finally { setBusyId(''); }
+      setAssignmentNotice(claim ? `Assigned ${row.title} to you.` : `Updated the assignment for ${row.title}.`);
+    } catch (cause) {
+      if (cause instanceof ApiError && [404, 409].includes(cause.status)) await load();
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setBusyId(''); }
   }
   async function acknowledge(row: Approval) {
     const action = row.type === 'VENDOR_CHANNEL_REQUEST' ? 'vendor-channel-request' : 'commission-boost';
@@ -282,7 +303,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   </>;
 
   return <div className="admin-products-page admin-work-queue">
-    {error && <ErrorBox error={error} />}
+    {error && <div role="alert" className="alert error">{error}</div>}
+    {assignmentNotice && <p role="status" className="alert success">{assignmentNotice}</p>}
     <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
     <div className="queue-filters" role="group" aria-label="Filter work queue">
       <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
@@ -296,9 +318,27 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
           <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}</td>
           <td>{queueLabels[queueTab(row)] || row.type}</td>
-          <td>{row.requesterName || row.ownerName || '—'}<small>{new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}</small></td>
-          <td><span className={'queue-sla ' + (row.sla || '').toLowerCase()}>{row.sla === 'OVERDUE' ? 'Overdue' : row.sla === 'DUE_SOON' ? 'Due soon' : 'On track'}</span><small>{Math.floor((row.ageMinutes || 0) / 60)} h of {row.slaHours || 48} h</small></td>
-          <td>{staff.length ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={busyId === row.id} onChange={event => void assign(row, event.target.value)}><option value="">Unassigned</option>{staff.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}</select> : row.assigneeName || 'Unassigned'}</td>
+          <td>{row.requesterName || row.ownerName || '—'}</td>
+          <td title={new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}>
+            <span className={'queue-sla ' + (row.sla || '').toLowerCase()}>
+              {Math.floor((row.ageMinutes || 0) / 60)} h{row.sla === 'OVERDUE' ? ' · Overdue' : row.sla === 'DUE_SOON' ? ' · Due soon' : ''}
+            </span><small>SLA {row.slaHours || 48} h</small>
+          </td>
+          <td><div className="queue-assignment">
+            {row.canAssign && staff.length > 0
+              ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={Boolean(busyId)}
+                onChange={event => void assign(row, event.target.value)}>
+                <option value="">Unassigned</option>
+                {row.assigneeId && !staff.some(user => user.id === row.assigneeId) &&
+                  <option value={row.assigneeId}>{row.assigneeName || 'Unavailable staff member'}</option>}
+                {staff.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+              </select>
+              : row.assigneeName || (row.assigneeId ? 'Assigned' : 'Unassigned')}
+            {row.canClaim && !row.assigneeId && <button type="button" className="btn small queue-claim"
+              aria-label={'Assign to me · ' + row.title} disabled={Boolean(busyId)} onClick={() => void assign(row)}>
+              Assign to me
+            </button>}
+          </div></td>
           <td><button type="button" className="btn small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>

@@ -426,3 +426,7 @@ html[data-default-midnight] .admin-shell {
 .payout-week-amount { text-align: right; flex-shrink: 0; }
 .payout-week-exclusions li + li { margin-top: 8px; }
 .payout-week-totals { margin: 12px 0; }
+
+.queue-assignment { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.queue-assignment select { max-width: 11rem; }
+.queue-assignment .queue-claim { white-space: nowrap; }

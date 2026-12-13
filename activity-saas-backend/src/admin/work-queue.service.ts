@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { UserRole } from '@prisma/client';
 import { IsBoolean, IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
@@ -52,6 +52,7 @@ export function workingMinutes(from: Date, to: Date) {
 
 export class AssignWorkDto {
   @IsOptional() @IsUUID() assigneeId?: string | null;
+  @IsOptional() @IsUUID() expectedAssigneeId?: string | null;
 }
 export class StaffRoleDto {
   @IsOptional() @IsBoolean() staffSlaLead?: boolean;
@@ -77,6 +78,24 @@ function canOwnWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: s
   if (item.type === 'PAYOUT' && item.status === 'RELEASE_FAILED') return hasPermission(actor, 'payout.release');
   if (item.type === 'PAYOUT' && item.status === 'RECONCILIATION_REQUIRED') return hasPermission(actor, 'payout.reconcile');
   return true;
+}
+
+type WorkAssignmentTarget = {
+  id: string; type: string; title: string; status: string; publicCode?: string | null;
+  requesterId?: string | null; creditOnly?: boolean; superOnly?: boolean; canDecide?: boolean;
+};
+
+type AssignmentReviewer = Pick<AuthUser, 'role' | 'staffRole'> & { id: string };
+
+function canAssignWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: WorkAssignmentTarget) {
+  const group = reviewerGroup(item.type);
+  return allowed(actor, item.type) && (!group || canReviewApproval(actor, group, item.superOnly));
+}
+
+function eligibleAssignee(reviewer: AssignmentReviewer, item: WorkAssignmentTarget) {
+  if (reviewer.id === item.requesterId) return false;
+  const group = reviewerGroup(item.type);
+  return group ? canReviewApproval(reviewer, group, item.superOnly) : canOwnWork(reviewer, item);
 }
 
 @Injectable()
@@ -138,12 +157,12 @@ export class WorkQueueService {
       }) : [];
     const items = [...ordinary, ...routedItems, ...requests, ...couponRedemptions.map(row => ({
       id: row.id, type: couponRedemptionReviewType, title: row.coupon.code + ' · ' + row.bookingReference,
-      ownerId: row.couponId, ownerName: row.coupon.code, requesterName: row.reportedBy.fullName,
+      ownerId: row.couponId, ownerName: row.coupon.code, requesterId: row.reportedById, requesterName: row.reportedBy.fullName,
       updatedAt: row.createdAt, status: 'PENDING', publicCode: null,
       canDecide: canReviewApproval(user, 'PLATFORM_COUPON') && row.reportedById !== user.sub,
     })), ...creditStatements.map(row => ({
       id: row.id, type: agentCreditStatementType, title: row.reference, ownerId: row.tenantId,
-      ownerName: row.tenant.agentProfile?.legalBusinessName || row.tenant.name, requesterName: row.submittedBy.fullName,
+      ownerName: row.tenant.agentProfile?.legalBusinessName || row.tenant.name, requesterId: row.submittedById, requesterName: row.submittedBy.fullName,
       updatedAt: row.createdAt, status: 'PENDING', publicCode: null, canDecide: row.submittedById !== user.sub,
     })), ...statements.map(row => ({
       id: row.source + ':' + row.period, type: statementDifferenceType,
@@ -168,8 +187,14 @@ export class WorkQueueService {
       if (row.type === 'COMMISSION_BOOST' && registeredItem?.decision === 'ACKNOWLEDGED') return [];
       const ageMinutes = workingMinutes(new Date(row.updatedAt), now);
       const limit = 'creditOnly' in row && row.creditOnly === true ? 24 : limits[row.type] ?? 48;
-      return [{ ...row, assigneeId: registeredItem?.assigneeId ?? null, assigneeName: registeredItem?.assigneeId ? names.get(registeredItem.assigneeId) : null,
-        ...(row.type === 'AGENT_COMMERCIAL' && 'canDecide' in row && { canDecide: row.canDecide && hasPermission(user, 'agent.commercial.review') }),
+      const canDecide = 'canDecide' in row && typeof row.canDecide === 'boolean'
+        ? row.canDecide && (row.type !== 'AGENT_COMMERCIAL' || hasPermission(user, 'agent.commercial.review')) : undefined;
+      const item = { ...row, canDecide };
+      const canAssign = !registeredItem?.decidedAt && canAssignWork(user, item);
+      const assigneeId = registeredItem?.assigneeId ?? null;
+      return [{ ...item, assigneeId, assigneeName: assigneeId ? names.get(assigneeId) : null, canAssign,
+        canClaim: Boolean(user.sub && !assigneeId && canAssign && item.canDecide !== false &&
+          eligibleAssignee({ ...user, id: user.sub }, item)),
         ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
       }];
     }).sort((a, b) => b.ageMinutes / b.slaHours - a.ageMinutes / a.slaHours);
@@ -211,7 +236,7 @@ export class WorkQueueService {
     const make = (type: RoutedApprovalType, row: { id: string; createdAt: Date }, title: string,
       details: Record<string, string>, options: { maker?: string; requesterName?: string | null; ownerName?: string; requestReason?: string; superOnly?: boolean } = {}) => ({
       type, id: row.id, title, details, status: 'PENDING', updatedAt: row.createdAt, publicCode: null as string | null,
-      requesterName: options.requesterName ?? (type === 'PRODUCT_MATCH' ? 'Product matching' : null), ownerName: options.ownerName,
+      requesterId: options.maker, requesterName: options.requesterName ?? (type === 'PRODUCT_MATCH' ? 'Product matching' : null), ownerName: options.ownerName,
       requestReason: options.requestReason, superOnly: options.superOnly ?? false,
       canDecide: user.sub !== options.maker && canReviewApproval(user, type, options.superOnly),
     });
@@ -299,14 +324,12 @@ export class WorkQueueService {
     const businessDate = new Date(new Date(now.getTime() + indiaOffset).toISOString().slice(0, 10));
     const items = (await this.list({ sub: '', role: UserRole.SUPER_ADMIN, email: '', tenantId: null }, undefined, now, true))
       .filter(item => item.sla === 'OVERDUE');
-    const alerts = items.flatMap(item => {
-      const group = reviewerGroup(item.type);
-      return staff.filter(person => group ? canReviewApproval(person, group, 'superOnly' in item && item.superOnly === true)
-        : canOwnWork(person, item)).map(person => ({
+    const alerts = items.flatMap(item =>
+      staff.filter(person => eligibleAssignee(person, item)).map(person => ({
         recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
         businessDate, workingMinutes: item.ageMinutes,
-      }));
-    });
+      })),
+    );
     let created = 0;
     for (let index = 0; index < alerts.length; index += 500) {
       const batch = await this.db.staffSlaAlert.createMany({ data: alerts.slice(index, index + 500), skipDuplicates: true });
@@ -346,20 +369,52 @@ export class WorkQueueService {
     });
   }
 
-  async assign(user: AuthUser, type: string, referenceId: string, assigneeId?: string | null) {
+  private async assignmentTarget(user: AuthUser, type: string, referenceId: string) {
     if (!allowed(user, type)) throw new ForbiddenException('Your staff role cannot act on this work.');
     const work = (await this.list(user, type)).find(row => row.id === referenceId);
     if (!work) throw new NotFoundException('Work item is no longer in the queue.');
-    const superOnly = 'superOnly' in work && work.superOnly === true;
-    const group = reviewerGroup(type);
-    if (group) requireApprovalReviewer(user, group, superOnly);
+    if (!canAssignWork(user, work)) throw new ForbiddenException('Your role cannot assign this work.');
+    return work;
+  }
+
+  async claim(user: AuthUser, type: string, referenceId: string) {
+    const work = await this.assignmentTarget(user, type, referenceId);
+    if (work.canDecide === false || !eligibleAssignee({ ...user, id: user.sub }, work))
+      throw new ForbiddenException('Your role cannot claim this review.');
+    return this.writeAssignment(user, work, user.sub, null, true);
+  }
+
+  async assign(user: AuthUser, type: string, referenceId: string, assigneeId?: string | null, expectedAssigneeId?: string | null) {
+    const work = await this.assignmentTarget(user, type, referenceId);
     if (assigneeId) {
-      const assignee = await this.db.user.findFirst({ where: { id: assigneeId, active: true }, select: { role: true, staffRole: true } });
-      if (!assignee || (group ? !canReviewApproval(assignee, group, superOnly) : !canOwnWork(assignee, work))) throw new BadRequestException('Choose an active staff member who can review this work.');
+      const assignee = await this.db.user.findFirst({ where: { id: assigneeId, active: true }, select: { id: true, role: true, staffRole: true } });
+      if (!assignee || !eligibleAssignee(assignee, work))
+        throw new BadRequestException('Choose an active staff member who can review this work.');
     }
+    return this.writeAssignment(user, work, assigneeId ?? null, expectedAssigneeId);
+  }
+
+  private writeAssignment(user: AuthUser, work: WorkAssignmentTarget, assigneeId: string | null,
+    expectedAssigneeId?: string | null, claim = false) {
+    const key = { type: work.type, referenceId: work.id };
     return this.db.$transaction(async tx => {
-      const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type, referenceId } }, create: { type, referenceId, assigneeId }, update: { assigneeId: assigneeId ?? null } });
-      await this.audit.write(tx, { actor: user, action: 'ADMIN_WORK_ASSIGNED', entityType: 'AdminWorkItem', entityId: item.id, afterState: { type, referenceId, assigneeId: assigneeId ?? null } });
+      await tx.adminWorkItem.createMany({ data: [key], skipDuplicates: true });
+      await tx.$queryRaw`SELECT id FROM "AdminWorkItem" WHERE type = ${key.type} AND "referenceId" = ${key.referenceId} FOR UPDATE`;
+      const current = await tx.adminWorkItem.findUniqueOrThrow({ where: { type_referenceId: key } });
+      if (current.decidedAt) throw new ConflictException('This work item has already been decided.');
+      if (current.assigneeId === assigneeId) return current;
+      if (expectedAssigneeId !== undefined && current.assigneeId !== expectedAssigneeId)
+        throw new ConflictException(claim ? 'Another reviewer already claimed this item.' : 'The assignee changed. Review the current assignment and try again.');
+      const item = await tx.adminWorkItem.update({ where: { id: current.id }, data: { assigneeId } });
+      const ids = [assigneeId, current.assigneeId].filter((id): id is string => Boolean(id));
+      const names = new Map((await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, fullName: true } }))
+        .map(row => [row.id, row.fullName]));
+      await this.audit.write(tx, {
+        actor: user, action: claim ? 'ADMIN_WORK_CLAIMED' : 'ADMIN_WORK_ASSIGNED', entityType: 'AdminWorkItem', entityId: item.id,
+        beforeState: { assigneeId: current.assigneeId, assigneeName: names.get(current.assigneeId ?? '') ?? null },
+        afterState: { ...key, assigneeId, assigneeName: names.get(assigneeId ?? '') ?? null },
+        metadata: { workTitle: work.title, workPublicCode: work.publicCode ?? null },
+      });
       return item;
     });
   }

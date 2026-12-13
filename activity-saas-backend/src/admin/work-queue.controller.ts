@@ -33,7 +33,12 @@ export class WorkQueueController {
   @Get('product/:id') @Permissions('product.publish') productReview(@Param('id') id: string) { return this.queue.productReview(id); }
   @Post('product/:id/decision') @Permissions('product.publish') decide(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ProductQcDecisionDto) { return this.catalogue.review(user, id, dto.decision, dto); }
   @Post(':type/:id/decision') decideApproval(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: WorkQueueDecisionDto) { return this.queue.decideRoutedApproval(user, type, id, dto.decision, dto.reason); }
-  @Patch(':type/:id/assignment') assign(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: AssignWorkDto) { return this.queue.assign(user, type, id, dto.assigneeId); }
+  @Post(':type/:id/claim') claim(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string) {
+    return this.queue.claim(user, type, id);
+  }
+  @Patch(':type/:id/assignment') assign(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: AssignWorkDto) {
+    return this.queue.assign(user, type, id, dto.assigneeId, dto.expectedAssigneeId);
+  }
   @Post('vendor-channel-request/:id/acknowledge') acknowledgeChannel(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeChannelRequest(user, id); }
   @Post('commission-boost/:id/acknowledge') acknowledge(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeBoost(user, id); }
 }
