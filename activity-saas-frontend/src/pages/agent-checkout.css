@@ -44,6 +44,23 @@
   justify-self: end;
 }
 
+.agent-checkout-review .acknowledgement {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+}
+
+.agent-checkout-review .acknowledgement input[type=checkbox] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+}
+
+.agent-content:has(.agent-checkout-price) :is(input, select, button) {
+  scroll-margin-top: 180px;
+}
+
 .agent-checkout-submit {
   display: flex;
   align-items: center;
@@ -63,6 +80,24 @@
   .agent-checkout-price {
     top: 56px;
     padding: 10px 12px;
+  }
+
+  .agent-checkout-price .agent-offer-price {
+    flex-basis: 100%;
+    gap: 2px 10px;
+  }
+
+  .agent-checkout-price .agent-offer-promotion {
+    flex-basis: 100%;
+    justify-content: space-between;
+  }
+
+  .agent-checkout-review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-checkout-review .booking-review {
+    overflow-wrap: anywhere;
   }
 }
 
