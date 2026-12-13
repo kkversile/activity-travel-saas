@@ -37,7 +37,7 @@ export class JwtAuthGuard implements CanActivate {
         if (!session || session.status !== ImpersonationSessionStatus.ACTIVE || session.originalAdminId !== payload.impersonatorId || session.targetUserId !== current.id || session.expiresAt.getTime() <= Date.now()) throw new UnauthorizedException('Impersonation session is expired or revoked');
         const original = await this.prisma.user.findFirst({ where: { id: session.originalAdminId, role: 'SUPER_ADMIN', active: true }, select: { id: true, email: true, authenticator: { select: { enabledAt: true } } } });
         const validFactor = original?.authenticator && original.authenticator.enabledAt.getTime() === payload.impersonatorStaffFactorVersion;
-        const validDemo = original && payload.demoStaff === true && demoStaffAllowed({ id: original.id, role: 'SUPER_ADMIN' }, request);
+        const validDemo = original && payload.demoStaff === true && demoStaffAllowed({ id: original.id, email: original.email, role: 'SUPER_ADMIN' }, request);
         if (!validFactor && !validDemo) throw new UnauthorizedException('The original Super Admin session is no longer active');
       }
       request.user = { sub: current.id, email: current.email, fullName: current.fullName, role: current.role, staffRole: current.staffRole, staffFactorVersion: payload.staffFactorVersion, demoStaff: payload.demoStaff, tenantId: current.tenantId, organizationRole: current.organizationRole, active: current.active, mustChangePassword: current.mustChangePassword, isImpersonating: Boolean(payload.isImpersonating), impersonationSessionId: payload.impersonationSessionId, impersonatorId: payload.impersonatorId, impersonatorEmail: payload.impersonatorEmail };

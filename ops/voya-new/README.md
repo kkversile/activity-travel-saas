@@ -19,6 +19,12 @@ Use `npm ci` and `npm run build` in each app. Build the hosted demo frontend wit
 
 The initial database uses the repository's empty-database bootstrap. Subsequent schema revisions use Prisma migrations targeted at the new database. The demo seed and `scripts/prepare-voya-new-demo.cjs` provision synthetic tenants, an approved vendor and demo agent commercial terms. Live supplier and payment credentials are outside this deployment.
 
+## Temporary client preview
+
+On the isolated demo, setting `VOYA_DEMO_PUBLIC_PREVIEW_LOGIN=true` in `/etc/voya-new/api.env` and restarting `voya-new-api.service` permits the two configured staff preview accounts to use their passwords from any client network. The prefilled shortcuts give **every visitor Admin and Super Admin privileges** in the demo. Use synthetic data only. The API verifies the configured account IDs, preview email addresses, roles and passwords. Other staff still need two-step sign-in.
+
+To end the preview, remove the flag and restart the service. Sessions outside the approved network lose access on their next request. Remove the public prefill settings, rebuild the web app and rotate the preview passwords before repurposing the environment. Keep all demo settings out of production.
+
 ## Acceptance checks
 
 Run `verify-editor-v2.py` with Python, Playwright, Pillow and Chrome. Set `VOYA_NEW_VENDOR_PASSWORD` and `VOYA_NEW_ADMIN_PASSWORD` privately. Choose the hosted target with `VOYA_NEW_URL=https://demo.dhisoft.in/voya-new` or use the local default. Set `VOYA_NEW_RESULT` to a file path to capture the created product ID. Each run creates a labeled QA product.

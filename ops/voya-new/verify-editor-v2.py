@@ -278,8 +278,8 @@ with sync_playwright() as playwright:
         field("Operations email").fill("operator@example.invalid")
         page.locator(".review-fulfilment-details").get_by_label("Phone", exact=True).fill("+919000000002")
         page.get_by_role("button", name="Save fulfilment").click()
-        expect(page.get_by_role("button", name="Submit for QC")).to_be_enabled()
-        page.get_by_role("button", name="Submit for QC").click()
+        expect(page.get_by_role("button", name="Submit for review")).to_be_enabled()
+        page.get_by_role("button", name="Submit for review").click()
         expect(page.locator(".experience-readonly-banner")).to_contain_text("Under review")
 
         admin_page = browser.new_page(viewport={"width": 1440, "height": 920})

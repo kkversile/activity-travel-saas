@@ -3,6 +3,17 @@ import { Field } from '../Ui';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
 import type { FulfilmentForm } from './types';
 
+export function fulfilmentErrors(value: FulfilmentForm) {
+  const errors: FieldErrors = {};
+  const validPhone = (phone: string) => /^(?:91)?[0-9]{10}$/.test(phone.replace(/[+ ()-]/g, ''));
+  if (!value.mode) errors.mode = 'Choose a fulfilment mode.';
+  if (!value.operationsContactName.trim()) errors.operationsContactName = 'Enter the operations contact name.';
+  if (!/^\S+@\S+\.\S+$/.test(value.operationsContactEmail)) errors.operationsContactEmail = 'Enter a valid email address.';
+  if (!validPhone(value.operationsContactPhone)) errors.operationsContactPhone = 'Enter a valid operations phone number.';
+  if (!validPhone(value.emergencyContactPhone)) errors.emergencyContactPhone = 'Enter a valid emergency phone number.';
+  return errors;
+}
+
 export default function FulfilmentSection({ value, locked, onChange, onSave, validate, validationRequest }: { validate?: boolean; validationRequest?: number; value: FulfilmentForm; locked: boolean; onChange: (next: FulfilmentForm) => void; onSave: () => Promise<boolean> }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -10,15 +21,7 @@ export default function FulfilmentSection({ value, locked, onChange, onSave, val
     if (value.mode === 'AUTO' && value.requiredEvidenceKinds.length) onChange({ ...value, requiredEvidenceKinds: [], evidenceMatchMode: 'ALL' });
   }, [value.mode]);
   const section = useRef<HTMLElement>(null);
-  const errors: FieldErrors = {};
-  const validPhone = (phone: string) => /^(?:91)?[0-9]{10}$/.test(phone.replace(/[+ ()-]/g, ''));
-  if (validate) {
-    if (!value.mode) errors.mode = 'Choose a fulfilment mode.';
-    if (!value.operationsContactName.trim()) errors.operationsContactName = 'Enter the operations contact name.';
-    if (!/^\S+@\S+\.\S+$/.test(value.operationsContactEmail)) errors.operationsContactEmail = 'Enter a valid email address.';
-    if (!validPhone(value.operationsContactPhone)) errors.operationsContactPhone = 'Enter a valid operations phone number.';
-    if (!validPhone(value.emergencyContactPhone)) errors.emergencyContactPhone = 'Enter a valid emergency phone number.';
-  }
+  const errors = validate ? fulfilmentErrors(value) : {};
   const validation = useInlineValidation(errors, section);
   useEffect(() => { if (validationRequest) validation.check(); }, [validationRequest]);
   return <section className="experience-step-card" ref={section}>
