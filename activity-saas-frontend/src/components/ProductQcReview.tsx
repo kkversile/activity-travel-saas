@@ -100,7 +100,7 @@ export default function ProductQcReview({ id, name, code, ageMinutes, onClose, o
         <ProductQcOverview review={review} />
         <fieldset disabled={busy}>
           <legend>QC checklist</legend>
-          {review.checklist.map(({ key, label }) => <label className="wizard-check product-qc-check" key={key}>
+          {review.checklist.map(({ key, label }) => <label className="product-qc-check" key={key}>
             <input type="checkbox" checked={checked.includes(key)} onChange={event => {
               const selected = event.target.checked;
               setChecked(values => selected ? [...values, key] : values.filter(value => value !== key));

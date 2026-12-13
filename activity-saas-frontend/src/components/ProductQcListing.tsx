@@ -161,11 +161,12 @@ export function ProductQcOverview({ review }: { review: ProductQcReviewData }) {
           value: String(after.length) + (before.length === after.length ? ' · selection or details changed' : '') });
       }
     }
-    return <section className="product-qc-summary">
+    return <section className="product-qc-changes">
       <h3>What changed</h3>
       {changes.length ? <dl className="product-qc-diff">{changes.map(({ key, label, before, value }) => <div key={key}>
         <dt>{label}</dt>
         <dd><span className="sr-only">Previous</span><del>{before || '—'}</del>
+          <span aria-hidden="true" className="product-qc-change-arrow"> → </span>
           <span className="sr-only">Submitted</span><ins>{value || '—'}</ins></dd>
       </div>)}</dl> : <p>No changes in the listing fields reviewed here.</p>}
       {review.live && <p className="muted">The live version stays available while this edit is under review.</p>}

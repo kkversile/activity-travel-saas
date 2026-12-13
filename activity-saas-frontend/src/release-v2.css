@@ -25,17 +25,18 @@
 .queue-sla.overdue { background: #f7e5e2; color: #8a2420; }
 .admin-products-page .table-wrap td > b { display: block; }
 .queue-proposal { white-space: pre-wrap; overflow-wrap: anywhere; }
-.product-qc-review .panel-head { align-items: flex-start; padding: 0; margin-bottom: 12px; background: transparent; border: 0; }
+.admin-shell .product-qc-review .panel-head { align-items: flex-start; padding: 0; margin-bottom: 12px; background: transparent; border: 0; box-shadow: none; }
 .product-qc-review .panel-head .btn { flex: none; }
 .product-qc-review .panel-head h2 { margin: 0 0 8px; overflow-wrap: anywhere; }
 .product-qc-review .panel-head p { margin: 0; color: var(--voya-muted); }
 .product-qc-review .panel-head .product-qc-close { font-size: 21px; padding: 0 5px; background: transparent; border-color: transparent; }
-.product-qc-summary { margin: 0 0 16px; background: var(--voya-raised); border: 1px solid var(--voya-border); padding: 8px 12px; border-radius: 8px; }
-.product-qc-summary h3, .product-qc-preview h3 { font-size: 1rem; margin: 6px 0 10px; }
-.product-qc-summary p { margin: 8px 0 4px; }
+.product-qc-summary { margin: 0 0 16px; background: var(--voya-raised); border: 1px solid var(--voya-border); padding: 12px 16px; border-radius: 12px; }
+.product-qc-changes { margin-bottom: 14px; }
+.product-qc-changes h3, .product-qc-preview h3 { font-size: 1rem; margin: 6px 0 10px; }
+.product-qc-changes p { margin: 8px 0 4px; }
 .product-qc-body legend { font-weight: 700; margin-bottom: 6px; }
-.product-qc-check { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 3px; border-bottom: 1px solid var(--voya-border); font-size: .875rem; }
-.product-qc-check input { flex: none; width: 16px; height: 16px; margin: 0; }
+.product-qc-check { display: flex; align-items: center; gap: 10px; margin: 0; padding: 7px 3px; min-height: 34px; border-bottom: 1px solid var(--voya-border); font-size: .875rem; }
+.product-qc-check input[type=checkbox] { flex: none; width: 17px; height: 17px; margin: 0; }
 .product-qc-links, .product-qc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .product-qc-links { margin-top: 12px; }
 .product-qc-links a, .product-qc-review .link-button { color: var(--voya-brand, #0d5e55); text-decoration: underline; }
@@ -43,16 +44,19 @@
 .product-qc-feedback { display: grid; margin: 12px 0; }
 .product-qc-feedback textarea { resize: vertical; }
 .product-qc-fields, .product-qc-diff { margin: 0; }
-.product-qc-fields > div, .product-qc-diff > div { padding: 5px 0; border-bottom: 1px solid var(--voya-border); }
-.product-qc-fields > div:last-child, .product-qc-diff > div:last-child { border-bottom: 0; }
+.product-qc-fields > div { padding: 5px 0; border-bottom: 1px solid var(--voya-border); }
+.product-qc-fields > div:last-child { border-bottom: 0; }
 .product-qc-fields dt, .product-qc-diff dt { font-weight: 650; }
 .product-qc-fields dd, .product-qc-diff dd { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .product-qc-summary .product-qc-fields > div { display: grid; grid-template-columns: 110px 1fr; gap: 8px; }
 .product-qc-summary .product-qc-fields dt { color: var(--voya-muted); font-weight: 500; }
 .product-qc-summary .product-qc-fields dd { margin: 0; text-align: end; }
-.product-qc-diff :is(del, ins) { display: block; margin: 3px 0; padding: 3px 6px; border-radius: 4px; }
-.product-qc-diff del { background: var(--voya-danger-soft, #fbe9e8); }
-.product-qc-diff ins { background: var(--voya-success-soft, #e7f7ed); text-decoration: none; }
+.product-qc-diff > div { margin-bottom: 5px; padding: 6px 10px; border-radius: 7px; background: var(--voya-raised); }
+.product-qc-diff dt, .product-qc-diff dd { display: inline; }
+.product-qc-diff dd { margin-inline-start: 8px; }
+.product-qc-diff del { color: var(--voya-danger, #b43b31); }
+.product-qc-diff ins { color: var(--voya-success, #186752); font-weight: 650; text-decoration: none; }
+.product-qc-change-arrow { margin-inline: 3px; }
 .product-qc-preview > .btn { margin-bottom: 10px; }
 .product-qc-preview h4 { margin-top: 16px; }
 .product-qc-images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
