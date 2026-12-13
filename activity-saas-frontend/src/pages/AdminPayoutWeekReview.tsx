@@ -10,7 +10,7 @@ export type PayoutWeekSelection = { weekStart: string; approvalIds: string[] };
 
 const weekDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-function weekLabel(week: string) {
+export function weekLabel(week: string) {
   const first = new Date(week + 'T00:00:00Z');
   const last = new Date(first);
   last.setUTCDate(last.getUTCDate() + 6);

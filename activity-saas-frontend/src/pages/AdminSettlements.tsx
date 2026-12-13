@@ -1,4 +1,5 @@
 import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './AdminPayoutReview';
+import AdminPayoutWeekPreparation from './AdminPayoutWeekPreparation';
 import AdminPayoutWeekReview, { type PayoutWeekMode, type PayoutWeekRow, type PayoutWeekSelection } from './AdminPayoutWeekReview';
 import FinanceTaxReports, { downloadFinanceCsv } from '../components/FinanceTaxReports';
 import AdminBankReviews from '../components/AdminBankReviews';
@@ -176,6 +177,7 @@ function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: { liabil
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
   const [payoutId, setPayoutId] = useState(() => new URLSearchParams(window.location.search).get('payoutId'));
   const [weekReview, setWeekReview] = useState<{ mode: PayoutWeekMode; week: string }>();
+  const [preparingWeek, setPreparingWeek] = useState(false);
   const [weekNotice, setWeekNotice] = useState('');
   const [tab, setTab] = useState<Tab>(() => {
     const section = new URLSearchParams(window.location.search).get('tab');
@@ -342,6 +344,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div><ol className="finance-flow" aria-label="Payout workflow"><li>Prepare batch</li><li>Second approval</li><li>Prepare approved bank handoff</li><li>Record bank reference</li></ol><Panel title="Vendor payouts"><div className="table-wrap"><table><thead><tr><th>Payout ID</th><th>Vendor</th><th className="right">Bookings</th><th className="right">Gross</th><th className="right">Commission + GST</th><th className="right">TDS + TCS</th><th className="right">Adjustments</th><th className="right">Held</th><th className="right">Net payout</th><th>Bank</th></tr></thead><tbody>{listed.map((row: any) => { const lines = row.lines || []; const gross = lines.reduce((sum: number, line: any) => sum + Number(line.grossBookingValue || 0), 0); const commissionAndGst = sumCompleteBookingComponents(lines, ['supplierCommission', 'gstOnCommissionAmount']); const tdsAndTcs = sumCompleteBookingComponents(lines, ['tds194OAmount', 'gstTcsAmount']); const adjustments = lines.reduce((sum: number, line: any) => sum + Number(line.adjustmentAmount || 0), 0); const bookings = new Set(lines.map((line: any) => line.bookingId).filter(Boolean)).size; const vendor = vendors.find((item) => item.id === row.vendorTenantId); const bankSnapshot = row.payout?.beneficiarySnapshot; const bankStatus = bankSnapshot?.accountNumberMasked ? 'Snapshot recorded' : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification'; const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ') : row.outletId ? 'Outlet bank details pending' : vendor?.vendorProfile?.payoutBankName || vendor?.vendorProfile?.payoutAccountMasked || 'Bank details pending'; return <tr key={row.id}><td className="mono">{row.payout?.publicCode || row.publicCode || row.payout?.id || 'Payout not created'}<small>{row.status.replaceAll('_', ' ').toLowerCase()}</small></td><td><b>{vendor?.name || row.vendorTenantId}</b><small>{row.outlet?.name || outlets.find((outlet) => outlet.id === row.outletId)?.name || (row.outletId ? 'Outlet settlement' : 'Legacy vendor scope')}</small></td><td className="right">{bookings}</td><td className="right">{money(gross, row.currency)}</td><td className="right" title="Uses recorded supplier commission and GST-on-commission amounts; no rate-based estimate.">{commissionAndGst === null ? '—' : `−${money(commissionAndGst, row.currency)}`}</td><td className="right" title="Uses recorded TDS 194-O and GST TCS amounts; no rate-based estimate.">{tdsAndTcs === null ? '—' : `−${money(tdsAndTcs, row.currency)}`}</td><td className="right">{money(adjustments, row.currency)}</td><td className="right">{money(row.heldAmount || 0, row.currency)}</td><td className="right"><b>{money(row.netPayable, row.currency)}</b></td><td><Badge value={bankStatus} /><small>{bankDetails}</small></td></tr>; })}</tbody></table>{!listed.length && <div className="empty">No vendor payouts prepared.</div>}</div></Panel>
       {weekNotice && <p role="status" className="alert success">{weekNotice}</p>}
       <div className="row-actions">
+        <button className="btn primary" type="button" onClick={() => { setWeekNotice(''); setPreparingWeek(true); }}>Prepare weekly payouts</button>
         <button className="btn primary" disabled={!approvalRows.length} onClick={() => openWeekReview('approve')}>Review as second approver ({approvalRows.length})</button>
         <button className="btn" disabled={!handoffRows.length} onClick={() => openWeekReview('handoff')}>Prepare approved handoff ({handoffRows.length})</button>
         {reviewable.length > 0 && <button className="btn" onClick={() => {
@@ -349,6 +352,15 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         }}>Review existing bank evidence ({reviewable.length})</button>}
         <button className="btn" disabled={!ready.length} onClick={() => previewBankFile(ready, vendorDirectory)}>Preview bank file</button></div>
       <p className="muted">The preview uses masked bank details. Approved payouts can be downloaded together for the selected week.</p></>}
+    {preparingWeek && <AdminPayoutWeekPreparation onClose={result => {
+      setPreparingWeek(false);
+      if (result) {
+        setWeek(result.weekStart);
+        setWeekNotice(`${result.prepared} ${result.prepared === 1 ? 'payout sent' : 'payouts sent'} for second approval.`);
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        void load();
+      }
+    }} />}
     {weekReview && <AdminPayoutWeekReview mode={weekReview.mode}
       weeks={week ? [week] : weeks} initialWeek={weekReview.week}
       rowsForWeek={value => weekRows(listed.filter(batch => payoutWeek(batch) === value), weekReview.mode)}
