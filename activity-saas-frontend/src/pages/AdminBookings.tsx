@@ -12,6 +12,11 @@ import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components
 const queues = [['ALL', 'All'], ['PENDING_MANUAL_REVIEW', 'Manual Review'], ['PENDING_VENDOR_CONFIRMATION', 'Vendor Pending'], ['CONFIRMED', 'Confirmed'], ['REDEEMED', 'Redeemed'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['REJECTED', 'Rejected'], ['CONFIRMATION_EXPIRED', 'Expired'], ['LEGACY', 'Legacy']] as const;
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
 const channels = [['ALL', 'All channels'], ['WEBSITE', 'Website & app'], ['AGENT', 'Agent portal'], ['API', 'API partners']] as const;
+const timelineLabels: Record<string, string> = {
+  VENDOR_CONFIRMATION_REMINDER_SENT: 'Vendor confirmation reminder sent',
+  BOOKING_FAILOVER_SELECTED: 'Reassigned to a backup vendor',
+  CONFIRMATION_EXPIRED: 'Booking confirmation expired',
+};
 
 function channelLabel(row: AdminBooking) {
   const value = String(row.channel || row.bookingMode || '').toUpperCase();
@@ -290,7 +295,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>
       </div>}
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
-      <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}><b>{event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' ')}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}</section>
+      <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}>
+        <div><b>{timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</b>
+          {event.eventType === 'BOOKING_FAILOVER_SELECTED' && event.reason && <small>{event.reason}</small>}</div>
+        <span>{new Date(event.createdAt).toLocaleString()}</span>
+      </div>)}</section>
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
         <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}
           bookingId={selected.id} onNoteSaved={note => saveBookingNote(selected.id, note)} />}

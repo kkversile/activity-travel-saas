@@ -34,6 +34,7 @@ import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.s
 import { ChannelEligibilityService } from '../distribution/channel-eligibility.service';
 import { snapshotBookingTaxDeductions } from '../finance/booking-tax-snapshot';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
+import { vendorConfirmationReminder } from '../common/notification-templates';
 
 const bookingInclude = { rescheduleRequests: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: bookingRescheduleSummary }, weatherReschedules: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, reason: true, refundAllowed: true, createdAt: true, resolvedAt: true } }, events: { orderBy: { createdAt: 'asc' } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, economicsSnapshot: true, inventoryHolds: true, inventoryAllocations: true, fulfilment: { include: { vouchers: { where: { status: 'CURRENT' }, select: { voucherCode: true } } } }, cancellation: { include: { refund: true, financialEvents: true } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, agentUser: { select: { id: true, fullName: true, email: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } } } as const satisfies Prisma.BookingInclude;
 
@@ -425,7 +426,15 @@ export class BookingsService {
         if (!dto.openDated) {
         if (quote.bookingMode === BookingMode.INSTANT) await this.inventory.confirmDirectInTransaction(tx, { sessionId: session.id, quantity: finalEligibility.capacityConsumption!, bookingId: booking.id, referenceKey: `booking:${booking.id}`, reason: 'instant booking', actor: user }); else await this.inventory.createHoldInTransaction(tx, { sessionId: session.id, quantity: finalEligibility.capacityConsumption!, bookingId: booking.id, referenceKey: `booking:${booking.id}`, expiresAt: due!, reason: quote.bookingMode === BookingMode.VENDOR_CONFIRMATION ? 'vendor confirmation' : 'manual review', actor: user });
         }
-        await this.addEvent(tx, updated, 'BOOKING_CREATED', BookingStatus.NEW, updated.status, user); if (updated.status === BookingStatus.CONFIRMED) { await this.addEvent(tx, updated, 'BOOKING_CONFIRMED', BookingStatus.NEW, updated.status, user); await this.addFinancialEvent(tx, updated, user, now); } else await this.addEvent(tx, updated, updated.status === BookingStatus.PENDING_VENDOR_CONFIRMATION ? 'BOOKING_PENDING_VENDOR_CONFIRMATION' : 'BOOKING_PENDING_MANUAL_REVIEW', BookingStatus.NEW, updated.status, user);
+        await this.addEvent(tx, updated, 'BOOKING_CREATED', BookingStatus.NEW, updated.status, user);
+        if (updated.status === BookingStatus.CONFIRMED) {
+          await this.addEvent(tx, updated, 'BOOKING_CONFIRMED', BookingStatus.NEW, updated.status, user);
+          await this.addFinancialEvent(tx, updated, user, now);
+        } else {
+          await this.addEvent(tx, updated, updated.status === BookingStatus.PENDING_VENDOR_CONFIRMATION
+            ? 'BOOKING_PENDING_VENDOR_CONFIRMATION' : 'BOOKING_PENDING_MANUAL_REVIEW', BookingStatus.NEW, updated.status, user);
+          await this.scheduleVendorReminder(tx, updated, now, Boolean((quote as any).qaOnlyTestFixture));
+        }
         await this.audit.write(tx, { actor: user, tenantId: agentTenantId, action: 'BOOKING_CREATED', entityType: 'Booking', entityId: booking.id, metadata: { bookingMode: updated.bookingMode, status: updated.status, qaOnlyTestFixture: !!qaOverride } }); await this.outbox.enqueue(tx, { tenantId: agentTenantId, eventType: 'BOOKING_CREATED', aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode, status: updated.status, bookingMode: updated.bookingMode, ...(qaOverride ? { qaOnlyTestFixture: true } : {}) } }); if (updated.status === BookingStatus.CONFIRMED) await this.outbox.enqueue(tx, { tenantId: agentTenantId, eventType: 'BOOKING_CONFIRMED', aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode, ...(qaOverride ? { qaOnlyTestFixture: true } : {}) } });
         return tx.booking.findUniqueOrThrow({ where: { id: booking.id }, include: bookingInclude });
       }, { timeout: 30000, maxWait: 30000 });
@@ -684,7 +693,48 @@ export class BookingsService {
   }
   async manualReject(user: AuthUser, id: string, dto: BookingDecisionDto) { if (!dto.reason?.trim()) throw new ConflictException('A rejection reason is required'); const now = new Date(); const result = await this.prisma.$transaction(async (tx) => { const booking = await this.lockBooking(tx, id); if (booking.recordType !== BookingRecordType.CANONICAL || booking.status !== BookingStatus.PENDING_MANUAL_REVIEW) throw new ConflictException(`Booking cannot be rejected from ${booking.status}`); if (await this.expireIfDueLocked(tx, booking, user, now)) return { outcome: 'EXPIRED' as const }; const hold = await tx.inventoryHold.findFirst({ where: { bookingId: booking.id, status: 'ACTIVE' } }); if (!hold && !booking.openValidFrom) throw new ConflictException('BOOKING_HOLD_MISSING'); if (hold) await this.inventory.releaseHoldInTransaction(tx, hold.id, dto.reason.trim(), user); const updated = await tx.booking.update({ where: { id: booking.id }, data: { status: BookingStatus.MANUAL_REJECTED, rejectedAt: now, version: { increment: 1 } } }); await this.fulfilment?.voidForTerminalOutcomeInTransaction(tx, id, user, dto.reason.trim(), 'MANUAL_REJECTED'); await this.addEvent(tx, updated, 'MANUAL_REJECTED', BookingStatus.PENDING_MANUAL_REVIEW, BookingStatus.MANUAL_REJECTED, user, dto.reason.trim()); await this.audit.write(tx, { actor: user, action: 'BOOKING_MANUAL_REJECTED', entityType: 'Booking', entityId: id, reason: dto.reason }); await this.outbox.enqueue(tx, { eventType: 'BOOKING_MANUAL_REJECTED', aggregateType: 'Booking', aggregateId: id, payload: { bookingCode: booking.bookingCode, reason: dto.reason.trim() } }); return { outcome: 'REJECTED' as const, booking: await tx.booking.findUniqueOrThrow({ where: { id }, include: bookingInclude }) }; }, { timeout: 30000, maxWait: 30000 }); if (result.outcome === 'EXPIRED') throw new ConflictException('BOOKING_CONFIRMATION_EXPIRED'); return this.projection.forAdmin(result.booking); }
   private async expireIfDueLocked(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null, now: Date) { if (!booking.confirmationDueAt || now >= booking.confirmationDueAt) { await this.expireLocked(tx, booking, actor, 'confirmation deadline reached', now); return true; } return false; }
-  async expireLocked(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null, reason: string, now = new Date()) { const hold = await tx.inventoryHold.findFirst({ where: { bookingId: booking.id, status: 'ACTIVE' } }); if (hold) await this.inventory.expireHoldInTransaction(tx, hold.id, actor); const updated = await tx.booking.update({ where: { id: booking.id }, data: { status: BookingStatus.CONFIRMATION_EXPIRED, expiredAt: now, version: { increment: 1 } } }); await this.fulfilment?.voidForTerminalOutcomeInTransaction(tx, booking.id, actor, reason, 'CONFIRMATION_EXPIRED'); await this.addEvent(tx, updated, 'CONFIRMATION_EXPIRED', booking.status, BookingStatus.CONFIRMATION_EXPIRED, actor, reason, actor ? undefined : { actorType: 'SYSTEM' }); await this.audit.write(tx, { actor, tenantId: booking.vendorTenantId, action: 'BOOKING_CONFIRMATION_EXPIRED', entityType: 'Booking', entityId: booking.id, reason }); await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: 'BOOKING_CONFIRMATION_EXPIRED', aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode } }); return updated; }
+  async resolveDueBooking(id: string, now: Date, actor: AuthUser | null) {
+    return this.prisma.$transaction(async tx => {
+      const booking = await this.lockBooking(tx, id);
+      if (booking.recordType !== BookingRecordType.CANONICAL ||
+          (booking.status !== BookingStatus.PENDING_VENDOR_CONFIRMATION && booking.status !== BookingStatus.PENDING_MANUAL_REVIEW) ||
+          !booking.confirmationDueAt || booking.confirmationDueAt > now) return null;
+      const result = await this.expireLocked(tx, booking, actor, 'Confirmation deadline reached', now);
+      return result.status === BookingStatus.CONFIRMATION_EXPIRED ? 'expired' : 'reassigned';
+    }, { timeout: 30000, maxWait: 30000 });
+  }
+
+  async expireLocked(tx: Prisma.TransactionClient, booking: Prisma.BookingGetPayload<{ include: typeof bookingInclude }>,
+    actor: AuthUser | null, reason: string, now = new Date()) {
+    if (booking.status === BookingStatus.PENDING_VENDOR_CONFIRMATION && booking.confirmationDueAt &&
+        booking.confirmationDueAt <= now && booking.agentTenantId && !booking.openValidFrom) {
+      const backup = await this.compatibleBackupCandidate(tx, booking, now, true);
+      if (backup) return this.applyAutoFailover(tx, booking, backup, actor, 'Original vendor did not confirm before the deadline',
+        now, 'VENDOR_CONFIRMATION_TIMEOUT');
+    }
+
+    const hold = await tx.inventoryHold.findFirst({ where: { bookingId: booking.id, status: 'ACTIVE' } });
+    if (hold) await this.inventory.expireHoldInTransaction(tx, hold.id, actor);
+    const updated = await tx.booking.update({ where: { id: booking.id },
+      data: { status: BookingStatus.CONFIRMATION_EXPIRED, expiredAt: now, version: { increment: 1 } } });
+    await this.fulfilment?.voidForTerminalOutcomeInTransaction(tx, booking.id, actor, reason, 'CONFIRMATION_EXPIRED');
+    await this.addEvent(tx, updated, 'CONFIRMATION_EXPIRED', booking.status, BookingStatus.CONFIRMATION_EXPIRED, actor, reason,
+      actor ? undefined : { actorType: 'SYSTEM' });
+    await this.audit.write(tx, { actor, tenantId: booking.vendorTenantId, action: 'BOOKING_CONFIRMATION_EXPIRED', entityType: 'Booking', entityId: booking.id, reason });
+    await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: 'BOOKING_CONFIRMATION_EXPIRED',
+      aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode } });
+    return updated;
+  }
+
+  private async scheduleVendorReminder(tx: Prisma.TransactionClient, booking: {
+    id: string; vendorTenantId: string; status: BookingStatus; confirmationDueAt: Date | null;
+  }, startedAt: Date, isFixture: boolean) {
+    const deadline = booking.confirmationDueAt;
+    if (isFixture || booking.status !== BookingStatus.PENDING_VENDOR_CONFIRMATION || !deadline || deadline <= startedAt) return;
+    await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: vendorConfirmationReminder,
+      aggregateType: 'Booking', aggregateId: booking.id, availableAt: new Date((startedAt.getTime() + deadline.getTime()) / 2),
+      payload: { deadline: deadline.toISOString() } });
+  }
   async adminList(query: BookingListQueryDto) {
     const search = query.q?.trim();
     const page = query.page ?? 1;
@@ -853,6 +903,11 @@ export class BookingsService {
       || !booking.confirmationDueAt || new Date(booking.confirmationDueAt) <= now) {
       throw new ConflictException('Reassignment requires a booking awaiting vendor confirmation before its deadline.');
     }
+    return this.compatibleBackupCandidate(tx, booking, now);
+  }
+
+  private async compatibleBackupCandidate(tx: Prisma.TransactionClient,
+    booking: Prisma.BookingGetPayload<{ include: typeof bookingInclude }>, now: Date, deadlinePassed = false) {
     const confirmation = booking.operationalSnapshot?.confirmationPolicySnapshot as { selectionRule?: { autoFailover?: boolean } } | null;
     if (!booking.sessionId || !booking.variantId || !booking.economicsSnapshot || !booking.operationalSnapshot?.cancellationPolicyFingerprint
       || !confirmation?.selectionRule?.autoFailover
@@ -870,6 +925,7 @@ export class BookingsService {
       masterOptionId: placement.masterOptionId,
       startsAt: new Date(schedule.startsAt),
       endsAt: new Date(schedule.endsAt),
+      deadlinePassed,
       priorVendors: new Set(booking.events.filter(event => event.eventType === 'BOOKING_FAILOVER_SELECTED')
         .flatMap(event => {
           const details = event.metadata as { fromVendorTenantId?: string } | null;
@@ -903,48 +959,58 @@ export class BookingsService {
         throw new ConflictException('The backup offer changed. Refresh the preview before reassigning.');
       }
       const updated = await this.applyAutoFailover(tx, booking, backup, actor, reason, now, 'ADMIN_REASSIGNMENT');
-      if (updated.status === BookingStatus.CONFIRMED) await this.addFinancialEvent(tx, updated, actor, now);
       return tx.booking.findUniqueOrThrow({ where: { id }, include: bookingInclude });
     }, { timeout: 30000, maxWait: 30000 });
     return this.projection.forAdmin(result);
   }
 
   private async findAutoFailoverCandidate(tx: Prisma.TransactionClient, booking: any,
-    manual?: { masterOptionId: string; startsAt: Date; endsAt: Date; priorVendors: Set<string> }) {
+    compatible?: { masterOptionId: string; startsAt: Date; endsAt: Date; priorVendors: Set<string>; deadlinePassed: boolean }) {
     // A replacement supplier cannot confirm the original vendor's pickup coverage or fee.
     if (booking.operationalSnapshot?.pickupSnapshot?.supplied?.option) return null;
     const selectionRule = booking.operationalSnapshot?.confirmationPolicySnapshot?.selectionRule;
     if (!selectionRule?.autoFailover || booking.operationalSnapshot?.addOns?.length) return null;
-    const product = await tx.product.findUnique({ where: { id: booking.productId }, select: { experienceMasterId: true } });
+    const product = await tx.product.findUnique({
+      where: { id: booking.productId }, select: { experienceMasterId: true, isTestData: true },
+    });
     if (!product?.experienceMasterId) return null;
+    if (compatible?.deadlinePassed && (product.isTestData || booking.operationalSnapshot?.productSnapshot?.qaOnlyTestFixture)) return null;
     const serviceDate = new Date(booking.serviceDate);
     const plans: any[] = await tx.ratePlan.findMany({
-      where: { status: 'ACTIVE', validFrom: { lte: serviceDate }, validTo: { gt: serviceDate }, channelMappings: { some: { status: 'ACTIVE', enabled: true, channel: { code: booking.channel, active: true } } }, variant: { status: 'ACTIVE', archivedAt: null, ...(manual ? { masterOptionPlacement: { masterOptionId: manual.masterOptionId } } : {}), product: { id: { not: booking.productId }, experienceMasterId: product.experienceMasterId, status: 'LIVE', isTestData: false, deletedAt: null, outlet: { status: 'ACTIVE' }, currentRevision: { status: ProductRevisionStatus.PUBLISHED }, tenant: { kind: TenantKind.VENDOR, vendorProfile: { verificationStatus: 'VERIFIED' } } } }, scheduleMappings: { some: { active: true, scheduleTemplate: { sessions: { some: { serviceDate, status: 'OPEN', archivedAt: null } } } } } },
+      where: { status: 'ACTIVE', validFrom: { lte: serviceDate }, validTo: { gt: serviceDate }, channelMappings: { some: { status: 'ACTIVE', enabled: true, channel: { code: booking.channel, active: true } } }, variant: { status: 'ACTIVE', archivedAt: null, ...(compatible ? { masterOptionPlacement: { masterOptionId: compatible.masterOptionId } } : {}), product: { id: { not: booking.productId }, experienceMasterId: product.experienceMasterId, status: 'LIVE', isTestData: false, deletedAt: null, outlet: { status: 'ACTIVE' }, currentRevision: { status: ProductRevisionStatus.PUBLISHED }, tenant: { kind: TenantKind.VENDOR, vendorProfile: { verificationStatus: 'VERIFIED' } } } }, scheduleMappings: { some: { active: true, scheduleTemplate: { sessions: { some: { serviceDate, status: 'OPEN', archivedAt: null } } } } } },
       include: { travellerRules: true, cancellationRules: true, channelMappings: { include: { channel: true } }, variant: { include: { product: { include: { outlet: true, tenant: { include: { vendorProfile: true } }, currentRevision: { include: { fulfilmentPolicy: true, bookingQuestions: { where: { archivedAt: null }, orderBy: [{ rank: 'asc' }, { code: 'asc' }] } } } } } } }, scheduleMappings: { where: { active: true }, include: { scheduleTemplate: { include: { sessions: { where: { serviceDate, status: 'OPEN', archivedAt: null } } } } } } },
     } as any);
     const travellers = (booking.travellers ?? []).map((traveller: any) => ({ travellerType: traveller.travellerType, quantity: traveller.quantity }));
     const candidates: any[] = [];
     for (const plan of plans) {
       const vendorId = plan.variant.product.tenantId;
-      if (vendorId === booking.vendorTenantId || manual?.priorVendors.has(vendorId)) continue;
+      if (vendorId === booking.vendorTenantId || compatible?.priorVendors.has(vendorId)) continue;
+      if (compatible?.deadlinePassed) {
+        const revision = plan.variant.product.currentRevision;
+        const guests = this.guestChecks(plan, { travellers, travellerDetails: booking.travellers, guestRestrictionsAcknowledged: true } as BookingPreviewDto);
+        if (this.requiresPickup(plan) || guests.issues.length ||
+            fingerprint(guests.guestEligibility ?? null) !== fingerprint(booking.operationalSnapshot.productSnapshot?.guestEligibility ?? null) ||
+            fingerprint(revision.amendmentPolicy ?? null) !== fingerprint(booking.operationalSnapshot.productSnapshot?.amendmentPolicy ?? null)) continue;
+      }
       const channel = plan.channelMappings.find((mapping: any) => mapping.channel.code === booking.channel && mapping.enabled && mapping.channel.active);
       if (!channel) continue;
       for (const mapping of plan.scheduleMappings) for (const session of mapping.scheduleTemplate.sessions) {
-        if (manual && (new Date(session.startsAt).getTime() !== manual.startsAt.getTime()
-          || new Date(session.endsAt).getTime() !== manual.endsAt.getTime()
+        if (compatible && (new Date(session.startsAt).getTime() !== compatible.startsAt.getTime()
+          || new Date(session.endsAt).getTime() !== compatible.endsAt.getTime()
           || (booking.distributionChannelId && channel.channel.id !== booking.distributionChannelId))) continue;
         const eligibility = await this.eligibility.evaluate({ agentTenantId: booking.agentTenantId, ratePlanId: plan.id, sessionId: session.id, travellers, units: booking.units, channelCode: booking.channel }, { client: tx });
         if (!eligibility.eligible || !eligibility.capacityConsumption) continue;
         const quote = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: new Date(session.serviceDate), activityStartsAt: session.startsAt, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId, units: booking.units ?? 1, travellers: normalizeTravellers(travellers as any).normalizedTravellers, agentTenantId: booking.agentTenantId, channel: booking.channel, openDated: false }, tx);
         if (!quote.ready || !quote.bookingMode) continue;
-        if (manual && (quote.currency !== booking.currency || quote.finalAmount == null
+        if (compatible?.deadlinePassed && quote.bookingMode !== BookingMode.INSTANT && quote.bookingMode !== BookingMode.VENDOR_CONFIRMATION) continue;
+        if (compatible && (quote.currency !== booking.currency || quote.finalAmount == null
           || !new Prisma.Decimal(quote.finalAmount).equals(booking.amount))) continue;
         const originalAmount = Number(booking.amount); const nextAmount = Number(quote.finalAmount);
         const gap = Number.isFinite(originalAmount) && Number.isFinite(nextAmount) ? Math.max(0, nextAmount - originalAmount) : Number.POSITIVE_INFINITY;
         const allowance = selectionRule.absorbPriceGap === '100' ? 100 : selectionRule.absorbPriceGap === 'LOWER_OF_50_OR_5_PERCENT' ? Math.min(50, originalAmount * 0.05) : 0;
         if (gap > allowance) continue;
         const policy = await this.policy.load(tx, plan.id, quote.ratePlanCommercialVersionId);
-        if (manual) {
+        if (compatible) {
           if (policy.fingerprint !== booking.operationalSnapshot.cancellationPolicyFingerprint) continue;
           const questionRequirements = (questions: any[]) => questions.map(({ code, type, required, options, appliesPerTraveller }) =>
             ({ code, type, required, options: options ?? null, appliesPerTraveller })).sort((left, right) => left.code.localeCompare(right.code));
@@ -958,12 +1024,12 @@ export class BookingsService {
     return candidates[0] ?? null;
   }
 
-  private async applyAutoFailover(tx: Prisma.TransactionClient, booking: any, candidate: any, actor: AuthUser, reason: string, now: Date, failureType: 'VENDOR_REJECTED' | 'VENDOR_API_FAILURE' | 'ADMIN_REASSIGNMENT' = 'VENDOR_REJECTED') {
+  private async applyAutoFailover(tx: Prisma.TransactionClient, booking: any, candidate: any, actor: AuthUser | null, reason: string, now: Date, failureType: 'VENDOR_REJECTED' | 'VENDOR_API_FAILURE' | 'ADMIN_REASSIGNMENT' | 'VENDOR_CONFIRMATION_TIMEOUT' = 'VENDOR_REJECTED') {
     const { plan, session, eligibility, quote, policy } = candidate;
     const currentHold = await tx.inventoryHold.findFirst({ where: { bookingId: booking.id, status: 'ACTIVE' } }); if (!currentHold) throw new ConflictException('BOOKING_HOLD_MISSING');
     const lockMinutes = Number(booking.operationalSnapshot?.confirmationPolicySnapshot?.selectionRule?.lockMinutes) || 15;
     const decisionDeadline = now.getTime() + lockMinutes * 60_000;
-    const due = quote.bookingMode === BookingMode.INSTANT ? null : new Date(failureType === 'ADMIN_REASSIGNMENT'
+    const due = quote.bookingMode === BookingMode.INSTANT ? null : new Date(failureType === 'ADMIN_REASSIGNMENT' || failureType === 'VENDOR_CONFIRMATION_TIMEOUT'
       ? Math.min(decisionDeadline, new Date(session.startsAt).getTime()) : decisionDeadline);
     const originalAmount = Number(booking.amount); const nextAmount = Number(quote.finalAmount); const absorbed = Number.isFinite(originalAmount) && Number.isFinite(nextAmount) && nextAmount > originalAmount; const amount = absorbed ? booking.amount : (quote.finalAmount ?? booking.amount);
     const nextStatus = quote.bookingMode === BookingMode.INSTANT ? BookingStatus.CONFIRMED : quote.bookingMode === BookingMode.VENDOR_CONFIRMATION ? BookingStatus.PENDING_VENDOR_CONFIRMATION : BookingStatus.PENDING_MANUAL_REVIEW;
@@ -978,6 +1044,8 @@ export class BookingsService {
     if (booking.economicsSnapshot) await tx.bookingEconomicsSnapshot.update({ where: { bookingId: booking.id }, data: this.commercial.toBookingSnapshotData(quote) as any });
     if (booking.fulfilment) { await tx.bookingFulfilment.update({ where: { bookingId: booking.id }, data: { mode: plan.variant.product.currentRevision.fulfilmentPolicy?.mode, status: 'AWAITING_CONFIRMATION', generationStatus: 'NOT_REQUESTED', generationToken: null, generationClaimedAt: null, generationLeaseExpiresAt: null, lastGenerationError: null, version: { increment: 1 } } as any }); if (nextStatus === BookingStatus.CONFIRMED) await this.fulfilment?.confirmInTransaction(tx, updated, actor); } else if (this.fulfilment) await this.fulfilment.initializeInTransaction(tx, updated, { ...plan.variant.product.currentRevision.fulfilmentPolicy, howToRedeem: plan.variant.product.currentRevision.voucherInstructions ? [plan.variant.product.currentRevision.voucherInstructions] : plan.variant.product.currentRevision.howToRedeem }, actor);
     await this.addEvent(tx, updated, 'BOOKING_FAILOVER_SELECTED', booking.status, nextStatus, actor, reason, { fromVendorTenantId: booking.vendorTenantId, toVendorTenantId: updated.vendorTenantId, fromRatePlanId: booking.ratePlanId, toRatePlanId: updated.ratePlanId, absorbedPriceGap: absorbed, allocation: persistedSelectionRule?.allocation ?? 'WINNER_TAKES_ALL', failureType });
+    if (nextStatus === BookingStatus.CONFIRMED) await this.addFinancialEvent(tx, updated, actor, now);
+    else await this.scheduleVendorReminder(tx, updated, now, Boolean(booking.operationalSnapshot?.productSnapshot?.qaOnlyTestFixture));
     await this.audit.write(tx, { actor, tenantId: updated.vendorTenantId, action: failureType === 'ADMIN_REASSIGNMENT' ? 'BOOKING_ADMIN_REASSIGNED' : 'BOOKING_AUTO_FAILOVER_SELECTED', entityType: 'Booking', entityId: booking.id, reason, metadata: { fromVendorTenantId: booking.vendorTenantId, toVendorTenantId: updated.vendorTenantId, absorbedPriceGap: absorbed, failureType } }); await this.outbox.enqueue(tx, { tenantId: updated.vendorTenantId, eventType: nextStatus === BookingStatus.CONFIRMED ? 'BOOKING_CONFIRMED_AFTER_FAILOVER' : 'BOOKING_FAILOVER_PENDING_VENDOR', aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode, fromVendorTenantId: booking.vendorTenantId, toVendorTenantId: updated.vendorTenantId, reason, failureType } });
     return updated;
   }

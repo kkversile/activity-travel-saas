@@ -1,17 +1,19 @@
 import nodemailer from 'nodemailer';
 import { VendorNotificationWorker } from './vendor-notification.worker';
-import { notificationTemplateId, promotionModerationEvent } from '../common/notification-templates';
+import { notificationTemplateId, promotionModerationEvent, vendorConfirmationReminder } from '../common/notification-templates';
 
 jest.mock('nodemailer', () => ({ __esModule: true, default: { createTransport: jest.fn() } }));
 
 const leasedEvents = ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED',
-  'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED', promotionModerationEvent];
+  'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED', promotionModerationEvent, vendorConfirmationReminder];
 
 describe('VendorNotificationWorker', () => {
   const env = { ...process.env };
   const sendMail = jest.fn();
   const prisma: any = {
-    booking: { findUnique: jest.fn() },
+    booking: { findUnique: jest.fn(), findFirst: jest.fn() },
+    bookingEvent: { create: jest.fn() },
+    $transaction: jest.fn(),
     product: { findFirst: jest.fn() },
     productRevision: { findFirst: jest.fn() },
     promotion: { findFirst: jest.fn() },
@@ -31,6 +33,7 @@ describe('VendorNotificationWorker', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    prisma.$transaction.mockImplementation((queries: unknown[]) => Promise.all(queries));
     process.env.SMTP_HOST = 'smtp.test';
     process.env.SMTP_USER = 'sender@example.test';
     process.env.SMTP_PASSWORD = 'test-password';
@@ -104,6 +107,28 @@ describe('VendorNotificationWorker', () => {
     await worker.dispatch();
     expect(sendMail).not.toHaveBeenCalled();
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-1');
+  });
+
+  it('records a delivered deadline reminder once and drops reminders for bookings that have moved on', async () => {
+    const deadline = new Date(Date.now() + 60_000);
+    const reminder = { id: 'reminder', tenantId: 'vendor-1', eventType: vendorConfirmationReminder,
+      aggregateType: 'Booking', aggregateId: 'booking-1', payload: { deadline: deadline.toISOString() }, attemptCount: 1 };
+    outbox.claimPending.mockResolvedValue([reminder]);
+    prisma.booking.findFirst.mockResolvedValueOnce({ outletId: 'outlet-1', bookingCode: 'BK-42' }).mockResolvedValueOnce(null);
+    await worker.dispatch();
+    expect(prisma.booking.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      id: 'booking-1', vendorTenantId: 'vendor-1', status: 'PENDING_VENDOR_CONFIRMATION',
+      confirmationDueAt: deadline, product: { isTestData: false },
+    } }));
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'owner@example.test', subject: 'Booking confirmation reminder · BK-42',
+    }));
+    expect(prisma.bookingEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      bookingId: 'booking-1', eventType: 'VENDOR_CONFIRMATION_REMINDER_SENT',
+    }) });
+    await worker.dispatch();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(prisma.bookingEvent.create).toHaveBeenCalledTimes(1);
   });
 
   it('delivers the current promotion pause reason to vendor catalogue users and drops superseded notices', async () => {

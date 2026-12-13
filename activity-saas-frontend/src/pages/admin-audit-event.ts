@@ -34,6 +34,8 @@ const labels: Record<string, string> = {
   VENDOR_COMMERCIAL_CHANGE_APPROVED: 'Approved vendor commercial terms',
   BOOKING_VENDOR_CONFIRMED: 'Confirmed booking',
   BOOKING_VENDOR_REJECTED: 'Declined booking',
+  BOOKING_AUTO_FAILOVER_SELECTED: 'Reassigned booking automatically',
+  BOOKING_CONFIRMATION_EXPIRED: 'Expired booking confirmation',
   IMPERSONATION_STARTED: 'Logged in as partner',
   IMPERSONATION_ENDED: 'Ended partner session',
   SETTLEMENT_BATCH_CREATED: 'Prepared settlement batch',

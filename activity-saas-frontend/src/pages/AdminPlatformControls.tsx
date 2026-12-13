@@ -129,7 +129,9 @@ export default function AdminPlatformControls() {
           <Fact label="QC review">{data.sla.qcHours} business hours</Fact>
           <Fact label="Vendor KYC review">{data.sla.vendorKycHours} business hours</Fact>
           <Fact label="Support first response">{data.sla.supportFirstResponseHours} hours</Fact>
-          <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h default for the vendor editor</Fact>
+          <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h by default<small>
+            Reminder halfway through the window. If the deadline passes, Voya reassigns to an eligible backup with the same booked terms or releases the hold.
+          </small></Fact>
           <Fact label="Expiry of required vendor documents">Affected products pause automatically</Fact>
         </dl>
         <button type="button" className="btn small" disabled={busy} onClick={() => begin('sla')}>Edit review SLAs</button>
