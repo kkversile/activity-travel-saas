@@ -51,8 +51,9 @@ function CommissionBoostReview({ row }: { row: Approval }) {
       <div><dt>Activity dates</dt><dd>{formatBoostDate(boost.from)}{boost.to ? ' – ' + formatBoostDate(boost.to) : ' onward'}
         <small>{boost.weekdays.length ? boost.weekdays.map(day => boostDays[day] ?? day).join(', ') : 'All days'}</small></dd></div>
       <div><dt>Status</dt><dd>{boost.status}</dd></div>
+      <div><dt>Effect</dt><dd>Eligible offers can rank higher in search and agent listings on matching dates.</dd></div>
       <div><dt>Supply manager</dt><dd>{boost.recipient?.fullName ?? 'No active Supply manager assigned'}
-        {row.assigneeName && <small>Work queue assignee · {row.assigneeName}</small>}</dd></div>
+        {row.assigneeName && row.assigneeId !== boost.recipient?.id && <small>Work queue assignee · {row.assigneeName}</small>}</dd></div>
     </dl>}
     {row.handoffSent && <p role="status" className="alert success">Flagged to {boost?.recipient?.fullName}.</p>}
   </>;
@@ -108,7 +109,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [decisionRow, setDecisionRow] = useState<Approval>();
   const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const [refundReviewId, setRefundReviewId] = useState<string>();
-  const creditDrawer = useRef<HTMLDialogElement>(null);
+  const reviewDrawer = useRef<HTMLDialogElement>(null);
   const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
   const [reviewReason, setReviewReason] = useState('');
   const [loading, setLoading] = useState(true);
@@ -132,6 +133,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
   }, []);
   const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
+  const drawerId = agentReviewId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
   useEffect(() => {
     setAgentReview(undefined);
     if (!agentReviewId) return;
@@ -142,10 +144,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     return () => { active = false; };
   }, [agentReviewId]);
   useEffect(() => {
-    const dialog = creditDrawer.current;
-    if (agentReviewId && dialog && !dialog.open) dialog.showModal();
+    const dialog = reviewDrawer.current;
+    if (drawerId && dialog && !dialog.open) dialog.showModal();
     return () => { if (dialog?.open) dialog.close(); };
-  }, [agentReviewId]);
+  }, [drawerId]);
   const commercialReview = agentReviewId && agentReview?.id === agentReviewId ? agentReview : undefined;
   const types = Array.from(new Set([...rows.map(queueTab), ...(type ? [type] : [])]));
   function matchesQueue(row: Approval) {
@@ -465,8 +467,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       }} />}
     {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} code={qc.publicCode} ageMinutes={qc.ageMinutes} onClose={() => setQc(undefined)}
       onDecided={message => { setQc(undefined); setQueueNotice(message); void load(); }} />}
-    {decisionRow && (agentReviewId
-      ? <dialog ref={creditDrawer} className="queue-credit-drawer" aria-label={decisionRow.title}
+    {decisionRow && (drawerId
+      ? <dialog ref={reviewDrawer} className="queue-credit-drawer" aria-label={decisionRow.title}
         onCancel={event => { event.preventDefault(); if (!busyId) setDecisionRow(undefined); }}
         onClick={event => {
           if (!busyId && event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) {
