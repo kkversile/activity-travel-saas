@@ -97,6 +97,17 @@ export class PayoutWeekSelectionDto {
   @IsArray() @ArrayNotEmpty() @ArrayUnique() @IsUUID('4', { each: true }) approvalIds!: string[];
 }
 
+export class PrepareWeeklyPayoutDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) weekStart!: string;
+  @IsDateString() through!: string;
+  @IsUUID('4') vendorTenantId!: string;
+  @IsUUID('4') outletId!: string;
+  @Matches(/^[A-Z]{3}$/) currency!: string;
+  @Matches(/^[a-f0-9]{64}$/) previewFingerprint!: string;
+  @Matches(/^[a-f0-9]{64}$/) reviewFingerprint!: string;
+  @IsUUID('4') requestId!: string;
+}
+
 export class ReleasePayoutDto extends RequestPayoutAuthorizationDto {
   @IsString()
   @MinLength(1)

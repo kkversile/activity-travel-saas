@@ -21,6 +21,37 @@ function mockFinanceApi() {
 }
 
 describe('Finance configuration role controls', () => {
+  it('lets Finance prepare a due payout from Payout batch for an independent checker', async () => {
+    const through = '2031-03-11T10:00:00Z';
+    const payable = {
+      vendorTenantId: 'vendor-1', outletId: 'outlet-1', currency: 'INR', vendor: 'Coastal Adventures',
+      outlet: 'Main', amount: '150', eligibleLines: 2, blockedEvents: 1, bank: '••••1234',
+      previewFingerprint: 'preview', reviewFingerprint: 'review', exclusion: null,
+    };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/payout-weeks/preparation') return { weekStart: '2031-03-10', through, rows: [
+        payable, { ...payable, vendor: 'River Trails', outletId: 'outlet-2',
+          reviewFingerprint: null, exclusion: 'PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED' },
+      ] } as never;
+      if (path === '/admin/payout-weeks/prepare') return { payoutId: 'payout-1', payoutCode: 'PO-TEST-1', approvalId: 'approval-1' } as never;
+      return [] as never;
+    });
+    render(<AdminSettlements financeStaff />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare weekly payouts' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Prepare weekly payouts' }));
+    expect(await drawer.findByText('Bank account needs verification.')).toBeVisible();
+    const submit = drawer.getByRole('button', { name: /Send for second approval/ });
+    expect(submit).toBeDisabled();
+    fireEvent.click(drawer.getByRole('checkbox', { name: 'Select Coastal Adventures, Main, INR' }));
+    fireEvent.click(submit);
+    expect(await drawer.findByText('PO-TEST-1')).toBeVisible();
+    const expected = request.mock.calls.find(([path]) => path === '/admin/payout-weeks/prepare');
+    expect(JSON.parse(String(expected?.[1]?.body))).toEqual({
+      weekStart: '2031-03-10', through, vendorTenantId: 'vendor-1', outletId: 'outlet-1', currency: 'INR',
+      previewFingerprint: 'preview', reviewFingerprint: 'review', requestId: expect.any(String),
+    });
+  });
+
   it('keeps configuration read-only for a normal Admin', async () => {
     mockFinanceApi();
     render(<AdminSettlements canConfigure={false} />);

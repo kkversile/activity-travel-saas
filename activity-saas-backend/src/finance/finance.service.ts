@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -27,6 +28,7 @@ import {
 import { AuditService } from "../audit/audit.service";
 import { AuthUser } from "../common/auth.types";
 import { requireTenant } from "../common/tenant";
+import { hasPermission } from "../common/permissions";
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, isoWeekInfo, publicIdentifier, publicIdentifierMap, vendorPayoutPublicCode } from "../common/public-identifiers";
 import { OutboxService } from "../outbox/outbox.service";
 import { PrismaService } from "../prisma/prisma.service";
@@ -36,6 +38,7 @@ import {
   FailPayoutDto,
   FinanceConfigurationDto,
   PayoutWeekSelectionDto,
+  PrepareWeeklyPayoutDto,
   ReconcilePayoutDto,
   ReleasePayoutDto,
   RequestPayoutAuthorizationDto,
@@ -47,6 +50,12 @@ import {
 } from "./finance.dto";
 
 type PayoutRow = Prisma.PayoutGetPayload<object>;
+type CreatedSettlement = Prisma.SettlementBatchGetPayload<{ include: { lines: true; payout: true; financialEvents: true } }>;
+type WeeklyPayoutReceipt = { payoutId: string; payoutCode: string; approvalId: string };
+const weeklyPreparationAction = 'PAYOUT_WEEK_ROW_PREPARED';
+const verifiedBank = { id: true, accountNumberMasked: true, bankName: true, ifsc: true,
+  accountHolder: true, currency: true, verificationStatus: true, active: true, updatedAt: true } as const;
+type WeeklyBank = Prisma.VendorBankAccountGetPayload<{ select: typeof verifiedBank }>;
 
 const settlementTypes = [
   FinancialEventType.BOOKING_CONFIRMED,
@@ -57,6 +66,19 @@ function indianFinancialYear(date: Date) {
   const indiaTime = new Date(date.getTime() + 330 * 60 * 1000);
   const startYear = indiaTime.getUTCMonth() >= 3 ? indiaTime.getUTCFullYear() : indiaTime.getUTCFullYear() - 1;
   return `${String(startYear).slice(-2)}${String(startYear + 1).slice(-2)}`;
+}
+
+function weeklyDueDate(start: Date, weekday: number | null | undefined) {
+  if (weekday == null || !Number.isInteger(weekday) || weekday < 0 || weekday > 6) return null;
+  const due = new Date(start);
+  due.setUTCDate(due.getUTCDate() + (weekday + 6) % 7);
+  return due;
+}
+
+function bankPreparationReason(outlet: { status: string; bankAccount: WeeklyBank | null }, currency: string) {
+  if (outlet.status !== 'ACTIVE') return 'PAYOUT_OUTLET_INACTIVE';
+  if (!outlet.bankAccount?.active || outlet.bankAccount.verificationStatus !== 'VERIFIED') return 'PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED';
+  return outlet.bankAccount.currency === currency ? null : 'PAYOUT_BANK_CURRENCY_MISMATCH';
 }
 
 @Injectable()
@@ -283,7 +305,7 @@ export class FinanceService {
         },
         settlementAllocations: true,
       },
-      orderBy: { occurredAt: "asc" },
+      orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
     });
     const holds: any[] = await client.settlementHold.findMany({
       where: { vendorTenantId, status: SettlementHoldStatus.ACTIVE },
@@ -468,7 +490,129 @@ export class FinanceService {
     };
   }
 
-  async createBatch(user: AuthUser, dto: SettlementBatchDto) {
+  async previewWeeklyPayouts(user: AuthUser) {
+    this.assertCanPrepareWeeklyPayouts(user);
+    const now = new Date();
+    const week = isoWeekInfo(now);
+    const weekStart = week.start.toISOString().slice(0, 10);
+    const through = now.toISOString();
+    const weeklyPolicy = { cycleMode: 'WEEKLY', active: true, reviewRequired: false } as const;
+    const [config, aggregates, outlets, payouts] = await Promise.all([
+      this.prisma.financeConfiguration.findUnique({ where: { id: 'default' } }),
+      this.prisma.financialEvent.groupBy({
+        by: ['vendorTenantId', 'outletId', 'currency'],
+        where: {
+          type: { in: settlementTypes }, status: 'POSTED', occurredAt: { lte: now },
+          vendorTenant: { kind: 'VENDOR', settlementPolicies: { some: weeklyPolicy } },
+          settlementAllocations: { none: { status: { in: ['ALLOCATED', 'SETTLED'] } } },
+          OR: [{ outletId: { not: null } }, { outletId: null, bookingId: null, type: 'VENDOR_ADJUSTMENT' }],
+        },
+        orderBy: [{ vendorTenantId: 'asc' }, { outletId: 'asc' }, { currency: 'asc' }],
+      }),
+      this.prisma.vendorOutlet.findMany({
+        where: { tenant: { kind: 'VENDOR', settlementPolicies: { some: weeklyPolicy } } },
+        select: {
+          id: true, tenantId: true, isDefault: true, name: true, status: true, bankAccount: { select: verifiedBank },
+          tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } },
+            settlementPolicies: { where: weeklyPolicy, select: { weeklyDay: true } } } },
+        },
+        orderBy: { id: 'asc' },
+      }),
+      this.prisma.payout.findMany({
+        where: { recordType: 'CANONICAL', createdAt: { gte: week.start, lt: week.end } },
+        select: { outletId: true },
+      }),
+    ]);
+    const byOutlet = new Map(outlets.map(outlet => [outlet.id, outlet]));
+    const defaultOutlet = new Map(outlets.filter(outlet => outlet.isDefault).map(outlet => [outlet.tenantId, outlet]));
+    const withPayout = new Set(payouts.map(payout => payout.outletId));
+    const seen = new Set<string>();
+    const rows = [];
+    for (const group of aggregates) {
+      const outlet = group.outletId ? byOutlet.get(group.outletId) : defaultOutlet.get(group.vendorTenantId);
+      if (!outlet) continue;
+      const key = `${outlet.id}:${group.currency}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const due = weeklyDueDate(week.start, outlet.tenant.settlementPolicies[0]?.weeklyDay);
+      const preview = await this.buildPreview(this.prisma, user, {
+        outletId: outlet.id, vendorTenantId: outlet.tenantId, currency: group.currency, periodTo: through,
+      });
+      const amount = this.decimal(preview.totals.netPayable);
+      const exclusion = !due ? 'SETTLEMENT_POLICY_INVALID'
+        : due > now ? 'PAYOUT_WEEK_NOT_DUE'
+        : withPayout.has(outlet.id) ? 'WEEKLY_VENDOR_PAYOUT_ALREADY_EXISTS'
+        : config?.paymentCollectionMode !== 'VOYA_COLLECTS' ? 'PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS'
+        : bankPreparationReason(outlet, group.currency) || (!amount.gt(0) ? 'PAYOUT_WEEK_NO_PAYABLE_BALANCE' : null);
+      rows.push({
+        vendorTenantId: outlet.tenantId, outletId: outlet.id, currency: group.currency,
+        vendor: outlet.tenant.vendorProfile?.legalBusinessName || outlet.tenant.name, outlet: outlet.name,
+        dueDate: due?.toISOString().slice(0, 10) ?? null, bank: outlet.bankAccount?.accountNumberMasked ?? null,
+        amount: amount.toString(), eligibleLines: preview.eligibleLines.length, blockedEvents: preview.blocked.length,
+        previewFingerprint: preview.previewFingerprint, exclusion,
+        reviewFingerprint: exclusion ? null : this.weeklyReviewFingerprint(weekStart, through,
+          preview.previewFingerprint, outlet.bankAccount, config?.version),
+      });
+    }
+    rows.sort((a, b) => a.vendor.localeCompare(b.vendor) || a.outlet.localeCompare(b.outlet) || a.currency.localeCompare(b.currency));
+    return { weekStart, through, rows };
+  }
+
+  async prepareWeeklyPayout(user: AuthUser, selection: PrepareWeeklyPayoutDto): Promise<WeeklyPayoutReceipt> {
+    this.assertCanPrepareWeeklyPayouts(user);
+    const prior = await this.weeklyPayoutReceipt(this.prisma, user, selection);
+    if (prior) return prior;
+    const now = new Date();
+    const week = isoWeekInfo(now);
+    const through = new Date(selection.through);
+    if (week.start.toISOString().slice(0, 10) !== selection.weekStart || !(through >= week.start && through <= now))
+      throw new ConflictException('PAYOUT_WEEK_PREPARATION_STALE');
+    try {
+      return await this.createSettlementBatch(user, {
+        vendorTenantId: selection.vendorTenantId, outletId: selection.outletId, currency: selection.currency,
+        periodTo: selection.through, expectedPreviewFingerprint: selection.previewFingerprint,
+      }, selection);
+    } catch (error) {
+      const replay = await this.weeklyPayoutReceipt(this.prisma, user, selection);
+      if (replay) return replay;
+      throw error;
+    }
+  }
+
+  private assertCanPrepareWeeklyPayouts(user: AuthUser) {
+    if (!hasPermission(user, 'settlement.manage') || !hasPermission(user, 'payout.release.request'))
+      throw new ForbiddenException('You do not have permission to prepare payouts');
+  }
+
+  private weeklyReviewFingerprint(weekStart: string, through: string, previewFingerprint: string,
+    bank: WeeklyBank | null, configurationVersion?: number) {
+    return this.fingerprint([weekStart, through, previewFingerprint, bank?.id, bank?.updatedAt, configurationVersion]);
+  }
+
+  private weeklySelectionHash(selection: PrepareWeeklyPayoutDto) {
+    return this.fingerprint([selection.weekStart, selection.through, selection.vendorTenantId, selection.outletId,
+      selection.currency, selection.previewFingerprint, selection.reviewFingerprint]);
+  }
+
+  private async weeklyPayoutReceipt(client: Prisma.TransactionClient, user: AuthUser, selection: PrepareWeeklyPayoutDto) {
+    const event = await client.auditLog.findFirst({
+      where: { actorId: user.sub, action: weeklyPreparationAction, entityId: selection.requestId },
+      select: { metadata: true },
+    });
+    if (!event) return null;
+    const saved = event.metadata as (WeeklyPayoutReceipt & { selectionHash: string }) | null;
+    if (!saved || saved.selectionHash !== this.weeklySelectionHash(selection))
+      throw new ConflictException('PAYOUT_WEEK_PREPARATION_ALREADY_USED');
+    return { payoutId: saved.payoutId, payoutCode: saved.payoutCode, approvalId: saved.approvalId };
+  }
+
+  createBatch(user: AuthUser, dto: SettlementBatchDto) {
+    return this.createSettlementBatch(user, dto);
+  }
+
+  private createSettlementBatch(user: AuthUser, dto: SettlementBatchDto): Promise<CreatedSettlement | null>;
+  private createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly: PrepareWeeklyPayoutDto): Promise<WeeklyPayoutReceipt>;
+  private async createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly?: PrepareWeeklyPayoutDto) {
     if (!dto.expectedPreviewFingerprint)
       throw new ConflictException("SETTLEMENT_PREVIEW_FINGERPRINT_REQUIRED");
     const currency = this.requireCurrency(dto.currency);
@@ -492,6 +636,12 @@ export class FinanceService {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
+          if (weekly) {
+            const requestKey = 'weekly-payout:' + user.sub + ':' + weekly.requestId;
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestKey}, 0))::text`;
+            const prior = await this.weeklyPayoutReceipt(tx, user, weekly);
+            if (prior) return prior;
+          }
           await tx.$queryRawUnsafe(
             `SELECT "id" FROM "FinancialEvent" WHERE "id" = ANY($1::text[]) FOR UPDATE`,
             selected,
@@ -511,7 +661,10 @@ export class FinanceService {
           await tx.$queryRawUnsafe(
             `SELECT "id" FROM "FinanceConfiguration" WHERE "id" = 'default' FOR UPDATE`,
           );
-          const settlementOutlet: any = initial.outletId ? await tx.vendorOutlet.findFirst({ where: { id: initial.outletId, tenantId: vendorTenantId }, include: { bankAccount: { select: { id: true, accountNumberMasked: true, bankName: true, ifsc: true, accountHolder: true, currency: true, verificationStatus: true, active: true } } } }) : null;
+          if (weekly && dto.outletId) await tx.$queryRaw`SELECT "id" FROM "VendorOutlet" WHERE "id" = ${dto.outletId} FOR UPDATE`;
+          const settlementOutlet = initial.outletId ? await tx.vendorOutlet.findFirst({
+            where: { id: initial.outletId, tenantId: vendorTenantId }, include: { bankAccount: { select: verifiedBank } },
+          }) : null;
           const vendorPublicCode = await publicIdentifier(tx, PublicEntity.VENDOR, vendorTenantId);
           const payoutPublicCode = vendorPublicCode
             ? vendorPayoutPublicCode(vendorPublicCode, payoutCreatedAt, settlementOutlet?.outletCode)
@@ -541,12 +694,28 @@ export class FinanceService {
           const policy = await tx.vendorSettlementPolicy.findUnique({
             where: { vendorTenantId },
           });
+          if (weekly) {
+            const due = weeklyDueDate(payoutWeek.start, policy?.weeklyDay);
+            const timestamp = new Date();
+            if (!due || due > timestamp || isoWeekInfo(timestamp).start.toISOString().slice(0, 10) !== weekly.weekStart
+              || policy?.cycleMode !== 'WEEKLY' || !policy.active || policy.reviewRequired)
+              throw new ConflictException('PAYOUT_WEEK_PREPARATION_STALE');
+            if (!settlementOutlet) throw new ConflictException('PAYOUT_OUTLET_INACTIVE');
+            const bankReason = bankPreparationReason(settlementOutlet, currency);
+            if (bankReason) throw new ConflictException(bankReason);
+            if (config.paymentCollectionMode !== 'VOYA_COLLECTS') throw new ConflictException('PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS');
+            if (!net.gt(0)) throw new ConflictException('PAYOUT_WEEK_NO_PAYABLE_BALANCE');
+            if (this.weeklyReviewFingerprint(weekly.weekStart, weekly.through, authoritative.previewFingerprint,
+              settlementOutlet.bankAccount, config.version) !== weekly.reviewFingerprint)
+              throw new ConflictException('PAYOUT_WEEK_PREPARATION_STALE');
+          }
           const status = net.eq(0)
             ? SettlementBatchStatus.CLOSED_NO_PAYOUT
             : config.paymentCollectionMode ===
                 PaymentCollectionMode.VOYA_COLLECTS && (!initial.outletId || (settlementOutlet?.bankAccount?.active && settlementOutlet.bankAccount.verificationStatus === 'VERIFIED' && settlementOutlet.bankAccount.currency === currency))
               ? SettlementBatchStatus.READY_FOR_PAYOUT
               : SettlementBatchStatus.PAYOUT_BLOCKED;
+          let receipt: WeeklyPayoutReceipt | undefined;
           if (status === SettlementBatchStatus.READY_FOR_PAYOUT) {
             await this.assertNoWeeklyVendorPayout(tx, vendorTenantId, payoutWeek, initial.outletId ?? null);
           }
@@ -651,6 +820,15 @@ export class FinanceService {
               },
             });
             await ensurePublicIdentifier(tx, PublicEntity.PAYOUT, payout.id, payoutPublicCode);
+            if (weekly) {
+              const approval = await this.requestReleaseLocked(tx, user, payout, 'Prepared from the weekly payout batch');
+              receipt = { payoutId: payout.id, payoutCode: payoutPublicCode, approvalId: approval.id };
+              await this.audit.write(tx, {
+                actor: user, tenantId: vendorTenantId, action: weeklyPreparationAction,
+                entityType: 'PayoutWeek', entityId: weekly.requestId,
+                metadata: { ...receipt, weekStart: weekly.weekStart, selectionHash: this.weeklySelectionHash(weekly) },
+              });
+            }
           }
           await this.audit.write(tx, {
             actor: user,
@@ -671,7 +849,7 @@ export class FinanceService {
               status,
             },
           });
-          return tx.settlementBatch.findUnique({
+          return receipt ?? tx.settlementBatch.findUnique({
             where: { id: batch.id },
             include: { lines: true, payout: true, financialEvents: true },
           });
@@ -1083,27 +1261,28 @@ export class FinanceService {
   }
 
   async requestRelease(user: AuthUser, id: string, dto: RequestPayoutAuthorizationDto) {
-    const note = dto.note?.trim() || null;
-    return this.payoutTransition(user, id, async (tx, payout) => {
-      const amounts = await this.authorizedPayoutAmounts(tx, payout);
-      const current = await tx.payoutReleaseApprovalRequest.findFirst({
-        where: { payoutId: id, OR: [
-          { status: PayoutReleaseApprovalStatus.PENDING },
-          { status: PayoutReleaseApprovalStatus.APPROVED, externalReference: null },
-        ] },
-      });
-      if (current) throw new ConflictException("PAYOUT_RELEASE_APPROVAL_ALREADY_PENDING");
-      const authorization = this.payoutAuthorization(payout, amounts);
-      const request = await tx.payoutReleaseApprovalRequest.create({
-        data: { payoutId: id, requestedAmount: amounts.amount, authorization, note, requestedById: user.sub },
-      });
-      await this.audit.write(tx, {
-        actor: user, tenantId: payout.tenantId, action: "PAYOUT_HANDOFF_REQUESTED",
-        entityType: "PayoutReleaseApprovalRequest", entityId: request.id,
-        metadata: { payoutId: id, requestedAmount: amounts.amount.toString(), heldAmount: amounts.heldAmount.toString(), note },
-      });
-      return request;
+    return this.payoutTransition(user, id, (tx, payout) => this.requestReleaseLocked(tx, user, payout, dto.note?.trim() || null));
+  }
+
+  private async requestReleaseLocked(tx: Prisma.TransactionClient, user: AuthUser, payout: PayoutRow, note: string | null) {
+    const amounts = await this.authorizedPayoutAmounts(tx, payout);
+    const current = await tx.payoutReleaseApprovalRequest.findFirst({
+      where: { payoutId: payout.id, OR: [
+        { status: PayoutReleaseApprovalStatus.PENDING },
+        { status: PayoutReleaseApprovalStatus.APPROVED, externalReference: null },
+      ] },
     });
+    if (current) throw new ConflictException("PAYOUT_RELEASE_APPROVAL_ALREADY_PENDING");
+    const authorization = this.payoutAuthorization(payout, amounts);
+    const request = await tx.payoutReleaseApprovalRequest.create({
+      data: { payoutId: payout.id, requestedAmount: amounts.amount, authorization, note, requestedById: user.sub },
+    });
+    await this.audit.write(tx, {
+      actor: user, tenantId: payout.tenantId, action: "PAYOUT_HANDOFF_REQUESTED",
+      entityType: "PayoutReleaseApprovalRequest", entityId: request.id,
+      metadata: { payoutId: payout.id, requestedAmount: amounts.amount.toString(), heldAmount: amounts.heldAmount.toString(), note },
+    });
+    return request;
   }
 
   private async authorizedPayoutAmounts(tx: Prisma.TransactionClient, payout: Prisma.PayoutGetPayload<object>) {

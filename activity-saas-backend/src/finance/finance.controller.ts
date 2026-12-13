@@ -7,7 +7,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
 import { PermissionsGuard } from '../common/permissions.guard';
 import { AuthUser } from '../common/auth.types';
-import { CancellationResolutionDto, CreateCommissionInvoiceDto, FailPayoutDto, FinanceConfigurationDto, PayoutWeekSelectionDto, ReconcilePayoutDto, RejectPayoutReleaseDto, ReleasePayoutDto, RequestPayoutAuthorizationDto, SettlementBatchDto, SettlementHoldDto, SettlementHoldReleaseDto, SettlementPreviewDto, VendorAdjustmentDto, VendorSettlementPolicyDto } from './finance.dto';
+import { CancellationResolutionDto, CreateCommissionInvoiceDto, FailPayoutDto, FinanceConfigurationDto, PayoutWeekSelectionDto, PrepareWeeklyPayoutDto, ReconcilePayoutDto, RejectPayoutReleaseDto, ReleasePayoutDto, RequestPayoutAuthorizationDto, SettlementBatchDto, SettlementHoldDto, SettlementHoldReleaseDto, SettlementPreviewDto, VendorAdjustmentDto, VendorSettlementPolicyDto } from './finance.dto';
 import { FinanceService } from './finance.service';
 
 @Controller()
@@ -38,6 +38,11 @@ export class FinanceController {
   @Get('admin/payouts') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.view') adminPayouts(@CurrentUser() u: AuthUser, @Query('vendorTenantId') v?: string) { return this.finance.payouts(v, u.sub, u.role === UserRole.SUPER_ADMIN); }
   @Post('admin/payouts/:id/request-authorization') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request')
   requestAuthorization(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() d: RequestPayoutAuthorizationDto) { return this.finance.requestRelease(u, id, d); }
+  @Get('admin/payout-weeks/preparation') @Header('Cache-Control', 'no-store') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions('settlement.manage', 'payout.release.request')
+  previewWeeklyPayouts(@CurrentUser() user: AuthUser) { return this.finance.previewWeeklyPayouts(user); }
+  @Post('admin/payout-weeks/prepare') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.manage', 'payout.release.request')
+  prepareWeeklyPayout(@CurrentUser() user: AuthUser, @Body() dto: PrepareWeeklyPayoutDto) { return this.finance.prepareWeeklyPayout(user, dto); }
   @Post('admin/payout-weeks/approve') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.approve')
   approvePayoutWeek(@CurrentUser() user: AuthUser, @Body() selection: PayoutWeekSelectionDto) { return this.finance.approvePayoutWeek(user, selection); }
   @Post('admin/payout-weeks/prepare-bank-handoff') @Header('Cache-Control', 'no-store') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request')
