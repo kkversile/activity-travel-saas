@@ -6,6 +6,25 @@
   padding: 0 20px 20px;
 }
 
+/* Keep all submission blockers accessible without covering the form on small screens. */
+.voya-experience-ux .experience-step-footer:has(.review-submit-hint) { flex-wrap: wrap; }
+.voya-experience-ux .review-submit-hint {
+  box-sizing: border-box;
+  flex: 1 0 100%;
+  min-width: 0;
+  max-height: min(24vh, 10rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: .6rem .8rem;
+  background: color-mix(in srgb, var(--voya-warning, #d99019) 12%, var(--voya-surface));
+  border-inline-start: 3px solid var(--voya-warning, #d99019);
+  border-radius: 6px;
+  color: var(--voya-surface-text, var(--voya-text));
+  font-size: .9rem;
+  line-height: 1.45;
+}
+.voya-experience-ux .review-submit-hint ul { margin: .25rem 0 0; padding-inline-start: 1.25rem; }
+
 /* Each vendor rate plan is one card, with the same width as Details. */
 .vendor-editor-v2 .plan-list, .vendor-editor-v2 .plan-card,
 .vendor-editor-v2 .plan-section, .vendor-editor-v2 .plan-inset {
