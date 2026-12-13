@@ -75,7 +75,9 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
     <button type="button" aria-label="Alerts" aria-expanded={panel === 'alerts'} onClick={() => panel === 'alerts' ? close() : void load('alerts')}>🔔</button>
     <button type="button" className="admin-profile-toggle" aria-label="Account menu" aria-expanded={panel === 'profile'} onClick={() => { const open = panel !== 'profile'; close(); if (open) setPanel('profile'); }}>{name} ▾</button>
     {panel && <section className="admin-bar-popover" aria-label={panel === 'profile' ? 'Account' : panel === 'alerts' ? 'Alerts' : 'Search results'} aria-live="polite">
-      {panel === 'profile' ? <><strong>{name}</strong><span>{role}</span><button type="button" onClick={logout}>Sign out</button></> :
+      {panel === 'profile' ? <><strong>{name}</strong><span>{role}</span>
+        {canOpen('developer') && <button type="button" onClick={() => { close(); navigate('developer'); }}>Developer notes</button>}
+        <button type="button" onClick={logout}>Sign out</button></> :
         busy ? <span>Loading…</span> : error ? <span role="alert">{error}</span> :
         panel === 'alerts' ? <><strong>Alerts</strong>{alerts.length ? alerts.map(alert => <span key={alert.id}>{alert.title}</span>) : <span>No escalation alerts.</span>}</> :
         rows.length ? rows.map(row => <button key={row.entityType + row.id} onClick={() => { close(); navigate(row.page, { q: row.publicCode }); }}>{row.title} · {row.publicCode}<small>{row.detail}</small></button>) : <span>No matching records.</span>}
