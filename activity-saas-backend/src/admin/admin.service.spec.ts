@@ -30,6 +30,10 @@ describe('AdminService governance', () => {
     const service = new AdminService(prisma, {} as any, {} as any);
 
     await expect(service.createAdmin(normalAdmin, { fullName: 'Other Admin', email: 'other@voya.test', password: 'ChangeMe@123' })).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.staffDirectory(normalAdmin)).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.inviteStaff(normalAdmin, { fullName: 'Other Admin', email: 'other@voya.test', password: 'ChangeMe@123', staffRole: 'SUPPLY' })).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.assignStaffRole(normalAdmin, 'admin-2', 'FINANCE', null)).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.reissueStaffSetup(normalAdmin, 'admin-2')).rejects.toThrow('Only a Super Admin can manage platform accounts');
     await expect(service.setAdminStatus(normalAdmin, 'admin-2', false)).rejects.toThrow('Only a Super Admin can manage platform accounts');
     await expect(service.resetAdminPassword(normalAdmin, 'admin-2', 'ChangeMe@123')).rejects.toThrow('Only a Super Admin can manage platform accounts');
     await expect(service.resetManagedUserPassword(normalAdmin, 'vendor-user', 'ChangeMe@123')).rejects.toThrow('Only a Super Admin can manage platform accounts');

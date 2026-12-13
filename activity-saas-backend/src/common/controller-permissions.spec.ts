@@ -48,6 +48,12 @@ describe('sensitive controller permission metadata', () => {
     expect(Reflect.getMetadata(ROLES_KEY, AdminController.prototype.createAdmin)).toEqual(['SUPER_ADMIN']);
   });
 
+  it('reserves the staff directory and onboarding actions for Super Admin', () => {
+    for (const action of ['staffDirectory', 'inviteStaff', 'assignStaffRole', 'reissueStaffSetup'] as const) {
+      expect(Reflect.getMetadata(ROLES_KEY, AdminController.prototype[action])).toEqual(['SUPER_ADMIN']);
+    }
+  });
+
   it('allows admins to read shared catalogue taxonomy and itinerary details', () => {
     expect(Reflect.getMetadata(ROLES_KEY, VendorToolsController.prototype.listActivityCategories)).toEqual(['VENDOR', 'ADMIN', 'SUPER_ADMIN']);
     expect(Reflect.getMetadata(ROLES_KEY, CatalogueController.prototype.adminItinerary)).toEqual(['SUPER_ADMIN', 'ADMIN']);
