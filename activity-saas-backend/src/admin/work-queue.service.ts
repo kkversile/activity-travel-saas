@@ -12,13 +12,16 @@ import { CommercialService } from '../commercial/commercial.service';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
 import { canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
+import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
+import { hasPermission } from '../common/permissions';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
 };
 const routed = (type: string): type is RoutedApprovalType => routedApprovalTypes.some(key => key === type);
 
-const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', ...routedApprovalTypes] as const;
+const statementDifferenceType = 'FINANCE_STATEMENT_DIFFERENCE';
+const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, ...routedApprovalTypes] as const;
 const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
@@ -52,6 +55,7 @@ export class StaffRoleDto {
 }
 
 function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
+  if (type === statementDifferenceType) return hasPermission(actor, 'reconciliation.view');
   if (routed(type)) return canReviewApproval(actor, type) || actor.role === 'ADMIN' && proposer[type].includes(actor.staffRole || '');
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
@@ -64,7 +68,7 @@ export class WorkQueueService {
 
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
+    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
     const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
       select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
@@ -81,7 +85,14 @@ export class WorkQueueService {
       ownerName: event.tenant?.vendorProfile?.legalBusinessName || event.tenant?.name, updatedAt: event.createdAt,
       status: 'PENDING', publicCode: null, requestReason: event.reason }));
     const routedItems = await this.routedItems(user, type, forEscalation);
-    const items = [...ordinary, ...routedItems, ...requests, ...boosts.map(row => ({
+    const statements = (!type || type === statementDifferenceType) && allowed(user, statementDifferenceType)
+      ? await latestStatementExceptions(this.db, forEscalation ? undefined : 100) : [];
+    const items = [...ordinary, ...routedItems, ...requests, ...statements.map(row => ({
+      id: row.source + ':' + row.period, type: statementDifferenceType,
+      title: `${financeStatementTitles[row.source]} · ${row.period}`,
+      ownerName: 'Finance', status: 'PENDING', updatedAt: row.createdAt, publicCode: null,
+      details: { Month: row.period, Source: row.source, Differences: String(row.differenceCount) },
+    })), ...boosts.map(row => ({
       id: row.id, type: 'COMMISSION_BOOST', title: row.ratePlan.variant.name, ownerName: row.ratePlan.variant.product.tenant.name,
       updatedAt: row.updatedAt, status: 'FYI', publicCode: null, proposedConfiguration: (row.sourcePayload as any)?.commissionBoost,
     }))];

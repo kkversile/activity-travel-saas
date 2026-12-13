@@ -3538,6 +3538,29 @@ model SettlementLine {
   @@index([bookingId])
 }
 
+enum FinanceStatementSource {
+  GATEWAY
+  MMT
+  WALLET
+}
+
+model FinanceStatementComparison {
+  id           String                 @id @default(uuid())
+  requestId    String                 @unique
+  source       FinanceStatementSource
+  period       String
+  statementHash String
+  statementRows Int
+  voyaRows     Int
+  matchedRows  Int
+  differenceCount Int
+  differences  Json
+  createdById  String
+  createdAt    DateTime               @default(now())
+
+  @@index([period, source, createdAt, id])
+}
+
 model SettlementEventAllocation {
   id               String                     @id @default(uuid())
   batchId          String

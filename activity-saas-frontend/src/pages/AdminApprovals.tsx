@@ -16,10 +16,11 @@ const queueLabels: Record<string, string> = {
   AGENT_COMMERCIAL: 'Agent commercial terms', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
   REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
   COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',
+  FINANCE_STATEMENT_DIFFERENCE: 'Finance reconciliation',
   ...Object.fromEntries(additionalTypes),
 };
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
 
 export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: { hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean; onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements') => void }) {
   const [rows, setRows] = useState<Approval[]>([]);
@@ -144,6 +145,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (row.type === 'VENDOR') { void reviewVendor(row); return; }
     if (row.type === 'PRODUCT') { setQc(row); return; }
     if (row.type === 'REFUND' || row.type === 'PAYOUT') { onNavigate(row.type === 'REFUND' ? 'refunds' : 'settlements'); return; }
+    if (row.type === 'FINANCE_STATEMENT_DIFFERENCE' && row.details?.Month) {
+      const params = new URLSearchParams({ tab: 'reconciliation', month: row.details.Month, source: row.details.Source || '' });
+      window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
+      return;
+    }
     setReviewReason(''); setDecisionRow(row);
   };
 
