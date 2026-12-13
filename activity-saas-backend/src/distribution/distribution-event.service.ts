@@ -14,6 +14,20 @@ export class DistributionEventService {
   async list(auth: DistributionAuthContext, query: EventsQueryDto) { const cursor = cursorDecode(query.cursor); const events = await this.prisma.distributionEvent.findMany({ where: { channelId: auth.channelId, ...(cursor ? { OR: [{ createdAt: { gt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { gt: cursor.id } }] } : {}) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: query.limit + 1 }); const items = events.slice(0, query.limit).map((event) => ({ id: event.id, type: event.type, resourceType: event.resourceType, resourceId: event.resourceId, externalResourceCode: event.externalResourceCode, payload: event.payload, occurredAt: event.occurredAt, createdAt: event.createdAt })); const last = items.at(-1); return { items, nextCursor: events.length > query.limit && last ? cursorEncode(last.createdAt, last.id) : null }; }
 }
 
+type FeedSource = { id: string; aggregateType: string; aggregateId: string | null; createdAt: Date };
+type FeedTarget = { channelId: string; externalResourceCode: string | null };
+
+export function appendFeedChanges(tx: Prisma.TransactionClient, source: FeedSource, type: DistributionEventType, targets: FeedTarget[]) {
+  const resourceId = source.aggregateId || source.id;
+  return tx.distributionEvent.createMany({
+    data: targets.map(target => ({
+      ...target, sourceOutboxEventId: source.id, type, resourceType: source.aggregateType, resourceId, occurredAt: source.createdAt,
+      payload: { resourceType: source.aggregateType, resourceId, changeType: type },
+    })),
+    skipDuplicates: true,
+  });
+}
+
 @Injectable()
 export class DistributionEventProjectorService {
   private readonly consumerKey = 'distribution-v1';
@@ -21,6 +35,10 @@ export class DistributionEventProjectorService {
   private classify(event: any): DistributionEventType | null { const value = `${event.eventType} ${event.aggregateType}`.toUpperCase(); if (value.includes('QUALITY') || value.includes('DEMAND') || value.includes('FINANCE') || value.includes('SETTLEMENT')) return null; if (value.includes('MAPPING') || value.includes('CHANNEL')) return DistributionEventType.MAPPING_CHANGED; if (value.includes('PRICES') || value.includes('PRICING') || value.includes('RATE') || value.includes('COMMERCIAL')) return DistributionEventType.RATE_CHANGED; if (value.includes('PRODUCT') || value.includes('REVISION')) return DistributionEventType.PRODUCT_CHANGED; if (value.includes('VARIANT')) return DistributionEventType.VARIANT_CHANGED; if (value.includes('INVENTORY') || value.includes('SESSION') || value.includes('SCHEDULE') || value.includes('RESOURCE')) return DistributionEventType.AVAILABILITY_CHANGED; if (value.includes('BOOKING')) return DistributionEventType.BOOKING_CHANGED; return null; }
   private async routes(tx: Prisma.TransactionClient, event: any, type: DistributionEventType) {
     const payload = (event.payload || {}) as any; const route = (channelId: string, externalResourceCode: string | null) => ({ channelId, externalResourceCode });
+    if (event.eventType === 'PRODUCT_FEED_REFRESH') {
+      // Replaying a staff refresh must keep the destinations selected at submission.
+      return (payload.targets as FeedTarget[] ?? []);
+    }
     if (event.aggregateType === 'Booking') { const row = await tx.booking.findUnique({ where: { id: event.aggregateId! }, select: { distributionChannelId: true } }); return row?.distributionChannelId ? [route(row.distributionChannelId, null)] : []; }
     if (event.aggregateType === 'DistributionChannel' || payload.channelId && (event.aggregateType === 'DistributionChannel' || event.aggregateType.includes('ChannelMapping'))) return [route(payload.channelId || event.aggregateId, payload.externalProductCode || payload.externalVariantCode || payload.externalRatePlanCode || null)];
     if (event.aggregateType === 'Product' || event.aggregateType === 'ProductRevision') { const productId = payload.productId || event.aggregateId; const rows = await tx.productChannelMapping.findMany({ where: { productId, status: 'ACTIVE' }, select: { channelId: true, externalProductCode: true } }); return rows.map((row) => route(row.channelId, row.externalProductCode)); }
@@ -56,12 +74,7 @@ export class DistributionEventProjectorService {
             current.channelId = target.channelId;
             const channel = await tx.distributionChannel.findUnique({ where: { id: target.channelId }, select: { id: true } });
             if (!channel) continue;
-            const result = await tx.distributionEvent.createMany({
-              data: [{ channelId: channel.id, sourceOutboxEventId: event.id, type, resourceType: event.aggregateType,
-                resourceId: current.resourceId, externalResourceCode: target.externalResourceCode, occurredAt: event.createdAt,
-                payload: { resourceType: event.aggregateType, resourceId: current.resourceId, changeType: type } }],
-              skipDuplicates: true,
-            });
+            const result = await appendFeedChanges(tx, event, type, [target]);
             projected += result.count;
           }
           current = undefined;

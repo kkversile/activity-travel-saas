@@ -1,3 +1,4 @@
+import { PushProductsDto } from './distribution.dto';
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
@@ -34,6 +35,8 @@ export class DistributionAdminController {
   @Post('contracts/:id/activate') @Permissions('distribution.contract.manage') activateContract(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.activateContract(user, id); }
   @Post('contracts/:id/retire') @Permissions('distribution.contract.manage') retireContract(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.retireContract(user, id); }
   @Get('mappings') @Permissions('distribution.view') mappingList(@Query('channelId') channelId?: string) { return this.service.mappingWorkspace(channelId); }
+  @Post('products/push') @Permissions('distribution.mapping.manage')
+  pushProducts(@CurrentUser() actor: AuthUser, @Body() dto: PushProductsDto) { return this.service.pushProducts(actor, dto); }
   @Post('mappings/products') @Permissions('distribution.mapping.manage') productMapping(@CurrentUser() user: AuthUser, @Body() dto: MappingDto) { return this.service.productMapping(user, dto); }
   @Post('products/:productId/activate-agent') @Permissions('distribution.mapping.manage') activateAgent(@CurrentUser() user: AuthUser, @Param('productId') productId: string) { return this.service.activateAgentHierarchy(user, productId); }
   @Post('mappings/variants') @Permissions('distribution.mapping.manage') variantMapping(@CurrentUser() user: AuthUser, @Body() dto: VariantMappingDto) { return this.service.variantMapping(user, dto); }
