@@ -4,7 +4,8 @@ import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { liveFeedProduct, publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer } from '../common/work-queue-approval-roles';
@@ -44,6 +45,7 @@ import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit
 import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
 import { activeSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
 import { vendorSetupUrl } from '../common/vendor-portal-url';
+import { applyDueVendorCommercialChange, dueVendorCommercialWhere, scheduledVendorCommercialWhere, vendorCommercialEffectiveAt } from '../commercial/vendor-commercial-schedule';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -58,6 +60,7 @@ function couponAmount(value: string, label: string) {
 
 @Injectable()
 export class AdminService {
+  private readonly logger = new Logger(AdminService.name);
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService) {}
   vendorStaffNotes(tenantId: string, before?: string) { return listVendorStaffNotes(this.prisma, tenantId, before); }
   addVendorStaffNote(actor: AuthUser, tenantId: string, input: { note: string; requestId: string }) {
@@ -1682,7 +1685,7 @@ export class AdminService {
     const asOf = new Date();
     const vendor = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, include: {
       ...documentsInclude, vendorProfile: { select: profileSelect },
-      vendorCommercialChangeRequests: { where: { status: VendorCommercialChangeStatus.PENDING },
+      vendorCommercialChangeRequests: { where: { OR: [{ status: VendorCommercialChangeStatus.PENDING }, scheduledVendorCommercialWhere] },
         include: { createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'desc' } },
       users: { select: { id: true, email: true, fullName: true, active: true, role: true, organizationRole: true, mustChangePassword: true } },
       products: { where: { deletedAt: null }, include: { currentRevision: true, variants: {
@@ -1704,9 +1707,11 @@ export class AdminService {
       supplierModel: vendor.vendorProfile?.defaultSupplierModel,
       supplierCommissionPercent: vendor.vendorProfile?.defaultSupplierCommissionPercent == null ? null : Number(vendor.vendorProfile.defaultSupplierCommissionPercent),
     }) : null;
+    const due = vendor.vendorCommercialChangeRequests?.find(change => change.status === 'APPROVED' && change.effectiveAt && change.effectiveAt <= asOf);
+    const defaultCommission = due ? due.proposedCommissionPercent : vendor.vendorProfile?.defaultSupplierCommissionPercent;
     const commercialTerms = {
-      model: vendor.vendorProfile?.defaultSupplierModel ?? null,
-      commissionPercent: vendor.vendorProfile?.defaultSupplierCommissionPercent == null ? null : Number(vendor.vendorProfile.defaultSupplierCommissionPercent),
+      model: due ? due.proposedSupplierModel : vendor.vendorProfile?.defaultSupplierModel ?? null,
+      commissionPercent: defaultCommission == null ? null : Number(defaultCommission),
       source: 'vendor onboarding defaults',
     };
     const vendorUsers = vendor.users || [];
@@ -1742,23 +1747,29 @@ export class AdminService {
     const canPropose = canProposeVendorCommercial(actor);
     const canAssignManager = canPropose && hasPermission(actor, 'vendor.profile.edit');
     const initialReview = isInitialVendorReview(profile.verificationStatus, profile.tenant);
-    const [payout, pending, managers, unapprovedCommission] = await Promise.all([
+    const [payout, change, managers, unapprovedCommission] = await Promise.all([
       this.prisma.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: {
         cycleMode: true, weeklyDay: true, eligibilityTrigger: true, settlementDelayDays: true,
         active: true, reviewRequired: true, version: true,
       } }),
       this.prisma.vendorCommercialChangeRequest.findFirst({
-        where: { tenantId, status: VendorCommercialChangeStatus.PENDING },
-        select: pendingVendorCommercialSelect,
+        where: { tenantId, OR: [{ status: VendorCommercialChangeStatus.PENDING }, scheduledVendorCommercialWhere] },
+        select: { ...pendingVendorCommercialSelect, status: true, effectiveAt: true },
       }),
       canAssignManager ? supplyManagerChoices(this.prisma) : [],
       initialReview && hasUnapprovedInitialCommission(this.prisma, tenantId, profile.defaultSupplierModel, profile.defaultSupplierCommissionPercent),
     ]);
+    const pending = change?.status === VendorCommercialChangeStatus.PENDING ? change : null;
+    const scheduled = change?.status === VendorCommercialChangeStatus.APPROVED ? change : null;
+    const due = scheduled?.effectiveAt != null && scheduled.effectiveAt <= new Date();
     return {
-      supplierModel: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent,
+      supplierModel: due ? scheduled.proposedSupplierModel : profile.defaultSupplierModel,
+      commissionPercent: due ? scheduled.proposedCommissionPercent : profile.defaultSupplierCommissionPercent,
       managerId: profile.accountManagerId, managerName: profile.accountManager?.fullName || profile.accountManagerName,
       managers, payout, canPropose, canAssignManager, canEditPayout: hasPermission(actor, 'settlement.policy.manage'),
       initialCommissionReview: initialReview ? { limit: initialCommissionReviewLimit, unapprovedCommission } : null,
+      canSchedule: profile.verificationStatus === VendorVerificationStatus.VERIFIED,
+      scheduled: due ? null : scheduled,
       pending: pending && {
         ...pending, reviewer: vendorCommercialReviewNeedsSuperAdmin(profile.defaultSupplierCommissionPercent, pending, initialReview)
           ? 'SUPER_ADMIN' : 'REVENUE',
@@ -1795,7 +1806,7 @@ export class AdminService {
     });
   }
 
-  async requestVendorCommercialChange(actor: AuthUser, tenantId: string, input: { supplierModel: string; commissionPercent?: number; reason: string }) {
+  async requestVendorCommercialChange(actor: AuthUser, tenantId: string, input: { supplierModel: string; commissionPercent?: number; reason: string; effectiveOn?: string }) {
     if (!canProposeVendorCommercial(actor))
       throw new ForbiddenException('Only Supply can propose a vendor commercial change.');
     const model = input.supplierModel as SupplierCommercialModel;
@@ -1803,16 +1814,24 @@ export class AdminService {
     if (model !== SupplierCommercialModel.NET_RATE && model !== SupplierCommercialModel.COMMISSIONABLE) throw new ConflictException('Only net-rate and commission-on-sell-price models are supported');
     if (model === SupplierCommercialModel.COMMISSIONABLE && (!Number.isFinite(commissionPercent) || commissionPercent! < 0 || commissionPercent! > 100)) throw new ConflictException('Commission must be between 0 and 100 percent');
     if (!input.reason?.trim()) throw new ConflictException('A reason is required for a commercial change request');
+    const effectiveAt = vendorCommercialEffectiveAt(input.effectiveOn);
     const vendor = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, select: { id: true } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     return this.prisma.$transaction(async (tx) => {
-      await lockVendorReview(tx, tenantId);
-      const pending = await tx.vendorCommercialChangeRequest.findFirst({ where: { tenantId, status: VendorCommercialChangeStatus.PENDING }, select: { id: true } });
-      if (pending) throw new ConflictException('A vendor commercial change is already awaiting review');
+      await applyDueVendorCommercialChange(tx, tenantId, this.audit, this.outbox);
+      const pending = await tx.vendorCommercialChangeRequest.findFirst({
+        where: { tenantId, OR: [{ status: VendorCommercialChangeStatus.PENDING }, scheduledVendorCommercialWhere] },
+        select: { status: true },
+      });
+      if (pending) throw new ConflictException(pending.status === VendorCommercialChangeStatus.PENDING
+        ? 'A vendor commercial change is already awaiting review' : 'A vendor commercial change is already scheduled');
       const profile = await tx.vendorProfile.findUnique({ where: { tenantId }, select: {
         id: true, verificationStatus: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true,
         tenant: { select: initialVendorReviewSelect },
       } });
+      if (effectiveAt && profile?.verificationStatus !== VendorVerificationStatus.VERIFIED) {
+        throw new ConflictException('Approve the vendor before scheduling commercial terms.');
+      }
       if (profile && isInitialVendorReview(profile.verificationStatus, profile.tenant) && !needsInitialCommissionReview(model, commissionPercent)) {
         await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: model, defaultSupplierCommissionPercent: commissionPercent } });
         const action = 'VENDOR_ONBOARDING_COMMERCIAL_TERMS_SAVED';
@@ -1823,9 +1842,10 @@ export class AdminService {
         await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'VendorProfile', aggregateId: profile.id, payload: terms });
         return { status: 'SAVED_FOR_ONBOARDING' as const, ...terms };
       }
-      const request = await tx.vendorCommercialChangeRequest.create({ data: { tenantId, proposedSupplierModel: model, proposedCommissionPercent: commissionPercent, requestReason: input.reason.trim(), createdById: actor.sub } });
-      await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_COMMERCIAL_CHANGE_REQUESTED', entityType: 'VendorCommercialChangeRequest', entityId: request.id, reason: input.reason.trim(), afterState: { supplierModel: model, commissionPercent } });
-      await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_COMMERCIAL_CHANGE_REQUESTED', aggregateType: 'VendorCommercialChangeRequest', aggregateId: request.id, payload: { supplierModel: model, commissionPercent, createdById: actor.sub } });
+      const request = await tx.vendorCommercialChangeRequest.create({ data: { tenantId, proposedSupplierModel: model, proposedCommissionPercent: commissionPercent, requestReason: input.reason.trim(), createdById: actor.sub, effectiveAt } });
+      const terms = { supplierModel: model, commissionPercent, effectiveAt: effectiveAt?.toISOString() ?? null };
+      await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_COMMERCIAL_CHANGE_REQUESTED', entityType: 'VendorCommercialChangeRequest', entityId: request.id, reason: input.reason.trim(), afterState: terms });
+      await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_COMMERCIAL_CHANGE_REQUESTED', aggregateType: 'VendorCommercialChangeRequest', aggregateId: request.id, payload: { ...terms, createdById: actor.sub } });
       return request;
     });
   }
@@ -1842,12 +1862,34 @@ export class AdminService {
       const initialReview = isInitialVendorReview(profile.verificationStatus, profile.tenant);
       requireApprovalReviewer(actor, 'VENDOR_COMMERCIAL', vendorCommercialReviewNeedsSuperAdmin(profile.defaultSupplierCommissionPercent, request, initialReview));
       if (request.createdById === actor.sub) throw new ConflictException('A different Admin must review this commercial change');
-      if (decision === 'APPROVED') await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: request.proposedSupplierModel, defaultSupplierCommissionPercent: request.proposedCommissionPercent } });
-      const updated = await tx.vendorCommercialChangeRequest.update({ where: { id: requestId }, data: { status: decision === 'APPROVED' ? VendorCommercialChangeStatus.APPROVED : VendorCommercialChangeStatus.REJECTED, reviewedById: actor.sub, reviewedAt: new Date(), reviewReason: reason?.trim() || null } });
-      await this.audit.write(tx, { actor, tenantId, action: decision === 'APPROVED' ? 'VENDOR_COMMERCIAL_CHANGE_APPROVED' : 'VENDOR_COMMERCIAL_CHANGE_REJECTED', entityType: 'VendorCommercialChangeRequest', entityId: requestId, reason: reason?.trim() || request.requestReason, beforeState: { status: request.status }, afterState: { status: updated.status, supplierModel: request.proposedSupplierModel, commissionPercent: request.proposedCommissionPercent } });
-      await this.outbox.enqueue(tx, { tenantId, eventType: `VENDOR_COMMERCIAL_CHANGE_${decision}`, aggregateType: 'VendorCommercialChangeRequest', aggregateId: requestId, payload: { supplierModel: request.proposedSupplierModel, commissionPercent: request.proposedCommissionPercent?.toString() ?? null } });
+      const now = new Date();
+      const appliesNow = decision === 'APPROVED' && (!request.effectiveAt || request.effectiveAt <= now);
+      if (appliesNow) await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: request.proposedSupplierModel, defaultSupplierCommissionPercent: request.proposedCommissionPercent } });
+      const updated = await tx.vendorCommercialChangeRequest.update({ where: { id: requestId }, data: {
+        status: decision, reviewedById: actor.sub, reviewedAt: now, reviewReason: reason?.trim() || null, appliedAt: appliesNow ? now : null,
+      } });
+      const event = `VENDOR_COMMERCIAL_CHANGE_${decision}`;
+      const terms = { supplierModel: request.proposedSupplierModel, commissionPercent: request.proposedCommissionPercent?.toString() ?? null,
+        effectiveAt: request.effectiveAt?.toISOString() ?? null, appliedAt: appliesNow ? now.toISOString() : null };
+      await this.audit.write(tx, { actor, tenantId, action: event, entityType: 'VendorCommercialChangeRequest', entityId: requestId,
+        reason: reason?.trim() || request.requestReason, beforeState: { status: request.status }, afterState: { status: updated.status, ...terms } });
+      await this.outbox.enqueue(tx, { tenantId, eventType: event, aggregateType: 'VendorCommercialChangeRequest', aggregateId: requestId, payload: terms });
       return updated;
     });
+  }
+
+  @Cron('35 * * * * *', { name: 'scheduled-vendor-commercial-terms', waitForCompletion: true })
+  async applyScheduledVendorCommercialChanges(now = new Date()) {
+    const due = await this.prisma.vendorCommercialChangeRequest.findMany({
+      where: dueVendorCommercialWhere(now), orderBy: { effectiveAt: 'asc' }, take: 100, select: { tenantId: true },
+    });
+    for (const { tenantId } of due) {
+      try {
+        await this.prisma.$transaction(tx => applyDueVendorCommercialChange(tx, tenantId, this.audit, this.outbox, now));
+      } catch (error) {
+        this.logger.error(`Unable to apply the scheduled commercial change for vendor ${tenantId}`, error instanceof Error ? error.stack : undefined);
+      }
+    }
   }
 
   async verification(actor: AuthUser, tenantId: string, status: VendorVerificationStatus, reason?: string, expectedStatus?: VendorVerificationStatus) {

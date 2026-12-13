@@ -19,6 +19,7 @@ export class VendorAgreementService {
 
   async read(user: AuthUser) {
     const tenantId = this.authorize(user);
+    const now = new Date();
     const product = { tenantId, status: 'LIVE' as const, deletedAt: null };
     const channel = { active: true };
     const [profile, payout, change, directMappings, planMappings, versions, latest] = await Promise.all([
@@ -27,7 +28,12 @@ export class VendorAgreementService {
         accountManager: { select: { fullName: true } },
       } }),
       this.db.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: { cycleMode: true, weeklyDay: true, active: true, settlementDelayDays: true } }),
-      this.db.vendorCommercialChangeRequest.findFirst({ where: { tenantId, status: 'APPROVED' }, orderBy: { reviewedAt: 'desc' }, select: { reviewedAt: true } }),
+      this.db.vendorCommercialChangeRequest.findFirst({
+        where: { tenantId, status: 'APPROVED', OR: [{ effectiveAt: null }, { effectiveAt: { lte: now } }] },
+        orderBy: { reviewedAt: 'desc' }, select: {
+          effectiveAt: true, reviewedAt: true, proposedSupplierModel: true, proposedCommissionPercent: true,
+        },
+      }),
       this.db.productChannelMapping.findMany({ where: { product, status: 'ACTIVE', channel }, select: { productId: true, channel: { select: { code: true, name: true, type: true } } } }),
       this.db.ratePlanChannelMapping.findMany({ where: { status: 'ACTIVE', enabled: true, channel, ratePlan: { status: 'ACTIVE', variant: { archivedAt: null, product } } }, select: { channel: { select: { code: true, name: true, type: true } }, ratePlan: { select: { variant: { select: { productId: true } } } } } }),
       this.db.ratePlanCommercialVersion.findMany({
@@ -58,8 +64,10 @@ export class VendorAgreementService {
       const group = code === 'VOYA_AGENT' ? 1 : /(?:mmt|makemytrip)/i.test(code.replace(/[^a-z]/gi, '') + name.replace(/[^a-z]/gi, '')) ? 2 : type === 'DIRECT' ? 0 : 3;
       channels[group].products.add(mapping.productId);
     }
-    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(new Date());
-    const boosts = profile.defaultSupplierModel === 'COMMISSIONABLE' ? versions.flatMap(row => {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' }).format(now);
+    const model = change?.effectiveAt ? change.proposedSupplierModel : profile.defaultSupplierModel;
+    const commissionPercent = change?.effectiveAt ? change.proposedCommissionPercent : profile.defaultSupplierCommissionPercent;
+    const boosts = model === 'COMMISSIONABLE' ? versions.flatMap(row => {
       const boost = (row.sourcePayload as { commissionBoost?: { percent: number; from?: string; to?: string; weekdays?: string[] } } | null)?.commissionBoost;
       if (!boost) return [];
       const start = row.effectiveFrom.toISOString().slice(0,10);
@@ -71,8 +79,10 @@ export class VendorAgreementService {
         plan: row.ratePlan.variant.name || row.ratePlan.name, agreement, offered: boost.percent, from: boost.from ?? null, to: boost.to ?? null, weekdays: boost.weekdays ?? [], status }];
     }) : [];
     return {
-      model: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent,
-      effectiveFrom: change?.reviewedAt ?? profile.termsAcceptedAt, manager: profile.accountManager?.fullName || profile.accountManagerName,
+      model, commissionPercent,
+      effectiveFrom: change?.effectiveAt && (!change.reviewedAt || change.effectiveAt > change.reviewedAt)
+        ? change.effectiveAt : change?.reviewedAt ?? profile.termsAcceptedAt,
+      manager: profile.accountManager?.fullName || profile.accountManagerName,
       payout: payout?.active ? payout : null, channels: channels.map(({ key, name, products }) => ({ key, name, active: products.size > 0, products: products.size })),
       boosts, canRequest: user.organizationRole === 'OWNER',
       request: latest && { reason: latest.reason, createdAt: latest.createdAt, reviewedAt: item?.decidedAt ?? null },

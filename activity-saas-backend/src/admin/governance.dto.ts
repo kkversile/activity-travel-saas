@@ -72,6 +72,7 @@ export class CreateVendorDto {
 export class VendorCommercialChangeDto {
   @IsIn(['NET_RATE', 'COMMISSIONABLE']) supplierModel!: string;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
+  @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveOn?: string;
   @IsString() @MinLength(5) @MaxLength(500) reason!: string;
 }
 export class VendorCommercialReviewDto { @IsOptional() @IsString() @MinLength(5) @MaxLength(500) reason?: string; }

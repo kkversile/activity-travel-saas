@@ -320,7 +320,8 @@ export class WorkQueueService {
     if (type === 'VENDOR_COMMERCIAL') {
       const request = await this.db.vendorCommercialChangeRequest.findUnique({ where: { id }, select: { tenantId: true } });
       if (!request) throw new NotFoundException('Pending vendor commercial change not found.');
-      await this.admin.reviewVendorCommercialChange(user, request.tenantId, id, decision === 'approve' ? 'APPROVED' : 'REJECTED', reason);
+      const change = await this.admin.reviewVendorCommercialChange(user, request.tenantId, id, decision === 'approve' ? 'APPROVED' : 'REJECTED', reason);
+      return { decided: true, scheduled: change.status === 'APPROVED' && change.effectiveAt != null && change.appliedAt == null };
     } else if (type === 'PRICING_RULE') {
       if (decision === 'approve') await this.commercial.activateRuleVersion(user, id);
       else await this.commercial.rejectRuleVersion(user, id, reason);
@@ -336,7 +337,7 @@ export class WorkQueueService {
     if (!allowed(user, 'VENDOR_COMMERCIAL')) throw new ForbiddenException('Your staff role cannot view vendor commercial changes.');
     const request = await this.db.vendorCommercialChangeRequest.findFirst({ where: { id, status: 'PENDING' }, select: {
       tenantId: true, proposedSupplierModel: true, proposedCommissionPercent: true,
-      requestReason: true, createdById: true,
+      requestReason: true, createdById: true, effectiveAt: true,
       tenant: { select: {
         ...initialVendorReviewSelect,
         vendorProfile: { select: { verificationStatus: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true } },
@@ -350,7 +351,7 @@ export class WorkQueueService {
     const superOnly = vendorCommercialReviewNeedsSuperAdmin(current.commissionPercent, request, initialReview);
     const impact = await readVendorCommercialImpact(this.db, request.tenantId, current, proposed, hasPermission(user, 'commercial.internal.view'));
     return {
-      ...impact, current, proposed, reason: request.requestReason, superOnly,
+      ...impact, current, proposed, reason: request.requestReason, superOnly, effectiveAt: request.effectiveAt,
       canDecide: request.createdById !== user.sub && canReviewApproval(user, 'VENDOR_COMMERCIAL', superOnly),
     };
   }
