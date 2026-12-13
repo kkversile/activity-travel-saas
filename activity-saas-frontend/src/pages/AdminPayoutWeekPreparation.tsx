@@ -105,7 +105,7 @@ export default function AdminPayoutWeekPreparation({ onClose }: {
       <button className="btn small" type="button" disabled={busy} onClick={() => setSelected(new Set(ready.map(rowKey)))}>Select all payable outlets</button>
       <ul className="payout-week-rows">{ready.map(row => {
         const key = rowKey(row);
-        return <li key={key}><div>
+        return <li key={key}><div className="payout-week-selection">
           <label><input type="checkbox" disabled={busy} checked={selected.has(key)} aria-label={`Select ${row.vendor}, ${row.outlet}, ${row.currency}`}
             onChange={event => {
               const checked = event.target.checked;
@@ -114,7 +114,7 @@ export default function AdminPayoutWeekPreparation({ onClose }: {
             <span><b>{row.vendor}</b><small>{row.outlet} · {row.eligibleLines} payable lines · {row.bank}</small>
               {row.blockedEvents > 0 && <small>{row.blockedEvents} blocked source events</small>}</span></label>
           {rowErrors[key] && <small role="alert">{rowErrors[key]}</small>}
-        </div><b>{money(row.amount, row.currency)}</b></li>;
+        </div><b className="payout-week-amount">{money(row.amount, row.currency)}</b></li>;
       })}</ul>
     </>}
     {excluded.length > 0 && <details className="advanced-details" open><summary>Excluded outlets ({excluded.length})</summary>
