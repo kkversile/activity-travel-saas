@@ -4,7 +4,7 @@ import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
-import { requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -372,14 +372,33 @@ export class AdminService {
 
   async platformCoupons() {
     const rows = await this.prisma.platformCoupon.findMany({ orderBy: [{ status: 'asc' }, { startsAt: 'desc' }, { createdAt: 'desc' }] });
-    const codes = await publicIdentifierMap(this.prisma, PublicEntity.PLATFORM_COUPON, rows.map(row => row.id));
-    return rows.map(row => ({ ...row, publicCode: codes.get(row.id) || null, bookings: row.redeemedCount,
-      // Historical redemption counts do not identify the amount of each discount.
-      budgetUsed: row.redeemedCount === 0 ? '0.00' : null }));
+    if (!rows.length) return [];
+    const ids = rows.map(row => row.id);
+    const [codes, totals] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.PLATFORM_COUPON, ids),
+      this.prisma.platformCouponRedemption.groupBy({ by: ['couponId', 'status', 'alreadyCounted'],
+        where: { couponId: { in: ids }, status: { in: ['APPROVED', 'PENDING'] } }, _count: { _all: true }, _sum: { amount: true } }),
+    ]);
+    const amounts = new Map(totals.map(total => [`${total.couponId}:${total.status}:${total.alreadyCounted}`, total]));
+    return rows.map(row => {
+      const historical = amounts.get(row.id + ':APPROVED:true');
+      const additional = amounts.get(row.id + ':APPROVED:false');
+      const matched = historical?._count._all ?? 0;
+      const extra = additional?._count._all ?? 0;
+      const verifiedCount = matched + extra;
+      const bookings = Math.max(row.redeemedCount, matched) + extra;
+      const redemptionsWithoutAmount = bookings - verifiedCount;
+      const verifiedSpend = new Prisma.Decimal(historical?._sum.amount ?? 0).plus(additional?._sum.amount ?? 0).toFixed(2);
+      const pendingRedemptions = (amounts.get(row.id + ':PENDING:true')?._count._all ?? 0) +
+        (amounts.get(row.id + ':PENDING:false')?._count._all ?? 0);
+      return { ...row, publicCode: codes.get(row.id) ?? null, bookings, verifiedCount, verifiedSpend, redemptionsWithoutAmount,
+        pendingRedemptions,
+        budgetUsed: redemptionsWithoutAmount ? null : verifiedSpend };
+    });
   }
 
   async createPlatformCoupon(actor: AuthUser, input: CreatePlatformCouponDto) {
-    if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || !['REVENUE', 'AGENT_MANAGER'].includes(actor.staffRole || '')))
+    if (!canProposePlatformCoupon(actor))
       throw new ForbiddenException('Only Revenue or Agent Management can propose a platform coupon.');
     const code = input.code.trim().toUpperCase();
     const name = input.name.trim();

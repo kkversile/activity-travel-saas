@@ -12,7 +12,7 @@ import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
 type RoutedApproval = typeof additionalTypes[number][0];
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
 
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.type;
 const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
@@ -203,6 +203,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (row.type === 'AGENT_CREDIT_STATEMENT' && row.ownerId) {
       const params = new URLSearchParams({ tab: 'wallets', creditAgency: row.ownerId, creditStatement: row.id });
       window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
+      return;
+    }
+    if (row.type === 'COUPON_REDEMPTION' && row.ownerId) {
+      const params = new URLSearchParams({ couponId: row.ownerId, redemptionId: row.id });
+      window.location.assign(import.meta.env.BASE_URL + 'admin/promotions?' + params);
       return;
     }
     setReviewReason(''); setDecisionRow(row);

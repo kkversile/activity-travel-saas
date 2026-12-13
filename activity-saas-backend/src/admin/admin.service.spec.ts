@@ -211,13 +211,18 @@ describe('AdminService governance', () => {
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([promotion]) },
       platformCoupon: { findMany: jest.fn().mockResolvedValue([coupon]) },
+      platformCouponRedemption: { groupBy: jest.fn().mockResolvedValue([
+        { couponId: 'coupon-uuid', status: 'APPROVED', alreadyCounted: true, _count: { _all: 1 }, _sum: { amount: '200.50' } },
+        { couponId: 'coupon-uuid', status: 'APPROVED', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '100.20' } },
+      ]) },
       publicIdentifier: { findMany: jest.fn().mockImplementation(({ where }: any) => Promise.resolve([{ entityId: where.entityId.in[0], publicCode: where.entityType === 'PROMOTION' ? 'PRM-0002' : 'CPN-0001' }])) },
       $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-uuid', bookings: 2n, sales: '1500' }]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
     await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002', bookings: 2 }]);
-    await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST', bookings: 3, budgetUsed: null }]);
+    await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST',
+      bookings: 4, budgetUsed: null, verifiedSpend: '300.70', verifiedCount: 2, redemptionsWithoutAmount: 2 }]);
   });
 
   it('atomically records a promotion pause and vendor notice, including retries', async () => {
