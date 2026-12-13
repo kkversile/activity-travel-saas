@@ -457,7 +457,7 @@ describe('AdminService governance', () => {
   });
 
   it('rejects unsupported vendor verification transitions', async () => {
-    const tx = { vendorProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'profile-1', verificationStatus: VendorVerificationStatus.PENDING }) } };
+    const tx = { $queryRaw: jest.fn(), vendorProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'profile-1', verificationStatus: VendorVerificationStatus.PENDING }) } };
     const prisma: any = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
     const service = new AdminService(prisma, {} as any, {} as any);
     await expect(service.verification(actor, 't1', VendorVerificationStatus.PENDING)).rejects.toMatchObject({ status: 409 });

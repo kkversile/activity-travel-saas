@@ -24,6 +24,7 @@ type ReviewTerms = {
   managerId: string | null;
   managerName: string | null;
   managers: { id: string; fullName: string; email?: string }[];
+  initialCommissionReview?: { limit: number; unapprovedCommission: boolean } | null;
   pending: { proposedSupplierModel: Model; proposedCommissionPercent: string | null; reviewer: 'REVENUE' | 'SUPER_ADMIN' } | null;
   canPropose: boolean;
   canEditPayout: boolean;
@@ -36,8 +37,8 @@ function termsLabel(model: Model | null, commission: string | null) {
   return model === 'COMMISSIONABLE' && commission != null ? `${Number(commission)}% commission` : models[model];
 }
 
-export default function AdminVendorCommercialTerms({ tenantId, onProposed }: {
-  tenantId: string; onProposed?: () => void;
+export default function AdminVendorCommercialTerms({ tenantId, onSaved }: {
+  tenantId: string; onSaved?: () => Promise<void>;
 }) {
   const [terms, setTerms] = useState<ReviewTerms>();
   const [model, setModel] = useState<Model | ''>('');
@@ -80,14 +81,14 @@ export default function AdminVendorCommercialTerms({ tenantId, onProposed }: {
     setError('');
     setNotice('');
     try {
-      await api.request(endpoint, { method, body: JSON.stringify(body) });
-      setNotice(message);
+      const result = await api.request<{ status?: string }>(endpoint, { method, body: JSON.stringify(body) });
+      setNotice(result?.status === 'SAVED_FOR_ONBOARDING' ? 'Commercial terms saved for onboarding.' : message);
       if (section === 'model') {
         setReason('');
         window.dispatchEvent(new Event('voya:approvals-changed'));
-        onProposed?.();
       }
       apply(await api.request<ReviewTerms>(reviewPath), section);
+      if (section === 'model') await onSaved?.();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
         const latest = await api.request<ReviewTerms>(reviewPath).catch(() => undefined);
@@ -102,10 +103,12 @@ export default function AdminVendorCommercialTerms({ tenantId, onProposed }: {
   if (!terms) return error ? <ErrorBox error={error} /> : <Loading text="Loading commercial terms…" />;
 
   const pending = terms.pending;
+  const initialCommission = terms.initialCommissionReview;
+  const canSaveInitialTerms = initialCommission && (model === 'NET_RATE' || Number(commission) <= initialCommission.limit);
   const modelChanged = model !== terms.supplierModel ||
     (model === 'COMMISSIONABLE' && commission !== '' &&
       (terms.commissionPercent == null || Number(commission) !== Number(terms.commissionPercent)));
-  const canSubmitModel = terms.canPropose && !pending && modelChanged && !!model && reason.trim().length >= 5
+  const canSubmitModel = terms.canPropose && !pending && (modelChanged || initialCommission?.unapprovedCommission) && !!model && reason.trim().length >= 5
     && (model === 'NET_RATE' || commission.trim() !== '' && +commission >= 0 && +commission <= 100);
   const cycleChanged = cycle !== (terms.payout?.cycleMode ?? '') ||
     (cycle === 'WEEKLY' && weeklyDay !== (terms.payout?.weeklyDay?.toString() ?? ''));
@@ -143,7 +146,8 @@ export default function AdminVendorCommercialTerms({ tenantId, onProposed }: {
     {notice && <p className="alert success" role="status">{notice}</p>}
     {error && <div role="alert"><ErrorBox error={error} /></div>}
     <form onSubmit={submitModel}>
-      <p><strong>Current terms</strong> · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>
+      <p><strong>{initialCommission?.unapprovedCommission ? 'Unapproved terms' : 'Current terms'}</strong> · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>
+      {initialCommission && <p className="muted">Commission above {initialCommission.limit}% requires Revenue approval before the vendor can be approved.</p>}
       <div className="form-grid two">
         <label className="field"><span>Model</span><select value={model} disabled={Boolean(busy || pending || !terms.canPropose)}
           onChange={event => setModel(event.target.value as Model | '')}>
@@ -160,8 +164,8 @@ export default function AdminVendorCommercialTerms({ tenantId, onProposed }: {
       </p> : terms.canPropose && <>
         <label className="field"><span>Reason for commercial change</span><input value={reason} maxLength={500} minLength={5}
           disabled={Boolean(busy)} onChange={event => setReason(event.target.value)} /></label>
-        <button className="btn primary" disabled={Boolean(busy) || !canSubmitModel}>Submit commercial change</button>
-        <p className="muted">Revenue reviews commercial changes. Changes over five percentage points require Super Admin approval.</p>
+        <button className="btn primary" disabled={Boolean(busy) || !canSubmitModel}>{canSaveInitialTerms ? 'Save commercial terms' : 'Submit commercial change'}</button>
+        {!initialCommission && <p className="muted">Revenue reviews commercial changes. Changes over five percentage points require Super Admin approval.</p>}
       </>}
     </form>
     <form onSubmit={submitCycle}>

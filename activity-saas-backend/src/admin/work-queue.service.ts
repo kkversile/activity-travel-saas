@@ -11,7 +11,8 @@ import { AdminService } from './admin.service';
 import { CommercialService } from '../commercial/commercial.service';
 import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
-import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
+import { initialVendorReviewSelect, isInitialVendorReview, needsInitialCommissionReview, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
 import { hasPermission } from '../common/permissions';
@@ -226,7 +227,10 @@ export class WorkQueueService {
       currentRevision: { select: { productName: true, cityName: true, category: true } } } };
     const [vendors, rules, coupons, matches] = await Promise.all([
       show('VENDOR_COMMERCIAL') ? this.db.vendorCommercialChangeRequest.findMany({ where: { status: 'PENDING' },
-        include: { createdBy: staff, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true } } } } },
+        include: { createdBy: staff, tenant: { select: {
+          ...initialVendorReviewSelect, name: true,
+          vendorProfile: { select: { legalBusinessName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, verificationStatus: true } },
+        } } },
         orderBy: { createdAt: 'asc' }, take }) : [],
       show('PRICING_RULE') ? this.db.commercialRuleVersion.findMany({ where: { status: 'DRAFT', rule: { archivedAt: null } },
         include: { createdBy: staff, rule: { select: { name: true, code: true, kind: true, scopeType: true,
@@ -261,10 +265,12 @@ export class WorkQueueService {
     const rows = [
       ...vendors.map(row => {
         const profile = row.tenant.vendorProfile;
-        return make('VENDOR_COMMERCIAL', row, 'Vendor commercial change',
+        const initialReview = isInitialVendorReview(profile?.verificationStatus, row.tenant);
+        const initialCommission = initialReview && needsInitialCommissionReview(row.proposedSupplierModel, row.proposedCommissionPercent);
+        return make('VENDOR_COMMERCIAL', row, initialCommission ? 'Vendor onboarding commission' : 'Vendor commercial change',
           { 'Current terms': term(profile?.defaultSupplierModel, profile?.defaultSupplierCommissionPercent), 'Proposed terms': term(row.proposedSupplierModel, row.proposedCommissionPercent) },
           { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email, ownerName: profile?.legalBusinessName || row.tenant.name,
-            requestReason: row.requestReason, superOnly: requiresSuperAdminForVendorChange(profile?.defaultSupplierCommissionPercent, row.proposedCommissionPercent) });
+            requestReason: row.requestReason, superOnly: vendorCommercialReviewNeedsSuperAdmin(profile?.defaultSupplierCommissionPercent, row, initialReview) });
       }),
       ...rules.map(row => {
         const config = row.config as Record<string, unknown>;

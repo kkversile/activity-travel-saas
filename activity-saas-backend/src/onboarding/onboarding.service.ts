@@ -15,6 +15,7 @@ import { randomInt } from 'node:crypto';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { VENDOR_VERIFICATION_SETTINGS_KEY, defaultVendorVerificationSettings, normalizeVendorVerificationSettings } from '../common/mobile-verification-settings';
 import { assertVendorOnboardingDocumentsApproved, vendorOnboardingApprovalBlockers, vendorOnboardingReviewStatuses } from '../admin/vendor-onboarding-approval';
+import { lockVendorReview } from '../admin/vendor-onboarding-commercials';
 
 const DRAFT_STATUSES: VendorOnboardingStatus[] = [VendorOnboardingStatus.DRAFT, VendorOnboardingStatus.CHANGES_REQUESTED];
 const REVIEWABLE_STATUSES: VendorOnboardingStatus[] = [...vendorOnboardingReviewStatuses, VendorOnboardingStatus.CHANGES_REQUESTED, VendorOnboardingStatus.REJECTED];
@@ -386,6 +387,7 @@ export class OnboardingService {
     const reason = dto.reason?.trim() || null;
     if (NEGATIVE_REVIEW_STATUSES.includes(dto.status) && !reason) throw new BadRequestException('A reason is required for this decision');
     const result = await this.prisma.$transaction(async (tx) => {
+      if (dto.status === VendorOnboardingStatus.APPROVED) await lockVendorReview(tx, tenantId);
       const app = await tx.vendorOnboardingApplication.findUnique({
         where: { tenantId }, select: { id: true, status: true, updatedAt: true },
       });

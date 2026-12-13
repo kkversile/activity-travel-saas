@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { DocumentReviewStatus, Prisma, VendorGstStatus, VendorOnboardingStatus } from '@prisma/client';
 import { requiredVendorDocumentsForProduct } from '../vendor/vendor-document-requirements';
+import { hasUnapprovedInitialCommission, initialCommissionReviewLimit, initialVendorReviewSelect, isInitialVendorReview, needsInitialCommissionReview, pendingVendorCommercialSelect } from './vendor-onboarding-commercials';
 
 type DocumentState = {
   type: string;
@@ -35,6 +36,9 @@ export async function vendorOnboardingApprovalBlockers(
       supplementalData: true,
       tenant: {
         select: {
+          ...initialVendorReviewSelect,
+          vendorProfile: { select: { verificationStatus: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true } },
+          vendorCommercialChangeRequests: { where: { status: 'PENDING' }, select: pendingVendorCommercialSelect, take: 1 },
           vendorDocuments: {
             select: {
               type: true,
@@ -96,12 +100,21 @@ export async function vendorOnboardingApprovalBlockers(
       if (!blockers.includes(item)) blockers.push(item);
     }
   }
+  const profile = application.tenant.vendorProfile;
+  if (intent === 'review' && profile && isInitialVendorReview(profile.verificationStatus, application.tenant)) {
+    const pending = application.tenant.vendorCommercialChangeRequests[0];
+    if (pending && needsInitialCommissionReview(pending.proposedSupplierModel, pending.proposedCommissionPercent)) {
+      blockers.push('Revenue approval for the proposed commission is pending in Work queue');
+    } else if (await hasUnapprovedInitialCommission(tx, tenantId, profile.defaultSupplierModel, profile.defaultSupplierCommissionPercent)) {
+      blockers.push(`Commission above ${initialCommissionReviewLimit}% requires Revenue approval before the vendor can be approved`);
+    }
+  }
   return blockers;
 }
 
 export async function assertVendorOnboardingDocumentsApproved(tx: Prisma.TransactionClient, tenantId: string, intent: 'review' | 'reactivate' = 'review') {
   const blockers = await vendorOnboardingApprovalBlockers(tx, tenantId, intent);
   if (blockers.length) {
-    throw new ConflictException(`Vendor approval is blocked: ${blockers.join('; ')}. Ask the vendor to upload corrected documents and verify the latest versions.`);
+    throw new ConflictException(`Vendor approval is blocked: ${blockers.join('; ')}.`);
   }
 }

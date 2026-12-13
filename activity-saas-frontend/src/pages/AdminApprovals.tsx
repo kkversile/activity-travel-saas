@@ -529,7 +529,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     {!hideLegacyTerms && <details className="advanced-details"><summary>Dated terms already in use</summary><AdminSpecialTerms /></details>}
     {vendorReview && (vendorApplication && vendorTenantId
       ? <AdminOnboardingReviewModal key={vendorReview.row.id} application={vendorApplication} tenantId={vendorTenantId}
-        vendorName={vendorReview.vendorName} reviewCode={vendorReview.row.publicCode} onCommercialProposed={() => void load()}
+        vendorName={vendorReview.vendorName} reviewCode={vendorReview.row.publicCode}
+        onCommercialSaved={async () => { await Promise.all([refreshVendorApplication(vendorReview.row), load()]); }}
         onClose={() => setVendorReview(null)} onReview={() => undefined} onReopen={() => undefined} readOnly
         reviewActions={{
           onDecision: (status, reason) => void decideVendorApplication(vendorReview.row, vendorApplication, status, reason),

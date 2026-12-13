@@ -9,7 +9,7 @@ type Options = {
 type Invitation = { tenantId: string; vendorName: string; email: string; mobile: string | null; setupUrl: string; emailLastSentAt?: string | null };
 
 const initial = { vendorName: '', cityName: '', offerTypeId: '', accountManagerId: '', ownerName: '', email: '',
-  mobile: '', supplierType: 'DIRECT_OPERATOR', commercialModel: 'COMMISSIONABLE', commissionPercent: '18' };
+  mobile: '', supplierType: 'DIRECT_OPERATOR' };
 
 function whatsappInvitation(invitation: Invitation) {
   if (!invitation.mobile) return undefined;
@@ -73,9 +73,7 @@ export default function AdminVendorInvitation({ tenantId, onCreated, onClose }: 
     setBusy(true);
     setError('');
     try {
-      const result = await api.request<Invitation>('/admin/vendors', { method: 'POST', body: JSON.stringify({
-        ...form, commissionPercent: form.commercialModel === 'COMMISSIONABLE' ? Number(form.commissionPercent) : undefined,
-      }) });
+      const result = await api.request<Invitation>('/admin/vendors', { method: 'POST', body: JSON.stringify(form) });
       setInvitation(result);
       onCreated();
       await sendEmail(result);
@@ -118,11 +116,6 @@ export default function AdminVendorInvitation({ tenantId, onCreated, onClose }: 
             <option value="DIRECT_OPERATOR">Direct operator</option><option value="ATTRACTION_VENUE">Attraction / venue</option>
             <option value="AGGREGATOR_DMC">Aggregator / DMC</option><option value="GOVERNMENT_BODY">Government body</option>
           </select></Field>
-          <Field label="Commercial model"><select aria-label="Commercial model" value={form.commercialModel} onChange={e => change('commercialModel', e.target.value)}>
-            <option value="COMMISSIONABLE">Commission on sell price</option><option value="NET_RATE">Net rate</option>
-          </select></Field>
-          {form.commercialModel === 'COMMISSIONABLE' && <Field label="Commission %"><input required type="number" min="0" max="100" step="0.01"
-            value={form.commissionPercent} onChange={e => change('commissionPercent', e.target.value)} /></Field>}
         </div>
         {(!options.managers.length || !options.categories.length) && <p className="muted">An active Supply manager and main category are needed to invite a vendor.</p>}
         <div className="modal-actions">
