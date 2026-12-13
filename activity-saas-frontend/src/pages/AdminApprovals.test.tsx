@@ -42,6 +42,48 @@ async function openReview() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin work queue', () => {
+  it('flags a commission boost to the assigned Supply manager and opens the same notice from their alert', async () => {
+    const row = { id: 'boost-version', type: 'COMMISSION_BOOST', title: 'Shared kayak', status: 'FYI',
+      updatedAt: '2026-12-11T00:00:00Z', assigneeId: 'original', assigneeName: 'Revenue reviewer',
+      commissionBoost: { agreement: 10, offered: 15, from: '2026-12-24', to: '2027-01-01', weekdays: ['SAT', 'SUN'],
+        status: 'Scheduled', ratePlanName: 'Adult', recipient: { id: 'supply-manager', fullName: 'Priya Nair' } } };
+    let flagged = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/work-queue' || path === '/admin/work-queue?type=COMMISSION_BOOST') {
+        return [flagged ? { ...row, handoffSent: true, assigneeId: 'supply-manager', assigneeName: 'Priya Nair' } : row] as never;
+      }
+      if (path === '/admin/work-queue/staff') return [] as never;
+      if (path === '/admin/work-queue/alerts') return { unread: 1, items: [
+        { id: 'handoff-alert', workType: 'COMMISSION_BOOST_HANDOFF', referenceId: row.id,
+          title: 'Commission boost flagged · Shared kayak', createdAt: '2026-12-12T10:00:00Z', workingMinutes: 0 },
+      ] } as never;
+      if (path === '/admin/work-queue/commission-boost/boost-version/flag') {
+        flagged = true;
+        return { managerName: 'Priya Nair' } as never;
+      }
+      throw new Error('Unexpected request: ' + path);
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Shared kayak' }));
+    const review = within(await screen.findByRole('dialog'));
+    expect(review.getByText('10% agreement')).toBeVisible();
+    expect(review.getByText('15% offered')).toBeVisible();
+    expect(review.getByText('Sat, Sun')).toBeVisible();
+    fireEvent.click(review.getByRole('button', { name: 'Flag to supply manager' }));
+    expect(await review.findByText('Flagged to Priya Nair.')).toBeVisible();
+    expect(review.getByRole('button', { name: 'Flag to supply manager' })).toBeDisabled();
+    expect(review.getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(request).toHaveBeenCalledWith('/admin/work-queue/commission-boost/boost-version/flag', {
+      method: 'POST', body: JSON.stringify({ expectedManagerId: 'supply-manager', expectedAssigneeId: 'original' }),
+    });
+    fireEvent.click(review.getByRole('button', { name: 'Close review' }));
+    screen.getByText(/Staff alerts/).closest('details')!.open = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Open notice' }));
+    const handedOffReview = within(await screen.findByRole('dialog'));
+    expect(handedOffReview.getByText('Flagged to Priya Nair.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/work-queue?type=COMMISSION_BOOST');
+  });
+
   it('opens the refund evidence drawer and saves a versioned approval before handing off to payment recording', async () => {
     const refund = { id: 'refund-review', ownerId: 'booking-1', type: 'REFUND', title: 'Refund · VY-261205-118',
       status: 'PENDING', reviewState: 'AWAITING_REVIEW', updatedAt: '2026-12-05T05:00:00Z' };

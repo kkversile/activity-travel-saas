@@ -67,6 +67,8 @@ const labels: Record<string, string> = {
   STAFF_ROLE_CHANGED: 'Changed staff role',
   ADMIN_WORK_CLAIMED: 'Assigned work to self',
   ADMIN_WORK_ASSIGNED: 'Changed work assignment',
+  COMMISSION_BOOST_FLAGGED: 'Flagged commission boost to Supply manager',
+  COMMISSION_BOOST_ACKNOWLEDGED: 'Acknowledged commission boost',
 };
 
 export function auditLabel(value: string) {

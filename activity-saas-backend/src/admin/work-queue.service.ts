@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma, UserRole } from '@prisma/client';
-import { IsBoolean, IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, IsUUID, ValidateIf } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { availableProductAddOns } from '../common/product-add-ons';
 import { AuthUser } from '../common/auth.types';
@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AdminService } from './admin.service';
 
 import { CommercialService } from '../commercial/commercial.service';
+import { commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
 import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
@@ -28,6 +29,15 @@ const routed = (type: string): type is RoutedApprovalType => routedApprovalTypes
 const reviewerGroup = (type: string) => type === couponRedemptionReviewType ? 'PLATFORM_COUPON' : routed(type) ? type : undefined;
 
 const statementDifferenceType = 'FINANCE_STATEMENT_DIFFERENCE';
+const boostHandoffType = 'COMMISSION_BOOST_HANDOFF';
+const boostVersionSelect = {
+  id: true, updatedAt: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
+  ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: {
+    tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, accountManager: {
+      select: { id: true, fullName: true, role: true, staffRole: true, active: true },
+    } } } } },
+  } } } } } },
+} satisfies Prisma.RatePlanCommercialVersionSelect;
 const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, agentCreditStatementType, couponRedemptionReviewType, ...routedApprovalTypes] as const;
 const slaHours: Record<string, number> = { AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, [couponRedemptionReviewType]: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
@@ -38,6 +48,10 @@ const roleQueues: Record<string, string[]> = {
 export class AssignWorkDto {
   @IsOptional() @IsUUID() assigneeId?: string | null;
   @IsOptional() @IsUUID() expectedAssigneeId?: string | null;
+}
+export class FlagCommissionBoostDto {
+  @IsUUID() expectedManagerId!: string;
+  @ValidateIf((_, value) => value !== null) @IsUUID() expectedAssigneeId!: string | null;
 }
 export class StaffRoleDto {
   @IsOptional() @IsBoolean() staffSlaLead?: boolean;
@@ -110,9 +124,9 @@ export class WorkQueueService {
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
     const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === agentCreditStatementType || type === couponRedemptionReviewType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
-    const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
-      where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
-      select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
+    const boostVersions = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
+      where: commissionBoostVersionWhere,
+      select: boostVersionSelect,
       orderBy: { updatedAt: 'desc' }, take: forEscalation ? undefined : 100,
     }) : [];
     const channelRequests = (!type || type === 'VENDOR_CHANNEL_REQUEST') && allowed(user, 'VENDOR_CHANNEL_REQUEST') ? await this.db.adminWorkItem.findMany({
@@ -141,6 +155,20 @@ export class WorkQueueService {
         select: { id: true, couponId: true, bookingReference: true, createdAt: true, reportedById: true,
           coupon: { select: { code: true } }, reportedBy: { select: { fullName: true } } },
       }) : [];
+    const boosts = boostVersions.flatMap(version => {
+      const boost = currentCommissionBoost(version, now);
+      if (!boost) return [];
+      const { ratePlan } = version;
+      const { tenant } = ratePlan.variant.product;
+      const manager = tenant.vendorProfile?.accountManager;
+      const recipient = manager?.active && manager.role === 'ADMIN' && manager.staffRole === 'SUPPLY'
+        ? { id: manager.id, fullName: manager.fullName } : null;
+      return [{ id: version.id, type: 'COMMISSION_BOOST', title: ratePlan.variant.name,
+        ownerName: tenant.vendorProfile?.legalBusinessName || tenant.name, updatedAt: version.updatedAt,
+        status: 'FYI', commissionBoost: { ...boost, ratePlanName: ratePlan.name, recipient } }];
+    });
+    const recipients = boosts.flatMap(row => row.commissionBoost.recipient
+      ? [{ referenceId: row.id, recipientId: row.commissionBoost.recipient.id }] : []);
     const items = [...ordinary, ...routedItems, ...requests, ...couponRedemptions.map(row => ({
       id: row.id, type: couponRedemptionReviewType, title: row.coupon.code + ' · ' + row.bookingReference,
       ownerId: row.couponId, ownerName: row.coupon.code, requesterId: row.reportedById, requesterName: row.reportedBy.fullName,
@@ -155,18 +183,18 @@ export class WorkQueueService {
       title: `${financeStatementTitles[row.source]} · ${row.period}`,
       ownerName: 'Finance', status: 'PENDING', updatedAt: row.createdAt, publicCode: null,
       details: { Month: row.period, Source: row.source, Differences: String(row.differenceCount) },
-    })), ...boosts.map(row => ({
-      id: row.id, type: 'COMMISSION_BOOST', title: row.ratePlan.variant.name, ownerName: row.ratePlan.variant.product.tenant.name,
-      updatedAt: row.updatedAt, status: 'FYI', publicCode: null, proposedConfiguration: (row.sourcePayload as any)?.commissionBoost,
-    }))];
+    })), ...boosts];
     if (!items.length) return [];
-    const [meta, { sla }] = await Promise.all([
+    const [meta, { sla }, handoffs] = await Promise.all([
       this.db.adminWorkItem.findMany({ where: { OR: items.map(item => ({ type: item.type, referenceId: item.id })) } }),
       readPlatformControls(this.db),
+      recipients.length ? this.db.staffSlaAlert.findMany({ where: { workType: boostHandoffType, OR: recipients },
+        select: { referenceId: true, recipientId: true } }) : [],
     ]);
     const limits = { ...slaHours, PRODUCT: sla.qcHours, VENDOR: sla.vendorKycHours } as Record<string, number>;
     const registered = new Map(meta.map(row => [row.type + ':' + row.referenceId, row]));
     const staffIds = meta.flatMap(row => row.assigneeId ? [row.assigneeId] : []);
+    const flagged = new Set(handoffs.map(row => row.referenceId + ':' + row.recipientId));
     const names = new Map((await this.db.user.findMany({ where: { id: { in: staffIds } }, select: { id: true, fullName: true } })).map(row => [row.id, row.fullName]));
     return items.flatMap(row => {
       const registeredItem = registered.get(row.type + ':' + row.id);
@@ -179,10 +207,12 @@ export class WorkQueueService {
       const item = { ...row, canDecide };
       const canAssign = !registeredItem?.decidedAt && canAssignWork(user, item);
       const assigneeId = registeredItem?.assigneeId ?? null;
+      const handoffSent = 'commissionBoost' in row && row.commissionBoost.recipient?.id === assigneeId &&
+        flagged.has(row.id + ':' + assigneeId);
       return [{ ...item, assigneeId, assigneeName: assigneeId ? names.get(assigneeId) : null, canAssign,
         canClaim: Boolean(user.sub && !assigneeId && canAssign && item.canDecide !== false &&
           eligibleAssignee({ ...user, id: user.sub }, item)),
-        ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
+        handoffSent, ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
       }];
     }).sort((a, b) => b.ageMinutes / b.slaHours - a.ageMinutes / a.slaHours);
   }
@@ -381,13 +411,17 @@ export class WorkQueueService {
     return this.writeAssignment(user, work, assigneeId ?? null, expectedAssigneeId);
   }
 
+  private async lockWorkItem(tx: Prisma.TransactionClient, key: { type: string; referenceId: string }) {
+    await tx.adminWorkItem.createMany({ data: [key], skipDuplicates: true });
+    await tx.$queryRaw`SELECT id FROM "AdminWorkItem" WHERE type = ${key.type} AND "referenceId" = ${key.referenceId} FOR UPDATE`;
+    return tx.adminWorkItem.findUniqueOrThrow({ where: { type_referenceId: key } });
+  }
+
   private writeAssignment(user: AuthUser, work: WorkAssignmentTarget, assigneeId: string | null,
     expectedAssigneeId?: string | null, claim = false) {
     const key = { type: work.type, referenceId: work.id };
     return this.db.$transaction(async tx => {
-      await tx.adminWorkItem.createMany({ data: [key], skipDuplicates: true });
-      await tx.$queryRaw`SELECT id FROM "AdminWorkItem" WHERE type = ${key.type} AND "referenceId" = ${key.referenceId} FOR UPDATE`;
-      const current = await tx.adminWorkItem.findUniqueOrThrow({ where: { type_referenceId: key } });
+      const current = await this.lockWorkItem(tx, key);
       if (current.decidedAt) throw new ConflictException('This work item has already been decided.');
       if (current.assigneeId === assigneeId) return current;
       if (expectedAssigneeId !== undefined && current.assigneeId !== expectedAssigneeId)
@@ -419,13 +453,54 @@ export class WorkQueueService {
   }
 
   async acknowledgeBoost(user: AuthUser, id: string) {
-    if (!(await this.list(user, 'COMMISSION_BOOST')).some(row => row.id === id)) throw new NotFoundException('Commission notice is no longer in the queue.');
+    const notice = (await this.list(user, 'COMMISSION_BOOST')).find(row => row.id === id);
+    if (!notice) throw new NotFoundException('Commission notice is no longer in the queue.');
     return this.db.$transaction(async tx => {
+      const item = await this.lockWorkItem(tx, { type: 'COMMISSION_BOOST', referenceId: id });
+      if (item.decidedAt) return { acknowledged: true };
       const decision = { decidedById: user.sub, decision: 'ACKNOWLEDGED', decidedAt: new Date() };
-      const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type: 'COMMISSION_BOOST', referenceId: id } },
-        create: { type: 'COMMISSION_BOOST', referenceId: id, ...decision }, update: decision });
-      await this.audit.write(tx, { actor: user, action: 'COMMISSION_BOOST_ACKNOWLEDGED', entityType: 'AdminWorkItem', entityId: item.id, afterState: { commercialVersionId: id } });
+      await tx.adminWorkItem.update({ where: { id: item.id }, data: decision });
+      await this.audit.write(tx, { actor: user, action: 'COMMISSION_BOOST_ACKNOWLEDGED', entityType: 'AdminWorkItem', entityId: item.id,
+        afterState: { commercialVersionId: id }, metadata: { workTitle: notice.title } });
       return { acknowledged: true };
+    });
+  }
+
+  async flagCommissionBoost(user: AuthUser, id: string, input: FlagCommissionBoostDto) {
+    if (!allowed(user, 'COMMISSION_BOOST')) throw new ForbiddenException('Your staff role cannot flag commission boosts.');
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "RatePlanCommercialVersion" WHERE id = ${id} FOR SHARE`;
+      const version = await tx.ratePlanCommercialVersion.findFirst({ where: { ...commissionBoostVersionWhere, id }, select: boostVersionSelect });
+      if (!version || !currentCommissionBoost(version)) throw new NotFoundException('Commission notice is no longer in the queue.');
+      const { tenant } = version.ratePlan.variant.product;
+      const [manager] = await tx.$queryRaw<{ id: string; fullName: string }[]>`
+        SELECT u.id, u."fullName" FROM "VendorProfile" v JOIN "User" u ON u.id = v."accountManagerId"
+        WHERE v."tenantId" = ${tenant.id} AND u.active AND u.role = 'ADMIN' AND u."staffRole" = 'SUPPLY' FOR SHARE OF v, u`;
+      if (!manager || manager.id !== input.expectedManagerId) {
+        throw new ConflictException('The vendor’s Supply manager changed or is unavailable. Reopen the notice to check the current assignment.');
+      }
+      const work = await this.lockWorkItem(tx, { type: 'COMMISSION_BOOST', referenceId: id });
+      if (work.decidedAt) throw new ConflictException('This commission notice has already been acknowledged.');
+      const alertKey = { recipientId: manager.id, workType: boostHandoffType, referenceId: id };
+      const prior = await tx.staffSlaAlert.findFirst({ where: alertKey, select: { id: true } });
+      if (prior && work.assigneeId === manager.id) return { managerName: manager.fullName };
+      if (work.assigneeId !== input.expectedAssigneeId) throw new ConflictException('The assignee changed. Reopen the notice to review the current assignment.');
+      if (work.assigneeId !== manager.id) {
+        await tx.adminWorkItem.update({ where: { id: work.id }, data: { assigneeId: manager.id } });
+      }
+      const now = new Date();
+      const title = 'Commission boost flagged · ' + version.ratePlan.variant.name;
+      if (prior) {
+        await tx.staffSlaAlert.update({ where: { id: prior.id }, data: { readAt: null, createdAt: now } });
+      } else {
+        await tx.staffSlaAlert.create({ data: { ...alertKey, title, businessDate: reviewBusinessDate(now),
+          workingMinutes: workingMinutes(version.updatedAt, now) } });
+      }
+      await this.audit.write(tx, { actor: user, tenantId: tenant.id, action: 'COMMISSION_BOOST_FLAGGED', entityType: 'AdminWorkItem', entityId: work.id,
+        beforeState: { assigneeId: work.assigneeId },
+        afterState: { commercialVersionId: id, assigneeId: manager.id, assigneeName: manager.fullName },
+        metadata: { workTitle: version.ratePlan.variant.name } });
+      return { managerName: manager.fullName };
     });
   }
 

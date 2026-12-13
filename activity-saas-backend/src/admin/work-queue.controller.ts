@@ -10,7 +10,7 @@ import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { CatalogueService } from '../catalogue/catalogue.service';
 import { ProductQcDecisionDto } from '../catalogue/catalogue.dto';
-import { AssignWorkDto, StaffRoleDto, WorkQueueService } from './work-queue.service';
+import { AssignWorkDto, FlagCommissionBoostDto, StaffRoleDto, WorkQueueService } from './work-queue.service';
 
 class WorkQueueDecisionDto {
   @IsIn(['approve', 'reject']) decision!: 'approve' | 'reject';
@@ -41,4 +41,7 @@ export class WorkQueueController {
   }
   @Post('vendor-channel-request/:id/acknowledge') acknowledgeChannel(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeChannelRequest(user, id); }
   @Post('commission-boost/:id/acknowledge') acknowledge(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeBoost(user, id); }
+  @Post('commission-boost/:id/flag') flagBoost(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: FlagCommissionBoostDto) {
+    return this.queue.flagCommissionBoost(user, id, dto);
+  }
 }
