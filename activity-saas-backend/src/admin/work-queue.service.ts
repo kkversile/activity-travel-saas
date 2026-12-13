@@ -14,6 +14,7 @@ import { canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendor
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
 import { hasPermission } from '../common/permissions';
+import { readPlatformControls } from '../common/platform-controls';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
@@ -22,7 +23,7 @@ const routed = (type: string): type is RoutedApprovalType => routedApprovalTypes
 
 const statementDifferenceType = 'FINANCE_STATEMENT_DIFFERENCE';
 const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, ...routedApprovalTypes] as const;
-const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, PRODUCT_MATCH: 72 };
+const slaHours: Record<string, number> = { AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
   FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
@@ -118,7 +119,12 @@ export class WorkQueueService {
       id: row.id, type: 'COMMISSION_BOOST', title: row.ratePlan.variant.name, ownerName: row.ratePlan.variant.product.tenant.name,
       updatedAt: row.updatedAt, status: 'FYI', publicCode: null, proposedConfiguration: (row.sourcePayload as any)?.commissionBoost,
     }))];
-    const meta = await this.db.adminWorkItem.findMany({ where: { OR: items.map(item => ({ type: item.type, referenceId: item.id })) } });
+    if (!items.length) return [];
+    const [meta, { sla }] = await Promise.all([
+      this.db.adminWorkItem.findMany({ where: { OR: items.map(item => ({ type: item.type, referenceId: item.id })) } }),
+      readPlatformControls(this.db),
+    ]);
+    const limits = { ...slaHours, PRODUCT: sla.qcHours, VENDOR: sla.vendorKycHours } as Record<string, number>;
     const registered = new Map(meta.map(row => [row.type + ':' + row.referenceId, row]));
     const staffIds = meta.flatMap(row => row.assigneeId ? [row.assigneeId] : []);
     const names = new Map((await this.db.user.findMany({ where: { id: { in: staffIds } }, select: { id: true, fullName: true } })).map(row => [row.id, row.fullName]));
@@ -126,7 +132,7 @@ export class WorkQueueService {
       const registeredItem = registered.get(row.type + ':' + row.id);
       if (row.type === 'COMMISSION_BOOST' && registeredItem?.decision === 'ACKNOWLEDGED') return [];
       const ageMinutes = workingMinutes(new Date(row.updatedAt), now);
-      const limit = 'creditOnly' in row && row.creditOnly === true ? 24 : slaHours[row.type] ?? 48;
+      const limit = 'creditOnly' in row && row.creditOnly === true ? 24 : limits[row.type] ?? 48;
       return [{ ...row, assigneeId: registeredItem?.assigneeId ?? null, assigneeName: registeredItem?.assigneeId ? names.get(registeredItem.assigneeId) : null,
         ...(row.type === 'AGENT_COMMERCIAL' && 'canDecide' in row && { canDecide: row.canDecide && hasPermission(user, 'agent.commercial.review') }),
         ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',

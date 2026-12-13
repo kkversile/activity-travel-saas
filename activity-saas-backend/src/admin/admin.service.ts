@@ -27,6 +27,8 @@ import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-rev
 import { readAdminDashboard } from './admin-dashboard';
 import { readVendorDirectory } from './vendor-directory';
 import { productionBookingWhere } from '../common/booking-reporting';
+import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
+import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -64,6 +66,29 @@ export class AdminService {
   private assertSuperAdmin(actor: AuthUser) {
     if (actor.role !== UserRole.SUPER_ADMIN)
       throw new ForbiddenException('Only a Super Admin can manage platform accounts');
+  }
+
+  platformControls() { return platformSettingsSnapshot(this.prisma); }
+
+  savePlatformSla(actor: AuthUser, { version, ...sla }: ReviewSlaDto) {
+    this.assertSuperAdmin(actor);
+    return updatePlatformControls(this.prisma, this.audit, actor, version, { sla });
+  }
+
+  savePlatformCompany(actor: AuthUser, { version, ...company }: CompanySettingsDto) {
+    this.assertSuperAdmin(actor);
+    return updatePlatformControls(this.prisma, this.audit, actor, version, { company });
+  }
+
+  notificationTemplates() { return platformTemplates(this.prisma); }
+
+  previewNotificationTemplate(event: string, dto: NotificationDraftDto) {
+    return previewPlatformTemplate(event, dto);
+  }
+
+  saveNotificationTemplate(actor: AuthUser, event: string, dto: NotificationTemplateDto) {
+    this.assertSuperAdmin(actor);
+    return updatePlatformTemplate(this.prisma, this.audit, actor, event, dto);
   }
 
   async commercialGuardrails() {

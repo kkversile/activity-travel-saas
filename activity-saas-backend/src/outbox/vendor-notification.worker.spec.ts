@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { VendorNotificationWorker } from './vendor-notification.worker';
+import { notificationTemplateId } from '../common/notification-templates';
 
 jest.mock('nodemailer', () => ({ __esModule: true, default: { createTransport: jest.fn() } }));
 
@@ -15,7 +16,7 @@ describe('VendorNotificationWorker', () => {
     vendorDocumentVersion: { findFirst: jest.fn() },
     payout: { findFirst: jest.fn() },
     settlementBatch: { findFirst: jest.fn() },
-    globalSetting: { findFirst: jest.fn() },
+    globalSetting: { findFirst: jest.fn(), findMany: jest.fn() },
     user: { findMany: jest.fn(), findFirst: jest.fn() },
     bookingRescheduleRequest: { findFirst: jest.fn() },
   };
@@ -34,6 +35,7 @@ describe('VendorNotificationWorker', () => {
     prisma.product.findFirst.mockResolvedValue({ productCode: 'TA-GA-0001', currentRevision: { productName: 'Sunrise Trek' } });
     prisma.vendorDocumentVersion.findFirst.mockResolvedValue({ expiresAt: new Date('2026-12-04T00:00:00Z'), vendorDocument: { type: 'PUBLIC_LIABILITY_INSURANCE' } });
     prisma.globalSetting.findFirst.mockResolvedValue({ value: { bookingEmail: true } });
+    prisma.globalSetting.findMany.mockResolvedValue([]);
     prisma.user.findMany.mockResolvedValue([{ email: 'owner@example.test', fullName: 'Vendor Owner', organizationRole: 'OWNER' }]);
     outbox.claimPending.mockResolvedValue([{ id: 'event-1', tenantId: 'vendor-1', eventType: 'BOOKING_CONFIRMED', aggregateType: 'Booking', aggregateId: 'booking-1', payload: { bookingCode: 'BK-42' }, attemptCount: 1 }]);
     sendMail.mockResolvedValue({ messageId: 'mail-1' });
@@ -53,6 +55,18 @@ describe('VendorNotificationWorker', () => {
     await worker.dispatch();
     expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['BOOKING_CONFIRMED']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED']);
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Booking update · BK-42' }));
+    expect(outbox.markProcessed).toHaveBeenCalledWith('event-1');
+  });
+
+  it('renders the saved template using the existing booking reference and recipient', async () => {
+    prisma.globalSetting.findMany.mockResolvedValue([{
+      id: notificationTemplateId('BOOKING_CONFIRMED'),
+      value: { version: 1, subject: 'Confirmed {{reference}}', body: 'Dear {{recipient}},\n{{detail}}' },
+    }]);
+    await worker.dispatch();
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'owner@example.test', subject: 'Confirmed BK-42', text: expect.stringMatching(/^Dear Vendor Owner,/),
+    }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-1');
   });
 
