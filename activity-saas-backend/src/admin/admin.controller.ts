@@ -50,6 +50,7 @@ import { WorkQueueService } from './work-queue.service';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
+  BookingReassignDto,
   BookingNoteDto,
   BookingListQueryDto,
 } from "../bookings/booking.dto";
@@ -192,6 +193,16 @@ export class AdminController {
   addBookingNote(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingNoteDto) {
     return this.bookings.addAdminNote(user, id, dto);
   }
+  @Get("bookings/:id/backup")
+  @Permissions("booking.manual.decide")
+  backupBooking(@Param("id") id: string) { return this.bookings.previewBackup(id); }
+
+  @Post("bookings/:id/backup")
+  @Permissions("booking.manual.decide")
+  reassignBooking(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingReassignDto) {
+    return this.bookings.reassignBackup(user, id, dto);
+  }
+
   @Post("bookings/:id/manual-confirm")
   @Permissions("booking.manual.decide")
   manualConfirm(@CurrentUser() user: AuthUser, @Param("id") id: string) {
