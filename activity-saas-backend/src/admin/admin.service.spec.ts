@@ -51,12 +51,18 @@ describe('AdminService governance', () => {
     };
     const prisma: any = {
       publicIdentifier: {},
-      vendorProfile: { findMany: jest.fn().mockResolvedValue([{ id: 'vendor-profile-uuid', tenantId: 'vendor-tenant', legalBusinessName: 'Demo Vendor', verificationStatus: 'PENDING', updatedAt: new Date('2026-10-30T12:00:00Z') }]) },
+      vendorProfile: { findMany: jest.fn().mockResolvedValue([{
+        id: 'vendor-profile-uuid', tenantId: 'vendor-tenant', legalBusinessName: 'Demo Vendor',
+        tenant: { vendorOnboarding: { status: 'SUBMITTED', submittedAt: new Date('2026-10-30T12:00:00Z'), submittedBy: { fullName: 'Vendor owner' } } },
+      }]) },
       $transaction: jest.fn((callback: any) => callback(tx)),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.approvals('VENDOR')).resolves.toMatchObject([{ id: 'vendor-profile-uuid', publicCode: 'APR-000001', type: 'VENDOR' }]);
+    await expect(service.approvals('VENDOR')).resolves.toMatchObject([{ id: 'vendor-profile-uuid', publicCode: 'APR-000001', type: 'VENDOR', status: 'SUBMITTED', requesterName: 'Vendor owner' }]);
+    expect(prisma.vendorProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { verificationStatus: 'PENDING', tenant: { vendorOnboarding: { is: { status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } } } },
+    }));
     expect(tx.publicIdentifier.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ entityType: 'APPROVAL', entityId: 'VENDOR:vendor-profile-uuid', publicCode: 'APR-000001' }) }));
   });
 

@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, distributionReasonLabel } from '../api';
+import { api, distributionReasonLabel, type VendorOnboardingApplication } from '../api';
 import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
 import PartnerSupportButton from '../components/PartnerSupportButton';
 import { VendorDirectory, VendorOverviewDrawer, vendorAcceptance, vendorDisplayRating, vendorSales,
   type VendorDirectoryRow, type VendorFilter, type VendorOverview } from './AdminVendorDirectory';
 
-type ReasonModal = { kind: 'onboarding'; status: 'CHANGES_REQUESTED' | 'REJECTED' } | { kind: 'suspend' } | { kind: 'document'; versionId: string } | { kind: 'commercial'; requestId: string };
+type ReasonModal = { kind: 'onboarding'; status: 'CHANGES_REQUESTED' | 'REJECTED'; expectedUpdatedAt: string } | { kind: 'suspend' } | { kind: 'document'; versionId: string } | { kind: 'commercial'; requestId: string };
 
 export default function AdminVendors({ canImpersonate = false, canResetPassword = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; currentUserId?: string;
@@ -14,7 +14,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const [vendors, setVendors] = useState<VendorDirectoryRow[]>([]);
   const [overview, setOverview] = useState<VendorOverview | null>(null);
   const [selected, setSelected] = useState<any>(null);
-  const [onboarding, setOnboarding] = useState<any>(null);
+  const [onboarding, setOnboarding] = useState<VendorOnboardingApplication | null>(null);
   const [viewing, setViewing] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
   const [reasonModal, setReasonModal] = useState<ReasonModal | null>(null);
   const [reasonText, setReasonText] = useState('');
@@ -54,7 +54,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       catch (error) { setError((error as Error).message); }
       return;
     }
-    try { const [vendor, application] = await Promise.all([api.request<any>('/admin/vendors/' + id), api.request<any>('/admin/vendors/' + id + '/onboarding')]); setSelected(vendor); setOnboarding(application.vendorOnboarding); } catch (e) { setError((e as Error).message); } }
+    try { const [vendor, application] = await Promise.all([api.request<any>('/admin/vendors/' + id), api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>('/admin/vendors/' + id + '/onboarding')]); setSelected(vendor); setOnboarding(application.vendorOnboarding); } catch (e) { setError((e as Error).message); } }
   async function update(path: string, body: any) { try { await api.request(path, { method: 'PATCH', body: JSON.stringify(body) }); if (selected) await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
   async function verifyDocument(versionId: string) {
     if (!selected || verifyingDocumentId) return;
@@ -92,7 +92,23 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   async function submitCommercialChange(event: FormEvent) { event.preventDefault(); if (!selected) return; setCommercialBusy(true); setError(''); try { await api.request(`/admin/vendors/${selected.id}/commercials`, { method: 'PATCH', body: JSON.stringify({ supplierModel: commercialForm.supplierModel, commissionPercent: commercialForm.supplierModel === 'COMMISSIONABLE' ? Number(commercialForm.commissionPercent) : undefined, reason: commercialForm.reason }) }); setCommercialEdit(false); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } finally { setCommercialBusy(false); } }
   async function approveCommercialChange(requestId: string) { if (!selected) return; setCommercialBusy(true); setError(''); try { await api.request(`/admin/vendors/${selected.id}/commercials/${requestId}/approve`, { method: 'POST', body: JSON.stringify({}) }); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } finally { setCommercialBusy(false); } }
   async function activateForAgents(productId: string) { try { await api.request(`/admin/distribution/products/${productId}/activate-agent`, { method: 'POST' }); if (selected) await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
-  async function reviewOnboarding(status: 'UNDER_REVIEW' | 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED') { if (!selected) return; if (status === 'CHANGES_REQUESTED' || status === 'REJECTED') { setOnboardingReviewOpen(false); openReasonModal({ kind: 'onboarding', status }); return; } try { await api.request('/admin/vendors/' + selected.id + '/onboarding/review', { method: 'POST', body: JSON.stringify({ status, reason: '' }) }); setOnboardingReviewOpen(false); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
+  async function reviewOnboarding(status: 'UNDER_REVIEW' | 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED') {
+    if (!selected || !onboarding) return;
+    const expectedUpdatedAt = onboarding.updatedAt;
+    if (status === 'CHANGES_REQUESTED' || status === 'REJECTED') {
+      setOnboardingReviewOpen(false);
+      openReasonModal({ kind: 'onboarding', status, expectedUpdatedAt });
+      return;
+    }
+    try {
+      await api.request('/admin/vendors/' + selected.id + '/onboarding/review', { method: 'POST',
+        body: JSON.stringify({ status, expectedUpdatedAt }) });
+      window.dispatchEvent(new Event('voya:approvals-changed'));
+      setOnboardingReviewOpen(false);
+      await open(selected.id);
+      await load();
+    } catch (error) { setError((error as Error).message); }
+  }
   async function reopenOnboarding() { if (!selected) return; try { await api.request('/admin/vendors/' + selected.id + '/onboarding/reopen', { method: 'POST' }); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
   async function createVendor(e: FormEvent) {
     e.preventDefault();
@@ -126,7 +142,9 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     setReasonBusy(true); setError('');
     try {
       if (reasonModal.kind === 'onboarding' && selected) {
-        await api.request('/admin/vendors/' + selected.id + '/onboarding/review', { method: 'POST', body: JSON.stringify({ status: reasonModal.status, reason: reasonText.trim() }) });
+        await api.request('/admin/vendors/' + selected.id + '/onboarding/review', { method: 'POST',
+          body: JSON.stringify({ status: reasonModal.status, expectedUpdatedAt: reasonModal.expectedUpdatedAt, reason: reasonText.trim() }) });
+        window.dispatchEvent(new Event('voya:approvals-changed'));
         await open(selected.id); await load();
       } else if (reasonModal.kind === 'suspend' && selected) {
         await api.request('/admin/vendors/' + selected.id + '/verification', { method: 'PATCH', body: JSON.stringify({ status: 'SUSPENDED', reason: reasonText.trim() }) });
@@ -179,13 +197,13 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
         <div className="modal-card reason-modal" role="dialog" aria-modal="true" aria-labelledby="reason-modal-title">
           <div className="panel-head">
             <div>
-              <h3 id="reason-modal-title">{reasonModal.kind === 'document' ? 'Reject document' : reasonModal.kind === 'suspend' ? 'Suspend vendor' : reasonModal.kind === 'commercial' ? 'Reject commercial change' : reasonModal.status === 'REJECTED' ? 'Reject onboarding' : 'Request onboarding corrections'}</h3>
+              <h3 id="reason-modal-title">{reasonModal.kind === 'document' ? 'Reject document' : reasonModal.kind === 'suspend' ? 'Suspend vendor' : reasonModal.kind === 'commercial' ? 'Reject commercial change' : reasonModal.status === 'REJECTED' ? 'Reject onboarding' : 'Ask for documents'}</h3>
               <p className="muted">Enter a reason. This will be saved with the decision.</p>
             </div>
             <button type="button" className="modal-close" onClick={closeReasonModal} aria-label="Close">×</button>
           </div>
           <div className="panel-body">
-            <label className="field"><span>Reason *</span><textarea autoFocus value={reasonText} onChange={(event) => setReasonText(event.target.value)} placeholder="Explain what needs attention" /></label>
+            <label className="field"><span>Reason *</span><textarea autoFocus value={reasonText} maxLength={reasonModal.kind === 'onboarding' ? 500 : undefined} onChange={(event) => setReasonText(event.target.value)} placeholder="Explain what needs attention" /></label>
             <div className="modal-actions">
               <button type="button" className="btn" onClick={closeReasonModal} disabled={reasonBusy}>Cancel</button>
               <button type="button" className="btn primary" onClick={() => void submitReason()} disabled={reasonBusy || !reasonText.trim()}>{reasonBusy ? 'Saving…' : 'Save reason'}</button>

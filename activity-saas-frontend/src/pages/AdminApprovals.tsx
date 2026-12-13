@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type VendorOnboardingApplication } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
-import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
+import AdminOnboardingReviewModal, { type VendorReviewDecision } from '../components/AdminOnboardingReviewModal';
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
 import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
@@ -162,28 +162,59 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
 
   async function reviewVendor(row: Approval) {
     if (!row.ownerId) { onNavigate('vendors'); return; }
+    setQueueNotice('');
+    setDocumentActionError('');
     setVendorReview({ row, vendorName: row.ownerName || row.title, application: null, loading: true, error: '' });
     try {
       const [vendor, result] = await Promise.all([
         api.request<any>(`/admin/vendors/${row.ownerId}`),
         api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>(`/admin/vendors/${row.ownerId}/onboarding`),
       ]);
-      setVendorReview({
+      setVendorReview(current => current?.row.id === row.id ? {
         row,
         vendorName: vendor.vendorProfile?.legalBusinessName || vendor.name || row.ownerName || row.title,
         application: result.vendorOnboarding || null,
         loading: false,
         error: '',
-      });
+      } : current);
     } catch (e) {
-      setVendorReview((current) => current ? { ...current, loading: false, error: e instanceof Error ? e.message : String(e) } : current);
+      setVendorReview(current => current?.row.id === row.id ? { ...current, loading: false, error: e instanceof Error ? e.message : String(e) } : current);
     }
   }
 
   async function refreshVendorApplication(row: Approval) {
-    if (!row.ownerId && !routedApproval(row.type)) return;
+    if (!row.ownerId) return;
     const result = await api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>(`/admin/vendors/${row.ownerId}/onboarding`);
     setVendorReview((current) => current?.row.id === row.id ? { ...current, application: result.vendorOnboarding, loading: false } : current);
+  }
+
+  async function decideVendorApplication(row: Approval, application: VendorOnboardingApplication, status: VendorReviewDecision, reason: string) {
+    if (busyId || verifyingDocumentId || !row.ownerId) return;
+    setBusyId(`VENDOR-${row.id}`);
+    setVendorReview(current => current?.row.id === row.id ? { ...current, error: '' } : current);
+    try {
+      await api.request(`/admin/vendors/${row.ownerId}/onboarding/review`, {
+        method: 'POST',
+        body: JSON.stringify({ status, expectedUpdatedAt: application.updatedAt, ...(reason ? { reason } : {}) }),
+      });
+      setVendorReview(null);
+      setQueueNotice({
+        APPROVED: 'Vendor application approved.',
+        CHANGES_REQUESTED: 'Document request saved in the vendor’s onboarding workspace.',
+        REJECTED: 'Vendor application rejected.',
+      }[status]);
+      window.dispatchEvent(new Event('voya:approvals-changed'));
+      await load();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof ApiError && error.status === 409) {
+        await refreshVendorApplication(row).catch(() => undefined);
+        await load();
+      }
+      setVendorReview(current => current?.row.id === row.id ? { ...current, error: message } : current);
+    } finally {
+      setBusyId('');
+    }
   }
 
   async function previewVendorDocument(fileAssetId: string, fileName: string, mimeType: string) {
@@ -204,6 +235,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         body: JSON.stringify({ status, ...(reason.trim() ? { reason: reason.trim() } : {}) }),
       });
       await refreshVendorApplication(row);
+      if (status === 'REJECTED') {
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        await load();
+      }
       return true;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -260,8 +295,6 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     try {
       if (routedApproval(row.type)) {
         await api.request('/admin/work-queue/' + row.type + '/' + row.id + '/decision', { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) });
-      } else if (row.type === 'VENDOR') {
-        await api.request(`/admin/vendors/${row.ownerId}/onboarding/review`, { method: 'POST', body: JSON.stringify({ status: decision === 'approve' ? 'APPROVED' : 'REJECTED', ...(reason ? { reason } : {}) }) });
       } else if (row.type === 'AGENT_WALLET_CREDIT') {
         await api.request(`/admin/agent-wallet-credit-requests/${row.id}/${decision}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) });
       } else if (row.type === 'AGENT_COMMERCIAL') {
@@ -271,14 +304,12 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       } else {
         openTarget(row); return;
       }
-      if (row.type === 'VENDOR') setVendorReview(null);
       setDecisionRow(undefined);
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
-      if (row.type === 'VENDOR') setVendorReview((current) => current?.row.id === row.id ? { ...current, error: message } : current);
     }
     finally { setBusyId(''); }
   }
@@ -306,6 +337,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     </div>
   </>;
 
+  const vendorApplication = vendorReview?.application;
   return <div className="admin-products-page admin-work-queue">
     {error && <div role="alert" className="alert error">{error}</div>}
     {queueNotice && <p role="status" className="alert success">{queueNotice}</p>}
@@ -374,8 +406,21 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       </div>)}
     </div></details>}
     {!hideLegacyTerms && <details className="advanced-details"><summary>Dated terms already in use</summary><AdminSpecialTerms /></details>}
-    {vendorReview && (vendorReview.application
-      ? <AdminOnboardingReviewModal application={vendorReview.application} vendorName={vendorReview.vendorName} onClose={() => setVendorReview(null)} onReview={() => undefined} onReopen={() => undefined} readOnly reviewActions={{ onApprove: () => void decide(vendorReview.row, 'approve'), onReject: () => void decide(vendorReview.row, 'reject'), busy: busyId === `VENDOR-${vendorReview.row.id}`, error: vendorReview.error }} documentActions={{ onView: (fileAssetId, fileName, mimeType) => void previewVendorDocument(fileAssetId, fileName, mimeType), onVerify: (versionId) => void reviewVendorDocument(vendorReview.row, versionId, 'VERIFIED'), onReject: (versionId, reason) => reviewVendorDocument(vendorReview.row, versionId, 'REJECTED', reason), verifyingVersionId: verifyingDocumentId, error: documentActionError }} />
+    {vendorReview && (vendorApplication
+      ? <AdminOnboardingReviewModal key={vendorReview.row.id} application={vendorApplication} vendorName={vendorReview.vendorName}
+        onClose={() => setVendorReview(null)} onReview={() => undefined} onReopen={() => undefined} readOnly
+        reviewActions={{
+          onDecision: (status, reason) => void decideVendorApplication(vendorReview.row, vendorApplication, status, reason),
+          busy: busyId === `VENDOR-${vendorReview.row.id}` || Boolean(verifyingDocumentId),
+          error: vendorReview.error,
+        }}
+        documentActions={{
+          onView: (fileAssetId, fileName, mimeType) => void previewVendorDocument(fileAssetId, fileName, mimeType),
+          onVerify: versionId => void reviewVendorDocument(vendorReview.row, versionId, 'VERIFIED'),
+          onReject: (versionId, reason) => reviewVendorDocument(vendorReview.row, versionId, 'REJECTED', reason),
+          verifyingVersionId: verifyingDocumentId,
+          error: documentActionError,
+        }} />
       : <div className="modal-backdrop admin-onboarding-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setVendorReview(null); }}><div className="modal-card admin-approval-review-state" role="dialog" aria-modal="true" aria-labelledby="approval-vendor-review-title"><div className="panel-head"><h3 id="approval-vendor-review-title">{vendorReview.vendorName}</h3><button type="button" className="modal-close" onClick={() => setVendorReview(null)} aria-label="Close review">×</button></div>{vendorReview.loading ? <Loading text="Loading vendor application…" /> : vendorReview.error ? <ErrorBox error={vendorReview.error} /> : <p className="muted">No onboarding application was found for this vendor.</p>}<div className="modal-actions"><button type="button" className="btn primary" onClick={() => setVendorReview(null)}>Close review</button></div></div></div>)}
     {documentPreview && <div className="doc-preview-backdrop admin-onboarding-document-preview" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDocumentPreview(); }}><div className="doc-preview" role="dialog" aria-modal="true" aria-label={documentPreview.fileName} onMouseDown={(event) => event.stopPropagation()}><div className="panel-head"><h3>{documentPreview.fileName}</h3><div className="doc-preview-actions"><a className="btn small" href={documentPreview.url} target="_blank" rel="noreferrer">Open in new tab</a><a className="btn small" href={documentPreview.url} download={documentPreview.fileName}>Download</a><button className="btn small" onClick={closeDocumentPreview}>Close</button></div></div>{documentPreview.mimeType === 'application/pdf' ? <iframe title={documentPreview.fileName} src={documentPreview.url} /> : <img alt={documentPreview.fileName} src={documentPreview.url} />}</div></div>}
   </div>;

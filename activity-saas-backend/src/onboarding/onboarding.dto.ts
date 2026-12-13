@@ -1,5 +1,5 @@
 import { VendorGstStatus, VendorOnboardingStatus } from '@prisma/client';
-import { IsBoolean, IsEnum, IsInt, IsObject, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsDateString, IsEnum, IsInt, IsObject, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 export class UpdateOnboardingDto {
   @IsOptional() @IsBoolean() started?: boolean;
@@ -44,4 +44,5 @@ export class VerifyOtpDto {
 export class ReviewOnboardingDto {
   @IsEnum(VendorOnboardingStatus) status!: VendorOnboardingStatus;
   @IsOptional() @IsString() @MaxLength(500) reason?: string;
+  @IsOptional() @IsDateString() expectedUpdatedAt?: string;
 }

@@ -622,7 +622,7 @@ export default function Onboarding({
           : formFromApplication(data),
       );
       if (!preserveLocalForm) setStep(Math.min(8, data.currentStep || 1));
-      setStarted(Boolean(data.startedAt));
+      setStarted(Boolean(data.startedAt) || data.status === "CHANGES_REQUESTED");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -632,12 +632,6 @@ export default function Onboarding({
   useEffect(() => {
     void load();
   }, []);
-  useEffect(() => {
-    if (application?.status === "CHANGES_REQUESTED" && application.reviewReason)
-      setError(
-        `Changes requested by Voya: ${application.reviewReason} Please update the requested section, save your changes, and submit again.`,
-      );
-  }, [application]);
   useEffect(() => {
     const data = form.signatureData;
     if (
@@ -1442,7 +1436,7 @@ export default function Onboarding({
           </button>
         </div>
       </div>
-      {application.status === "CHANGES_REQUESTED" && application.reviewReason && <div className="onboarding-note info"><b>Changes requested by VOYA</b><p>{application.reviewReason}</p><p>Update the requested sections, save your changes and submit again.</p></div>}
+      {application.status === "CHANGES_REQUESTED" && application.reviewReason && <div className="onboarding-note info" role="status"><b>Changes requested by VOYA</b><p>{application.reviewReason}</p><p>Update the requested sections, save your changes and submit again.</p></div>}
       {error && (
         <div className="alert error onboarding-error-summary" role="alert" ref={errorSummaryRef} tabIndex={-1}>
           <b>{error}</b>

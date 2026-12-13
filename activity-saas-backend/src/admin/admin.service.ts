@@ -19,7 +19,7 @@ import { ACTIVITY_CONTENT_SETTINGS_KEY, ActivityContentSettings, defaultActivity
 import { VENDOR_VERIFICATION_SETTINGS_KEY, VendorVerificationSettings, defaultVendorVerificationSettings, normalizeVendorVerificationSettings } from '../common/mobile-verification-settings';
 import { PublicEntity, allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor-metrics';
-import { assertVendorOnboardingDocumentsApproved } from './vendor-onboarding-approval';
+import { assertVendorOnboardingDocumentsApproved, vendorOnboardingReviewStatuses } from './vendor-onboarding-approval';
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
 import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdminDto, CreatePlatformCouponDto, InviteStaffDto } from './governance.dto';
@@ -1082,7 +1082,18 @@ export class AdminService {
   async approvals(type?: string, currentUserId?: string, forEscalation = false) {
     const normalized = type?.trim().toUpperCase();
     const [vendors, products, agents, refunds, payouts, walletCredits, agentCommercialChanges, agentTierChanges] = await Promise.all([
-      normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({ where: { verificationStatus: VendorVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
+      normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({
+        where: {
+          verificationStatus: VendorVerificationStatus.PENDING,
+          tenant: { vendorOnboarding: { is: { status: { in: vendorOnboardingReviewStatuses } } } },
+        },
+        select: {
+          id: true, tenantId: true, legalBusinessName: true,
+          tenant: { select: { vendorOnboarding: { select: {
+            status: true, submittedAt: true, updatedAt: true, submittedBy: { select: { fullName: true } },
+          } } } },
+        },
+      }),
       normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({
         where: { verificationStatus: AgentVerificationStatus.PENDING },
@@ -1122,7 +1133,13 @@ export class AdminService {
       publicIdentifierMap(this.prisma, PublicEntity.PAYOUT, payouts.map(row => row.id)),
     ]);
     const items = [
-      ...vendors.map((row) => ({ id: row.id, type: 'VENDOR', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
+      ...vendors.flatMap(row => {
+        const application = row.tenant.vendorOnboarding;
+        return application && vendorOnboardingReviewStatuses.includes(application.status)
+          ? [{ id: row.id, type: 'VENDOR', title: row.legalBusinessName, status: application.status, ownerId: row.tenantId,
+            updatedAt: application.submittedAt || application.updatedAt, requesterName: application.submittedBy?.fullName || 'Vendor application' }]
+          : [];
+      }),
       ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId,
         ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, requesterId: row.createdById,
         canDecide: row.createdById !== currentUserId, updatedAt: row.submittedAt || row.updatedAt })),
