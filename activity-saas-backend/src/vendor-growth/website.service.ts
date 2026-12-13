@@ -19,7 +19,7 @@ const clean = (draft: SiteDraft): SiteDraft => ({ ...draft, slug: draft.slug.toL
   title: draft.title.trim(), tagline: draft.tagline.trim(), about: draft.about.trim(), description: draft.description.trim(),
   productIds: [...new Set(draft.productIds)] });
 const productScope = (tenantId: string, productIds?: string[]): Prisma.ProductWhereInput => ({
-  tenantId, ...(productIds && { id: { in: productIds } }), status: 'LIVE',
+  tenantId, ...(productIds && { id: { in: productIds } }), status: 'LIVE', isTestData: false,
   outlet: { status: 'ACTIVE' }, currentRevision: { status: 'PUBLISHED' },
 });
 export function websiteOwner(actor: AuthUser) {

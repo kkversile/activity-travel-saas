@@ -26,6 +26,8 @@ import { PermissionsGuard } from "../common/permissions.guard";
 import {
   AdminCreateProductDraftDto,
   AdminProductListQueryDto,
+  ProductTestDataDto,
+  ProductVisibilityQueryDto,
   AgentSuspensionDto,
   CouponDecisionDto,
   CouponStatusDto,
@@ -409,8 +411,13 @@ export class AdminController {
   @Get("vendors") @Permissions("vendor.profile.view") vendors() {
     return this.service.vendors();
   }
-  @Get("products/filter-options") @Permissions("product.view") productFilterOptions() {
-    return this.service.productFilterOptions();
+  @Patch("products/:id/test-data") @Permissions("distribution.mapping.manage")
+  markProductTestData(@CurrentUser() actor: AuthUser, @Param("id") id: string, @Body() dto: ProductTestDataDto) {
+    return this.service.markProductTestData(actor, id, dto.isTestData);
+  }
+
+  @Get("products/filter-options") @Permissions("product.view") productFilterOptions(@Query() query: ProductVisibilityQueryDto) {
+    return this.service.productFilterOptions(query.hideTestData === 'true');
   }
   @Get("products") @Permissions("product.view") products(
     @Query() query: AdminProductListQueryDto, @CurrentUser() user: AuthUser,

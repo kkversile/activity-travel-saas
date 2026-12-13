@@ -35,8 +35,8 @@ export class DistributionEventProjectorService {
   private classify(event: any): DistributionEventType | null { const value = `${event.eventType} ${event.aggregateType}`.toUpperCase(); if (value.includes('QUALITY') || value.includes('DEMAND') || value.includes('FINANCE') || value.includes('SETTLEMENT')) return null; if (value.includes('MAPPING') || value.includes('CHANNEL')) return DistributionEventType.MAPPING_CHANGED; if (value.includes('PRICES') || value.includes('PRICING') || value.includes('RATE') || value.includes('COMMERCIAL')) return DistributionEventType.RATE_CHANGED; if (value.includes('PRODUCT') || value.includes('REVISION')) return DistributionEventType.PRODUCT_CHANGED; if (value.includes('VARIANT')) return DistributionEventType.VARIANT_CHANGED; if (value.includes('INVENTORY') || value.includes('SESSION') || value.includes('SCHEDULE') || value.includes('RESOURCE')) return DistributionEventType.AVAILABILITY_CHANGED; if (value.includes('BOOKING')) return DistributionEventType.BOOKING_CHANGED; return null; }
   private async routes(tx: Prisma.TransactionClient, event: any, type: DistributionEventType) {
     const payload = (event.payload || {}) as any; const route = (channelId: string, externalResourceCode: string | null) => ({ channelId, externalResourceCode });
-    if (event.eventType === 'PRODUCT_FEED_REFRESH') {
-      // Replaying a staff refresh must keep the destinations selected at submission.
+    if (['PRODUCT_FEED_REFRESH', 'PRODUCT_TEST_DATA_CHANGED'].includes(event.eventType)) {
+      // Replay manual catalogue changes using the destinations recorded at submission.
       return (payload.targets as FeedTarget[] ?? []);
     }
     if (event.aggregateType === 'Booking') { const row = await tx.booking.findUnique({ where: { id: event.aggregateId! }, select: { distributionChannelId: true } }); return row?.distributionChannelId ? [route(row.distributionChannelId, null)] : []; }

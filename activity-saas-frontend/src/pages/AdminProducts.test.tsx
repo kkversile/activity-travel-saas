@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('Admin product view parity', () => {
   it('opens the same shared product wizard in read-only mode on the selected revision', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/products/filter-options') return { cities: [], categories: [] } as never;
+      if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;
       if (path.startsWith('/admin/products?')) return {
         items: [{
           id: 'product-1', productCode: 'TA-GA-0318', publicCode: 'PR-0000318',
@@ -45,7 +45,7 @@ describe('Admin product view parity', () => {
 
   it('does not open a rejected historical revision over a live published revision', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/products/filter-options') return { cities: [], categories: [] } as never;
+      if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;
       if (path.startsWith('/admin/products?')) return {
         items: [{
           id: 'product-2', productCode: 'TA-GA-0322', productStatus: 'LIVE',
@@ -74,7 +74,7 @@ it('retries a bulk publication with the same receipt and shows the outcome for e
     optionCount: 1, ratePlanCount: 1, updatedAt: '2026-12-01',
   }));
   vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
-    if (path === '/admin/products/filter-options') return { cities: [], categories: [] } as never;
+    if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;
     if (path.startsWith('/admin/products?')) return { items: products, pagination: { page: 1, total: 3, totalPages: 1 } } as never;
     if (path === '/admin/distribution/products/push') {
       requests.push(JSON.parse(String(options?.body)));
@@ -95,4 +95,30 @@ it('retries a bulk publication with the same receipt and shows the outcome for e
   expect(screen.getByText(/No active feed/)).toBeVisible();
   expect(requests[0].productIds).toEqual(['one', 'two']);
   expect(requests[1]).toEqual(requests[0]);
+});
+
+it('hides marked rows by default and lets staff inspect and clear a flag', async () => {
+  const product = { id: 'qa', name: 'QA hiking', productCode: 'QA-1', productStatus: 'LIVE', isTestData: true,
+    vendor: { id: 'v', name: 'Vendor' }, channels: [], optionCount: 0, ratePlanCount: 0, updatedAt: '2026-12-01' };
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+    if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;
+    if (path === '/admin/products/qa/test-data') {
+      product.isTestData = JSON.parse(String(options?.body)).isTestData;
+      return { id: product.id, isTestData: product.isTestData } as never;
+    }
+    const items = path.includes('hideTestData=true') && product.isTestData ? [] : [product];
+    return { items, pagination: { page: 1, total: items.length, totalPages: 1 } } as never;
+  });
+  render(<AdminProducts canManageChannels />);
+  const filter = screen.getByRole('checkbox', { name: 'Hide test data' });
+  expect(filter).toBeChecked();
+  await vi.waitFor(() => expect(request.mock.calls.some(([path]) => path.startsWith('/admin/products?') && path.includes('hideTestData=true'))).toBe(true));
+  expect(screen.queryByText('QA hiking')).not.toBeInTheDocument();
+  fireEvent.click(filter);
+  expect(await screen.findByText('QA hiking')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'Select QA hiking for channel push' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear test flag' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Clear flag' }));
+  await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select QA hiking for channel push' })).toBeEnabled());
+  expect(request).toHaveBeenCalledWith('/admin/products/qa/test-data', { method: 'PATCH', body: '{"isTestData":false}' });
 });

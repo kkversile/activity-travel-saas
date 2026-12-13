@@ -45,7 +45,7 @@ export class DistributionService {
 
       const now = new Date();
       const eligible = await tx.product.findMany({
-        where: { id: { in: ids }, status: 'LIVE', deletedAt: null, outlet: { status: 'ACTIVE' },
+        where: { id: { in: ids }, status: 'LIVE', isTestData: false, deletedAt: null, outlet: { status: 'ACTIVE' },
           currentRevision: { status: 'PUBLISHED' }, tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: 'VERIFIED' } } },
         select: { id: true, tenantId: true, channelMappings: {
           where: { status: 'ACTIVE', channel: { active: true, contracts: { some: {

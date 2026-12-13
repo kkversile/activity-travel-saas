@@ -1,3 +1,4 @@
+import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutStatus, PlatformCouponStatus, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
@@ -897,20 +898,45 @@ export class AdminService {
       WHERE p."deletedAt" IS NULL`;
   }
 
-  async productFilterOptions() {
+  async markProductTestData(actor: AuthUser, id: string, isTestData: boolean) {
+    return this.prisma.$transaction(async tx => {
+      const where = { id, deletedAt: null, tenant: { kind: TenantKind.VENDOR } };
+      const product = await tx.product.findFirst({ where, select: { id: true, tenantId: true } });
+      if (!product) throw new NotFoundException('Product not found');
+      const changed = await tx.product.updateMany({ where: { ...where, isTestData: !isTestData }, data: { isTestData } });
+      if (!changed.count) return { id, isTestData };
+      await this.audit.write(tx, { actor, tenantId: product.tenantId, action: 'PRODUCT_TEST_DATA_CHANGED',
+        entityType: 'Product', entityId: id, beforeState: { isTestData: !isTestData }, afterState: { isTestData },
+      });
+      const targets = await tx.productChannelMapping.findMany({
+        where: { productId: id, status: 'ACTIVE', channel: { active: true } },
+        select: { channelId: true, externalProductCode: true },
+      });
+      const mapped = targets.map(({ channelId, externalProductCode }) => ({ channelId, externalResourceCode: externalProductCode }));
+      const event = await this.outbox.enqueue(tx, { tenantId: product.tenantId, eventType: 'PRODUCT_TEST_DATA_CHANGED',
+        aggregateType: 'Product', aggregateId: id, payload: { productId: id, targets: mapped },
+      });
+      if (mapped.length) await appendFeedChanges(tx, event, 'PRODUCT_CHANGED', mapped);
+      return { id, isTestData };
+    });
+  }
+
+  async productFilterOptions(hideTestData = false) {
     const pairs = await this.prisma.$queryRaw<Array<{ city: string | null; category: string | null }>>`
-      SELECT DISTINCT display."cityName" AS city, display.category ${this.productFilterSource()}`;
+      SELECT DISTINCT display."cityName" AS city, display.category ${this.productFilterSource()}
+      ${hideTestData ? Prisma.sql`AND NOT p."isTestData"` : Prisma.empty}`;
     const values = (key: 'city' | 'category') =>
       Array.from(new Set(pairs.flatMap(row => row[key] ? [row[key]] : []))).sort((a, b) => a.localeCompare(b));
     return { cities: values('city'), categories: values('category') };
   }
 
-  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; city?: string; category?: string; page?: number; limit?: number }, includeFeedStatus = false) {
+  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
     const where: any = { tenant: { kind: TenantKind.VENDOR }, deletedAt: null, AND: [] };
     if (query.vendorId) where.tenantId = query.vendorId;
+    if (query.hideTestData === 'true') where.isTestData = false;
     if (search) {
       const publicMatches = await this.prisma.publicIdentifier.findMany({ where: { entityType: PublicEntity.PRODUCT, publicCode: { contains: search, mode: 'insensitive' } }, select: { entityId: true } });
       where.AND.push({ OR: [
@@ -941,7 +967,7 @@ export class AdminService {
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit, select: {
-        id: true, productCode: true, currency: true, status: true, updatedAt: true, outlet: { select: { status: true } },
+        id: true, productCode: true, currency: true, status: true, updatedAt: true, isTestData: true, outlet: { select: { status: true } },
         _count: { select: { bookings: { where: { createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
         tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } } } },
         currentRevision: { select: revisionSelect },
@@ -980,14 +1006,14 @@ export class AdminService {
       const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
       const contentFields = [revision?.productName, revision?.description, revision?.cityName, revision?.stateName, revision?.countryName, revision?.meetingPoint, ...(revision?.highlights || []), ...(revision?.included || [])];
       const contentScore = Math.round((contentFields.filter((value: unknown) => String(value || '').trim()).length / Math.max(contentFields.length, 1)) * 100);
-      const visible = product.status === 'LIVE' && product.currentRevision?.status === 'PUBLISHED' && product.outlet?.status === 'ACTIVE' && product.tenant.vendorProfile?.verificationStatus === 'VERIFIED';
+      const visible = !product.isTestData && product.status === 'LIVE' && product.currentRevision?.status === 'PUBLISHED' && product.outlet?.status === 'ACTIVE' && product.tenant.vendorProfile?.verificationStatus === 'VERIFIED';
       const feeds = mappings.filter(mapping => mapping.productId === product.id).map(({ channel, status }) => {
         const failure = failures.find(item => item.channelId === channel.id && [product.id, product.currentRevision?.id].includes(item.resourceId));
         const state = !channel.active || status === 'DISABLED' || status === 'RETIRED' ? 'Off' : status === 'DRAFT' ? 'Draft'
           : !channel.contracts.length ? 'No catalogue contract' : !visible ? 'Unavailable' : 'Live';
         return { id: channel.id, code: channel.code, name: channel.name, state, error: failure?.errorCode ?? null };
       });
-      return { ...(includeFeedStatus ? { feeds } : {}), id: product.id, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, bookings30d: product._count.bookings, category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
+      return { ...(includeFeedStatus ? { feeds } : {}), id: product.id, isTestData: product.isTestData, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, bookings30d: product._count.bookings, category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
     }));
     return { items, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
   }
