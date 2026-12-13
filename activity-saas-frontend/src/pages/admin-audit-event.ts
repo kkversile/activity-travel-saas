@@ -43,6 +43,7 @@ const labels: Record<string, string> = {
   PAYOUT_RELEASE_APPROVED: 'Approved payout evidence',
   PAYOUT_HANDOFF_REQUESTED: 'Requested payout handoff approval',
   PAYOUT_HANDOFF_AUTHORIZED: 'Authorized payout handoff',
+  PAYOUT_WEEK_APPROVED: 'Approved weekly payouts',
   PAYOUT_BANK_HANDOFF_PREPARED: 'Prepared approved payout handoff',
   PAYOUT_BANK_REFERENCE_RECORDED: 'Recorded payout bank reference',
   REFUND_CONFIRMED: 'Confirmed refund',

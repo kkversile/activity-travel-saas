@@ -312,6 +312,48 @@ describe('Settlement hold controls', () => {
 });
 
 describe('Finance overview', () => {
+  it('reviews one week at a time and sends only its selected independent approvals', async () => {
+    const bank = { bankName: 'Sample Bank', accountNumberMasked: '••••1234' };
+    const make = (key: string, name: string, currency: string, amount: string, due: string, reviewable: boolean) => ({
+      vendor: { id: key, name },
+      payout: { id: 'payout-' + key, publicCode: 'PO-' + key, currency, amount, heldAmount: '30',
+        status: 'READY_TO_RELEASE', tenantId: key, canApproveRelease: reviewable, beneficiarySnapshot: bank,
+        releaseApproval: { id: 'request-' + key, status: 'PENDING', authorization: { fingerprint: 'fixture' },
+          requestedAmount: amount, requestedBy: { fullName: 'Finance Maker' } } },
+      batch: { id: 'batch-' + key, batchCode: 'PB-' + key, vendorTenantId: key, outletId: 'outlet', currency, netPayable: amount,
+        status: 'READY_FOR_PAYOUT', lines: [], payout: { id: 'payout-' + key, dueDate: due,
+          beneficiarySnapshot: bank, status: 'READY_TO_RELEASE' } },
+    });
+    const records = [
+      make('A', 'Coastal Adventures', 'INR', '6300', '2026-12-03', true),
+      make('B', 'Mountain Adventures', 'EUR', '100', '2026-12-06', true),
+      make('C', 'Sea Breeze', 'INR', '8300', '2026-12-06', false),
+      make('D', 'River Tours', 'INR', '1100', '2026-12-10', true),
+    ];
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/payouts') return records.map(row => row.payout) as never;
+      if (path === '/admin/settlements') return records.map(row => row.batch) as never;
+      if (path === '/admin/finance/vendors') return records.map(row => row.vendor) as never;
+      if (path === '/admin/payout-weeks/approve') return { approved: 1 } as never;
+      return [] as never;
+    });
+    render(<AdminSettlements financeStaff />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review as second approver (3)' }));
+    const drawer = within(screen.getByRole('dialog', { name: 'Review weekly payouts' }));
+    expect(drawer.getByRole('checkbox', { name: /River Tours/ })).toBeChecked();
+    fireEvent.change(drawer.getByLabelText('Payout week'), { target: { value: '2026-11-30' } });
+    expect(drawer.getByText('Selected total · INR')).toBeVisible();
+    expect(drawer.getByText('Selected total · EUR')).toBeVisible();
+    expect(drawer.getByText('A different Finance user must approve')).toBeVisible();
+    expect(drawer.queryByRole('checkbox', { name: /Sea Breeze|River Tours/ })).not.toBeInTheDocument();
+    fireEvent.click(drawer.getByRole('checkbox', { name: /Mountain Adventures/ }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Approve selected payouts (1)' }));
+    await screen.findByText('1 payout authorized for bank handoff.');
+    expect(request).toHaveBeenCalledWith('/admin/payout-weeks/approve', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ weekStart: '2026-11-30', approvalIds: ['request-A'] }),
+    }));
+  });
+
   it('excludes unverified and blocked batches from the preview and separates payout weeks', async () => {
     const makeBatch = (id: string, dueDate: string, currency: string, netPayable: string, verified: boolean) => ({
       id, batchCode: id, vendorTenantId: 'v', outletId: 'outlet', currency, netPayable, status: 'READY_FOR_PAYOUT', lines: [],

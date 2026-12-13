@@ -1,5 +1,7 @@
 import { Transform, Type } from "class-transformer";
 import {
+  ArrayNotEmpty,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -8,6 +10,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Min,
   MinLength,
@@ -87,6 +90,11 @@ export class SettlementHoldReleaseDto {
 }
 export class RequestPayoutAuthorizationDto {
   @IsOptional() @IsString() note?: string;
+}
+
+export class PayoutWeekSelectionDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) weekStart!: string;
+  @IsArray() @ArrayNotEmpty() @ArrayUnique() @IsUUID('4', { each: true }) approvalIds!: string[];
 }
 
 export class ReleasePayoutDto extends RequestPayoutAuthorizationDto {

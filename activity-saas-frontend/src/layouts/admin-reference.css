@@ -418,3 +418,11 @@ html[data-default-midnight] .admin-shell {
 
 .admin-payout-drawer .payout-review-facts { margin: 16px 0; }
 .admin-payout-drawer .row-actions { justify-content: flex-start; }
+.admin-payout-week > .field { margin-top: 12px; }
+.payout-week-rows, .payout-week-exclusions { list-style: none; padding: 0; margin: 12px 0; }
+.payout-week-rows li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--voya-border); }
+.payout-week-rows label { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.payout-week-rows small, .payout-week-exclusions small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.payout-week-amount { text-align: right; flex-shrink: 0; }
+.payout-week-exclusions li + li { margin-top: 8px; }
+.payout-week-totals { margin: 12px 0; }
