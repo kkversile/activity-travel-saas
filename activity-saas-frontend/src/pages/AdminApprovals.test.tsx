@@ -42,6 +42,37 @@ async function openReview() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin work queue', () => {
+  it('opens the refund evidence drawer and saves a versioned approval before handing off to payment recording', async () => {
+    const refund = { id: 'refund-review', ownerId: 'booking-1', type: 'REFUND', title: 'Refund · VY-261205-118',
+      status: 'PENDING', reviewState: 'AWAITING_REVIEW', updatedAt: '2026-12-05T05:00:00Z' };
+    let approved = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue') return [{ ...refund, reviewState: approved ? 'APPROVED' : 'AWAITING_REVIEW' }] as never;
+      if (path === '/admin/refunds/refund-review/review' && options?.method === 'POST') { approved = true; return {} as never; }
+      if (path === '/admin/refunds/refund-review/review') return {
+        bookingCode: 'VY-261205-118', version: 3, reviewState: 'AWAITING_REVIEW', canDecide: true,
+        amount: '4800', bookingAmount: '4800', cancellationCharge: '0', currency: 'INR', vendorRecovery: '4080',
+        originalMargin: '720', reasonCategory: 'VENDOR_OPERATIONAL', reason: 'Vendor missed the booking.', vendor: 'Coastal Tours',
+      } as never;
+      return [] as never;
+    });
+    const navigate = vi.fn();
+    render(<AdminApprovals onNavigate={navigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review ' + refund.title }));
+    const drawer = within(screen.getByRole('dialog', { name: 'Review refund' }));
+    expect(await drawer.findByText('Vendor missed the booking.')).toBeVisible();
+    expect(drawer.getByText('Recorded vendor recovery')).toBeVisible();
+    expect(drawer.getByRole('button', { name: 'Reject refund' })).toBeDisabled();
+    fireEvent.click(drawer.getByRole('button', { name: 'Approve refund' }));
+    expect(await screen.findByText('Refund approved. Record payment from Payouts & finance.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-review/review', {
+      method: 'POST', body: JSON.stringify({ decision: 'APPROVED', expectedVersion: 3 }),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Review ' + refund.title }));
+    expect(navigate).toHaveBeenCalledWith('refunds', { bookingId: 'booking-1', refundId: 'refund-review', tab: 'pending' });
+  });
+
   it('claims an available review in Mine and sends the displayed owner when reassigning', async () => {
     const currentId = 'admin-current';
     const reviewerId = 'admin-next';

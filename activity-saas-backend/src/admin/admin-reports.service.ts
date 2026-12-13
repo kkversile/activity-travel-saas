@@ -88,7 +88,7 @@ const reports: Report[] = [
       FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} AND ${productionBookingSql} ORDER BY b."createdAt",b.id` },
   { id: 'refunds', name: 'Cancellations & refunds', description: 'Cancellation reasons, who paid each refund, and vendor recovery', permissions: ['refund.view'],
     columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status',
-      'Refund paid by','Refund reference','Recorded vendor recovery','Recovery settlement status','Vendor recovery reference'],
+      'Refund paid by','Refund reference','Recorded vendor recovery','Recovery settlement status','Vendor recovery reference','Finance review'],
     query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text,
       CASE WHEN r.status = 'CONFIRMED' THEN CASE r.funder
         WHEN 'VOYA' THEN 'Voya'
@@ -110,7 +110,14 @@ const reports: Report[] = [
           THEN 'In settlement'
         ELSE 'Pending settlement'
       END,
-      recovery.reference
+      recovery.reference,
+      CASE
+        WHEN r.id IS NULL THEN NULL
+        WHEN b.channel = 'VENDOR_WEBSITE' THEN 'Vendor website'
+        WHEN r."reviewDecision" = 'APPROVED' THEN 'Approved'
+        WHEN r."reviewDecision" = 'REJECTED' THEN 'Review rejected'
+        WHEN r.status = 'PENDING' THEN 'Awaiting Finance approval'
+      END
       FROM "BookingCancellation" c JOIN "Booking" b ON b.id=c."bookingId" LEFT JOIN "Refund" r ON r."cancellationId"=c.id
       LEFT JOIN "CancellationVendorSettlementResolution" recovery ON recovery."cancellationId"=c.id
       LEFT JOIN "FinancialEvent" recovery_event ON recovery_event.id=recovery."financialEventId"

@@ -8,6 +8,8 @@ import ProductQcReview from '../components/ProductQcReview';
 import { money, type CreditAging } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
 import AgentApplicationReview from './AdminAgentApplicationReview';
+import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
+import type { RefundReviewState } from './AdminRefundCompletion';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
@@ -19,6 +21,7 @@ type Approval = {
   details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null;
   ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
+  reviewState?: RefundReviewState | null;
   assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
   ageMinutes?: number; slaHours?: number; sla?: string; productReviewKind?: 'NEW_PRODUCT' | 'PRODUCT_EDIT';
 };
@@ -75,6 +78,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
   const [applicationTenantId, setApplicationTenantId] = useState<string>();
+  const [refundReviewId, setRefundReviewId] = useState<string>();
   const creditDrawer = useRef<HTMLDialogElement>(null);
   const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
   const [reviewReason, setReviewReason] = useState('');
@@ -259,6 +263,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (row.type === 'VENDOR') { void reviewVendor(row); return; }
     if (row.type === 'PRODUCT') { setQc(row); return; }
     if (row.type === 'REFUND') {
+      if (row.reviewState === 'AWAITING_REVIEW') { setQueueNotice(''); setRefundReviewId(row.id); return; }
       onNavigate('refunds', { bookingId: row.ownerId || undefined, refundId: row.id, tab: row.status === 'FAILED' ? 'failed' : 'pending' });
       return;
     }
@@ -351,7 +356,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
         <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
         <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
-          <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}</td>
+          <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
+            {row.type === 'REFUND' && row.reviewState && <div><small>{refundReviewLabel(row.reviewState)}</small></div>}</td>
           <td>{queueLabels[queueTab(row)] || row.type}</td>
           <td>{row.requesterName || row.ownerName || '—'}</td>
           <td title={new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}>
@@ -378,6 +384,12 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
     <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} />
+    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
+      onDecision={decision => {
+        setRefundReviewId(undefined);
+        setQueueNotice(decision === 'APPROVED' ? 'Refund approved. Record payment from Payouts & finance.' : 'Refund review rejected.');
+        void load();
+      }} />}
     {applicationTenantId && <AgentApplicationReview key={applicationTenantId} tenantId={applicationTenantId}
       onClose={() => setApplicationTenantId(undefined)} onDecided={message => {
         setApplicationTenantId(undefined);

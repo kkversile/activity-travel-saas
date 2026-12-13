@@ -9,6 +9,7 @@ const refundFunders = {
   OTHER: 'Other',
 };
 type RefundFunder = keyof typeof refundFunders;
+export type RefundReviewState = 'AWAITING_REVIEW' | 'APPROVED' | 'REJECTED' | 'CHANNEL_MANAGED';
 
 export type RefundCompletionRow = {
   id: string;
@@ -17,6 +18,7 @@ export type RefundCompletionRow = {
   currency: string;
   externalReference?: string | null;
   funder?: RefundFunder | null;
+  reviewState?: RefundReviewState | null;
   booking: { publicCode?: string | null; bookingCode: string };
   cancellation?: { vendorSettlementResolution?: { vendorAdjustmentAmount?: string | number } | null };
 };
@@ -52,7 +54,7 @@ export default function AdminRefundCompletion({ refund, busy, error, onClose, on
     return () => { if (dialog?.open) dialog.close(); };
   }, []);
 
-  return <dialog ref={dialogRef} className="admin-refund-completion-dialog" aria-labelledby="admin-refund-completion-title"
+  return <dialog ref={dialogRef} className="admin-refund-drawer" aria-labelledby="admin-refund-completion-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="modal-head"><h3 id="admin-refund-completion-title">{title}</h3>
       <button type="button" className="btn small" disabled={busy} onClick={onClose}>Close</button></div>

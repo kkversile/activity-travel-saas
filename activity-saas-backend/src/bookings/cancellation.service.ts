@@ -1,18 +1,20 @@
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundFunder, RefundStatus, UserRole } from '@prisma/client';
+import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundFunder, RefundReviewDecision, RefundStatus, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { hasPermission } from '../common/permissions';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryReservationService, ReservationTx } from '../inventory/inventory-reservation.service';
-import { AdminCancellationListQueryDto, AgentCancellationDto, FinancialResolutionDto, OperationalCancellationDto, RefundConfirmDto, RefundFailDto } from './cancellation.dto';
+import { AdminCancellationListQueryDto, AgentCancellationDto, DecideRefundReviewDto, FinancialResolutionDto, OperationalCancellationDto, RefundConfirmDto, RefundFailDto } from './cancellation.dto';
 import { fingerprint } from './booking-fingerprint';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
 import { allocatePublicCode, ensurePublicIdentifier, PublicEntity, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { WeatherReschedulingService } from './weather-rescheduling.service';
+import { refundReviewState } from './refund-review';
 
 const bookingInclude: any = { operationalSnapshot: true, economicsSnapshot: true, travellers: { orderBy: { sequence: 'asc' } }, events: { orderBy: { createdAt: 'asc' } }, inventoryHolds: true, inventoryAllocations: true, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } }, cancellation: { include: { refund: true, financialEvents: true } } };
 
@@ -197,12 +199,96 @@ export class CancellationService {
 
   async refunds(bookingId?: string) {
     const rows = await this.prisma.refund.findMany({ ...(bookingId ? { where: { bookingId } } : {}),
-      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true } } }, orderBy: { createdAt: 'asc' } });
+      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true } } }, orderBy: { createdAt: 'asc' } });
     const [bookingCodes, refundCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.booking.id)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map((row) => row.id)),
     ]);
-    return rows.map((row) => ({ ...row, ...(refundCodes.get(row.id) ? { publicCode: refundCodes.get(row.id) } : {}), booking: { ...row.booking, publicCode: bookingCodes.get(row.booking.id) ?? null } }));
+    return rows.map((row) => ({ ...row, reviewState: refundReviewState(row), ...(refundCodes.get(row.id) ? { publicCode: refundCodes.get(row.id) } : {}), booking: { ...row.booking, publicCode: bookingCodes.get(row.booking.id) ?? null } }));
+  }
+
+  async refundReview(user: AuthUser, id: string) {
+    const refund = await this.prisma.refund.findUnique({
+      where: { id }, include: {
+        cancellation: { include: { vendorSettlementResolution: true } },
+        booking: { select: { id: true, bookingCode: true, channel: true, vendorTenant: { select: { name: true } },
+          economicsSnapshot: { select: { voyaRevenue: true } } } },
+      },
+    });
+    if (!refund) throw new NotFoundException('Refund not found');
+    const requesterId = refund.createdById ?? refund.cancellation.initiatedByUserId;
+    const [bookingCode, refundCode, people, assignment] = await Promise.all([
+      publicIdentifier(this.prisma, PublicEntity.BOOKING, refund.booking.id),
+      publicIdentifier(this.prisma, PublicEntity.REFUND, id),
+      this.prisma.user.findMany({ where: { id: { in: [requesterId, refund.reviewedById].filter((key): key is string => Boolean(key)) } },
+        select: { id: true, fullName: true } }),
+      this.prisma.adminWorkItem.findUnique({ where: { type_referenceId: { type: 'REFUND', referenceId: id } }, select: { assigneeId: true } }),
+    ]);
+    const reviewState = refundReviewState(refund);
+    const canDecide = hasPermission(user, 'refund.manage') && requesterId !== user.sub &&
+      (!assignment?.assigneeId || assignment.assigneeId === user.sub) &&
+      refund.status === RefundStatus.PENDING && (reviewState === 'AWAITING_REVIEW' || reviewState === 'REJECTED');
+    const recovery = refund.cancellation.vendorSettlementResolution?.vendorAdjustmentAmount;
+    return {
+      id, bookingId: refund.booking.id, bookingCode: bookingCode ?? refund.booking.bookingCode, refundCode, version: refund.version,
+      reviewState, canDecide, status: refund.status, currency: refund.currency, amount: refund.amount.toString(),
+      bookingAmount: refund.cancellation.bookingAmount.toString(), cancellationCharge: refund.cancellation.cancellationCharge.toString(),
+      vendorRecovery: recovery?.negated().toString() ?? null, originalMargin: refund.booking.economicsSnapshot?.voyaRevenue?.toString() ?? null,
+      reason: refund.cancellation.reason, reasonCategory: refund.cancellation.reasonCategory, vendor: refund.booking.vendorTenant.name,
+      requestedBy: people.find(person => person.id === requesterId)?.fullName ?? null,
+      reviewedBy: people.find(person => person.id === refund.reviewedById)?.fullName ?? null,
+      reviewedAt: refund.reviewedAt, reviewReason: refund.reviewReason,
+    };
+  }
+
+  async decideRefundReview(user: AuthUser, id: string, dto: DecideRefundReviewDto) {
+    if (!hasPermission(user, 'refund.manage')) throw new ForbiddenException('Only authorized Finance staff can decide a refund review.');
+    const reason = dto.reason?.trim() || null;
+    await this.prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Refund" WHERE id = ${id} FOR UPDATE`;
+      if (!locked.length) throw new NotFoundException('Refund not found');
+      const refund = await tx.refund.findUniqueOrThrow({ where: { id }, include: { booking: true, cancellation: true } });
+      if (refund.booking.channel === 'VENDOR_WEBSITE') throw new ConflictException('The vendor website handles this refund.');
+      const requesterId = refund.createdById ?? refund.cancellation.initiatedByUserId;
+      if (requesterId === user.sub) throw new ForbiddenException('A different Finance reviewer must decide this refund.');
+      if (refund.reviewDecision === dto.decision && refund.reviewedById === user.sub &&
+        refund.version === dto.expectedVersion + 1 && refund.reviewReason === reason) return;
+      if (refund.version !== dto.expectedVersion) throw new ConflictException('The refund changed. Reopen its review.');
+      if (refund.status !== RefundStatus.PENDING || refund.cancellation.financialState !== CancellationFinancialState.REFUND_PENDING ||
+        refund.reviewDecision === RefundReviewDecision.APPROVED)
+        throw new ConflictException('This refund is no longer waiting for review.');
+      if (refund.reviewDecision === RefundReviewDecision.REJECTED && dto.decision !== RefundReviewDecision.APPROVED)
+        throw new ConflictException('This refund review is already rejected.');
+      if ((dto.decision === RefundReviewDecision.REJECTED || refund.reviewDecision === RefundReviewDecision.REJECTED) && !reason)
+        throw new ConflictException('Enter a review reason.');
+      if (!refund.amount.gt(0) || !refund.amount.eq(refund.cancellation.refundEntitlement) || refund.currency !== refund.cancellation.currency)
+        throw new ConflictException('The refund amount no longer matches the saved cancellation.');
+
+      const key = { type: 'REFUND', referenceId: id };
+      await tx.adminWorkItem.createMany({ data: [key], skipDuplicates: true });
+      await tx.$queryRaw`SELECT id FROM "AdminWorkItem" WHERE type = 'REFUND' AND "referenceId" = ${id} FOR UPDATE`;
+      const assignment = await tx.adminWorkItem.findUniqueOrThrow({ where: { type_referenceId: key } });
+      if (assignment.assigneeId && assignment.assigneeId !== user.sub)
+        throw new ConflictException('This refund is assigned to another reviewer.');
+      const now = new Date();
+      await tx.refund.update({ where: { id }, data: {
+        reviewDecision: dto.decision, reviewedById: user.sub, reviewedAt: now, reviewReason: reason, version: { increment: 1 },
+      } });
+      if (dto.decision === RefundReviewDecision.REJECTED) {
+        await tx.adminWorkItem.update({ where: { id: assignment.id }, data: {
+          assigneeId: null, decision: 'REJECTED', decidedAt: now, decidedById: user.sub,
+        } });
+      } else if (refund.reviewDecision === RefundReviewDecision.REJECTED) {
+        await tx.adminWorkItem.update({ where: { id: assignment.id }, data: { decision: null, decidedAt: null, decidedById: null } });
+      }
+      const action = dto.decision === RefundReviewDecision.APPROVED ? 'REFUND_APPROVED' : 'REFUND_REVIEW_REJECTED';
+      await this.audit.write(tx, { actor: user, tenantId: refund.booking.vendorTenantId, action, entityType: 'Refund', entityId: id,
+        reason: reason ?? undefined, beforeState: { reviewDecision: refund.reviewDecision },
+        afterState: { reviewDecision: dto.decision, amount: refund.amount.toString(), currency: refund.currency } });
+      await tx.bookingEvent.create({ data: { bookingId: refund.bookingId, eventType: action, fromStatus: BookingStatus.CANCELLED,
+        toStatus: BookingStatus.CANCELLED, actorUserId: user.sub, actorRole: user.role, reason, metadata: { refundId: id } } });
+    });
+    return this.refundReview(user, id);
   }
 
   async operationalCancellations(query: AdminCancellationListQueryDto = {}) {
@@ -278,6 +364,8 @@ export class CancellationService {
       if (action === 'FAIL' && refund.status === RefundStatus.FAILED) return refund;
       if (action === 'RETRY' && refund.status !== RefundStatus.FAILED) throw new ConflictException('REFUND_RETRY_REQUIRES_FAILED');
       if (action !== 'RETRY' && refund.status !== RefundStatus.PENDING) throw new ConflictException(`REFUND_${refund.status}`);
+      if (action !== 'RETRY' && user && refund.booking.channel !== 'VENDOR_WEBSITE' && refund.reviewDecision !== RefundReviewDecision.APPROVED)
+        throw new ConflictException('Finance must approve this refund before payment evidence can be recorded.');
       const now = new Date();
       if (action === 'RETRY') {
         const updated = await tx.refund.update({ where: { id }, data: { status: RefundStatus.PENDING, failureReason: null, failedAt: null, version: { increment: 1 } } });

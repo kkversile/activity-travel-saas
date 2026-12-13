@@ -71,6 +71,7 @@ import { CancellationService } from "../bookings/cancellation.service";
 import {
   AdminCancellationListQueryDto,
   AdminRefundListQueryDto,
+  DecideRefundReviewDto,
   FinancialResolutionDto,
   OperationalCancellationDto,
   RefundConfirmDto,
@@ -298,6 +299,16 @@ export class AdminController {
   }
   @Get("refunds") @Permissions("refund.view") refunds(@Query() query: AdminRefundListQueryDto = {}) {
     return this.cancellations.refunds(query.bookingId);
+  }
+  @Get("refunds/:id/review") @Permissions("refund.view") refundReview(
+    @CurrentUser() user: AuthUser, @Param("id") id: string,
+  ) {
+    return this.cancellations.refundReview(user, id);
+  }
+  @Post("refunds/:id/review") @Permissions("refund.manage") decideRefundReview(
+    @CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: DecideRefundReviewDto,
+  ) {
+    return this.cancellations.decideRefundReview(user, id, dto);
   }
   @Get("cancellations") @Permissions("refund.view") cancellationQueue(
     @Query() query: AdminCancellationListQueryDto,

@@ -339,6 +339,11 @@ enum RefundFunder {
   OTHER
 }
 
+enum RefundReviewDecision {
+  APPROVED
+  REJECTED
+}
+
 enum FinancialEventType {
   BOOKING_CONFIRMED
   BOOKING_CANCELLED
@@ -3349,6 +3354,10 @@ model Refund {
   currency          String
   status            RefundStatus        @default(PENDING)
   funder            RefundFunder?
+  reviewDecision    RefundReviewDecision?
+  reviewedById      String?
+  reviewedAt        DateTime?
+  reviewReason      String?
   externalReference String?
   failureReason     String?
   requestedAt       DateTime            @default(now())

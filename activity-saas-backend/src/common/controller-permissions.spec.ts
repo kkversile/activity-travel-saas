@@ -20,6 +20,11 @@ describe('sensitive controller permission metadata', () => {
     }
   });
 
+  it('separates refund evidence visibility from the Finance decision permission', () => {
+    expect(permissionsOf(AdminController, 'refundReview')).toEqual(['refund.view']);
+    expect(permissionsOf(AdminController, 'decideRefundReview')).toEqual(['refund.manage']);
+  });
+
   it('protects all product revision and variant mutations with product.edit', () => {
     for (const method of ['create', 'revision', 'updateRevision', 'submit', 'addMedia', 'uploadMedia', 'archiveMedia', 'createVariant', 'updateVariant', 'archiveVariant']) expect(permissionsOf(CatalogueController, method)).toContain('product.edit');
   });

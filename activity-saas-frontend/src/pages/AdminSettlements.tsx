@@ -1,4 +1,5 @@
 import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
+import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './AdminPayoutReview';
 import AdminPayoutWeekPreparation from './AdminPayoutWeekPreparation';
 import AdminPayoutWeekReview, { type PayoutWeekMode, type PayoutWeekRow, type PayoutWeekSelection } from './AdminPayoutWeekReview';
@@ -268,6 +269,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     });
   }
   const [activeRefund, setActiveRefund] = useState<PrototypeRefund | null>(null);
+  const [refundReviewId, setRefundReviewId] = useState<string>();
   function openRefundEvidence(refund: PrototypeRefund) { setError(''); setActiveRefund(refund); }
   async function submitRefundEvidence(evidence: RefundEvidence) {
     if (!activeRefund || busy) return;
@@ -390,13 +392,16 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         <th className="right">Refund</th><th>Refund paid by</th><th>Recorded vendor recovery</th><th>Action</th></tr></thead>
         <tbody>{refundRows.map(refund => {
           const recovery = refund.cancellation.vendorSettlementResolution?.vendorAdjustmentAmount;
+          const needsReview = refund.reviewState === 'AWAITING_REVIEW' || refund.reviewState === 'REJECTED';
           return <tr key={refund.id}>
             <td className="mono">{refund.publicCode || refund.id}</td>
             <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
             <td>{recovery == null ? 'Unrecorded' : money(-Number(recovery), refund.currency)}</td>
-            <td className="right">{refund.status === 'PENDING' ?
+            <td className="right">{refund.reviewState && <small>{refundReviewLabel(refund.reviewState)}</small>}
+              {needsReview ? <button className="btn small primary" disabled={busy} onClick={() => setRefundReviewId(refund.id)}>Review refund</button> :
+              refund.status === 'PENDING' ?
               <button className="btn small primary" disabled={busy} onClick={() => openRefundEvidence(refund)}>Record completion</button> :
               <><Badge value={refund.status} />{refund.externalReference && <small>{refund.externalReference}</small>}
                 {canRecordRefundFunder(refund) && <button className="btn small" disabled={busy} onClick={() => openRefundEvidence(refund)}>Record funder</button>}</>}
@@ -464,5 +469,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     <p className="muted admin-finance-operations-label">Settlement operations</p><div className="toolbar"><div className="chips">{tabs.filter(([value]) => !financeStaff || !['banks', 'policies', 'adjustments'].includes(value)).map(([value, label]) => <button key={value} className={`chip ${tab === value ? 'active' : ''}`} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}</button>)}</div></div>
     {activeRefund && <AdminRefundCompletion key={activeRefund.id} refund={activeRefund} busy={busy} error={error}
       onClose={() => { setActiveRefund(null); setError(''); }} onSubmit={evidence => void submitRefundEvidence(evidence)} />}
+    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
+      onDecision={() => { setRefundReviewId(undefined); void load(); }} />}
     {payoutAction && activePayout && <EvidenceDialog action={payoutAction} payout={activePayout} busy={busy} error={error} onClose={() => { setError(''); setPayoutAction(null); setActivePayout(null); }} onSubmit={(body) => void submitEvidence(body)} />}{activeLiability && <LiabilityDialog liability={activeLiability} busy={busy} error={error} onClose={() => { setError(''); setActiveLiability(null); }} onSubmit={(body) => void run(async () => { await post(`/admin/cancellations/${activeLiability.cancellationId}/vendor-settlement-resolution`, body); setActiveLiability(null); })} />}</div>;
 }
