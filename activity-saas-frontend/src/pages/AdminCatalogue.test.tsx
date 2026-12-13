@@ -47,7 +47,7 @@ it('opens the category named by the feed issue and saves its mapping', async () 
     const input = await screen.findByRole('textbox', { name: 'MMT code for Heritage walks' });
     expect(input).toHaveFocus();
     fireEvent.change(input, { target: { value: 'heritage_walk' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('status')).toHaveTextContent('Refreshed 2 MakeMyTrip listings.');
     expect(request).toHaveBeenCalledWith('/admin/catalogue/categories/heritage-id/mmt-mapping', {
       method: 'PATCH', body: JSON.stringify({ code: 'HERITAGE_WALK', previousCode: null }),
