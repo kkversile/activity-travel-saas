@@ -14,11 +14,11 @@ import { ChannelEligibilityService } from '../distribution/channel-eligibility.s
 import { channelPublishedCapacity } from '../distribution/distribution-math';
 import { BuyBoxService } from '../buy-box/buy-box.service';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
-import { scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from '../experience-matching/selection-scoring';
+import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from '../experience-matching/selection-scoring';
 import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from '../experience-matching/selection-booking-ties';
 import { getQaOnlyEligibilityOverridesForAgent } from '../qa/qa-only-eligibility';
 
-type SearchOptions = { productId?: string };
+type SearchOptions = { productId?: string; includeSelectionVendorCost?: boolean };
 
 @Injectable()
 export class MarketplaceService {
@@ -117,7 +117,10 @@ export class MarketplaceService {
         : plan.scheduleMappings.flatMap((mapping: any) => mapping.scheduleTemplate.sessions.map((session: any) =>
             ({ ...session, scheduleTimezone: mapping.scheduleTemplate.timezone })));
       for (const session of sessions) {
-        const result = await this.eligibility.evaluate({ agentTenantId, ratePlanId: plan.id, sessionId: session.id, openDated: dto.openDated ?? false, travellers: s.travellers as any, units: s.units, channelCode: 'VOYA_AGENT' });
+        const eligibilityInput = { agentTenantId, ratePlanId: plan.id, sessionId: session.id, openDated: dto.openDated ?? false, travellers: s.travellers as any, units: s.units, channelCode: 'VOYA_AGENT' };
+        const result = options.includeSelectionVendorCost
+          ? await this.eligibility.evaluate(eligibilityInput, { includeSelectionVendorCost: true })
+          : await this.eligibility.evaluate(eligibilityInput);
         if (!result.eligible) { for (const gate of (result.gates ?? []).filter((entry) => entry.status === 'FAIL')) { countFailure(gate.code); if (gate.code === 'INSUFFICIENT_INVENTORY') soldOutSessionIds.add(session.id); } continue; }
         let exposedInventory = result.inventory;
         if (this.channelEligibility) {
@@ -147,6 +150,7 @@ export class MarketplaceService {
         const item: any = { product: { id: plan.variant.product.id, productCode: plan.variant.product.productCode, publicCode: productPublicCodes.get(plan.variant.product.id) || null, name: revision.productName, guestEligibility: guestEligibilityOf(revision.sourcePayload), _listingRevisionId: revision.id, shortDescription: revision.shortDescription, destination: { city: revision.cityName, state: revision.stateName, country: revision.countryName }, starRating: revision.starRating?.toString() ?? null, coverMedia: media[0] ?? null, experienceMaster: plan.variant.product.experienceMaster ? { id: plan.variant.product.experienceMaster.id, canonicalName: plan.variant.product.experienceMaster.canonicalName, displayMode: plan.variant.product.experienceMaster.displayMode, selectionPolicy: plan.variant.product.experienceMaster.selectionPolicy, placements: plan.variant.product.experienceMaster.placements } : null }, variant: this.safeVariant(plan.variant), offer: { ratePlanId: plan.id, ticketAgeBands: ageAssignedTicketBands(plan), ratePlanCode: plan.ratePlanCode, publicCode: ratePlanPublicCodes.get(plan.id) || null, name: plan.name, sessionId: session.id, serviceDate: session.serviceDate, localStartTime: session.localStartTime, localEndTime: session.localEndTime, timezone: session.scheduleTimezone, openDated: dto.openDated === true, openDatedValidityDays: (result.commercial as any)?.openDatedValidityDays, startsAt: session.startsAt, bookingMode: result.bookingMode, quoteFingerprint: (result.commercial as any)?.quoteFingerprint ?? null, price: result.commercial ? { currency: (result.commercial as any).currency, finalAmount: (result.commercial as any).finalAmount, ticketMrp: (result.commercial as any).ticketMrp, tax: (result.commercial as any).tax, promotion: (result.commercial as any).promotion } : null, availability: exposedInventory, evaluatedAt: result.evaluatedAt }, _supplierId: plan.variant.product.tenant?.id ?? plan.variant.product.id, _commissionBoostPoints: result.commissionBoostPoints, _commissionScore: Number((result as any).selectionMetrics?.netMarginAmount ?? 0), _adminRankingBoost: ['PLUS_ONE', 'PLUS_TWO'].includes(adminMetadata?.rankingBoost) ? adminMetadata.rankingBoost : 'NONE' };
         if (qaProductIds.includes(plan.variant.product.id)) { item.product.qaOnlyTestFixture = true; item.product.insuranceDocumentStatus = 'UNVERIFIED_TEST_FIXTURE'; item.offer.qaOnlyTestFixture = true; }
         item._connectionType = revision.voucherCodeSource ?? null;
+        item._vendorCost = quotedVendorCost(result.selectionMetrics?.vendorPayable);
         const offerCurrency = String((result.commercial as any)?.currency ?? '').toUpperCase();
         if (Number.isFinite(finalAmount) && offerCurrency) { const values = priceValues.get(offerCurrency) ?? []; values.push(finalAmount); priceValues.set(offerCurrency, values); }
         eligibleBeforePrice.push(item);
@@ -197,11 +201,16 @@ export class MarketplaceService {
       const showAll = this.buyBox?.shouldShowAll(master) ?? (master?.displayMode === 'ALL_OFFERS');
       const placementPriority = (item: any) => master?.placements?.find((placement: any) => placement.productId === item.product.id)?.priority ?? 0;
       const scores = new Map<any, number>();
-      const ranking = { master, group, buyBoxPolicy, showAll, placementPriority, scores, dailyTieBreak: false };
+      const ranking = { master, group, buyBoxPolicy, showAll, placementPriority, scores, dailyTieBreak: false, comparableVendorCost: true };
       if (!activeRules || !master || showAll) return ranking;
       const minimumPrice = Math.min(...group.map((item: any) => Number(item.offer.price?.finalAmount)).filter((value: number) => Number.isFinite(value) && value > 0), Number.POSITIVE_INFINITY);
       const maximumMargin = Math.max(...group.map((item: any) => Number(item._commissionScore)).filter((value: number) => Number.isFinite(value) && value > 0), 0);
       const maximumContractPriority = Math.max(...group.map(placementPriority), 0);
+      const usesVendorCost = activeRules.objective === 'LOWEST_VENDOR_COST' && master.selectionPolicy !== 'ADMIN_SELECTED';
+      const minimumVendorCost = usesVendorCost
+        ? minimumComparableVendorCost(group.map(item => ({ vendorCost: item._vendorCost, currency: item.offer.price?.currency })))
+        : undefined;
+      if (usesVendorCost) ranking.comparableVendorCost = minimumVendorCost !== undefined;
       for (const item of group) {
         const amount = Number(item.offer.price?.finalAmount);
         scores.set(item, scoreSelectionOffer({
@@ -209,6 +218,8 @@ export class MarketplaceService {
           minimumPrice: Number.isFinite(minimumPrice) ? minimumPrice : 0,
           margin: Number(item._commissionScore ?? 0),
           maximumMargin,
+          vendorCost: item._vendorCost,
+          minimumVendorCost,
           ...qualityByVendor.get(item._supplierId),
           connectionType: item._connectionType,
           contractPriority: placementPriority(item),
@@ -223,7 +234,7 @@ export class MarketplaceService {
     });
     const bookingCountsToday = await vendorBookingsToday(this.prisma, tiedVendorIds, now);
     const output: any[] = [];
-    for (const { master, group, buyBoxPolicy, showAll, placementPriority, scores, dailyTieBreak } of rankedGroups) {
+    for (const { master, group, buyBoxPolicy, showAll, placementPriority, scores, dailyTieBreak, comparableVendorCost } of rankedGroups) {
       const buyBoxSorted = (items: any[]) => [...items].sort((a, b) => { const bidA = this.buyBox?.activeBidAmount(master, a.product.id) ?? -1; const bidB = this.buyBox?.activeBidAmount(master, b.product.id) ?? -1; return bidB - bidA || Number(a.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY) - Number(b.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY); });
       if (!master || showAll) { output.push(...(buyBoxPolicy === 'HIGHEST_BID' ? buyBoxSorted(group) : group)); continue; }
       const weightedScore = (item: any) => scores.get(item) ?? 0;
@@ -235,9 +246,11 @@ export class MarketplaceService {
           const byBookings = (bookingCountsToday.get(a._supplierId) ?? 0) - (bookingCountsToday.get(b._supplierId) ?? 0);
           if (byBookings) return byBookings;
         }
-        if (master.selectionPolicy === 'HIGHEST_COMMISSION' && a._commissionScore !== b._commissionScore) return b._commissionScore - a._commissionScore;
+        if (comparableVendorCost && master.selectionPolicy === 'HIGHEST_COMMISSION' && a._commissionScore !== b._commissionScore) return b._commissionScore - a._commissionScore;
         if (master.selectionPolicy === 'BALANCED' && a._ranking.score !== b._ranking.score) return b._ranking.score - a._ranking.score;
-        return Number(a.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY) - Number(b.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY);
+        return comparableVendorCost
+          ? Number(a.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY) - Number(b.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY)
+          : 0;
       });
       const searchLock = lockedSelections.get(master.id);
       const lockedOffer = searchLock ? ordered.find((item: any) => item.product.id === searchLock.productId && item.offer.ratePlanId === searchLock.ratePlanId && item.offer.sessionId === searchLock.sessionId) : undefined;
@@ -289,7 +302,11 @@ export class MarketplaceService {
   }
 
   async search(user: AuthUser, dto: MarketplaceSearchDto) {
-    const agentTenantId = await this.assertApprovedAgent(user); const result = await this.findEligibleOffers(agentTenantId, dto); const selectionRules = await this.prisma.experienceSelectionRuleSet?.findFirst?.({ where: { scope: { in: ['VOYA_AGENT', 'GLOBAL'] }, status: 'LIVE' }, orderBy: { scope: 'desc' } });
+    const agentTenantId = await this.assertApprovedAgent(user);
+    const selectionRules = await this.prisma.experienceSelectionRuleSet?.findFirst?.({ where: { scope: { in: ['VOYA_AGENT', 'GLOBAL'] }, status: 'LIVE' }, orderBy: { scope: 'desc' } });
+    const result = await this.findEligibleOffers(agentTenantId, dto, {
+      includeSelectionVendorCost: !dto.openDated && selectionRules?.objective === 'LOWEST_VENDOR_COST',
+    });
     const masterIds = [...new Set(result.offers.map((item: any) => item.product.experienceMaster?.id).filter(Boolean))];
     const existingLocks: any[] = dto.searchAttemptId && this.prisma.experienceSelectionLock?.findMany ? await this.prisma.experienceSelectionLock.findMany({ where: { agentTenantId, searchAttemptId: dto.searchAttemptId, experienceMasterId: { in: masterIds }, expiresAt: { gt: new Date() }, consumedAt: null } }) : [];
     const lockedSelections = new Map(existingLocks.map((lock) => [lock.experienceMasterId, lock]));

@@ -27,7 +27,7 @@ const productInclude = {
 export class EligibilityService {
   constructor(private readonly prisma: PrismaService, private readonly commercial: CommercialService, private readonly resources: ResourcesService, private readonly cutoff: CutoffService) {}
 
-  async evaluate(input: EligibilityInput, options: { client?: EligibilityDbClient } = {}): Promise<EligibilityResult> {
+  async evaluate(input: EligibilityInput, options: { client?: EligibilityDbClient; includeSelectionVendorCost?: boolean } = {}): Promise<EligibilityResult> {
     const db = options.client ?? this.prisma;
     const now = input.now ?? new Date();
     const travellers = normalizeTravellers(input.travellers);
@@ -97,7 +97,7 @@ export class EligibilityService {
     } else { notEvaluated('CUTOFF'); notEvaluated('TRAVELLER'); notEvaluated('CAPACITY'); notEvaluated('INVENTORY'); }
 
     let commercial: any = null;
-    let selectionMetrics: { netMarginAmount: number; netMarginPercent: number } | undefined;
+    let selectionMetrics: EligibilityResult['selectionMetrics'];
     if (session && capacityConsumption != null && travellerPass) {
       try {
         commercial = await this.commercial.evaluateInternal({ ratePlanId: plan.id, serviceDate: date, activityStartsAt: session.startsAt, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey, scheduleTemplateId: session.scheduleTemplateId, addOns: input.addOns, includeProductAddOns: input.includeProductAddOns, openDated: input.openDated, units: input.units ?? 1, travellers: travellers.normalizedTravellers, agentTenantId: input.agentTenantId, channel: input.channelCode ?? 'VOYA_AGENT', agentFacingRequired: !input.skipAgentGovernance, visitorCategory: input.visitorCategory, visitorEligibilityVerified: input.visitorEligibilityVerified }, db);
@@ -123,7 +123,10 @@ export class EligibilityService {
             voyaPromotionFunding: commercial.promotionFundingBreakdown?.VOYA,
             channelCode: input.channelCode ?? 'VOYA_AGENT',
           }, websiteGatewayFeePercent);
-          if (netMarginAmount != null && netMarginPercent != null) selectionMetrics = { netMarginAmount, netMarginPercent };
+          if (netMarginAmount != null && netMarginPercent != null) {
+            selectionMetrics = { netMarginAmount, netMarginPercent,
+              ...(options.includeSelectionVendorCost && { vendorPayable: commercial.supplier?.vendorPayable }) };
+          }
           if (netMarginPercent == null) add('MARGIN_FLOOR', 'FAIL', 'PLATFORM_MARGIN_UNAVAILABLE', { minimumPercent: minimumMarginPercent });
           else if (netMarginPercent < minimumMarginPercent) add('MARGIN_FLOOR', 'FAIL', 'NET_MARGIN_BELOW_FLOOR', { minimumPercent: minimumMarginPercent, channelCode: input.channelCode ?? 'VOYA_AGENT' });
           else add('MARGIN_FLOOR', 'PASS', undefined, { minimumPercent: minimumMarginPercent });

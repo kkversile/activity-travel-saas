@@ -613,15 +613,16 @@ export class AdminController {
   @Get("experience-matching/masters/:id/preview")
   @Permissions("product.view")
   matchingPreview(
+    @CurrentUser() user: AuthUser,
     @Param("id") id: string,
     @Query() query: ExperiencePreviewQueryDto,
   ) {
-    return this.matching.preview(id, query);
+    return this.matching.preview(id, query, { includeVendorCost: hasPermission(user, 'commercial.internal.view') });
   }
   @Get("master-options/:id/ranking")
   @Permissions("product.view")
-  documentedMasterRanking(@Param("id") id: string, @Query() query: ExperiencePreviewQueryDto) {
-    return this.matching.preview(id, query);
+  documentedMasterRanking(@CurrentUser() user: AuthUser, @Param("id") id: string, @Query() query: ExperiencePreviewQueryDto) {
+    return this.matching.preview(id, query, { includeVendorCost: hasPermission(user, 'commercial.internal.view') });
   }
   @Get("experience-matching/masters/:id")
   @Permissions("product.view")
