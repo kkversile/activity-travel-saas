@@ -124,7 +124,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
           <div><button className="btn primary" type="submit" disabled={busy}>Create for approval</button></div>
         </form>
       </>}
-      {loading ? <Loading /> : <div className="table-wrap">
+      {loading ? <Loading /> : <div className="table-wrap admin-coupon-table">
         <table><thead><tr><th>Code</th><th>Offer</th><th>Channels</th><th>Valid</th><th>Budget used</th><th>Status</th><th /></tr></thead>
           <tbody>{coupons.map(row => {
             const offer = row.discountType === 'PERCENT' ? row.discountValue + '% off' : couponMoney.format(Number(row.discountValue)) + ' off';
@@ -138,7 +138,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               <td>{[offer, cap, minimum, row.firstBookingOnly && 'first booking'].filter(Boolean).join(' · ')}</td>
               <td>Website &amp; app</td>
               <td>{row.startsAt && row.endsAt ? couponDate.format(new Date(row.startsAt)) + ' – ' + couponDate.format(new Date(row.endsAt)) : 'Always'}</td>
-              <td>{row.budgetUsed == null ? 'Spend unavailable' : couponMoney.format(Number(row.budgetUsed))}
+              <td className="admin-coupon-budget">{row.budgetUsed == null ? 'Spend unavailable' : couponMoney.format(Number(row.budgetUsed))}
                 {row.budgetAmount == null ? <small>Budget not set</small> : ' / ' + couponMoney.format(Number(row.budgetAmount))}
                 <small>{row.redeemedCount}{row.maxRedemptions ? ' / ' + row.maxRedemptions : ''} recorded redemptions</small>
               </td>
