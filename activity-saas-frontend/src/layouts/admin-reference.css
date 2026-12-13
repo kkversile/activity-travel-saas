@@ -288,7 +288,7 @@ html[data-default-midnight] .admin-shell {
   border: 1px solid var(--voya-border);
 }
 .agent-credit-statement-dialog::backdrop { background: rgb(12 31 35 / 56%); }
-.agent-credit-statement-dialog .modal-body { display: grid; gap: 12px; min-width: 0; }
+.agent-credit-statement-dialog .modal-body { display: grid; gap: 12px; min-width: 0; padding: clamp(12px, 2vw, 20px); }
 .agent-credit-statement-dialog .modal-body > :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
 .agent-credit-statement-dialog .modal-body .table-wrap {
   position: relative;

@@ -81,11 +81,15 @@ function AgencyStatements({ agency, currentUserId, refreshAccounts, initialState
       api.request<Statement & { invoices: Invoice[] }>(path + '/' + encodeURIComponent(initialStatementId)).then(value => {
         if (!live) return;
         setReview(value);
-        if (!dialog.current?.open) dialog.current?.showModal();
       }).catch(cause => { if (live) setError(errorText(cause)); });
     }
     return () => { live = false; };
   }, [path, initialStatementId]);
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (review && element && !element.open) element.showModal();
+  }, [review]);
 
   async function refresh() {
     await Promise.all([api.request<Statement[]>(path).then(setRows), refreshAccounts()]);
@@ -120,7 +124,6 @@ function AgencyStatements({ agency, currentUserId, refreshAccounts, initialState
     setReason('');
     try {
       setReview(await api.request<Statement & { invoices: Invoice[] }>(path + '/' + row.id));
-      dialog.current?.showModal();
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   }
