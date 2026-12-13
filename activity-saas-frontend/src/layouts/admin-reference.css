@@ -161,7 +161,9 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .admin-audit-drawer { padding: 20px; width: min(540px, 100vw); }
 .admin-audit-event-summary { padding: 0 0 10px; overflow-wrap: anywhere; }
 .admin-audit-event-summary p { margin: 7px 0 0; }
+.admin-shell .admin-audit-changes table { min-width: 0; width: 100%; table-layout: fixed; }
 .admin-audit-changes td, .admin-audit-changes th { vertical-align: top; }
+.admin-shell .admin-audit-changes th { overflow-wrap: anywhere; text-transform: none; letter-spacing: normal; }
 .admin-audit-changes pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
 .admin-audit-reference { margin-top: 14px; overflow-wrap: anywhere; }
 .admin-audit-reference dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
