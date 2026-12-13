@@ -15,6 +15,22 @@ const booking = {
 };
 
 describe('Admin bookings search and channels', () => {
+  it('shows the recorded reason when confirmation expires in the booking timeline', async () => {
+    const reason = 'Confirmation deadline reached';
+    const expired = { ...booking, status: 'CONFIRMATION_EXPIRED', timeline: [
+      { eventType: 'VENDOR_CONFIRMATION_REMINDER_SENT', createdAt: '2026-11-02T12:00:00.000Z' },
+      { eventType: 'CONFIRMATION_EXPIRED', createdAt: '2026-11-03T00:00:00.000Z', reason },
+    ] };
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) =>
+      (path.includes('?') ? { items: [expired], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : expired) as never);
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    const timeline = within(await screen.findByRole('region', { name: 'Booking timeline' }));
+    expect(timeline.getByText('Vendor confirmation reminder sent')).toBeVisible();
+    expect(timeline.getByText('Booking confirmation expired')).toBeVisible();
+    expect(timeline.getByText(reason)).toBeVisible();
+  });
+
   it('uses the booking vendor’s dial link and records an explicit call outcome as a staff note', async () => {
     const pending = { ...booking, status: 'PENDING_VENDOR_CONFIRMATION', notes: [] };
     const reason = 'Vendor call · Supplier One · No answer';
