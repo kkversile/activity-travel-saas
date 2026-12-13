@@ -13,7 +13,11 @@ export interface AuthUser {
   active?: boolean;
   mustChangePassword?: boolean;
   isImpersonating?: boolean;
+  partnerSupportPreview?: boolean;
+  impersonationExpiresAt?: string;
   impersonationSessionId?: string;
   impersonatorId?: string;
   impersonatorEmail?: string;
+  impersonatorRole?: UserRole;
+  impersonatorStaffRole?: string | null;
 }

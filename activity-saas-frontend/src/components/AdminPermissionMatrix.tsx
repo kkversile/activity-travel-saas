@@ -11,7 +11,7 @@ const permissionRows = [
   ['Refunds', '✓', '—', '—', 'Raise', 'Approve', '—', '—'],
   ['Release payouts (2 people)', '✓', '—', '—', '—', 'Maker / checker', '—', '—'],
   ['Coupons (Voya-funded)', 'Approve', '—', '—', '—', 'View', 'Propose', 'Propose'],
-  ['Log in as vendor / agent', '✓', '—', '—', '—', '—', '—', '—'],
+  ['Log in as vendor / agent', '✓', 'Vendor', '—', 'Vendor / agent', '—', '—', 'Agent'],
   ['Staff, roles & settings', '✓', '—', '—', '—', '—', '—', '—'],
 ] as const;
 

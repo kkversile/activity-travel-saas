@@ -10,3 +10,13 @@ export class StartImpersonationDto {
   @MaxLength(500)
   reason?: string;
 }
+
+export class StartPartnerSupportDto {
+  @IsUUID()
+  tenantId!: string;
+
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason!: string;
+}

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef } from 'react';
+import PartnerSupportButton from '../components/PartnerSupportButton';
 import { Badge } from '../components/Ui';
 import { money } from './admin-agent-data';
 
@@ -134,8 +135,8 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   </>;
 }
 
-export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewBookings }: {
-  vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean;
+export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewBookings, canImpersonate }: {
+  vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -149,7 +150,8 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewB
     }}>
     <header className="modal-head"><div><h3 id="vendor-overview-title">{name(vendor)}</h3>
       <small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'Since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small></div>
-      <button type="button" className="btn small" onClick={onClose}>Close</button></header>
+      <div className="status-actions">{canImpersonate && <PartnerSupportButton tenantId={vendor.id} name={name(vendor)} kind="vendor" />}
+        <button type="button" className="btn small" onClick={onClose}>Close</button></div></header>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
     <div className="kpi-row vendor-overview-metrics">
       <div className="kpi-card"><span>GMV · 30 d</span><strong>{vendorSales(vendor)}</strong></div>

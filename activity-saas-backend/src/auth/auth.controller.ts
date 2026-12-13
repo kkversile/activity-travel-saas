@@ -12,7 +12,8 @@ import { swaggerExamples } from '../common/swagger-examples';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { ImpersonationService } from './impersonation.service';
-import { StartImpersonationDto } from './impersonation.dto';
+import { StartImpersonationDto, StartPartnerSupportDto } from './impersonation.dto';
+import { PartnerSupportRoute } from './partner-support-access';
 
 @Controller('auth')
 @ApiTags('Authentication')
@@ -81,6 +82,7 @@ export class AuthController {
   }
 
   @Get('me')
+  @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)
   me(@CurrentUser() user: AuthUser) {
     return user;
@@ -99,7 +101,22 @@ export class AuthController {
     return this.impersonation.start(user, dto.targetUserId, dto.reason);
   }
 
+  @Post('impersonation/partner')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  startPartnerSupport(@CurrentUser() user: AuthUser, @Body() dto: StartPartnerSupportDto) {
+    return this.impersonation.startPartner(user, dto.tenantId, dto.reason);
+  }
+
+  @Get('impersonation/overview')
+  @PartnerSupportRoute()
+  @UseGuards(JwtAuthGuard)
+  partnerSupportOverview(@CurrentUser() user: AuthUser) {
+    return this.impersonation.partnerOverview(user);
+  }
+
   @Post('impersonation/end')
+  @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)
   endImpersonation(@CurrentUser() user: AuthUser) {
     return this.impersonation.end(user);
