@@ -166,8 +166,12 @@ html[data-default-midnight] .admin-shell {
 .admin-coupon-table .admin-coupon-budget { font-variant-numeric: tabular-nums; }
 .admin-coupon-table td small { display: block; }
 .statement-checks td small { display: block; }
-.statement-checks .table-wrap { position: relative; width: 100%; max-width: 100%; margin-inline: 0; overflow: auto; }
+.statement-checks .table-wrap { position: relative; width: 100%; max-width: 100%; margin: 0; overflow: auto; }
 .statement-checks .table-wrap button { position: relative; }
+.statement-checks > .panel-body > .field { max-width: 15rem; margin-bottom: 1rem; }
+.statement-checks .overview-card { margin-top: .75rem; }
+.statement-checks .overview-card > .row-actions { align-items: center; gap: .5rem; margin-block: .5rem; }
+.statement-checks .overview-card > .row-actions h4 { margin: 0; }
 .statement-checks .statement-attention { color: #7a4000; background: #fff0cf; }
 .statement-checks .statement-matched { color: #135840; background: #dff4e9; }
 @media (max-width: 1080px) {
