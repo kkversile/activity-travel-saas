@@ -1,7 +1,7 @@
-import AdminPriceCalculator, { type PriceChannel } from "./AdminPriceCalculator";
+import AdminPriceCalculator, { formatBoostRevenue, type BoostScenario, type PriceChannel, type SavedBoostEstimate } from "./AdminPriceCalculator";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { ErrorBox, Field, Loading, Panel } from "../components/Ui";
+import { Badge, ErrorBox, Field, Loading, Panel } from "../components/Ui";
 import { SharedDatePicker } from "../components/SharedDatePicker";
 
 type Version = {
@@ -28,7 +28,7 @@ type Group = {
   name: string;
   members: Array<{ agentTenant: { id: string; name: string } }>;
 };
-type Boost = { id: string; vendor: string; product: string; plan: string; agreement: number; offered: number; from: string; to?: string; weekdays: string[]; status: string };
+type Boost = BoostScenario & { vendor: string; agreement: number; offered: number; status: string };
 type Guardrails = {
   minimumNetMarginPercent: number;
   websiteGatewayFeePercent: number;
@@ -37,11 +37,14 @@ type Guardrails = {
   pendingUpdatedById?: string | null;
 };
 const now = () => new Date().toISOString().slice(0, 16);
+const boostDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
 
 export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, canManageAgentGroups = true, currentUserId = "" }: { canApprove?: boolean; canManageGuardrails?: boolean; canManageAgentGroups?: boolean; currentUserId?: string }) {
   const [rules, setRules] = useState<Rule[]>([]);
   const [revision, setRevision] = useState(0);
   const [boosts, setBoosts] = useState<Boost[]>([]);
+  const [selectedBoost, setSelectedBoost] = useState<Boost>();
+  const [boostEstimates, setBoostEstimates] = useState<Record<string, SavedBoostEstimate>>({});
   const [groups, setGroups] = useState<Group[]>([]);
   const [guardrails, setGuardrails] = useState<Guardrails | null>(null);
   const [marginFloorDraft, setMarginFloorDraft] = useState("4");
@@ -66,6 +69,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [memberGroupId, setMemberGroupId] = useState("");
   const [agentTenantId, setAgentTenantId] = useState("");
   const ruleDialog = useRef<HTMLDialogElement>(null);
+  const boostDialog = useRef<HTMLDialogElement>(null);
   const [savingRule, setSavingRule] = useState(false);
   const [ruleError, setRuleError] = useState("");
 
@@ -77,7 +81,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         api.request<Boost[]>("/admin/commercial/commission-boosts"),
       ]);
       setRules(r);
-      setGroups(g); setBoosts(b); setRevision(value => value + 1);
+      setGroups(g); setBoosts(b); setBoostEstimates({}); setRevision(value => value + 1);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -400,13 +404,35 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         </p>
       </Panel>
       </dialog>
-      <Panel title="Vendor commission boosts">
-        {boosts.length ? <div className="table-wrap"><table>
-          <thead><tr>{['Vendor · product', 'Rate plan', 'Agreement', 'Offered', 'When', 'Status'].map(h => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{boosts.map(b => <tr key={b.id}><td>{b.vendor}<small>{b.product}</small></td><td>{b.plan}</td><td>{b.agreement}%</td><td>{b.offered}%</td>
-            <td>{b.from}{b.to ? ' – '+b.to : ' onwards'}<small>{b.weekdays.join(', ')}</small></td><td>{b.status}</td></tr>)}</tbody>
-        </table></div> : <p className="empty">No current or scheduled vendor commission boosts.</p>}
+      <Panel title="Vendor commission boosts" className="commission-boosts"
+        action={<small className="muted">Vendors offering more than their agreement · no approval needed</small>}>
+        <div className="table-wrap"><table>
+          <thead><tr>{['Vendor · product', 'Rate plan', 'Agreement', 'Offered', 'When', 'Status', 'Extra revenue (est.)'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+          <tbody>{boosts.length ? boosts.map(b => {
+            const estimate = boostEstimates[b.id];
+            return <tr key={b.id}><td><b>{b.vendor}</b><small>{b.product}</small></td><td>{b.plan}</td><td>{b.agreement}%</td><td><b>{b.offered}%</b></td>
+              <td>{boostDate.format(new Date(b.from))}{b.to ? ' – '+boostDate.format(new Date(b.to)) : ' onwards'}
+                <small>{b.weekdays.length ? b.weekdays.map(day => day[0] + day.slice(1).toLowerCase()).join(', ') : 'Every day'}</small></td>
+              <td><Badge value={b.status === 'In effect' ? 'In_effect' : b.status} /></td>
+              <td>
+                {estimate && <><b>{formatBoostRevenue(estimate.total, estimate.currency)}</b><small>{estimate.expectedBookings.toLocaleString('en-IN')} bookings · {estimate.channel} · {boostDate.format(new Date(estimate.date))}</small></>}
+                <button type="button" className="btn small" aria-label={`Estimate extra revenue for ${b.product} · ${b.plan}`} onClick={() => {
+                  setSelectedBoost(b);
+                  boostDialog.current?.showModal();
+                }}>{estimate ? 'Recalculate' : 'Estimate'}</button>
+              </td>
+            </tr>;
+          }) : <tr><td colSpan={7} className="empty">No current or scheduled vendor commission boosts.</td></tr>}</tbody>
+        </table></div>
       </Panel>
+      <dialog className="admin-pricing-dialog" ref={boostDialog} aria-label="Estimate extra revenue" onClose={() => setSelectedBoost(undefined)}>
+        <Panel title="Estimate extra revenue" action={<button type="button" className="btn small" onClick={() => boostDialog.current?.close()}>Close</button>}>
+          {selectedBoost && <AdminPriceCalculator key={selectedBoost.id} revision={revision} boost={selectedBoost} onUseEstimate={estimate => {
+            setBoostEstimates(current => ({ ...current, [selectedBoost.id]: estimate }));
+            boostDialog.current?.close();
+          }} />}
+        </Panel>
+      </dialog>
       <Panel title="Pricing rules">
         <div className="listing-list">
           {rules.map((r) => (
