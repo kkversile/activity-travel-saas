@@ -1,3 +1,4 @@
+import { hasPermission } from '../common/permissions';
 import { CategoryMappingDto, InviteAgencyDto } from './governance.dto';
 import {
   Body,
@@ -412,9 +413,9 @@ export class AdminController {
     return this.service.productFilterOptions();
   }
   @Get("products") @Permissions("product.view") products(
-    @Query() query: AdminProductListQueryDto,
+    @Query() query: AdminProductListQueryDto, @CurrentUser() user: AuthUser,
   ) {
-    return this.service.products(query);
+    return this.service.products(query, hasPermission(user, 'distribution.view'));
   }
   @Get("lookup") @Permissions("product.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
     return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN);

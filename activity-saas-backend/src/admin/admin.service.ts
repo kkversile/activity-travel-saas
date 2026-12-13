@@ -905,7 +905,7 @@ export class AdminService {
     return { cities: values('city'), categories: values('category') };
   }
 
-  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; city?: string; category?: string; page?: number; limit?: number }) {
+  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; city?: string; category?: string; page?: number; limit?: number }, includeFeedStatus = false) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
@@ -941,7 +941,7 @@ export class AdminService {
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit, select: {
-        id: true, productCode: true, currency: true, status: true, updatedAt: true,
+        id: true, productCode: true, currency: true, status: true, updatedAt: true, outlet: { select: { status: true } },
         _count: { select: { bookings: { where: { createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
         tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } } } },
         currentRevision: { select: revisionSelect },
@@ -949,6 +949,22 @@ export class AdminService {
         variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, select: { id: true, ratePlans: { where: { status: 'ACTIVE' }, select: { id: true, basePrice: true, currency: true, commercialVersions: { where: { status: 'ACTIVE' }, orderBy: { versionNumber: 'desc' }, take: 1, select: { supplierBaseAmount: true, supplierCommissionPercent: true, travellerPrices: { select: { amount: true } } } } } } } },
       } }),
     ]);
+    const now = new Date();
+    const ids = rows.map(row => row.id);
+    const revisions = rows.flatMap(row => row.currentRevision ? [row.currentRevision.id] : []);
+    const [mappings, failures] = includeFeedStatus && ids.length ? await Promise.all([
+      this.prisma.productChannelMapping.findMany({
+        where: { productId: { in: ids } },
+        select: { productId: true, status: true, channel: { select: { id: true, name: true, code: true, active: true,
+          contracts: { where: { status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+            capabilities: { has: 'CATALOG_READ' } }, select: { id: true }, take: 1 },
+        } } }, orderBy: { channel: { name: 'asc' } },
+      }),
+      this.prisma.distributionProjectionFailure.findMany({
+        where: { OR: [{ resourceType: 'Product', resourceId: { in: ids } }, { resourceType: 'ProductRevision', resourceId: { in: revisions } }] },
+        select: { channelId: true, resourceId: true, errorCode: true },
+      }),
+    ]) : [[], []];
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((product: any) => product.id));
     const items = await Promise.all(rows.map(async (product: any) => {
       const latest = product.revisions[0];
@@ -964,7 +980,14 @@ export class AdminService {
       const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
       const contentFields = [revision?.productName, revision?.description, revision?.cityName, revision?.stateName, revision?.countryName, revision?.meetingPoint, ...(revision?.highlights || []), ...(revision?.included || [])];
       const contentScore = Math.round((contentFields.filter((value: unknown) => String(value || '').trim()).length / Math.max(contentFields.length, 1)) * 100);
-      return { id: product.id, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, bookings30d: product._count.bookings, category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
+      const visible = product.status === 'LIVE' && product.currentRevision?.status === 'PUBLISHED' && product.outlet?.status === 'ACTIVE' && product.tenant.vendorProfile?.verificationStatus === 'VERIFIED';
+      const feeds = mappings.filter(mapping => mapping.productId === product.id).map(({ channel, status }) => {
+        const failure = failures.find(item => item.channelId === channel.id && [product.id, product.currentRevision?.id].includes(item.resourceId));
+        const state = !channel.active || status === 'DISABLED' || status === 'RETIRED' ? 'Off' : status === 'DRAFT' ? 'Draft'
+          : !channel.contracts.length ? 'No catalogue contract' : !visible ? 'Unavailable' : 'Live';
+        return { id: channel.id, code: channel.code, name: channel.name, state, error: failure?.errorCode ?? null };
+      });
+      return { ...(includeFeedStatus ? { feeds } : {}), id: product.id, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, bookings30d: product._count.bookings, category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
     }));
     return { items, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
   }

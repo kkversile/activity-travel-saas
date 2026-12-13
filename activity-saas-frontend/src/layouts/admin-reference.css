@@ -209,3 +209,10 @@ html[data-default-midnight] .admin-shell {
 .finance-flow li { padding: 5px 10px; border: 1px solid var(--voya-border); border-radius: 6px; background: var(--voya-surface); }
 .admin-finance .admin-finance-operations-label { margin-top: 22px; }
 .finance-tax-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 12px 0; }
+
+.admin-product-chips .feed-live { color: #135d41; background: #e5f4ec; }
+.admin-product-chips .feed-off { text-decoration: line-through; }
+.admin-product-chips .feed-error { color: #932c28; background: #fceae7; }
+
+.product-feed-dialog { max-width: min(480px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; margin: auto; }
+.product-feed-dialog::backdrop { background: rgba(12, 26, 32, .55); }

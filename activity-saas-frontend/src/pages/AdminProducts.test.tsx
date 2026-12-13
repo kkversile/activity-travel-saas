@@ -65,3 +65,34 @@ describe('Admin product view parity', () => {
     expect(screen.getByTestId('shared-product-wizard')).toHaveAttribute('data-revision-id', 'null');
   });
 });
+
+it('retries a bulk publication with the same receipt and shows the outcome for each product', async () => {
+  const requests: Array<{ requestId: string; productIds: string[] }> = [];
+  const products = ['one', 'two', 'draft'].map(id => ({
+    id, productCode: id, name: id, productStatus: id === 'draft' ? 'DRAFT' : 'LIVE', vendor: { id: 'v', name: 'Vendor' },
+    feeds: id === 'one' ? [{ id: 'c', code: 'MMT', name: 'MakeMyTrip', state: 'Live', error: null }] : [], channels: [],
+    optionCount: 1, ratePlanCount: 1, updatedAt: '2026-12-01',
+  }));
+  vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+    if (path === '/admin/products/filter-options') return { cities: [], categories: [] } as never;
+    if (path.startsWith('/admin/products?')) return { items: products, pagination: { page: 1, total: 3, totalPages: 1 } } as never;
+    if (path === '/admin/distribution/products/push') {
+      requests.push(JSON.parse(String(options?.body)));
+      if (requests.length === 1) throw new Error('Please retry');
+      return { items: [{ productId: 'one', channels: ['MakeMyTrip'], reason: null }, { productId: 'two', channels: [], reason: 'No active feed.' }] } as never;
+    }
+    return {} as never;
+  });
+  render(<AdminProducts canManageChannels />);
+  expect(await screen.findByText('MakeMyTrip · Live')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'Select draft for channel push' })).toBeDisabled();
+  fireEvent.click(screen.getByLabelText('Select all live products on this page'));
+  fireEvent.click(screen.getByRole('button', { name: 'Push to channels (2)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Publish updates' }));
+  expect(await screen.findByText('Please retry')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Publish updates' }));
+  expect(await screen.findByText(/Published to MakeMyTrip/)).toBeVisible();
+  expect(screen.getByText(/No active feed/)).toBeVisible();
+  expect(requests[0].productIds).toEqual(['one', 'two']);
+  expect(requests[1]).toEqual(requests[0]);
+});

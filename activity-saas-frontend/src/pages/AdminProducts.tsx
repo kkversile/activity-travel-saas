@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
@@ -15,6 +15,7 @@ type AdminProduct = {
   subCategory?: string | null;
   destination: string;
   channels?: string[];
+  feeds?: Array<{ id: string; code: string; name: string; state: string; error: string | null }>;
   sellPrice?: number | null;
   sellCurrency?: string | null;
   netMargin?: number | null;
@@ -58,7 +59,9 @@ const statusLabel = (product: AdminProduct) =>
           ? "Archived"
           : "Draft";
 
-export default function AdminProducts() {
+const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
+type FeedResult = { productId: string; channels: string[]; reason: string | null };
+export default function AdminProducts({ canManageChannels = false }: { canManageChannels?: boolean }) {
   const [data, setData] = useState<ProductResponse | null>(null);
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [vendorId, setVendorId] = useState(
@@ -84,6 +87,29 @@ export default function AdminProducts() {
   const [actionBusy, setActionBusy] = useState(false);
   const [agentSalesBusy, setAgentSalesBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [submission, setSubmission] = useState<{ id: string; products: AdminProduct[] } | null>(null);
+  const [pushing, setPushing] = useState(false);
+  const pushDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (submission && !pushDialog.current?.open) pushDialog.current?.showModal(); }, [submission]);
+  const [pushError, setPushError] = useState("");
+  const [feedResults, setFeedResults] = useState<Array<FeedResult & { name: string }>>([]);
+  const selectable = data?.items.filter(product => product.productStatus === "LIVE") ?? [];
+  useEffect(() => { setSelected([]); }, [page, city, category, vendorId, status, search]);
+  async function pushToChannels() {
+    if (!submission || pushing) return;
+    setPushing(true);
+    setPushError("");
+    try {
+      const { items } = await api.request<{ items: FeedResult[] }>("/admin/distribution/products/push", {
+        method: "POST", body: JSON.stringify({ requestId: submission.id, productIds: submission.products.map(product => product.id) }),
+      });
+      const names = new Map(submission.products.map(product => [product.id, product.name]));
+      setFeedResults(items.map(row => ({ ...row, name: names.get(row.productId) ?? row.productId })));
+      setSelected([]); setSubmission(null);
+    } catch (cause) { setPushError(cause instanceof Error ? cause.message : "Channel push failed."); }
+    finally { setPushing(false); }
+  }
   async function enableAgentSales(product: AdminProduct) {
     setAgentSalesBusy(product.id); setError(""); setNotice("");
     try { await api.request(`/admin/distribution/products/${product.id}/activate-agent`, { method: "POST" }); setNotice(`Agent sales enabled for ${product.name}. Product, options, rate plans and inventory mappings are active.`); setRefreshKey((value) => value + 1); }
@@ -200,6 +226,22 @@ export default function AdminProducts() {
     <div className="admin-products-page">
       {error && <ErrorBox error={error} />}{notice && <div className="alert success" role="status">{notice}</div>}
       {filterError && <ErrorBox error={filterError} />}
+      {canManageChannels && <div className="admin-dashboard-tools">
+        <button className="btn" disabled={loading || !selectable.some(product => selected.includes(product.id))}
+          onClick={() => { setFeedResults([]); setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
+          Push to channels{selected.length > 0 && ` (${selected.length})`}
+        </button>
+      </div>}
+      {feedResults.length > 0 && <section className="overview-card" aria-label="Channel push results"><h3>Channel push results</h3><ul>{feedResults.map(row =>
+        <li key={row.productId}><strong>{row.name}</strong> · {row.reason ?? `Published to ${row.channels.join(", ")}`}</li>)}</ul></section>}
+      {submission && <dialog ref={pushDialog} className="modal-card product-feed-dialog" aria-label="Push to channels" onCancel={event => { event.preventDefault(); if (!pushing) setSubmission(null); }}>
+        <div className="modal-head"><h3>Push to channels</h3></div>
+        <div className="modal-body"><p>Publish a catalogue update to each selected product’s active, contracted channel feeds.</p>
+          <ul>{submission.products.map(product => <li key={product.id}>{product.name}</li>)}</ul>
+          {pushError && <p role="alert">{pushError}</p>}</div>
+        <div className="modal-foot"><button className="btn" autoFocus disabled={pushing} onClick={() => setSubmission(null)}>Cancel</button>
+          <button className="btn primary" disabled={pushing} onClick={() => void pushToChannels()}>{pushing ? "Publishing…" : "Publish updates"}</button></div>
+      </dialog>}
       <section className="admin-products-filters" aria-label="Activity filters">
         <div className="admin-products-filter-row">
           <input
@@ -254,6 +296,9 @@ export default function AdminProducts() {
             <table>
               <thead>
                 <tr>
+                  {canManageChannels && <th><input type="checkbox" aria-label="Select all live products on this page" disabled={loading || !selectable.length}
+                    checked={selectable.length > 0 && selectable.every(product => selected.includes(product.id))}
+                    onChange={event => setSelected(event.target.checked ? selectable.map(product => product.id) : [])} /></th>}
                   <th>Product</th>
                   <th>Vendor</th>
                   <th>Channels</th>
@@ -272,6 +317,9 @@ export default function AdminProducts() {
                   const live = product.productStatus === "LIVE" && !underReview;
                   return (
                     <tr key={product.id}>
+                      {canManageChannels && <td><input type="checkbox" aria-label={`Select ${product.name} for channel push`}
+                        disabled={loading || product.productStatus !== "LIVE"} checked={selected.includes(product.id)}
+                        onChange={event => setSelected(current => event.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /></td>}
                       <td>
                         <b>{product.name}</b>
                         <small className="mono">{[product.publicCode || product.productCode, product.category?.replaceAll("_", " "), product.subCategory].filter(Boolean).join(" · ")}</small>
@@ -288,13 +336,12 @@ export default function AdminProducts() {
                       </td>
                       <td>
                         <div className="admin-product-chips">
-                          {product.channels?.length ? (
-                            product.channels.map((channel) => (
-                              <span key={channel}>{channelLabel(channel)}</span>
-                            ))
-                          ) : (
-                            <span className="muted">Not configured</span>
-                          )}
+                          {product.feeds?.map(feed => <span key={feed.id} className={feed.error ? "feed-error" : feed.state === "Live" ? "feed-live" : feed.state === "Off" ? "feed-off" : ""}>
+                            {feed.name} · {feed.state}{feed.error && ` · ${feed.error.replaceAll("_", " ").toLowerCase()}`}
+                          </span>)}
+                          {product.channels?.filter(channel => !product.feeds?.some(feed => feed.code === (feedCode[channel] || channel)))
+                            .map(channel => <span key={channel}>{channelLabel(channel)}{product.feeds && " · Requested"}</span>)}
+                          {!product.feeds?.length && !product.channels?.length && <span className="muted">No channels selected</span>}
                         </div>
                       </td>
                       <td>
@@ -356,7 +403,7 @@ export default function AdminProducts() {
                               </button>
                             </>
                           )}
-                          {live && <button className="btn small" disabled={agentSalesBusy !== null} onClick={() => void enableAgentSales(product)}>{agentSalesBusy === product.id ? "Enabling…" : "Enable agent sales"}</button>}
+                          {canManageChannels && live && <button className="btn small" disabled={agentSalesBusy !== null} onClick={() => void enableAgentSales(product)}>{agentSalesBusy === product.id ? "Enabling…" : "Enable agent sales"}</button>}
                           {live && (
                             <button
                               className="btn small"

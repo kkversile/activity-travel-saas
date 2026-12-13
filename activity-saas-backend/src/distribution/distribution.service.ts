@@ -1,3 +1,5 @@
+import { appendFeedChanges } from './distribution-event.service';
+import { PushProductsDto } from './distribution.dto';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ChannelApiCredential, ChannelCredentialStatus, DistributionCapability, DistributionChannelType, Prisma } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
@@ -25,6 +27,53 @@ function reportingSource(code: string) {
 @Injectable()
 export class DistributionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly eligibility: ChannelEligibilityService) {}
+  async pushProducts(actor: AuthUser, input: PushProductsDto) {
+    const ids = [...input.productIds].sort();
+    const selection = JSON.stringify(ids);
+    type Result = { productId: string; channels: string[]; reason: string | null };
+    return this.prisma.$transaction(async tx => {
+      const receiptKey = actor.sub + ':' + input.requestId;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${receiptKey}, 0))::text`;
+      const prior = await tx.auditLog.findFirst({
+        where: { actorId: actor.sub, action: 'PRODUCT_FEEDS_PUSHED', entityId: input.requestId }, select: { afterState: true },
+      });
+      if (prior) {
+        const saved = prior.afterState as { selection: string; items: Result[] };
+        if (saved.selection !== selection) throw new ConflictException('This submission was already used for a different product selection.');
+        return { items: saved.items };
+      }
+
+      const now = new Date();
+      const eligible = await tx.product.findMany({
+        where: { id: { in: ids }, status: 'LIVE', deletedAt: null, outlet: { status: 'ACTIVE' },
+          currentRevision: { status: 'PUBLISHED' }, tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: 'VERIFIED' } } },
+        select: { id: true, tenantId: true, channelMappings: {
+          where: { status: 'ACTIVE', channel: { active: true, contracts: { some: {
+            status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+            capabilities: { hasEvery: ['CATALOG_READ', 'EVENT_READ'] },
+          } } } },
+          select: { channelId: true, externalProductCode: true, channel: { select: { name: true } } }, orderBy: { channelId: 'asc' },
+        } },
+      });
+      const products = new Map(eligible.map(row => [row.id, row]));
+      const items: Result[] = [];
+      for (const productId of ids) {
+        const product = products.get(productId);
+        const mappings = product?.channelMappings ?? [];
+        if (!product || !mappings.length) {
+          items.push({ productId, channels: [], reason: product ? 'No active channel mapping with catalogue and event access.' : 'Requires a published live product, active outlet and verified vendor.' });
+          continue;
+        }
+        const targets = mappings.map(row => ({ channelId: row.channelId, externalResourceCode: row.externalProductCode }));
+        const source = await this.outbox.enqueue(tx, { tenantId: product.tenantId, eventType: 'PRODUCT_FEED_REFRESH', aggregateType: 'Product', aggregateId: productId, payload: { targets } });
+        await appendFeedChanges(tx, source, 'PRODUCT_CHANGED', targets);
+        items.push({ productId, channels: mappings.map(row => row.channel.name), reason: null });
+      }
+      await this.audit.write(tx, { actor, action: 'PRODUCT_FEEDS_PUSHED', entityType: 'ProductFeedSubmission', entityId: input.requestId, afterState: { selection, items } });
+      return { items };
+    }, { timeout: 30000 });
+  }
+
   async channels() {
     const rows = await this.prisma.distributionChannel.findMany({ include: { contracts: { where: { status: 'ACTIVE' }, orderBy: { versionNumber: 'desc' }, take: 1 }, _count: { select: { mappings: true, productMappings: true, variantMappings: true, credentials: true } } }, orderBy: { code: 'asc' } });
     const partnerIds = rows.filter((row) => row.type === DistributionChannelType.PARTNER_API).map((row) => row.id);
