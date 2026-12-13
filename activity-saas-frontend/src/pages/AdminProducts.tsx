@@ -8,6 +8,7 @@ type AdminProduct = {
   productCode: string;
   publicCode?: string | null;
   productStatus: string;
+  isTestData?: boolean;
   workingRevisionId?: string | null;
   workingRevisionStatus?: string | null;
   name: string;
@@ -70,6 +71,7 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
   const [status, setStatus] = useState("");
   const [city, setCity] = useState("");
   const [category, setCategory] = useState("");
+  const [hideTestData, setHideTestData] = useState(true);
   const [options, setOptions] = useState<{ cities: string[]; categories: string[] }>({ cities: [], categories: [] });
   const [filterError, setFilterError] = useState("");
   const [page, setPage] = useState(1);
@@ -87,6 +89,8 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
   const [actionBusy, setActionBusy] = useState(false);
   const [agentSalesBusy, setAgentSalesBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [testDataDecision, setTestDataDecision] = useState<AdminProduct | null>(null);
+  const [testDataBusy, setTestDataBusy] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [submission, setSubmission] = useState<{ id: string; products: AdminProduct[] } | null>(null);
   const [pushing, setPushing] = useState(false);
@@ -94,8 +98,8 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
   useEffect(() => { if (submission && !pushDialog.current?.open) pushDialog.current?.showModal(); }, [submission]);
   const [pushError, setPushError] = useState("");
   const [feedResults, setFeedResults] = useState<Array<FeedResult & { name: string }>>([]);
-  const selectable = data?.items.filter(product => product.productStatus === "LIVE") ?? [];
-  useEffect(() => { setSelected([]); }, [page, city, category, vendorId, status, search]);
+  const selectable = data?.items.filter(product => product.productStatus === "LIVE" && !product.isTestData) ?? [];
+  useEffect(() => { setSelected([]); }, [page, city, category, vendorId, status, search, hideTestData]);
   async function pushToChannels() {
     if (!submission || pushing) return;
     setPushing(true);
@@ -109,6 +113,21 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
       setSelected([]); setSubmission(null);
     } catch (cause) { setPushError(cause instanceof Error ? cause.message : "Channel push failed."); }
     finally { setPushing(false); }
+  }
+  async function updateTestData() {
+    if (!testDataDecision || testDataBusy) return;
+    const isTestData = !testDataDecision.isTestData;
+    setTestDataBusy(true); setError(""); setNotice("");
+    try {
+      await api.request(`/admin/products/${encodeURIComponent(testDataDecision.id)}/test-data`, {
+        method: "PATCH", body: JSON.stringify({ isTestData }),
+      });
+      setNotice(isTestData ? "Product marked as test data." : "Test data flag removed.");
+      setTestDataDecision(null); setSelected([]); setPage(1); setRefreshKey(value => value + 1);
+    } catch (cause) {
+      setTestDataDecision(null);
+      setError(cause instanceof Error ? cause.message : "Could not update the test data flag.");
+    } finally { setTestDataBusy(false); }
   }
   async function enableAgentSales(product: AdminProduct) {
     setAgentSalesBusy(product.id); setError(""); setNotice("");
@@ -128,17 +147,17 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
   }, []);
   useEffect(() => {
     let active = true;
-    api.request<typeof options>("/admin/products/filter-options")
+    api.request<typeof options>(`/admin/products/filter-options?hideTestData=${hideTestData}`)
       .then(result => { if (active) { setOptions(result); setFilterError(""); } })
       .catch(e => { if (active) setFilterError(e instanceof Error ? e.message : String(e)); });
     return () => { active = false; };
-  }, [refreshKey]);
+  }, [refreshKey, hideTestData]);
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError("");
-      const params = new URLSearchParams({ page: String(page), limit: "25" });
+      const params = new URLSearchParams({ page: String(page), limit: "25", hideTestData: String(hideTestData) });
       if (search.trim()) params.set("search", search.trim());
       if (city) params.set("city", city);
       if (category) params.set("category", category);
@@ -151,7 +170,7 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
         .finally(() => { if (active) setLoading(false); });
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [search, vendorId, status, city, category, page, refreshKey]);
+  }, [search, vendorId, status, city, category, page, refreshKey, hideTestData]);
   const updateFilter = (setter: (value: string) => void, value: string) => {
     setter(value);
     setPage(1);
@@ -278,6 +297,8 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
             <option value="">All categories</option>
             {options.categories.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
           </select>
+          <label className="check-row"><input type="checkbox" checked={hideTestData}
+            onChange={event => { setHideTestData(event.target.checked); setPage(1); setCity(""); setCategory(""); }} /> Hide test data</label>
           {vendorId && (
             <button className="btn small" onClick={() => updateFilter(setVendorId, "")}>
               Clear vendor filter
@@ -318,10 +339,10 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
                   return (
                     <tr key={product.id}>
                       {canManageChannels && <td><input type="checkbox" aria-label={`Select ${product.name} for channel push`}
-                        disabled={loading || product.productStatus !== "LIVE"} checked={selected.includes(product.id)}
+                        disabled={loading || product.productStatus !== "LIVE" || product.isTestData} checked={selected.includes(product.id)}
                         onChange={event => setSelected(current => event.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /></td>}
                       <td>
-                        <b>{product.name}</b>
+                        <b>{product.name}</b>{product.isTestData && <small>Test data</small>}
                         <small className="mono">{[product.publicCode || product.productCode, product.category?.replaceAll("_", " "), product.subCategory].filter(Boolean).join(" · ")}</small>
                         <small>
                           {product.destination || "Destination not set"}
@@ -403,7 +424,10 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
                               </button>
                             </>
                           )}
-                          {canManageChannels && live && <button className="btn small" disabled={agentSalesBusy !== null} onClick={() => void enableAgentSales(product)}>{agentSalesBusy === product.id ? "Enabling…" : "Enable agent sales"}</button>}
+                          {canManageChannels && <button className="btn small" onClick={() => setTestDataDecision(product)}>
+                            {product.isTestData ? "Clear test flag" : "Mark as test data"}
+                          </button>}
+                          {canManageChannels && live && !product.isTestData && <button className="btn small" disabled={agentSalesBusy !== null} onClick={() => void enableAgentSales(product)}>{agentSalesBusy === product.id ? "Enabling…" : "Enable agent sales"}</button>}
                           {live && (
                             <button
                               className="btn small"
@@ -473,6 +497,15 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
           onChanged={() => setRefreshKey((value) => value + 1)}
         />
       )}
+      {testDataDecision && <ConfirmDialog
+        title={testDataDecision.isTestData ? "Clear test data flag?" : "Mark as test data?"}
+        message={testDataDecision.isTestData
+          ? `${testDataDecision.name} can appear in channels again when its listing is eligible.`
+          : `${testDataDecision.name} will be hidden from public channels and product reports.`}
+        confirmLabel={testDataDecision.isTestData ? "Clear flag" : "Mark as test data"}
+        busy={testDataBusy} onCancel={() => { if (!testDataBusy) setTestDataDecision(null); }}
+        onConfirm={() => void updateTestData()}
+      />}
       {confirmAction && (
         <ConfirmDialog
           title={`${confirmAction.kind === "publish" ? "Publish product" : confirmAction.kind === "reject" ? "Reject product" : confirmAction.kind === "archive" ? "Archive product" : "Deactivate product"}?`}

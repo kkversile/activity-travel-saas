@@ -65,7 +65,15 @@ export class CreatePlatformCouponDto {
 }
 export class CouponDecisionDto { @IsOptional() @IsString() @MinLength(3) reason?: string; }
 export class CouponStatusDto { @IsIn(['PAUSED', 'ACTIVE']) status!: string; }
-export class AdminProductListQueryDto {
+export class ProductTestDataDto {
+  @IsBoolean() isTestData!: boolean;
+}
+
+export class ProductVisibilityQueryDto {
+  @IsOptional() @IsIn(['true', 'false']) hideTestData?: 'true' | 'false';
+}
+
+export class AdminProductListQueryDto extends ProductVisibilityQueryDto {
   @IsOptional() @IsString() search?: string;
   @IsOptional() @IsString() vendorId?: string;
   @IsOptional() @IsString() status?: string;

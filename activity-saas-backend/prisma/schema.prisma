@@ -1360,6 +1360,7 @@ model VendorDocumentVersion {
 }
 
 model Product {
+  isTestData                 Boolean                     @default(false)
   id                         String                      @id @default(uuid())
   optionSpecialTerms         OptionSpecialTerms[]
   tenantId                   String
