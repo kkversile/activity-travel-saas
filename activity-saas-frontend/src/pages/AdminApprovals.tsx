@@ -7,6 +7,7 @@ import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
 import { money, type CreditAging } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
+import AgentApplicationReview from './AdminAgentApplicationReview';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
@@ -73,6 +74,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
+  const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const creditDrawer = useRef<HTMLDialogElement>(null);
   const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
   const [reviewReason, setReviewReason] = useState('');
@@ -82,7 +84,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [documentActionError, setDocumentActionError] = useState('');
   const [documentPreview, setDocumentPreview] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
   const [error, setError] = useState('');
-  const [assignmentNotice, setAssignmentNotice] = useState('');
+  const [queueNotice, setQueueNotice] = useState('');
   const [vendorReview, setVendorReview] = useState<{ row: Approval; vendorName: string; application: VendorOnboardingApplication | null; loading: boolean; error: string } | null>(null);
 
   async function load() {
@@ -131,7 +133,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     const path = '/admin/work-queue/' + row.type + '/' + row.id;
     setBusyId(row.id);
     setError('');
-    setAssignmentNotice('');
+    setQueueNotice('');
     try {
       if (claim) await api.request(path + '/claim', { method: 'POST' });
       else await api.request(path + '/assignment', {
@@ -139,7 +141,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         body: JSON.stringify({ assigneeId: assigneeId || null, expectedAssigneeId: row.assigneeId ?? null }),
       });
       await load();
-      setAssignmentNotice(claim ? `Assigned ${row.title} to you.` : `Updated the assignment for ${row.title}.`);
+      setQueueNotice(claim ? `Assigned ${row.title} to you.` : `Updated the assignment for ${row.title}.`);
     } catch (cause) {
       if (cause instanceof ApiError && [404, 409].includes(cause.status)) await load();
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -217,6 +219,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   }
 
   const openTarget = (row: Approval) => {
+    if (row.type === 'AGENT' && row.ownerId) {
+      setApplicationTenantId(row.ownerId);
+      return;
+    }
     if (row.type === 'VENDOR') { void reviewVendor(row); return; }
     if (row.type === 'PRODUCT') { setQc(row); return; }
     if (row.type === 'REFUND') {
@@ -256,8 +262,6 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         await api.request('/admin/work-queue/' + row.type + '/' + row.id + '/decision', { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) });
       } else if (row.type === 'VENDOR') {
         await api.request(`/admin/vendors/${row.ownerId}/onboarding/review`, { method: 'POST', body: JSON.stringify({ status: decision === 'approve' ? 'APPROVED' : 'REJECTED', ...(reason ? { reason } : {}) }) });
-      } else if (row.type === 'AGENT' && decision === 'approve') {
-        await api.request(`/admin/agents/${row.ownerId}/approve`, { method: 'POST' });
       } else if (row.type === 'AGENT_WALLET_CREDIT') {
         await api.request(`/admin/agent-wallet-credit-requests/${row.id}/${decision}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) });
       } else if (row.type === 'AGENT_COMMERCIAL') {
@@ -298,13 +302,13 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
       ? <button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
       : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
-        {decisionRow.type !== 'AGENT' && <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button>}</>}
+        <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button></>}
     </div>
   </>;
 
   return <div className="admin-products-page admin-work-queue">
     {error && <div role="alert" className="alert error">{error}</div>}
-    {assignmentNotice && <p role="status" className="alert success">{assignmentNotice}</p>}
+    {queueNotice && <p role="status" className="alert success">{queueNotice}</p>}
     <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
     <div className="queue-filters" role="group" aria-label="Filter work queue">
       <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
@@ -343,6 +347,13 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
     <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} />
+    {applicationTenantId && <AgentApplicationReview key={applicationTenantId} tenantId={applicationTenantId}
+      onClose={() => setApplicationTenantId(undefined)} onDecided={message => {
+        setApplicationTenantId(undefined);
+        setQueueNotice(message);
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        void load();
+      }} />}
     {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} onClose={() => setQc(undefined)} onDecided={() => { setQc(undefined); void load(); }} />}
     {decisionRow && (agentReviewId
       ? <dialog ref={creditDrawer} className="queue-credit-drawer" aria-label={decisionRow.title}

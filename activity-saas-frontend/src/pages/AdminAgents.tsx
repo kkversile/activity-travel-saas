@@ -3,6 +3,7 @@ import { api } from '../api';
 import AgentInvitation from './AdminAgentInvitation';
 import PartnerSupportButton from '../components/PartnerSupportButton';
 import AgentDetails from './AdminAgentDetails';
+import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminAgentGroups from './AdminAgentGroups';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 
@@ -21,6 +22,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -59,11 +61,11 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     finally { setSaving(false); }
   }
 
-  async function setVerification(tenantId: string, action: 'approve' | 'suspend') {
-    const reason = action === 'suspend' ? window.prompt('Reason for suspending this agent?') : undefined;
-    if (action === 'suspend' && !reason?.trim()) return;
+  async function suspendAgent(tenantId: string) {
+    const reason = window.prompt('Reason for suspending this agent?');
+    if (!reason?.trim()) return;
     setActionBusy(tenantId); setError('');
-    try { await api.request(`/admin/agents/${tenantId}/${action}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) }); await load(); }
+    try { await api.request(`/admin/agents/${tenantId}/suspend`, { method: 'POST', body: JSON.stringify({ reason }) }); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setActionBusy(null); }
   }
@@ -100,7 +102,8 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     && month.format(new Date(agent.agentProfile.reviewedAt)) === currentMonth).length;
   const wallet = agents.reduce((sum, agent) => sum + Number(agent.agentCommercialProfile?.walletBalance ?? 0), 0);
   const credit = creditAgingTotals(agents);
-  const filteredAgents = agents.filter(agent => (tab === 'All' || agentStatus(agent) === tab)
+  const filteredAgents = agents.filter(agent => (tab === 'All' || agentStatus(agent) === tab
+    || tab === 'Application' && agentStatus(agent) === 'Documents requested')
     && [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode,
       ...(agent.users ?? []).map(user => user.email)].some(value => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
   function openAgent(agent: TravelAgent) {
@@ -147,11 +150,23 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     </Panel>
     {selected && <AgentDetails key={selected.id} agent={selected} onClose={() => setSelectedId(null)}>
       {error && <ErrorBox error={error} />}{notice && <p role="status">{notice}</p>}
-      {canManage && <details><summary>Commercial terms and wallet credit</summary><form className="form-grid three" onSubmit={(event) => void saveCommercial(event, selected)}><label className="field"><span>Tier</span><select name="tier" defaultValue={selected.agentCommercialProfile?.tier || 'Silver'}>{tiers.map((tier) => <option key={tier.name}>{tier.name}</option>)}</select></label><label className="field"><span>Commission %</span><input name="commissionPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.commissionPercent || 0)} /></label><label className="field"><span>Markup allowed %</span><input name="markupAllowedPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.markupAllowedPercent || 0)} /></label><label className="field"><span>Credit limit (₹)</span><input name="creditLimit" type="number" min="0" defaultValue={Number(selected.agentCommercialProfile?.creditLimit || 0)} /></label><label className="field"><span>Credit days</span><input name="creditDays" type="number" min="0" defaultValue={selected.agentCommercialProfile?.creditDays || 0} /></label><label className="field"><span>Reason for change</span><input name="reason" required minLength={5} maxLength={500} placeholder="Why do these terms need to change?" /></label><div className="status-actions"><button className="btn primary" disabled={saving}>{saving ? 'Submitting…' : 'Submit for approval'}</button>{selected.agentProfile?.verificationStatus === 'PENDING' && <button type="button" className="btn primary" disabled={actionBusy === selected.id} onClick={() => void setVerification(selected.id, 'approve')}>Approve</button>}{selected.agentProfile?.verificationStatus === 'APPROVED' && <button type="button" className="btn" disabled={actionBusy === selected.id} onClick={() => void setVerification(selected.id, 'suspend')}>Suspend</button>}</div></form><p className="muted">Proposed commercial terms take effect only after an independent Admin approves them in Approvals.</p><form className="form-grid four" onSubmit={(event) => void creditWallet(event, selected)}><label className="field"><span>Manual wallet credit (₹)</span><input required min="1" type="number" value={creditAmount} onChange={(event) => setCreditAmount(event.target.value)} /></label><label className="field"><span>Reason</span><input required value={creditReason} onChange={(event) => setCreditReason(event.target.value)} /></label><label className="field"><span>Reference</span><input value={creditReference} onChange={(event) => setCreditReference(event.target.value)} placeholder="UTR / approval" /></label><button className="btn" disabled={saving}>Request credit approval</button></form><p className="muted">The wallet balance changes only after a different Admin approves the request in Approvals.</p></details>}<div className="status-actions">{canImpersonate && Boolean(selected.userSummary?.active || selected.users?.some(user => user.active)) &&
+      {canManage && selected.agentProfile?.verificationStatus && <button type="button" className="btn small"
+        onClick={() => setApplicationTenantId(selected.id)}>
+        {['PENDING', 'CHANGES_REQUESTED'].includes(selected.agentProfile.verificationStatus) ? 'Review application' : 'View application review'}
+      </button>}
+      {canManage && <details><summary>Commercial terms and wallet credit</summary><form className="form-grid three" onSubmit={(event) => void saveCommercial(event, selected)}><label className="field"><span>Tier</span><select name="tier" defaultValue={selected.agentCommercialProfile?.tier || 'Silver'}>{tiers.map((tier) => <option key={tier.name}>{tier.name}</option>)}</select></label><label className="field"><span>Commission %</span><input name="commissionPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.commissionPercent || 0)} /></label><label className="field"><span>Markup allowed %</span><input name="markupAllowedPercent" type="number" min="0" max="100" defaultValue={Number(selected.agentCommercialProfile?.markupAllowedPercent || 0)} /></label><label className="field"><span>Credit limit (₹)</span><input name="creditLimit" type="number" min="0" defaultValue={Number(selected.agentCommercialProfile?.creditLimit || 0)} /></label><label className="field"><span>Credit days</span><input name="creditDays" type="number" min="0" defaultValue={selected.agentCommercialProfile?.creditDays || 0} /></label><label className="field"><span>Reason for change</span><input name="reason" required minLength={5} maxLength={500} placeholder="Why do these terms need to change?" /></label><div className="status-actions"><button className="btn primary" disabled={saving}>{saving ? 'Submitting…' : 'Submit for approval'}</button>{selected.agentProfile?.verificationStatus === 'APPROVED' && <button type="button" className="btn" disabled={actionBusy === selected.id} onClick={() => void suspendAgent(selected.id)}>Suspend</button>}</div></form><p className="muted">Proposed commercial terms take effect only after an independent Admin approves them in Approvals.</p><form className="form-grid four" onSubmit={(event) => void creditWallet(event, selected)}><label className="field"><span>Manual wallet credit (₹)</span><input required min="1" type="number" value={creditAmount} onChange={(event) => setCreditAmount(event.target.value)} /></label><label className="field"><span>Reason</span><input required value={creditReason} onChange={(event) => setCreditReason(event.target.value)} /></label><label className="field"><span>Reference</span><input value={creditReference} onChange={(event) => setCreditReference(event.target.value)} placeholder="UTR / approval" /></label><button className="btn" disabled={saving}>Request credit approval</button></form><p className="muted">The wallet balance changes only after a different Admin approves the request in Approvals.</p></details>}<div className="status-actions">{canImpersonate && Boolean(selected.userSummary?.active || selected.users?.some(user => user.active)) &&
         <PartnerSupportButton tenantId={selected.id} name={selected.agentProfile?.legalBusinessName || selected.name} kind="agent" />}
         {canResetPassword && selected.users?.some(user => user.active && user.id) && <button className="btn small" onClick={() => {
           const id = selected.users?.find(user => user.active && user.id)?.id || null;
           setResettingId(resettingId === id ? null : id); setResetPassword('');
         }}>Reset password</button>}</div>{canResetPassword && resettingId && selected.users?.find(user => user.active && user.id)?.id === resettingId && <form className="form-grid three" onSubmit={(event) => void resetPasswordForAgent(event, resettingId)}><label className="field"><span>New password</span><input required minLength={8} type="password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button className="btn primary" disabled={resetBusy}>{resetBusy ? 'Saving…' : 'Set new password'}</button></form>}</AgentDetails>}
+    {applicationTenantId && <AgentApplicationReview key={applicationTenantId} tenantId={applicationTenantId}
+      onClose={() => setApplicationTenantId(undefined)} onDecided={message => {
+        setApplicationTenantId(undefined);
+        setSelectedId(null);
+        setNotice(message);
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        void load();
+      }} />}
   </div>;
 }
