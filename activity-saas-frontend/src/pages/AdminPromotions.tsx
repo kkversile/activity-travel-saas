@@ -1,9 +1,15 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 
 type Product = { id: string; name: string; productCode: string; vendor: { name: string } };
-type Promotion = { id: string; publicCode?: string | null; name: string; productId: string; productName: string; productCode: string; vendorName: string; promotionType: string; discountPercent: number; discountAmount?: number | null; startsAt: string | null; endsAt: string | null; bookings: number; active: boolean; draft?: boolean };
+type Promotion = {
+  id: string; publicCode?: string | null; name: string; productId: string; productName: string; productCode: string;
+  vendorName: string; promotionType: string; discountPercent: number; discountAmount?: number | null;
+  conditionValue?: number | null; validWeekdays?: string[]; startsAt: string | null; endsAt: string | null;
+  bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number; active: boolean; draft?: boolean;
+  adminPauseReason?: string | null;
+};
 type Coupon = {
   id: string;
   publicCode?: string | null;
@@ -30,6 +36,21 @@ const initialCoupon = {
 };
 const couponMoney = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 });
 const couponDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
+const weekdayNames: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
+
+function vendorDiscount(row: Promotion) {
+  const value = row.conditionValue;
+  const conditions: Record<string, string> = {
+    EARLY_BIRD: `booked ${value}+ days ahead`,
+    LAST_MINUTE: `booked within ${value} hours of departure`,
+    GROUP_DISCOUNT: `${value}+ guests`,
+  };
+  const weekdays = row.validWeekdays ?? [];
+  const when = weekdays.length === 5 && ['MON', 'TUE', 'WED', 'THU', 'FRI'].every(day => weekdays.includes(day))
+    ? 'weekdays' : weekdays.map(day => weekdayNames[day]).filter(Boolean).join(', ');
+  const discount = row.promotionType === 'FLAT_OFF' ? couponMoney.format(row.discountAmount ?? 0) + ' off' : `${row.discountPercent}% off`;
+  return [discount, value && conditions[row.promotionType], when].filter(Boolean).join(' · ');
+}
 
 function offerStatus(state: string, start: string | null, end: string | null) {
   if (state === 'Draft') return state;
@@ -53,6 +74,11 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<Product[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [productId, setProductId] = useState(''); const [name, setName] = useState(''); const [discount, setDiscount] = useState(''); const [startsAt, setStartsAt] = useState(''); const [endsAt, setEndsAt] = useState('');
   const [coupon, setCoupon] = useState(initialCoupon); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true);
+  const [pauseTarget, setPauseTarget] = useState<Promotion>();
+  const [pauseReason, setPauseReason] = useState('');
+  const [pauseError, setPauseError] = useState('');
+  const [notice, setNotice] = useState('');
+  const pauseDialog = useRef<HTMLDialogElement>(null);
   const updateCoupon = <K extends keyof typeof initialCoupon,>(field: K, value: (typeof initialCoupon)[K]) =>
     setCoupon(current => ({ ...current, [field]: value }));
   async function load() { setLoading(true); setError(''); try { const [nextRows, nextProducts, nextCoupons] = await Promise.all([showVendorPromotions ? api.request<Promotion[]>('/admin/promotions') : Promise.resolve([]), showVendorPromotions && canEditVendorPromotions ? api.request<ProductResponse>('/admin/products?limit=100') : Promise.resolve({ items: [] }), api.request<Coupon[]>('/admin/platform-coupons')]); setRows(nextRows); setProducts(nextProducts.items); setCoupons(nextCoupons); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); } }
@@ -84,13 +110,38 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
     }
   }
   async function setCouponStatus(row: Coupon, status: 'ACTIVE' | 'PAUSED') { setBusy(true); setError(''); try { await api.request(`/admin/platform-coupons/${row.id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
-  async function toggle(row: Promotion) { setBusy(true); setError(''); try { await api.request(`/admin/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active: !row.active }) }); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
+  function openPause(row: Promotion) {
+    setPauseTarget(row);
+    setPauseReason('');
+    setPauseError('');
+    pauseDialog.current?.showModal();
+  }
+  async function updatePromotion(row: Promotion, active: boolean, reason?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setPauseError('');
+    setNotice('');
+    try {
+      await api.request(`/admin/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active, reason }) });
+      pauseDialog.current?.close();
+      setNotice(active ? 'Promotion resumed.' : 'Promotion paused. The vendor can see your reason in their portal.');
+      await load();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (active) setError(message);
+      else setPauseError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return <div className="admin-products-page">
     <div className="admin-hero">
       <div><h2>Promotions</h2><p className="muted">{showVendorPromotions ? 'Coupons Voya funds, and promotions vendors run on their own products.' : 'Coupons funded by Voya.'}</p></div>
       {canProposeCoupon && <button className="btn primary" aria-expanded={couponFormOpen} onClick={() => setCouponFormOpen(!couponFormOpen)}>{couponFormOpen ? 'Close coupon form' : '+ New coupon'}</button>}
     </div>
     {error && <ErrorBox error={error} />}
+    {notice && <div className="alert success" role="status">{notice}</div>}
     <Panel title="Voya coupons">
       {canProposeCoupon && couponFormOpen && <>
         <p className="muted">A different Super Admin reviews this coupon in the Work queue.</p>
@@ -159,16 +210,35 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
     {showVendorPromotions && <Panel title="Vendor promotions" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
       {vendorFormOpen && canEditVendorPromotions && <div className="form-grid five"><label className="field"><span>Product</span><select aria-label="Product" value={productId} onChange={(e) => setProductId(e.target.value)}><option value="">Select product</option>{products.map((item) => <option key={item.id} value={item.id}>{item.vendor.name} · {item.name || item.productCode}</option>)}</select></label><label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} /></label><label className="field"><span>Discount %</span><input type="number" min="1" max="100" value={discount} onChange={(e) => setDiscount(e.target.value)} /></label><label className="field"><span>Starts</span><input type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} /></label><label className="field"><span>Ends</span><input type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} /></label><button className="btn primary" disabled={busy || !productId || !name.trim() || !discount || !startsAt || !endsAt} onClick={() => void createPromotion()}>Create</button></div>}{loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>Promotion</th><th>Vendor</th><th>Discount</th><th>Valid</th><th>Bookings</th><th>Status</th><th /></tr></thead>
         <tbody>{rows.map((row) => {
-          const status = offerStatus(row.draft ? 'Draft' : row.active ? 'Live' : 'Paused', row.startsAt, row.endsAt);
+          const status = offerStatus(row.draft ? 'Draft' : row.active ? 'Live' : row.adminPauseReason ? 'Paused by Voya' : 'Paused', row.bookingStartsAt ?? null, row.endsAt);
+          const displayStatus = status !== 'Draft' && row.bookingEndsAt && Date.parse(row.bookingEndsAt) < Date.now() ? 'Ended' : status;
           return <tr key={row.id}>
             <td><b>{row.name}</b><small>{row.productName} · {row.productCode}</small>
               {row.publicCode && <button className="btn small" aria-label={`Copy ${row.publicCode}`} onClick={() => void navigator.clipboard.writeText(row.publicCode!)}>{row.publicCode} · Copy</button>}
             </td>
-            <td>{row.vendorName}</td><td>{row.promotionType === 'FLAT_OFF' ? `₹${row.discountAmount}` : `${row.discountPercent}% off`}</td>
-            <td>{row.startsAt && row.endsAt ? `${new Date(row.startsAt).toLocaleDateString()} – ${new Date(row.endsAt).toLocaleDateString()}` : 'Dates not set'}</td>
-            <td>{row.bookings}</td><td><Badge value={status} /></td>
-            <td>{canEditVendorPromotions && !row.draft && status !== 'Ended' && <button className="btn small" disabled={busy} onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}</td>
+            <td>{row.vendorName}</td><td>{vendorDiscount(row)}</td>
+            <td>{row.startsAt && row.endsAt ? `${couponDate.format(new Date(row.startsAt))} – ${couponDate.format(new Date(row.endsAt))}` : 'Dates not set'}</td>
+            <td>{row.bookings}</td><td><Badge value={displayStatus} />{row.adminPauseReason && <small>{row.adminPauseReason}</small>}</td>
+            <td>{canEditVendorPromotions && !row.draft && displayStatus !== 'Ended' && <button className="btn small" disabled={busy} onClick={() => row.active ? openPause(row) : void updatePromotion(row, true)}>{row.active ? 'Pause' : 'Resume'}</button>}</td>
           </tr>;
         })}</tbody></table>{!rows.length && <div className="empty">No vendor promotions found.</div>}</div>}</Panel>}
+    {canEditVendorPromotions && <dialog ref={pauseDialog} className="modal-card admin-vendor-promotion-dialog" aria-labelledby="vendor-promotion-pause-title"
+      onCancel={event => { if (busy) event.preventDefault(); }}>
+      <h3 id="vendor-promotion-pause-title">Pause vendor promotion</h3>
+      <p>{pauseTarget?.name} · {pauseTarget?.vendorName}</p>
+      <p className="muted">Voya removes this offer from new quotes. The vendor can see your reason in Promotions.</p>
+      {pauseError && <ErrorBox error={pauseError} />}
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (pauseTarget && pauseReason.trim()) void updatePromotion(pauseTarget, false, pauseReason.trim());
+      }}>
+        <label className="field"><span>Reason for the vendor</span><textarea required maxLength={500} rows={3}
+          value={pauseReason} onChange={event => setPauseReason(event.target.value)} autoFocus disabled={busy} /></label>
+        <div className="modal-actions">
+          <button type="button" className="btn" disabled={busy} onClick={() => pauseDialog.current?.close()}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={busy || !pauseReason.trim()}>Pause promotion</button>
+        </div>
+      </form>
+    </dialog>}
   </div>;
 }

@@ -212,12 +212,38 @@ describe('AdminService governance', () => {
       promotion: { findMany: jest.fn().mockResolvedValue([promotion]) },
       platformCoupon: { findMany: jest.fn().mockResolvedValue([coupon]) },
       publicIdentifier: { findMany: jest.fn().mockImplementation(({ where }: any) => Promise.resolve([{ entityId: where.entityId.in[0], publicCode: where.entityType === 'PROMOTION' ? 'PRM-0002' : 'CPN-0001' }])) },
-      bookingEconomicsSnapshot: { count: jest.fn().mockResolvedValue(0) },
+      $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-uuid', bookings: 2n, sales: '1500' }]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002' }]);
+    await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002', bookings: 2 }]);
     await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST', bookings: 3, budgetUsed: null }]);
+  });
+
+  it('atomically records a promotion pause and vendor notice, including retries', async () => {
+    const reason = 'Review rates for price parity.';
+    const product = { tenantId: 'vendor-1', deletedAt: null, isTestData: false };
+    let row = { id: 'promotion-1', active: true, adminPauseReason: null as string | null, product, updatedAt: new Date() };
+    const updateMany = jest.fn(({ data }) => {
+      row = { ...row, ...data };
+      return { count: 1 };
+    });
+    const tx = { promotion: { findUnique: jest.fn(() => row), updateMany } };
+    const audit = { write: jest.fn() };
+    const outbox = { enqueue: jest.fn() };
+    const service = new AdminService({ $transaction: (run: any) => run(tx) } as any, audit as any, outbox as any);
+    await expect(service.updatePromotion(actor, row.id, { active: false, reason: '   ' })).rejects.toThrow('Enter a reason');
+    await expect(service.updatePromotion(actor, row.id, { active: false, reason: ' ' + reason })).resolves.toMatchObject({ active: false });
+    await service.updatePromotion(actor, row.id, { active: false, reason });
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(outbox.enqueue).toHaveBeenCalledWith(tx, expect.objectContaining({
+      tenantId: 'vendor-1', eventType: 'VENDOR_PROMOTION_MODERATION_EMAIL_REQUESTED',
+      payload: expect.objectContaining({ active: false, reason }),
+    }));
+    expect(outbox.enqueue).toHaveBeenCalledTimes(1);
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'ADMIN_PROMOTION_PAUSED', reason }));
+    await expect(service.updatePromotion(actor, row.id, { active: true })).resolves.toMatchObject({ active: true });
+    expect(row.adminPauseReason).toBeNull();
   });
 
   it('includes pending agent wallet credits in the approvals queue with maker-checker context', async () => {

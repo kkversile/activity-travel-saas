@@ -9,7 +9,7 @@ import { OutboxEvent, Prisma, ProductRevisionStatus } from '@prisma/client';
 import {
   bookingNotificationTypes, documentNotificationTypes, payoutNotificationTypes, leasedNotificationTypes,
   isNotificationEvent, notificationNames, readNotificationTemplates, renderNotification,
-  rescheduleAgentEvent, type MailTemplate, type NotificationEvent,
+  promotionModerationEvent, rescheduleAgentEvent, type MailTemplate, type NotificationEvent,
 } from '../common/notification-templates';
 
 const BOOKING_EVENTS = Object.keys(bookingNotificationTypes);
@@ -133,6 +133,25 @@ export class VendorNotificationWorker {
   }
 
   private async resolveVendor(event: { tenantId: string | null; eventType: string; aggregateType: string; aggregateId: string | null; payload: unknown }) {
+    if (event.eventType === promotionModerationEvent) {
+      if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'Promotion') return null;
+      const payload = event.payload as { active?: unknown; reason?: unknown; publicCode?: unknown } | null;
+      if (typeof payload?.active !== 'boolean' || (payload.active ? payload.reason !== null : typeof payload.reason !== 'string' || !payload.reason)) return null;
+      const promotion = await this.prisma.promotion.findFirst({
+        where: {
+          id: event.aggregateId, active: payload.active, adminPauseReason: payload.active ? null : String(payload.reason),
+          product: { tenantId: event.tenantId, deletedAt: null, isTestData: false },
+        },
+        select: { name: true, product: { select: { productCode: true, outletId: true } } },
+      });
+      if (!promotion) return null;
+      const action = payload.active ? 'resumed' : 'paused';
+      return {
+        tenantId: event.tenantId, outletId: promotion.product.outletId, preferenceKey: 'reviewEmail',
+        label: `Promotion ${action}`, reference: typeof payload.publicCode === 'string' ? payload.publicCode : promotion.product.productCode,
+        detail: `Voya Admin ${action} your promotion “${promotion.name}”.${payload.active ? '' : `\nReason: ${payload.reason}`}\nSign in to Promotions to see the current status.`,
+      };
+    }
     if (event.eventType === 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED') {
       if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'OptionSpecialTerms') return null;
       const request = await this.prisma.optionSpecialTerms.findFirst({

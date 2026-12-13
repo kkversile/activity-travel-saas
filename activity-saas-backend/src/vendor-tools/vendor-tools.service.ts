@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import nodemailer from 'nodemailer';
@@ -13,6 +13,7 @@ import { VENDOR_REPORT_TYPES, vendorReportTypesFor, canManageVendorReportSchedul
 import { csvCell } from '../common/csv';
 import { activityLocationKey, activityLocationParts, matchesActivityLocality } from '../common/activity-location-matching';
 import { validMeetingPin } from '../common/single-product-qc';
+import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import type { SaveActivityLocationDto } from './saved-activity-location.dto';
 
 type ReportFormat = 'CSV' | 'XLSX' | 'PDF';
@@ -427,9 +428,16 @@ export class VendorToolsService {
   async listPromotions(user: AuthUser, outletId?: string) {
     const scope = await this.resolveOutlet(user, outletId, true); const tenantId = scope.tenantId;
     const rows = await this.prisma.promotion.findMany({ where: { product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, include: { product: { include: { currentRevision: { select: { productName: true } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
-    return Promise.all(rows.map(async (row) => {
-      const impact = await this.prisma.$queryRaw<Array<{ bookings: bigint | number; sales: string | number | null }>>`SELECT COUNT(*)::bigint AS "bookings", COALESCE(SUM(s."finalAmount"), 0)::text AS "sales" FROM "BookingEconomicsSnapshot" s JOIN "Booking" b ON b."id" = s."bookingId" WHERE s."promotionContext"->>'vendorPromotionId' = ${row.id} AND b."productId" = ${row.productId}`;
-      return { id: row.id, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode, promotionType: row.promotionType, discountPercent: Number(row.discountPercent), discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue, startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt, validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner, maxDiscountedBookings: row.maxDiscountedBookings, bookings: Number(impact[0]?.bookings || 0), sales: Number(impact[0]?.sales || 0), impactTrackingAvailable: true, active: row.active, draft: row.draft };
+    const impact = await vendorPromotionImpact(this.prisma, rows.map(row => row.id));
+    return rows.map(row => ({
+      id: row.id, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode,
+      promotionType: row.promotionType, discountPercent: Number(row.discountPercent),
+      discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue,
+      startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
+      validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner,
+      maxDiscountedBookings: row.maxDiscountedBookings, bookings: impact.get(row.id)?.bookings ?? 0,
+      sales: impact.get(row.id)?.sales ?? 0, impactTrackingAvailable: true, active: row.active, draft: row.draft,
+      adminPauseReason: row.adminPauseReason,
     }));
   }
 
@@ -472,15 +480,23 @@ export class VendorToolsService {
 
   async updatePromotion(user: AuthUser, id: string, input: Record<string, unknown>, outletId?: string) {
     const scope = await this.resolveOutlet(user, outletId); const tenantId = scope.tenantId;
-    const existing = await this.prisma.promotion.findFirst({ where: { id, product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, select: { id: true, productId: true, draft: true, startsAt: true, endsAt: true } });
+    const existing = await this.prisma.promotion.findFirst({ where: { id, product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, select: { id: true, productId: true, draft: true, startsAt: true, endsAt: true, adminPauseReason: true } });
     if (!existing) throw new NotFoundException('Promotion not found.');
     if (typeof input.active === 'boolean') {
+      if (input.active && existing.adminPauseReason) throw new ConflictException('Voya Admin paused this promotion. Contact Voya for review.');
       if (input.active && existing.draft) throw new BadRequestException('Edit and complete the promotion draft before publishing it.');
       if (input.active && existing.startsAt && existing.endsAt) {
         const overlap = await this.prisma.promotion.findFirst({ where: { id: { not: id }, productId: existing.productId, active: true, draft: false, startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } }, select: { id: true } });
         if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
       }
-      return this.prisma.promotion.update({ where: { id }, data: { active: input.active }, select: { id: true, active: true, draft: true } });
+      if (!input.active) {
+        return this.prisma.promotion.update({ where: { id }, data: { active: false }, select: { id: true, active: true, draft: true } });
+      }
+      const updated = await this.prisma.promotion.updateMany({
+        where: { id, draft: false, adminPauseReason: null }, data: { active: true },
+      });
+      if (!updated.count) throw new ConflictException('The promotion changed. Reload to check the current status.');
+      return { id, active: true, draft: false };
     }
     if (!existing.draft) throw new BadRequestException('Only draft promotions can be edited.');
     const active = input.draft === false;

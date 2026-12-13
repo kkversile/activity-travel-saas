@@ -117,11 +117,24 @@ describe('VendorToolsService persistence and ownership', () => {
   it('returns promotion impact tied to the promotion ID in booking snapshots', async () => {
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([{ id: 'promotion-1', productId: 'product-1', name: 'Spring offer', promotionType: 'PERCENTAGE_OFF', discountPercent: 10, discountAmount: null, conditionValue: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-30'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-001', currentRevision: { productName: 'Tea walk' } } }]) },
-      $queryRaw: jest.fn().mockResolvedValue([{ bookings: 2n, sales: '1200.00' }]),
+      $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-1', bookings: 2n, sales: '1200.00' }]),
     };
     const result = await new VendorToolsService(prisma).listPromotions(owner);
     expect(result[0]).toMatchObject({ id: 'promotion-1', productName: 'Tea walk', bookings: 2, sales: 1200, impactTrackingAvailable: true });
     expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces the Admin pause during both lookup and the final vendor update', async () => {
+    const promotion = { id: 'p1', productId: 'product-1', draft: false, adminPauseReason: 'Review for price parity.' };
+    const prisma = { promotion: { findFirst: jest.fn().mockResolvedValueOnce(promotion).mockResolvedValueOnce({ ...promotion, adminPauseReason: null }),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }) } };
+    const service = new VendorToolsService(prisma as any);
+    await expect(service.updatePromotion(owner, 'p1', { active: true })).rejects.toThrow('Voya Admin paused this promotion');
+    expect(prisma.promotion.updateMany).not.toHaveBeenCalled();
+    await expect(service.updatePromotion(owner, 'p1', { active: true })).rejects.toThrow('The promotion changed');
+    expect(prisma.promotion.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', draft: false, adminPauseReason: null }, data: { active: true },
+    });
   });
 
   it('persists booking windows, activity weekdays, stacking and booking cap for each selected product', async () => {

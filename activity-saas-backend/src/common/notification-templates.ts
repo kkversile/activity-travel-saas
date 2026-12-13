@@ -28,10 +28,12 @@ export const documentNotificationTypes = {
   VENDOR_DOCUMENT_EXPIRY_REMINDER_3: 'Document expires in 3 days',
 } as const;
 export const rescheduleAgentEvent = 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED';
+export const promotionModerationEvent = 'VENDOR_PROMOTION_MODERATION_EMAIL_REQUESTED';
 export const leasedNotificationTypes = {
   PRODUCT_REVIEW_EMAIL_REQUESTED: 'Product review decision',
   OPTION_SPECIAL_TERMS_EMAIL_REQUESTED: 'Special terms decision',
   [rescheduleAgentEvent]: 'Booking date change decision for agent',
+  [promotionModerationEvent]: 'Vendor promotion pause or resume',
 } as const;
 export const notificationNames = { ...bookingNotificationTypes, ...payoutNotificationTypes, ...documentNotificationTypes, ...leasedNotificationTypes };
 export type NotificationEvent = keyof typeof notificationNames;
