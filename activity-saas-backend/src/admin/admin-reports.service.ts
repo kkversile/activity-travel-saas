@@ -86,10 +86,34 @@ const reports: Report[] = [
     columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
     query: period => sql`SELECT b."bookingCode",e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
       FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} AND ${productionBookingSql} ORDER BY b."createdAt",b.id` },
-  { id: 'refunds', name: 'Cancellations & refunds', description: 'Initiator, reason category, entitlement and refund status', permissions: ['refund.view'],
-    columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status'],
-    query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text
+  { id: 'refunds', name: 'Cancellations & refunds', description: 'Cancellation reasons, who paid each refund, and vendor recovery', permissions: ['refund.view'],
+    columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status',
+      'Refund paid by','Refund reference','Recorded vendor recovery','Recovery settlement status','Vendor recovery reference'],
+    query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text,
+      CASE WHEN r.status = 'CONFIRMED' THEN CASE r.funder
+        WHEN 'VOYA' THEN 'Voya'
+        WHEN 'VENDOR' THEN 'Vendor'
+        WHEN 'TRAVEL_AGENT' THEN 'Travel agent'
+        WHEN 'CHANNEL_PARTNER' THEN 'Channel partner'
+        WHEN 'OTHER' THEN 'Other'
+        ELSE 'Unrecorded' END
+      END,
+      r."externalReference",
+      -recovery."vendorAdjustmentAmount",
+      CASE
+        WHEN recovery.id IS NULL THEN NULL
+        WHEN recovery_event.status <> 'POSTED' THEN 'Not posted'
+        WHEN recovery."vendorAdjustmentAmount" = 0 THEN 'No recovery due'
+        WHEN EXISTS (SELECT 1 FROM "SettlementEventAllocation" a WHERE a."financialEventId" = recovery."financialEventId" AND a.status = 'SETTLED')
+          THEN 'Applied to settlement'
+        WHEN EXISTS (SELECT 1 FROM "SettlementEventAllocation" a WHERE a."financialEventId" = recovery."financialEventId" AND a.status = 'ALLOCATED')
+          THEN 'In settlement'
+        ELSE 'Pending settlement'
+      END,
+      recovery.reference
       FROM "BookingCancellation" c JOIN "Booking" b ON b.id=c."bookingId" LEFT JOIN "Refund" r ON r."cancellationId"=c.id
+      LEFT JOIN "CancellationVendorSettlementResolution" recovery ON recovery."cancellationId"=c.id
+      LEFT JOIN "FinancialEvent" recovery_event ON recovery_event.id=recovery."financialEventId"
       WHERE ${period(sql`c."cancelledAt"`)} AND ${productionBookingSql} ORDER BY c."cancelledAt",c.id` },
   { id: 'qc', name: 'QC & SLA', description: 'Reviewed revisions, elapsed review hours and reasons for return', permissions: ['product.publish'],
     columns: ['Product code','Revision','Submitted (UTC)','Reviewed (UTC)','Review hours','Decision status','Return reason'],
