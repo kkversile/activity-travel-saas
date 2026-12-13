@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api, type BookingRescheduleRequest } from '../api';
 import AdminBookingReschedule from './AdminBookingReschedule';
+import AdminBookingAmendment from './AdminBookingAmendment';
 
 const request: BookingRescheduleRequest = {
   id: 'request-1', status: 'PENDING', reason: 'Traveller requested a later date', decisionNote: null,
@@ -38,4 +39,36 @@ it('shows the requested change without decision actions to a read-only viewer', 
     vendorConfirmationRequired={false} onDecision={vi.fn()} />);
   expect(screen.getByText(request.reason)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Approve reschedule' })).not.toBeInTheDocument();
+});
+
+it('uses the booking version and departure the operator reviewed when confirming an amendment', async () => {
+  const departureFingerprint = 'deadbeef'.repeat(8);
+  const approved = { ...request, status: 'APPROVED' as const };
+  const save = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+    if (path.includes('/options?')) return {
+      bookingVersion: 4, vendorConfirmationRequired: true,
+      departures: [{ ...request.requestedSession, departureFingerprint }],
+    } as never;
+    return approved as never;
+  });
+  const onAmended = vi.fn();
+  render(<AdminBookingAmendment bookingId="booking" amount={1200} currency="INR" onAmended={onAmended} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Amend booking' }));
+  fireEvent.change(screen.getByLabelText('New service date'), { target: { value: '2030-06-02' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Find available departures' }));
+  await screen.findByRole('option', { name: '2 Jun 2030 · 11:00 · Asia/Kolkata' });
+  fireEvent.change(screen.getByLabelText('New departure'), { target: { value: 'new' } });
+  fireEvent.change(screen.getByLabelText('Reason for change'), { target: { value: request.reason } });
+  const confirm = screen.getByRole('button', { name: 'Confirm date change' });
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByLabelText('Vendor accepted the new departure'));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(onAmended).toHaveBeenCalledWith(approved));
+  const [path, options] = save.mock.calls[1];
+  expect(path).toBe('/admin/bookings/booking/reschedule/amend');
+  expect(options?.method).toBe('POST');
+  expect(JSON.parse(String(options?.body))).toEqual({
+    sessionId: 'new', departureFingerprint, bookingVersion: 4, reason: request.reason, vendorConfirmed: true,
+    requestKey: expect.any(String),
+  });
 });

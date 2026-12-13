@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { IsBoolean, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -24,6 +24,12 @@ class RescheduleDecisionDto {
   @IsIn(['APPROVED', 'REJECTED']) decision!: 'APPROVED' | 'REJECTED';
   @IsString() @MaxLength(2000) note!: string;
   @IsOptional() @IsBoolean() vendorConfirmed?: boolean;
+}
+
+class AmendBookingDto extends RescheduleRequestDto {
+  @IsInt() @Min(1) bookingVersion!: number;
+  @Matches(/^[a-f0-9]{64}$/) departureFingerprint!: string;
+  @IsBoolean() vendorConfirmed!: boolean;
 }
 
 @Controller('agent/bookings/:id/reschedule')
@@ -53,6 +59,16 @@ export class AgentBookingRescheduleController {
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 export class AdminBookingRescheduleController {
   constructor(private readonly service: BookingRescheduleService) {}
+
+  @Get('options') @Permissions('booking.manual.decide')
+  options(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query() query: RescheduleDateDto) {
+    return this.service.adminOptions(user, id, query.date);
+  }
+
+  @Post('amend') @Permissions('booking.manual.decide')
+  amend(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() input: AmendBookingDto) {
+    return this.service.amend(user, id, input);
+  }
 
   @Post(':requestId/decision') @Permissions('booking.manual.decide')
   decide(@CurrentUser() user: AuthUser, @Param('id') id: string, @Param('requestId') requestId: string, @Body() input: RescheduleDecisionDto) {

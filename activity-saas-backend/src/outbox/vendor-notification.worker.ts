@@ -125,22 +125,27 @@ export class VendorNotificationWorker {
   private async notifyRescheduleAgent(event: OutboxEvent, transporter: ReturnType<typeof nodemailer.createTransport>,
     from: { name: string; address: string }, template: MailTemplate) {
     if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'BookingRescheduleRequest') return;
+    const staffAmendment = event.payload != null && typeof event.payload === 'object'
+      && 'notifyBookingAgent' in event.payload && event.payload.notifyBookingAgent === true;
     const request = await this.prisma.bookingRescheduleRequest.findFirst({
       where: { id: event.aggregateId, booking: { agentTenantId: event.tenantId }, status: { in: ['APPROVED', 'REJECTED'] } },
-      select: { requestedById: true, status: true, requestedSession: true, booking: { select: { bookingCode: true } } },
+      select: { requestedById: true, status: true, requestedSession: true, booking: { select: { bookingCode: true, agentUserId: true } } },
     });
     if (!request) return;
+    const recipientId = staffAmendment ? request.booking.agentUserId : request.requestedById;
+    if (!recipientId || (staffAmendment && request.status !== 'APPROVED')) return;
     const recipient = await this.prisma.user.findFirst({
-      where: { id: request.requestedById, tenantId: event.tenantId, active: true, role: 'TRAVEL_AGENT' },
+      where: { id: recipientId, tenantId: event.tenantId, active: true, role: 'TRAVEL_AGENT' },
       select: { email: true, fullName: true, organizationRole: true },
     });
     if (!recipient || !hasPermission({ role: 'TRAVEL_AGENT', organizationRole: recipient.organizationRole }, 'booking.view.own')) return;
     const approved = request.status === 'APPROVED';
     const date = (request.requestedSession as { serviceDate: string }).serviceDate.slice(0, 10);
     const reference = request.booking.bookingCode;
-    const detail = approved ? `Your requested departure on ${date} was approved for booking ${reference}.`
+    const detail = staffAmendment ? `Voya moved booking ${reference} to the departure on ${date}.`
+      : approved ? `Your requested departure on ${date} was approved for booking ${reference}.`
       : `The requested departure on ${date} was declined for booking ${reference}.`;
-    const label = `Booking date change ${approved ? 'approved' : 'declined'}`;
+    const label = staffAmendment ? 'Booking date changed' : `Booking date change ${approved ? 'approved' : 'declined'}`;
     await transporter.sendMail({ from, to: recipient.email,
       ...renderNotification(template, { label, reference, detail, recipient: recipient.fullName }),
     });
