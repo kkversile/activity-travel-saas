@@ -59,9 +59,13 @@ export class CreatePlatformCouponDto {
   @IsString() @MinLength(2) @MaxLength(160) name!: string;
   @IsIn(['PERCENT', 'FIXED']) discountType!: string;
   @IsString() @MinLength(1) discountValue!: string;
-  @IsDateString() startsAt!: string;
-  @IsDateString() endsAt!: string;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) maxRedemptions?: number;
+  @IsOptional() @IsString() discountCap?: string;
+  @IsOptional() @IsString() minimumOrder?: string;
+  @IsOptional() @IsString() budgetAmount?: string;
+  @IsOptional() @IsBoolean() firstBookingOnly?: boolean;
+  @IsOptional() @IsDateString() startsAt?: string;
+  @IsOptional() @IsDateString() endsAt?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) maxRedemptions?: number;
 }
 export class CouponDecisionDto { @IsOptional() @IsString() @MinLength(3) reason?: string; }
 export class CouponStatusDto { @IsIn(['PAUSED', 'ACTIVE']) status!: string; }

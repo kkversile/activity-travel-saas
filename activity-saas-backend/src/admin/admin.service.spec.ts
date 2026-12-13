@@ -186,6 +186,18 @@ describe('AdminService governance', () => {
     expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ afterState: expect.objectContaining({ publicCode: 'CPN-0001', code: 'GOAFEST' }) }));
   });
 
+  it('rejects invalid coupon amounts and incomplete dates before writing a proposal', async () => {
+    const transaction = jest.fn();
+    const service = new AdminService({ $transaction: transaction } as any, {} as any, {} as any);
+    const input = { code: 'FIRSTTRIP', name: 'First trip', discountType: 'PERCENT', discountValue: '10', budgetAmount: '50000' };
+
+    await expect(service.createPlatformCoupon(actor, { ...input, budgetAmount: '1e3' })).rejects.toThrow('Budget must be');
+    await expect(service.createPlatformCoupon(actor, { ...input, budgetAmount: '50000.001' })).rejects.toThrow('Budget must be');
+    await expect(service.createPlatformCoupon(actor, { ...input, discountType: 'FIXED', discountCap: '300' })).rejects.toThrow('Only a percentage discount');
+    await expect(service.createPlatformCoupon(actor, { ...input, startsAt: '2026-12-20' })).rejects.toThrow('valid coupon date window');
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('returns stored promotion and coupon public IDs on Admin list endpoints', async () => {
     const promotion = { id: 'promotion-uuid', productId: 'product-1', name: 'Early bird', promotionType: 'EARLY_BIRD', discountPercent: '10', discountAmount: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-15'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-GA-0001', currentRevision: { productName: 'Goa tour' }, tenant: { id: 'vendor-1', name: 'Vendor', vendorProfile: null } } };
     const coupon = { id: 'coupon-uuid', code: 'GOAFEST', redeemedCount: 3 };
@@ -198,7 +210,7 @@ describe('AdminService governance', () => {
     const service = new AdminService(prisma, {} as any, {} as any);
 
     await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002' }]);
-    await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST', bookings: 3 }]);
+    await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST', bookings: 3, budgetUsed: null }]);
   });
 
   it('includes pending agent wallet credits in the approvals queue with maker-checker context', async () => {

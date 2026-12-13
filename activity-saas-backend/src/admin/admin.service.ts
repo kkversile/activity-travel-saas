@@ -22,10 +22,18 @@ import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor
 import { assertVendorOnboardingDocumentsApproved } from './vendor-onboarding-approval';
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
+import type { CreatePlatformCouponDto } from './governance.dto';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
 const AGENT_TIERS_PENDING_SETTING_KEY = 'admin.agent-tiers.pending';
+
+function couponAmount(value: string, label: string) {
+  if (!/^(?:\d{1,10}(?:\.\d{1,2})?|\.\d{1,2})$/.test(value.trim()) || Number(value) <= 0) {
+    throw new BadRequestException(label + ' must be a positive amount with up to two decimal places.');
+  }
+  return new Prisma.Decimal(value.trim());
+}
 
 @Injectable()
 export class AdminService {
@@ -291,16 +299,53 @@ export class AdminService {
     return this.prisma.$transaction(async (tx) => { const row = await tx.promotion.update({ where: { id }, data: { active } }); const publicCode = await publicIdentifier(tx, PublicEntity.PROMOTION, id); await this.audit.write(tx, { actor, tenantId: existing.product.tenantId, action: active ? 'ADMIN_PROMOTION_ACTIVATED' : 'ADMIN_PROMOTION_PAUSED', entityType: 'Promotion', entityId: id, beforeState: { active: existing.active }, afterState: { publicCode, active: row.active } }); return { id: row.id, publicCode, active: row.active }; });
   }
 
-  platformCoupons() {
-    return this.prisma.platformCoupon.findMany({ orderBy: [{ status: 'asc' }, { startsAt: 'desc' }] }).then(async (rows) => { const codes = await publicIdentifierMap(this.prisma, PublicEntity.PLATFORM_COUPON, rows.map((row) => row.id)); return rows.map((row) => ({ ...row, publicCode: codes.get(row.id) || null, bookings: row.redeemedCount })); });
+  async platformCoupons() {
+    const rows = await this.prisma.platformCoupon.findMany({ orderBy: [{ status: 'asc' }, { startsAt: 'desc' }, { createdAt: 'desc' }] });
+    const codes = await publicIdentifierMap(this.prisma, PublicEntity.PLATFORM_COUPON, rows.map(row => row.id));
+    return rows.map(row => ({ ...row, publicCode: codes.get(row.id) || null, bookings: row.redeemedCount,
+      // Historical redemption counts do not identify the amount of each discount.
+      budgetUsed: row.redeemedCount === 0 ? '0.00' : null }));
   }
 
-  async createPlatformCoupon(actor: AuthUser, input: { code: string; name: string; discountType: string; discountValue: string; startsAt: string; endsAt: string; maxRedemptions?: number }) {
+  async createPlatformCoupon(actor: AuthUser, input: CreatePlatformCouponDto) {
     if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || !['REVENUE', 'AGENT_MANAGER'].includes(actor.staffRole || '')))
       throw new ForbiddenException('Only Revenue or Agent Management can propose a platform coupon.');
-    const code = input.code.trim().toUpperCase(); const name = input.name.trim(); const discountType = input.discountType.trim().toUpperCase(); const discountValue = Number(input.discountValue); const startsAt = new Date(input.startsAt); const endsAt = new Date(input.endsAt);
-    if (!/^[A-Z0-9_-]{3,40}$/.test(code) || !name || !['PERCENT', 'FIXED'].includes(discountType) || !Number.isFinite(discountValue) || discountValue <= 0 || (discountType === 'PERCENT' && discountValue > 100) || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt) throw new ConflictException('Provide a valid coupon code, discount and date window.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.platformCoupon.create({ data: { code, name, discountType, discountValue, startsAt, endsAt, maxRedemptions: input.maxRedemptions ?? null, createdById: actor.sub } }); const publicCode = await allocatePublicCode(tx, PublicEntity.PLATFORM_COUPON, 'CPN-', 4); await ensurePublicIdentifier(tx, PublicEntity.PLATFORM_COUPON, row.id, publicCode); await this.audit.write(tx, { actor, action: 'PLATFORM_COUPON_CREATED', entityType: 'PlatformCoupon', entityId: row.id, afterState: { publicCode, code, name, discountType, discountValue, startsAt, endsAt, status: row.status } }); return { ...row, publicCode }; });
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    const discountType = input.discountType.trim().toUpperCase();
+    const discountValue = couponAmount(input.discountValue, 'Discount');
+    if (!/^[A-Z0-9_-]{3,40}$/.test(code) || !name || !['PERCENT', 'FIXED'].includes(discountType)
+      || (discountType === 'PERCENT' && discountValue.gt(100))) {
+      throw new BadRequestException('Provide a valid coupon code, name and discount.');
+    }
+    const discountCap = input.discountCap == null ? null : couponAmount(input.discountCap, 'Maximum discount');
+    const minimumOrder = input.minimumOrder == null ? null : couponAmount(input.minimumOrder, 'Minimum order');
+    const budgetAmount = input.budgetAmount == null ? null : couponAmount(input.budgetAmount, 'Budget');
+    if (discountType === 'FIXED' && discountCap) throw new BadRequestException('Only a percentage discount can have a maximum discount.');
+    const startsAt = input.startsAt ? new Date(input.startsAt) : null;
+    const endsAt = input.endsAt ? new Date(input.endsAt) : null;
+    if (Boolean(startsAt) !== Boolean(endsAt) ||
+      (startsAt && endsAt && !(startsAt.getTime() < endsAt.getTime()))) {
+      throw new BadRequestException('Provide a valid coupon date window or leave both dates open.');
+    }
+    const terms = { code, name, discountType, discountValue, discountCap, minimumOrder, budgetAmount, startsAt, endsAt,
+      firstBookingOnly: input.firstBookingOnly ?? false, maxRedemptions: input.maxRedemptions ?? null };
+    try {
+      return await this.prisma.$transaction(async tx => {
+        const row = await tx.platformCoupon.create({ data: { ...terms, createdById: actor.sub } });
+        const publicCode = await allocatePublicCode(tx, PublicEntity.PLATFORM_COUPON, 'CPN-', 4);
+        await ensurePublicIdentifier(tx, PublicEntity.PLATFORM_COUPON, row.id, publicCode);
+        await this.audit.write(tx, { actor, action: 'PLATFORM_COUPON_CREATED', entityType: 'PlatformCoupon', entityId: row.id,
+          afterState: { publicCode, ...terms, status: row.status } });
+        return { ...row, publicCode };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+        && Array.isArray(error.meta?.target) && error.meta.target.includes('code')) {
+        throw new ConflictException('This coupon code is already in use.');
+      }
+      throw error;
+    }
   }
 
   async decidePlatformCoupon(actor: AuthUser, id: string, decision: 'APPROVE' | 'REJECT', reason?: string) {

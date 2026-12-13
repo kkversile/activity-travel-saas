@@ -2788,8 +2788,12 @@ model PlatformCoupon {
   name           String
   discountType   String
   discountValue  Decimal              @db.Decimal(12, 2)
-  startsAt       DateTime
-  endsAt         DateTime
+  discountCap    Decimal?             @db.Decimal(12, 2)
+  minimumOrder   Decimal?             @db.Decimal(12, 2)
+  budgetAmount   Decimal?             @db.Decimal(12, 2)
+  firstBookingOnly Boolean            @default(false)
+  startsAt       DateTime?
+  endsAt         DateTime?
   maxRedemptions Int?
   redeemedCount  Int                  @default(0)
   status         PlatformCouponStatus @default(PENDING_APPROVAL)
