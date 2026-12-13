@@ -3,8 +3,26 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminRefunds from './AdminRefunds';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  window.history.replaceState({}, '', '/');
+  vi.restoreAllMocks();
+});
 describe('Admin refund queues', () => {
+  it('opens only the selected booking and keeps the existing review visible to read-only staff', async () => {
+    const bookingId = '12345678-1234-4234-8234-123456789abc';
+    window.history.replaceState({}, '', '/admin/refunds?tab=pending&bookingId=' + bookingId);
+    const refund = { id: 'refund-1', amount: '960', currency: 'INR', status: 'PENDING',
+      booking: { bookingCode: 'VY-INTERNAL', publicCode: 'VY-TEST', customerName: 'Demo guest' },
+      cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Requested refund' } };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => (path.startsWith('/admin/refunds') ? [refund] : []) as never);
+    render(<AdminRefunds canResolve={false} canManageRefunds={false} />);
+    expect(await screen.findByText('Booking VY-TEST')).toBeVisible();
+    expect(within(screen.getByRole('table')).getByText('VY-TEST')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Record refund completion' })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/refunds?bookingId=' + bookingId);
+    expect(request).toHaveBeenCalledWith('/admin/cancellations?financialState=CANCELLED_PENDING_FINANCIAL&bookingId=' + bookingId);
+  });
+
   it('rejects a mismatched resolution total and accepts exact fractional currency amounts', async () => {
     let resolved = false;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {

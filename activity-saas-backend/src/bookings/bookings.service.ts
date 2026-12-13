@@ -791,6 +791,39 @@ export class BookingsService {
     return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [], notes };
   }
 
+  async adminVendorContact(id: string) {
+    const booking = await this.prisma.booking.findUnique({
+      where: { id },
+      select: {
+        recordType: true, status: true, vendorTenant: { select: { name: true } },
+        outlet: { select: { contactName: true, contactPhone: true, status: true } },
+        operationalSnapshot: { select: { fulfilmentPolicySnapshot: true } },
+      },
+    });
+    if (!booking) throw new NotFoundException('Booking not found.');
+    if (booking.recordType !== BookingRecordType.CANONICAL || booking.status !== BookingStatus.PENDING_VENDOR_CONFIRMATION)
+      throw new ConflictException('The booking is no longer awaiting vendor confirmation.');
+
+    const policy = booking.operationalSnapshot?.fulfilmentPolicySnapshot as {
+      operationsContact?: { name?: string | null; phone?: string | null };
+    } | null;
+    const contacts = [
+      { name: policy?.operationsContact?.name, phone: policy?.operationsContact?.phone, source: 'Booked operations contact' },
+      ...(booking.outlet?.status === 'ACTIVE' ? [
+        { name: booking.outlet.contactName, phone: booking.outlet.contactPhone, source: 'Vendor outlet contact' },
+      ] : []),
+    ];
+    for (const contact of contacts) {
+      if (typeof contact.phone !== 'string') continue;
+      const phone = contact.phone.trim().replace(/[\s().-]/g, '');
+      if (/^\+?\d{7,15}$/.test(phone)) return {
+        vendorName: booking.vendorTenant.name, contactName: typeof contact.name === 'string' ? contact.name.trim() || null : null,
+        phone, source: contact.source,
+      };
+    }
+    return { vendorName: booking.vendorTenant.name, contactName: null, phone: null, source: null };
+  }
+
   async addAdminNote(actor: AuthUser, id: string, input: { note: string; requestId: string }) {
     const reason = input.note.trim();
     if (!reason) throw new BadRequestException('Enter a booking note.');

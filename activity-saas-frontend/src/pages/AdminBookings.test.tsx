@@ -15,6 +15,44 @@ const booking = {
 };
 
 describe('Admin bookings search and channels', () => {
+  it('uses the booking vendor’s dial link and records an explicit call outcome as a staff note', async () => {
+    const pending = { ...booking, status: 'PENDING_VENDOR_CONFIRMATION', notes: [] };
+    const reason = 'Vendor call · Supplier One · No answer';
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path.includes('?')) return { items: [pending], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
+      if (path.endsWith('/vendor-contact'))
+        return { vendorName: 'Supplier One', contactName: 'Operations', phone: '+919000000001', source: 'Booked operations contact' } as never;
+      if (path.endsWith('/notes')) return { id: 'call-note', reason, createdAt: '2030-06-01' } as never;
+      return pending as never;
+    });
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    fireEvent.click(drawer.getByRole('button', { name: 'Call vendor' }));
+    expect(await drawer.findByRole('link', { name: 'Dial +919000000001' })).toHaveAttribute('href', 'tel:+919000000001');
+    expect(request.mock.calls.some(([path]) => path.endsWith('/notes'))).toBe(false);
+    fireEvent.change(drawer.getByRole('combobox', { name: 'Call outcome' }), { target: { value: 'No answer' } });
+    fireEvent.click(drawer.getByRole('button', { name: 'Save call outcome' }));
+    expect(await drawer.findByText(reason)).toBeVisible();
+    expect(drawer.getByRole('status')).toHaveTextContent('Call outcome saved to staff notes.');
+    const sent = request.mock.calls.find(([url]) => url.endsWith('/notes'))?.[1];
+    expect(JSON.parse(String(sent?.body))).toEqual({ note: reason, requestId: expect.any(String) });
+  });
+
+  it('links the drawer to the existing refund lane scoped to the displayed booking', async () => {
+    const detail = { ...booking, status: 'CANCELLED', cancellation: {
+      initiator: 'ADMIN', reasonCategory: 'OTHER', reason: 'Guest request', financialState: 'REFUND_PENDING',
+      refund: { id: 'recorded-refund', status: 'PENDING' },
+    } };
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) =>
+      (path.includes('?') ? { items: [detail], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : detail) as never);
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(drawer.getByRole('link', { name: 'Open refund request' }))
+      .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=pending');
+  });
+
   it('opens with attention reasons and carries the selected tab, vendor and source to the server', async () => {
     const request = vi.spyOn(api, 'request').mockResolvedValue({
       items: [{ ...booking, attentionReasons: ['Open booking support ticket'] }],

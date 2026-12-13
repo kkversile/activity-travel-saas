@@ -195,8 +195,9 @@ export class CancellationService {
     return saved.weatherResult ?? this.roleProjection(saved.booking, saved.cancellation, initiator);
   }
 
-  async refunds() {
-    const rows = await this.prisma.refund.findMany({ include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true } } }, orderBy: { createdAt: 'asc' } });
+  async refunds(bookingId?: string) {
+    const rows = await this.prisma.refund.findMany({ ...(bookingId ? { where: { bookingId } } : {}),
+      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true } } }, orderBy: { createdAt: 'asc' } });
     const [bookingCodes, refundCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.booking.id)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map((row) => row.id)),
@@ -206,7 +207,7 @@ export class CancellationService {
 
   async operationalCancellations(query: AdminCancellationListQueryDto = {}) {
     const rows = await this.prisma.bookingCancellation.findMany({
-      where: { ...(query.financialState ? { financialState: query.financialState } : {}), ...(query.initiator ? { initiator: query.initiator } : {}), ...(query.createdFrom || query.createdTo ? { createdAt: { ...(query.createdFrom ? { gte: new Date(`${query.createdFrom}T00:00:00.000Z`) } : {}), ...(query.createdTo ? { lte: new Date(`${query.createdTo}T23:59:59.999Z`) } : {}) } } : {}) },
+      where: { ...(query.bookingId ? { bookingId: query.bookingId } : {}), ...(query.financialState ? { financialState: query.financialState } : {}), ...(query.initiator ? { initiator: query.initiator } : {}), ...(query.createdFrom || query.createdTo ? { createdAt: { ...(query.createdFrom ? { gte: new Date(`${query.createdFrom}T00:00:00.000Z`) } : {}), ...(query.createdTo ? { lte: new Date(`${query.createdTo}T23:59:59.999Z`) } : {}) } } : {}) },
       include: { vendorSettlementResolution: true, booking: { select: { id: true, bookingCode: true, economicsSnapshot: { select: { vendorPayable: true } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } } } } },
       orderBy: { cancelledAt: 'desc' },
     });

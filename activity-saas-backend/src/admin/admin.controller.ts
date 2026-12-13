@@ -7,6 +7,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Header,
   Param,
   Patch,
   Put,
@@ -61,6 +62,7 @@ import { BookingsService } from "../bookings/bookings.service";
 import { CancellationService } from "../bookings/cancellation.service";
 import {
   AdminCancellationListQueryDto,
+  AdminRefundListQueryDto,
   FinancialResolutionDto,
   OperationalCancellationDto,
   RefundConfirmDto,
@@ -206,6 +208,13 @@ export class AdminController {
     return this.partnerVouchers.publish(user, id, dto.requestId);
   }
 
+  @Get("bookings/:id/vendor-contact")
+  @Header("Cache-Control", "private, no-store")
+  @Permissions("booking.manual.decide")
+  bookingVendorContact(@Param("id") id: string) {
+    return this.bookings.adminVendorContact(id);
+  }
+
   @Get("bookings/:id/backup")
   @Permissions("booking.manual.decide")
   backupBooking(@Param("id") id: string) { return this.bookings.previewBackup(id); }
@@ -263,8 +272,8 @@ export class AdminController {
   ) {
     return this.cancellations.operationalCancel(user, id, dto, "ADMIN");
   }
-  @Get("refunds") @Permissions("refund.view") refunds() {
-    return this.cancellations.refunds();
+  @Get("refunds") @Permissions("refund.view") refunds(@Query() query: AdminRefundListQueryDto = {}) {
+    return this.cancellations.refunds(query.bookingId);
   }
   @Get("cancellations") @Permissions("refund.view") cancellationQueue(
     @Query() query: AdminCancellationListQueryDto,
