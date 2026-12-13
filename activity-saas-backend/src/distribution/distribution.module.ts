@@ -1,3 +1,5 @@
+import { StorageModule } from '../storage/storage.module';
+import { PartnerVoucherService } from './partner-voucher.service';
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { AuditModule } from '../audit/audit.module';
@@ -19,7 +21,7 @@ import { DistributionPricingService } from './distribution-pricing.service';
 import { DistributionTraffic } from './distribution-traffic';
 import { DistributionService } from './distribution.service';
 
-@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, CommercialModule, EligibilityModule], controllers: [DistributionAdminController, DistributionApiController], providers: [DistributionTraffic, DistributionService, ChannelContractService, ChannelMappingService, ChannelDistributionReadinessService, ChannelEligibilityService, DistributionCatalogService, DistributionAvailabilityService, DistributionPricingService, DistributionAuthGuard, DistributionCapabilityGuard, DistributionEventService, DistributionEventProjectorService], exports: [DistributionService, ChannelEligibilityService, ChannelMappingService, ChannelContractService, ChannelDistributionReadinessService] })
+@Module({ imports: [StorageModule, PrismaModule, AuthModule, AuditModule, OutboxModule, CommercialModule, EligibilityModule], controllers: [DistributionAdminController, DistributionApiController], providers: [PartnerVoucherService, DistributionTraffic, DistributionService, ChannelContractService, ChannelMappingService, ChannelDistributionReadinessService, ChannelEligibilityService, DistributionCatalogService, DistributionAvailabilityService, DistributionPricingService, DistributionAuthGuard, DistributionCapabilityGuard, DistributionEventService, DistributionEventProjectorService], exports: [PartnerVoucherService, DistributionService, ChannelEligibilityService, ChannelMappingService, ChannelContractService, ChannelDistributionReadinessService] })
 export class DistributionModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer.apply(DistributionTraffic).forRoutes(DistributionApiController);

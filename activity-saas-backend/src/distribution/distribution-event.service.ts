@@ -67,6 +67,8 @@ export class DistributionEventProjectorService {
         });
         let projected = 0;
         for (const event of events) {
+          // The voucher publisher creates its scoped feed row in the same transaction.
+          if (event.aggregateType === 'PartnerVoucherDelivery') continue;
           const type = this.classify(event);
           if (!type) continue;
           current = { id: event.id, createdAt: event.createdAt, resourceType: event.aggregateType, resourceId: event.aggregateId || event.id, channelId: null };
