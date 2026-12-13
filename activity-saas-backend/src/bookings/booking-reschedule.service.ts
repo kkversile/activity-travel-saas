@@ -1,0 +1,271 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BookingMode, BookingRescheduleStatus, BookingStatus, Prisma } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
+import { CommercialService } from '../commercial/commercial.service';
+import { AuthUser } from '../common/auth.types';
+import { requireTenant } from '../common/tenant';
+import { EligibilityService } from '../eligibility/eligibility.service';
+import { normalizeTravellers } from '../eligibility/traveller-normalization';
+import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
+import { InventoryReservationService } from '../inventory/inventory-reservation.service';
+import { OutboxService } from '../outbox/outbox.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { zonedTimeToUtc } from '../schedules/schedule-utils';
+import { fingerprint } from './booking-fingerprint';
+import { bookingSessionSnapshot } from './booking-snapshot.service';
+import { CancellationPolicyService } from './cancellation-policy.service';
+
+export const bookingRescheduleSummary = {
+  id: true, status: true, originalSession: true, requestedSession: true,
+  reason: true, decisionNote: true, decidedAt: true, createdAt: true,
+} satisfies Prisma.BookingRescheduleRequestSelect;
+
+const include = {
+  operationalSnapshot: true, economicsSnapshot: true, travellers: true,
+  cancellation: { select: { id: true } }, redemption: { select: { id: true } },
+  fulfilment: { select: { id: true } },
+  session: { include: { scheduleTemplate: true } },
+} satisfies Prisma.BookingInclude;
+const targetInclude = { scheduleTemplate: true, slotTemplate: true } satisfies Prisma.ServiceSessionInclude;
+type Booking = Prisma.BookingGetPayload<{ include: typeof include }>;
+type Session = Prisma.ServiceSessionGetPayload<{ include: typeof targetInclude }>;
+type Decision = 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
+
+const amounts = [
+  'supplierGrossBasis', 'supplierCommission', 'vendorPayable', 'voyaRevenue',
+  'agentFacingAmount', 'agentCommission', 'taxAmount', 'promotionAmount', 'focAmount', 'finalAmount',
+] as const;
+
+@Injectable()
+export class BookingRescheduleService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly eligibility: EligibilityService,
+    private readonly commercial: CommercialService,
+    private readonly policy: CancellationPolicyService,
+    private readonly inventory: InventoryReservationService,
+    private readonly fulfilment: FulfilmentLifecycleService,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  async options(user: AuthUser, bookingId: string, date: string) {
+    const serviceDate = new Date(date + 'T00:00:00Z');
+    if (!Number.isFinite(+serviceDate) || serviceDate.toISOString().slice(0, 10) !== date)
+      throw new BadRequestException('Enter a valid service date.');
+    const booking = await this.load(this.prisma, bookingId, requireTenant(user));
+    const now = new Date();
+    this.assertAmendable(booking, now);
+    const sessions = await this.prisma.serviceSession.findMany({
+      where: { ...this.sessionFilter(booking), serviceDate }, include: targetInclude,
+      orderBy: [{ localStartTime: 'asc' }, { id: 'asc' }], take: 60,
+    });
+    const choices = [];
+    for (const session of sessions) {
+      if (await this.sameTerms(this.prisma, booking, session, now)) choices.push(bookingSessionSnapshot(session));
+    }
+    return choices;
+  }
+
+  async request(user: AuthUser, bookingId: string, input: { sessionId: string; requestKey: string; reason: string }) {
+    const tenantId = requireTenant(user);
+    const reason = this.requireReason(input.reason);
+    return this.prisma.$transaction(async tx => {
+      await this.lockBooking(tx, bookingId);
+      const booking = await this.load(tx, bookingId, tenantId);
+      const replay = await tx.bookingRescheduleRequest.findUnique({
+        where: { bookingId_requestKey: { bookingId, requestKey: input.requestKey } },
+        select: { ...bookingRescheduleSummary, requestedSessionId: true },
+      });
+      if (replay) {
+        if (replay.requestedSessionId !== input.sessionId || replay.reason !== reason)
+          throw new ConflictException('This request was already used for a different change.');
+        return replay;
+      }
+      if (await tx.bookingRescheduleRequest.findFirst({ where: { bookingId, status: 'PENDING' }, select: { id: true } }))
+        throw new ConflictException('There is already a pending reschedule request.');
+      const now = new Date();
+      this.assertAmendable(booking, now);
+      const target = await this.target(tx, booking, input.sessionId, now);
+      const request = await tx.bookingRescheduleRequest.create({
+        data: {
+          bookingId, requestKey: input.requestKey, originalVersion: booking.version,
+          originalSession: JSON.parse(JSON.stringify(bookingSessionSnapshot(booking.session!))),
+          requestedSessionId: target.id, requestedSession: JSON.parse(JSON.stringify(bookingSessionSnapshot(target))),
+          reason, requestedById: user.sub,
+        }, select: bookingRescheduleSummary,
+      });
+      await this.record(tx, booking, user, 'BOOKING_RESCHEDULE_REQUESTED', reason, { requestId: request.id, sessionId: target.id });
+      return request;
+    }, { timeout: 30_000 });
+  }
+
+  async decide(user: AuthUser, bookingId: string, requestId: string, decision: Decision, note: string, vendorConfirmed = false) {
+    const tenantId = decision === 'WITHDRAWN' ? requireTenant(user) : undefined;
+    const reason = this.requireReason(note);
+    return this.prisma.$transaction(async tx => {
+      await this.lockBooking(tx, bookingId);
+      const booking = await this.load(tx, bookingId, tenantId);
+      const request = await tx.bookingRescheduleRequest.findFirst({ where: { id: requestId, bookingId } });
+      if (!request) throw new NotFoundException('Reschedule request not found.');
+      if (request.status === decision) return this.summary(tx, request.id);
+      if (request.status !== BookingRescheduleStatus.PENDING)
+        throw new ConflictException('This reschedule request has already been closed.');
+      if (decision === 'APPROVED') {
+        if (booking.version !== request.originalVersion) throw new ConflictException('The booking changed after the request was submitted.');
+        const now = new Date();
+        this.assertAmendable(booking, now);
+        if (booking.bookingMode !== BookingMode.INSTANT && !vendorConfirmed)
+          throw new BadRequestException('Confirm that the vendor accepted the requested time.');
+        const sessionIds = [booking.sessionId!, request.requestedSessionId].sort();
+        await tx.$queryRaw`SELECT "id" FROM "ServiceSession" WHERE "id" IN (${Prisma.join(sessionIds)}) ORDER BY "id" FOR UPDATE`;
+        for (const id of sessionIds) await this.inventory.lockStateForBooking(tx, id);
+        const lockedAt = new Date();
+        this.assertAmendable(booking, lockedAt);
+        const target = await this.target(tx, booking, request.requestedSessionId, lockedAt);
+        const snapshot = bookingSessionSnapshot(target);
+        if (fingerprint(snapshot) !== fingerprint(request.requestedSession))
+          throw new ConflictException('The requested time changed. Ask the agent to submit a new request.');
+        const allocations = await tx.inventoryAllocation.findMany({
+          where: { bookingId, status: 'CONFIRMED' }, select: { id: true, quantity: true, inventoryState: { select: { sessionId: true } } },
+        });
+        if (allocations.length !== 1 || allocations[0].inventoryState.sessionId !== booking.sessionId
+          || allocations[0].quantity !== booking.capacityConsumption)
+          throw new ConflictException('The original inventory allocation is no longer valid.');
+        await this.inventory.confirmDirectInTransaction(tx, {
+          sessionId: target.id, quantity: allocations[0].quantity, bookingId,
+          referenceKey: 'reschedule:' + request.id, reason, actor: user,
+        });
+        await this.inventory.releaseAllocationInTransaction(tx, allocations[0].id, reason, user);
+        await this.fulfilment.voidForTerminalOutcomeInTransaction(tx, bookingId, user, reason, 'BOOKING_RESCHEDULED');
+        const updated = await tx.booking.update({ where: { id: bookingId }, data: {
+          sessionId: target.id, serviceDate: target.serviceDate, serviceTimezone: target.scheduleTemplate.timezone, version: { increment: 1 },
+        } });
+        await tx.bookingSnapshot.update({ where: { bookingId }, data: {
+          sessionId: target.id, scheduleTemplateId: target.scheduleTemplateId, sessionSnapshot: JSON.parse(JSON.stringify(snapshot)),
+        } });
+        await this.fulfilment.prepareReplacementInTransaction(tx, updated, user);
+      }
+      const updated = await tx.bookingRescheduleRequest.update({ where: { id: request.id }, data: {
+        status: decision, decidedById: user.sub, decisionNote: reason, decidedAt: new Date(),
+      }, select: bookingRescheduleSummary });
+      await this.record(tx, booking, user, 'BOOKING_RESCHEDULE_' + decision, reason, {
+        requestId: request.id, originalSessionId: booking.sessionId, requestedSessionId: request.requestedSessionId,
+        ...(decision === 'APPROVED' ? { vendorConfirmed, serviceDate: (request.requestedSession as { serviceDate: string }).serviceDate } : {}),
+      });
+      if (decision !== 'WITHDRAWN') await this.outbox.enqueue(tx, {
+        tenantId: booking.agentTenantId, eventType: 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED',
+        aggregateType: 'BookingRescheduleRequest', aggregateId: request.id, payload: {},
+      });
+      return updated;
+    }, { timeout: 30_000 });
+  }
+
+  private async lockBooking(tx: Prisma.TransactionClient, bookingId: string) {
+    await tx.$queryRaw`SELECT "id" FROM "Booking" WHERE "id" = ${bookingId} FOR UPDATE`;
+  }
+
+  private async load(db: Prisma.TransactionClient, id: string, agentTenantId?: string) {
+    const booking = await db.booking.findFirst({ where: { id, channel: 'VOYA_AGENT', recordType: 'CANONICAL', agentTenantId }, include });
+    if (!booking) throw new NotFoundException('Booking not found.');
+    return booking;
+  }
+
+  private assertAmendable(booking: Booking, now: Date) {
+    const snapshot = booking.operationalSnapshot;
+    if (booking.status !== BookingStatus.CONFIRMED || !booking.session || !booking.ratePlanId || !booking.bookingMode
+      || !booking.variantId || !booking.productRevisionId
+      || !booking.agentTenantId || !booking.capacityConsumption || !snapshot || !booking.economicsSnapshot
+      || !booking.fulfilment || booking.cancellation || booking.redemption || booking.openValidFrom) {
+      throw new ConflictException('Only confirmed agent bookings with a current departure can be rescheduled.');
+    }
+    const terms = snapshot.productSnapshot as { amendmentPolicy?: string; qaOnlyTestFixture?: boolean };
+    if (terms.qaOnlyTestFixture || terms.amendmentPolicy !== 'DATE_CHANGE_24H')
+      throw new ConflictException('The booked amendment policy does not allow this date change.');
+    const bookedSession = snapshot.sessionSnapshot as { startsAt?: string | null; timezone?: string };
+    const cutoffTime = (snapshot.ratePlanSnapshot as { dateLevelCutoffTime?: string }).dateLevelCutoffTime ?? '00:00';
+    const starts = bookedSession.startsAt ? new Date(bookedSession.startsAt)
+      : zonedTimeToUtc(booking.serviceDate, cutoffTime, bookedSession.timezone ?? booking.session.scheduleTemplate.timezone);
+    if (!Number.isFinite(starts.getTime()) || starts.getTime() - now.getTime() < 24 * 60 * 60_000)
+      throw new ConflictException('Date changes require at least 24 hours before the original departure.');
+  }
+
+  private sessionFilter(booking: Booking): Prisma.ServiceSessionWhereInput {
+    return {
+      id: { not: booking.sessionId! }, status: 'OPEN', archivedAt: null,
+      scheduleTemplateId: booking.session!.scheduleTemplateId,
+      scheduleTemplate: {
+        status: 'ACTIVE', archivedAt: null, capacityUnit: booking.operationalSnapshot!.capacityUnit,
+        capacityUnitReviewRequired: false, variant: {
+          id: booking.variantId!, revisionId: booking.productRevisionId!, status: 'ACTIVE', archivedAt: null,
+          product: { id: booking.productId, currentRevisionId: booking.productRevisionId, status: 'LIVE', deletedAt: null },
+        },
+        ratePlanMappings: { some: { active: true, ratePlanId: booking.ratePlanId! } },
+      },
+    };
+  }
+
+  private async target(db: Prisma.TransactionClient, booking: Booking, id: string, now: Date) {
+    if (id === booking.sessionId) throw new BadRequestException('Choose a different service date or time.');
+    const target = await db.serviceSession.findFirst({
+      where: { ...this.sessionFilter(booking), id }, include: targetInclude,
+    });
+    if (!target || !(await this.sameTerms(db, booking, target, now)))
+      throw new ConflictException('The requested departure is no longer available on the booked terms.');
+    return target;
+  }
+
+  private async sameTerms(db: Prisma.TransactionClient, booking: Booking, session: Session, now: Date) {
+    const snapshot = booking.operationalSnapshot!;
+    const economics = booking.economicsSnapshot!;
+    const order = (economics.calculationInputs ?? {}) as {
+      visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean; pickupOption?: 'STANDARD' | 'DISTANT';
+    };
+    const addOns = Array.isArray(snapshot.addOns) ? (snapshot.addOns as { id: string; quantity: number }[])
+      .filter(line => line.id !== 'distant-pickup').map(({ id, quantity }) => ({ id, quantity })) : [];
+    const travellers = normalizeTravellers(booking.travellers.map(({ travellerType, quantity }) => ({ travellerType, quantity }))).normalizedTravellers;
+    const inputs = { ratePlanId: booking.ratePlanId!, agentTenantId: booking.agentTenantId!, units: booking.units ?? 1,
+      travellers, openDated: false, addOns, includeProductAddOns: true, visitorCategory: order.visitorCategory,
+      visitorEligibilityVerified: order.visitorEligibilityVerified };
+    const eligibility = await this.eligibility.evaluate({ ...inputs, channelCode: booking.channel, sessionId: session.id, now }, { client: db });
+    if (!eligibility.eligible || eligibility.capacityConsumption !== booking.capacityConsumption) return false;
+    const quote = await this.commercial.evaluateInternal({
+      ...inputs, channel: booking.channel, serviceDate: session.serviceDate, activityStartsAt: session.startsAt,
+      scheduleTemplateId: session.scheduleTemplateId, slotCode: session.slotTemplate?.slotCode ?? session.sessionKey,
+      pickupOption: order.pickupOption,
+    }, db);
+    if (!quote.ready || quote.currency !== booking.currency || quote.bookingMode !== booking.bookingMode
+      || !quote.finalAmount || !new Prisma.Decimal(quote.finalAmount).equals(booking.amount)) return false;
+    const next = this.commercial.toBookingSnapshotData(quote);
+    if (amounts.some(field => next[field] == null || !new Prisma.Decimal(next[field]).equals(economics[field]))
+      || next.taxMode !== economics.taxMode || next.supplierCommercialModel !== economics.supplierCommercialModel
+      || next.promotionFunder !== economics.promotionFunder) return false;
+    try {
+      const policy = await this.policy.load(db, booking.ratePlanId!, quote.ratePlanCommercialVersionId);
+      return policy.fingerprint === snapshot.cancellationPolicyFingerprint;
+    } catch (cause) {
+      if (cause instanceof ConflictException) return false;
+      throw cause;
+    }
+  }
+
+  private requireReason(reason: string) {
+    const text = reason.trim();
+    if (!text) throw new BadRequestException('Enter a reason.');
+    return text;
+  }
+
+  private summary(tx: Prisma.TransactionClient, id: string) {
+    return tx.bookingRescheduleRequest.findUniqueOrThrow({ where: { id }, select: bookingRescheduleSummary });
+  }
+
+  private async record(tx: Prisma.TransactionClient, booking: Booking, actor: AuthUser,
+    eventType: string, reason: string, metadata: Prisma.InputJsonObject) {
+    await tx.bookingEvent.create({ data: { bookingId: booking.id, eventType, fromStatus: booking.status, toStatus: booking.status,
+      actorUserId: actor.sub, actorRole: actor.role, reason, metadata } });
+    await this.audit.write(tx, { actor, tenantId: booking.vendorTenantId, action: eventType,
+      entityType: 'Booking', entityId: booking.id, reason, metadata });
+    await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType, aggregateType: 'Booking', aggregateId: booking.id,
+      payload: { ...metadata, bookingCode: booking.bookingCode, agentTenantId: booking.agentTenantId } });
+  }
+}

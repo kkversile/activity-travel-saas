@@ -5,13 +5,13 @@ import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService, OUTBOX_DELIVERY_LEASE_MS } from './outbox.service';
 import { hasPermission } from '../common/permissions';
 import { createHash } from 'crypto';
-import { Prisma, ProductRevisionStatus } from '@prisma/client';
+import { OutboxEvent, Prisma, ProductRevisionStatus } from '@prisma/client';
 
 const BOOKING_EVENTS = [
   'BOOKING_CONFIRMED', 'BOOKING_CONFIRMED_AFTER_FAILOVER', 'BOOKING_CANCELLED_AGENT',
   'BOOKING_CANCELLED_ADMIN', 'BOOKING_CANCELLED_VENDOR', 'BOOKING_CONFIRMATION_EXPIRED',
   'BOOKING_MANUAL_REJECTED', 'VENDOR_REJECTED', 'VENDOR_API_FAILURE',
-  'BOOKING_FAILOVER_PENDING_VENDOR',
+  'BOOKING_FAILOVER_PENDING_VENDOR', 'BOOKING_RESCHEDULE_APPROVED',
 ];
 const PAYOUT_EVENTS = [
   'SETTLEMENT_BATCH_READY_FOR_PAYOUT', 'PAYOUT_RELEASE_RECORDED', 'PAYOUT_RELEASE_FAILED',
@@ -20,7 +20,8 @@ const PAYOUT_EVENTS = [
 const DOCUMENT_EVENTS = ['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3'];
 // Separate delivery events avoid replaying historical review decisions that the
 // old synchronous sender may already have emailed.
-const LEASED_EVENTS = ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED'];
+const RESCHEDULE_AGENT_EMAIL = 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED';
+const LEASED_EVENTS = ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', RESCHEDULE_AGENT_EMAIL];
 const EVENT_TYPES = [...BOOKING_EVENTS, ...PAYOUT_EVENTS, ...DOCUMENT_EVENTS, ...LEASED_EVENTS];
 
 @Injectable()
@@ -42,12 +43,18 @@ export class VendorNotificationWorker {
       auth: { user, pass: password },
       connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 30000,
     });
+    const from = { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || user };
     await this.outbox.requeueExpiredProcessing(LEASED_EVENTS);
     const events = await this.outbox.claimPending(25, EVENT_TYPES, LEASED_EVENTS);
     for (const event of events) {
       try {
         const payload = event.payload && typeof event.payload === 'object' ? event.payload as Record<string, unknown> : {};
         if (payload.qaOnlyTestFixture === true) {
+          await this.outbox.markProcessed(event.id);
+          continue;
+        }
+        if (event.eventType === RESCHEDULE_AGENT_EMAIL) {
+          await this.notifyRescheduleAgent(event, transporter, from);
           await this.outbox.markProcessed(event.id);
           continue;
         }
@@ -78,7 +85,6 @@ export class VendorNotificationWorker {
           select: { id: true, email: true, fullName: true, organizationRole: true },
         });
         if (recipients.length) {
-          const from = { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || user };
           const subject = `${label} · ${reference}`;
           const text = [
             detail, '',
@@ -102,6 +108,32 @@ export class VendorNotificationWorker {
         await this.outbox.retryOrFail(event, error instanceof Error ? error.message : String(error));
       }
     }
+  }
+
+  private async notifyRescheduleAgent(event: OutboxEvent, transporter: ReturnType<typeof nodemailer.createTransport>,
+    from: { name: string; address: string }) {
+    if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'BookingRescheduleRequest') return;
+    const request = await this.prisma.bookingRescheduleRequest.findFirst({
+      where: { id: event.aggregateId, booking: { agentTenantId: event.tenantId }, status: { in: ['APPROVED', 'REJECTED'] } },
+      select: { requestedById: true, status: true, requestedSession: true, booking: { select: { bookingCode: true } } },
+    });
+    if (!request) return;
+    const recipient = await this.prisma.user.findFirst({
+      where: { id: request.requestedById, tenantId: event.tenantId, active: true, role: 'TRAVEL_AGENT' },
+      select: { email: true, fullName: true, organizationRole: true },
+    });
+    if (!recipient || !hasPermission({ role: 'TRAVEL_AGENT', organizationRole: recipient.organizationRole }, 'booking.view.own')) return;
+    const approved = request.status === 'APPROVED';
+    const date = (request.requestedSession as { serviceDate: string }).serviceDate.slice(0, 10);
+    const reference = request.booking.bookingCode;
+    await transporter.sendMail({ from, to: recipient.email, subject: `Booking date change ${approved ? 'approved' : 'declined'} · ${reference}`,
+      text: [
+        `Hello ${recipient.fullName},`, '',
+        approved ? `Your requested departure on ${date} was approved for booking ${reference}.`
+          : `The requested departure on ${date} was declined for booking ${reference}.`,
+        'Sign in to My bookings to check the current departure and voucher.',
+      ].join('\n'),
+    });
   }
 
   private async resolveVendor(event: { tenantId: string | null; eventType: string; aggregateType: string; aggregateId: string | null; payload: unknown }) {
@@ -175,14 +207,18 @@ export class VendorNotificationWorker {
       });
       if (!booking) return null;
       const isCancellation = event.eventType.includes('CANCEL');
+      const isReschedule = event.eventType === 'BOOKING_RESCHEDULE_APPROVED';
       const payload = event.payload && typeof event.payload === 'object' ? event.payload as Record<string, unknown> : {};
+      const serviceDate = isReschedule && typeof payload.serviceDate === 'string'
+        ? payload.serviceDate.slice(0, 10) : booking.serviceDate.toISOString().slice(0, 10);
       return {
         tenantId: booking.vendorTenantId,
         outletId: booking.outletId,
         preferenceKey: isCancellation ? 'cancellationEmail' : 'bookingEmail',
-        label: isCancellation ? 'Booking cancelled' : 'Booking update',
+        label: isCancellation ? 'Booking cancelled' : isReschedule ? 'Booking date changed' : 'Booking update',
         reference: booking.bookingCode,
-        detail: `Booking ${booking.bookingCode} is now ${booking.status.replaceAll('_', ' ').toLowerCase()}. Service date: ${booking.serviceDate.toISOString().slice(0, 10)}.${payload.reason ? ` Reason: ${String(payload.reason)}` : ''}`,
+        detail: isReschedule ? `Booking ${booking.bookingCode} moved to ${serviceDate}. Sign in to view the current departure.`
+          : `Booking ${booking.bookingCode} is now ${booking.status.replaceAll('_', ' ').toLowerCase()}. Service date: ${serviceDate}.${payload.reason ? ` Reason: ${String(payload.reason)}` : ''}`,
       };
     }
     if (PAYOUT_EVENTS.includes(event.eventType) && event.tenantId) {

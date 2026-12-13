@@ -1,5 +1,7 @@
 import AdminPartnerVoucher from './AdminPartnerVoucher';
 import AdminBookingBackup from './AdminBookingBackup';
+import AdminBookingReschedule from './AdminBookingReschedule';
+import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
 import AdminBookingSummary from './AdminBookingSummary';
 import { bookingVisitLabel } from "../components/Ui";
 import { useEffect, useRef, useState } from 'react';
@@ -199,6 +201,16 @@ export default function AdminBookings({ canOperate = true }: { canOperate?: bool
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   }
 
+  async function refreshAfterReschedule(id: string) {
+    try {
+      const detail = await api.request<AdminBooking>(`/admin/bookings/${id}`);
+      setSelected(current => current?.id === id ? detail : current);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not reload the updated booking.');
+    }
+    await load();
+  }
+
   const pages = Math.max(1, pagination.totalPages);
   return <>{error && <ErrorBox error={error} />}
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
@@ -230,7 +242,12 @@ export default function AdminBookings({ canOperate = true }: { canOperate?: bool
           <td>{bookingVisitLabel(row)}</td>
           <td>{money(row.amount || 0)} {row.currency || ''}</td>
           <td>{row.status === 'CANCELLED' || row.economicsSnapshot?.voyaRevenue == null ? '—' : money(Number(row.economicsSnapshot.voyaRevenue))}</td>
-          <td><Badge value={row.status} />{row.attentionReasons?.map(reason => <small key={reason}>{reason}</small>)}</td>
+          <td><Badge value={row.status} />{row.attentionReasons?.map(reason => {
+            const request = row.rescheduleRequest;
+            return <small key={reason}>{reason === 'Reschedule request pending' && request?.status === 'PENDING'
+              ? `Reschedule request · ${rescheduleDayLabel(request.originalSession)} → ${rescheduleDayLabel(request.requestedSession)}`
+              : reason}</small>;
+          })}</td>
           <td><button className="btn small" onClick={() => void openBooking(row.id)}>View</button>{canOperate && row.status === 'PENDING_MANUAL_REVIEW' && <><button className="btn accent small" onClick={() => void decide(row.id, 'confirm')}>Manual confirm</button><button className="btn small" onClick={() => void decide(row.id, 'reject')}>Manual reject</button></>}</td>
         </tr>)}
       </tbody></table>{!rows.length && <div className="empty">No bookings match these filters.</div>}</div>
@@ -245,6 +262,15 @@ export default function AdminBookings({ canOperate = true }: { canOperate?: bool
       <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="btn small" disabled={cancelBusy} onClick={closeBooking}>Close</button></div>
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} />
       <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}><b>{event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' ')}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}</section>
+      {selected.rescheduleRequest && <AdminBookingReschedule key={selected.rescheduleRequest.id}
+        bookingId={selected.id} request={selected.rescheduleRequest} amount={selected.amount} currency={selected.currency}
+        canDecide={canOperate} canApprove={selected.status === 'CONFIRMED'} vendorConfirmationRequired={selected.bookingMode !== 'INSTANT'}
+        onDecision={request => {
+          const id = selected.id;
+          setSelected(current => current?.id === id ? { ...current, rescheduleRequest: request } : current);
+          setCancelPreview(null);
+          void refreshAfterReschedule(id);
+        }} />}
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
       <AdminBookingBackup key={selected.id + ':' + (selected.vendorTenant?.id || '')} id={selected.id}
         onReassigned={updated => {

@@ -2835,6 +2835,7 @@ model Booking {
   websiteOrder VendorWebsiteOrder?
   id                                      String                                   @id @default(uuid())
   weatherReschedules                      BookingWeatherReschedule[]
+  rescheduleRequests                      BookingRescheduleRequest[]
   recordType                              BookingRecordType                        @default(LEGACY)
   bookingCode                             String                                   @unique
   vendorTenantId                          String
@@ -2912,6 +2913,34 @@ enum WeatherRescheduleStatus {
   PENDING
   RESCHEDULED
   REFUNDED
+}
+
+enum BookingRescheduleStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+model BookingRescheduleRequest {
+  id                 String                  @id @default(uuid())
+  bookingId          String
+  booking            Booking                 @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  requestKey         String
+  status             BookingRescheduleStatus @default(PENDING)
+  originalVersion    Int
+  originalSession    Json
+  requestedSessionId String
+  requestedSession   Json
+  reason             String
+  requestedById      String
+  decidedById        String?
+  decisionNote       String?
+  decidedAt          DateTime?
+  createdAt          DateTime                @default(now())
+
+  @@unique([bookingId, requestKey])
+  @@index([bookingId, createdAt])
 }
 
 model BookingWeatherReschedule {
