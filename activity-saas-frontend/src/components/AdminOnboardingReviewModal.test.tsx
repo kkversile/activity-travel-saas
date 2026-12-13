@@ -21,18 +21,49 @@ describe('Admin onboarding approval state', () => {
     expect(screen.getByRole('button', { name: 'Ask for documents' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
   });
-  it('opens on KYC and sends a document request with the reviewer comment', () => {
+  it('opens the combined review and sends a document request with the reviewer comment', async () => {
+    vi.spyOn(api, 'request').mockResolvedValue({
+      supplierModel: 'NET_RATE', commissionPercent: null, payout: null, managerId: null, managerName: null,
+      managers: [], canPropose: false, canEditPayout: false, canAssignManager: false, pending: null,
+    });
     const onDecision = vi.fn();
     render(<AdminOnboardingReviewModal {...props} application={{ ...application, status: 'SUBMITTED', approvalBlockers: ['PAN document is pending'] }}
       readOnly reviewActions={{ onDecision }} />);
 
-    expect(screen.getByRole('heading', { name: '3 · KYC documents' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'KYC checks' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Commercial terms' })).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: 'Model' })).toHaveValue('NET_RATE');
     expect(screen.getByRole('button', { name: 'Approve vendor' })).toBeDisabled();
     const ask = screen.getByRole('button', { name: 'Ask for documents' });
     expect(ask).toBeDisabled();
     fireEvent.change(screen.getByRole('textbox', { name: 'Comment' }), { target: { value: '  Upload a legible PAN certificate.  ' } });
     fireEvent.click(ask);
     expect(onDecision).toHaveBeenCalledWith('CHANGES_REQUESTED', 'Upload a legible PAN certificate.');
+  });
+  it('preserves unsaved terms across the full application and blocks approval until they are discarded', async () => {
+    vi.spyOn(api, 'request').mockResolvedValue({
+      supplierModel: 'COMMISSIONABLE', commissionPercent: '15', payout: null, managerId: null, managerName: null, managers: [],
+      initialCommissionReview: { limit: 15, unapprovedCommission: false },
+      canPropose: true, canEditPayout: false, canAssignManager: false, pending: null,
+    });
+    const onDecision = vi.fn();
+    render(<AdminOnboardingReviewModal {...props}
+      application={{ ...application, status: 'SUBMITTED', approvalBlockers: [] }} reviewActions={{ onDecision }} />);
+
+    const commission = await screen.findByRole('spinbutton', { name: 'Commission %' });
+    const approve = screen.getByRole('button', { name: 'Approve vendor' });
+    expect(approve).toBeEnabled();
+    fireEvent.change(commission, { target: { value: '18' } });
+    expect(approve).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Full application' }));
+    expect(screen.getByRole('heading', { name: '3 · KYC documents' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to review' }));
+    expect(commission).toHaveValue(18);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(commission).toHaveValue(15);
+    expect(approve).toBeEnabled();
+    fireEvent.click(approve);
+    expect(onDecision).toHaveBeenCalledWith('APPROVED', '');
   });
   it('retains required-document blockers for a submitted application', () => {
     render(<AdminOnboardingReviewModal {...props} application={{ ...application, status: 'SUBMITTED', approvalBlockers: ['PAN document is pending'] }} />);

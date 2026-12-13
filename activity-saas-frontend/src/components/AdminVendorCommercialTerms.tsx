@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { ErrorBox, Loading } from './Ui';
 
@@ -31,15 +31,17 @@ type ReviewTerms = {
   canAssignManager: boolean;
 };
 type Section = 'model' | 'payout' | 'manager';
+export type CommercialEditState = 'editing' | 'saving' | null;
 
 function termsLabel(model: Model | null, commission: string | null) {
   if (!model) return 'Not configured';
   return model === 'COMMISSIONABLE' && commission != null ? `${Number(commission)}% commission` : models[model];
 }
 
-export default function AdminVendorCommercialTerms({ tenantId, onSaved }: {
-  tenantId: string; onSaved?: () => Promise<void>;
+export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact = false, onEditStateChange }: {
+  tenantId: string; onSaved?: () => Promise<void>; compact?: boolean; onEditStateChange?: (state: CommercialEditState) => void;
 }) {
+  const formId = useId();
   const [terms, setTerms] = useState<ReviewTerms>();
   const [model, setModel] = useState<Model | ''>('');
   const [commission, setCommission] = useState('');
@@ -100,21 +102,25 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved }: {
     }
   }
 
+  const pending = terms?.pending;
+  const initialCommission = terms?.initialCommissionReview;
+  const canSaveInitialTerms = initialCommission && (model === 'NET_RATE' || Number(commission) <= initialCommission.limit);
+  const modelChanged = Boolean(terms?.canPropose && !pending && (model !== (terms.supplierModel ?? '') ||
+    (model === 'COMMISSIONABLE' && (commission === '' ? terms.commissionPercent != null
+      : terms.commissionPercent == null || Number(commission) !== Number(terms.commissionPercent)))));
+  const canSubmitModel = terms?.canPropose && !pending && (modelChanged || initialCommission?.unapprovedCommission) && !!model && reason.trim().length >= 5
+    && (model === 'NET_RATE' || commission.trim() !== '' && +commission >= 0 && +commission <= 100);
+  const cycleChanged = Boolean(terms?.canEditPayout && (cycle !== (terms.payout?.cycleMode ?? '') ||
+    (cycle === 'WEEKLY' && weeklyDay !== (terms.payout?.weeklyDay?.toString() ?? ''))));
+  const canSaveCycle = cycleChanged && !!cycle && (cycle !== 'WEEKLY' || weeklyDay !== '');
+  const managerChanged = Boolean(terms?.canAssignManager && manager !== savedManagerName &&
+    (manager !== (terms.managerId ?? '') || !terms.managerId && !!terms.managerName));
+  const dirty = modelChanged || cycleChanged || managerChanged;
+  const editState = busy ? 'saving' : dirty ? 'editing' : null;
+  useEffect(() => { onEditStateChange?.(editState); }, [editState, onEditStateChange]);
+
   if (!terms) return error ? <ErrorBox error={error} /> : <Loading text="Loading commercial terms…" />;
 
-  const pending = terms.pending;
-  const initialCommission = terms.initialCommissionReview;
-  const canSaveInitialTerms = initialCommission && (model === 'NET_RATE' || Number(commission) <= initialCommission.limit);
-  const modelChanged = model !== terms.supplierModel ||
-    (model === 'COMMISSIONABLE' && commission !== '' &&
-      (terms.commissionPercent == null || Number(commission) !== Number(terms.commissionPercent)));
-  const canSubmitModel = terms.canPropose && !pending && (modelChanged || initialCommission?.unapprovedCommission) && !!model && reason.trim().length >= 5
-    && (model === 'NET_RATE' || commission.trim() !== '' && +commission >= 0 && +commission <= 100);
-  const cycleChanged = cycle !== (terms.payout?.cycleMode ?? '') ||
-    (cycle === 'WEEKLY' && weeklyDay !== (terms.payout?.weeklyDay?.toString() ?? ''));
-  const canSaveCycle = terms.canEditPayout && cycleChanged && !!cycle && (cycle !== 'WEEKLY' || weeklyDay !== '');
-  const canSaveManager = terms.canAssignManager && manager !== savedManagerName &&
-    (manager !== (terms.managerId ?? '') || !terms.managerId && !!terms.managerName);
   const submitModel = (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmitModel) return;
@@ -133,7 +139,7 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved }: {
   };
   const submitManager = (event: FormEvent) => {
     event.preventDefault();
-    if (!canSaveManager) return;
+    if (!managerChanged) return;
     void save('manager', path + '/account-manager', 'PATCH', {
       managerId: manager || null, expectedManagerId: terms.managerId,
     }, manager ? 'Supply manager assigned.' : 'Supply manager cleared.');
@@ -141,63 +147,98 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved }: {
   const currentPayout = terms.payout
     ? cycles[terms.payout.cycleMode] + (terms.payout.weeklyDay == null ? '' : ` (${days[terms.payout.weeklyDay]})`)
     : 'Not configured';
+  const modelForm = formId + '-model';
+  const payoutForm = formId + '-payout';
+  const managerForm = formId + '-manager';
+  const modelField = <label className="field"><span>Model</span>
+    <select form={compact ? modelForm : undefined} value={(compact && pending?.proposedSupplierModel) || model}
+      disabled={Boolean(busy || pending || !terms.canPropose)} onChange={event => setModel(event.target.value as Model | '')}>
+      <option value="">Select model</option>
+      {Object.entries(models).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+    </select></label>;
+  const commissionField = <label className="field"><span>Commission %</span>
+    <input form={compact ? modelForm : undefined} type="number" min="0" max="100" step="0.0001"
+      value={compact && pending ? pending.proposedCommissionPercent ?? '' : model === 'COMMISSIONABLE' ? commission : ''}
+      required={model === 'COMMISSIONABLE'} disabled={Boolean(busy || pending || !terms.canPropose || model !== 'COMMISSIONABLE')}
+      onChange={event => setCommission(event.target.value)} /></label>;
+  const weeklyChoice = compact && cycle === 'WEEKLY';
+  const cycleField = <label className="field"><span>Payout cycle</span>
+    <select form={compact ? payoutForm : undefined} value={weeklyChoice ? `WEEKLY:${weeklyDay}` : cycle}
+      disabled={Boolean(busy || !terms.canEditPayout)} onChange={event => {
+        const [mode, day] = event.target.value.split(':');
+        setCycle(mode as Cycle | '');
+        if (compact && mode === 'WEEKLY') setWeeklyDay(day ?? '');
+      }}>
+      <option value="">Select cycle</option>
+      {compact && weeklyChoice && !weeklyDay && <option value="WEEKLY:" disabled>Weekly (choose day)</option>}
+      {Object.entries(cycles).flatMap(([id, label]) => compact && id === 'WEEKLY'
+        ? days.map((day, index) => <option key={day} value={`WEEKLY:${index}`}>{label} ({day})</option>)
+        : <option value={id} key={id}>{label}</option>)}
+    </select></label>;
+  const dayField = cycle === 'WEEKLY' && <label className="field"><span>Payout day</span>
+    <select form={compact ? payoutForm : undefined} value={weeklyDay} disabled={Boolean(busy || !terms.canEditPayout)}
+      onChange={event => setWeeklyDay(event.target.value)}>
+      <option value="">Select day</option>
+      {days.map((day, index) => <option key={day} value={index}>{day}</option>)}
+    </select></label>;
+  const managerField = <label className="field"><span>Supply manager</span>
+    <select form={compact ? managerForm : undefined} value={manager} disabled={Boolean(busy || !terms.canAssignManager)}
+      onChange={event => setManager(event.target.value)}>
+      <option value="">Unassigned</option>
+      {!terms.managerId && terms.managerName && <option value={savedManagerName} disabled>{terms.managerName} (saved name)</option>}
+      {terms.managerId && !terms.managers.some(item => item.id === terms.managerId) &&
+        <option value={terms.managerId} disabled>{terms.managerName || 'Previous manager'}</option>}
+      {terms.managers.map(item => <option key={item.id} value={item.id}>{item.fullName}{item.email && ` · ${item.email}`}</option>)}
+    </select></label>;
+  const modelSave = <>
+    <label className="field"><span>Reason for commercial change</span><input value={reason} maxLength={500} minLength={5}
+      disabled={Boolean(busy)} onChange={event => setReason(event.target.value)} /></label>
+    <button className={compact ? 'btn small primary' : 'btn primary'} disabled={Boolean(busy) || !canSubmitModel}>
+      {canSaveInitialTerms ? 'Save commercial terms' : 'Submit commercial change'}
+    </button>
+  </>;
+  const initialApprovalNotice = initialCommission &&
+    <p className="muted">Commission above {initialCommission.limit}% requires Revenue approval before the vendor can be approved.</p>;
+  const pendingNotice = pending && <p role="status">
+    {termsLabel(pending.proposedSupplierModel, pending.proposedCommissionPercent)} awaiting {pending.reviewer === 'SUPER_ADMIN' ? 'Super Admin' : 'Revenue'} approval.
+  </p>;
+  const reviewNotice = <p className="muted">Revenue reviews commercial changes. Changes over five percentage points require Super Admin approval.</p>;
 
-  return <div className="vendor-commercial-review">
+  return <div className={compact ? 'vendor-commercial-review vendor-commercial-compact' : 'vendor-commercial-review'}>
     {notice && <p className="alert success" role="status">{notice}</p>}
     {error && <div role="alert"><ErrorBox error={error} /></div>}
-    <form onSubmit={submitModel}>
-      <p><strong>{initialCommission?.unapprovedCommission ? 'Unapproved terms' : 'Current terms'}</strong> · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>
-      {initialCommission && <p className="muted">Commission above {initialCommission.limit}% requires Revenue approval before the vendor can be approved.</p>}
-      <div className="form-grid two">
-        <label className="field"><span>Model</span><select value={model} disabled={Boolean(busy || pending || !terms.canPropose)}
-          onChange={event => setModel(event.target.value as Model | '')}>
-          <option value="">Select model</option>
-          {Object.entries(models).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
-        </select></label>
-        {model === 'COMMISSIONABLE' && <label className="field"><span>Commission %</span>
-          <input type="number" value={commission} min="0" max="100" step="0.0001" required
-            disabled={Boolean(busy || pending || !terms.canPropose)} onChange={event => setCommission(event.target.value)} />
-        </label>}
+    {compact ? <>
+      <div className="form-grid two">{modelField}{commissionField}{cycleField}{managerField}</div>
+      {initialApprovalNotice || (terms.canPropose && reviewNotice)}
+      {terms.payout && !terms.payout.active && <p className="muted">Payout policy inactive.</p>}
+      {pendingNotice}
+      {pending && <p className="muted">Current terms · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>}
+      {initialCommission?.unapprovedCommission && !pending && <p className="muted">Unapproved terms · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>}
+      <form id={modelForm} onSubmit={submitModel}>
+        {terms.canPropose && !pending && (modelChanged || initialCommission?.unapprovedCommission) && modelSave}
+      </form>
+      <div className="vendor-commercial-actions">
+        <form id={payoutForm} onSubmit={submitCycle}>{cycleChanged && <button className="btn small" disabled={Boolean(busy) || !canSaveCycle}>Save payout cycle</button>}</form>
+        <form id={managerForm} onSubmit={submitManager}>{managerChanged && <button className="btn small" disabled={Boolean(busy)}>Save Supply manager</button>}</form>
+        {dirty && <button type="button" className="btn small" disabled={Boolean(busy)} onClick={() => { apply(terms); setReason(''); }}>Discard changes</button>}
       </div>
-      {pending ? <p role="status">
-        {termsLabel(pending.proposedSupplierModel, pending.proposedCommissionPercent)} awaiting {pending.reviewer === 'SUPER_ADMIN' ? 'Super Admin' : 'Revenue'} approval.
-      </p> : terms.canPropose && <>
-        <label className="field"><span>Reason for commercial change</span><input value={reason} maxLength={500} minLength={5}
-          disabled={Boolean(busy)} onChange={event => setReason(event.target.value)} /></label>
-        <button className="btn primary" disabled={Boolean(busy) || !canSubmitModel}>{canSaveInitialTerms ? 'Save commercial terms' : 'Submit commercial change'}</button>
-        {!initialCommission && <p className="muted">Revenue reviews commercial changes. Changes over five percentage points require Super Admin approval.</p>}
-      </>}
-    </form>
-    <form onSubmit={submitCycle}>
-      <p><strong>Current payout cycle</strong> · {currentPayout}{terms.payout && !terms.payout.active && ' · Inactive'}</p>
-      <div className="form-grid two">
-        <label className="field"><span>Payout cycle</span><select value={cycle} disabled={Boolean(busy) || !terms.canEditPayout}
-          onChange={event => setCycle(event.target.value as Cycle | '')}>
-          <option value="">Select cycle</option>
-          {Object.entries(cycles).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
-        </select></label>
-        {cycle === 'WEEKLY' && <label className="field"><span>Payout day</span><select value={weeklyDay} disabled={Boolean(busy) || !terms.canEditPayout}
-          onChange={event => setWeeklyDay(event.target.value)}>
-          <option value="">Select day</option>
-          {days.map((day, index) => <option value={index} key={day}>{day}</option>)}
-        </select></label>}
-      </div>
-      {terms.canEditPayout ? <button className="btn" disabled={Boolean(busy) || !canSaveCycle}>Save payout cycle</button>
-        : <p className="muted">Payout cycle changes require settlement policy access.</p>}
-    </form>
-    <form onSubmit={submitManager}>
-      <p><strong>Current Supply manager</strong> · {terms.managerName || 'Unassigned'}</p>
-      {terms.canAssignManager && <>
-        <label className="field"><span>Supply manager</span><select value={manager} disabled={Boolean(busy)}
-          onChange={event => setManager(event.target.value)}>
-          <option value="">Unassigned</option>
-          {!terms.managerId && terms.managerName && <option value={savedManagerName} disabled>{terms.managerName} (saved name)</option>}
-          {terms.managerId && !terms.managers.some(item => item.id === terms.managerId) &&
-            <option value={terms.managerId} disabled>{terms.managerName || 'Previous manager'} (unavailable)</option>}
-          {terms.managers.map(item => <option key={item.id} value={item.id}>{item.fullName}{item.email && ` · ${item.email}`}</option>)}
-        </select></label>
-        <button className="btn" disabled={Boolean(busy) || !canSaveManager}>Save Supply manager</button>
-      </>}
-    </form>
+    </> : <>
+      <form onSubmit={submitModel}>
+        <p><strong>{initialCommission?.unapprovedCommission ? 'Unapproved terms' : 'Current terms'}</strong> · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>
+        {initialApprovalNotice}
+        <div className="form-grid two">{modelField}{model === 'COMMISSIONABLE' && commissionField}</div>
+        {pendingNotice || (terms.canPropose && <>{modelSave}{!initialCommission && reviewNotice}</>)}
+      </form>
+      <form onSubmit={submitCycle}>
+        <p><strong>Current payout cycle</strong> · {currentPayout}{terms.payout && !terms.payout.active && ' · Inactive'}</p>
+        <div className="form-grid two">{cycleField}{dayField}</div>
+        {terms.canEditPayout ? <button className="btn" disabled={Boolean(busy) || !canSaveCycle}>Save payout cycle</button>
+          : <p className="muted">Payout cycle changes require settlement policy access.</p>}
+      </form>
+      <form onSubmit={submitManager}>
+        <p><strong>Current Supply manager</strong> · {terms.managerName || 'Unassigned'}</p>
+        {terms.canAssignManager && <>{managerField}<button className="btn" disabled={Boolean(busy) || !managerChanged}>Save Supply manager</button></>}
+      </form>
+    </>}
   </div>;
 }

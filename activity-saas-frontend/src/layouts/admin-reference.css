@@ -395,16 +395,75 @@ html[data-default-midnight] .admin-shell {
 .queue-vendor-onboarding .admin-onboarding-steps button { width: auto; flex: 0 0 auto; white-space: nowrap; margin: 0; padding: 6px 8px; }
 .queue-vendor-onboarding :is(.admin-onboarding-head, .admin-onboarding-content, .admin-onboarding-footer) { padding: 14px 18px; }
 .queue-vendor-onboarding .admin-onboarding-content { flex: 1; min-height: 0; overflow: auto; }
+.queue-vendor-onboarding.is-overview :is(.admin-onboarding-body, .admin-onboarding-content) { flex: 0 1 auto; }
 .queue-vendor-onboarding .admin-onboarding-head p { margin: 4px 0 0; }
 .queue-vendor-onboarding .admin-onboarding-head-actions { align-items: flex-start; }
 .queue-vendor-onboarding .admin-onboarding-document-review { flex-wrap: wrap; }
-.queue-vendor-onboarding .admin-onboarding-footer { align-items: stretch; flex-direction: column-reverse; gap: 8px; }
+.queue-vendor-onboarding .admin-onboarding-footer { flex: 0 0 auto; align-items: stretch; flex-direction: column; gap: 8px; }
 .queue-vendor-onboarding .admin-onboarding-footer .status-actions { justify-content: flex-start; }
-.queue-vendor-comment { margin: 0 0 16px; }
+.queue-vendor-onboarding .admin-onboarding-head h2 { font-size: 20px; }
+.queue-vendor-onboarding .admin-onboarding-content h3 { font-size: 15px; }
+.queue-vendor-comment { margin: 0; }
 .queue-vendor-comment textarea { width: 100%; }
+.queue-vendor-comment small { font-size: 12px; }
+.vendor-review-toggle {
+  padding: 0;
+  margin-top: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--voya-primary, #0b5d56);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.vendor-review-terms { margin-top: 16px; }
+.queue-vendor-onboarding .vendor-review-terms header { margin-bottom: 6px; }
+.queue-vendor-onboarding .vendor-kyc-checklist h3 { margin-bottom: 6px; }
+.vendor-kyc-check { border-bottom: 1px solid var(--line); }
+.vendor-kyc-check > :is(summary, .vendor-kyc-empty) {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 4px 0;
+}
+.vendor-kyc-check summary { cursor: pointer; }
+.vendor-kyc-check > summary::-webkit-details-marker { display: none; }
+.vendor-kyc-check summary .vendor-kyc-label { text-decoration: underline; text-underline-offset: 2px; }
+.vendor-kyc-mark {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--voya-border, #c9d9d4);
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1;
+}
+.vendor-kyc-mark.is-verified { border-color: var(--voya-primary, #0b5d56); background: var(--voya-primary, #0b5d56); color: white; }
+.vendor-kyc-label { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.vendor-kyc-label small { margin-left: 6px; color: var(--voya-muted, #466071); text-decoration: none; }
+.vendor-kyc-check .badge { padding: 2px 6px; font-size: 10px; white-space: nowrap; }
+.vendor-kyc-evidence { display: grid; gap: 6px; padding: 0 0 8px 23px; overflow-wrap: anywhere; }
+.vendor-kyc-evidence .admin-onboarding-document-actions { flex-wrap: wrap; }
+.vendor-review-unsaved { margin: 0; font-size: 12px; }
+.vendor-review-reject { color: var(--voya-danger, #ac3725); }
 .vendor-commercial-review form + form { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .vendor-commercial-review form > p { margin-block: 0 10px; }
 .vendor-commercial-review form > .btn + p { margin-top: 10px; }
+.vendor-commercial-compact .form-grid { gap: 8px 10px; }
+.vendor-commercial-compact .form-grid .field { margin: 0; min-width: 0; }
+.vendor-commercial-compact .form-grid :is(input, select) { min-height: 36px; }
+.vendor-commercial-compact p { margin: 8px 0; font-size: 12px; }
+.vendor-commercial-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.vendor-commercial-actions form + form { margin: 0; border: 0; padding: 0; }
+.vendor-commercial-actions form:empty { display: none; }
+@media (max-width: 480px) {
+  .queue-vendor-onboarding :is(.admin-onboarding-head, .admin-onboarding-content, .admin-onboarding-footer) { padding-inline: 12px; }
+  .vendor-kyc-label small { display: block; margin: 0; }
+}
 .queue-term-changes { margin: 12px 0; padding: 10px 14px; list-style: none; background: var(--voya-surface-alt, #edf5f2); border-radius: 8px; }
 .queue-term-changes li + li { margin-top: 8px; }
 .queue-term-changes del { color: var(--voya-danger, #ac3725); }
