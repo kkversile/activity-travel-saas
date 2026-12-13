@@ -115,7 +115,7 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
     <div className="admin-hero"><div><h2>Vendors</h2><p className="muted">Open a supplier to see verification, commercial terms, products and performance.</p></div>
       <div className="admin-toolbar">{onOpenPricingRules && <button type="button" className="btn" onClick={onOpenPricingRules}>Pricing rules</button>}
         <button className="btn" disabled={!visible.length} onClick={() => exportVendors(visible)}>Export</button>
-        {canCreate && <button className="btn primary" onClick={onCreate}>Create vendor</button>}</div></div>
+        {canCreate && <button className="btn primary" onClick={onCreate}>Add vendor</button>}</div></div>
     <div className="row admin-vendor-filters"><input className="search" aria-label="Search vendor, city or ID" placeholder="Search vendor, city or ID" value={query} onChange={event => onQuery(event.target.value)} />
       <div className="chips" aria-label="Vendor status">{tabs.map(([key, label]) =>
         <button key={key} className={`chip ${filter === key ? 'active' : ''}`} aria-pressed={filter === key} onClick={() => onFilter(key)}>

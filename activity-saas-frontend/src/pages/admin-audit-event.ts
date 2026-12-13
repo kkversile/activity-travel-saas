@@ -30,6 +30,7 @@ const labels: Record<string, string> = {
   RATEPLAN_UPDATED: 'Updated rates',
   RATE_PLAN_CALENDAR_UPDATED: 'Updated rates calendar',
   VENDOR_CREATED: 'Created vendor',
+  VENDOR_INVITATION_EMAILED: 'Sent vendor setup invitation',
   VENDOR_COMMERCIAL_CHANGE_REQUESTED: 'Proposed vendor commercial terms',
   VENDOR_COMMERCIAL_CHANGE_APPROVED: 'Approved vendor commercial terms',
   BOOKING_VENDOR_CONFIRMED: 'Confirmed booking',

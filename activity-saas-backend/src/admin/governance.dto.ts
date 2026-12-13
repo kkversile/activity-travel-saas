@@ -66,6 +66,8 @@ export class CreateVendorDto {
   @IsIn(['COMMISSIONABLE', 'NET_RATE']) commercialModel!: string;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(120) accountManagerName?: string;
+  @IsOptional() @IsUUID() accountManagerId?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(120) offerTypeId?: string;
 }
 export class VendorCommercialChangeDto {
   @IsIn(['NET_RATE', 'COMMISSIONABLE']) supplierModel!: string;

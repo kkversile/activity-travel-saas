@@ -16,6 +16,15 @@ describe('Administrative email recipient isolation',()=>{
     expect(findFirst.mock.calls[0][0]).toMatchObject({where:{id:'tenant-1',kind:'VENDOR'},select:{users:{where:{role:'VENDOR',organizationRole:'OWNER',active:true}}}});
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({to:'owner@fixture.invalid'}));
   });
+  it('emails a durable vendor setup link so the owner can request their own code', async () => {
+    const service = new OnboardingEmailService({} as any);
+    await service.notifyInvitation('owner@fixture.invalid', 'Vendor', 'https://voya.example.test/#vendor-setup');
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'owner@fixture.invalid',
+      subject: 'Set up your Voya vendor account',
+      text: expect.stringContaining('https://voya.example.test/#vendor-setup'),
+    }));
+  });
   it('does not fall back to an employee when a workspace has no active owner',async()=>{
     const service=new OnboardingEmailService({tenant:{findFirst:jest.fn().mockResolvedValue({users:[]})}} as any);
     await expect(service.notifyReview('tenant-1','APPROVED' as any,'APPROVED')).rejects.toThrow('Vendor email is not available');expect(sendMail).not.toHaveBeenCalled();

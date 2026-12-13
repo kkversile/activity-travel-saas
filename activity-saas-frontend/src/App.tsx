@@ -421,7 +421,13 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
     const dialog = signInDialog.current;
     if (!dialog) return;
     const syncSignInLink = () => {
-      if (window.location.hash === '#partner-account') {
+      const vendorSetup = window.location.hash === '#vendor-setup';
+      if (vendorSetup) {
+        setMode('email');
+        setEmail('');
+        setPassword('');
+      }
+      if (vendorSetup || window.location.hash === '#partner-account') {
         if (!dialog.open && !registrationDialog.current?.open) dialog.showModal();
       } else if (dialog.open) dialog.close();
     };
@@ -437,7 +443,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
 
   function closeSignIn() {
     resetStaffSignIn();
-    if (window.location.hash === '#partner-account') {
+    if (window.location.hash === '#partner-account' || window.location.hash === '#vendor-setup') {
       const url = new URL(window.location.href);
       url.hash = '';
       window.history.replaceState(window.history.state, '', url);
