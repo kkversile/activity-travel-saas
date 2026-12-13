@@ -18,6 +18,8 @@ import { ExperienceMatchingService } from '../experience-matching/experience-mat
 import { CatalogueModule } from '../catalogue/catalogue.module';
 import { CommercialModule } from '../commercial/commercial.module';
 import { OnboardingModule } from '../onboarding/onboarding.module';
+import { AgentCreditStatementsController } from './agent-credit-statements.controller';
+import { AgentCreditStatementsService } from './agent-credit-statements.service';
 
-@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminReportsController, AdminReportSchedulesController, LocationsController, AdminController, WorkQueueController], providers: [AdminService, AdminReportsService, AdminReportSchedulesService, WorkQueueService, ExperienceMatchingService] })
+@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminReportsController, AdminReportSchedulesController, LocationsController, AdminController, WorkQueueController, AgentCreditStatementsController], providers: [AdminService, AdminReportsService, AdminReportSchedulesService, WorkQueueService, ExperienceMatchingService, AgentCreditStatementsService] })
 export class AdminModule {}

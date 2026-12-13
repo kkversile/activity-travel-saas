@@ -5,13 +5,14 @@ import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
 import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
-import { money } from './admin-agent-data';
+import { money, type CreditAging } from './admin-agent-data';
+import { OverdueAgentCredit } from './AgentCreditAging';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
 type RoutedApproval = typeof additionalTypes[number][0];
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
+type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
 
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.type;
 const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
@@ -24,6 +25,7 @@ type AgentCommercialReview = {
   changes: { field: AgentTerm; current: string; proposed: string }[];
   gmv: { currency: string; amount: string }[];
   creditOutstanding: string;
+  creditAging?: CreditAging;
 };
 
 function termValue(field: AgentTerm, value: string) {
@@ -43,8 +45,11 @@ function AgentCreditReview({ review }: { review: AgentCommercialReview }) {
     <dl className="queue-review-details">
       <div><dt>GMV last 12 months</dt><dd>{review.gmv.map(sale => money(sale.amount, sale.currency)).join(' · ') || money(0)}</dd></div>
       <div><dt>Credit outstanding</dt><dd>{money(review.creditOutstanding)}</dd></div>
-      <div><dt>Paid on time</dt><dd>Payment history unavailable</dd></div>
-      <div><dt>Currently overdue</dt><dd>{Number(review.creditOutstanding) > 0 ? 'Repayment due dates unavailable' : money(0)}</dd></div>
+      <div><dt>Paid on time</dt><dd>{review.creditAging?.paid
+        ? `${review.creditAging.paidOnTime} of ${review.creditAging.paid} invoices paid in the last 12 months`
+        : 'No recorded invoice payments in the last 12 months'}</dd></div>
+      <div><dt>Currently overdue</dt><dd><OverdueAgentCredit aging={review.creditAging} outstanding={review.creditOutstanding}
+        empty={money(0)} includeStatement /></dd></div>
     </dl>
   </>;
 }
@@ -192,6 +197,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (row.type === 'REFUND' || row.type === 'PAYOUT') { onNavigate(row.type === 'REFUND' ? 'refunds' : 'settlements'); return; }
     if (row.type === 'FINANCE_STATEMENT_DIFFERENCE' && row.details?.Month) {
       const params = new URLSearchParams({ tab: 'reconciliation', month: row.details.Month, source: row.details.Source || '' });
+      window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
+      return;
+    }
+    if (row.type === 'AGENT_CREDIT_STATEMENT' && row.ownerId) {
+      const params = new URLSearchParams({ tab: 'wallets', creditAgency: row.ownerId, creditStatement: row.id });
       window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
       return;
     }

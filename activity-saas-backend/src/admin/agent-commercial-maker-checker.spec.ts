@@ -74,6 +74,7 @@ describe('Admin agent commercial maker-checker', () => {
     await expect(s.service.agentCommercialReview(finance, s.request.id)).resolves.toEqual({
       changes: [{ field: 'creditLimit', current: '200000.00', proposed: '500000' }],
       creditOutstanding: '38400.00',
+      creditAging: { overdue: '0.00', oldestDaysOverdue: null, undatedBalance: '38400.00', statementDate: null, paid: 0, paidOnTime: 0 },
       gmv,
     });
   });

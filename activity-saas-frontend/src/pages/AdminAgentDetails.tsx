@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading } from '../components/Ui';
 import { agentStatus, money, type TravelAgent } from './admin-agent-data';
+import { OverdueAgentCredit } from './AgentCreditAging';
 
 type Activity = {
   ledger: { id: string; createdAt: string; entryType: string; amount: string; balanceAfter: string; paymentMethod: string }[];
@@ -30,6 +31,7 @@ export default function AgentDetails({ agent, onClose, children }: { agent: Trav
     <Badge value={agentStatus(agent)} />
     <h4>Money</h4><dl className="booking-facts"><dt>Wallet balance</dt><dd>{money(profile?.walletBalance)}</dd>
       <dt>Credit limit / used</dt><dd>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditLimit)} / ${money(profile?.creditOutstanding)}` : 'Wallet only'}</dd>
+      <dt>Credit overdue</dt><dd><OverdueAgentCredit aging={agent.creditAging} outstanding={profile?.creditOutstanding} includeStatement /></dd>
       <dt>Commission</dt><dd>{profile ? `${Number(profile.commissionPercent)}%` : 'No agency terms recorded'}</dd></dl>
     {error ? <ErrorBox error={error} /> : !activity ? <Loading /> : <>
       <h4>Last wallet entries</h4>{activity.ledger.length ? activity.ledger.map(row => <div className="agent-entry" key={row.id}>

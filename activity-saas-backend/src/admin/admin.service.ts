@@ -34,6 +34,7 @@ import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto,
 import { AuditFilters, listAdminAudit } from './admin-audit-query';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
+import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -659,6 +660,8 @@ export class AdminService {
           tier: true, commissionPercent: true, creditLimit: true, creditDays: true,
           walletBalance: true, creditOutstanding: true, markupAllowedPercent: true,
         } },
+        agentCreditStatements: latestAgentCreditStatement,
+        _count: { select: { agentCreditStatements: { where: { status: 'PENDING' } } } },
         users: { select: { active: true, organizationRole: true, lastLoginAt: true, ...(includeContacts && { id: true, email: true, fullName: true }) } },
       }, orderBy: { createdAt: 'desc' },
     });
@@ -677,7 +680,7 @@ export class AdminService {
       amounts.push({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0', count: row._count._all });
       byAgent.set(row.agentTenantId, amounts);
     }
-    return agents.map(({ users, ...agent }) => {
+    return agents.map(({ users, agentCreditStatements, _count, ...agent }) => {
       const sales30d = byAgent.get(agent.id) ?? [];
       const userSummary = (users || []).reduce((summary, account) => ({
         active: summary.active + Number(account.active), total: summary.total + 1,
@@ -685,6 +688,8 @@ export class AdminService {
           ? account.lastLoginAt : summary.lastLoginAt,
       }), { active: 0, total: 0, lastLoginAt: null as Date | null });
       return { ...agent, ...(includeContacts ? { users } : { userSummary }), publicCode: publicCodes.get(agent.id) || null, sales30d,
+        creditAging: summarizeAgentCredit(agentCreditStatements?.[0], agent.agentCommercialProfile?.creditOutstanding, now),
+        creditStatementPending: Boolean(_count?.agentCreditStatements),
         bookings30d: sales30d.reduce((sum, row) => sum + row.count, 0),
         gmv30d: sales30d.reduce((sum, row) => sum + Number(row.amount), 0) };
     });
@@ -767,7 +772,7 @@ export class AdminService {
   async agentCommercialReview(actor: AuthUser, requestId: string) {
     const request = await this.prisma.agentCommercialChangeRequest.findFirst({
       where: { id: requestId, status: AgentCommercialChangeStatus.PENDING },
-      include: { tenant: { select: { kind: true, agentCommercialProfile: true } } },
+      include: { tenant: { select: { kind: true, agentCommercialProfile: true, agentCreditStatements: latestAgentCreditStatement } } },
     });
     if (!request || request.tenant.kind !== TenantKind.TRAVEL_AGENT) throw new NotFoundException('Pending agent commercial change not found.');
     const profile = request.tenant.agentCommercialProfile;
@@ -790,6 +795,7 @@ export class AdminService {
       changes: agentTermChanges(request.proposedConfiguration, profile),
       gmv,
       creditOutstanding: profile?.creditOutstanding.toString() ?? '0',
+      creditAging: summarizeAgentCredit(request.tenant.agentCreditStatements?.[0], profile?.creditOutstanding, now),
     };
   }
 
