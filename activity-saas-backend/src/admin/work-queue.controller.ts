@@ -1,5 +1,5 @@
 import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
@@ -34,6 +34,10 @@ export class WorkQueueController {
   @Post('product/:id/decision') @Permissions('product.publish') decide(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ProductQcDecisionDto) { return this.catalogue.review(user, id, dto.decision, dto); }
   @Get('vendor-commercial/:id/review') vendorCommercialReview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.queue.vendorCommercialReview(user, id);
+  }
+  @Get('platform-coupon/:id/review') @Header('Cache-Control', 'private, no-store')
+  platformCouponReview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.queue.platformCouponReview(user, id);
   }
   @Post(':type/:id/decision') decideApproval(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: WorkQueueDecisionDto) { return this.queue.decideRoutedApproval(user, type, id, dto.decision, dto.reason); }
   @Post(':type/:id/claim') claim(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string) {

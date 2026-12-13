@@ -39,6 +39,7 @@ type Coupon = {
   verifiedCount?: number;
   redemptionsWithoutAmount?: number;
   pendingRedemptions?: number;
+  decisionReason?: string | null;
   status: 'PENDING_APPROVAL' | 'ACTIVE' | 'PAUSED' | 'REJECTED';
 };
 type ProductResponse = { items: Product[] };
@@ -248,13 +249,16 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
                 {Number(row.redemptionsWithoutAmount) > 0 && <small>{row.redemptionsWithoutAmount} without verified spend</small>}
                 {limit && status !== limit && <small className="warn">{limit}</small>}
               </td>
-              <td>{limit === status ? <span className="badge coupon-limit-status">{status}</span> : <Badge value={status} />}</td>
+              <td>{limit === status ? <span className="badge coupon-limit-status">{status}</span> : <Badge value={status} />}
+                {row.status === 'REJECTED' && row.decisionReason && <small>{row.decisionReason}</small>}
+              </td>
               <td className="status-actions">
                 {['ACTIVE', 'PAUSED'].includes(row.status) && <button className="btn small" type="button"
                   aria-label={`Redemptions for ${row.code}`} onClick={() => setCouponLedger({ id: row.id, recordId: null })}>
                   Redemptions{Boolean(row.pendingRedemptions) && ` (${row.pendingRedemptions} to review)`}
                 </button>}
-                {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/approvals?type=PLATFORM_COUPON'}>Open Work Queue</a>}
+                {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small"
+                  href={import.meta.env.BASE_URL + 'admin/approvals?' + new URLSearchParams({ type: 'PLATFORM_COUPON', couponReview: row.id })}>Review coupon</a>}
                 {canManageCoupon && status !== 'Ended' && row.status === 'ACTIVE' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'PAUSED')}>Pause</button>}
                 {canManageCoupon && status !== 'Ended' && row.status === 'PAUSED' && <button className="btn small" disabled={busy || Boolean(limit)} onClick={() => void setCouponStatus(row, 'ACTIVE')}>Resume</button>}
               </td>

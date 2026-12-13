@@ -13,7 +13,7 @@ import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoo
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
 import { canProposePlatformCoupon, canProposeVendorCommercial, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { initialVendorReviewSelect, isInitialVendorReview, needsInitialCommissionReview, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
-import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
+import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifier } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
 import { hasPermission } from '../common/permissions';
 import { readPlatformControls } from '../common/platform-controls';
@@ -24,6 +24,7 @@ import { productQcChecks } from '../catalogue/product-qc-checklist';
 import { productQcVendorSite } from '../catalogue/product-qc-vendor-site';
 import { readCommissionBoostHistory } from './admin-commission-boost-history';
 import { readVendorCommercialImpact } from './admin-vendor-commercial-impact';
+import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
@@ -66,6 +67,8 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   if (type === agentCreditStatementType) return hasPermission(actor, 'agent.credit.statement.manage');
   if (type === couponRedemptionReviewType) return canProposePlatformCoupon(actor);
   if (type === 'VENDOR_COMMERCIAL') return canReviewApproval(actor, type) || canProposeVendorCommercial(actor);
+  if (type === 'PLATFORM_COUPON') return actor.role === 'SUPER_ADMIN' ||
+    (actor.staffRole !== 'FINANCE' && hasPermission(actor, 'platform.coupon.view'));
   if (routed(type)) return canReviewApproval(actor, type) || actor.role === 'ADMIN' && proposer[type].includes(actor.staffRole || '');
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
@@ -353,6 +356,30 @@ export class WorkQueueService {
     return {
       ...impact, current, proposed, reason: request.requestReason, superOnly, effectiveAt: request.effectiveAt,
       canDecide: request.createdById !== user.sub && canReviewApproval(user, 'VENDOR_COMMERCIAL', superOnly),
+    };
+  }
+
+  async platformCouponReview(user: AuthUser, id: string) {
+    if (!allowed(user, 'PLATFORM_COUPON')) throw new ForbiddenException('Your staff role cannot open a coupon review in Work queue.');
+    const coupon = await this.db.platformCoupon.findUnique({
+      where: { id }, select: {
+        id: true, code: true, name: true, status: true, createdAt: true, createdById: true, decisionReason: true,
+        discountType: true, discountValue: true, discountCap: true, minimumOrder: true, budgetAmount: true,
+        startsAt: true, endsAt: true, firstBookingOnly: true, maxRedemptions: true, redeemedCount: true,
+      },
+    });
+    if (!coupon) throw new NotFoundException('Platform coupon not found.');
+    const [requester, publicCode, queueCode, [usage]] = await Promise.all([
+      this.db.user.findUnique({ where: { id: coupon.createdById }, select: { fullName: true, email: true } }),
+      publicIdentifier(this.db, PublicEntity.PLATFORM_COUPON, id),
+      publicIdentifier(this.db, PublicEntity.APPROVAL, `PLATFORM_COUPON:${id}`),
+      readPlatformCouponUsage(this.db, [coupon]),
+    ]);
+    const { createdById, redeemedCount, ...terms } = coupon;
+    return {
+      ...terms, publicCode, queueCode, requesterName: requester?.fullName || requester?.email || null, usage,
+      canDecide: coupon.status === 'PENDING_APPROVAL' && createdById !== user.sub && canReviewApproval(user, 'PLATFORM_COUPON'),
+      approvalBlocker: coupon.status === 'PENDING_APPROVAL' ? platformCouponActivationBlocker(coupon, usage) : null,
     };
   }
 

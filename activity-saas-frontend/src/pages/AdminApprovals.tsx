@@ -12,6 +12,7 @@ import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import type { RefundReviewState } from './AdminRefundCompletion';
 import { formatBoostRevenue } from './AdminPriceCalculator';
 import AdminVendorCommercialReview, { type VendorCommercialReview } from './AdminVendorCommercialReview';
+import AdminPlatformCouponReview from './AdminPlatformCouponReview';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
@@ -144,13 +145,17 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     { bookingId?: string; refundId?: string; payoutId?: string; tab: 'pending' | 'failed' | 'payouts' }) => void;
 }) {
   const [rows, setRows] = useState<Approval[]>([]);
-  const [type, setType] = useState(() => new URLSearchParams(window.location.search).get('type') || '');
+  const [type, setType] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('type') || (params.has('couponReview') ? 'PLATFORM_COUPON' : '');
+  });
   const [queueView, setQueueView] = useState('ALL');
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
   const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const [refundReviewId, setRefundReviewId] = useState<string>();
+  const [couponReviewId, setCouponReviewId] = useState(() => new URLSearchParams(window.location.search).get('couponReview') || '');
   const reviewDrawer = useRef<HTMLDialogElement>(null);
   const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
   const [vendorCommercial, setVendorCommercial] = useState<{ id: string; data?: VendorCommercialReview; error?: string }>();
@@ -374,6 +379,14 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     setDocumentPreview(null);
   }
 
+  function closeCouponReview() {
+    setCouponReviewId('');
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('couponReview')) return;
+    url.searchParams.delete('couponReview');
+    window.history.replaceState(window.history.state, '', url);
+  }
+
   const openTarget = (row: Approval) => {
     if (row.type === 'AGENT' && row.ownerId) {
       setApplicationTenantId(row.ownerId);
@@ -403,6 +416,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (row.type === 'COUPON_REDEMPTION' && row.ownerId) {
       const params = new URLSearchParams({ couponId: row.ownerId, redemptionId: row.id });
       window.location.assign(import.meta.env.BASE_URL + 'admin/promotions?' + params);
+      return;
+    }
+    if (row.type === 'PLATFORM_COUPON') {
+      setQueueNotice('');
+      setCouponReviewId(row.id);
       return;
     }
     setReviewReason(''); setDecisionRow(row);
@@ -521,6 +539,13 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
     <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} onOpenFlaggedBoost={id => void openFlaggedBoost(id)} />
+    {couponReviewId && <AdminPlatformCouponReview key={couponReviewId} id={couponReviewId} onClose={closeCouponReview}
+      onDecided={decision => {
+        closeCouponReview();
+        setQueueNotice(decision === 'approve' ? 'Coupon approved.' : 'Coupon rejected.');
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        void load();
+      }} />}
     {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
       onDecision={decision => {
         setRefundReviewId(undefined);

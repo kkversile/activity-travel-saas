@@ -32,7 +32,7 @@ import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdmi
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
-import { readPlatformCouponUsage } from './platform-coupon-usage';
+import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
 import { readAdminDashboard } from './admin-dashboard';
 import { readVendorDirectory } from './vendor-directory';
 import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
@@ -397,12 +397,9 @@ export class AdminService {
   }
 
   private async requireCouponCapacity(tx: Prisma.TransactionClient, coupon: PlatformCoupon) {
-    if (coupon.endsAt && coupon.endsAt.getTime() < Date.now())
-      throw new ConflictException('The coupon’s validity period has ended.');
     const [usage] = await readPlatformCouponUsage(tx, [coupon]);
-    if (usage.budgetExhausted) throw new ConflictException('This coupon has reached its budget.');
-    if (usage.useLimitReached) throw new ConflictException('This coupon has reached its redemption limit.');
-    if (usage.budgetNeedsReconciliation) throw new ConflictException('Reconcile historical coupon spend before activating this coupon.');
+    const blocker = platformCouponActivationBlocker(coupon, usage);
+    if (blocker) throw new ConflictException(blocker);
   }
 
   async createPlatformCoupon(actor: AuthUser, input: CreatePlatformCouponDto) {
