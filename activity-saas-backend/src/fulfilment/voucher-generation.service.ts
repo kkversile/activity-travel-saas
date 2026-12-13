@@ -3,6 +3,7 @@ import { BookingFulfilmentStatus, BookingStatus, FilePurpose, FileVisibility, Fu
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
+import { publicIdentifier, PublicEntity } from '../common/public-identifiers';
 import { DEFAULT_VOUCHER_INSTRUCTIONS, usesDefaultVoucherInstructions } from '../common/voucher-instructions';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -22,7 +23,8 @@ export class VoucherGenerationService {
     let stored: { storageKey: string; sizeBytes: number } | null = null;
     try {
       if (options.forceFailure) throw new Error('forced voucher generation failure');
-      const payload = this.payload(job);
+      const publicBookingCode = await publicIdentifier(this.prisma, PublicEntity.BOOKING, job.bookingId);
+      const payload = this.payload(job, publicBookingCode);
       stored = await this.storage.save(await this.pdf(payload), FilePurpose.BOOKING_VOUCHER, '.pdf');
       const result = await this.finalize(job.id, job.generationToken, job.claimVersion, payload, stored);
       if (result.stale) await this.storage.remove(stored.storageKey);
@@ -72,7 +74,7 @@ export class VoucherGenerationService {
     }, { timeout: 30000, maxWait: 30000 });
   }
 
-  private payload(job: any) {
+  private payload(job: any, publicBookingCode: string | null = null) {
     const snapshot: any = job.booking.operationalSnapshot; const policy: any = snapshot?.fulfilmentPolicySnapshot;
     const evidence = (job.evidence ?? []).filter((item: any) => item.status === FulfilmentEvidenceStatus.CURRENT && item.travellerVisible);
     const localStartTime = snapshot?.sessionSnapshot?.localStartTime ?? null;
@@ -90,7 +92,8 @@ export class VoucherGenerationService {
       ? configuredInstructions.flatMap(value => usesDefaultVoucherInstructions(value) ? defaultInstructions : [value])
       : defaultInstructions;
     const base = { voucherCode: job.targetVoucherCode, voucherVersion: job.targetVersionNumber, bookingCode: job.booking.bookingCode, productName: snapshot?.productSnapshot?.productName ?? 'Activity', variantName: snapshot?.variantSnapshot?.name ?? 'Selected option', serviceDate: job.booking.openValidFrom ? null : job.booking.serviceDate, openValidFrom: job.booking.openValidFrom, openValidTo: job.booking.openValidTo, localStartTime, timezone, meetingPoint: snapshot?.pickupSnapshot ?? null, pax: job.booking.pax, travellerSummary: snapshot?.travellerSummary ?? job.booking.paxBreakdown, leadTravellerName: job.booking.travellers?.find((item: any) => item.isLead)?.fullName ?? null, evidence: evidence.map((item: any) => ({ kind: item.kind, referenceValue: item.referenceValue?.trim() || null, fileAssetId: item.fileAssetId ?? null, versionNumber: item.versionNumber })), howToRedeem, voucherCodeSource: policy?.voucherCodeSource ?? null, voucherAcceptedAs: policy?.voucherAcceptedAs ?? null, emergencyContact: policy?.emergencyContact ?? null, operationsContact: policy?.operationsContact ?? null, voucherNotes: policy?.voucherNotes ?? [], agentOrganization: snapshot?.agentSnapshot?.tenantName ?? null, sourceEvidenceFingerprint: evidenceFingerprint(job.evidence ?? []), generatedAt: (job.claimGeneratedAt ?? new Date()).toISOString() };
-    return { ...base, contentFingerprint: this.contentFingerprint(base) };
+    const content = { ...base, bookingReference: publicBookingCode || base.bookingCode };
+    return { ...content, contentFingerprint: this.contentFingerprint(content) };
   }
 
   private async pdf(payload: any) {
@@ -126,7 +129,7 @@ export class VoucherGenerationService {
     };
     line('VOYA TRAVELLER VOUCHER', 20, true);
     line(`Voucher ${payload.voucherCode}`, 11, true);
-    line(`Booking ${payload.bookingCode}`); y -= 8;
+    line(`Booking ${payload.bookingReference || payload.bookingCode}`); y -= 8;
     line(payload.productName, 15, true);
     line(payload.variantName);
     if (payload.openValidFrom && payload.openValidTo) {
@@ -157,7 +160,7 @@ export class VoucherGenerationService {
       if (!ready.ready || currentFingerprint !== payload.sourceEvidenceFingerprint) return { stale: true, status: 'STALE_GENERATION' };
       const voucherId = randomUUID(); const generatedAt = new Date(payload.generatedAt);
       await tx.voucherVersion.updateMany({ where: { fulfilmentId, status: VoucherVersionStatus.CURRENT }, data: { status: VoucherVersionStatus.SUPERSEDED, supersededAt: generatedAt } });
-      const asset = await tx.fileAsset.create({ data: { tenantId: fulfilment.booking.vendorTenantId, storageKey: stored!.storageKey, originalName: `${fulfilment.booking.bookingCode}-voucher-v${payload.voucherVersion}.pdf`, mimeType: 'application/pdf', sizeBytes: stored!.sizeBytes, visibility: FileVisibility.PRIVATE, purpose: FilePurpose.BOOKING_VOUCHER, entityType: 'VoucherVersion', entityId: voucherId } });
+      const asset = await tx.fileAsset.create({ data: { tenantId: fulfilment.booking.vendorTenantId, storageKey: stored!.storageKey, originalName: `${payload.bookingReference}-voucher-v${payload.voucherVersion}.pdf`, mimeType: 'application/pdf', sizeBytes: stored!.sizeBytes, visibility: FileVisibility.PRIVATE, purpose: FilePurpose.BOOKING_VOUCHER, entityType: 'VoucherVersion', entityId: voucherId } });
       const voucher = await tx.voucherVersion.create({ data: { id: voucherId, bookingId: fulfilment.bookingId, fulfilmentId, versionNumber: payload.voucherVersion, voucherCode: payload.voucherCode, fileAssetId: asset.id, sourceEvidenceFingerprint: currentFingerprint, contentFingerprint: payload.contentFingerprint, generatedAt, generatedByUserId: null } });
       const updated = await tx.bookingFulfilment.update({ where: { id: fulfilmentId }, data: { status: BookingFulfilmentStatus.VOUCHER_READY, generationStatus: VoucherGenerationStatus.SUCCEEDED, generatedAt, generationToken: null, generationClaimedAt: null, generationLeaseExpiresAt: null, lastGenerationError: null, version: { increment: 1 } } });
       await tx.bookingEvent.create({ data: { bookingId: fulfilment.bookingId, eventType: 'VOUCHER_GENERATED', metadata: { voucherVersionId: voucher.id, versionNumber: payload.voucherVersion } } });

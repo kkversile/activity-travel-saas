@@ -4,6 +4,25 @@ import { PDFDocument, PDFPage } from 'pdf-lib';
 describe('VoucherGenerationService', () => {
   afterEach(() => jest.restoreAllMocks());
   const voucher = () => ({ voucherCode: 'VOY-ABCD-EFGH', bookingCode: 'BOOKING-1', productName: 'Munnar sunset walk', variantName: 'Shared walk', serviceDate: new Date('2026-11-16T00:00:00Z'), localStartTime: '16:00', timezone: 'Asia/Kolkata', pax: 2, travellerSummary: { ADULT: 2 }, evidence: [], howToRedeem: [], voucherVersion: 1, generatedAt: '2026-11-15T00:00:00Z' });
+  it.each([
+    [{ publicCode: 'AG-26010042' }, 'AG-26010042'],
+    [null, 'BOOKING-1'],
+  ])('prints the booking reference for public identifier %j', async (identifier, expected) => {
+    const draw = jest.spyOn(PDFPage.prototype, 'drawText');
+    const findUnique = jest.fn().mockResolvedValue(identifier);
+    const storage = { save: jest.fn().mockResolvedValue({ storageKey: 'voucher.pdf', sizeBytes: 512 }) };
+    const service = new VoucherGenerationService({ publicIdentifier: { findUnique } } as any, storage as any, {} as any, {} as any, {} as any);
+    jest.spyOn(service as any, 'claim').mockResolvedValue({
+      id: 'fulfilment-1', bookingId: 'booking-1', booking: voucher(),
+      targetVoucherCode: 'VOY-ABCD-EFGH', targetVersionNumber: 1, evidence: [],
+    });
+    jest.spyOn(service as any, 'finalize').mockResolvedValue({ stale: false, status: 'VOUCHER_READY' });
+
+    await expect(service.processNext()).resolves.toMatchObject({ status: 'VOUCHER_READY' });
+    expect(findUnique).toHaveBeenCalledWith({ where: { entityType_entityId: { entityType: 'BOOKING', entityId: 'booking-1' } } });
+    expect(draw).toHaveBeenCalledWith(`Booking ${expected}`, expect.anything());
+    if (identifier) expect(draw).not.toHaveBeenCalledWith('Booking BOOKING-1', expect.anything());
+  });
   it('prints complete redemption instructions within the page and keeps an unambiguous service date', async () => {
     const draw = jest.spyOn(PDFPage.prototype, 'drawText');
     const service = new VoucherGenerationService({} as any, {} as any, {} as any, {} as any, {} as any);
