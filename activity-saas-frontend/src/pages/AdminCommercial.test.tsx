@@ -16,7 +16,8 @@ describe('Admin commercial page permissions', () => {
         scopeType: 'PRODUCT',
         versions: [{ id: 'version-1', versionNumber: 1, status: 'DRAFT', effectiveFrom: '2026-11-02T00:00:00.000Z', priority: 0, config: { model: 'MARKUP_PERCENT', percent: '12.5' }, createdById: 'admin-1' }],
       }] as never;
-      if (path === '/admin/agent-groups') return [] as never;
+      if (path === '/admin/agent-groups' || path === '/admin/commercial/commission-boosts') return [] as never;
+      if (path.startsWith('/admin/commercial/quote-options?')) return { plans: [], channels: [], agents: [], morePlans: false } as never;
       throw new Error(`Unexpected API request: ${path}`);
     });
 
