@@ -23,7 +23,11 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
       document.getElementById('sync-errors')?.scrollIntoView({ block: 'start' });
     }
   }, [health, tab]);
-  const run = async (action: () => Promise<void>) => { try { setBusy(true); setError(''); await action(); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
+  const run = async (action: () => Promise<void>) => {
+    try { setBusy(true); setError(''); await action(); await load(); return true; }
+    catch (e) { setError((e as Error).message); return false; }
+    finally { setBusy(false); }
+  };
   const toggleCapability = (value: string, selected: string[], update: (next: string[]) => void) => update(selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value]);
   const createChannel = () => run(async () => { await api.request('/admin/distribution/channels', { method: 'POST', body: JSON.stringify({ ...channelForm, active: true }) }); setChannelForm({ code: '', name: '', type: 'PARTNER_API', description: '' }); });
   const saveContract = () => run(async () => { const body = { name: contractForm.name, effectiveFrom: new Date(contractForm.effectiveFrom).toISOString(), effectiveTo: contractForm.effectiveTo ? new Date(contractForm.effectiveTo).toISOString() : undefined, capabilities: contractForm.capabilities, allowedCurrencies: contractForm.allowedCurrencies.split(',').map((item) => item.trim()).filter(Boolean), availabilityHorizonDays: Number(contractForm.availabilityHorizonDays) }; if (contractForm.editingId) await api.request(`/admin/distribution/contracts/${contractForm.editingId}`, { method: 'PATCH', body: JSON.stringify({ ...body, expectedLockVersion: contractForm.expectedLockVersion }) }); else await api.request(`/admin/distribution/channels/${contractForm.channelId}/contracts`, { method: 'POST', body: JSON.stringify(body) }); setContractForm((old) => ({ ...old, name: '', editingId: '' })); });
@@ -32,15 +36,25 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
   const createCredential = () => run(async () => { const result = await api.request<any>('/admin/distribution/credentials', { method: 'POST', body: JSON.stringify({ channelId: credentialForm.channelId, name: credentialForm.name, scopes: credentialForm.scopes, expiresAt: credentialForm.expiresAt ? new Date(credentialForm.expiresAt).toISOString() : undefined }) }); setNewKey(result.apiKey); setCredentialForm((old) => ({ ...old, name: '' })); });
   const inspect = () => run(async () => { setReadiness(await api.request<any>('/admin/distribution/readiness', { method: 'POST', body: JSON.stringify({ channelId: readinessForm.channelId, productId: readinessForm.productId, variantId: readinessForm.variantId, ratePlanId: readinessForm.ratePlanId, currency: readinessForm.currency || undefined, units: Number(readinessForm.units) }) })); });
   const refreshEvents = () => run(async () => { const query = new URLSearchParams(Object.entries(eventFilter).filter(([, value]) => value)); setEvents(await api.request<any[]>(`/admin/distribution/events?${query.toString()}`)); });
-  const project = () => run(async () => {
+  const project = (sourceEventId?: string) => run(async () => {
     setFeedback('');
     try {
-      const result = await api.request<{ inspected: number; projected: number; busy?: boolean }>('/admin/distribution/projector/run', { method: 'POST', body: '{}' });
-      setFeedback(result.busy ? 'Another feed update is running.' : `Checked ${result.inspected} events and published ${result.projected} channel updates.`);
+      const path = sourceEventId ? '/admin/distribution/feed-errors/' + encodeURIComponent(sourceEventId) + '/retry' : '/admin/distribution/projector/run';
+      const result = await api.request<{ inspected: number; projected: number; busy?: boolean; alreadyResolved?: boolean }>(path, { method: 'POST', body: '{}' });
+      setFeedback(result.busy ? 'Another feed update is running.' : result.alreadyResolved ? 'The selected error has cleared.'
+        : sourceEventId ? `Retried the selected event and published ${result.projected} channel updates.`
+        : `Checked ${result.inspected} events and published ${result.projected} channel updates.`);
     } catch (e) {
       setHealth(await api.request<ChannelHealth>('/admin/distribution/health'));
       throw e;
     }
+  });
+  const askVendor = (sourceEventId: string, message: string) => run(async () => {
+    setFeedback('');
+    const result = await api.request<{ code: string }>('/admin/distribution/feed-errors/' + encodeURIComponent(sourceEventId) + '/ask-vendor', {
+      method: 'POST', body: JSON.stringify({ message }),
+    });
+    setFeedback('Vendor request ' + result.code + ' is in their Voya Support inbox.');
   });
   const newPartner = () => {
     setChannelForm({ code: '', name: '', type: 'PARTNER_API', description: '' });
@@ -50,7 +64,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
   if (error && !overview) return <ErrorBox error={error} />; if (!overview) return <Loading text="Loading distribution control tower..." />;
   const products = workspace.products || []; const variants = workspace.variants || []; const rates = workspace.rates || [];
   return <><div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Where products are sold, their health, and partner API access.</p></div></div>{error && <ErrorBox error={error} />}<div className="actions">{tabs.filter(item => managing || !['Event Feed','Readiness Inspector'].includes(item)).map((item) => <button key={item} className={tab === item ? 'btn primary' : 'btn'} onClick={() => setTab(item)}>{item}</button>)}</div>
-    {tab === 'Overview' && health && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy} feedback={feedback} onProject={project} onPartner={newPartner} />}
+    {tab === 'Overview' && health && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy} feedback={feedback} onProject={project} onPartner={newPartner} onAskVendor={askVendor} />}
     {tab === 'Overview' && <details><summary>Mapping totals</summary><p>{overview.activeChannels} active channels · {overview.activeContracts} active contracts · {overview.mappedProducts} product mappings · {overview.mappedVariants} option mappings · {overview.mappedRatePlans} rate-plan mappings</p></details>}
     {tab !== 'Overview' && <fieldset className="distribution-controls" disabled={!managing}>
     {tab === 'Channels' && <><Panel title="Create controlled channel"><div className="form-grid four"><Field label="Code"><input aria-label="Channel code" value={channelForm.code} placeholder="PARTNER_API_DEMO" onChange={(e) => setChannelForm({ ...channelForm, code: e.target.value.toUpperCase() })} /></Field><Field label="Name"><input value={channelForm.name} onChange={(e) => setChannelForm({ ...channelForm, name: e.target.value })} /></Field><Field label="Type"><select value={channelForm.type} onChange={(e) => setChannelForm({ ...channelForm, type: e.target.value })}>{['INTERNAL_MARKETPLACE', 'DIRECT', 'OTA', 'PARTNER_API'].map((item) => <option key={item}>{item}</option>)}</select></Field><Field label="Description"><input value={channelForm.description} onChange={(e) => setChannelForm({ ...channelForm, description: e.target.value })} /></Field><button disabled={busy || !channelForm.code || !channelForm.name} onClick={() => void createChannel()}>Create channel</button></div></Panel><Panel title="Emergency channel controls"><div className="table-wrap"><table><thead><tr><th>Partner ID</th><th>Channel code</th><th>Name</th><th>Type</th><th>Version</th><th>Active</th><th>Mappings</th></tr></thead><tbody>{channels.map((channel) => <tr key={channel.id}><td className="mono">{channel.type === 'PARTNER_API' ? channel.publicCode || '—' : '—'}</td><td className="mono">{channel.code}</td><td>{channel.name}</td><td><Badge value={channel.type} /></td><td>{channel.version}</td><td><button disabled={channel.code === 'VOYA_AGENT' && channel.active} onClick={() => { const active = !channel.active; if (!active && !window.confirm(`Disable live channel ${channel.code}?`)) return; void run(async () => { await api.request(`/admin/distribution/channels/${channel.id}`, { method: 'PATCH', body: JSON.stringify({ active, confirmDisable: !active, expectedVersion: channel.version }) }); }); }}>{channel.active ? 'Disable' : 'Enable'}</button></td><td>{channel._count?.mappings ?? 0}</td></tr>)}</tbody></table></div></Panel></>}
@@ -64,5 +78,5 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
   </>;
 }
 
-function MappingTable({ rows, kind, code, id, onStatus }: { rows: any[]; kind: string; code: string; id: string; onStatus: (row: any, status: string) => Promise<void> }) { return <div className="table-wrap"><table><thead><tr><th>Channel</th><th>Resource</th><th>Canonical code</th><th>External code</th><th>Status</th><th>Version</th><th>Readiness action</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.channel?.code}</td><td>{kind}</td><td>{row[id] || row.product?.productCode || row.variant?.variantCode || row.ratePlan?.ratePlanCode}</td><td className="mono">{row[code]}</td><td><Badge value={row.status} /></td><td>{row.version}</td><td>{row.status !== 'RETIRED' && <><button disabled={row.status === 'ACTIVE'} onClick={() => void onStatus(row, 'ACTIVE')}>Activate</button><button disabled={row.status !== 'ACTIVE'} onClick={() => void onStatus(row, 'DISABLED')}>Disable</button><button onClick={() => void onStatus(row, 'RETIRED')}>Retire</button></>}</td></tr>)}</tbody></table></div>; }
+function MappingTable({ rows, kind, code, id, onStatus }: { rows: any[]; kind: string; code: string; id: string; onStatus: (row: any, status: string) => void }) { return <div className="table-wrap"><table><thead><tr><th>Channel</th><th>Resource</th><th>Canonical code</th><th>External code</th><th>Status</th><th>Version</th><th>Readiness action</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.channel?.code}</td><td>{kind}</td><td>{row[id] || row.product?.productCode || row.variant?.variantCode || row.ratePlan?.ratePlanCode}</td><td className="mono">{row[code]}</td><td><Badge value={row.status} /></td><td>{row.version}</td><td>{row.status !== 'RETIRED' && <><button disabled={row.status === 'ACTIVE'} onClick={() => void onStatus(row, 'ACTIVE')}>Activate</button><button disabled={row.status !== 'ACTIVE'} onClick={() => void onStatus(row, 'DISABLED')}>Disable</button><button onClick={() => void onStatus(row, 'RETIRED')}>Retire</button></>}</td></tr>)}</tbody></table></div>; }
 function CredentialTable({ rows, channels, onRevoke }: { rows: any[]; channels: any[]; onRevoke: (id: string) => void }) { return <div className="table-wrap"><table><thead><tr><th>Channel</th><th>Name</th><th>Prefix</th><th>Scopes</th><th>Expiry</th><th>Status</th><th /></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{channels.find((channel) => channel.id === row.channelId)?.code}</td><td>{row.name}</td><td className="mono">{row.keyPrefix}</td><td>{row.scopes.join(', ')}</td><td>{row.expiresAt ? new Date(row.expiresAt).toLocaleString() : 'Never'}</td><td><Badge value={row.status} /></td><td>{row.status === 'ACTIVE' && <button onClick={() => onRevoke(row.id)}>Revoke</button>}</td></tr>)}</tbody></table></div>; }
