@@ -189,11 +189,11 @@ export default function AdminStatementReconciliation() {
           <td>{amounts(row.statement, row.statementCount)}</td>
           <td>{amounts(row.voya, row.voyaCount)}{row.bookingDifference && <small> · Booking {amounts([row.bookingDifference])}</small>}</td>
         </tr>)}</tbody></table></div>
-      <div className="row-actions"><small>{offset + 1}–{offset + current.differences.length} of {current.differenceCount}</small>
+      {current.differenceCount > pageSize && <div className="row-actions"><small>{offset + 1}–{offset + current.differences.length} of {current.differenceCount}</small>
         <button className="btn small" type="button" disabled={busy || offset === 0}
           onClick={() => void openDetails(current.id, offset - pageSize)}>Previous</button>
         <button className="btn small" type="button" disabled={busy || offset + pageSize >= current.differenceCount}
-          onClick={() => void openDetails(current.id, offset + pageSize)}>Next</button></div>
+          onClick={() => void openDetails(current.id, offset + pageSize)}>Next</button></div>}
     </section>}
   </Panel>;
 }
