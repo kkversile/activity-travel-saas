@@ -17,6 +17,7 @@ export const AdminReview = lazy(() => import('./pages/AdminReview'));
 export const AdminCommercial = lazy(() => import('./pages/AdminCommercial'));
 export const AdminEligibility = lazy(() => import('./pages/AdminEligibility'));
 export const AdminBookings = lazy(() => import('./pages/AdminBookings'));
+export const AdminSupport = lazy(() => import('./pages/AdminSupport'));
 export const AdminRefunds = lazy(() => import('./pages/AdminRefunds'));
 export const FulfilmentCentre = lazy(() => import('./pages/FulfilmentCentre'));
 export const AdminFulfilment = lazy(() => import('./pages/AdminFulfilment'));

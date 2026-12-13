@@ -50,7 +50,7 @@ function refundReviewPath(booking: AdminBooking) {
   return tab ? import.meta.env.BASE_URL + 'admin/refunds?' + new URLSearchParams({ bookingId: booking.id, tab }) : null;
 }
 
-export default function AdminBookings({ canOperate = true, canOpenRefunds = true }: { canOperate?: boolean; canOpenRefunds?: boolean }) {
+export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false }: { canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
   const [view, setView] = useState<BookingView>('ATTENTION');
   const [vendor, setVendor] = useState('');
@@ -210,6 +210,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   }
 
+  useEffect(() => {
+    const linkedId = new URLSearchParams(window.location.search).get('bookingId');
+    if (linkedId) void openBooking(linkedId);
+  }, []);
+
   async function refreshAfterReschedule(id: string) {
     try {
       const detail = await api.request<AdminBooking>(`/admin/bookings/${id}`);
@@ -276,6 +281,9 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
       <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="btn small" disabled={cancelBusy} onClick={closeBooking}>Close</button></div>
+      {canOpenSupport && selected.attentionReasons?.includes('Open booking support ticket') && <div className="status-actions">
+        <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>
+      </div>}
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
       <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}><b>{event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' ')}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}</section>
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&

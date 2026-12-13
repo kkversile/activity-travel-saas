@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
 
@@ -44,6 +44,8 @@ export default function ManageBooking() {
   const [weatherRefund, setWeatherRefund] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [issue, setIssue] = useState({ subject: '', body: '' });
+  const [receipt, setReceipt] = useState<{ code: string; alreadyOpen: boolean }>();
   useEffect(() => {
     document.title = 'Manage booking | Voya';
     const supplied = fragment.current;
@@ -111,6 +113,14 @@ export default function ManageBooking() {
     setDepartures(undefined); setReplacement(''); setWeatherRefund(false);
   }
 
+  function reportIssue(event: FormEvent) {
+    event.preventDefault();
+    void action(async key => {
+      setReceipt(await (await response(key, '/support', issue)).json());
+      setIssue({ subject: '', body: '' });
+    });
+  }
+
   return <main className="storefront manage-booking">
     <div className="manage-booking-shell">
       <header className="manage-booking-header"><p className="manage-booking-brand">voya</p><h1>Manage booking</h1></header>
@@ -163,6 +173,15 @@ export default function ManageBooking() {
             {booking.status === 'CONFIRMED' && !cancellation && <button type="button" className="secondary" disabled={busy} onClick={() => void action(reviewCancellation)}>Review cancellation</button>}
             <button type="button" className="secondary" disabled={busy} onClick={() => void action(refresh)}>Refresh status</button>
           </div>
+          <details className="storefront-order">
+            <summary>Report a booking issue</summary>
+            {receipt ? <p role="status">{receipt.alreadyOpen ? 'An open dispute already exists for this booking.' : 'Your issue was sent to Voya Support.'} Reference {receipt.code}.</p> :
+              <form className="storefront-form" onSubmit={reportIssue}>
+                <label>Subject<input required minLength={3} maxLength={120} value={issue.subject} onChange={event => setIssue({ ...issue, subject: event.target.value })} /></label>
+                <label>What happened?<textarea required minLength={3} maxLength={4000} rows={3} value={issue.body} onChange={event => setIssue({ ...issue, body: event.target.value })} /></label>
+                <button disabled={busy}>Send to support</button>
+              </form>}
+          </details>
         </div>}
     </div>
   </main>;
