@@ -17,9 +17,10 @@ export function fulfilmentErrors(value: FulfilmentForm) {
 export default function FulfilmentSection({ value, locked, onChange, onSave, validate, validationRequest }: { validate?: boolean; validationRequest?: number; value: FulfilmentForm; locked: boolean; onChange: (next: FulfilmentForm) => void; onSave: () => Promise<boolean> }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    if (locked) return;
     if (value.mode === 'PNR_ONLY' && value.requiredEvidenceKinds.join() !== 'PNR_REFERENCE') onChange({ ...value, requiredEvidenceKinds: ['PNR_REFERENCE'], evidenceMatchMode: 'ALL' });
     if (value.mode === 'AUTO' && value.requiredEvidenceKinds.length) onChange({ ...value, requiredEvidenceKinds: [], evidenceMatchMode: 'ALL' });
-  }, [value.mode]);
+  }, [value.mode, locked]);
   const section = useRef<HTMLElement>(null);
   const errors = validate ? fulfilmentErrors(value) : {};
   const validation = useInlineValidation(errors, section);

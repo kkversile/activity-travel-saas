@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type SetStateAction } fro
 import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, FieldFeedback, Loading } from '../Ui';
 import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
-import type { WizardStepProps } from './types';
+import type { VendorAgreement, WizardStepProps } from './types';
 import { sellingAnniversary, vendorConfirmationMinutes, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
 import { emptyVariantForm, toVariantForm, type VariantForm } from './types';
@@ -16,6 +16,7 @@ type VisitorPrices = { travellerType: string; indian: string; foreign: string; s
 type Version = {
   status: string; versionNumber: number; effectiveFrom: string; effectiveTo?: string;
   bookingMode: string; confirmationSlaMinutes?: number; pricingUnit: string; supplierBaseAmount?: string;
+  supplierModel?: VendorAgreement['model']; supplierCommissionPercent?: string | number | null;
   travellerPrices: Prices[];
   minPax?: number; maxPax?: number;
   sourcePayload?: {
@@ -32,6 +33,16 @@ type Schedule = {
 };
 export type Offer = { id: string; editable: boolean; versions?: Version[]; schedules?: Schedule[] };
 export type PriceOptions = { options: Array<{ variantId: string; name: string; ratePlans: Offer[] }> };
+function currentVersion(offer?: Offer) {
+  return offer?.versions?.find(item => item.status === 'DRAFT') ?? offer?.versions?.find(item => item.status === 'ACTIVE');
+}
+
+function savedAgreement(offer?: Offer): VendorAgreement | null {
+  const version = currentVersion(offer);
+  if (!version?.supplierModel) return null;
+  return { model: version.supplierModel, commissionPercent: version.supplierCommissionPercent == null ? null : Number(version.supplierCommissionPercent) };
+}
+
 export const activityDate = (date = new Date()) => new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(date);
@@ -74,7 +85,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
   const { variant, code } = row;
   const revisionId = (variant as ProductVariant & { revisionId?: string } | undefined)?.revisionId;
   const setupLocked = locked || snapshot.revision?.status !== 'DRAFT' || !!(revisionId && revisionId !== snapshot.revision.id);
-  const version = offer?.versions?.find(item => item.status === 'DRAFT') ?? offer?.versions?.find(item => item.status === 'ACTIVE');
+  const version = currentVersion(offer);
   const schedule = offer?.schedules?.[0];
   const today = activityDate();
   const ticketOnly = snapshot.revision?.subType === 'ATTRACTION';
@@ -499,7 +510,7 @@ function nextCode(used: Set<string>, variantCount = 0) {
 export default function VendorRatePlanV2(props: WizardStepProps & { focusVariantId?: string }) {
   const { snapshot, agreement, locked, onError, onPricingBusyChange, onSaveDraft, onPricingSaved, onPricingDirty, onRegisterPricingSave } = props;
   const productId = snapshot.product?.id;
-  const draft = snapshot.revision?.status === 'DRAFT';
+  const draft = !props.viewOnly && snapshot.revision?.status === 'DRAFT';
   const [offers, setOffers] = useState<PriceOptions['options']>();
   const [loadError, setLoadError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -610,14 +621,16 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
   if (loadError) return <div role="alert">{loadError} <button type="button" className="btn" onClick={() => setRetry(retry + 1)}>Retry</button></div>;
   if (!offers) return <Loading text="Loading rates and schedules…" />;
   return <div className="experience-step-stack plan-list">
-    {agreement ? <div className="plan-agreement">
+    {props.viewOnly && !rows.length && <p>No active rate plans for this revision.</p>}
+    {!props.viewOnly && (agreement ? <div className="plan-agreement">
       <strong>Your agreement · {agreement.model === 'NET_RATE' ? 'Net rate' : 'Commission ' + agreement.commissionPercent + '%'}</strong>
       <span>{agreement.model === 'NET_RATE' ? 'Enter what you receive and your public price (MRP).' : 'Enter what guests pay. You can offer higher commission for each rate plan.'} Prices include GST.</span>
-    </div> : <p role="status">A vendor agreement is required to save rates.</p>}
+    </div> : <p role="status">A vendor agreement is required to save rates.</p>)}
     {rows.map((row, index) => {
-      const offer = offers.find(option => option.variantId === row.variant?.id)?.ratePlans.find(plan => plan.editable);
+      const plans = offers.find(option => option.variantId === row.variant?.id)?.ratePlans;
+      const offer = plans?.find(plan => plan.editable) ?? (props.viewOnly ? plans?.find(currentVersion) : undefined);
       return <RatePlanForm key={[row.variant?.id || row.code, row.variant?.version, offer?.versions?.[0]?.versionNumber, offer?.schedules?.[0]?.version].join(':')}
-        {...props} locked={disabled} row={row} offer={offer} position={index + 1} different={different} visitorChanged={visitorChoice !== undefined}
+        {...props} agreement={props.viewOnly ? savedAgreement(offer) : agreement} locked={disabled} row={row} offer={offer} position={index + 1} different={different} visitorChanged={visitorChoice !== undefined}
         register={handle => { if (handle) handles.current.set(row.variant?.id || row.code, handle); else handles.current.delete(row.variant?.id || row.code); }}
         remove={rows.length > 1 ? () => remove(row) : undefined} />;
     })}

@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('Admin product view parity', () => {
   it('opens the same shared product wizard in read-only mode on the selected revision', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/vendors') return [] as never;
+      if (path === '/admin/products/filter-options') return { cities: [], categories: [] } as never;
       if (path.startsWith('/admin/products?')) return {
         items: [{
           id: 'product-1', productCode: 'TA-GA-0318', publicCode: 'PR-0000318',
@@ -45,7 +45,7 @@ describe('Admin product view parity', () => {
 
   it('does not open a rejected historical revision over a live published revision', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
-      if (path === '/admin/vendors') return [] as never;
+      if (path === '/admin/products/filter-options') return { cities: [], categories: [] } as never;
       if (path.startsWith('/admin/products?')) return {
         items: [{
           id: 'product-2', productCode: 'TA-GA-0322', productStatus: 'LIVE',

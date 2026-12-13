@@ -323,7 +323,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
           <span>• Changed date{ticketNames.length > 0 && ' · Price shown for ' + ticketNames.join(' / ')}</span>
         </div>
       </div>
-      {!dates.length && !selling && <p className="calendar-hint">Select dates, weekends or all open days to change prices, capacity or availability.</p>}
+      {!dates.length && !selling && !locked && <p className="calendar-hint">Select dates, weekends or all open days to change prices, capacity or availability.</p>}
     </>}
     </section>
     <div className={standalone ? 'experience-step-card partner-calendar-side' : 'calendar-details'}>
@@ -438,7 +438,7 @@ export default function VendorCalendarV2(props: CalendarProps) {
     .map(plan => ({ ...plan, name: option.name, variantId: option.variantId }))) || [];
   const plan = plans.find(item => item.id === offerId) || plans[0];
   const schedule = plan?.schedules?.[0];
-  if (!productId || !plan || !schedule) return <div className="experience-step-card">{standalone ? 'This product has no scheduled rate plans.' : <>
+  if (!productId || !plan || !schedule) return <div className="experience-step-card">{standalone || props.locked ? 'This product has no scheduled rate plans.' : <>
     Save a rate plan and its schedule to edit individual dates. You can also skip this step.
     {onEditPlan && <button type="button" className="link-button" onClick={() => onEditPlan()}>Change in rate plan</button>}
   </>}</div>;

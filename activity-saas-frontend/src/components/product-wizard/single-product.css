@@ -25,6 +25,8 @@
 }
 .voya-experience-ux .review-submit-hint ul { margin: .25rem 0 0; padding-inline-start: 1.25rem; }
 
+.vendor-editor-v2 .refund-policy-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
+
 /* Each vendor rate plan is one card, with the same width as Details. */
 .vendor-editor-v2 .plan-list, .vendor-editor-v2 .plan-card,
 .vendor-editor-v2 .plan-section, .vendor-editor-v2 .plan-inset {
