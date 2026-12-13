@@ -7,19 +7,9 @@ import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
 import { money } from './admin-agent-data';
 
-const additionalTypes = [
-  ['VENDOR_COMMERCIAL', 'Vendor commercial changes'], ['PRICING_RULE', 'Pricing rules'],
-  ['PLATFORM_COUPON', 'Platform coupons'], ['PRODUCT_MATCH', 'Product matches'],
-] as const;
+import { additionalTypes, queueLabels } from './admin-work-queue-labels';
+
 type RoutedApproval = typeof additionalTypes[number][0];
-const queueLabels: Record<string, string> = {
-  VENDOR: 'Vendor', PRODUCT: 'Product QC', AGENT: 'Agent application',
-  AGENT_COMMERCIAL: 'Agent commercial terms', CREDIT_LIMIT: 'Credit limit', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
-  REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
-  COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',
-  FINANCE_STATEMENT_DIFFERENCE: 'Finance reconciliation',
-  ...Object.fromEntries(additionalTypes),
-};
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
 type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | RoutedApproval; details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string; assigneeId?: string; assigneeName?: string; ageMinutes?: number; slaHours?: number; sla?: string };
 

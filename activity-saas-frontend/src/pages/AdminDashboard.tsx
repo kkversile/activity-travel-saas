@@ -1,35 +1,71 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { queueLabels } from './admin-work-queue-labels';
 
-type Summary = { vendors: number; pendingVendors: number; products?: number; reviewActivities: number; bookings: number; pendingBookings: number; gmv30d?: number; netRevenue30d?: number; periodLabel?: string; periodBookings?: number; dailyGmv?: Array<{ date: string; value: number }>; channelMix?: Array<{ channel: string; count: number; value?: number }>; topVendors?: Array<{ name: string; category: string; bookings: number; value: number; netRevenue: number; margin: number | null; rating: number | null }>; approvals?: { total: number; vendors: number; products: number; agents: number; refunds: number; payouts: number }; alerts?: string[] };
-type LookupPage = 'vendors' | 'agents' | 'products' | 'matching' | 'bookings' | 'settlements' | 'commercial' | 'promotions' | 'approvals' | 'audit' | 'users' | 'distribution';
-export default function AdminDashboard({ onNavigate }: { onNavigate: (page: LookupPage | 'review', options?: { q?: string }) => void }) {
+type Destination = 'vendors' | 'agents' | 'products' | 'bookings' | 'approvals' | 'distribution';
+type Navigation = { q?: string; queueType?: string; section?: 'sync-errors' };
+type Market = {
+  currency: string; gmv: number; bookings: number; cancelled: number; disputes?: number;
+  netRevenue?: number | null; revenueRecorded?: number; changePercent: number | null;
+  dailyGmv: { date: string; value: number }[];
+  channels: { channel: string; count: number; value: number }[];
+  vendors: { id: string; name: string; city?: string | null; value: number; bookings: number; rating?: number | null; acceptance?: number | null; decisions?: number }[];
+};
+type Queue = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
+type Health = { liveProducts?: number; revisedThisPeriod?: number; verifiedVendors?: number; vendorOnboarding?: number;
+  activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null };
+type Alert = { count: number; singular: string; plural: string; page: Destination; q?: string; section?: 'sync-errors' };
+type Summary = { periodLabel: string; market?: Market[]; queue: Queue; health: Health; alerts?: Alert[] };
+
+const labels: Record<string, string> = {
+  SUPPLY: 'Supply', QC: 'QC / Content', OPERATIONS: 'Ops & Support', FINANCE: 'Finance', REVENUE: 'Revenue', AGENT_MANAGER: 'Agent manager',
+};
+const channelNames: Record<string, string> = {
+  VOYA_AGENT: 'Agent portal', VENDOR_WEBSITE: 'Vendor website', VOYA_WEBSITE: 'Voya website', MMT: 'MakeMyTrip (API)',
+  MAKE_MY_TRIP: 'MakeMyTrip (API)', MAKEMYTRIP: 'MakeMyTrip (API)',
+};
+const channelName = (code: string) => channelNames[code] || code.replaceAll('_', ' ');
+const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
+
+export default function AdminDashboard({ role, canNavigate, onNavigate, onQueueLoaded }: {
+  role: string; canNavigate: (page: Destination) => boolean;
+  onNavigate: (page: Destination, options?: Navigation) => void; onQueueLoaded: (count: number) => void;
+}) {
   const [data, setData] = useState<Summary | null>(null);
   const [period, setPeriod] = useState<'30d' | 'month' | 'fy'>('30d');
+  const [currency, setCurrency] = useState('INR');
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
     setData(null);
     setError('');
     api.request<Summary>(`/admin/dashboard?period=${period}`).then(result => {
-      if (active) setData(result);
+      if (!active) return;
+      setData(result);
+      onQueueLoaded(result.queue?.total ?? 0);
     }).catch((e: Error) => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [period]);
-  if (error && !data) return <div className="alert error">{error}</div>; if (!data) return <div className="loading">Loading admin dashboard…</div>;
-  const periodLabel = data.periodLabel || (period === '30d' ? 'last 30 days' : period === 'month' ? 'this month' : 'FY to date');
-  const money = (value: number) => '₹' + value.toLocaleString('en-IN', { maximumFractionDigits: 2 });
-  const trend = data.dailyGmv || [];
+  }, [period, onQueueLoaded]);
+  if (error && !data) return <div className="alert error">{error}</div>;
+  if (!data) return <div className="loading">Loading admin dashboard…</div>;
+
+  const market = data.market?.find(row => row.currency === currency) ?? data.market?.[0];
+  const money = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: market?.currency || 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0 }).format(value);
+  const trend = market?.dailyGmv ?? [];
   const peak = Math.max(1, ...trend.map(day => day.value));
-  const counts = data.approvals;
-  const queue = [
-    ['Vendors', counts?.vendors], ['Products', counts?.products], ['Travel agents', counts?.agents],
-    ['Refunds', counts?.refunds], ['Payouts', counts?.payouts],
-  ] as const;
+  const overview = data.health ?? {};
+  const queue = data.queue;
+  const queueTypes = queue?.types ?? [];
+  const periodLabel = data.periodLabel || 'last 30 days';
+  const alerts = (data.alerts ?? []).filter(alert => canNavigate(alert.page));
+  const showHealth = overview.liveProducts != null || overview.verifiedVendors != null || overview.activeAgents != null || overview.averageQcHours != null;
   return <section className="admin-overview">
     <div className="admin-hero">
-      <div><h2>Marketplace overview</h2><p className="muted">{periodLabel} · all channels</p></div>
+      <div><h2>Marketplace overview</h2><p className="muted">{periodLabel} · all channels · viewing as {labels[role] || role}</p></div>
       <div className="admin-dashboard-tools">
+        {Boolean(data.market && data.market.length > 1) && <select aria-label="Currency" value={market?.currency} onChange={event => setCurrency(event.target.value)}>
+          {data.market?.map(row => <option key={row.currency}>{row.currency}</option>)}
+        </select>}
         <select aria-label="Period" value={period} onChange={event => setPeriod(event.target.value as typeof period)}>
           <option value="30d">Last 30 days</option><option value="month">This month</option><option value="fy">FY to date</option>
         </select>
@@ -37,41 +73,74 @@ export default function AdminDashboard({ onNavigate }: { onNavigate: (page: Look
       </div>
     </div>
     <div className="kpi-row">
-      <div className="kpi-card"><span>GMV</span><strong>{money(data.gmv30d ?? 0)}</strong><small>{periodLabel}</small></div>
-      <div className="kpi-card"><span>Net revenue</span><strong>{money(data.netRevenue30d ?? 0)}</strong><small>Take rate {data.gmv30d && data.netRevenue30d != null ? (100 * data.netRevenue30d / data.gmv30d).toFixed(1) + '%' : '—'}</small></div>
-      <div className="kpi-card"><span>Bookings</span><strong>{data.periodBookings ?? data.channelMix?.reduce((sum, ch) => sum + ch.count, 0) ?? '—'}</strong><small>{periodLabel}</small></div>
-      <div className="kpi-card queue-total"><span>Work queue</span><strong>{counts?.total ?? '—'}</strong><small>Approvals waiting</small></div>
+      {market && <>
+        <div className="kpi-card"><span>GMV</span><strong>{money(market.gmv)}</strong><small>{market.changePercent == null ? periodLabel : `${market.changePercent >= 0 ? '+' : ''}${percent(market.changePercent)} vs previous 30 days`}</small></div>
+        {market.revenueRecorded != null && <div className="kpi-card"><span>Net revenue</span><strong>{market.netRevenue == null ? '—' : money(market.netRevenue)}</strong>
+          <small>{market.revenueRecorded === market.bookings && market.gmv && market.netRevenue != null
+            ? 'Take rate ' + percent(100 * market.netRevenue / market.gmv) : `${market.revenueRecorded} of ${market.bookings} bookings have recorded revenue`}</small></div>}
+        <div className="kpi-card"><span>Bookings</span><strong>{market.bookings.toLocaleString('en-IN')}</strong>
+          <small>{market.bookings > 0 ? 'Cancellation ' + percent(100 * market.cancelled / market.bookings) : periodLabel}
+            {market.disputes != null ? ' · ' + market.disputes + ' open disputes' : ''}</small></div>
+      </>}
+      {!market && overview.liveProducts != null && <div className="kpi-card"><span>Live products</span><strong>{overview.liveProducts}</strong><small>{overview.revisedThisPeriod} current revisions reviewed in this period</small></div>}
+      <div className="kpi-card queue-total"><span>Work queue</span><strong>{queue?.total ?? '—'}</strong><small>{queue?.overdue ?? 0} past SLA</small></div>
     </div>
     <div className="overview-columns">
-      <div className="overview-stack">
+      {market && <div className="overview-stack">
         <section className="overview-card"><h3>GMV per day</h3>
-          {trend.length && trend.some(day => day.value !== 0) ? <>
+          {trend.some(day => day.value !== 0) ? <>
             <div className="overview-bars" role="img" aria-label={'Daily gross merchandise value, ' + periodLabel}>
               {trend.map(day => <span key={day.date} title={day.date + ' · ' + money(day.value)} style={{ height: (100 * day.value / peak) + '%' }} />)}
             </div>
             <div className="overview-range"><small>{trend[0].date}</small><small>{trend[trend.length - 1].date}</small></div>
             <details><summary>Daily amounts</summary><dl>{trend.map(day => <div key={day.date}><dt>{day.date}</dt><dd>{money(day.value)}</dd></div>)}</dl></details>
-          </> : <p className="muted">{trend.length ? 'No GMV recorded in this period.' : 'Daily totals unavailable.'}</p>}
+          </> : <p className="muted">No GMV recorded in this period.</p>}
         </section>
         <section className="overview-card"><h3>By channel</h3>
-          {data.channelMix?.length ? data.channelMix.map(ch => <div className="channel-value" key={ch.channel}>
-            <b>{ch.channel.replaceAll('_', ' ')}</b>
-            <progress aria-label={ch.channel + ' share of GMV'} value={ch.value ?? 0} max={Math.max(1, data.gmv30d ?? 0)} />
-            <span>{ch.value != null ? money(ch.value) : ch.count + ' bookings'}</span>
+          {market.channels.length ? market.channels.map(ch => <div className="channel-value" key={ch.channel}>
+            <b>{channelName(ch.channel)}</b>
+            <progress aria-label={channelName(ch.channel) + ' share of GMV'} value={ch.value} max={Math.max(1, market.gmv)} />
+            <span>{money(ch.value)}</span>
           </div>) : <p className="muted">No bookings recorded for this period.</p>}
         </section>
         <section className="overview-card"><h3>Top vendors</h3><div className="table-wrap"><table>
-          <thead><tr><th>Vendor</th><th>GMV</th><th>Bookings</th><th>Net revenue</th><th>Margin</th><th>Rating</th></tr></thead>
-          <tbody>{data.topVendors?.map(v => <tr key={v.name}><td>{v.name}<small>{v.category}</small></td><td>{money(v.value)}</td><td>{v.bookings}</td><td>{money(v.netRevenue)}</td><td>{v.margin == null ? '—' : v.margin.toFixed(1) + '%'}</td><td>{v.rating == null ? '—' : v.rating.toFixed(1)}</td></tr>)}</tbody>
-        </table></div>{!data.topVendors?.length && <p className="muted">No vendor bookings in this period.</p>}</section>
-      </div>
+          <thead><tr><th>Vendor</th><th>GMV</th><th>Bookings</th><th>Acceptance · 90 d</th><th>Rating</th></tr></thead>
+          <tbody>{market.vendors.map(v => <tr key={v.id}><td>{canNavigate('vendors')
+            ? <button className="link-button" onClick={() => onNavigate('vendors', { q: v.name })}>{v.name}</button> : v.name}
+            {v.city && <small>{v.city}</small>}</td><td>{money(v.value)}</td><td>{v.bookings}</td>
+            <td>{v.acceptance == null ? '—' : <span title={v.decisions + ' recorded decisions'}>{percent(v.acceptance)}</span>}</td>
+            <td>{v.rating == null ? '—' : v.rating.toFixed(1)}</td></tr>)}</tbody>
+        </table></div>{!market.vendors.length && <p className="muted">No vendor bookings in this period.</p>}</section>
+      </div>}
       <div className="overview-stack">
-        <section className="overview-card"><h3>Work queue</h3><dl>{queue.map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count ?? '—'}</dd></div>)}</dl><button className="btn small" onClick={() => onNavigate('review')}>Open product review queue</button></section>
-        <section className="overview-card"><h3>Alerts</h3>{data.alerts?.length ? <ul>{data.alerts.map(alert => <li key={alert}>{alert}</li>)}</ul> : <p className="muted">No active operational alerts.</p>}</section>
-        <section className="overview-card"><h3>Supply health</h3><dl>
-          <div><dt>Vendor accounts</dt><dd>{data.vendors}</dd></div><div><dt>Products</dt><dd>{data.products ?? '—'}</dd></div>
-          <div><dt>Pending vendor verification</dt><dd>{data.pendingVendors}</dd></div>
-        </dl><button className="btn small" onClick={() => onNavigate('vendors')}>Review vendor onboarding</button></section>
+        <section className="overview-card"><h3>Work queue</h3>
+          {queueTypes.length ? <dl>{queueTypes.map(group => <div key={group.type}>
+            <dt><button className="link-button" onClick={() => onNavigate('approvals', { queueType: group.type })}>{queueLabels[group.type] || group.type.replaceAll('_', ' ')}</button></dt>
+            <dd>{group.count}{group.overdue > 0 && <small className="queue-sla overdue">{group.overdue} overdue</small>}</dd>
+          </div>)}</dl> : <p className="muted">No work items waiting.</p>}
+        </section>
+        <section className="overview-card"><h3>Alerts</h3>
+          {alerts.map(alert => <div className="overview-alert" key={alert.page + (alert.q || '')}>
+            <span>{alert.count} {alert.count === 1 ? alert.singular : alert.plural}</span>
+            <button className="btn small" onClick={() => onNavigate(alert.page, { q: alert.q, section: alert.section })}>Open</button>
+          </div>)}
+          {queueTypes.filter(group => group.overdue > 0 && group.type === 'PRODUCT').map(group => <div className="overview-alert" key={group.type}>
+            <span>{group.overdue} {group.overdue === 1 ? 'product review is' : 'product reviews are'} past SLA</span>
+            <button className="btn small" onClick={() => onNavigate('approvals', { queueType: group.type })}>Open</button>
+          </div>)}
+          {queueTypes.filter(group => group.type === 'PAYOUT').map(group => <div className="overview-alert" key={group.type}>
+            <span>{group.count} {group.count === 1 ? 'payout is' : 'payouts are'} waiting for release review</span>
+            <button className="btn small" onClick={() => onNavigate('approvals', { queueType: group.type })}>Open</button>
+          </div>)}
+          {!alerts.length && !queueTypes.some(group => group.type === 'PAYOUT' || group.type === 'PRODUCT' && group.overdue > 0) &&
+            <p className="muted">No active operational alerts.</p>}
+        </section>
+        {showHealth && <section className="overview-card"><h3>Supply health</h3><dl>
+          {overview.liveProducts != null && <div><dt>Live products</dt><dd>{overview.liveProducts}</dd></div>}
+          {overview.verifiedVendors != null && <div><dt>Verified vendors</dt><dd>{overview.verifiedVendors} · {overview.vendorOnboarding} pending</dd></div>}
+          {overview.activeAgents != null && <div><dt>Active agents</dt><dd>{overview.activeAgents} · {overview.pendingApplications} applications</dd></div>}
+          {overview.averageQcHours != null && <div><dt>Average QC time</dt><dd>{Math.round(overview.averageQcHours)} h</dd></div>}
+        </dl></section>}
       </div>
     </div>
   </section>;

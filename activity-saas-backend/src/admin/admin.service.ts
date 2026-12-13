@@ -24,6 +24,7 @@ import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
 import type { CreatePlatformCouponDto } from './governance.dto';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
+import { readAdminDashboard } from './admin-dashboard';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -821,58 +822,8 @@ export class AdminService {
     };
   }
 
-  async dashboard(period = '30d') {
-    const now = new Date();
-    const since = period === 'month' ? new Date(now.getFullYear(), now.getMonth(), 1) : period === 'fy' ? new Date(now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1, 3, 1) : new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    const periodLabel = period === 'month' ? 'this month' : period === 'fy' ? 'FY to date' : 'last 30 days';
-    const [vendors, pendingVendors, products, reviewProducts, bookings, pendingBookings, recentBookings, pendingAgents, pendingRefunds, readyPayouts] = await Promise.all([
-      this.prisma.tenant.count({ where: { kind: TenantKind.VENDOR } }),
-      this.prisma.vendorProfile.count({ where: { verificationStatus: VendorVerificationStatus.PENDING } }),
-      this.prisma.product.count({ where: { tenant: { kind: TenantKind.VENDOR }, deletedAt: null } }),
-      this.prisma.productRevision.count({ where: { product: { tenant: { kind: TenantKind.VENDOR }, deletedAt: null }, status: ProductRevisionStatus.UNDER_REVIEW } }),
-      this.prisma.booking.count({ where: { vendorTenant: { kind: TenantKind.VENDOR } } }),
-      this.prisma.booking.count({ where: { vendorTenant: { kind: TenantKind.VENDOR }, status: BookingStatus.PENDING } }),
-      this.prisma.booking.findMany({ where: { vendorTenant: { kind: TenantKind.VENDOR }, createdAt: { gte: since } }, select: { createdAt: true, amount: true, channel: true, economicsSnapshot: { select: { voyaRevenue: true } }, product: { select: { currentRevision: { select: { type: true, starRating: true } } } }, vendorTenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true } } } } } }),
-      this.prisma.agentProfile.count({ where: { verificationStatus: AgentVerificationStatus.PENDING } }),
-      this.prisma.refund.count({ where: { status: RefundStatus.PENDING } }),
-      this.prisma.payout.count({ where: { status: PayoutStatus.READY_TO_RELEASE } }),
-    ]);
-    const gmv30d = recentBookings.reduce((total, booking) => total + Number(booking.amount), 0);
-    const netRevenue30d = recentBookings.reduce((total, booking) => total + Number(booking.economicsSnapshot?.voyaRevenue || 0), 0);
-    const dailyGmv = new Map<string, number>();
-    const channelGmv = new Map<string, number>();
-    // Include days without bookings. The range and day boundaries follow the reporting server.
-    const dateKey = (day: Date) => [day.getFullYear(), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0')].join('-');
-    const day = new Date(since);
-    day.setHours(0, 0, 0, 0);
-    while (day <= now) {
-      dailyGmv.set(dateKey(day), 0);
-      day.setDate(day.getDate() + 1);
-    }
-    const channelCounts = new Map<string, number>();
-    const vendorTotals = new Map<string, { name: string; category: string; bookings: number; value: number; netRevenue: number }>();
-    for (const booking of recentBookings) {
-      const date = dateKey(booking.createdAt);
-      dailyGmv.set(date, (dailyGmv.get(date) || 0) + Number(booking.amount));
-      channelGmv.set(booking.channel, (channelGmv.get(booking.channel) || 0) + Number(booking.amount));
-      channelCounts.set(booking.channel, (channelCounts.get(booking.channel) || 0) + 1);
-      const vendorId = booking.vendorTenant.id;
-      const current = vendorTotals.get(vendorId) || { name: booking.vendorTenant.vendorProfile?.legalBusinessName || booking.vendorTenant.name, category: booking.product.currentRevision?.type || '—', bookings: 0, value: 0, netRevenue: 0 };
-      current.bookings += 1;
-      current.value += Number(booking.amount);
-      current.netRevenue += Number(booking.economicsSnapshot?.voyaRevenue || 0);
-      vendorTotals.set(vendorId, current);
-    }
-    const approvalCount = pendingVendors + reviewProducts + pendingAgents + pendingRefunds + readyPayouts;
-    return {
-      vendors, pendingVendors, products, listings: products, reviewProducts, reviewActivities: reviewProducts, bookings, pendingBookings,
-      gmv30d, netRevenue30d, periodLabel, periodBookings: recentBookings.length,
-      dailyGmv: Array.from(dailyGmv, ([date, value]) => ({ date, value })),
-      channelMix: Array.from(channelCounts.entries()).map(([channel, count]) => ({ channel, count, value: channelGmv.get(channel) || 0 })).sort((a, b) => b.count - a.count),
-      topVendors: Array.from(vendorTotals.values()).map((vendor) => ({ ...vendor, margin: vendor.value ? (vendor.netRevenue / vendor.value) * 100 : null, rating: null, ratingCount: 0 })).sort((a, b) => b.value - a.value).slice(0, 5),
-      approvals: { total: approvalCount, vendors: pendingVendors, products: reviewProducts, agents: pendingAgents, refunds: pendingRefunds, payouts: readyPayouts },
-      alerts: [pendingVendors ? `${pendingVendors} vendor onboarding reviews waiting` : null, reviewProducts ? `${reviewProducts} product submissions waiting` : null, pendingRefunds ? `${pendingRefunds} refunds need finance action` : null].filter(Boolean),
-    };
+  dashboard(actor: AuthUser, period = '30d') {
+    return readAdminDashboard(this.prisma, actor, period);
   }
   async approvals(type?: string, currentUserId?: string, forEscalation = false) {
     const normalized = type?.trim().toUpperCase();

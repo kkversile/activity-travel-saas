@@ -1,0 +1,12 @@
+export const additionalTypes = [
+  ['VENDOR_COMMERCIAL', 'Vendor commercial changes'], ['PRICING_RULE', 'Pricing rules'],
+  ['PLATFORM_COUPON', 'Platform coupons'], ['PRODUCT_MATCH', 'Product matches'],
+] as const;
+export const queueLabels: Record<string, string> = {
+  VENDOR: 'Vendor', PRODUCT: 'Product QC', AGENT: 'Agent application',
+  AGENT_COMMERCIAL: 'Agent commercial terms', CREDIT_LIMIT: 'Credit limit', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
+  REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
+  COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',
+  FINANCE_STATEMENT_DIFFERENCE: 'Finance reconciliation',
+  ...Object.fromEntries(additionalTypes),
+};

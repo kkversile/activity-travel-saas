@@ -136,7 +136,7 @@ export class SupportService {
     const refundTab = booking?.cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL' ? 'review'
       : refundStatus === 'PENDING' ? 'pending' : refundStatus === 'FAILED' ? 'failed' : refundStatus === 'CONFIRMED' ? 'refunded' : null;
     const linkedBooking = booking ? { id: booking.id, code: code || booking.bookingCode, channel: booking.channel,
-      canOpen: hasPermission(actor, 'booking.view.admin'), refundTab: hasPermission(actor, 'refund.view') ? refundTab : null } : null;
+      canOpen: hasPermission(actor, 'admin.booking.read'), refundTab: hasPermission(actor, 'refund.view') ? refundTab : null } : null;
     return { ...row, booking: linkedBooking,
       assignees: candidates.filter(person => canHandle(person, row)).map(({ id, fullName }) => ({ id, fullName })) };
   }
