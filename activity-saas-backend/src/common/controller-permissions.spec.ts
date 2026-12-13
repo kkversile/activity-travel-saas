@@ -8,11 +8,18 @@ import { AdminController } from '../admin/admin.controller';
 import { VendorToolsController } from '../vendor-tools/vendor-tools.controller';
 import { FinanceController } from '../finance/finance.controller';
 import { CommercialController } from '../commercial/commercial.controller';
+import { AdminBookingRescheduleController } from '../bookings/booking-reschedule.controller';
 import { ROLES_KEY } from './roles.decorator';
 
 const permissionsOf = (controller: any, method: string) => Reflect.getMetadata(PERMISSIONS_KEY, controller.prototype[method]);
 
 describe('sensitive controller permission metadata', () => {
+  it('requires a booking operator for Admin amendment availability and changes', () => {
+    for (const method of ['options', 'amend', 'decide']) {
+      expect(permissionsOf(AdminBookingRescheduleController, method)).toEqual(['booking.manual.decide']);
+    }
+  });
+
   it('protects all product revision and variant mutations with product.edit', () => {
     for (const method of ['create', 'revision', 'updateRevision', 'submit', 'addMedia', 'uploadMedia', 'archiveMedia', 'createVariant', 'updateVariant', 'archiveVariant']) expect(permissionsOf(CatalogueController, method)).toContain('product.edit');
   });

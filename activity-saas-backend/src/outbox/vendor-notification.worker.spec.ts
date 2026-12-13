@@ -182,6 +182,25 @@ describe('VendorNotificationWorker', () => {
     expect(outbox.markProcessed).toHaveBeenCalledWith('reschedule-agent');
   });
 
+  it('sends a staff amendment to the original booking agent within the booking agency', async () => {
+    outbox.claimPending.mockResolvedValue([{
+      id: 'staff-amendment', tenantId: 'agency-1', eventType: 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED',
+      aggregateType: 'BookingRescheduleRequest', aggregateId: 'request-2', payload: { notifyBookingAgent: true },
+    }]);
+    prisma.bookingRescheduleRequest.findFirst.mockResolvedValue({
+      requestedById: 'staff-1', status: 'APPROVED', requestedSession: { serviceDate: '2026-12-13T00:00:00Z' },
+      booking: { bookingCode: 'BK-42', agentUserId: 'original-agent' },
+    });
+    prisma.user.findFirst.mockResolvedValue({ email: 'agent@example.test', fullName: 'Booking agent', organizationRole: 'OWNER' });
+    await worker.dispatch();
+    expect(prisma.user.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'original-agent', tenantId: 'agency-1', active: true, role: 'TRAVEL_AGENT' },
+    }));
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'agent@example.test', subject: 'Booking date changed · BK-42', text: expect.stringContaining('Voya moved booking BK-42'),
+    }));
+  });
+
   it('notifies vendors when product sales pause because insurance needs renewal', async () => {
     outbox.claimPending.mockResolvedValue([{ id: 'event-2', tenantId: 'vendor-1', eventType: 'PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', aggregateType: 'Product', aggregateId: 'product-1', payload: { reason: 'Insurance expired' }, attemptCount: 1 }]);
     prisma.globalSetting.findFirst.mockResolvedValue({ value: { documentExpiryEmail: true } });

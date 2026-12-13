@@ -1,5 +1,6 @@
 import AdminPartnerVoucher from './AdminPartnerVoucher';
 import AdminBookingBackup from './AdminBookingBackup';
+import AdminBookingAmendment from './AdminBookingAmendment';
 import AdminBookingReschedule from './AdminBookingReschedule';
 import AdminBookingVendorContact from './AdminBookingVendorContact';
 import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
@@ -296,8 +297,9 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       </div>}
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
       <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}>
-        <div><b>{timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</b>
-          {(event.eventType === 'BOOKING_FAILOVER_SELECTED' || event.eventType === 'CONFIRMATION_EXPIRED') &&
+        <div><b>{event.eventType === 'BOOKING_RESCHEDULE_APPROVED' && event.metadata?.staffAmendment ? 'Booking departure amended by staff'
+          : timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</b>
+          {(event.eventType === 'BOOKING_FAILOVER_SELECTED' || event.eventType === 'CONFIRMATION_EXPIRED' || event.metadata?.staffAmendment === true) &&
             event.reason && <small>{event.reason}</small>}</div>
         <span>{new Date(event.createdAt).toLocaleString()}</span>
       </div>)}</section>
@@ -305,6 +307,17 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}
           bookingId={selected.id} onNoteSaved={note => saveBookingNote(selected.id, note)} />}
       {refundReview && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
+      {canOperate && selected.channel === 'VOYA_AGENT' && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
+        && !selected.openValidFrom && !selected.cancellation && selected.rescheduleRequest?.status !== 'PENDING'
+        && selected.snapshot?.productSnapshot?.amendmentPolicy === 'DATE_CHANGE_24H' && !selected.snapshot.productSnapshot.qaOnlyTestFixture
+        && <AdminBookingAmendment key={selected.id} bookingId={selected.id} amount={selected.amount} currency={selected.currency}
+          onAmended={request => {
+            const id = selected.id;
+            setSelected(current => current?.id === id ? { ...current, rescheduleRequest: request, serviceDate: request.requestedSession.serviceDate, voucherCode: null } : current);
+            setCancelPreview(null);
+            setCancelNotice('Booking departure changed. A replacement voucher is being prepared.');
+            void refreshAfterReschedule(id);
+          }} />}
       {selected.rescheduleRequest && <AdminBookingReschedule key={selected.rescheduleRequest.id}
         bookingId={selected.id} request={selected.rescheduleRequest} amount={selected.amount} currency={selected.currency}
         canDecide={canOperate} canApprove={selected.status === 'CONFIRMED'} vendorConfirmationRequired={selected.bookingMode !== 'INSTANT'}
