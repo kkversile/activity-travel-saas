@@ -73,6 +73,10 @@ export class BookingNoteDto {
   @IsUUID() requestId!: string;
 }
 
+export class PartnerVoucherResendDto {
+  @IsUUID() requestId!: string;
+}
+
 export class BookingReassignDto {
   @IsString() @MaxLength(2000) reason!: string;
   @IsString() @MaxLength(128) ratePlanId!: string;

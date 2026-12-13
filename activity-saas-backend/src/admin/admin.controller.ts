@@ -1,3 +1,4 @@
+import { PartnerVoucherService } from '../distribution/partner-voucher.service';
 import { hasPermission } from '../common/permissions';
 import { CategoryMappingDto, InviteAgencyDto } from './governance.dto';
 import {
@@ -51,6 +52,7 @@ import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
   BookingReassignDto,
+  PartnerVoucherResendDto,
   BookingNoteDto,
   BookingListQueryDto,
 } from "../bookings/booking.dto";
@@ -91,6 +93,7 @@ export class AdminController {
     private readonly expiry: BookingExpiryService,
     private readonly cancellations: CancellationService,
     private readonly matching: ExperienceMatchingService,
+    private readonly partnerVouchers: PartnerVoucherService,
     private readonly catalogue: CatalogueService,
   ) {}
   @Get("platform-admins") @Roles(UserRole.SUPER_ADMIN) platformAdmins() {
@@ -193,6 +196,16 @@ export class AdminController {
   addBookingNote(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingNoteDto) {
     return this.bookings.addAdminNote(user, id, dto);
   }
+  @Get("bookings/:id/partner-voucher")
+  @Permissions("booking.manual.decide")
+  partnerVoucher(@Param("id") id: string) { return this.partnerVouchers.preview(id); }
+
+  @Post("bookings/:id/partner-voucher")
+  @Permissions("booking.manual.decide")
+  resendPartnerVoucher(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: PartnerVoucherResendDto) {
+    return this.partnerVouchers.publish(user, id, dto.requestId);
+  }
+
   @Get("bookings/:id/backup")
   @Permissions("booking.manual.decide")
   backupBooking(@Param("id") id: string) { return this.bookings.previewBackup(id); }

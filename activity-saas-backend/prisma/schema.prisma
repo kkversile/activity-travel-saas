@@ -2279,6 +2279,7 @@ model DistributionEvent {
   createdAt            DateTime              @default(now())
 
   @@unique([channelId, sourceOutboxEventId, type, resourceType, resourceId])
+  @@index([resourceType, resourceId, createdAt])
   @@index([channelId, createdAt, id])
 }
 
