@@ -6,6 +6,19 @@
   padding: 0 20px 20px;
 }
 
+/* The read-only modal footer sits outside the padded form. */
+.single-product .admin-product-view > .experience-step-footer {
+  margin: 0;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.single-product .admin-product-view > .experience-step-footer > div {
+  margin-top: 0;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
 /* Keep all submission blockers accessible without covering the form on small screens. */
 .voya-experience-ux .experience-step-footer:has(.review-submit-hint) { flex-wrap: wrap; }
 .voya-experience-ux .review-submit-hint {
@@ -175,6 +188,10 @@
   .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "steps" "work" "preview";
+  }
+
+  .single-product .admin-product-view .single-product-wizard.has-listing-preview {
+    grid-template-areas: "steps" "preview" "work";
   }
 
   .single-product .single-product-preview {

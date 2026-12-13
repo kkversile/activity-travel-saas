@@ -70,7 +70,10 @@ it('opens the submitted revision in the five vendor steps without vendor-only re
   expect(screen.getByText('Languages your staff or guide speak')).toBeVisible();
   expect(screen.queryByText('With guide')).toBeNull();
   expect(screen.getByText('Website & app')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Preview listing' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview listing' }));
+  expect(screen.getByRole('complementary', { name: 'Your experience preview' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Hide preview' }));
+  expect(screen.queryByRole('complementary', { name: 'Your experience preview' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
   expect(steps[1]).toHaveAttribute('aria-current', 'step');
   expect(await screen.findByText(/Short summary/, { selector: 'label, span' })).toBeInTheDocument();
