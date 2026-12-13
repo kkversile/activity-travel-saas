@@ -361,6 +361,9 @@ html[data-default-midnight] .admin-shell {
 .agent-application-review .wizard-check { display: flex; gap: 8px; margin-bottom: 10px; }
 .agent-application-review .field textarea { width: 100%; }
 .agent-application-review .modal-actions { flex-wrap: wrap; }
+.queue-vendor-onboarding .admin-onboarding-body { min-height: 0; }
+.queue-vendor-comment { margin: 0 0 16px; }
+.queue-vendor-comment textarea { width: 100%; }
 .queue-term-changes { margin: 12px 0; padding: 10px 14px; list-style: none; background: var(--voya-surface-alt, #edf5f2); border-radius: 8px; }
 .queue-term-changes li + li { margin-top: 8px; }
 .queue-term-changes del { color: var(--voya-danger, #ac3725); }

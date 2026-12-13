@@ -16,6 +16,10 @@ const LABELS: Record<string, string> = {
   AUTHORIZATION_LETTER: 'authorisation letter',
 };
 
+export const vendorOnboardingReviewStatuses: VendorOnboardingStatus[] = [
+  VendorOnboardingStatus.SUBMITTED, VendorOnboardingStatus.UNDER_REVIEW,
+];
+
 /** The approval gate mirrors the documents required to submit onboarding. */
 export async function vendorOnboardingApprovalBlockers(
   tx: Prisma.TransactionClient,
@@ -54,7 +58,7 @@ export async function vendorOnboardingApprovalBlockers(
   if (supplemental.entityType === 'LLP') required.push('LLP_AGREEMENT', 'LLPIN_CERTIFICATE', 'AUTHORIZATION_LETTER');
 
   const blockers: string[] = [];
-  if (application.status !== VendorOnboardingStatus.SUBMITTED && application.status !== VendorOnboardingStatus.UNDER_REVIEW) {
+  if (!vendorOnboardingReviewStatuses.includes(application.status)) {
     blockers.push('Vendor must resubmit the corrected onboarding before approval');
   }
   for (const type of required) {

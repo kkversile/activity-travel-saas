@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { VendorOnboardingApplication } from '../api';
 import AdminOnboardingReviewModal from './AdminOnboardingReviewModal';
@@ -15,9 +15,23 @@ describe('Admin onboarding approval state', () => {
     expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
   });
   it('keeps read-only approval actions disabled after approval', () => {
-    render(<AdminOnboardingReviewModal {...props} application={application} readOnly reviewActions={{ onApprove: vi.fn(), onReject: vi.fn() }} />);
-    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    render(<AdminOnboardingReviewModal {...props} application={application} readOnly reviewActions={{ onDecision: vi.fn() }} />);
+    expect(screen.getByRole('button', { name: 'Approve vendor' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Ask for documents' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+  });
+  it('opens on KYC and sends a document request with the reviewer comment', () => {
+    const onDecision = vi.fn();
+    render(<AdminOnboardingReviewModal {...props} application={{ ...application, status: 'SUBMITTED', approvalBlockers: ['PAN document is pending'] }}
+      readOnly reviewActions={{ onDecision }} />);
+
+    expect(screen.getByRole('heading', { name: '3 · KYC documents' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve vendor' })).toBeDisabled();
+    const ask = screen.getByRole('button', { name: 'Ask for documents' });
+    expect(ask).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Comment' }), { target: { value: '  Upload a legible PAN certificate.  ' } });
+    fireEvent.click(ask);
+    expect(onDecision).toHaveBeenCalledWith('CHANGES_REQUESTED', 'Upload a legible PAN certificate.');
   });
   it('retains required-document blockers for a submitted application', () => {
     render(<AdminOnboardingReviewModal {...props} application={{ ...application, status: 'SUBMITTED', approvalBlockers: ['PAN document is pending'] }} />);
