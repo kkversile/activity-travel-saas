@@ -113,7 +113,8 @@ const auditTarget = Prisma.sql`
   FROM "VendorSupportTicket" s WHERE a."entityType" = 'VendorSupportTicket' AND s.id = a."entityId"
   UNION ALL
   SELECT a.metadata ->> 'workTitle', a.metadata ->> 'workPublicCode', NULL, NULL, a."afterState" ->> 'assigneeName'
-  WHERE a."entityType" = 'AdminWorkItem' AND a.action IN ('ADMIN_WORK_CLAIMED', 'ADMIN_WORK_ASSIGNED')
+  WHERE a."entityType" = 'AdminWorkItem' AND a.action IN (
+    'ADMIN_WORK_CLAIMED', 'ADMIN_WORK_ASSIGNED', 'COMMISSION_BOOST_FLAGGED', 'COMMISSION_BOOST_ACKNOWLEDGED')
 `;
 
 const sensitiveValue = /^(?:authorization|cookie|setcookie|credentials?|secrets?|privatekey|apikey|webhooksecret|signingsecret|clientsecret|password(?:hash|proof)?|(?:temporary|new|current)password|(?:access|refresh|session|enrollment|device|verification|api|auth|reset|bearer)?token(?:hash)?|sessionid|setupcode|setupkey|otp(?:hash|code)?|pincode|(?:bank)?accountnumber(?:encrypted|ciphertext)?|iban|cardnumber|cvv)$/;

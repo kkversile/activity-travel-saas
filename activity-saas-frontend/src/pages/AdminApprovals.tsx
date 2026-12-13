@@ -23,11 +23,40 @@ type Approval = {
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
   reviewState?: RefundReviewState | null;
   assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
+  commissionBoost?: {
+    agreement: number; offered: number; from: string; to?: string; weekdays: string[];
+    status: string; ratePlanName: string; recipient: { id: string; fullName: string } | null;
+  };
+  handoffSent?: boolean;
   ageMinutes?: number; slaHours?: number; sla?: string; productReviewKind?: 'NEW_PRODUCT' | 'PRODUCT_EDIT';
 };
 
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.productReviewKind || row.type;
 const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
+const boostDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const boostDays: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
+
+function formatBoostDate(value: string) {
+  const day = new Date(value);
+  return Number.isNaN(day.getTime()) ? value : boostDate.format(day);
+}
+
+function CommissionBoostReview({ row }: { row: Approval }) {
+  const boost = row.commissionBoost;
+  return <>
+    <p className="alert success">Commission boost · for information. A vendor can offer a higher commission on eligible dates.</p>
+    {boost && <dl className="queue-review-details">
+      <div><dt>Commission</dt><dd><del>{boost.agreement}% agreement</del>{' → '}<ins>{boost.offered}% offered</ins></dd></div>
+      <div><dt>Rate plan</dt><dd>{boost.ratePlanName}</dd></div>
+      <div><dt>Activity dates</dt><dd>{formatBoostDate(boost.from)}{boost.to ? ' – ' + formatBoostDate(boost.to) : ' onward'}
+        <small>{boost.weekdays.length ? boost.weekdays.map(day => boostDays[day] ?? day).join(', ') : 'All days'}</small></dd></div>
+      <div><dt>Status</dt><dd>{boost.status}</dd></div>
+      <div><dt>Supply manager</dt><dd>{boost.recipient?.fullName ?? 'No active Supply manager assigned'}
+        {row.assigneeName && <small>Work queue assignee · {row.assigneeName}</small>}</dd></div>
+    </dl>}
+    {row.handoffSent && <p role="status" className="alert success">Flagged to {boost?.recipient?.fullName}.</p>}
+  </>;
+}
 const agentTermLabels = {
   tier: 'Tier', commissionPercent: 'Commission', creditLimit: 'Credit limit',
   creditDays: 'Credit days', markupAllowedPercent: 'Allowed markup',
@@ -157,6 +186,39 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     try { await api.request('/admin/work-queue/' + action + '/' + row.id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
     catch (error) { setError((error as Error).message); }
     finally { setBusyId(''); }
+  }
+  async function flagBoost(row: Approval) {
+    const recipient = row.commissionBoost?.recipient;
+    if (!recipient || busyId || row.handoffSent) return;
+    setBusyId(row.id);
+    setError('');
+    try {
+      const result = await api.request<{ managerName: string }>(
+        '/admin/work-queue/commission-boost/' + row.id + '/flag', {
+          method: 'POST',
+          body: JSON.stringify({ expectedManagerId: recipient.id, expectedAssigneeId: row.assigneeId ?? null }),
+        });
+      await load();
+      setDecisionRow(current => current?.id === row.id ? { ...current, handoffSent: true,
+        assigneeId: recipient.id, assigneeName: result.managerName } : current);
+    } catch (cause) {
+      if (cause instanceof ApiError && [404, 409].includes(cause.status)) {
+        setDecisionRow(undefined);
+        await load();
+      }
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setBusyId(''); }
+  }
+
+  async function openFlaggedBoost(id: string) {
+    setError('');
+    setQueueNotice('');
+    try {
+      const alerts = await api.request<Approval[]>('/admin/work-queue?type=COMMISSION_BOOST');
+      const row = alerts.find(item => item.id === id);
+      if (row) setDecisionRow(row);
+      else setQueueNotice('That commission notice has already been acknowledged or has expired.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
   async function changeRole(id: string, staffRole: string, staffSlaLead?: boolean) {
     if (!staffRole) return;
@@ -328,13 +390,17 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       {commercialReview?.data && <AgentCreditReview review={commercialReview.data} />}
       {commercialReview?.error && <ErrorBox error={commercialReview.error} />}
       {!commercialReview && <Loading text="Loading agency terms…" />}
-    </> : decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
+    </> : decisionRow.type === 'COMMISSION_BOOST' ? <CommissionBoostReview row={decisionRow} />
+      : decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
     {decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
     {decisionRow.canDecide === false && <p>{decisionRow.superOnly ? 'A different Super Admin must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
     {usesReviewNotes(decisionRow.type) && decisionRow.canDecide !== false && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
     {error && <ErrorBox error={error} />}
     <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
-      ? <button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
+      ? <><button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
+        {decisionRow.type === 'COMMISSION_BOOST' && <button type="button" className="btn"
+          disabled={Boolean(busyId) || !decisionRow.commissionBoost?.recipient || decisionRow.handoffSent}
+          onClick={() => void flagBoost(decisionRow)}>Flag to supply manager</button>}</>
       : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
         <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button></>}
     </div>
@@ -383,7 +449,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
           <td><button type="button" className="btn small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
-    <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} />
+    <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} onOpenFlaggedBoost={id => void openFlaggedBoost(id)} />
     {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
       onDecision={decision => {
         setRefundReviewId(undefined);

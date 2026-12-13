@@ -5,6 +5,7 @@ import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
 import type { BookingAddOn } from '../common/add-on-selections.dto';
 import { applyDateRateTerms } from './rate-plan-calendar-pricing';
+import { commissionBoostVersionWhere, currentCommissionBoost } from './current-commission-boost';
 import { openDatedValidity } from "../bookings/open-dated";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, Prisma, TenantKind } from '@prisma/client';
@@ -492,27 +493,20 @@ export class CommercialService {
 
   async commissionBoosts() {
     const versions = await this.prisma.ratePlanCommercialVersion.findMany({
-      where: { status: 'ACTIVE', supplierModel: 'COMMISSIONABLE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 },
-        ratePlan: { status: 'ACTIVE', variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null } } } },
+      where: commissionBoostVersionWhere,
       select: { id: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
         ratePlan: { select: { id: true, name: true, variant: { select: { name: true, product: {
           select: { productCode: true, currentRevision: { select: { productName: true } }, tenant: { select: { name: true } } },
         } } } } } },
       orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
     });
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
     return versions.flatMap(version => {
-      const boost = (version.sourcePayload as { commissionBoost?: { percent?: number; from?: string; to?: string; weekdays?: string[] } })?.commissionBoost;
-      const agreement = Number(version.supplierCommissionPercent);
-      const offered = Number(boost?.percent);
-      if (!boost || !(offered > agreement && offered <= 40)) return [];
-      const from = [version.effectiveFrom.toISOString().slice(0, 10), boost.from].filter(Boolean).sort().pop()!;
-      const to = [version.effectiveTo?.toISOString().slice(0, 10), boost.to].filter(Boolean).sort()[0];
-      if (to && (to < today || to < from)) return [];
+      const boost = currentCommissionBoost(version, now);
+      if (!boost) return [];
       const { product } = version.ratePlan.variant;
       return [{ id: version.id, vendor: product.tenant.name, product: product.currentRevision?.productName || product.productCode,
-        ratePlanId: version.ratePlan.id, plan: version.ratePlan.name, agreement, offered, from, to,
-        weekdays: boost.weekdays || [], status: from > today ? 'Scheduled' : 'In effect' }];
+        ratePlanId: version.ratePlan.id, plan: version.ratePlan.name, ...boost }];
     });
   }
 
