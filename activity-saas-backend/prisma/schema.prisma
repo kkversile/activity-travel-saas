@@ -2120,6 +2120,7 @@ model DistributionChannel {
   version         Int                      @default(1)
   description     String?
   trafficMinutes  DistributionTrafficMinute[]
+  trafficDays     DistributionTrafficDay[]
   mappings        RatePlanChannelMapping[]
   productMappings ProductChannelMapping[]
   variantMappings VariantChannelMapping[]
@@ -4181,6 +4182,17 @@ model DistributionTrafficMinute {
 
   @@id([channelId, minute])
   @@index([minute])
+}
+
+model DistributionTrafficDay {
+  channelId String
+  channel   DistributionChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  day       DateTime @db.Date
+  calls     BigInt   @default(0)
+  errors    BigInt   @default(0)
+
+  @@id([channelId, day])
+  @@index([day])
 }
 
 model DistributionProjectionFailure {

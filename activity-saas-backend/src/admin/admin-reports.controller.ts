@@ -1,3 +1,4 @@
+import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { BadRequestException, Controller, ForbiddenException, Get, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
 import { Prisma, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -44,13 +45,43 @@ const reports: Report[] = [
       SELECT p."productCode",r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,round(100.0*coalesce(b.n,0)/nullif(v.n,0),2) ratio
       FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
-  { id: 'agents', name: 'Agent performance', description: 'Agency bookings and GMV by currency, with current tier', permissions: ['agent.governance.view','booking.view.admin'],
-    columns: ['Agent ID','Agency','Currency','Bookings','GMV','Current tier'],
-    query: period => sql`SELECT t.id,t.name,b.currency,count(*)::int bookings,sum(b.amount) gmv,c.tier FROM "Booking" b JOIN "Tenant" t ON t.id=b."agentTenantId"
-      LEFT JOIN "AgentCommercialProfile" c ON c."tenantId"=t.id WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY t.id,t.name,b.currency,c.tier ORDER BY 2,1,3` },
-  { id: 'channels', name: 'Channel report', description: 'Booking volume, outcomes and value per channel', permissions: ['distribution.view','booking.view.admin'],
-    columns: ['Channel','Booking status','Currency','Bookings','GMV'],
-    query: period => sql`SELECT b.channel,b.status::text,b.currency,count(*)::int bookings,sum(b.amount) gmv FROM "Booking" b WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY 1,2,3 ORDER BY 1,2,3` },
+  { id: 'agents', name: 'Agent performance', description: 'Agency GMV by currency, with current tier, wallet and credit', permissions: ['agent.governance.view','booking.view.admin'],
+    columns: ['Agent ID', 'Agency', 'Booking currency', 'Bookings', 'GMV', 'Current tier', 'Tier GMV band (INR)',
+      'Wallet balance (INR, current)', 'Credit outstanding (INR, current)', 'Credit limit (INR, current)'],
+    query: period => sql`WITH sales AS (
+      SELECT b."agentTenantId", b.currency, count(*)::int bookings, sum(b.amount) gmv FROM "Booking" b
+      WHERE b."agentTenantId" IS NOT NULL AND ${period(bookingDate)} AND ${productionBooking} GROUP BY 1, 2
+    ), tiers AS (
+      SELECT entry->>'name' name, entry->>'threshold' threshold
+      FROM jsonb_array_elements(COALESCE(
+        (SELECT CASE WHEN jsonb_typeof(value->'tiers') = 'array' THEN value->'tiers' END
+         FROM global_settings WHERE "tenantId" IS NULL AND key = ${AGENT_TIERS_SETTING_KEY} ORDER BY "updatedAt" DESC, id LIMIT 1),
+        ${JSON.stringify(defaultAgentTiers)}::jsonb
+      )) AS entry
+    ), agent_rows AS (
+      SELECT t.id, t.name, s.currency, coalesce(s.bookings, 0) bookings, s.gmv, c.tier, c."walletBalance", c."creditOutstanding", c."creditLimit",
+        row_number() OVER (PARTITION BY t.id ORDER BY (s.currency = 'INR') DESC NULLS LAST, s.currency) as profile_row
+      FROM "Tenant" t LEFT JOIN sales s ON s."agentTenantId" = t.id LEFT JOIN "AgentCommercialProfile" c ON c."tenantId" = t.id
+      WHERE t.kind = 'TRAVEL_AGENT'
+    )
+    SELECT a.id, a.name, a.currency, a.bookings, a.gmv, a.tier, (SELECT threshold FROM tiers WHERE name = a.tier LIMIT 1),
+      CASE WHEN profile_row = 1 THEN a."walletBalance" END,
+      CASE WHEN profile_row = 1 THEN a."creditOutstanding" END,
+      CASE WHEN profile_row = 1 THEN a."creditLimit" END
+    FROM agent_rows a ORDER BY a.name, a.id, a.currency` },
+  { id: 'channels', name: 'Channel report', description: 'Booking outcomes and recorded API requests and errors per channel', permissions: ['distribution.view','booking.view.admin'],
+    columns: ['Channel', 'Booking status', 'Currency', 'Bookings', 'GMV', 'API calls recorded', 'API errors recorded', 'Days with recorded API traffic'],
+    query: period => sql`WITH sales AS (
+      SELECT coalesce(ch.code, b.channel), b.status::text, b.currency, count(*)::int, sum(b.amount),
+        NULL::bigint, NULL::bigint, NULL::int
+      FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
+      WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY 1,2,3
+    ), api AS (
+      SELECT ch.code, NULL::text, NULL::text, NULL::int, NULL::numeric, sum(d.calls)::bigint, sum(d.errors)::bigint, count(*)::int
+      FROM "DistributionTrafficDay" d JOIN "DistributionChannel" ch ON ch.id = d."channelId"
+      WHERE ${period(sql`d.day`)} GROUP BY ch.id, ch.code
+    )
+    SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
   { id: 'payouts', name: 'Payouts', description: 'Payouts created in the period, batches, amounts held and references', permissions: ['payout.view','settlement.view'],
     columns: ['Batch','Payout ID','Vendor','Currency','Amount','Held amount','Status','Release reference'],
     query: period => sql`SELECT b."batchCode",p.id,t.name,p.currency,p.amount,p."heldAmount",p.status::text,p.reference FROM "Payout" p
