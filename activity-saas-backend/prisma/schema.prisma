@@ -331,6 +331,14 @@ enum RefundStatus {
   FAILED
 }
 
+enum RefundFunder {
+  VOYA
+  VENDOR
+  TRAVEL_AGENT
+  CHANNEL_PARTNER
+  OTHER
+}
+
 enum FinancialEventType {
   BOOKING_CONFIRMED
   BOOKING_CANCELLED
@@ -3340,6 +3348,7 @@ model Refund {
   amount            Decimal             @db.Decimal(18, 4)
   currency          String
   status            RefundStatus        @default(PENDING)
+  funder            RefundFunder?
   externalReference String?
   failureReason     String?
   requestedAt       DateTime            @default(now())

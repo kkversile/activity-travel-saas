@@ -79,10 +79,11 @@ describe('Finance refund evidence', () => {
     expect(dialog.getByRole('button', { name: 'Record completion' })).toBeDisabled();
     expect(dialog.getByText(/does not transfer funds/)).toBeInTheDocument();
     fireEvent.change(dialog.getByLabelText('External reference'), { target: { value: 'LOCAL-PARTIAL' } });
+    fireEvent.change(dialog.getByLabelText('Refund paid by'), { target: { value: 'VOYA' } });
     fireEvent.change(dialog.getByLabelText('Optional note'), { target: { value: 'Simulated partial refund; no funds transferred.' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Record completion' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/confirm', { method: 'POST', body: JSON.stringify({ externalReference: 'LOCAL-PARTIAL', note: 'Simulated partial refund; no funds transferred.' }) });
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/confirm', { method: 'POST', body: JSON.stringify({ externalReference: 'LOCAL-PARTIAL', note: 'Simulated partial refund; no funds transferred.', funder: 'VOYA' }) });
     expect(screen.getByText('LOCAL-PARTIAL')).toBeInTheDocument();
     expect(screen.getByText('CONFIRMED')).toBeInTheDocument();
   });

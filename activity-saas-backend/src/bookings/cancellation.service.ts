@@ -1,7 +1,7 @@
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundStatus, UserRole } from '@prisma/client';
+import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundFunder, RefundStatus, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
 import { OutboxService } from '../outbox/outbox.service';
@@ -215,7 +215,10 @@ export class CancellationService {
     return rows.map((row) => ({ cancellationId: row.id, bookingCode: row.booking.bookingCode, publicCode: codes.get(row.booking.id) ?? null, vendor: row.booking.vendorTenant, agent: row.booking.agentTenant, initiator: row.initiator, reasonCategory: row.reasonCategory, reason: row.reason, bookingAmount: row.bookingAmount.toString(), currency: row.currency, cancellationCharge: row.cancellationCharge.toString(), refundEntitlement: row.refundEntitlement.toString(), financialState: row.financialState, cancelledAt: row.cancelledAt, vendorPayable: row.booking.economicsSnapshot?.vendorPayable?.toString() ?? null, finalVendorPayable: row.vendorSettlementResolution?.finalVendorPayable?.toString() ?? null, vendorSettlementResolved: Boolean(row.vendorSettlementResolution) }));
   }
 
-  async confirmRefund(user: AuthUser, id: string, dto: RefundConfirmDto) { if (!dto.externalReference?.trim()) throw new ConflictException('External reference is required'); return this.refundTransition(user, id, 'CONFIRM', dto.externalReference.trim(), dto.note); }
+  async confirmRefund(user: AuthUser, id: string, dto: RefundConfirmDto) {
+    if (!dto.externalReference?.trim()) throw new ConflictException('External reference is required');
+    return this.refundTransition(user, id, 'CONFIRM', dto.externalReference.trim(), dto.note?.trim(), dto.funder);
+  }
   async failRefund(user: AuthUser, id: string, dto: RefundFailDto) { if (!dto.reason?.trim()) throw new ConflictException('Refund failure reason is required'); return this.refundTransition(user, id, 'FAIL', dto.reason.trim(), dto.reason); }
   async retryRefund(user: AuthUser, id: string) { return this.refundTransition(user, id, 'RETRY', 'retry', 'Explicit finance retry'); }
 
@@ -248,10 +251,10 @@ export class CancellationService {
   }
 
   async resolveWebsiteRefund(id: string, reference: string, failed: boolean) {
-    return this.refundTransition(null, id, failed ? 'FAIL' : 'CONFIRM', reference, 'Vendor Razorpay refund');
+    return this.refundTransition(null, id, failed ? 'FAIL' : 'CONFIRM', reference, 'Vendor Razorpay refund', failed ? undefined : RefundFunder.VENDOR);
   }
 
-  private async refundTransition(user: AuthUser | null, id: string, action: 'CONFIRM' | 'FAIL' | 'RETRY', value: string, note?: string) {
+  private async refundTransition(user: AuthUser | null, id: string, action: 'CONFIRM' | 'FAIL' | 'RETRY', value: string, note?: string, funder?: RefundFunder) {
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Refund" WHERE "id" = $1 FOR UPDATE`, id);
       if (!locked[0]) throw new NotFoundException('Refund not found');
@@ -260,7 +263,18 @@ export class CancellationService {
         throw new NotFoundException('Website refund not found');
       if (user && refund.booking.channel === 'VENDOR_WEBSITE' && refund.status === RefundStatus.PENDING && refund.websiteAttemptedAt)
         throw new ConflictException('Razorpay refund reconciliation is in progress.');
-      if (action === 'CONFIRM' && refund.status === RefundStatus.CONFIRMED) { if (refund.externalReference === value) return refund; throw new ConflictException('REFUND_ALREADY_CONFIRMED_DIFFERENT_REFERENCE'); }
+      if (action === 'CONFIRM' && refund.status === RefundStatus.CONFIRMED) {
+        if (refund.externalReference !== value) throw new ConflictException('REFUND_ALREADY_CONFIRMED_DIFFERENT_REFERENCE');
+        if (!funder || refund.funder === funder) return refund;
+        if (refund.funder) throw new ConflictException('Refund funding has already been recorded.');
+        const updated = await tx.refund.update({ where: { id }, data: { funder, version: { increment: 1 } } });
+        await this.audit.write(tx, {
+          actor: user ?? undefined, tenantId: refund.booking.vendorTenantId, action: 'REFUND_FUNDER_RECORDED',
+          entityType: 'Refund', entityId: id, reason: note,
+          beforeState: { funder: null }, afterState: { funder },
+        });
+        return updated;
+      }
       if (action === 'FAIL' && refund.status === RefundStatus.FAILED) return refund;
       if (action === 'RETRY' && refund.status !== RefundStatus.FAILED) throw new ConflictException('REFUND_RETRY_REQUIRES_FAILED');
       if (action !== 'RETRY' && refund.status !== RefundStatus.PENDING) throw new ConflictException(`REFUND_${refund.status}`);
@@ -274,12 +288,12 @@ export class CancellationService {
         return updated;
       }
       const confirmed = action === 'CONFIRM';
-      const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user?.sub, version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });
+      const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user?.sub, funder, version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });
       await tx.bookingCancellation.update({ where: { id: refund.cancellationId }, data: { financialState: confirmed ? CancellationFinancialState.REFUNDED : CancellationFinancialState.REFUND_FAILED } });
       const eventType = confirmed ? FinancialEventType.REFUND_CONFIRMED : FinancialEventType.REFUND_FAILED;
-      await this.addFinancialEvent(tx, { eventKey: `refund:${id}:${confirmed ? 'confirmed' : 'failed'}:${refund.version + 1}`, bookingId: refund.bookingId, cancellationId: refund.cancellationId, refundId: id, type: eventType, status: confirmed ? FinancialEventStatus.POSTED : FinancialEventStatus.FAILED, currency: refund.currency, amount: refund.amount, components: { refundId: id, status: confirmed ? 'CONFIRMED' : 'FAILED' }, reason: confirmed ? note : value, reference: confirmed ? value : undefined, actorUserId: user?.sub, occurredAt: now });
+      await this.addFinancialEvent(tx, { eventKey: `refund:${id}:${confirmed ? 'confirmed' : 'failed'}:${refund.version + 1}`, bookingId: refund.bookingId, cancellationId: refund.cancellationId, refundId: id, type: eventType, status: confirmed ? FinancialEventStatus.POSTED : FinancialEventStatus.FAILED, currency: refund.currency, amount: refund.amount, components: { refundId: id, status: confirmed ? 'CONFIRMED' : 'FAILED', ...(funder ? { funder } : {}) }, reason: confirmed ? note : value, reference: confirmed ? value : undefined, actorUserId: user?.sub, occurredAt: now });
       await tx.bookingEvent.create({ data: { bookingId: refund.bookingId, eventType: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', fromStatus: BookingStatus.CANCELLED, toStatus: BookingStatus.CANCELLED, actorUserId: user?.sub, actorRole: user?.role, reason: confirmed ? note : value, metadata: { refundId: id } } });
-      await this.audit.write(tx, { actor: user ?? undefined, tenantId: refund.booking.vendorTenantId, action: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', entityType: 'Refund', entityId: id, reason: confirmed ? note : value });
+      await this.audit.write(tx, { actor: user ?? undefined, tenantId: refund.booking.vendorTenantId, action: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', entityType: 'Refund', entityId: id, reason: confirmed ? note : value, ...(funder ? { afterState: { funder } } : {}) });
       await this.outbox.enqueue(tx, { tenantId: refund.booking.vendorTenantId, eventType: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', aggregateType: 'Refund', aggregateId: id, payload: { bookingId: refund.bookingId, cancellationId: refund.cancellationId, amount: refund.amount.toString(), reference: confirmed ? value : null, reason: confirmed ? note ?? null : value } });
       return updated;
     }, { timeout: 30000, maxWait: 30000 });
