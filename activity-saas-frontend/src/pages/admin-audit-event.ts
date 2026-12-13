@@ -62,6 +62,8 @@ const labels: Record<string, string> = {
   COMMERCIAL_RULE_VERSION_CREATED: 'Drafted commercial rule',
   STAFF_INVITED: 'Invited staff member',
   STAFF_ROLE_CHANGED: 'Changed staff role',
+  ADMIN_WORK_CLAIMED: 'Assigned work to self',
+  ADMIN_WORK_ASSIGNED: 'Changed work assignment',
 };
 
 export function auditLabel(value: string) {

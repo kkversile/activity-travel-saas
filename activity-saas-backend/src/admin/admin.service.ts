@@ -992,7 +992,7 @@ export class AdminService {
     const normalized = type?.trim().toUpperCase();
     const [vendors, products, agents, refunds, payouts, walletCredits, agentCommercialChanges, agentTierChanges] = await Promise.all([
       normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({ where: { verificationStatus: VendorVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
-      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({ where: { verificationStatus: AgentVerificationStatus.PENDING }, select: { id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true } }),
       normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({
         where: { status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] } },
@@ -1007,7 +1007,7 @@ export class AdminService {
           tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } },
           attempts: { orderBy: { attemptNumber: 'desc' }, take: 1, select: { occurredAt: true } },
           releaseApprovalRequests: { orderBy: { createdAt: 'desc' }, take: 1, select: {
-            status: true, createdAt: true, handoffAt: true, reviewedAt: true, externalReference: true,
+            status: true, createdAt: true, handoffAt: true, reviewedAt: true, externalReference: true, requestedById: true,
             requestedBy: { select: { fullName: true } },
           } },
         },
@@ -1023,7 +1023,9 @@ export class AdminService {
     ]);
     const items = [
       ...vendors.map((row) => ({ id: row.id, type: 'VENDOR', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
-      ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId, ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, updatedAt: row.submittedAt || row.updatedAt })),
+      ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId,
+        ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, requesterId: row.createdById,
+        canDecide: row.createdById !== currentUserId, updatedAt: row.submittedAt || row.updatedAt })),
       ...agents.map((row) => ({ id: row.id, type: 'AGENT', title: row.legalBusinessName, status: row.verificationStatus, ownerId: row.tenantId, updatedAt: row.updatedAt })),
       ...refunds.map(row => ({
         id: row.id, type: 'REFUND', title: `${row.status === RefundStatus.FAILED ? 'Failed refund' : 'Refund'} · ${bookingCodes.get(row.bookingId) || row.booking.bookingCode}`,
@@ -1044,7 +1046,9 @@ export class AdminService {
         const reference = payoutCodes.get(row.id);
         return { id: row.id, type: 'PAYOUT', title: `${task} · ${reference || ownerName}`, status: row.status,
           amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName,
+          requesterId: pendingApproval ? approval.requestedById : undefined,
           requesterName: pendingApproval ? approval.requestedBy.fullName : undefined,
+          canDecide: pendingApproval ? approval.requestedById !== currentUserId : undefined,
           updatedAt: pendingApproval ? approval.createdAt
             : authorized ? approval.handoffAt ?? approval.reviewedAt ?? approval.createdAt
             : row.attempts[0]?.occurredAt ?? row.createdAt };
