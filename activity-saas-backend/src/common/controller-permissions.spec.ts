@@ -99,4 +99,9 @@ describe('sensitive controller permission metadata', () => {
     expect(Reflect.getMetadata(ROLES_KEY, AdminController.prototype.approveMatchingSelectionRules)).toEqual(['ADMIN', 'SUPER_ADMIN']);
     expect(permissionsOf(AdminController, 'approveMatchingSelectionRules')).toContain('product.publish');
   });
+  it('uses vendor and settlement permissions for the commercial review controls', () => {
+    expect(permissionsOf(AdminController, 'vendorCommercialReview')).toEqual(expect.arrayContaining(['vendor.profile.view', 'document.view']));
+    expect(permissionsOf(AdminController, 'setVendorAccountManager')).toContain('vendor.profile.edit');
+    expect(permissionsOf(FinanceController, 'policy')).toContain('settlement.policy.manage');
+  });
 });

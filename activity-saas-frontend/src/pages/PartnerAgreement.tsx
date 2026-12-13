@@ -18,6 +18,7 @@ const date = (value: string) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'm
 function payoutName(payout: Agreement['payout']) {
   if (payout?.cycleMode === 'WEEKLY') return payout.weeklyDay == null ? 'Weekly' : 'Weekly · ' + weekdays[payout.weeklyDay];
   if (payout?.cycleMode === 'DAILY') return 'Daily';
+  if (payout?.cycleMode === 'FORTNIGHTLY') return 'Fortnightly';
   if (payout?.cycleMode === 'POST_SERVICE') return payout.settlementDelayDays ? 'After service · ' + payout.settlementDelayDays + ' days' : 'After service';
   return payout ? 'Manual' : 'Not configured';
 }

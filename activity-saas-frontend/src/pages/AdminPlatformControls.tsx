@@ -17,7 +17,7 @@ type Snapshot = Controls & {
 };
 
 const path = '/admin/settings/platform-controls';
-const cycleNames: Record<string, string> = { DAILY: 'Daily', WEEKLY: 'Weekly', POST_SERVICE: 'After service', MANUAL: 'Manual' };
+const cycleNames: Record<string, string> = { DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'After service', MANUAL: 'Manual' };
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const percent = (value?: string | null) => value == null ? 'Unconfigured' : value + '%';
 const taxFields = [

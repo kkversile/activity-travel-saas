@@ -47,6 +47,7 @@ import {
   ResetAdminPasswordDto,
   UpdateAdminStatusDto,
   UpdateRegistrationOfferTypeDto,
+  VendorAccountManagerDto,
   VendorCommercialChangeDto,
   VendorCommercialReviewDto,
   VendorVerificationDto,
@@ -896,6 +897,16 @@ export class AdminController {
   @Permissions("workQueue.view")
   requestVendorCommercialChange(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: VendorCommercialChangeDto) {
     return this.service.requestVendorCommercialChange(user, tenantId, dto);
+  }
+  @Get("vendors/:tenantId/commercial-review")
+  @Permissions("vendor.profile.view", "document.view")
+  vendorCommercialReview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
+    return this.service.vendorCommercialReview(user, tenantId);
+  }
+  @Patch("vendors/:tenantId/account-manager")
+  @Permissions("vendor.profile.edit")
+  setVendorAccountManager(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: VendorAccountManagerDto) {
+    return this.service.setVendorAccountManager(user, tenantId, dto);
   }
   @Post("vendors/:tenantId/commercials/:requestId/approve")
   @Permissions("commercial.internal.edit")

@@ -1,10 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import type { VendorOnboardingApplication } from '../api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api, type VendorOnboardingApplication } from '../api';
 import AdminOnboardingReviewModal from './AdminOnboardingReviewModal';
 
 const application = { id: 'app', status: 'APPROVED', currentStep: 8, documents: [], supplementalData: {}, approvalBlockers: ['Vendor must resubmit the corrected onboarding before approval'] } as unknown as VendorOnboardingApplication;
-const props = { vendorName: 'Harbour Trails', onClose: vi.fn(), onReview: vi.fn(), onReopen: vi.fn() };
+const props = { tenantId: 'vendor-1', vendorName: 'Harbour Trails', onClose: vi.fn(), onReview: vi.fn(), onReopen: vi.fn() };
+afterEach(() => vi.restoreAllMocks());
 describe('Admin onboarding approval state', () => {
   it('hides obsolete approval blockers for an approved application and keeps actions disabled', () => {
     render(<AdminOnboardingReviewModal {...props} application={application} />);
@@ -42,5 +43,21 @@ describe('Admin onboarding approval state', () => {
     render(<AdminOnboardingReviewModal {...props} application={{ ...application, status: 'SUBMITTED', approvalBlockers: [] }} />);
     expect(screen.queryByText(/Approval is blocked/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve application' })).toBeEnabled();
+  });
+  it('reads committed commercial terms and keeps the payout control scoped to its permission', async () => {
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      supplierModel: 'NET_RATE', commissionPercent: null, managerId: null, managerName: 'Supply lead', managers: [],
+      pending: null, canPropose: true, canEditPayout: false, canAssignManager: true,
+      payout: { cycleMode: 'WEEKLY', weeklyDay: 2, active: true },
+    });
+    render(<AdminOnboardingReviewModal {...props} application={application} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Commercial terms' }));
+
+    expect(await screen.findByRole('combobox', { name: 'Model' })).toHaveValue('NET_RATE');
+    expect(screen.getByRole('combobox', { name: 'Payout cycle' })).toHaveValue('WEEKLY');
+    expect(screen.getByRole('combobox', { name: 'Payout cycle' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'Payout day' })).toHaveValue('2');
+    expect(screen.getByRole('button', { name: 'Submit commercial change' })).toBeDisabled();
+    expect(request).toHaveBeenCalledWith('/admin/vendors/vendor-1/commercial-review');
   });
 });

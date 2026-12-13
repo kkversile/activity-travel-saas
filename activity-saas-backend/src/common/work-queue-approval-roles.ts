@@ -7,6 +7,9 @@ export type RoutedApprovalType = typeof routedApprovalTypes[number];
 export const canProposePlatformCoupon = (user: Pick<AuthUser, 'role' | 'staffRole'>) =>
   user.role === 'SUPER_ADMIN' || (user.role === 'ADMIN' && ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole ?? ''));
 
+export const canProposeVendorCommercial = (user: Pick<AuthUser, 'role' | 'staffRole'>) =>
+  user.role === 'SUPER_ADMIN' || (user.role === 'ADMIN' && (!user.staffRole || user.staffRole === 'SUPPLY'));
+
 const reviewers: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['REVENUE'],
   PRICING_RULE: ['FINANCE'],
