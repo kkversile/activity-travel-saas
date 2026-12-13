@@ -18,12 +18,12 @@ describe('Onboarding approval remains an authorization gate', () => {
   it('accepts verified required documents only after submission', async () => {
     await expect(assertVendorOnboardingDocumentsApproved(client('SUBMITTED'), 'tenant')).resolves.toBeUndefined();
   });
-  it('blocks activation while Revenue is reviewing a proposed rate above 15%', async () => {
+  it.each(['PENDING', 'SUSPENDED'])('blocks initial KYC approval while a rate above 15%% awaits Revenue (%s)', async verificationStatus => {
     const tx = client('SUBMITTED');
     tx.vendorOnboardingApplication.findUnique.mockResolvedValue({
       status: 'SUBMITTED', tenant: {
         vendorDocuments: documents(), vendorOnboarding: { status: 'SUBMITTED' }, auditLogs: [],
-        vendorProfile: { verificationStatus: 'PENDING', defaultSupplierModel: null, defaultSupplierCommissionPercent: null },
+        vendorProfile: { verificationStatus, defaultSupplierModel: null, defaultSupplierCommissionPercent: null },
         vendorCommercialChangeRequests: [{ proposedSupplierModel: 'COMMISSIONABLE', proposedCommissionPercent: new Prisma.Decimal('15.0001') }],
       },
     });
