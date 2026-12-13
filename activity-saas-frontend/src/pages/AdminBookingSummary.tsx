@@ -2,8 +2,10 @@ import { useRef, useState, type FormEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote } from '../api';
 import { Badge, bookingVisitLabel, ErrorBox } from '../components/Ui';
 
-export default function AdminBookingSummary({ booking, canOperate }: { booking: AdminBooking; canOperate: boolean }) {
-  const [notes, setNotes] = useState(booking.notes ?? []);
+export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }: {
+  booking: AdminBooking; canOperate: boolean; onNoteSaved: (note: AdminBookingNote) => void;
+}) {
+  const notes = booking.notes ?? [];
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -28,7 +30,7 @@ export default function AdminBookingSummary({ booking, canOperate }: { booking: 
       const saved = await api.request<AdminBookingNote>(`/admin/bookings/${booking.id}/notes`, {
         method: 'POST', body: JSON.stringify({ note: draft.trim(), requestId: requestId.current }),
       });
-      setNotes(current => [...current.filter(note => note.id !== saved.id), saved]);
+      onNoteSaved(saved);
       setDraft('');
       requestId.current = '';
       setEditing(false);

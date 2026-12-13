@@ -1,11 +1,12 @@
 import AdminPartnerVoucher from './AdminPartnerVoucher';
 import AdminBookingBackup from './AdminBookingBackup';
 import AdminBookingReschedule from './AdminBookingReschedule';
+import AdminBookingVendorContact from './AdminBookingVendorContact';
 import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
 import AdminBookingSummary from './AdminBookingSummary';
 import { bookingVisitLabel } from "../components/Ui";
 import { useEffect, useRef, useState } from 'react';
-import { api, type AdminBooking, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
+import { api, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
 import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components/Ui';
 
 const queues = [['ALL', 'All'], ['PENDING_MANUAL_REVIEW', 'Manual Review'], ['PENDING_VENDOR_CONFIRMATION', 'Vendor Pending'], ['CONFIRMED', 'Confirmed'], ['REDEEMED', 'Redeemed'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['REJECTED', 'Rejected'], ['CONFIRMATION_EXPIRED', 'Expired'], ['LEGACY', 'Legacy']] as const;
@@ -41,7 +42,15 @@ function downloadCsv(rows: AdminBooking[]) {
   const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = 'admin-bookings.csv'; link.click(); URL.revokeObjectURL(url);
 }
 
-export default function AdminBookings({ canOperate = true }: { canOperate?: boolean }) {
+function refundReviewPath(booking: AdminBooking) {
+  const cancellation = booking.cancellation;
+  const status = cancellation?.refund?.status;
+  const tab = cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL' ? 'review'
+    : status === 'PENDING' ? 'pending' : status === 'FAILED' ? 'failed' : status === 'CONFIRMED' ? 'refunded' : null;
+  return tab ? import.meta.env.BASE_URL + 'admin/refunds?' + new URLSearchParams({ bookingId: booking.id, tab }) : null;
+}
+
+export default function AdminBookings({ canOperate = true, canOpenRefunds = true }: { canOperate?: boolean; canOpenRefunds?: boolean }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
   const [view, setView] = useState<BookingView>('ATTENTION');
   const [vendor, setVendor] = useState('');
@@ -211,6 +220,13 @@ export default function AdminBookings({ canOperate = true }: { canOperate?: bool
     await load();
   }
 
+  function saveBookingNote(id: string, note: AdminBookingNote) {
+    setSelected(current => current?.id === id
+      ? { ...current, notes: [...(current.notes ?? []).filter(row => row.id !== note.id), note] }
+      : current);
+  }
+
+  const refundReview = selected && canOpenRefunds ? refundReviewPath(selected) : null;
   const pages = Math.max(1, pagination.totalPages);
   return <>{error && <ErrorBox error={error} />}
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
@@ -260,8 +276,12 @@ export default function AdminBookings({ canOperate = true }: { canOperate?: bool
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
       <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="btn small" disabled={cancelBusy} onClick={closeBooking}>Close</button></div>
-      {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} />
+      {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
       <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}><b>{event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' ')}</b><span>{new Date(event.createdAt).toLocaleString()}</span></div>)}</section>
+      {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
+        <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}
+          bookingId={selected.id} onNoteSaved={note => saveBookingNote(selected.id, note)} />}
+      {refundReview && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
       {selected.rescheduleRequest && <AdminBookingReschedule key={selected.rescheduleRequest.id}
         bookingId={selected.id} request={selected.rescheduleRequest} amount={selected.amount} currency={selected.currency}
         canDecide={canOperate} canApprove={selected.status === 'CONFIRMED'} vendorConfirmationRequired={selected.bookingMode !== 'INSTANT'}
