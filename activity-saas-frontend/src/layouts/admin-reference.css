@@ -321,7 +321,7 @@ html[data-default-midnight] .admin-shell {
 }
 
 
-.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer) {
+.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer) {
   width: min(520px, 100%);
   max-width: 100%;
   height: 100dvh;
@@ -334,8 +334,8 @@ html[data-default-midnight] .admin-shell {
   color: var(--console-surface-text);
   box-shadow: -10px 0 30px rgb(0 0 0 / 15%);
 }
-.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer)::backdrop { background: rgb(8 20 18 / 35%); }
-.admin-shell :is(.queue-credit-drawer, .admin-support-drawer) { padding: 20px; }
+.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer)::backdrop { background: rgb(8 20 18 / 35%); }
+.admin-shell :is(.queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer) { padding: 20px; }
 .admin-support-filters { margin-bottom: 12px; }
 .admin-support-filters .field { max-width: 230px; }
 .admin-support .admin-support-inbox { padding: 0; min-width: 0; }
@@ -415,3 +415,6 @@ html[data-default-midnight] .admin-shell {
 
 .product-feed-dialog, .admin-report-schedule-dialog, .admin-vendor-promotion-dialog { max-width: min(480px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; margin: auto; }
 .product-feed-dialog::backdrop, .admin-report-schedule-dialog::backdrop, .admin-vendor-promotion-dialog::backdrop { background: rgba(12, 26, 32, .55); }
+
+.admin-payout-drawer .payout-review-facts { margin: 16px 0; }
+.admin-payout-drawer .row-actions { justify-content: flex-start; }

@@ -74,9 +74,11 @@ describe('sensitive controller permission metadata', () => {
     }
   });
 
-  it('requires separate Admin actions to request and approve payout release evidence', () => {
+  it('requires separate Admin actions to authorize and record payout handoff', () => {
     expect(Reflect.getMetadata(ROLES_KEY, FinanceController.prototype.recordRelease)).toEqual(['SUPER_ADMIN', 'ADMIN']);
     expect(permissionsOf(FinanceController, 'recordRelease')).toContain('payout.release.request');
+    expect(permissionsOf(FinanceController, 'requestAuthorization')).toContain('payout.release.request');
+    expect(permissionsOf(FinanceController, 'prepareBankHandoff')).toContain('payout.release.request');
     expect(Reflect.getMetadata(ROLES_KEY, FinanceController.prototype.approveRelease)).toEqual(['SUPER_ADMIN', 'ADMIN']);
     expect(permissionsOf(FinanceController, 'approveRelease')).toContain('payout.release.approve');
     expect(permissionsOf(FinanceController, 'rejectRelease')).toContain('payout.release.approve');

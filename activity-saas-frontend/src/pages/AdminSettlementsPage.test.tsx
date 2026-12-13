@@ -52,12 +52,13 @@ describe('Finance payout bank verification mapping', () => {
       return [] as never;
     });
     render(<AdminSettlements financeStaff />);
-    expect(await screen.findByText('PO-002')).toBeVisible();
-    expect(screen.getByText('Coastal Adventures')).toBeVisible();
-    expect(screen.getByText('Super Admin review required')).toBeVisible();
-    expect(screen.queryByText('PO-001')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Reconcile' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Show all payouts' }));
+    const selected = within(await screen.findByRole('dialog', { name: 'Review payout PO-002' }));
+    expect(selected.getByText('Coastal Adventures')).toBeVisible();
+    expect(selected.getByText('Super Admin review required')).toBeVisible();
+    expect(selected.queryByText('PO-001')).not.toBeInTheDocument();
+    expect(selected.queryByRole('button', { name: 'Reconcile' })).not.toBeInTheDocument();
+    fireEvent.click(selected.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByText('PO-001')).toBeVisible();
   });
 
@@ -221,7 +222,8 @@ describe('Payout failure recovery', () => {
     expect(screen.queryByRole('button', { name: 'Approve release' })).not.toBeInTheDocument();
     expect(screen.getByText('Attempt history (1)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByRole('button', { name: 'Resubmit release' })).toBeEnabled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review payout PO-0001-2646' }));
+    expect(await screen.findByRole('button', { name: 'Request approval' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Record failure' })).toBeEnabled();
     expect(request).toHaveBeenCalledWith('/admin/payouts/payout-retry/retry', expect.objectContaining({ method: 'POST' }));
     expect(screen.getByText('Attempt 1 · FAILED')).toBeInTheDocument();
@@ -269,11 +271,11 @@ describe('Settlement hold controls', () => {
     });
     render(<AdminSettlements currentUserId="checker" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Payouts' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-    const dialog = within(screen.getByRole('dialog', { name: 'Reject payout release request' }));
-    fireEvent.change(dialog.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Payable changed after hold release' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review payout PO-0003-2646' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Review payout PO-0003-2646' }));
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Reason to reject' }), { target: { value: 'Payable changed after hold release' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Reject request' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Request approval' })).toBeEnabled());
     expect(request).toHaveBeenCalledWith('/admin/payout-release-requests/request-1/reject', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Payable changed after hold release' }) }));
   });
 
@@ -301,9 +303,11 @@ describe('Settlement hold controls', () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => path === '/admin/payouts' ? [{ id: 'p1', amount: '0', heldAmount: '150', currency: 'INR', status: 'READY_TO_RELEASE' }] as never : [] as never);
     render(<AdminSettlements />);
     fireEvent.click(await screen.findByRole('button', { name: 'Payouts' }));
-    expect(screen.getByRole('button', { name: 'Request release approval' })).toBeDisabled();
-    expect(screen.getByText('ON HOLD')).toBeInTheDocument();
-    expect(screen.getByText('Fully held. Release the hold before submitting evidence.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Review payout p1' }));
+    const drawer = within(screen.getByRole('dialog', { name: 'Review payout p1' }));
+    expect(drawer.getByRole('button', { name: 'Request approval' })).toBeDisabled();
+    expect(drawer.getByText(/On hold/i)).toBeInTheDocument();
+    expect(drawer.getByText('Fully held. Release the hold before requesting approval.')).toBeInTheDocument();
   });
 });
 
