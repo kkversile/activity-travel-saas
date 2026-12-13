@@ -32,6 +32,7 @@ export type VendorOverview = VendorDirectoryRow & {
   payouts: { id: string; amount: string; currency: string; status: string; dueDate: string }[] | null;
   payoutPolicy?: { cycleMode: string; weeklyDay: number | null; active: boolean; reviewRequired: boolean } | null;
   ownerContact?: { name: string | null; phone: string | null };
+  suspensionReason?: string | null;
 };
 
 const words = (value: string) => value.replaceAll('_', ' ');
@@ -149,10 +150,10 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
 }
 
 export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, onProposeChange,
-  onChangeStatus, canViewBookings, canImpersonate, canManageNotes, loadingDetails, detailError }: {
+  onChangeStatus, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError }: {
   vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
   canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; onProposeChange?: () => void;
-  onChangeStatus?: () => void; loadingDetails: boolean; detailError: string;
+  onChangeStatus?: () => void; pendingAction: string; detailError: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -168,8 +169,10 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
       <small className="muted">{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small></div>
       <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button></header>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
+    {status(vendor) === 'Suspended' && vendor.suspensionReason &&
+      <p className="alert error"><strong>Suspension reason</strong><br /><span>{vendor.suspensionReason}</span></p>}
     {detailError && <div className="alert error" role="alert">{detailError}</div>}
-    {loadingDetails && <p className="muted" role="status">Opening vendor details…</p>}
+    {pendingAction && <p className="muted" role="status">{pendingAction}</p>}
     <div className="kpi-row vendor-overview-metrics">
       <div className="kpi-card"><span>GMV 30 d</span><strong>{vendorSales(vendor)}</strong></div>
       <div className="kpi-card"><span>Acceptance · rating</span><strong>{vendorAcceptance(vendor)} · {vendor.rating != null && '★ '}{vendorDisplayRating(vendor)}</strong></div>
@@ -180,7 +183,7 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
       <div><dt>Agreement</dt><dd>{vendor.agreementCountersignedAt ? 'Countersigned ' + displayDate(vendor.agreementCountersignedAt)
         : vendor.agreementAcceptedAt ? 'Accepted ' + displayDate(vendor.agreementAcceptedAt) : 'No signed agreement recorded'}</dd></div>
     </dl>
-    {onProposeChange && <button type="button" className="btn small" onClick={onProposeChange} disabled={loadingDetails}>Propose change</button>}
+    {onProposeChange && <button type="button" className="btn small" onClick={onProposeChange} disabled={Boolean(pendingAction)}>Propose change</button>}
     <h4>KYC &amp; documents</h4><dl className="vendor-overview-facts">
       <div><dt>Verification</dt><dd><Badge value={verification(vendor)} /></dd></div>
       {vendor.bankVerificationStatus && <div><dt>Bank verification</dt><dd><Badge value={vendor.bankVerificationStatus} /></dd></div>}
@@ -188,9 +191,13 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
         <dt>{words(document.type)}</dt><dd><Badge value={document.currentStatus} />{document.expiresAt ? ' · ' + displayDate(document.expiresAt) : ''}</dd>
       </div>)}
     </dl>
-    <h4>Products ({vendor.products.length})</h4>{vendor.products.length ? vendor.products.map(product =>
-      <div className="agent-entry" key={product.id}><span>{product.currentRevision?.productName || product.productCode}<small>{product.publicCode || product.productCode}</small></span><Badge value={product.status} /></div>
-    ) : <p>No products recorded.</p>}
+    <h4>Products ({vendor.products.length})</h4>{vendor.products.length ? vendor.products.map(product => {
+      const paused = status(vendor) === 'Suspended' && product.status === 'LIVE';
+      return <div className="agent-entry" key={product.id}>
+        <span>{product.currentRevision?.productName || product.productCode}<small>{product.publicCode || product.productCode}</small></span>
+        <span title={paused ? 'Vendor suspended' : undefined}><Badge value={paused ? 'Paused' : product.status} /></span>
+      </div>;
+    }) : <p>No products recorded.</p>}
     <h4>Contacts</h4><dl className="vendor-overview-facts">
       {vendor.ownerContact && <div><dt>Owner</dt><dd>
         {vendor.ownerContact.name && <div>{vendor.ownerContact.name}</div>}
@@ -204,8 +211,8 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
     <div className="status-actions vendor-overview-actions">
       {canImpersonate && <PartnerSupportButton tenantId={vendor.id} name={name(vendor)} kind="vendor" />}
       {onChangeStatus && <button type="button" className={`btn small ${status(vendor) === 'Suspended' ? 'primary' : 'danger'}`}
-        disabled={loadingDetails} onClick={onChangeStatus}>{status(vendor) === 'Suspended' ? 'Reactivate vendor' : 'Suspend vendor'}</button>}
-      {onManageVendor && <button type="button" className="btn small" onClick={onManageVendor} disabled={loadingDetails}>Manage vendor</button>}
+        disabled={Boolean(pendingAction)} onClick={onChangeStatus}>{status(vendor) === 'Suspended' ? 'Reactivate vendor' : 'Suspend vendor'}</button>}
+      {onManageVendor && <button type="button" className="btn small" onClick={onManageVendor} disabled={Boolean(pendingAction)}>Manage vendor</button>}
       {onCreateActivity && <button type="button" className="btn small" onClick={() => onCreateActivity(vendor.id)}>Create activity for them</button>}
       {onViewProducts && <button type="button" className="btn small" onClick={() => onViewProducts(vendor.id)}>Open products</button>}
       {canViewBookings && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ vendorId: vendor.id, view: 'all' })}>Open bookings</a>}

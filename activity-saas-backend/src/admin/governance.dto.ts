@@ -19,7 +19,11 @@ export class CategoryMappingDto {
   @ValidateIf((_object, value) => value !== null) @IsString() @MaxLength(64) previousCode!: string | null;
 }
 
-export class VendorVerificationDto { @IsEnum(VendorVerificationStatus) status!: VendorVerificationStatus; @IsOptional() @IsString() @MinLength(5) reason?: string; }
+export class VendorVerificationDto {
+  @IsEnum(VendorVerificationStatus) status!: VendorVerificationStatus;
+  @IsOptional() @IsEnum(VendorVerificationStatus) expectedStatus?: VendorVerificationStatus;
+  @IsOptional() @IsString() @MinLength(5) reason?: string;
+}
 export class VendorNoteDto {
   @IsString() @MaxLength(2000) note!: string;
   @IsUUID() requestId!: string;

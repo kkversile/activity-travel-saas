@@ -1,5 +1,5 @@
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
-import { UserRole, VendorDocumentType, VendorOnboardingStatus } from '@prisma/client';
+import { UserRole, VendorDocumentType, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hashOtp } from '../common/secret-crypto';
 import { OnboardingService } from './onboarding.service';
 
@@ -19,7 +19,10 @@ describe('OnboardingService review handoff', () => {
         updateMany: jest.fn().mockResolvedValue({ count: written }),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ ...app, status: request.status, reviewReason: request.reason.trim() }),
       },
-      vendorProfile: { update: jest.fn().mockResolvedValue({ id: 'vendor-profile' }) },
+      vendorProfile: {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'vendor-profile' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
       adminWorkItem: { upsert: jest.fn() },
     };
     const prisma = { $transaction: (run: (client: typeof tx) => unknown) => run(tx), vendorDocument: { findMany: jest.fn().mockResolvedValue([]) } };
@@ -39,6 +42,10 @@ describe('OnboardingService review handoff', () => {
       where: { type_referenceId: { type: 'VENDOR', referenceId: 'vendor-profile' } },
       update: expect.objectContaining({ decision: request.status, decidedById: reviewer.sub }),
     }));
+    expect(tx.vendorProfile.updateMany).toHaveBeenCalledWith({
+      where: { id: 'vendor-profile', verificationStatus: VendorVerificationStatus.VERIFIED },
+      data: { verificationStatus: VendorVerificationStatus.PENDING },
+    });
     expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'VENDOR_ONBOARDING_CHANGES_REQUESTED' }));
     expect(outbox.enqueue).toHaveBeenCalledWith(tx, expect.objectContaining({ eventType: 'VENDOR_ONBOARDING_CHANGES_REQUESTED' }));
     expect(email.notifyReview).toHaveBeenCalledTimes(1);

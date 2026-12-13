@@ -24,6 +24,7 @@ export const vendorOnboardingReviewStatuses: VendorOnboardingStatus[] = [
 export async function vendorOnboardingApprovalBlockers(
   tx: Prisma.TransactionClient,
   tenantId: string,
+  intent: 'review' | 'reactivate' = 'review',
 ): Promise<string[]> {
   const application = await tx.vendorOnboardingApplication.findUnique({
     where: { tenantId },
@@ -58,7 +59,9 @@ export async function vendorOnboardingApprovalBlockers(
   if (supplemental.entityType === 'LLP') required.push('LLP_AGREEMENT', 'LLPIN_CERTIFICATE', 'AUTHORIZATION_LETTER');
 
   const blockers: string[] = [];
-  if (!vendorOnboardingReviewStatuses.includes(application.status)) {
+  if (intent === 'reactivate' && application.status !== VendorOnboardingStatus.APPROVED) {
+    blockers.push('Approve the vendor’s onboarding before reactivation');
+  } else if (intent === 'review' && !vendorOnboardingReviewStatuses.includes(application.status)) {
     blockers.push('Vendor must resubmit the corrected onboarding before approval');
   }
   for (const type of required) {
@@ -84,8 +87,8 @@ export async function vendorOnboardingApprovalBlockers(
   return blockers;
 }
 
-export async function assertVendorOnboardingDocumentsApproved(tx: Prisma.TransactionClient, tenantId: string) {
-  const blockers = await vendorOnboardingApprovalBlockers(tx, tenantId);
+export async function assertVendorOnboardingDocumentsApproved(tx: Prisma.TransactionClient, tenantId: string, intent: 'review' | 'reactivate' = 'review') {
+  const blockers = await vendorOnboardingApprovalBlockers(tx, tenantId, intent);
   if (blockers.length) {
     throw new ConflictException(`Vendor approval is blocked: ${blockers.join('; ')}. Ask the vendor to upload corrected documents and verify the latest versions.`);
   }

@@ -1,6 +1,7 @@
 import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
+import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
@@ -1250,7 +1251,8 @@ export class AdminService {
     const [vendor] = await readVendorDirectory(this.prisma, tenantId);
     if (!vendor) throw new NotFoundException('Vendor not found');
     const canViewOwnerContact = hasPermission(actor, 'vendor.contact.admin');
-    const [products, payouts, onboarding, payoutPolicy, owner, profile] = await Promise.all([
+    const canReadSuspension = hasPermission(actor, 'document.review') || hasPermission(actor, 'booking.manual.decide');
+    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension] = await Promise.all([
       this.prisma.product.findMany({
         where: { tenantId, deletedAt: null, isTestData: false }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         select: { id: true, productCode: true, status: true, currentRevision: { select: { productName: true } } },
@@ -1273,6 +1275,11 @@ export class AdminService {
       canViewOwnerContact ? this.prisma.vendorProfile.findUnique({
         where: { tenantId }, select: { registrationMobile: true },
       }) : null,
+      canReadSuspension && vendor.vendorProfile?.verificationStatus === VendorVerificationStatus.SUSPENDED
+        ? this.prisma.auditLog.findFirst({
+          where: { tenantId, entityType: 'VendorProfile', action: 'VENDOR_SUSPENDED' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { reason: true },
+        }) : null,
     ]);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, products.map(row => row.id));
     const phones = [onboarding?.phoneVerifiedAt ? onboarding.contactNumber : null, profile?.registrationMobile];
@@ -1281,6 +1288,7 @@ export class AdminService {
     return { ...vendor, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
       payouts, payoutPolicy, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null,
       ...(canViewOwnerContact && { ownerContact: { name: owner?.fullName ?? null, phone: phone ?? null } }),
+      ...(canReadSuspension && { suspensionReason: suspension?.reason ?? null }),
     };
   }
   // Use the same revision as the product list, including drafts without a published revision.
@@ -1741,28 +1749,42 @@ export class AdminService {
     });
   }
 
-  async verification(actor: AuthUser, tenantId: string, status: VendorVerificationStatus, reason?: string) {
+  async verification(actor: AuthUser, tenantId: string, status: VendorVerificationStatus, reason?: string, expectedStatus?: VendorVerificationStatus) {
     if (status !== VendorVerificationStatus.VERIFIED && status !== VendorVerificationStatus.SUSPENDED && status !== VendorVerificationStatus.PENDING) throw new ConflictException('Only PENDING, VERIFIED or SUSPENDED vendor verification actions are allowed');
-    if (status === VendorVerificationStatus.SUSPENDED && !reason?.trim()) throw new ConflictException('A reason is required when suspending a vendor');
-    const before = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { id: true, verificationStatus: true } });
-    if (!before) throw new NotFoundException('Vendor profile not found');
-    if (status === VendorVerificationStatus.PENDING && before.verificationStatus !== VendorVerificationStatus.VERIFIED) throw new ConflictException('Only a verified vendor can be returned to pending verification');
+    if (status === VendorVerificationStatus.SUSPENDED && (reason?.trim().length ?? 0) < 5) throw new ConflictException('Enter at least five characters for the suspension reason');
     await this.prisma.$transaction(async (tx) => {
-      if (status === VendorVerificationStatus.VERIFIED) await assertVendorOnboardingDocumentsApproved(tx, tenantId);
-      const after = await tx.vendorProfile.update({ where: { tenantId }, data: { verificationStatus: status } });
+      const before = await tx.vendorProfile.findUnique({ where: { tenantId }, select: { id: true, verificationStatus: true } });
+      if (!before) throw new NotFoundException('Vendor profile not found');
+      if (status === VendorVerificationStatus.PENDING && before.verificationStatus !== VendorVerificationStatus.VERIFIED)
+        throw new ConflictException('Only a verified vendor can be returned to pending verification');
+      if (status === before.verificationStatus) return;
+      if (expectedStatus && before.verificationStatus !== expectedStatus) throw new ConflictException('Vendor verification changed. Reload the vendor and try again.');
+      if (status === VendorVerificationStatus.VERIFIED) await assertVendorOnboardingDocumentsApproved(tx, tenantId,
+        before.verificationStatus === VendorVerificationStatus.SUSPENDED ? 'reactivate' : 'review');
+      // Onboarding decisions update the application before the profile. Use the same order.
+      const app = status === VendorVerificationStatus.PENDING ? await tx.vendorOnboardingApplication.findFirst({
+        where: { tenantId, status: VendorOnboardingStatus.APPROVED }, select: { id: true, status: true },
+      }) : null;
+      const reviewReason = reason?.trim() || 'Admin requested reverification';
+      const reopened = app ? await tx.vendorOnboardingApplication.updateMany({
+        where: { id: app.id, status: app.status },
+        data: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reviewedAt: new Date(), reviewedById: actor.sub, reviewReason },
+      }) : null;
+      const changed = await tx.vendorProfile.updateMany({
+        where: { id: before.id, verificationStatus: before.verificationStatus }, data: { verificationStatus: status },
+      });
+      if (changed.count !== 1) throw new ConflictException('Vendor verification changed. Reload the vendor and try again.');
       const action = status === VendorVerificationStatus.VERIFIED ? 'VENDOR_VERIFIED' : status === VendorVerificationStatus.SUSPENDED ? 'VENDOR_SUSPENDED' : 'VENDOR_UNVERIFIED';
-      await this.audit.write(tx, { actor, tenantId, action, entityType: 'VendorProfile', entityId: after.id, reason, beforeState: before, afterState: { verificationStatus: status } });
-      await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'VendorProfile', aggregateId: after.id, payload: { status, reason: reason?.trim() || null } });
-      if (status === VendorVerificationStatus.PENDING) {
-        const app = await tx.vendorOnboardingApplication.findFirst({ where: { tenantId, status: VendorOnboardingStatus.APPROVED }, select: { id: true, status: true } });
-        if (app) {
-          const reviewReason = reason?.trim() || 'Admin requested reverification';
-          await tx.vendorOnboardingApplication.update({ where: { id: app.id }, data: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reviewedAt: new Date(), reviewedById: actor.sub, reviewReason } });
-          await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', entityType: 'VendorOnboardingApplication', entityId: app.id, reason: reviewReason, beforeState: { status: app.status }, afterState: { status: VendorOnboardingStatus.CHANGES_REQUESTED } });
-          await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', aggregateType: 'VendorOnboardingApplication', aggregateId: app.id, payload: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reason: reviewReason } });
-        }
+      await this.audit.write(tx, { actor, tenantId, action, entityType: 'VendorProfile', entityId: before.id, reason, beforeState: before, afterState: { verificationStatus: status } });
+      await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'VendorProfile', aggregateId: before.id, payload: { status, reason: reason?.trim() || null } });
+      if (status === VendorVerificationStatus.VERIFIED || before.verificationStatus === VendorVerificationStatus.VERIFIED) {
+        await refreshVendorProductFeeds(tx, this.outbox, tenantId);
       }
-    });
+      if (app && reopened?.count) {
+        await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', entityType: 'VendorOnboardingApplication', entityId: app.id, reason: reviewReason, beforeState: { status: app.status }, afterState: { status: VendorOnboardingStatus.CHANGES_REQUESTED } });
+        await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_ONBOARDING_CHANGES_REQUESTED', aggregateType: 'VendorOnboardingApplication', aggregateId: app.id, payload: { status: VendorOnboardingStatus.CHANGES_REQUESTED, reason: reviewReason } });
+      }
+    }, { timeout: 30000 });
     return this.vendor(tenantId);
   }
   async document(actor: AuthUser, tenantId: string, versionId: string, status: DocumentReviewStatus, reason?: string) {

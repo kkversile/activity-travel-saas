@@ -69,7 +69,6 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
   }
   return rows.map(row => {
     const onboarding = row.vendorOnboarding;
-    const { accountManager, ...profile } = row.vendorProfile ?? { accountManager: null, accountManagerName: null };
     const verified = row.vendorProfile?.verificationStatus === 'VERIFIED';
     const stage = row.products.length && verified ? 'LIVE'
       : verified || onboarding?.agreementCountersignedAt ? 'FIRST_PRODUCTS'
@@ -85,9 +84,8 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       supplierCommissionPercent: row.vendorProfile?.defaultSupplierCommissionPercent?.toString(),
     });
     const categories = [...new Set(row.products.flatMap(product => product.currentRevision?.category ? [product.currentRevision.category] : []))];
-    return {
+    const summary = {
       id: row.id, name: row.name, slug: row.slug, createdAt: row.createdAt,
-      vendorProfile: row.vendorProfile && { ...profile, accountManagerName: accountManager?.fullName || profile.accountManagerName },
       publicCode: publicCodes.get(row.id) ?? null, commercialModel: terms.model, commissionPercent: terms.commissionPercent,
       commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage,
       _count: { products: row.products.length }, sales30d: byVendor.get(row.id) ?? [],
@@ -96,6 +94,9 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       agreementAcceptedAt: onboarding?.agreementAcceptedAt ?? null, agreementCountersignedAt: onboarding?.agreementCountersignedAt ?? null,
       documents: (row.vendorDocuments || []).map(({ type, currentStatus, versions }) => ({ type, currentStatus, expiresAt: versions[0]?.expiresAt ?? null })),
     };
+    if (!row.vendorProfile) return { ...summary, vendorProfile: null };
+    const { accountManager, ...profile } = row.vendorProfile;
+    return { ...summary, vendorProfile: { ...profile, accountManagerName: accountManager?.fullName || profile.accountManagerName } };
   });
 }
 
