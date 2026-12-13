@@ -9,10 +9,10 @@ import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { VENDOR_WEBSITE_CHANNEL } from './growth-providers';
+import { readPlatformControls } from '../common/platform-controls';
 
 export const supportTopics = ['BOOKING', 'PAYMENT', 'PRODUCT', 'AGREEMENT', 'TECHNICAL'] as const;
 export type SupportTopic = typeof supportTopics[number];
-const firstResponseTargetMinutes = 240;
 const staffCohorts = ['SUPPLY', 'OPERATIONS', 'FINANCE', 'AGENT_MANAGER'];
 
 type TicketInput = { subject: string; body: string; bookingCode?: string };
@@ -88,7 +88,7 @@ export class SupportService {
   async summary(actor: AuthUser, now = new Date()) {
     const scope = staffScope(actor);
     const since = new Date(now.getTime() - 7 * 86400000);
-    const [responses, resolved, disputes] = await Promise.all([
+    const [responses, resolved, disputes, { sla }] = await Promise.all([
       this.db.vendorSupportTicket.findMany({
         where: { AND: [scope, { firstResponseAt: { gte: since, lte: now } }] },
         select: { createdAt: true, firstResponseAt: true },
@@ -97,6 +97,7 @@ export class SupportService {
       this.db.vendorSupportTicket.findMany({
         where: { AND: [scope, { source: 'DISPUTE', status: { not: 'RESOLVED' } }] }, select: { bookingId: true },
       }),
+      readPlatformControls(this.db),
     ]);
     const bookingIds = [...new Set(disputes.flatMap(row => row.bookingId ? [row.bookingId] : []))];
     const values = bookingIds.length ? await this.db.booking.groupBy({
@@ -104,7 +105,7 @@ export class SupportService {
     }) : [];
     const minutes = responses.reduce((sum, row) => sum + (row.firstResponseAt!.getTime() - row.createdAt.getTime()) / 60000, 0);
     return { firstResponseMinutes: responses.length ? Math.round(minutes / responses.length) : null,
-      firstResponseTargetMinutes, resolved, openDisputes: disputes.length,
+      firstResponseTargetMinutes: sla.supportFirstResponseHours * 60, resolved, openDisputes: disputes.length,
       disputedBookingValue: values.map(row => ({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0' })) };
   }
 

@@ -36,6 +36,13 @@ describe('sensitive controller permission metadata', () => {
     expect(permissionsOf(CatalogueController, 'reviewQueue')).toContain('product.view');
   });
 
+  it('reserves platform settings, template preview and updates for Super Admin', () => {
+    for (const action of ['platformControls', 'notificationTemplates', 'previewNotificationTemplate',
+      'saveReviewSlas', 'saveCompanySettings', 'saveNotificationTemplate']) {
+      expect(permissionsOf(AdminController, action)).toEqual(['platform.settings.manage']);
+    }
+  });
+
   it('lets normal admins create vendors while limiting platform-admin creation to super admins', () => {
     expect(Reflect.getMetadata(ROLES_KEY, AdminController.prototype.createVendor)).toEqual(['ADMIN', 'SUPER_ADMIN']);
     expect(Reflect.getMetadata(ROLES_KEY, AdminController.prototype.createAdmin)).toEqual(['SUPER_ADMIN']);

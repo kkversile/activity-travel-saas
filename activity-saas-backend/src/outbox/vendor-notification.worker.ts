@@ -6,23 +6,19 @@ import { OutboxService, OUTBOX_DELIVERY_LEASE_MS } from './outbox.service';
 import { hasPermission } from '../common/permissions';
 import { createHash } from 'crypto';
 import { OutboxEvent, Prisma, ProductRevisionStatus } from '@prisma/client';
+import {
+  bookingNotificationTypes, documentNotificationTypes, payoutNotificationTypes, leasedNotificationTypes,
+  isNotificationEvent, notificationNames, readNotificationTemplates, renderNotification,
+  rescheduleAgentEvent, type MailTemplate, type NotificationEvent,
+} from '../common/notification-templates';
 
-const BOOKING_EVENTS = [
-  'BOOKING_CONFIRMED', 'BOOKING_CONFIRMED_AFTER_FAILOVER', 'BOOKING_CANCELLED_AGENT',
-  'BOOKING_CANCELLED_ADMIN', 'BOOKING_CANCELLED_VENDOR', 'BOOKING_CONFIRMATION_EXPIRED',
-  'BOOKING_MANUAL_REJECTED', 'VENDOR_REJECTED', 'VENDOR_API_FAILURE',
-  'BOOKING_FAILOVER_PENDING_VENDOR', 'BOOKING_RESCHEDULE_APPROVED',
-];
-const PAYOUT_EVENTS = [
-  'SETTLEMENT_BATCH_READY_FOR_PAYOUT', 'PAYOUT_RELEASE_RECORDED', 'PAYOUT_RELEASE_FAILED',
-  'PAYOUT_RECONCILED', 'PAYOUT_RECONCILIATION_REQUIRED',
-];
-const DOCUMENT_EVENTS = ['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3'];
+const BOOKING_EVENTS = Object.keys(bookingNotificationTypes);
+const PAYOUT_EVENTS = Object.keys(payoutNotificationTypes);
+const DOCUMENT_EVENTS = Object.keys(documentNotificationTypes);
 // Separate delivery events avoid replaying historical review decisions that the
 // old synchronous sender may already have emailed.
-const RESCHEDULE_AGENT_EMAIL = 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED';
-const LEASED_EVENTS = ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', RESCHEDULE_AGENT_EMAIL];
-const EVENT_TYPES = [...BOOKING_EVENTS, ...PAYOUT_EVENTS, ...DOCUMENT_EVENTS, ...LEASED_EVENTS];
+const LEASED_EVENTS = Object.keys(leasedNotificationTypes);
+const EVENT_TYPES = Object.keys(notificationNames) as NotificationEvent[];
 
 @Injectable()
 export class VendorNotificationWorker {
@@ -44,6 +40,7 @@ export class VendorNotificationWorker {
       connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 30000,
     });
     const from = { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || user };
+    const templates = await readNotificationTemplates(this.prisma, EVENT_TYPES);
     await this.outbox.requeueExpiredProcessing(LEASED_EVENTS);
     const events = await this.outbox.claimPending(25, EVENT_TYPES, LEASED_EVENTS);
     for (const event of events) {
@@ -53,8 +50,13 @@ export class VendorNotificationWorker {
           await this.outbox.markProcessed(event.id);
           continue;
         }
-        if (event.eventType === RESCHEDULE_AGENT_EMAIL) {
-          await this.notifyRescheduleAgent(event, transporter, from);
+        if (!isNotificationEvent(event.eventType)) {
+          await this.outbox.markProcessed(event.id);
+          continue;
+        }
+        const template = templates.get(event.eventType)!;
+        if (event.eventType === rescheduleAgentEvent) {
+          await this.notifyRescheduleAgent(event, transporter, from, template);
           await this.outbox.markProcessed(event.id);
           continue;
         }
@@ -85,18 +87,14 @@ export class VendorNotificationWorker {
           select: { id: true, email: true, fullName: true, organizationRole: true },
         });
         if (recipients.length) {
-          const subject = `${label} · ${reference}`;
-          const text = [
-            detail, '',
-            `Reference: ${reference}`,
-            `This notification was sent from your Voya vendor workspace.`,
-          ].join('\n');
           const permission = preferenceKey === 'payoutEmail' ? 'payout.view' : preferenceKey === 'documentExpiryEmail' ? 'document.view' : preferenceKey === 'reviewEmail' ? 'product.edit' : 'booking.view.vendor';
           const delivered = new Set(Array.isArray(payload.reviewEmailReceipts) ? payload.reviewEmailReceipts.filter((key): key is string => typeof key === 'string') : []);
           for (const recipient of recipients.filter((recipient) => hasPermission({ role: 'VENDOR', organizationRole: recipient.organizationRole }, permission))) {
             const receipt = createHash('sha256').update(`${recipient.id}:${recipient.email.trim().toLowerCase()}`).digest('hex');
             if (preferenceKey === 'reviewEmail' && delivered.has(receipt)) continue;
-            await transporter.sendMail({ from, to: recipient.email, subject, text: `Hello ${recipient.fullName},\n\n${text}` });
+            await transporter.sendMail({ from, to: recipient.email,
+              ...renderNotification(template, { label, reference, detail, recipient: recipient.fullName }),
+            });
             if (preferenceKey === 'reviewEmail') {
               delivered.add(receipt);
               await this.prisma.outboxEvent.update({ where: { id: event.id }, data: { payload: { ...payload, reviewEmailReceipts: [...delivered] } as Prisma.InputJsonValue, availableAt: new Date(Date.now() + OUTBOX_DELIVERY_LEASE_MS) } });
@@ -111,7 +109,7 @@ export class VendorNotificationWorker {
   }
 
   private async notifyRescheduleAgent(event: OutboxEvent, transporter: ReturnType<typeof nodemailer.createTransport>,
-    from: { name: string; address: string }) {
+    from: { name: string; address: string }, template: MailTemplate) {
     if (!event.tenantId || !event.aggregateId || event.aggregateType !== 'BookingRescheduleRequest') return;
     const request = await this.prisma.bookingRescheduleRequest.findFirst({
       where: { id: event.aggregateId, booking: { agentTenantId: event.tenantId }, status: { in: ['APPROVED', 'REJECTED'] } },
@@ -126,13 +124,11 @@ export class VendorNotificationWorker {
     const approved = request.status === 'APPROVED';
     const date = (request.requestedSession as { serviceDate: string }).serviceDate.slice(0, 10);
     const reference = request.booking.bookingCode;
-    await transporter.sendMail({ from, to: recipient.email, subject: `Booking date change ${approved ? 'approved' : 'declined'} · ${reference}`,
-      text: [
-        `Hello ${recipient.fullName},`, '',
-        approved ? `Your requested departure on ${date} was approved for booking ${reference}.`
-          : `The requested departure on ${date} was declined for booking ${reference}.`,
-        'Sign in to My bookings to check the current departure and voucher.',
-      ].join('\n'),
+    const detail = approved ? `Your requested departure on ${date} was approved for booking ${reference}.`
+      : `The requested departure on ${date} was declined for booking ${reference}.`;
+    const label = `Booking date change ${approved ? 'approved' : 'declined'}`;
+    await transporter.sendMail({ from, to: recipient.email,
+      ...renderNotification(template, { label, reference, detail, recipient: recipient.fullName }),
     });
   }
 

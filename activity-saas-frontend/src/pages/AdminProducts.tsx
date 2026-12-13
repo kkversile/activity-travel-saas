@@ -71,7 +71,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const [status, setStatus] = useState("");
   const [city, setCity] = useState("");
   const [category, setCategory] = useState("");
-  const [hideTestData, setHideTestData] = useState(true);
+  const [hideTestData, setHideTestData] = useState(() => new URLSearchParams(location.search).get('qa') !== 'include');
   const [options, setOptions] = useState<{ cities: string[]; categories: string[] }>({ cities: [], categories: [] });
   const [filterError, setFilterError] = useState("");
   const [page, setPage] = useState(1);

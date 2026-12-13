@@ -49,6 +49,7 @@ import {
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
 import { WorkQueueService } from './work-queue.service';
+import { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
@@ -442,6 +443,30 @@ export class AdminController {
   @Permissions("platform.settings.manage")
   configurationOverview() {
     return this.service.configurationOverview();
+  }
+  @Get("settings/platform-controls") @Permissions("platform.settings.manage")
+  platformControls() {
+    return this.service.platformControls();
+  }
+  @Patch("settings/platform-controls/review-slas") @Permissions("platform.settings.manage")
+  saveReviewSlas(@CurrentUser() actor: AuthUser, @Body() dto: ReviewSlaDto) {
+    return this.service.savePlatformSla(actor, dto);
+  }
+  @Patch("settings/platform-controls/company") @Permissions("platform.settings.manage")
+  saveCompanySettings(@CurrentUser() actor: AuthUser, @Body() dto: CompanySettingsDto) {
+    return this.service.savePlatformCompany(actor, dto);
+  }
+  @Get("settings/notification-templates") @Permissions("platform.settings.manage")
+  notificationTemplates() {
+    return this.service.notificationTemplates();
+  }
+  @Post("settings/notification-templates/:event/preview") @Permissions("platform.settings.manage")
+  previewNotificationTemplate(@Param("event") event: string, @Body() dto: NotificationDraftDto) {
+    return this.service.previewNotificationTemplate(event, dto);
+  }
+  @Patch("settings/notification-templates/:event") @Permissions("platform.settings.manage")
+  saveNotificationTemplate(@CurrentUser() actor: AuthUser, @Param("event") event: string, @Body() dto: NotificationTemplateDto) {
+    return this.service.saveNotificationTemplate(actor, event, dto);
   }
   @Get("vendors") @Permissions("admin.vendor.directory") vendors() {
     return this.service.vendors();
