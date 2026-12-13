@@ -7,7 +7,7 @@ import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
-import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -24,6 +24,7 @@ import { VENDOR_VERIFICATION_SETTINGS_KEY, VendorVerificationSettings, defaultVe
 import { PublicEntity, allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor-metrics';
 import { assertVendorOnboardingDocumentsApproved, vendorOnboardingReviewStatuses } from './vendor-onboarding-approval';
+import { hasUnapprovedInitialCommission, initialCommissionReviewLimit, initialVendorReviewSelect, isInitialVendorReview, lockVendorReview, needsInitialCommissionReview, pendingVendorCommercialSelect, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
 import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdminDto, CreatePlatformCouponDto, InviteStaffDto, VendorAccountManagerDto } from './governance.dto';
@@ -1734,28 +1735,32 @@ export class AdminService {
       select: {
         defaultSupplierModel: true, defaultSupplierCommissionPercent: true, accountManagerId: true, accountManagerName: true,
         accountManager: { select: { fullName: true } },
+        verificationStatus: true, tenant: { select: initialVendorReviewSelect },
       },
     });
     if (!profile) throw new NotFoundException('Vendor profile not found.');
     const canPropose = canProposeVendorCommercial(actor);
     const canAssignManager = canPropose && hasPermission(actor, 'vendor.profile.edit');
-    const [payout, pending, managers] = await Promise.all([
+    const initialReview = isInitialVendorReview(profile.verificationStatus, profile.tenant);
+    const [payout, pending, managers, unapprovedCommission] = await Promise.all([
       this.prisma.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: {
         cycleMode: true, weeklyDay: true, eligibilityTrigger: true, settlementDelayDays: true,
         active: true, reviewRequired: true, version: true,
       } }),
       this.prisma.vendorCommercialChangeRequest.findFirst({
         where: { tenantId, status: VendorCommercialChangeStatus.PENDING },
-        select: { proposedSupplierModel: true, proposedCommissionPercent: true },
+        select: pendingVendorCommercialSelect,
       }),
       canAssignManager ? supplyManagerChoices(this.prisma) : [],
+      initialReview && hasUnapprovedInitialCommission(this.prisma, tenantId, profile.defaultSupplierModel, profile.defaultSupplierCommissionPercent),
     ]);
     return {
       supplierModel: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent,
       managerId: profile.accountManagerId, managerName: profile.accountManager?.fullName || profile.accountManagerName,
       managers, payout, canPropose, canAssignManager, canEditPayout: hasPermission(actor, 'settlement.policy.manage'),
+      initialCommissionReview: initialReview ? { limit: initialCommissionReviewLimit, unapprovedCommission } : null,
       pending: pending && {
-        ...pending, reviewer: requiresSuperAdminForVendorChange(profile.defaultSupplierCommissionPercent, pending.proposedCommissionPercent)
+        ...pending, reviewer: vendorCommercialReviewNeedsSuperAdmin(profile.defaultSupplierCommissionPercent, pending, initialReview)
           ? 'SUPER_ADMIN' : 'REVENUE',
       },
     };
@@ -1801,9 +1806,23 @@ export class AdminService {
     const vendor = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, select: { id: true } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
+      await lockVendorReview(tx, tenantId);
       const pending = await tx.vendorCommercialChangeRequest.findFirst({ where: { tenantId, status: VendorCommercialChangeStatus.PENDING }, select: { id: true } });
       if (pending) throw new ConflictException('A vendor commercial change is already awaiting review');
+      const profile = await tx.vendorProfile.findUnique({ where: { tenantId }, select: {
+        id: true, verificationStatus: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true,
+        tenant: { select: initialVendorReviewSelect },
+      } });
+      if (profile && isInitialVendorReview(profile.verificationStatus, profile.tenant) && !needsInitialCommissionReview(model, commissionPercent)) {
+        await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: model, defaultSupplierCommissionPercent: commissionPercent } });
+        const action = 'VENDOR_ONBOARDING_COMMERCIAL_TERMS_SAVED';
+        const terms = { supplierModel: model, commissionPercent };
+        await this.audit.write(tx, { actor, tenantId, action, entityType: 'VendorProfile', entityId: profile.id, reason: input.reason.trim(),
+          beforeState: { supplierModel: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent },
+          afterState: terms });
+        await this.outbox.enqueue(tx, { tenantId, eventType: action, aggregateType: 'VendorProfile', aggregateId: profile.id, payload: terms });
+        return { status: 'SAVED_FOR_ONBOARDING' as const, ...terms };
+      }
       const request = await tx.vendorCommercialChangeRequest.create({ data: { tenantId, proposedSupplierModel: model, proposedCommissionPercent: commissionPercent, requestReason: input.reason.trim(), createdById: actor.sub } });
       await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_COMMERCIAL_CHANGE_REQUESTED', entityType: 'VendorCommercialChangeRequest', entityId: request.id, reason: input.reason.trim(), afterState: { supplierModel: model, commissionPercent } });
       await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_COMMERCIAL_CHANGE_REQUESTED', aggregateType: 'VendorCommercialChangeRequest', aggregateId: request.id, payload: { supplierModel: model, commissionPercent, createdById: actor.sub } });
@@ -1814,11 +1833,14 @@ export class AdminService {
   async reviewVendorCommercialChange(actor: AuthUser, tenantId: string, requestId: string, decision: 'APPROVED' | 'REJECTED', reason?: string) {
     if (decision === 'REJECTED' && !reason?.trim()) throw new ConflictException('A reason is required to reject a commercial change');
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "VendorCommercialChangeRequest" WHERE "id" = ${requestId} AND "tenantId" = ${tenantId} FOR UPDATE`;
+      await lockVendorReview(tx, tenantId);
       const request = await tx.vendorCommercialChangeRequest.findFirst({ where: { id: requestId, tenantId, status: VendorCommercialChangeStatus.PENDING } });
       if (!request) throw new NotFoundException('Pending vendor commercial change not found');
-      const profile = await tx.vendorProfile.findUniqueOrThrow({ where: { tenantId }, select: { defaultSupplierCommissionPercent: true } });
-      requireApprovalReviewer(actor, 'VENDOR_COMMERCIAL', requiresSuperAdminForVendorChange(profile.defaultSupplierCommissionPercent, request.proposedCommissionPercent));
+      const profile = await tx.vendorProfile.findUniqueOrThrow({ where: { tenantId }, select: {
+        defaultSupplierCommissionPercent: true, verificationStatus: true, tenant: { select: initialVendorReviewSelect },
+      } });
+      const initialReview = isInitialVendorReview(profile.verificationStatus, profile.tenant);
+      requireApprovalReviewer(actor, 'VENDOR_COMMERCIAL', vendorCommercialReviewNeedsSuperAdmin(profile.defaultSupplierCommissionPercent, request, initialReview));
       if (request.createdById === actor.sub) throw new ConflictException('A different Admin must review this commercial change');
       if (decision === 'APPROVED') await tx.vendorProfile.update({ where: { tenantId }, data: { defaultSupplierModel: request.proposedSupplierModel, defaultSupplierCommissionPercent: request.proposedCommissionPercent } });
       const updated = await tx.vendorCommercialChangeRequest.update({ where: { id: requestId }, data: { status: decision === 'APPROVED' ? VendorCommercialChangeStatus.APPROVED : VendorCommercialChangeStatus.REJECTED, reviewedById: actor.sub, reviewedAt: new Date(), reviewReason: reason?.trim() || null } });
@@ -1832,6 +1854,7 @@ export class AdminService {
     if (status !== VendorVerificationStatus.VERIFIED && status !== VendorVerificationStatus.SUSPENDED && status !== VendorVerificationStatus.PENDING) throw new ConflictException('Only PENDING, VERIFIED or SUSPENDED vendor verification actions are allowed');
     if (status === VendorVerificationStatus.SUSPENDED && (reason?.trim().length ?? 0) < 5) throw new ConflictException('Enter at least five characters for the suspension reason');
     await this.prisma.$transaction(async (tx) => {
+      if (status === VendorVerificationStatus.VERIFIED) await lockVendorReview(tx, tenantId);
       const before = await tx.vendorProfile.findUnique({ where: { tenantId }, select: { id: true, verificationStatus: true } });
       if (!before) throw new NotFoundException('Vendor profile not found');
       if (status === VendorVerificationStatus.PENDING && before.verificationStatus !== VendorVerificationStatus.VERIFIED)

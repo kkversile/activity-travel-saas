@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { assertVendorOnboardingDocumentsApproved } from './vendor-onboarding-approval';
 
 const documents = (status = 'VERIFIED') => ['PAN', 'BANK_PROOF'].map((type) => ({ type, currentStatus: status, versions: [{ versionNumber: 1, status }] }));
@@ -16,6 +17,35 @@ describe('Onboarding approval remains an authorization gate', () => {
   });
   it('accepts verified required documents only after submission', async () => {
     await expect(assertVendorOnboardingDocumentsApproved(client('SUBMITTED'), 'tenant')).resolves.toBeUndefined();
+  });
+  it('blocks activation while Revenue is reviewing a proposed rate above 15%', async () => {
+    const tx = client('SUBMITTED');
+    tx.vendorOnboardingApplication.findUnique.mockResolvedValue({
+      status: 'SUBMITTED', tenant: {
+        vendorDocuments: documents(), vendorOnboarding: { status: 'SUBMITTED' }, auditLogs: [],
+        vendorProfile: { verificationStatus: 'PENDING', defaultSupplierModel: null, defaultSupplierCommissionPercent: null },
+        vendorCommercialChangeRequests: [{ proposedSupplierModel: 'COMMISSIONABLE', proposedCommissionPercent: new Prisma.Decimal('15.0001') }],
+      },
+    });
+    await expect(assertVendorOnboardingDocumentsApproved(tx, 'tenant')).rejects.toThrow('Revenue approval for the proposed commission is pending');
+  });
+  it('requires an approval matching stored above-limit terms on first activation only', async () => {
+    const tx = client('UNDER_REVIEW');
+    const tenant = {
+      vendorDocuments: documents(), vendorOnboarding: { status: 'UNDER_REVIEW' }, auditLogs: [] as { id: string }[],
+      vendorProfile: { verificationStatus: 'PENDING', defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: new Prisma.Decimal(18) },
+      vendorCommercialChangeRequests: [],
+    };
+    tx.vendorOnboardingApplication.findUnique.mockResolvedValue({ status: 'UNDER_REVIEW', tenant });
+    tx.vendorCommercialChangeRequest = { findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'revenue-approved' }) };
+    await expect(assertVendorOnboardingDocumentsApproved(tx, 'tenant')).rejects.toThrow('Commission above 15% requires Revenue approval');
+    await expect(assertVendorOnboardingDocumentsApproved(tx, 'tenant')).resolves.toBeUndefined();
+    expect(tx.vendorCommercialChangeRequest.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId: 'tenant', status: 'APPROVED', proposedCommissionPercent: new Prisma.Decimal(18) }),
+    }));
+    tenant.auditLogs.push({ id: 'verified-earlier' });
+    await expect(assertVendorOnboardingDocumentsApproved(tx, 'tenant')).resolves.toBeUndefined();
+    expect(tx.vendorCommercialChangeRequest.findFirst).toHaveBeenCalledTimes(2);
   });
   it('reactivates approved vendors only when the documents for their live listings are valid', async () => {
     const insurance = { type: 'PUBLIC_LIABILITY_INSURANCE', currentStatus: 'VERIFIED', versions: [{ versionNumber: 1, status: 'VERIFIED' }] };
