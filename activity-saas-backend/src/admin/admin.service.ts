@@ -823,6 +823,17 @@ export class AdminService {
       return itemsWithCodes;
     });
   }
+  productVendors(vendorId?: string) {
+    return this.prisma.tenant.findMany({
+      where: { kind: TenantKind.VENDOR, ...(vendorId ? { id: vendorId } : {}) },
+      select: {
+        id: true, name: true,
+        vendorProfile: { select: { legalBusinessName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true } },
+      },
+      orderBy: { name: 'asc' },
+    });
+  }
+
   async vendors() {
     const asOf = new Date();
     const rows = await this.prisma.tenant.findMany({

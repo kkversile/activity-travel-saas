@@ -11,6 +11,7 @@ import { findPublishedLocation } from './activity-ai-geo-coordinates';
 import { CatalogueService } from '../catalogue/catalogue.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
+import { productToolUser } from '../common/product-tool-user';
 import { requireTenant } from '../common/tenant';
 import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-product-qc';
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
@@ -404,7 +405,8 @@ export class ActivityAiService {
       this.memoryUsage.set(limit.key, { day, count: count + 1 });
     }
   }
-  async locationCandidate(user: AuthUser, dto: ActivityAiLocationCandidateDto) {
+  async locationCandidate(user: AuthUser, dto: ActivityAiLocationCandidateDto, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
     requireTenant(user);
     const query = dto.query.trim();
     if (query.length < 3) throw new BadRequestException('Enter at least three characters to research a location.');
@@ -415,7 +417,8 @@ export class ActivityAiService {
     return findPublishedLocation(this.openAi, query);
   }
 
-  async rewrite(user: AuthUser, dto: ActivityAiRewriteDto) {
+  async rewrite(user: AuthUser, dto: ActivityAiRewriteDto, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
     const enabled = this.config.get<string>('AI_LISTING_REWRITE_ENABLED', String(this.enabled())).toLowerCase() === 'true';
     if (!enabled) throw new ServiceUnavailableException('AI activity editing is disabled by the administrator.');
     const text = dto.text.trim();

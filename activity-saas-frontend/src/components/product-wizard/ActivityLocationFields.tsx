@@ -1,3 +1,4 @@
+import { useProductToolPath } from './productTools';
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
 import { matchActivityPinDestination, type ProductDestination } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import { activityLocationKey } from '../../../../activity-saas-backend/src/common/activity-location-matching';
@@ -27,6 +28,7 @@ type LookupStatus = '' | 'pending' | 'unavailable' | 'reuse-unavailable';
 const DECIMAL_COORDINATE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
 export default function ActivityLocationFields({ form, locked, onChange, onSaveMeetingPoint, catalogue, fieldErrors }: Props) {
+  const toolPath = useProductToolPath();
   const lookup = useRef<AbortController | null>(null);
   const preservePinForManualAddress = useRef(false);
   const selectedVenue = useRef<(ActivityLocationVenue & { address?: string }) | undefined>(undefined);
@@ -52,7 +54,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
   useEffect(() => {
     if (!lookupSavedVenue) return;
     const controller = new AbortController();
-    void api.request<ActivityLocationSelection[]>('/vendor/locations/saved?q=' + encodeURIComponent(address), {
+    void api.request<ActivityLocationSelection[]>(toolPath('/vendor/locations/saved?q=' + encodeURIComponent(address)), {
       signal: controller.signal,
     }).then(results => {
       if (!controller.signal.aborted) setSavedVenue({ key: pinKey, venue: results.find(result =>
@@ -61,7 +63,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
       if (!controller.signal.aborted) setSavedVenue({ key: pinKey });
     });
     return () => controller.abort();
-  }, [lookupSavedVenue, pinKey, address, form.lat, form.lon]);
+  }, [lookupSavedVenue, pinKey, address, form.lat, form.lon, toolPath]);
 
   useEffect(() => {
     if (!locked && !saving && automaticDestination) syncDestination(automaticDestination);
@@ -119,7 +121,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
       searchKey !== activityLocationKey(name) && searchKey !== activityLocationKey(address);
     if (saved && !reusableAlias) return true;
     try {
-      await api.request('/vendor/locations/saved', {
+      await api.request(toolPath('/vendor/locations/saved'), {
         method: 'POST',
         body: JSON.stringify({ name, address, lat, lon, ...(reusableAlias ? { searchName } : {}) }),
       });

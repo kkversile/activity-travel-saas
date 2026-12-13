@@ -1,3 +1,4 @@
+import { useProductToolPath } from './product-wizard/productTools';
 import type { Map as LeafletMap, Marker } from 'leaflet';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '../api';
@@ -44,9 +45,9 @@ type SearchResult = ActivityLocationSelection & {
   publicEntrance?: PublicEntrance;
 };
 
-async function findLocations(query: string, openStreetMapOnly: boolean) {
+async function findLocations(query: string, openStreetMapOnly: boolean, toolPath: (path: string) => string) {
   const provider = openStreetMapOnly ? '&provider=openstreetmap' : '';
-  const matches = await api.request<SearchResult[]>(`/vendor/locations/search?q=${encodeURIComponent(query)}${provider}`);
+  const matches = await api.request<SearchResult[]>(toolPath(`/vendor/locations/search?q=${encodeURIComponent(query)}${provider}`));
   return matches.filter(match => match.address && validMeetingPin(match.lat, match.lon));
 }
 
@@ -87,6 +88,7 @@ export function OnboardingLocationMap({
   collapsibleMap = false,
   onChange, onSelectAddress, onUsePublishedAddress, onUseEnteredAddress, mapControls, onConfirmCandidate, onUseAsMeetingPoint, onReverseGeocode, searchId = 'onboarding-location-search', mapLabel = 'Business location map',
 }: LocationMapProps) {
+  const toolPath = useProductToolPath();
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap>(null);
   const markerRef = useRef<Marker>(null);
@@ -231,7 +233,7 @@ export function OnboardingLocationMap({
     setSearchError('');
     try {
       if (canResearch) {
-        const saved = await api.request<SearchResult[]>(`/vendor/locations/saved?q=${encodeURIComponent(search)}`);
+        const saved = await api.request<SearchResult[]>(toolPath(`/vendor/locations/saved?q=${encodeURIComponent(search)}`));
         if (sequence !== searchSequence.current) return;
         if (saved.length) {
           setResults(saved.map(result => ({ ...result, saved: true })));
@@ -239,7 +241,7 @@ export function OnboardingLocationMap({
         }
       }
       const startedAt = Date.now();
-      let locations = await findLocations(search, canResearch);
+      let locations = await findLocations(search, canResearch, toolPath);
       if (sequence !== searchSequence.current) return;
       const localities = parts.slice(1);
       const eligible = (matches: SearchResult[]) => canResearch
@@ -255,7 +257,7 @@ export function OnboardingLocationMap({
         const remaining = 1000 - (Date.now() - startedAt);
         if (remaining > 0) await new Promise(resolve => window.setTimeout(resolve, remaining));
         if (sequence !== searchSequence.current) return;
-        const broader = await findLocations(parts[0], canResearch);
+        const broader = await findLocations(parts[0], canResearch, toolPath);
         if (sequence !== searchSequence.current) return;
         const usable = eligible(broader);
         locations = exact(usable);
@@ -269,7 +271,7 @@ export function OnboardingLocationMap({
       const originalQuery = searchValue.trim();
       if (canResearch && originalQuery.length <= 200) {
         try {
-          const published = await api.request<PublishedLocationResult>('/activity-ai/location-candidate', {
+          const published = await api.request<PublishedLocationResult>(toolPath('/activity-ai/location-candidate'), {
             method: 'POST',
             body: JSON.stringify({ query: originalQuery }),
           });
@@ -322,7 +324,7 @@ export function OnboardingLocationMap({
     const timer = window.setTimeout(async () => {
       try {
         for (const query of queries) {
-          const matches = await api.request<SearchResult[]>(`/vendor/locations/search?q=${encodeURIComponent(query)}`);
+          const matches = await api.request<SearchResult[]>(toolPath(`/vendor/locations/search?q=${encodeURIComponent(query)}`));
           if (disposed) return;
           const result = matches[0];
           const nextLatitude = Number(result?.lat);

@@ -427,6 +427,11 @@ export class AdminController {
   @Get("lookup") @Permissions("product.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
     return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN);
   }
+  @Get("product-vendors") @Permissions("product.edit")
+  productVendors(@Query("vendorId") vendorId?: string) {
+    return this.service.productVendors(vendorId);
+  }
+
   @Post("products") @Permissions("product.edit") createProductOnBehalf(
     @CurrentUser() user: AuthUser,
     @Body() dto: AdminCreateProductDraftDto,

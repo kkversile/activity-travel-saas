@@ -21,7 +21,7 @@ async function openDetails(overrides: Partial<ProductRevision> = {}, adminContex
     if (path.endsWith('/prices-availability')) return { options: [] } as never;
     if (path.endsWith('/booking-questions') || path.startsWith('/vendor/itinerary/')) return [] as never;
     if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
-    if (path === '/activity-ai/rewrite') return { text: 'See the museum galleries at your own pace.' } as never;
+    if (path.startsWith('/activity-ai/rewrite')) return { text: 'See the museum galleries at your own pace.' } as never;
     return {} as never;
   });
   render(<ExperienceWizardModal fullPage product={product} initialStep={2} adminContext={adminContext} onDone={vi.fn()} onChanged={vi.fn()} />);
@@ -193,10 +193,15 @@ describe('Details & photos', () => {
     expect(screen.getByText('Enter between 0 and 30 nights.')).toBeVisible();
   });
 
-  it('keeps the separate admin content step independent of the vendor flow', async () => {
-    await openDetails({}, true);
-    expect(screen.getByRole('heading', { name: 'Content & itinerary' })).toBeVisible();
-    expect(screen.getByText('Additional details and booking questions')).toBeVisible();
-    expect(screen.queryByText('Choose photos')).not.toBeInTheDocument();
+  it('uses the same Details & photos form for an editable Admin draft', async () => {
+    const request = await openDetails({}, true);
+    expect(screen.getByRole('heading', { name: 'Details & photos' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Choose photos' })).toBeEnabled();
+    expect(advancedPanel()).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(5);
+    expect(request).toHaveBeenCalledWith('/admin/activity-content-settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Improve Short summary with AI' }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/activity-ai/rewrite?vendorId=vendor', expect.objectContaining({ method: 'POST' })));
+    expect(screen.queryByText('Content & itinerary')).toBeNull();
   });
 });

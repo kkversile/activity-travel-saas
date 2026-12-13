@@ -12,6 +12,7 @@ type Props = {
   onClose?: () => void;
   reviewActions?: { onReject: () => void; onPublish: () => void };
   totalSteps?: number;
+  saveDisabled?: boolean;
   nextDisabled?: boolean;
   nextHintId?: string;
   submitHints?: string[];
@@ -20,7 +21,7 @@ type Props = {
 
 export default function WizardFooter({
   step, busy, locked, onBack, onSave, onNext, onSubmit, totalSteps = 7,
-  onClose, reviewActions, nextDisabled = false, nextHintId, submitHints = [], submitLabel = 'Submit for review',
+  onClose, reviewActions, saveDisabled = false, nextDisabled = false, nextHintId, submitHints = [], submitLabel = 'Submit for review',
 }: Props) {
   const hintId = useId();
   const showSubmit = step === totalSteps && !locked;
@@ -37,7 +38,7 @@ export default function WizardFooter({
       {step > 1 && <button type="button" className="btn" onClick={onBack} disabled={busy}>← Back</button>}
     </div>
     <div className="experience-footer-actions">
-      {!locked && <button type="button" className="btn" onClick={onSave} disabled={busy}>{busy ? 'Saving…' : 'Save draft'}</button>}
+      {!locked && <button type="button" className="btn" onClick={onSave} disabled={busy || saveDisabled}>{busy ? 'Saving…' : 'Save draft'}</button>}
       {step < totalSteps && <button type="button" className="btn primary" onClick={onNext} disabled={busy || (locked && !onClose) || nextDisabled} aria-describedby={nextDisabled ? nextHintId : undefined}>Next →</button>}
       {reviewActions && <>
         <button type="button" className="btn" onClick={reviewActions.onReject} disabled={busy}>Reject</button>

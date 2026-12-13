@@ -813,7 +813,7 @@ export default function ActivityPricesAvailability({
     );
   }, [variants]);
   useEffect(() => {
-    if (adminContext && viewOnly) return;
+    if (adminContext) return;
     let active = true;
     void api
       .request<VisitorPricingSettings>("/vendor/visitor-pricing-settings")
@@ -824,7 +824,7 @@ export default function ActivityPricesAvailability({
     return () => {
       active = false;
     };
-  }, [adminContext, viewOnly]);
+  }, [adminContext]);
   useEffect(() => {
     const productId = snapshot.product?.id;
     if (!productId) return;
