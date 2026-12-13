@@ -1,92 +1,135 @@
-import { useEffect, useState } from 'react';
-import { API_BASE, api } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
 import { ErrorBox, Loading } from './Ui';
+import { ProductQcListing, ProductQcOverview, type ProductQcReviewData } from './ProductQcListing';
 
-const checklist = {
-  CONTENT: 'Title, category and description are accurate',
-  IMAGES: 'Cover and gallery photos are suitable',
-  RATE_AND_STOCK: 'Rates, inventory and cutoff work',
-  VENUE_AND_TRANSFERS: 'Venue or transfer details are clear',
-  POLICIES_AND_VOUCHER: 'Policies and voucher instructions are complete',
-};
-const labels: Record<string, string> = {
-  productName: 'Title', shortDescription: 'Summary', description: 'Description', highlights: 'Highlights',
-  category: 'Category', subCategory: 'Sub-category', cityName: 'Location', included: 'Included',
-  notIncluded: 'Excluded', voucherInstructions: 'Voucher instructions', addOns: 'Paid add-ons', variants: 'Rate plans', media: 'Photos',
-};
-type Value = string | string[] | Array<Record<string, any>> | null;
-type Review = { productId: string; vendorName: string; revision: Record<string, Value>; previous?: Record<string, Value> | null };
-const normalize = (key: string, value: Value) => {
-  if (key === 'media' && Array.isArray(value)) return (value as Array<Record<string, any>>).map(item => item.publicUrl || item.url || item.fileAssetId).join('\n');
-  if (key === 'addOns' && Array.isArray(value)) return (value as Array<Record<string, any>>).map(item => item.name + ' · ' + item.price).join('\n');
-  if (key === 'variants' && Array.isArray(value)) return (value as Array<Record<string, any>>).map(item => {
-    const logistics = item.sourcePayload?.editorLogistics;
-    return [item.name, item.durationMinutes != null ? item.durationMinutes + ' minutes' : null,
-      item.pickupIncluded ? item.pickupInput || 'Transfers included' : logistics?.venue].filter(Boolean).join(' · ');
-  }).join('\n');
-  return Array.isArray(value) ? value.join('\n') : value || '';
-};
+type Decision = 'publish' | 'request-changes' | 'reject';
+const decisionLabels = { publish: 'Published', 'request-changes': 'Sent back with comments', reject: 'Rejected' };
 
-export default function ProductQcReview({ id, name, onClose, onDecided }: { id: string; name: string; onClose: () => void; onDecided: () => void }) {
-  const [review, setReview] = useState<Review>();
+export default function ProductQcReview({ id, name, code, ageMinutes, onClose, onDecided }: {
+  id: string; name: string; code?: string | null; ageMinutes?: number; onClose: () => void; onDecided: (message: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const openPreview = useRef<HTMLButtonElement>(null);
+  const previewTitle = useRef<HTMLHeadingElement>(null);
+  const feedback = useRef<HTMLTextAreaElement>(null);
+  const [review, setReview] = useState<ProductQcReviewData>();
   const [checked, setChecked] = useState<string[]>([]);
   const [reason, setReason] = useState('');
+  const [rateParityNote, setRateParityNote] = useState('');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [changedOnly, setChangedOnly] = useState(true);
+  const [preview, setPreview] = useState(false);
+  const [showParityNote, setShowParityNote] = useState(false);
+  const path = '/admin/work-queue/product/' + encodeURIComponent(id);
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
   useEffect(() => {
     let active = true;
     setError('');
-    api.request<Review>('/admin/work-queue/product/' + id).then(value => { if (active) setReview(value); })
+    api.request<ProductQcReviewData>(path).then(value => { if (active) setReview(value); })
       .catch(error => { if (active) setError(error.message); });
     return () => { active = false; };
-  }, [id, attempt]);
-  async function decide(decision: 'publish' | 'request-changes' | 'reject') {
+  }, [path, attempt]);
+
+  useEffect(() => {
+    if (preview) previewTitle.current?.focus();
+  }, [preview]);
+
+  const ready = Boolean(review?.checklist.length && review.checklist.every(check => checked.includes(check.key)) &&
+    (review.vendorSite || rateParityNote.trim().length >= 5));
+
+  async function decide(decision: Decision) {
+    if (busy || (decision === 'publish' && !ready)) return;
     setError('');
-    if (decision !== 'publish' && reason.trim().length < 5) { setError('Enter feedback for the vendor before sending a decision.'); return; }
+    if (decision !== 'publish' && reason.trim().length < 5) {
+      setError('Enter at least 5 characters of feedback for the vendor.');
+      feedback.current?.focus();
+      return;
+    }
     setBusy(true);
     try {
-      await api.request('/admin/work-queue/product/' + id + '/decision', {
-        method: 'POST', body: JSON.stringify({ decision, checklist: checked, ...(reason.trim() ? { reason: reason.trim() } : {}) }),
+      await api.request(path + '/decision', {
+        method: 'POST',
+        body: JSON.stringify({
+          decision, checklist: checked,
+          ...(decision !== 'publish' && { reason: reason.trim() }),
+          ...(rateParityNote.trim() && { rateParityNote: rateParityNote.trim() }),
+        }),
       });
       window.dispatchEvent(new Event('voya:approvals-changed'));
-      onDecided();
+      onDecided(decisionLabels[decision] + ' · ' + name);
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
-  const rows = review ? Object.entries(labels).map(([key, label]) => ({ label, current: normalize(key, review.revision[key]), before: normalize(key, review.previous?.[key] ?? null) })).filter(row => !review.previous || !changedOnly || row.current !== row.before) : [];
-  return <div className="modal-backdrop admin-onboarding-backdrop">
-    <section className="modal-card product-qc-review" role="dialog" aria-modal="true" aria-labelledby="product-qc-title">
-      <div className="panel-head"><div><h2 id="product-qc-title">{name}</h2><p>{review?.vendorName} · {review?.previous ? 'Revision review' : 'New product review'}</p></div>
-        <button type="button" className="btn small" autoFocus onClick={onClose} disabled={busy}>Close review</button></div>
-      {error && <ErrorBox error={error} />}
-      {!review && error && <button type="button" className="btn" onClick={() => setAttempt(value => value + 1)}>Retry review</button>}
-      {!review && !error && <Loading text="Loading product review…" />}
-      {review && <div className="product-qc-body">
-        <div><h3>{review.previous ? 'What changed' : 'Submitted listing'}</h3>
-          {review.previous && <label className="wizard-check"><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)} /> Show changes only</label>}
-          <dl className="product-qc-diff">{rows.map(row => <div key={row.label}><dt>{row.label}</dt>
-            {review.previous && <dd><small>Live</small><p>{row.before || '—'}</p></dd>}
-            <dd><small>{review.previous ? 'Submitted' : ''}</small>{row.label === 'Photos' && Array.isArray(review.revision.media)
-              ? <div className="product-qc-images">{(review.revision.media as Array<Record<string, any>>).filter(media => media.kind === 'IMAGE').map(media => <img key={media.id} loading="lazy"
-                src={media.fileAssetId ? `${API_BASE}/files/public/${media.fileAssetId}/content` : media.externalUrl} alt={media.description || 'Submitted product photo'} />)}</div>
-              : <p>{row.current || '—'}</p>}</dd>
-          </div>)}</dl>
-          {!rows.length && <p>No changes in these listing fields.</p>}
-        </div>
+
+  function closePreview() {
+    setPreview(false);
+    requestAnimationFrame(() => openPreview.current?.focus());
+  }
+  const waiting = ageMinutes == null ? '' : ageMinutes < 60 ? `Waiting ${ageMinutes} min` : `Waiting ${Math.floor(ageMinutes / 60)} h`;
+  const subtitle = [code, review?.previous ? 'Product edit' : 'New product', review?.vendorName, waiting]
+    .filter(Boolean).join(' · ');
+
+  return <dialog ref={dialog} className="queue-credit-drawer product-qc-review" aria-labelledby="product-qc-title"
+    onCancel={event => {
+      event.preventDefault();
+      if (preview) closePreview();
+      else if (!busy) onClose();
+    }}>
+    <header className="panel-head">
+      <div><h2 id="product-qc-title">{review?.revision.productName ?? name}</h2><p>{review ? subtitle : code}</p></div>
+      <button type="button" className="btn small product-qc-close" aria-label="Close review" autoFocus onClick={onClose} disabled={busy}>×</button>
+    </header>
+    {!review && error && <div role="alert"><ErrorBox error={error} /></div>}
+    {!review && error && <button type="button" className="btn" onClick={() => setAttempt(value => value + 1)}>Retry review</button>}
+    {!review && !error && <Loading text="Loading product review…" />}
+    {review && <div className="product-qc-body">
+      {preview && <section aria-labelledby="product-qc-preview" className="product-qc-preview">
+        <button type="button" className="btn small" onClick={closePreview}>Back to QC checklist</button>
+        <h3 ref={previewTitle} tabIndex={-1} id="product-qc-preview">Full listing preview</h3>
+        <ProductQcListing listing={review.revision} licences={review.licences} currency={review.currency} />
+      </section>}
+      <div hidden={preview}>
+        <ProductQcOverview review={review} />
         <fieldset disabled={busy}>
           <legend>QC checklist</legend>
-          {Object.entries(checklist).map(([key, label]) => <label className="wizard-check product-qc-check" key={key}><input type="checkbox" checked={checked.includes(key)}
-            onChange={event => setChecked(event.target.checked ? [...checked, key] : checked.filter(item => item !== key))} /> {label}</label>)}
-          <label className="field"><span>Feedback for vendor</span><textarea rows={4} value={reason} onChange={event => setReason(event.target.value)} /></label>
-          <div className="inline-fields">
-            <button type="button" className="btn primary" disabled={checked.length !== Object.keys(checklist).length} onClick={() => void decide('publish')}>Publish</button>
-            <button type="button" className="btn" onClick={() => void decide('request-changes')}>Request changes</button>
-            <button type="button" className="btn" onClick={() => void decide('reject')}>Reject</button>
+          {review.checklist.map(({ key, label }) => <label className="wizard-check product-qc-check" key={key}>
+            <input type="checkbox" checked={checked.includes(key)} onChange={event => {
+              const selected = event.target.checked;
+              setChecked(values => selected ? [...values, key] : values.filter(value => value !== key));
+            }} /> {label}
+          </label>)}
+          <div className="product-qc-links">
+            <button ref={openPreview} type="button" className="link-button" onClick={() => setPreview(true)}>Open full listing preview</button>
+            {review.vendorSite && <a href={review.vendorSite.url} target="_blank" rel="noopener noreferrer">Check vendor’s website price</a>}
+          </div>
+          {review.vendorSite
+            ? <p className="muted product-qc-evidence">{review.vendorSite.source} · Opens in a new tab. Compare the same date, option, inclusions and taxes.</p>
+            : <p className="muted product-qc-evidence">No vendor website is recorded for this listing. Record how you checked the rate or why a website comparison does not apply.</p>}
+          {review.vendorSite && !showParityNote && <button type="button" className="link-button" onClick={() => setShowParityNote(true)}>Add rate parity evidence</button>}
+          {(!review.vendorSite || showParityNote) && <label className="field product-qc-feedback">
+            <span>Rate parity evidence{review.vendorSite ? ' (optional)' : ' (required to publish)'}</span>
+            <textarea rows={2} maxLength={1000} value={rateParityNote} onChange={event => setRateParityNote(event.target.value)} />
+          </label>}
+          <label className="field product-qc-feedback">
+            <span>Comments for vendor</span>
+            <textarea ref={feedback} rows={2} placeholder="Required to send back or reject" value={reason} onChange={event => setReason(event.target.value)} />
+          </label>
+          {error && <div role="alert"><ErrorBox error={error} /></div>}
+          <div className="product-qc-actions">
+            <button type="button" className="btn primary" disabled={!ready} onClick={() => void decide('publish')}>Approve &amp; publish</button>
+            <button type="button" className="btn" onClick={() => void decide('request-changes')}>Send back with comments</button>
+            <button type="button" className="btn danger" onClick={() => void decide('reject')}>Reject</button>
           </div>
         </fieldset>
-      </div>}
-    </section>
-  </div>;
+      </div>
+    </div>}
+  </dialog>;
 }

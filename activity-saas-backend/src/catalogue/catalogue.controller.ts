@@ -12,7 +12,7 @@ import { RolesGuard } from '../common/roles.guard';
 import { RatePlanCalendarService, SaveRatePlanCalendarDto, SaveSellingPeriodDto } from './rate-plan-calendar.service';
 import { CatalogueService } from './catalogue.service';
 import { PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from '../common/product-photo';
-import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
+import { ActivityPricesAvailabilityDto, ArchiveVariantDto, BookingQuestionDto, CreateProductDto, CreateProductDraftDto, CreateProductRevisionDto, ImportProductBatchDto, ImportProductJsonDto, ProductListingQueryDto, ProductMediaDto, ProductMediaUploadDto, ProductQcPublishDto, ProductQueryDto, RejectProductRevisionDto, UpdateBookingQuestionDto, UpdateProductCurrencyDto, UpdateProductMediaRankDto, UpdateProductRevisionDto, UpdateVariantDto, VariantDto, VendorBulkRateUpdateDto } from './catalogue.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 
 @Controller()
@@ -127,6 +127,6 @@ export class CatalogueController {
   @Get('admin/product-revisions/:revisionId/itinerary') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.view') adminItinerary(@Param('revisionId') revisionId: string) { return this.service.adminItinerary(revisionId); }
   @Put('admin/product-revisions/:revisionId/itinerary') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.edit') replaceAdminItinerary(@CurrentUser() user: AuthUser, @Param('revisionId') revisionId: string, @Body() body: Record<string, unknown>) { return this.service.replaceAdminItinerary(user, revisionId, body); }
   @Put('admin/product-revisions/:revisionId/location') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.edit') saveAdminLocation(@CurrentUser() user: AuthUser, @Param('revisionId') revisionId: string, @Body() body: Record<string, unknown>) { return this.service.saveAdminLocation(user, revisionId, body); }
-  @Post('admin/product-revisions/:id/publish') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.publish') publish(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.review(user, id, 'publish'); }
+  @Post('admin/product-revisions/:id/publish') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.publish') publish(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ProductQcPublishDto) { return this.service.review(user, id, 'publish', dto); }
   @Post('admin/product-revisions/:id/reject') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.rejectRevision } }) @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('product.publish') reject(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: RejectProductRevisionDto) { return this.service.review(user, id, 'reject', dto); }
 }

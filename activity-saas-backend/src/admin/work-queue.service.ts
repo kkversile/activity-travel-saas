@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { UserRole } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
 import { IsBoolean, IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { availableProductAddOns } from '../common/product-add-ons';
@@ -17,6 +17,8 @@ import { hasPermission } from '../common/permissions';
 import { readPlatformControls } from '../common/platform-controls';
 import { agentCreditStatementType } from './agent-credit-statements.service';
 import { couponRedemptionReviewType } from './platform-coupon-redemptions.service';
+import { productQcChecks } from '../catalogue/product-qc-checklist';
+import { productQcVendorSite } from '../catalogue/product-qc-vendor-site';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
@@ -443,20 +445,84 @@ export class WorkQueueService {
   }
 
   async productReview(id: string) {
-    const view = { id: true, versionNumber: true, productName: true, shortDescription: true, description: true, highlights: true,
-      category: true, subCategory: true, cityName: true, included: true, notIncluded: true, voucherInstructions: true, sourcePayload: true,
-      media: { where: { archivedAt: null }, orderBy: { rank: 'asc' as const } },
-      variants: { where: { archivedAt: null }, orderBy: { variantCode: 'asc' as const }, select: { variantCode: true, name: true, durationMinutes: true, pickupIncluded: true, pickupInput: true, sourcePayload: true } },
-    } as const;
+    const variantSelect = {
+      variantCode: true, name: true, status: true, description: true, durationMinutes: true,
+      pickupIncluded: true, pickupInput: true, pickupTimings: true, dropoffTimings: true,
+      minPax: true, maxPax: true, cutOffMinutes: true, inclusions: true, exclusions: true, suitableFor: true, sourcePayload: true,
+      ticketTypes: { orderBy: { rank: 'asc' }, select: { name: true, ageFrom: true, ageTo: true } },
+      schedules: { where: { archivedAt: null }, orderBy: { scheduleCode: 'asc' }, select: {
+        name: true, status: true, operatingDays: true, timezone: true, defaultCapacity: true, capacityUnit: true,
+        effectiveFrom: true, effectiveTo: true,
+        slotTemplates: { where: { archivedAt: null, active: true }, orderBy: { rank: 'asc' }, select: { startTime: true, endTime: true } },
+      } },
+      ratePlans: { orderBy: { ratePlanCode: 'asc' }, select: {
+        name: true, status: true, basePrice: true, currency: true, unitType: true, validFrom: true, validTo: true,
+        cancellationRules: { orderBy: { minDaysBefore: 'asc' }, select: { minDaysBefore: true, maxDaysBefore: true, chargeType: true, chargeValue: true } },
+        commercialVersions: { where: { status: { in: ['DRAFT', 'ACTIVE'] } }, orderBy: [{ effectiveFrom: 'asc' }, { versionNumber: 'desc' }], select: {
+          status: true, effectiveFrom: true, effectiveTo: true, currency: true, pricingUnit: true, supplierBaseAmount: true, sourcePayload: true,
+          travellerPrices: { orderBy: { travellerType: 'asc' }, select: { travellerType: true, amount: true } },
+        } },
+      } },
+    } satisfies Prisma.ProductVariantSelect;
+    const variants = { where: { archivedAt: null }, orderBy: { variantCode: 'asc' }, select: variantSelect } as const;
+    const view = {
+      id: true, versionNumber: true, status: true, productName: true, shortDescription: true, description: true,
+      highlights: true, category: true, subCategory: true, cityName: true, stateName: true, countryName: true,
+      included: true, notIncluded: true, voucherInstructions: true, voucherAcceptedAs: true, howToRedeem: true,
+      address: true, meetingPoint: true, meetingModel: true, lat: true, lon: true, endPoint: true,
+      durationValue: true, durationUnit: true, guideLanguages: true, accessibility: true,
+      safetyMeasures: true, importantInfo: true, thingsToCarry: true, thingsToKnow: true, additionalInfo: true,
+      cancellationPreset: true, amendmentPolicy: true, terms: true, faqs: true, sourcePayload: true,
+      itineraryStops: { orderBy: { sequence: 'asc' }, select: { stopName: true, stayDurationMinutes: true, ticketPolicy: true } },
+      bookingQuestions: { where: { archivedAt: null }, orderBy: { rank: 'asc' }, select: { label: true, required: true } },
+      media: { where: { archivedAt: null }, orderBy: { rank: 'asc' }, select: {
+        id: true, kind: true, fileAssetId: true, externalUrl: true, description: true, rightsStatus: true, rightsNote: true,
+      } },
+      variants,
+    } satisfies Prisma.ProductRevisionSelect;
     const candidate = await this.db.productRevision.findFirst({
-      where: { id, status: 'UNDER_REVIEW', product: { deletedAt: null } },
-      select: { ...view, submittedAt: true, product: { select: { id: true, currentRevision: { select: view }, tenant: { select: { name: true } } } } },
+      where: { id, status: 'UNDER_REVIEW', product: { deletedAt: null, tenant: { kind: 'VENDOR' } } },
+      select: { ...view, submittedAt: true, product: { select: {
+        id: true, currency: true, status: true, currentRevision: { select: view },
+        variants: { ...variants, where: { ...variants.where, revisionId: null } },
+        tenant: { select: {
+          name: true, vendorDocuments: {
+            where: { type: { in: ['TRADE_LICENSE', 'TOURISM_REGISTRATION', 'VEHICLE_PERMIT', 'BOAT_LICENSE', 'ADVENTURE_WATER_SPORTS_LICENSE', 'FSSAI_LICENSE', 'PUBLIC_LIABILITY_INSURANCE'] } },
+            orderBy: { type: 'asc' },
+            select: { type: true, currentStatus: true, versions: { take: 1, orderBy: { versionNumber: 'desc' }, select: { expiresAt: true } } },
+          },
+        } },
+      } } },
     });
     if (!candidate) throw new NotFoundException('This product is no longer waiting for QC.');
     const { product, ...revision } = candidate;
-    const previous = product.currentRevision?.id === id ? null : product.currentRevision;
-    const variants = previous ? [...previous.variants.filter(prior => !revision.variants.some(next => next.variantCode === prior.variantCode)), ...revision.variants] : revision.variants;
-    const reviewView = <T extends { sourcePayload: unknown }>(value: T) => { const { sourcePayload, ...rest } = value; return { ...rest, addOns: availableProductAddOns(sourcePayload) }; };
-    return { productId: product.id, vendorName: product.tenant.name, revision: reviewView({ ...revision, variants }), previous: previous ? reviewView(previous) : null };
+    const previous = product.currentRevision?.status === 'PUBLISHED' ? product.currentRevision : null;
+    const mergeVariants = (base: typeof product.variants, next: typeof product.variants) =>
+      [...base.filter(prior => !next.some(option => option.variantCode === prior.variantCode)), ...next]
+        .sort((left, right) => left.variantCode.localeCompare(right.variantCode));
+    const priorVariants = mergeVariants(product.variants, previous?.variants ?? []);
+    const reviewView = (value: typeof revision | NonNullable<typeof previous>, options: typeof product.variants, submitted: boolean) => {
+      const { sourcePayload, ...rest } = value;
+      return {
+        ...rest, addOns: availableProductAddOns(sourcePayload),
+        variants: options.map(({ sourcePayload, ratePlans, ...option }) => {
+          const logistics = (sourcePayload as { editorLogistics?: Record<string, string> } | null)?.editorLogistics;
+          return { ...option, venue: logistics?.venue, latitude: logistics?.latitude, longitude: logistics?.longitude,
+            ratePlans: ratePlans.map(({ commercialVersions, ...rate }) => ({
+              ...rate, pricePeriods: commercialVersions
+                .filter(period => period.status === 'ACTIVE' || (submitted && (period.sourcePayload as { createdFromActivityEditor?: boolean } | null)?.createdFromActivityEditor))
+                .map(({ sourcePayload: _sourcePayload, ...period }) => period),
+            })),
+          };
+        }),
+      };
+    };
+    return {
+      productId: product.id, vendorName: product.tenant.name, currency: product.currency, live: product.status === 'LIVE',
+      checklist: productQcChecks, vendorSite: await productQcVendorSite(this.db, product.id),
+      licences: product.tenant.vendorDocuments.map(({ versions, ...document }) => ({ ...document, expiresAt: versions[0]?.expiresAt ?? null })),
+      revision: reviewView(revision, mergeVariants(priorVariants, revision.variants), true),
+      previous: previous ? reviewView(previous, priorVariants, false) : null,
+    };
   }
 }

@@ -7,6 +7,7 @@ import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing'
 import { normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
 import { productQcChecks } from './product-qc-checklist';
+import { productQcVendorSite } from './product-qc-vendor-site';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
@@ -4332,7 +4333,7 @@ export class CatalogueService {
     user: AuthUser,
     id: string,
     decision: "publish" | "reject" | "request-changes",
-    dto?: Partial<RejectProductRevisionDto> & { checklist?: string[] },
+    dto?: Partial<RejectProductRevisionDto> & { checklist?: string[]; rateParityNote?: string },
   ) {
     if (user.role !== UserRole.SUPER_ADMIN && user.role !== UserRole.ADMIN)
       throw new ConflictException(
@@ -4347,7 +4348,7 @@ export class CatalogueService {
       );
     const reviewed = await this.prisma.$transaction(async (tx) => {
       const candidate = await tx.productRevision.findFirst({
-        where: { id, product: { tenant: { kind: "VENDOR" } } },
+        where: { id, product: { deletedAt: null, tenant: { kind: "VENDOR" } } },
         include: { product: true },
       });
       if (!candidate) throw new NotFoundException("Product revision not found");
@@ -4363,11 +4364,17 @@ export class CatalogueService {
         Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${candidate.productId} FOR UPDATE`,
       );
       const editorV2 = (candidate.sourcePayload as any)?.editorVersion === 2;
-      const checklist = productQcChecks.filter(check => dto?.checklist?.includes(check));
-      if (decision === "publish" && editorV2 && checklist.length !== productQcChecks.length) {
-        throw new ConflictException('Complete the product QC checklist in the Work queue before publishing.');
+      const checklist = productQcChecks.map(check => check.key).filter(key => dto?.checklist?.includes(key));
+      const rateParityNote = dto?.rateParityNote?.trim();
+      if (decision === "publish") {
+        if (checklist.length !== productQcChecks.length) {
+          throw new ConflictException('Complete the product QC checklist before publishing.');
+        }
+        if ((rateParityNote?.length || 0) < 5 && !await productQcVendorSite(tx, candidate.productId)) {
+          throw new ConflictException('Record how you checked rate parity when no vendor website is available.');
+        }
       }
-      if (editorV2 || dto?.checklist || decision === "request-changes") {
+      if (decision === "publish" || editorV2 || dto?.checklist || decision === "request-changes") {
         const reviewState = { checklist, decision, decidedById: user.sub, decidedAt: new Date() };
         await tx.adminWorkItem.upsert({ where: { type_referenceId: { type: 'PRODUCT', referenceId: id } },
           create: { type: 'PRODUCT', referenceId: id, ...reviewState }, update: reviewState });
@@ -4477,6 +4484,7 @@ export class CatalogueService {
           afterState: {
             status: ProductRevisionStatus.PUBLISHED,
             currentRevisionId: id,
+            ...(rateParityNote && { rateParityNote }),
           },
         });
         await this.outbox.enqueue(tx, {
@@ -4518,7 +4526,7 @@ export class CatalogueService {
 
   async listReview() {
     return this.prisma.productRevision.findMany({
-      where: { status: ProductRevisionStatus.UNDER_REVIEW },
+      where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: 'VENDOR' } } },
       select: {
         id: true,
         productId: true,

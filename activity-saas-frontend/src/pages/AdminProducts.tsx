@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
+import ProductQcReview from "../components/ProductQcReview";
 
 type AdminProduct = {
   id: string;
@@ -39,9 +40,8 @@ type ProductResponse = {
   };
 };
 type ProductAction = {
-  kind: "publish" | "reject" | "deactivate" | "archive";
+  kind: "deactivate" | "archive";
   productId: string;
-  revisionId?: string | null;
   name: string;
 };
 
@@ -62,7 +62,9 @@ const statusLabel = (product: AdminProduct) =>
 
 const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
-export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false }: { canManageChannels?: boolean; canPublishDirectly?: boolean }) {
+export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false }: {
+  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean;
+}) {
   const [data, setData] = useState<ProductResponse | null>(null);
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [vendorId, setVendorId] = useState(
@@ -85,7 +87,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const [confirmAction, setConfirmAction] = useState<ProductAction | null>(
     null,
   );
-  const [actionReason, setActionReason] = useState("");
+  const [reviewing, setReviewing] = useState<{ id: string; name: string; code: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [agentSalesBusy, setAgentSalesBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -176,48 +178,17 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
     setter(value);
     setPage(1);
   };
-  const beginAction = (action: ProductAction) => {
-    setActionReason("");
-    setConfirmAction(action);
-  };
   const actionMessage =
-    confirmAction?.kind === "publish"
-      ? `Publish “${confirmAction.name}” and make this submitted revision live?`
-      : confirmAction?.kind === "reject"
-        ? `Reject “${confirmAction.name}” and return it to the vendor for corrections?`
-        : confirmAction?.kind === "archive"
-          ? `Archive “${confirmAction.name}” and remove it from normal product operations?`
-          : `Deactivate “${confirmAction?.name}” and remove it from live marketplace availability?`;
+    confirmAction?.kind === "archive"
+      ? `Archive “${confirmAction.name}” and remove it from normal product operations?`
+      : `Deactivate “${confirmAction?.name}” and remove it from live marketplace availability?`;
   const runAction = async () => {
     if (!confirmAction) return;
     setActionBusy(true);
     setError("");
     try {
-      if (
-        confirmAction.kind === "deactivate" ||
-        confirmAction.kind === "archive"
-      )
-        await api.request(
-          `/admin/products/${confirmAction.productId}/${confirmAction.kind}`,
-          { method: "POST" },
-        );
-      else {
-        if (!confirmAction.revisionId)
-          throw new Error(
-            "The product revision is not available. Reload and try again.",
-          );
-        await api.request(
-          `/admin/product-revisions/${confirmAction.revisionId}/${confirmAction.kind}`,
-          {
-            method: "POST",
-            ...(confirmAction.kind === "reject"
-              ? { body: JSON.stringify({ reason: actionReason.trim() }) }
-              : {}),
-          },
-        );
-      }
+      await api.request(`/admin/products/${confirmAction.productId}/${confirmAction.kind}`, { method: "POST" });
       setConfirmAction(null);
-      setActionReason("");
       setRefreshKey((value) => value + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -231,7 +202,6 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   ): ProductAction => ({
     kind,
     productId: product.id,
-    revisionId: product.workingRevisionId,
     name: product.name,
   });
   const channelLabel = (channel: string) =>
@@ -405,26 +375,10 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                           >
                             Edit
                           </button>
-                          {underReview && (
-                            <>
-                              <button
-                                className="btn small primary"
-                                onClick={() =>
-                                  beginAction(actionForRow("publish", product))
-                                }
-                              >
-                                Publish
-                              </button>
-                              <button
-                                className="btn small"
-                                onClick={() =>
-                                  beginAction(actionForRow("reject", product))
-                                }
-                              >
-                                Reject
-                              </button>
-                            </>
-                          )}
+                          {canReview && underReview && product.workingRevisionId && <button className="btn small primary"
+                            onClick={() => setReviewing({ id: product.workingRevisionId!, name: product.name, code: product.publicCode || product.productCode })}>
+                            Review
+                          </button>}
                           {canManageChannels && <button className="btn small" onClick={() => setTestDataDecision(product)}>
                             {product.isTestData ? "Clear test flag" : "Mark as test data"}
                           </button>}
@@ -433,7 +387,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                             <button
                               className="btn small"
                               onClick={() =>
-                                beginAction(actionForRow("deactivate", product))
+                                setConfirmAction(actionForRow("deactivate", product))
                               }
                             >
                               Deactivate
@@ -508,33 +462,16 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
         busy={testDataBusy} onCancel={() => { if (!testDataBusy) setTestDataDecision(null); }}
         onConfirm={() => void updateTestData()}
       />}
+      {reviewing && <ProductQcReview key={reviewing.id} {...reviewing} onClose={() => setReviewing(null)}
+        onDecided={message => { setReviewing(null); setNotice(message); setRefreshKey(value => value + 1); }} />}
       {confirmAction && (
         <ConfirmDialog
-          title={`${confirmAction.kind === "publish" ? "Publish product" : confirmAction.kind === "reject" ? "Reject product" : confirmAction.kind === "archive" ? "Archive product" : "Deactivate product"}?`}
+          title={confirmAction.kind === "archive" ? "Archive product?" : "Deactivate product?"}
           message={actionMessage}
-          confirmLabel={
-            confirmAction.kind === "publish"
-              ? "Publish"
-              : confirmAction.kind === "reject"
-                ? "Reject"
-                : confirmAction.kind === "archive"
-                  ? "Archive"
-                  : "Deactivate"
-          }
-          onCancel={() => {
-            if (!actionBusy) {
-              setConfirmAction(null);
-              setActionReason("");
-            }
-          }}
+          confirmLabel={confirmAction.kind === "archive" ? "Archive" : "Deactivate"}
+          onCancel={() => { if (!actionBusy) setConfirmAction(null); }}
           onConfirm={() => void runAction()}
           busy={actionBusy}
-          reason={confirmAction.kind === "reject" ? actionReason : undefined}
-          onReasonChange={
-            confirmAction.kind === "reject" ? setActionReason : undefined
-          }
-          reasonLabel="Rejection reason"
-          reasonPlaceholder="Explain what the vendor needs to correct"
         />
       )}
     </div>
