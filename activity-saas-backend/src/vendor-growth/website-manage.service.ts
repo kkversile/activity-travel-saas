@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { VENDOR_WEBSITE_CHANNEL } from './growth-providers';
 import { WebsiteManageLinksService } from './website-manage-links.service';
+import { SupportService } from './support.service';
 
 const voucherStatus = (status: string) => status === 'CONFIRMED' || status === 'COMPLETED';
 
@@ -12,7 +13,11 @@ const voucherStatus = (status: string) => status === 'CONFIRMED' || status === '
 export class WebsiteManageService {
   constructor(private readonly db: PrismaService, private readonly links: WebsiteManageLinksService,
     private readonly cancellations: CancellationService, private readonly weather: WeatherReschedulingService,
-    private readonly storage: StorageService) {}
+    private readonly storage: StorageService, private readonly support: SupportService) {}
+
+  async reportIssue(token: string | undefined, input: { subject: string; body: string }) {
+    return this.support.reportWebsiteDispute(await this.links.bookingId(token), input);
+  }
 
   private async details(bookingId: string) {
     const booking = await this.db.booking.findFirst({ where: { id: bookingId, recordType: 'CANONICAL',

@@ -11,6 +11,7 @@ import { RolesGuard } from '../common/roles.guard';
 import { WebsiteService, type SiteDraft } from './website.service';
 import { WebsiteCheckoutService } from './website-checkout.service';
 import { WebsiteManageService } from './website-manage.service';
+import { ReportBookingIssue } from './support.controller';
 
 class SiteInput implements SiteDraft {
   @IsString() @MaxLength(48) slug!: string;
@@ -65,6 +66,11 @@ export class WebsiteManageController {
 
   @Get() @Header('Cache-Control', 'no-store')
   status(@Headers('x-booking-manage-token') token?: string) { return this.manage.status(token); }
+
+  @Post('support') @Header('Cache-Control', 'no-store')
+  issue(@Headers('x-booking-manage-token') token: string | undefined, @Body() body: ReportBookingIssue) {
+    return this.manage.reportIssue(token, body);
+  }
 
   @Get('voucher') @Header('Cache-Control', 'no-store')
   voucher(@Headers('x-booking-manage-token') token?: string) { return this.manage.voucher(token); }

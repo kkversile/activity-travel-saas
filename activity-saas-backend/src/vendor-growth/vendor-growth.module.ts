@@ -9,7 +9,7 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { StorageModule } from '../storage/storage.module';
 import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
-import { AdminSupportController, VendorSupportController } from './support.controller';
+import { AdminSupportController, AgentSupportController, VendorSupportController } from './support.controller';
 import { SupportService } from './support.service';
 import { SocialCallbackController, VendorSocialController } from './social.controller';
 import { SocialProviders } from './social-providers';
@@ -25,7 +25,7 @@ import { WebsiteCheckoutService } from './website-checkout.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, AuditModule, BookingsModule, CommercialModule, EligibilityModule, InventoryModule, StorageModule, VendorOutletsModule],
-  controllers: [VendorSupportController, AdminSupportController, VendorSocialController, SocialCallbackController, VendorWebsiteController, PublicWebsiteController, WebsiteManageController],
+  controllers: [VendorSupportController, AgentSupportController, AdminSupportController, VendorSocialController, SocialCallbackController, VendorWebsiteController, PublicWebsiteController, WebsiteManageController],
   providers: [GroqProvider, SupportService, SocialService, SocialAutopilotService, SocialProviders, WebsiteService, WebsiteCheckoutService, WebsiteRefundWorker, WebsiteManageLinksService, WebsiteManageService, WebsitePriceParityService],
 })
 export class VendorGrowthModule {}
