@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { Prisma } from '@prisma/client';
 import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { AuthUser } from '../common/auth.types';
+import { productionBookingSql } from '../common/booking-reporting';
 import { Permission, hasPermission } from '../common/permissions';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -17,27 +18,26 @@ type Report = {
 
 const sql = Prisma.sql;
 const bookingDate = sql`b."createdAt"`;
-const productionBooking = sql`NOT EXISTS (
-  SELECT 1 FROM "BookingSnapshot" snapshot
-  WHERE snapshot."bookingId" = b.id
-    AND snapshot."productSnapshot"->'qaOnlyTestFixture' = 'true'::jsonb
-)`;
 const reports: Report[] = [
   { id: 'revenue', name: 'GMV & revenue', description: 'By booking day (UTC), channel, city, category and currency', permissions: ['booking.view.admin', 'commercial.internal.view'],
     columns: ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue'],
     query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, b.channel, r."cityName" city, r.category, b.currency, count(*)::int bookings,
       sum(b.amount) gmv, sum(e."voyaRevenue") revenue FROM "Booking" b LEFT JOIN "ProductRevision" r ON r.id=b."productRevisionId"
-      LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
+      LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
   { id: 'vendors', name: 'Vendor performance', description: 'GMV, confirmations, cancellations and guest rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
     columns: ['Vendor ID','Vendor','Currency','Bookings','GMV','Confirmed at any point','Cancelled','Average published rating in period'],
-    query: period => sql`WITH ratings AS (SELECT "tenantId", avg(rating) rating FROM "VendorReview" WHERE status='PUBLISHED' AND ${period(sql`"reviewedAt"`)} GROUP BY 1)
+    query: period => sql`WITH ratings AS (
+      SELECT review."tenantId", avg(review.rating) rating FROM "VendorReview" review
+      JOIN "Product" product ON product.id=review."productId" AND NOT product."isTestData"
+      WHERE review.status='PUBLISHED' AND ${period(sql`review."reviewedAt"`)} GROUP BY 1
+    )
       SELECT t.id, t.name,b.currency,count(*)::int bookings,sum(b.amount) gmv,count(b."confirmedAt")::int confirmed,
       count(*) FILTER (WHERE b.status='CANCELLED')::int cancelled,round(max(r.rating),2) rating FROM "Booking" b JOIN "Tenant" t ON t.id=b."vendorTenantId"
-      LEFT JOIN ratings r ON r."tenantId"=t.id WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY t.id,t.name,b.currency ORDER BY 2,1,3` },
+      LEFT JOIN ratings r ON r."tenantId"=t.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY t.id,t.name,b.currency ORDER BY 2,1,3` },
   { id: 'funnel', name: 'Product funnel', description: 'Views, bookings and bookings per 100 views', permissions: ['product.view','booking.view.admin'],
     columns: ['Product code','Product','Views','Bookings','Bookings per 100 views'],
     query: period => sql`WITH views AS (SELECT "productId",count(*) n FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1),
-      bookings AS (SELECT "productId",count(*) n FROM "Booking" b WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY 1)
+      bookings AS (SELECT "productId",count(*) n FROM "Booking" b WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1)
       SELECT p."productCode",r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,round(100.0*coalesce(b.n,0)/nullif(v.n,0),2) ratio
       FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
@@ -46,7 +46,7 @@ const reports: Report[] = [
       'Wallet balance (INR, current)', 'Credit outstanding (INR, current)', 'Credit limit (INR, current)'],
     query: period => sql`WITH sales AS (
       SELECT b."agentTenantId", b.currency, count(*)::int bookings, sum(b.amount) gmv FROM "Booking" b
-      WHERE b."agentTenantId" IS NOT NULL AND ${period(bookingDate)} AND ${productionBooking} GROUP BY 1, 2
+      WHERE b."agentTenantId" IS NOT NULL AND ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1, 2
     ), tiers AS (
       SELECT entry->>'name' name, entry->>'threshold' threshold
       FROM jsonb_array_elements(COALESCE(
@@ -71,7 +71,7 @@ const reports: Report[] = [
       SELECT coalesce(ch.code, b.channel), b.status::text, b.currency, count(*)::int, sum(b.amount),
         NULL::bigint, NULL::bigint, NULL::int
       FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
-      WHERE ${period(bookingDate)} AND ${productionBooking} GROUP BY 1,2,3
+      WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3
     ), api AS (
       SELECT ch.code, NULL::text, NULL::text, NULL::int, NULL::numeric, sum(d.calls)::bigint, sum(d.errors)::bigint, count(*)::int
       FROM "DistributionTrafficDay" d JOIN "DistributionChannel" ch ON ch.id = d."channelId"
@@ -85,12 +85,12 @@ const reports: Report[] = [
   { id: 'tax', name: 'Tax', description: 'Recorded commission GST, TDS 194-O and GST TCS per booking', permissions: ['reconciliation.view','settlement.view'],
     columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
     query: period => sql`SELECT b."bookingCode",e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
-      FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} AND ${productionBooking} ORDER BY b."createdAt",b.id` },
+      FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} AND ${productionBookingSql} ORDER BY b."createdAt",b.id` },
   { id: 'refunds', name: 'Cancellations & refunds', description: 'Initiator, reason category, entitlement and refund status', permissions: ['refund.view'],
     columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status'],
     query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text
       FROM "BookingCancellation" c JOIN "Booking" b ON b.id=c."bookingId" LEFT JOIN "Refund" r ON r."cancellationId"=c.id
-      WHERE ${period(sql`c."cancelledAt"`)} AND ${productionBooking} ORDER BY c."cancelledAt",c.id` },
+      WHERE ${period(sql`c."cancelledAt"`)} AND ${productionBookingSql} ORDER BY c."cancelledAt",c.id` },
   { id: 'qc', name: 'QC & SLA', description: 'Reviewed revisions, elapsed review hours and reasons for return', permissions: ['product.publish'],
     columns: ['Product code','Revision','Submitted (UTC)','Reviewed (UTC)','Review hours','Decision status','Return reason'],
     query: period => sql`SELECT p."productCode",r."versionNumber",r."submittedAt",r."reviewedAt",round(extract(epoch from (r."reviewedAt"-r."submittedAt"))/3600,2) hours,r.status::text,r."rejectionReason"

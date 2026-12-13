@@ -94,7 +94,7 @@ export default function AdminReports() {
   }
 
   return <section>
-    <div className="admin-hero"><div><h2>Reports</h2><p className="muted">Download marketplace reports or schedule a weekly email.</p></div></div>
+    <div className="admin-hero"><div><h2>Reports</h2><p className="muted">Download or schedule reports for marketplace activity. Booking totals exclude test data.</p></div></div>
     <div className="admin-report-controls">
       <select aria-label="Reporting period" value={period} onChange={e => setPeriod(e.target.value as Period)}>{periods.map(p => <option key={p}>{p}</option>)}</select>
       {period === 'Custom' && <><label>From <input type="date" value={custom.from} onChange={e => setCustom({ ...custom, from: e.target.value })} /></label>
