@@ -45,7 +45,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
   const venue = appliedVenue ?? (savedVenue?.key === pinKey ? savedVenue.venue : undefined);
   const automaticDestination = fromAddress ?? (hasPin && venue
     ? matchActivityPinDestination(address, catalogue.destinations, venue) : null);
-  const lookupSavedVenue = form.meetingPinConfirmed && hasPin && Boolean(address) &&
+  const lookupSavedVenue = !locked && form.meetingPinConfirmed && hasPin && Boolean(address) &&
     !automaticDestination && !appliedVenue && savedVenue?.key !== pinKey;
 
   useEffect(() => () => lookup.current?.abort(), []);
@@ -224,7 +224,7 @@ export default function ActivityLocationFields({ form, locked, onChange, onSaveM
     }
   }
 
-  const showFallback = !automaticDestination && (
+  const showFallback = !automaticDestination && !(locked && form.cityName && form.stateName && form.countryName) && (
     Boolean(fieldErrors?.countryName || fieldErrors?.stateName || fieldErrors?.cityName || fieldErrors?.destination) ||
     (!catalogue.loading && !lookupSavedVenue && Boolean(address || hasPin))
   );

@@ -42,6 +42,55 @@ function renderReview(readiness: ProductReadiness, mode: FulfilmentForm['mode'] 
   return { request, onNavigate, onSaveDraft, onRefresh };
 }
 
+it('opens the submitted revision in the five vendor steps without vendor-only requests or writes', async () => {
+  const revision: ProductRevision = {
+    id: 'draft-42', status: 'UNDER_REVIEW', versionNumber: 2, productName: 'Lake boating', type: 'ACTIVITY', subType: 'BOATING',
+    cityName: 'Kochi', stateName: 'Kerala', countryName: 'India', description: 'Boat trip', highlights: [], channels: ['WEBSITE_APP'], labels: [],
+    sourcePayload: { singleProductSpec: true, editorVersion: 2 },
+  };
+  const product: Product = {
+    id: 'product-42', tenantId: 'vendor-42', productCode: 'ACT-42', status: 'DRAFT',
+    revisions: [{ ...revision, id: 'other', productName: 'Unsubmitted', status: 'DRAFT' }, revision], variants: [],
+  };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/products/product-42') return product as never;
+    if (path.endsWith('/readiness')) return readinessFixture() as never;
+    if (path.endsWith('/prices-availability')) return { options: [] } as never;
+    if (path === '/product-entry/reference') return { destinations: [] } as never;
+    return [] as never;
+  });
+  const reviewActions = { onPublish: vi.fn(), onReject: vi.fn() };
+  render(<ExperienceWizardModal product={product} preferredRevisionId={revision.id} adminContext viewOnly
+    vendorNameOverride="Lake Tours" reviewActions={reviewActions} onDone={vi.fn()} onChanged={vi.fn()} />);
+  const nav = within(await screen.findByRole('navigation', { name: 'Experience setup steps' }));
+  const steps = nav.getAllByRole('button');
+  expect(steps.map(button => button.textContent)).toEqual(['Basics', 'Details & photos', 'Rate plans & pricing', 'Rates & availability', 'Policies & submit']);
+  expect(screen.getByDisplayValue('Lake boating')).toBeDisabled();
+  expect(screen.getByLabelText('Location')).toBeDisabled();
+  expect(screen.getByText('Languages your staff or guide speak')).toBeVisible();
+  expect(screen.queryByText('With guide')).toBeNull();
+  expect(screen.getByText('Website & app')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Preview listing' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
+  expect(steps[1]).toHaveAttribute('aria-current', 'step');
+  expect(await screen.findByText(/Short summary/, { selector: 'label, span' })).toBeInTheDocument();
+  expect(screen.queryByText('Improve with AI')).toBeNull();
+  fireEvent.click(steps[2]);
+  expect(await screen.findByText('No active rate plans for this revision.')).toBeVisible();
+  fireEvent.click(steps[3]);
+  expect(await screen.findByText('This product has no scheduled rate plans.')).toBeVisible();
+  expect(screen.queryByText(/Skip, use normal prices/)).toBeNull();
+  fireEvent.click(steps[4]);
+  expect(await screen.findByLabelText('Fulfilment mode')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: /Save draft|Submit for review|Save fulfilment/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled();
+  expect(reviewActions.onPublish).not.toHaveBeenCalled();
+  expect(reviewActions.onReject).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(([path, options]) => (options?.method || 'GET') !== 'GET' ||
+    ['/vendor/profile', '/vendor/visitor-pricing-settings', '/vendor/locations/saved'].some(prefix => path.startsWith(prefix)))).toEqual([]);
+});
+
 describe('Vendor review footer', () => {
   it('shows only submission blockers above the action, tracks edits, and enables it after a successful check', async () => {
     const draft: ProductRevision = {

@@ -36,6 +36,23 @@ async function setup({ confirmed = true, failBlueprint = false, variants = [] as
     save: async () => { let result = false; await act(async () => { result = await submit!(); }); return result; },
   };
 }
+it('uses the saved net price for an Admin review without enabling any plan edits', async () => {
+  const variant = { id: 'v', status: 'ACTIVE', version: 1, variantCode: 'VIP', name: 'Entry', durationMinutes: 60 } as ProductVariant;
+  vi.spyOn(api, 'request').mockResolvedValue({ options: [{ variantId: 'v', ratePlans: [{
+    id: 'plan', editable: true, versions: [{ status: 'DRAFT', supplierModel: 'NET_RATE', pricingUnit: 'PER_PERSON',
+      travellerPrices: [{ travellerType: 'ADULT', amount: '250' }] }],
+  }] }] });
+  render(<VendorRatePlanV2 adminContext viewOnly locked
+    snapshot={{ product: { id: 'p' } as never, revision: { status: 'UNDER_REVIEW', subType: 'ATTRACTION' } as never, schedules: [], variants: [variant] }}
+    revisionForm={{ ...emptyRevisionForm, ...basics, subType: 'ATTRACTION' }} fulfilment={emptyFulfilmentForm}
+    onSaveDraft={vi.fn()} onError={vi.fn()} onRevisionChange={vi.fn()} onRefresh={vi.fn()} onFulfilmentChange={vi.fn()} />);
+  const price = await screen.findByLabelText('Adult net rate');
+  expect(price).toBeDisabled();
+  expect(price).toHaveValue('250');
+  expect(screen.queryByText(/vendor agreement is required/i)).toBeNull();
+  expect(screen.queryByRole('button', { name: /Save pricing|Add rate plan/ })).toBeNull();
+});
+
 const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
 const card = (position = 1) => within(screen.getByRole('group', { name: 'Rate plan ' + position }));
 function fill(position = 1) {

@@ -275,26 +275,26 @@
 .vendor-reference-shell .partner-availability-grid .vendor-calendar-day { background: var(--voya-surface); border: 1px solid var(--voya-border); }
 .vendor-reference-shell .partner-availability-grid .vendor-calendar-day[aria-pressed=true] { border-color: var(--voya-primary); background: var(--voya-raised); }
 
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
   border: 0; background: transparent; padding: 0; gap: 6px;
 }
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
   min-height: 40px; padding: 0 0 4px; display: flex; flex-direction: column; gap: 6px;
   justify-content: start; align-items: start;
   border: 0; color: var(--voya-muted); background: transparent; box-shadow: none;
-  font: 400 12.5px/1.25 var(--partner-font); text-align: start;
+  font: 400 12.5px/1.25 var(--partner-font, system-ui); text-align: start;
 }
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step::before {
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step::before {
   content: ""; width: 100%; height: 6px; flex: none; background: var(--voya-raised); border-radius: 4px;
 }
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step.completed::before {
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step.completed::before {
   background: color-mix(in srgb, var(--voya-primary) 55%, var(--voya-raised));
 }
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current=step] {
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current=step] {
   color: var(--voya-text); background: transparent; font-weight: 600;
 }
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current=step]::before { background: var(--voya-primary); }
-.vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span { text-wrap: wrap; }
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current=step]::before { background: var(--voya-primary); }
+:is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span { text-wrap: wrap; }
 .vendor-reference-shell .single-product-preview { top: 76px; }
 
 @media (max-width: 1100px) {
@@ -333,9 +333,9 @@
 @media (max-width: 600px) {
   .vendor-reference-shell .partner-content .kpi-card > strong { font-size: 22px; }
   .vendor-reference-shell .partner-content .kpi-card { padding: 12px; }
-  .vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step { min-width: 0; padding: 0 0 4px; font-size: 11px; overflow-wrap: anywhere; }
-  .vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .vendor-reference-shell .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span { white-space: normal; }
+  :is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step { min-width: 0; padding: 0 0 4px; font-size: 11px; overflow-wrap: anywhere; }
+  :is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  :is(.vendor-reference-shell, .admin-shell) .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span { white-space: normal; }
 }
 
 

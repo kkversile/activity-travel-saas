@@ -170,7 +170,7 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
                       <div className="review-check-content"><b>{group.label}</b>
                         {codes.length > 0 && <ul>{codes.map(code => <li key={code}>{reasonLabel(code)}</li>)}</ul>}
                       </div>
-                      <button type="button" className="link-button" aria-label={(codes.length ? 'Fix ' : 'Review ') + group.label} onClick={() => onNavigate(group.step, codes.length > 0)}>{codes.length ? 'Fix' : 'Review'}</button>
+                      <button type="button" className="link-button" aria-label={(codes.length && !locked ? 'Fix ' : 'Review ') + group.label} onClick={() => onNavigate(group.step, !locked && codes.length > 0)}>{codes.length && !locked ? 'Fix' : 'Review'}</button>
                     </div>;
                   }) : sectionLabels.map(([key, label, step]) => {
                     const item = data.sections[key];
@@ -192,21 +192,21 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
                 </div>
                 {singleProduct && data.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_')) && <div className="alert info">
                   <ul>{data.sections.mediaFulfilment.reasonCodes.filter(code => code.startsWith('FULFILMENT_')).map(code => <li key={code}>{reasonLabel(code)}</li>)}</ul>
-                  <button type="button" className="link-button" onClick={focusFulfilment}>Fix operations and fulfilment</button>
+                  {!locked && <button type="button" className="link-button" onClick={focusFulfilment}>Fix operations and fulfilment</button>}
                 </div>}
-                {singleProduct && <p><b>Commercial terms</b> · {showAgreement(agreement)}</p>}
+                {singleProduct && (!adminContext || agreement) && <p><b>Commercial terms</b> · {showAgreement(agreement)}</p>}
                 {singleProduct && !adminContext && <OptionSpecialTerms productId={snapshot.product.id} summary />}
                 {!locked && <div className="review-prototype-note">{data.ready ? 'All required sections are complete. You can submit this draft for review.' : `${missingCount === 1 ? '1 item needs' : missingCount + ' items need'} attention before you can submit for review.`}</div>}
               </>
             )}
             <button type="button" className="btn" onClick={() => void load()} disabled={loading}>Refresh readiness</button>
-            {locked && <div className="experience-notice"><b>This revision is read-only.</b> Create a new working revision to change a published product.</div>}
+            {locked && !adminContext && <div className="experience-notice"><b>This revision is read-only.</b> Create a new working revision to change a published product.</div>}
           </>
         )}
       </div>
       <details ref={fulfilmentDetails} className="experience-step-card advanced-details review-fulfilment-details" open={!fulfilment.mode || data?.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_'))}>
         <summary>Fulfilment settings{!fulfilment.mode ? ' · Required before submission' : ''}</summary>
-        <p className="experience-help">Choose when the booking voucher is issued and provide the supplier contacts guests can reach.</p>
+        {!locked && <p className="experience-help">Choose when the booking voucher is issued and provide the supplier contacts guests can reach.</p>}
         <FulfilmentSection validate={editorV2} validationRequest={fulfilmentValidationRequest} value={fulfilment} locked={locked} onChange={onFulfilmentChange} onSave={async () => { const saved = await onSaveDraft(); if (saved) { await onRefresh(); await load(); } return saved; }} />
       </details>
     </div>

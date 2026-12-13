@@ -813,6 +813,7 @@ export default function ActivityPricesAvailability({
     );
   }, [variants]);
   useEffect(() => {
+    if (adminContext && viewOnly) return;
     let active = true;
     void api
       .request<VisitorPricingSettings>("/vendor/visitor-pricing-settings")
@@ -823,7 +824,7 @@ export default function ActivityPricesAvailability({
     return () => {
       active = false;
     };
-  }, []);
+  }, [adminContext, viewOnly]);
   useEffect(() => {
     const productId = snapshot.product?.id;
     if (!productId) return;
@@ -1411,10 +1412,10 @@ export default function ActivityPricesAvailability({
           <b>{isPolicies ? "Booking policies" : "Booking rules"}</b>
           <span>Confirmation, traveller limits and cancellation policy</span>
         </summary>
-        <p className="experience-help">
+        {!viewOnly && <p className="experience-help">
           Only the controls you edit apply to the selected options. Untouched
           confirmation and cancellation settings keep each option's saved terms.
-        </p>
+        </p>}
         {mixedBookingPolicies && <p className="experience-notice" role="status">Mixed booking policies: options or selling periods have different confirmation or cancellation terms. Controls initially show the first option's terms. Editing confirmation does not change cancellation; edit a cancellation control only to apply that policy to the selected options.</p>}
         <div className="experience-form-grid three">
           <Field label="Confirmation method">
@@ -1460,11 +1461,11 @@ export default function ActivityPricesAvailability({
             Use explicit cancellation policy
           </label>}
         </div>
-        {refundEditor && <ActivityRefundEditor policy={refund} preset={initialPreset} validation={refundValidation} sectionRef={refundSectionRef} onChange={(value, preset) => {
+        {refundEditor && <fieldset disabled={locked} className="refund-policy-fields"><ActivityRefundEditor policy={refund} preset={initialPreset} validation={refundValidation} sectionRef={refundSectionRef} onChange={(value, preset) => {
           setRefund(value);
           onRevisionChange("cancellationPreset", preset);
           dirty("refundPolicy");
-        }} />}
+        }} /></fieldset>}
         {isPolicies && (
           <>
             {!refundEditor && <>
