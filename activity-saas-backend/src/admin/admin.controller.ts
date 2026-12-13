@@ -9,6 +9,7 @@ import {
   Get,
   Header,
   Param,
+  ParseUUIDPipe,
   Patch,
   Put,
   Post,
@@ -50,6 +51,7 @@ import {
   VendorAccountManagerDto,
   VendorCommercialChangeDto,
   VendorCommercialReviewDto,
+  VendorNoteDto,
   VendorVerificationDto,
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
@@ -887,6 +889,15 @@ export class AdminController {
   @Get("vendors/:tenantId/overview") @Permissions("admin.vendor.directory")
   vendorOverview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
     return this.service.vendorOverview(user, tenantId);
+  }
+  @Get("vendors/:tenantId/notes") @Permissions("vendor.note.admin") @Header("Cache-Control", "private, no-store")
+  vendorStaffNotes(@Param("tenantId", ParseUUIDPipe) tenantId: string,
+    @Query("before", new ParseUUIDPipe({ optional: true })) before?: string) {
+    return this.service.vendorStaffNotes(tenantId, before);
+  }
+  @Post("vendors/:tenantId/notes") @Permissions("vendor.note.admin")
+  addVendorStaffNote(@CurrentUser() user: AuthUser, @Param("tenantId", ParseUUIDPipe) tenantId: string, @Body() dto: VendorNoteDto) {
+    return this.service.addVendorStaffNote(user, tenantId, dto);
   }
   @Get("vendors/:tenantId")
   @Permissions("vendor.profile.view", "document.view")

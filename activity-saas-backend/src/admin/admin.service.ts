@@ -37,6 +37,7 @@ import { AuditFilters, listAdminAudit } from './admin-audit-query';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
 import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
+import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -52,6 +53,10 @@ function couponAmount(value: string, label: string) {
 @Injectable()
 export class AdminService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService) {}
+  vendorStaffNotes(tenantId: string, before?: string) { return listVendorStaffNotes(this.prisma, tenantId, before); }
+  addVendorStaffNote(actor: AuthUser, tenantId: string, input: { note: string; requestId: string }) {
+    return addVendorStaffNote(this.prisma, this.audit, actor, tenantId, input);
+  }
 
   appearance() { return readPlatformTheme(this.prisma); }
 

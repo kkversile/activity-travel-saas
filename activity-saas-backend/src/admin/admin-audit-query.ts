@@ -54,6 +54,10 @@ const auditTarget = Prisma.sql`
   SELECT COALESCE(NULLIF(v."displayName", ''), v."legalBusinessName"), NULL, 'VENDOR', v."tenantId", v."legalBusinessName"
   FROM "VendorProfile" v WHERE a."entityType" = 'VendorProfile' AND v.id = a."entityId"
   UNION ALL
+  SELECT COALESCE(NULLIF(v."displayName", ''), v."legalBusinessName", t.name), NULL, 'VENDOR', t.id, t.name
+  FROM "Tenant" t LEFT JOIN "VendorProfile" v ON v."tenantId" = t.id
+  WHERE a."entityType" = 'Tenant' AND a.action = 'ADMIN_VENDOR_NOTE' AND t.id = a."entityId" AND t.kind = 'VENDOR'
+  UNION ALL
   SELECT v."legalBusinessName", NULL, 'AGENT', v."tenantId", NULL
   FROM "AgentProfile" v WHERE a."entityType" = 'AgentProfile' AND v.id = a."entityId"
   UNION ALL

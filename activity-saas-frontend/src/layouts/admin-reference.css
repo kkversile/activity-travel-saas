@@ -418,6 +418,12 @@ html[data-default-midnight] .admin-shell {
 .booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .booking-money { padding: 1rem; background: #f1f6f4; border-radius: .5rem; font-variant-numeric: tabular-nums; }
 .booking-staff-note p { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .25rem; }
+.vendor-staff-notes { margin: 16px 0; padding: 12px; border: 1px solid var(--voya-border); border-radius: 8px; }
+.vendor-staff-notes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.admin-shell .vendor-staff-notes-head h4 { margin: 0; }
+.vendor-staff-note-form { margin: 10px 0; }
+.vendor-staff-note-form textarea { width: 100%; resize: vertical; }
+.vendor-staff-notes .booking-staff-note { border-top: 1px solid var(--voya-border); padding: 6px 0; margin-top: 8px; }
 .booking-vendor-contact, .booking-vendor-contact form, .booking-refund-actions { margin-block: .75rem; }
 .booking-reschedule-confirmation { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
 .booking-reschedule-confirmation input { width: auto; }
