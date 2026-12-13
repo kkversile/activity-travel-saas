@@ -163,6 +163,8 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .booking-list-panel td small { display: block; margin-top: .2rem; }
 .admin-shell .booking-list-panel th { text-transform: none; letter-spacing: normal; background: #fff; }
 .admin-shell .booking-view-tabs button { background: transparent; box-shadow: none; }
+.admin-coupon-table .admin-coupon-budget { font-variant-numeric: tabular-nums; }
+.admin-coupon-table td small { display: block; }
 @media (max-width: 1080px) {
   .admin-shell .booking-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -129,6 +129,7 @@ export class WorkQueueService {
     const term = (model: string | null | undefined, commission: unknown) =>
       model === 'COMMISSIONABLE' ? Number(commission) + '% commission' : model === 'NET_RATE' ? 'Net rate' : 'Not configured';
     const date = (value: Date | null) => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(value) : 'Open-ended';
+    const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 });
     const productLabel = (value: typeof matches[number]['sourceProduct']) => [
       value.currentRevision?.productName || value.productCode, value.tenant.name, value.currentRevision?.cityName, value.currentRevision?.category,
     ].filter(Boolean).join(' · ');
@@ -159,8 +160,14 @@ export class WorkQueueService {
           { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email });
       }),
       ...coupons.map(row => make('PLATFORM_COUPON', row, row.name, { Code: row.code,
-        Discount: row.discountType === 'PERCENT' ? row.discountValue + '%' : '₹' + row.discountValue,
-        Starts: date(row.startsAt), Ends: date(row.endsAt), 'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited' },
+        Discount: row.discountType === 'PERCENT' ? row.discountValue + '%' : rupees.format(Number(row.discountValue)),
+        Channels: 'Website & app',
+        Validity: row.startsAt && row.endsAt ? date(row.startsAt) + ' – ' + date(row.endsAt) : 'Always',
+        Budget: row.budgetAmount == null ? 'Not set' : rupees.format(Number(row.budgetAmount)),
+        ...(row.discountCap != null ? { 'Maximum discount': rupees.format(Number(row.discountCap)) } : {}),
+        ...(row.minimumOrder != null ? { 'Minimum order': rupees.format(Number(row.minimumOrder)) } : {}),
+        Eligibility: row.firstBookingOnly ? 'First booking only' : 'All bookings',
+        'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited' },
         { maker: row.createdById, requesterName: creators.get(row.createdById) })),
       ...matches.map(row => make('PRODUCT_MATCH', row, 'Product match', { 'Vendor product': productLabel(row.sourceProduct),
         'Candidate': productLabel(row.candidateProduct), Similarity: row.confidence + '%' })),
