@@ -1,3 +1,4 @@
+import { CommercialService } from './commercial.service';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 
 const tax = (mode = 'NONE', rate = '0') => ({ rule: { id: 'tax', kind: 'TAX', scopeType: 'GLOBAL', versions: [{ id: 'tax-v1', priority: 1, stackingMode: 'EXCLUSIVE', effectiveFrom: '2026-09-01' }] }, config: { mode, rate, taxableBase: 'AGENT_PRE_TAX', accountableParty: 'NONE', roundingPolicy: 'HALF_UP' } });
@@ -133,4 +134,45 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
   it('resolves eligibility ALLOW/DENY/UNCONFIGURED result states', () => { const allow = { rule: { id: 'e', kind: 'ELIGIBILITY', scopeType: 'AGENT', versions: [{ id: 'ev' }] }, config: { decision: 'ALLOW' } }; const deny = { ...allow, config: { decision: 'DENY' } }; expect(calculator.calculate(input({ agentTenantId: 'a' }), version(), [voya(), tax(), allow]).commercialEligibility).toBe('ALLOWED'); expect(calculator.calculate(input({ agentTenantId: 'a' }), version(), [voya(), tax(), deny]).commercialEligibility).toBe('DENIED'); expect(calculator.calculate(input({ agentTenantId: 'a' }), version(), [voya(), tax()]).commercialEligibility).toBe('UNCONFIGURED'); });
   it('supports all canonical booking modes as values', () => { for (const mode of ['INSTANT', 'VENDOR_CONFIRMATION', 'MANUAL_ON_REQUEST']) expect(calculator.calculate(input(), version({ bookingMode: mode }), [voya(), tax()]).bookingMode).toBe(mode); });
   it('reports absent Voya revenue explicitly', () => expect(calculator.calculate(input(), version(), [tax()]).reasonCodes).toContain('VOYA_REVENUE_RULE_MISSING'));
+});
+
+describe('Agent promotion breakdown', () => {
+  const calculator = new CommercialCalculatorService();
+  const party = input({ channel: 'VOYA_AGENT', agentFacingRequired: false });
+  const promotion = {
+    rule: { id: 'vendor-promotion:promo', kind: 'PROMOTION', versions: [{ id: 'promo-v1' }] },
+    config: { vendorPromotionId: 'promo', vendorPromotionName: 'Diwali discount', discountType: 'PERCENT',
+      value: '90', funder: 'SUPPLIER', applicationStage: 'POST_TAX' },
+  };
+
+  it('quotes the standard and discounted totals for the same two adults and exposes only public display fields', () => {
+    const terms = version({ supplierBaseAmount: '850', travellerPrices: [{ travellerType: 'ADULT', amount: '850' }] });
+    const quote = calculator.calculate(party, terms, [voya({ model: 'MARKUP_PERCENT', percent: '10' }), tax(), promotion]);
+    expect(quote.finalAmount).toBe('187.00');
+    expect(CommercialService.prototype.projectForAgent(quote).promotion).toEqual({
+      name: 'Diwali discount', originalAmount: '1870.00', savings: '1683.00', discountPercent: '90',
+      amount: '1683.00', funder: 'SUPPLIER',
+    });
+  });
+
+  it('includes the tax change in savings and protects internal rule names', () => {
+    const quote = calculator.calculate(party, version(), [voya(), tax('EXCLUSIVE', '10'), {
+      rule: { id: 'platform', kind: 'PROMOTION', name: 'Internal note', versions: [{ id: 'fixed-v1' }] },
+      config: { discountType: 'FIXED', value: '20', funder: 'VOYA', applicationStage: 'PRE_TAX' },
+    }]);
+    expect(quote.promotionAmount).toBe('20.00');
+    expect(quote.finalAmount).toBe('198.00');
+    expect(quote.promotionDisplay).toEqual({
+      name: 'Platform promotion', originalAmount: '220.00', savings: '22.00', discountPercent: '10',
+    });
+  });
+
+  it('uses each traveller rate and omits the comparison on standard offers and other channels', () => {
+    const terms = version({ travellerPrices: [{ travellerType: 'ADULT', amount: '100' }, { travellerType: 'CHILD', amount: '40' }] });
+    const mixed = { ...party, travellers: [...party.travellers, { travellerType: 'CHILD', quantity: 1 }] };
+    const quote = calculator.calculate(mixed, terms, [voya(), tax(), promotion]);
+    expect(quote.promotionDisplay).toMatchObject({ originalAmount: '240.00', savings: '216.00' });
+    expect(calculator.calculate(mixed, terms, [voya(), tax()]).promotionDisplay).toBeUndefined();
+    expect(calculator.calculate({ ...mixed, channel: 'VOYA_WEB' }, terms, [voya(), tax(), promotion]).promotionDisplay).toBeUndefined();
+  });
 });

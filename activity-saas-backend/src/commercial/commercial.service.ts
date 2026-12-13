@@ -465,7 +465,16 @@ export class CommercialService {
       ...(result.calculationOutputs?.ticketMrp ? { ticketMrp: result.calculationOutputs.ticketMrp } : {}),
       ...((result.calculationOutputs?.addOns?.length) ? { ticketAmount: result.calculationOutputs.ticketAmount, addOns: result.calculationOutputs.addOns.map(({ id, name, price, quantity, amount }: any) => ({ id, name, price, quantity, amount })) } : {}),
       tax: result.tax ? { mode: result.tax.mode, amount: result.tax.amount } : null,
-      promotion: { amount: result.promotionAmount, funder: result.promotionFunder },
+      promotion: {
+        amount: result.promotionAmount,
+        funder: result.promotionFunder,
+        ...(result.promotionDisplay ? {
+          name: result.promotionDisplay.name,
+          originalAmount: result.promotionDisplay.originalAmount,
+          savings: result.promotionDisplay.savings,
+          discountPercent: result.promotionDisplay.discountPercent,
+        } : {}),
+      },
       commercialEligibility: result.commercialEligibility,
       ratePlanCommercialVersionId: result.ratePlanCommercialVersionId,
       ready: result.ready,
