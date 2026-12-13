@@ -6,7 +6,10 @@ import { VendorDirectory, VendorOverviewDrawer, vendorAcceptance, vendorDisplayR
 
 type ReasonModal = { kind: 'onboarding'; status: 'CHANGES_REQUESTED' | 'REJECTED' } | { kind: 'suspend' } | { kind: 'document'; versionId: string } | { kind: 'commercial'; requestId: string };
 
-export default function AdminVendors({ canImpersonate = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, currentUserId, onViewProducts, onCreateActivity }: { canImpersonate?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; currentUserId?: string; onViewProducts?: (vendorId: string) => void; onCreateActivity?: (vendorId: string) => void }) {
+export default function AdminVendors({ canImpersonate = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules }: {
+  canImpersonate?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; currentUserId?: string;
+  onViewProducts?: (vendorId: string) => void; onCreateActivity?: (vendorId: string) => void; onOpenPricingRules?: () => void;
+}) {
   const [vendors, setVendors] = useState<VendorDirectoryRow[]>([]);
   const [overview, setOverview] = useState<VendorOverview | null>(null);
   const [selected, setSelected] = useState<any>(null);
@@ -157,7 +160,7 @@ export default function AdminVendors({ canImpersonate = false, canCreateVendor =
   return <>
     {error && <div className="alert error">{error}</div>}
     <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
-      onOpen={id => void open(id)} canCreate={canCreateVendor}
+      onOpen={id => void open(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
       onCreate={() => { setError(''); setCreatedInvite(null); setCreateOpen(true); }} />
     {overview && <VendorOverviewDrawer vendor={overview} onClose={() => setOverview(null)}
       onViewProducts={onViewProducts} canViewBookings={canViewBookings} />}

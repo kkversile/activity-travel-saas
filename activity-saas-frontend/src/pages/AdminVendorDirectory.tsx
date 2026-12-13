@@ -87,10 +87,10 @@ function exportVendors(rows: VendorDirectoryRow[]) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onOpen, canCreate, onCreate }: {
+export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onOpen, canCreate, onCreate, onOpenPricingRules }: {
   vendors: VendorDirectoryRow[]; filter: VendorFilter; onFilter: (filter: VendorFilter) => void;
   query: string; onQuery: (query: string) => void; onOpen: (id: string) => void;
-  canCreate: boolean; onCreate: () => void;
+  canCreate: boolean; onCreate: () => void; onOpenPricingRules?: () => void;
 }) {
   const searched = vendors.filter(vendor => [name(vendor), vendor.name, vendor.publicCode, vendor.slug,
     vendor.vendorProfile?.operatingCity, vendor.vendorProfile?.voucherShortCode].filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()));
@@ -98,7 +98,8 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   const visible = filter === 'VERIFY' ? searched.filter(vendor => status(vendor) !== 'Suspended') : filtered;
   return <>
     <div className="admin-hero"><div><h2>Vendors</h2><p className="muted">Open a supplier to see verification, commercial terms, products and performance.</p></div>
-      <div className="admin-toolbar"><button className="btn" disabled={!visible.length} onClick={() => exportVendors(visible)}>Export</button>
+      <div className="admin-toolbar">{onOpenPricingRules && <button type="button" className="btn" onClick={onOpenPricingRules}>Pricing rules</button>}
+        <button className="btn" disabled={!visible.length} onClick={() => exportVendors(visible)}>Export</button>
         {canCreate && <button className="btn primary" onClick={onCreate}>Create vendor</button>}</div></div>
     <div className="row admin-vendor-filters"><input className="search" aria-label="Search vendor, city or ID" placeholder="Search vendor, city or ID" value={query} onChange={event => onQuery(event.target.value)} />
       <div className="chips" aria-label="Vendor status">{tabs.map(([key, label]) =>

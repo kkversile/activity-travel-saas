@@ -1,4 +1,6 @@
-import { Badge } from '../components/Ui';
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { Badge, ErrorBox, Loading } from '../components/Ui';
 
 type NamedScope = { name: string };
 type RuleActor = { fullName: string };
@@ -126,12 +128,12 @@ function versionStatus(version: Version, now: number) {
   return 'Active';
 }
 
-export default function AdminPricingRules({ rules, canApprove, currentUserId, onActivate, onArchive }: {
+export default function AdminPricingRules({ rules, canApprove = false, currentUserId, onActivate, onArchive }: {
   rules: PricingRule[];
-  canApprove: boolean;
-  currentUserId: string;
-  onActivate: (id: string) => void;
-  onArchive: (id: string) => void;
+  canApprove?: boolean;
+  currentUserId?: string;
+  onActivate?: (id: string) => void;
+  onArchive?: (id: string) => void;
 }) {
   const now = Date.now();
   const entries = rules.flatMap(rule => rule.versions.map(version => ({
@@ -167,12 +169,12 @@ export default function AdminPricingRules({ rules, canApprove, currentUserId, on
             {draft && <p className="muted">{maker
               ? 'A different reviewer must approve your proposal.'
               : 'A Finance reviewer or Super Admin must approve this proposal.'}</p>}
-            {draft && canApprove && !maker && <button type="button" className="btn small" onClick={() => onActivate(version.id)}>Approve &amp; activate</button>}
+            {draft && canApprove && !maker && onActivate && <button type="button" className="btn small" onClick={() => onActivate(version.id)}>Approve &amp; activate</button>}
             <details>
               <summary>Details</summary>
               <p>{rule.publicCode && `${rule.publicCode} · `}{rule.code} · Version {version.versionNumber} · Priority {version.priority}</p>
               <pre className="json-preview">{JSON.stringify(version.config, null, 2)}</pre>
-              {version === rule.versions[0] && <button type="button" className="btn small" onClick={() => onArchive(rule.id)}>Archive rule</button>}
+              {onArchive && version === rule.versions[0] && <button type="button" className="btn small" onClick={() => onArchive(rule.id)}>Archive rule</button>}
             </details>
           </article>;
         })}
@@ -185,9 +187,27 @@ export default function AdminPricingRules({ rules, canApprove, currentUserId, on
         <details>
           <summary>Details</summary>
           <p>{rule.publicCode && `${rule.publicCode} · `}{rule.code}</p>
-          <button type="button" className="btn small" onClick={() => onArchive(rule.id)}>Archive rule</button>
+          {onArchive && <button type="button" className="btn small" onClick={() => onArchive(rule.id)}>Archive rule</button>}
         </details>
       </article>)}
     </div>}
   </section>;
+}
+
+export function AdminPricingRulesView() {
+  const [rules, setRules] = useState<PricingRule[]>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    api.request<PricingRule[]>('/admin/commercial-rules')
+      .then(result => { if (active) setRules(result); })
+      .catch(cause => { if (active) setError((cause as Error).message); });
+    return () => { active = false; };
+  }, []);
+  return <>
+    <div className="admin-hero"><div><h2>Pricing &amp; margins</h2><p className="muted">Recorded pricing rules, terms and effective dates.</p></div></div>
+    {error && <ErrorBox error={error} />}
+    {!rules && !error && <Loading text="Loading pricing rules…" />}
+    {rules && <AdminPricingRules rules={rules} />}
+  </>;
 }

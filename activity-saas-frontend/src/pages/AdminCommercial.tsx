@@ -26,11 +26,12 @@ type RuleKind = keyof typeof ruleKindLabels;
 type RuleScope = keyof typeof ruleScopeLabels;
 const boostDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
 
-export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, onManageAgentGroups, onOpenSelectionWeights, currentUserId = "" }: {
+export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, onManageAgentGroups, onOpenSelectionWeights, onOpenVendorVerification, currentUserId = "" }: {
   canApprove?: boolean;
   canManageGuardrails?: boolean;
   onManageAgentGroups?: () => void;
   onOpenSelectionWeights?: () => void;
+  onOpenVendorVerification?: () => void;
   currentUserId?: string;
 }) {
   const [rules, setRules] = useState<PricingRule[]>([]);
@@ -245,7 +246,10 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
             How a vendor's price becomes the price on each channel. The most specific rule wins.
           </p>
         </div>
-        <button type="button" className="btn primary" onClick={() => { setRuleError(""); ruleDialog.current?.showModal(); }}>+ New rule</button>
+        <div className="admin-toolbar">
+          {onOpenVendorVerification && <button type="button" className="btn" onClick={onOpenVendorVerification}>Vendor verification</button>}
+          <button type="button" className="btn primary" onClick={() => { setRuleError(""); ruleDialog.current?.showModal(); }}>+ New rule</button>
+        </div>
       </div>
       <AdminPriceCalculator revision={revision} onChannels={setChannels} />
       {guardrails && <Panel title="Commercial guardrails">
