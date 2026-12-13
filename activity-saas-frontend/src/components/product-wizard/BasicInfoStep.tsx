@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import { AdminProductSettings } from './AdminProductSettings';
 import { editorCategories, type Taxonomy } from './editorChoices';
 import ActivityLocationFields from './ActivityLocationFields';
 import DestinationPicker, { useDestinationCatalogue } from './DestinationPicker';
@@ -24,11 +26,11 @@ function productTypeSelected(cardKey: string, type: string, subType: string) {
   return false;
 }
 
-export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, onSaveMeetingPoint, locked, snapshot, vendorNameOverride, singleProduct, editorV2, fieldErrors, adminContext = false, viewOnly = false }: WizardStepProps & { vendorNameOverride?: string }) {
+export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, onSaveMeetingPoint, locked, snapshot, vendorNameOverride, singleProduct, editorV2, fieldErrors, adminContext = false, viewOnly = false, vendorPicker, canPublishDirectly, canManageMargins }: WizardStepProps & { vendorNameOverride?: string; vendorPicker?: ReactNode; canPublishDirectly?: boolean; canManageMargins?: boolean }) {
   const catalogue = useDestinationCatalogue();
   const [taxonomy, setTaxonomy] = useState<Taxonomy[]>([]);
   const [vendorName, setVendorName] = useState(vendorNameOverride || 'Current vendor account');
-  useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); if (vendorNameOverride || viewOnly) { setVendorName(vendorNameOverride || 'Vendor'); return; } void api.request<{ displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then((profile) => setVendorName(profile.displayName || profile.legalBusinessName || profile.tenant?.name || 'Current vendor account')).catch(() => undefined); }, [vendorNameOverride, viewOnly]);
+  useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); if (vendorNameOverride || viewOnly || adminContext) { setVendorName(vendorNameOverride || 'Vendor'); return; } void api.request<{ displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then((profile) => setVendorName(profile.displayName || profile.legalBusinessName || profile.tenant?.name || 'Current vendor account')).catch(() => undefined); }, [vendorNameOverride, viewOnly, adminContext]);
   const subtypeOptions = subTypeOptions[form.type] || [];
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
   const selectedCategory = taxonomy.find((item) => item.code === form.category);
@@ -48,9 +50,6 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
     return <button key={language} type="button" className={`product-tag ${selected ? 'selected' : ''}`}
       aria-pressed={selected} disabled={locked} onClick={() => toggleGuideLanguage(language)}>{language}</button>;
   }
-  function toggleChannel(channel: string) {
-    set('channels', form.channels.includes(channel) ? form.channels.filter((value) => value !== channel) : [...form.channels, channel]);
-  }
   return <div className="experience-step-card">
     {!editorV2 && <div className="experience-card-heading"><div><h3>Basics</h3><p>Identity of the product. Product type controls which later steps appear.</p></div><Badge value={snapshot.revision?.status || 'DRAFT'} /></div>}
     {!viewOnly && <><p className="experience-help">Fields marked * are required for review. You can save an incomplete draft and return later.</p>
@@ -62,7 +61,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           <input autoFocus maxLength={80} value={form.productName} onChange={(e) => set('productName', e.target.value)} disabled={locked} placeholder="e.g. Sunrise tea estate walk" />
         </Field>
       </div>
-      <Field label="Operated by" hint="🔒 Your business, shown on the listing."><input value={vendorName} readOnly /></Field>
+      {vendorPicker || <Field label="Operated by" hint="🔒 Your business, shown on the listing."><input value={vendorName} readOnly /></Field>}
       <Field label="Product code" hint="🔒 Generated automatically when the draft is created. Can't be edited."><input className="mono-input" value={snapshot.product?.publicCode || snapshot.product?.productCode || 'Generated when the draft is created'} readOnly /></Field>
       <Field label="Category *" error={fieldErrors?.category}><select value={form.category} onChange={(e) => { set('category', e.target.value); set('subCategory', ''); set('subCategories', []); if (editorV2 && e.target.value) {
          const categoryName = taxonomy.find(item => item.code === e.target.value)?.name || '';
@@ -90,7 +89,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
       {editorV2
         ? <ActivityLocationFields form={form} locked={locked} onChange={set} onSaveMeetingPoint={onSaveMeetingPoint} catalogue={catalogue} fieldErrors={fieldErrors} />
         : <DestinationPicker form={form} locked={locked} onChange={set} fieldErrors={fieldErrors} catalogue={catalogue} />}
-      {!singleProduct && <Field label="Duration *" hint="Enter a positive duration for Minutes, Hours or Days, or choose Flexible."><div className="inline-fields"><FieldFeedback error={fieldErrors?.durationValue}><input aria-label="Duration value" type="number" min="0.01" step="any" value={form.durationUnit === 'FLEXIBLE' ? '' : form.durationValue} onChange={(e) => set('durationValue', e.target.value)} disabled={locked || form.durationUnit === 'FLEXIBLE'} placeholder={form.durationUnit === 'FLEXIBLE' ? 'Not needed' : 'Duration'} /></FieldFeedback><FieldFeedback error={fieldErrors?.durationUnit}><select aria-label="Duration unit" value={form.durationUnit} onChange={(e) => { set('durationUnit', e.target.value as typeof form.durationUnit); if(e.target.value === 'FLEXIBLE') set('durationValue', ''); }} disabled={locked}><option value="">Select</option><option value="MINUTES">Minutes</option><option value="HOURS">Hours</option><option value="DAYS">Days</option><option value="FLEXIBLE">Flexible</option></select></FieldFeedback></div></Field>}
+      {(!singleProduct || (adminContext && !viewOnly && (snapshot.revision?.durationValue || fieldErrors?.durationValue || fieldErrors?.durationUnit))) && <Field label="Duration *" hint="Enter a positive duration for Minutes, Hours or Days, or choose Flexible."><div className="inline-fields"><FieldFeedback error={fieldErrors?.durationValue}><input aria-label="Duration value" type="number" min="0.01" step="any" value={form.durationUnit === 'FLEXIBLE' ? '' : form.durationValue} onChange={(e) => set('durationValue', e.target.value)} disabled={locked || form.durationUnit === 'FLEXIBLE'} placeholder={form.durationUnit === 'FLEXIBLE' ? 'Not needed' : 'Duration'} /></FieldFeedback><FieldFeedback error={fieldErrors?.durationUnit}><select aria-label="Duration unit" value={form.durationUnit} onChange={(e) => { set('durationUnit', e.target.value as typeof form.durationUnit); if(e.target.value === 'FLEXIBLE') set('durationValue', ''); }} disabled={locked}><option value="">Select</option><option value="MINUTES">Minutes</option><option value="HOURS">Hours</option><option value="DAYS">Days</option><option value="FLEXIBLE">Flexible</option></select></FieldFeedback></div></Field>}
       <div className="form-full">
         {adminContext && !editorV2 ? <Field label="Guide">
           <div className="prototype-segmented-control" role="group" aria-label="Guide availability">
@@ -122,7 +121,8 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
       </details>}
     </div>
     {adminContext && viewOnly && <div className="experience-form-grid two form-full"><Field label="Channels"><div className="product-tags">{form.channels.length ? form.channels.map((channel) => <span className="product-tag selected" key={channel}>{({ WEBSITE_APP: 'Website & app', TRAVEL_AGENTS: 'Travel agents', API_PARTNERS: 'API partners' } as Record<string, string>)[channel] || channel.replaceAll('_', ' ')}</span>) : <span className="experience-help">No sales channels configured</span>}</div></Field></div>}
-    {adminContext && !viewOnly && <div className="experience-form-grid two form-full"><Field label="Sell on"><div className="admin-choice-row"><label><input type="checkbox" checked={form.channels.includes('WEBSITE_APP')} onChange={() => toggleChannel('WEBSITE_APP')} disabled={locked} /> Website &amp; app</label><label><input type="checkbox" checked={form.channels.includes('TRAVEL_AGENTS')} onChange={() => toggleChannel('TRAVEL_AGENTS')} disabled={locked} /> Travel agents</label><label><input type="checkbox" checked={form.channels.includes('API_PARTNERS')} onChange={() => toggleChannel('API_PARTNERS')} disabled={locked} /> API partners</label></div></Field><Field label="Ranking boost"><select value={form.adminRankingBoost} onChange={(event) => set('adminRankingBoost', event.target.value as typeof form.adminRankingBoost)} disabled={locked}><option value="NONE">None</option><option value="PLUS_ONE">+1 (featured in city)</option><option value="PLUS_TWO">+2 (homepage carousel)</option></select><small className="experience-help">Applied to marketplace relevance ranking after destination and text matches.</small></Field></div>}
+    {adminContext && !viewOnly && <AdminProductSettings revisionForm={form} onRevisionChange={set} locked={locked}
+      creating={!snapshot.product} canPublishDirectly={canPublishDirectly} canManageMargins={canManageMargins} />}
     {!viewOnly && <div className="experience-notice"><b>Next:</b> Describe the experience, add bookable options, then configure pricing and availability. You can save the draft at any time.</div>}
   </div>;
 }

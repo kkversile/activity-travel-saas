@@ -650,14 +650,15 @@ describe('ExperienceWizardModal readiness mapping', () => {
     render(<ExperienceWizardModal product={product} initialStep={9} adminContext onDone={vi.fn()} onChanged={vi.fn()} />);
 
     const navigation = await screen.findByRole('navigation', { name: 'Experience setup steps' });
-    const photos = within(navigation).getByRole('button', { name: /Photos/ });
+    const photos = within(navigation).getByRole('button', { name: /Details & photos/ });
     expect(photos).toHaveClass('completed');
-    expect(within(photos).getByText('✓')).toBeInTheDocument();
+    expect(within(navigation).getAllByRole('button')).toHaveLength(5);
     expect(screen.queryByText('Loading experience…')).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/products/product-42/readiness');
     // The remaining fulfilment issue still appears in final review.
     expect(await screen.findByText('Fulfilment policy is missing')).toBeInTheDocument();
-    expect(screen.getByText('Items need attention before submission.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview listing' }));
     expect(screen.getByLabelText('Setup progress 89 percent')).toBeInTheDocument();
     expect(screen.getByText('Fulfilment needs attention in final review')).toBeInTheDocument();
   });

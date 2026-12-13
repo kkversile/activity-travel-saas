@@ -13,10 +13,10 @@ import { ActivityAiService } from './activity-ai.service';
 export class ActivityAiController {
   constructor(private readonly service: ActivityAiService) {}
   @Post('generate') generate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiGenerateDto) { return this.service.generate(user, dto); }
-  @Post('rewrite') rewrite(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiRewriteDto) { return this.service.rewrite(user, dto); }
-  @Post('location-candidate') @HttpCode(200)
-  locationCandidate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiLocationCandidateDto) {
-    return this.service.locationCandidate(user, dto);
+  @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Post('rewrite') rewrite(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiRewriteDto, @Query('vendorId') vendorId?: string) { return this.service.rewrite(user, dto, vendorId); }
+  @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Post('location-candidate') @HttpCode(200)
+  locationCandidate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiLocationCandidateDto, @Query('vendorId') vendorId?: string) {
+    return this.service.locationCandidate(user, dto, vendorId);
   }
   @Post('validate') validate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiValidateDto) { return this.service.validate(user, dto); }
   @Post('prepare-import') prepare(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiPrepareImportDto) { return this.service.prepare(user, dto); }

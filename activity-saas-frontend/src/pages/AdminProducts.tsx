@@ -62,7 +62,7 @@ const statusLabel = (product: AdminProduct) =>
 
 const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
-export default function AdminProducts({ canManageChannels = false }: { canManageChannels?: boolean }) {
+export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false }: { canManageChannels?: boolean; canPublishDirectly?: boolean }) {
   const [data, setData] = useState<ProductResponse | null>(null);
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [vendorId, setVendorId] = useState(
@@ -140,6 +140,7 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
       const nextVendorId =
         new URLSearchParams(window.location.search).get("vendorId") || "";
       setVendorId(nextVendorId);
+      setRefreshKey(value => value + 1);
       setPage(1);
     };
     window.addEventListener("popstate", syncVendorFromUrl);
@@ -493,6 +494,7 @@ export default function AdminProducts({ canManageChannels = false }: { canManage
           product={{ id: editingProductId } as any}
           vendorNameOverride={data?.items.find((item) => item.id === editingProductId)?.vendor.name}
           adminContext
+          canPublishDirectly={canPublishDirectly}
           onDone={() => setEditingProductId(null)}
           onChanged={() => setRefreshKey((value) => value + 1)}
         />

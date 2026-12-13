@@ -76,7 +76,7 @@
   .voya-experience-ux .experience-wizard { grid-template-columns:1fr; }
   .voya-experience-ux .experience-wizard-nav,
   .partner-product-builder-shell .partner-editor-card.voya-experience-ux .experience-wizard-nav,
-  .experience-modal.admin-product-editor.voya-experience-ux .experience-wizard-nav { display:none; }
+  .experience-modal.admin-product-editor.voya-experience-ux .experience-wizard:not(.single-product-wizard) .experience-wizard-nav { display:none; }
   .voya-experience-ux .experience-wizard-mobile-step { display:block; margin-bottom:16px; font-size:14px; color:var(--ux-muted); }
   .voya-experience-ux .experience-wizard-mobile-step select { display:block; width:100%; margin-top:8px; }
 }

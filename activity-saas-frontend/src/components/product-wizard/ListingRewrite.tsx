@@ -1,3 +1,4 @@
+import { useProductToolPath } from './productTools';
 import { useState } from 'react';
 import { listingRewriteToneLabels, type ListingDescriptionContext, type ListingRewriteTone } from '../../../../activity-saas-backend/src/common/listing-rewrite-tones';
 import { sameTitleWording } from '../../../../activity-saas-backend/src/common/single-product-qc';
@@ -12,6 +13,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
   context?: ListingDescriptionContext;
   onApply: (suggestion: string) => void;
 }) {
+  const toolPath = useProductToolPath();
   const [result, setResult] = useState<RewriteResponse & { original: string; contextKey: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -27,7 +29,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
     setError('');
     setResult(undefined);
     try {
-      const response = await api.request<RewriteResponse>('/activity-ai/rewrite', {
+      const response = await api.request<RewriteResponse>(toolPath('/activity-ai/rewrite'), {
         method: 'POST',
         body: JSON.stringify({ field, text: value, ...(researchedList ? {} : { tone }), ...(context ? { context } : {}) }),
       });

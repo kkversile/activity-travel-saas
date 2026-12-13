@@ -3669,6 +3669,10 @@ export class CatalogueService {
         const suppliedPayload = updateData.sourcePayload && typeof updateData.sourcePayload === "object" && !Array.isArray(updateData.sourcePayload)
           ? updateData.sourcePayload as Record<string, unknown>
           : {};
+        const requestedApproval = (suppliedPayload.admin as Record<string, unknown> | undefined)?.approvalMode;
+        const priorApproval = (currentPayload.admin as Record<string, unknown> | undefined)?.approvalMode;
+        if (user.role !== UserRole.SUPER_ADMIN && requestedApproval === "PUBLISH_DIRECTLY" && priorApproval !== requestedApproval)
+          throw new ForbiddenException("Only super admins can publish an activity directly");
         updateData.sourcePayload = {
           ...currentPayload,
           ...suppliedPayload,

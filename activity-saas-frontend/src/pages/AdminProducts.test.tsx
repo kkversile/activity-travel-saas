@@ -9,6 +9,7 @@ vi.mock('../components/product-wizard/ExperienceWizardModal', () => ({
       data-testid="shared-product-wizard"
       data-view-only={String(props.viewOnly)}
       data-admin-context={String(props.adminContext)}
+      data-publish={String(props.canPublishDirectly)}
       data-revision-id={String(props.preferredRevisionId)}
       data-vendor={String(props.vendorNameOverride)}
     />
@@ -18,6 +19,20 @@ vi.mock('../components/product-wizard/ExperienceWizardModal', () => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin product view parity', () => {
+  it('opens the shared editable wizard with the role-specific publishing permission', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
+      ? { items: [{ id: 'draft', productStatus: 'DRAFT', name: 'Boating', vendor: { id: 'seller', name: 'Lake Tours' }, channels: [] }],
+          pagination: { page: 1, total: 1, totalPages: 1 } } as never
+      : { cities: [], categories: [] } as never);
+    render(<AdminProducts canPublishDirectly />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const wizard = screen.getByTestId('shared-product-wizard');
+    expect(wizard).toHaveAttribute('data-admin-context', 'true');
+    expect(wizard).not.toHaveAttribute('data-view-only', 'true');
+    expect(wizard).toHaveAttribute('data-vendor', 'Lake Tours');
+    expect(wizard).toHaveAttribute('data-publish', 'true');
+  });
+
   it('opens the same shared product wizard in read-only mode on the selected revision', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;

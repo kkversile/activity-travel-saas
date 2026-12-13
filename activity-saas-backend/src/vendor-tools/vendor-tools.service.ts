@@ -6,6 +6,7 @@ import ExcelJS from 'exceljs';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/auth.types';
+import { productToolUser } from '../common/product-tool-user';
 import { requireTenant } from '../common/tenant';
 import { VendorOutletAccessService, OutletScope } from '../vendor-outlets/vendor-outlet-access.service';
 import { VENDOR_REPORT_TYPES, vendorReportTypesFor, canManageVendorReportSchedules } from '../common/vendor-report-permissions';
@@ -87,7 +88,8 @@ export class VendorToolsService {
     return this.prisma.activityCategory.findMany({ where: { active: true }, orderBy: { displayOrder: 'asc' }, include: { subcategories: { where: { active: true }, orderBy: { displayOrder: 'asc' } } } });
   }
 
-  async searchLocations(user: AuthUser, query: string, openStreetMapOnly = false): Promise<LocationCandidate[]> {
+  async searchLocations(user: AuthUser, query: string, openStreetMapOnly = false, vendorId?: string): Promise<LocationCandidate[]> {
+    user = await productToolUser(this.prisma, user, vendorId);
     requireTenant(user);
     const q = String(query || '').trim();
     if (q.length < 3) throw new BadRequestException('Enter at least three characters to search for a location.');
@@ -105,7 +107,8 @@ export class VendorToolsService {
     return payload.flatMap((item) => { const lat = Number(item.lat); const lon = Number(item.lon); return Number.isFinite(lat) && Number.isFinite(lon) ? [{ id: String(item.place_id), name: item.display_name.split(',')[0], address: item.display_name, lat, lon, provider: 'OPENSTREETMAP_NOMINATIM', sourceUrl: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}` }] : []; });
   }
 
-  async searchSavedActivityLocations(user: AuthUser, query?: string) {
+  async searchSavedActivityLocations(user: AuthUser, query?: string, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
     const tenantId = requireTenant(user);
     const [name, ...localities] = activityLocationParts(typeof query === 'string' ? query.slice(0, 500) : '');
     if (!name || name.length < 3) return [];
@@ -141,7 +144,8 @@ export class VendorToolsService {
     return workspace.length ? [...workspace, ...references.filter(result => 'publicEntrance' in result)].slice(0, 5) : references;
   }
 
-  async saveActivityLocation(user: AuthUser, input: SaveActivityLocationDto) {
+  async saveActivityLocation(user: AuthUser, input: SaveActivityLocationDto, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
     const tenantId = requireTenant(user);
     const { lat, lon } = input;
     const name = input.name.trim();

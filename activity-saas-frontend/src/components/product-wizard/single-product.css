@@ -6,7 +6,20 @@
   padding: 0 20px 20px;
 }
 
-/* The read-only modal footer sits outside the padded form. */
+/* Admin dialogs use the same wizard with a footer outside the padded form. */
+.single-product .admin-commercial-settings {
+  margin: 20px 0;
+  border: 1px solid var(--voya-border, #c8dbd7);
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 0;
+}
+
+.single-product .admin-commercial-settings legend { font-size: 16px; font-weight: 700; padding-inline: 6px; }
+.single-product .admin-commercial-settings .admin-choice-row { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.single-product .admin-commercial-settings .admin-choice-row label { display: inline-flex; align-items: center; gap: 6px; }
+.single-product .admin-commercial-settings input[type="checkbox"] { width: auto; height: auto; min-height: 0; }
+
 .single-product .admin-product-view > .experience-step-footer {
   margin: 0;
   align-items: center;
@@ -18,6 +31,8 @@
   align-items: center;
   flex-wrap: wrap;
 }
+
+.single-product .admin-product-editor :is(.product-tag, .prototype-segmented-control button):enabled { cursor: pointer; }
 
 /* Keep all submission blockers accessible without covering the form on small screens. */
 .voya-experience-ux .experience-step-footer:has(.review-submit-hint) { flex-wrap: wrap; }
