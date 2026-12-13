@@ -366,6 +366,16 @@ html[data-default-midnight] .admin-shell {
 .support-priority.low { background: var(--grey-soft); color: var(--grey); }
 .admin-support .support-kpis { margin-top: 14px; }
 .queue-credit-drawer .modal-actions { justify-content: flex-start; }
+.vendor-review-commercial-diff,
+.vendor-review-commercial-history {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--voya-surface-alt, #edf5f2);
+}
+.vendor-review-commercial-diff del, .vendor-review-commercial-history .negative { color: var(--voya-danger, #ac3725); }
+.vendor-review-commercial-diff ins, .vendor-review-commercial-history .positive { color: var(--voya-success, #126b42); text-decoration: none; }
+.vendor-review-commercial-history dd > span { display: block; }
+.vendor-review-commercial-history dd small, .vendor-review-commercial-note { font-size: 12px; }
 .agent-application-review fieldset {
   min-width: 0;
   margin: 16px 0;

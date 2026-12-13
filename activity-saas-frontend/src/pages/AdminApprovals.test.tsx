@@ -42,6 +42,46 @@ async function openReview() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin work queue', () => {
+  it.each(['approve', 'reject'])('can %s a vendor commercial change from its review drawer', async decision => {
+    const row = {
+      id: 'vendor-change', title: 'Vendor commercial change', publicCode: 'APR-0139', type: 'VENDOR_COMMERCIAL',
+      ownerName: 'Sea Breeze Water Sports', requesterName: 'Rohit Desai', updatedAt: '2026-12-14T00:00:00Z',
+    };
+    const decisionPath = '/admin/work-queue/VENDOR_COMMERCIAL/vendor-change/decision';
+    let decided = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
+      if (path === '/admin/work-queue') return (decided ? [] : [row]) as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/vendor-commercial/vendor-change/review') return {
+        current: { model: 'COMMISSIONABLE', commissionPercent: '15' },
+        proposed: { model: 'COMMISSIONABLE', commissionPercent: '12' },
+        period: { from: '2026-09-15T00:00:00Z', to: '2026-12-14T00:00:00Z' },
+        gmv: [{ currency: 'INR', amount: '1240000', bookings: 20 }],
+        canViewImpact: true, impact: [{ currency: 'INR', amount: '-37200', supplierBasis: '1240000', bookings: 20 }],
+        reason: 'Matching updated agreement', canDecide: true, superOnly: false,
+      } as never;
+      if (path === decisionPath) { decided = true; return {} as never; }
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Vendor commercial change' }));
+    const review = within(await screen.findByRole('dialog', { name: 'Vendor commercial change' }));
+    expect(await review.findByText('₹12,40,000')).toBeVisible();
+    expect(review.getByText('-₹37,200')).toBeVisible();
+    expect(review.getByText('Matching updated agreement')).toBeVisible();
+    if (decision === 'reject') {
+      expect(review.getByRole('button', { name: 'Reject' })).toBeDisabled();
+      fireEvent.change(review.getByRole('textbox', { name: 'Review notes (required to reject)' }), {
+        target: { value: 'Check the agreement dates.' },
+      });
+    }
+    fireEvent.click(review.getByRole('button', { name: decision === 'approve' ? 'Approve' : 'Reject' }));
+    expect(await screen.findByText(`Vendor commercial change ${decision === 'approve' ? 'approved' : 'rejected'}.`)).toBeVisible();
+    expect(request).toHaveBeenCalledWith(decisionPath, {
+      method: 'POST', body: JSON.stringify({ decision, reason: decision === 'reject' ? 'Check the agreement dates.' : undefined }),
+    });
+  });
+
   it('flags a commission boost to the assigned Supply manager and opens the same notice from their alert', async () => {
     const row = { id: 'boost-version', type: 'COMMISSION_BOOST', title: 'Shared kayak', status: 'FYI',
       updatedAt: '2026-12-11T00:00:00Z', assigneeId: 'original', assigneeName: 'Revenue reviewer',

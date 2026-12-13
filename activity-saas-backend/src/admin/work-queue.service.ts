@@ -11,7 +11,7 @@ import { AdminService } from './admin.service';
 import { CommercialService } from '../commercial/commercial.service';
 import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
-import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, canProposeVendorCommercial, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { initialVendorReviewSelect, isInitialVendorReview, needsInitialCommissionReview, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
@@ -23,6 +23,7 @@ import { couponRedemptionReviewType } from './platform-coupon-redemptions.servic
 import { productQcChecks } from '../catalogue/product-qc-checklist';
 import { productQcVendorSite } from '../catalogue/product-qc-vendor-site';
 import { readCommissionBoostHistory } from './admin-commission-boost-history';
+import { readVendorCommercialImpact } from './admin-vendor-commercial-impact';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
@@ -64,6 +65,7 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   if (type === statementDifferenceType) return hasPermission(actor, 'reconciliation.view');
   if (type === agentCreditStatementType) return hasPermission(actor, 'agent.credit.statement.manage');
   if (type === couponRedemptionReviewType) return canProposePlatformCoupon(actor);
+  if (type === 'VENDOR_COMMERCIAL') return canReviewApproval(actor, type) || canProposeVendorCommercial(actor);
   if (routed(type)) return canReviewApproval(actor, type) || actor.role === 'ADMIN' && proposer[type].includes(actor.staffRole || '');
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
@@ -328,6 +330,29 @@ export class WorkQueueService {
       await this.matching.decideSuggestion(user, id, { decision: decision === 'approve' ? 'ACCEPT' : 'REJECT', reason });
     }
     return { decided: true };
+  }
+
+  async vendorCommercialReview(user: AuthUser, id: string) {
+    if (!allowed(user, 'VENDOR_COMMERCIAL')) throw new ForbiddenException('Your staff role cannot view vendor commercial changes.');
+    const request = await this.db.vendorCommercialChangeRequest.findFirst({ where: { id, status: 'PENDING' }, select: {
+      tenantId: true, proposedSupplierModel: true, proposedCommissionPercent: true,
+      requestReason: true, createdById: true,
+      tenant: { select: {
+        ...initialVendorReviewSelect,
+        vendorProfile: { select: { verificationStatus: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true } },
+      } },
+    } });
+    if (!request) throw new NotFoundException('Pending vendor commercial change not found.');
+    const profile = request.tenant.vendorProfile;
+    const current = { model: profile?.defaultSupplierModel ?? null, commissionPercent: profile?.defaultSupplierCommissionPercent ?? null };
+    const proposed = { model: request.proposedSupplierModel, commissionPercent: request.proposedCommissionPercent };
+    const initialReview = isInitialVendorReview(profile?.verificationStatus, request.tenant);
+    const superOnly = vendorCommercialReviewNeedsSuperAdmin(current.commissionPercent, request, initialReview);
+    const impact = await readVendorCommercialImpact(this.db, request.tenantId, current, proposed, hasPermission(user, 'commercial.internal.view'));
+    return {
+      ...impact, current, proposed, reason: request.requestReason, superOnly,
+      canDecide: request.createdById !== user.sub && canReviewApproval(user, 'VENDOR_COMMERCIAL', superOnly),
+    };
   }
 
   @Cron('15 * * * * *', { name: 'staff-sla-notifications', timeZone: 'Asia/Kolkata' })
