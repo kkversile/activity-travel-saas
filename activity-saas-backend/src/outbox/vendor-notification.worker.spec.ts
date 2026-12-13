@@ -1,8 +1,11 @@
 import nodemailer from 'nodemailer';
 import { VendorNotificationWorker } from './vendor-notification.worker';
-import { notificationTemplateId } from '../common/notification-templates';
+import { notificationTemplateId, promotionModerationEvent } from '../common/notification-templates';
 
 jest.mock('nodemailer', () => ({ __esModule: true, default: { createTransport: jest.fn() } }));
+
+const leasedEvents = ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED',
+  'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED', promotionModerationEvent];
 
 describe('VendorNotificationWorker', () => {
   const env = { ...process.env };
@@ -11,6 +14,7 @@ describe('VendorNotificationWorker', () => {
     booking: { findUnique: jest.fn() },
     product: { findFirst: jest.fn() },
     productRevision: { findFirst: jest.fn() },
+    promotion: { findFirst: jest.fn() },
     optionSpecialTerms: { findFirst: jest.fn() },
     outboxEvent: { update: jest.fn() },
     vendorDocumentVersion: { findFirst: jest.fn() },
@@ -53,7 +57,7 @@ describe('VendorNotificationWorker', () => {
 
   it('sends a booking email to active vendor users and acknowledges the event', async () => {
     await worker.dispatch();
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['BOOKING_CONFIRMED']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED']);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['BOOKING_CONFIRMED']), leasedEvents);
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Booking update · BK-42' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-1');
   });
@@ -102,6 +106,28 @@ describe('VendorNotificationWorker', () => {
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-1');
   });
 
+  it('delivers the current promotion pause reason to vendor catalogue users and drops superseded notices', async () => {
+    const event = { id: 'promo-event', tenantId: 'vendor-1', eventType: promotionModerationEvent, aggregateType: 'Promotion',
+      aggregateId: 'promo-1', payload: { active: false, reason: 'Review price parity', publicCode: 'PRM-0034' } };
+    outbox.claimPending.mockResolvedValue([event]);
+    prisma.promotion.findFirst.mockResolvedValueOnce({
+      name: 'New Year early bird', product: { productCode: 'TA-1', outletId: 'outlet-1' },
+    }).mockResolvedValueOnce(null);
+    prisma.user.findMany.mockResolvedValue(['OWNER', 'CATALOGUE', 'FINANCE'].map(role => ({
+      id: role, email: role.toLowerCase() + '@example.test', fullName: 'Fixture User', organizationRole: role,
+    })));
+    await worker.dispatch();
+    expect(prisma.promotion.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'promo-1', active: false, adminPauseReason: 'Review price parity',
+        product: { tenantId: 'vendor-1', deletedAt: null, isTestData: false } },
+    }));
+    expect(sendMail.mock.calls.map(([mail]) => mail.to)).toEqual(['owner@example.test', 'catalogue@example.test']);
+    expect(sendMail.mock.calls[0][0]).toMatchObject({ subject: 'Promotion paused · PRM-0034', text: expect.stringContaining('Review price parity') });
+    await worker.dispatch();
+    expect(sendMail).toHaveBeenCalledTimes(2);
+    expect(outbox.markProcessed).toHaveBeenCalledWith('promo-event');
+  });
+
   it('emails the vendor with the date recorded in the approved change', async () => {
     outbox.claimPending.mockResolvedValue([{ id: 'reschedule', tenantId: 'vendor-1', eventType: 'BOOKING_RESCHEDULE_APPROVED',
       aggregateType: 'Booking', aggregateId: 'booking-1', payload: { serviceDate: '2026-12-13T00:00:00Z' } }]);
@@ -137,7 +163,7 @@ describe('VendorNotificationWorker', () => {
 
     await worker.dispatch();
 
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED']);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY', 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL']), leasedEvents);
     expect(prisma.product.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'product-1', tenantId: 'vendor-1' } }));
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Product sales paused · documents need attention · TA-GA-0001' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-2');
@@ -149,7 +175,7 @@ describe('VendorNotificationWorker', () => {
 
     await worker.dispatch();
 
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), ['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED']);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), leasedEvents);
     expect(prisma.vendorDocumentVersion.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'version-1', vendorDocument: { tenantId: 'vendor-1' } } }));
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Document expires in 30 days · PUBLIC LIABILITY INSURANCE' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-3');
@@ -211,7 +237,7 @@ describe('VendorNotificationWorker', () => {
   });
 
   it('reclaims product and special-terms review emails after an expired lease', async () => {
-    review(); await worker.dispatch(); expect(outbox.requeueExpiredProcessing).toHaveBeenCalledWith(['PRODUCT_REVIEW_EMAIL_REQUESTED', 'OPTION_SPECIAL_TERMS_EMAIL_REQUESTED', 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED']);
+    review(); await worker.dispatch(); expect(outbox.requeueExpiredProcessing).toHaveBeenCalledWith(leasedEvents);
   });
 
   it('delivers a special-terms decision and the supply manager comment to the vendor', async () => {

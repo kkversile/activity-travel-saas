@@ -32,6 +32,8 @@ import { productionBookingWhere } from '../common/booking-reporting';
 import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
 import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AuditFilters, listAdminAudit } from './admin-audit-query';
+import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
+import { promotionModerationEvent } from '../common/notification-templates';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -288,10 +290,21 @@ export class AdminService {
 
   async promotions() {
     const rows = await this.prisma.promotion.findMany({ include: { product: { include: { currentRevision: { select: { productName: true } }, tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
-    const codes = await publicIdentifierMap(this.prisma, PublicEntity.PROMOTION, rows.map((row) => row.id));
-    return Promise.all(rows.map(async (row) => {
-      const bookings = row.startsAt && row.endsAt ? await this.prisma.bookingEconomicsSnapshot.count({ where: { promotionAmount: { gt: 0 }, booking: { productId: row.productId, createdAt: { gte: row.startsAt, lte: row.endsAt } } } }) : 0;
-      return { id: row.id, publicCode: codes.get(row.id) || null, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode, productCode: row.product.productCode, vendorTenantId: row.product.tenant.id, vendorName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, promotionType: row.promotionType, discountPercent: Number(row.discountPercent), discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt, validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner, maxDiscountedBookings: row.maxDiscountedBookings, bookings, active: row.active, draft: row.draft };
+    const ids = rows.map(row => row.id);
+    const [codes, impact] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.PROMOTION, ids),
+      vendorPromotionImpact(this.prisma, ids),
+    ]);
+    return rows.map(row => ({
+      id: row.id, publicCode: codes.get(row.id) ?? null, name: row.name, productId: row.productId,
+      productName: row.product.currentRevision?.productName || row.product.productCode, productCode: row.product.productCode,
+      vendorTenantId: row.product.tenant.id, vendorName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name,
+      promotionType: row.promotionType, discountPercent: Number(row.discountPercent),
+      discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue,
+      startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
+      validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner,
+      maxDiscountedBookings: row.maxDiscountedBookings, bookings: impact.get(row.id)?.bookings ?? 0,
+      active: row.active, draft: row.draft, adminPauseReason: row.adminPauseReason,
     }));
   }
 
@@ -304,9 +317,56 @@ export class AdminService {
   }
 
   async updatePromotion(actor: AuthUser, id: string, input: Record<string, unknown>) {
-    const existing = await this.prisma.promotion.findUnique({ where: { id }, select: { id: true, active: true, product: { select: { tenantId: true } } } }); if (!existing) throw new NotFoundException('Promotion not found.');
-    const active = typeof input.active === 'boolean' ? input.active : existing.active;
-    return this.prisma.$transaction(async (tx) => { const row = await tx.promotion.update({ where: { id }, data: { active } }); const publicCode = await publicIdentifier(tx, PublicEntity.PROMOTION, id); await this.audit.write(tx, { actor, tenantId: existing.product.tenantId, action: active ? 'ADMIN_PROMOTION_ACTIVATED' : 'ADMIN_PROMOTION_PAUSED', entityType: 'Promotion', entityId: id, beforeState: { active: existing.active }, afterState: { publicCode, active: row.active } }); return { id: row.id, publicCode, active: row.active }; });
+    const { active } = input;
+    if (typeof active !== 'boolean') throw new BadRequestException('Choose whether to pause or resume the promotion.');
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (!active && (!reason || reason.length > 500)) {
+      throw new BadRequestException('Enter a reason for the vendor in up to 500 characters.');
+    }
+    return this.prisma.$transaction(async tx => {
+      const existing = await tx.promotion.findUnique({
+        where: { id }, include: { product: { select: { tenantId: true, deletedAt: true, isTestData: true } } },
+      });
+      if (!existing || existing.product.deletedAt) throw new NotFoundException('Promotion not found.');
+      const publicCode = await publicIdentifier(tx, PublicEntity.PROMOTION, id);
+      if (existing.active === active && (active || existing.adminPauseReason)) return { id, publicCode, active };
+
+      const now = new Date();
+      if (existing.draft || (existing.endsAt && existing.endsAt < now) || (existing.bookingEndsAt && existing.bookingEndsAt < now)) {
+        throw new ConflictException('Only current or scheduled promotions can be paused or resumed.');
+      }
+      if (active && existing.startsAt && existing.endsAt) {
+        const overlaps = await tx.promotion.findFirst({
+          where: { id: { not: id }, productId: existing.productId, active: true, draft: false,
+            startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } },
+          select: { id: true },
+        });
+        if (overlaps) throw new ConflictException('An active promotion already overlaps this product and activity window.');
+      }
+      const adminPauseReason = active ? null : reason;
+      const changed = await tx.promotion.updateMany({
+        where: { id, active: existing.active, updatedAt: existing.updatedAt }, data: { active, adminPauseReason },
+      });
+      if (!changed.count) {
+        const current = await tx.promotion.findUniqueOrThrow({ where: { id }, select: { active: true, adminPauseReason: true } });
+        if (current.active === active && (active || current.adminPauseReason)) return { id, publicCode, active };
+        throw new ConflictException('The promotion changed. Reload and try again.');
+      }
+      const tenantId = existing.product.tenantId;
+      await this.audit.write(tx, {
+        actor, tenantId, action: active ? 'ADMIN_PROMOTION_ACTIVATED' : 'ADMIN_PROMOTION_PAUSED',
+        entityType: 'Promotion', entityId: id, reason: adminPauseReason ?? undefined,
+        beforeState: { active: existing.active, adminPauseReason: existing.adminPauseReason },
+        afterState: { publicCode, active, adminPauseReason },
+      });
+      if (!active || existing.adminPauseReason) {
+        await this.outbox.enqueue(tx, {
+          tenantId, eventType: promotionModerationEvent, aggregateType: 'Promotion', aggregateId: id,
+          payload: { publicCode, active, reason: adminPauseReason, qaOnlyTestFixture: existing.product.isTestData },
+        });
+      }
+      return { id, publicCode, active };
+    });
   }
 
   async platformCoupons() {

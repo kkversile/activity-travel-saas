@@ -2778,6 +2778,7 @@ model Promotion {
   conditionValue        Int?
   maxDiscountedBookings Int?
   active                Boolean   @default(true)
+  adminPauseReason      String?
   draft                 Boolean   @default(false)
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt

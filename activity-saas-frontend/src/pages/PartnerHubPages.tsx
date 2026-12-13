@@ -112,7 +112,7 @@ export function PartnerBulkUploadPage({onEditRoute}: {onEditRoute?: (id:string)=
 
 type PromotionRate = { planId: string; travellerType: string; price: number; commission: number; from: string; to?: string | null; boost?: { percent: number; from?: string; to?: string; weekdays?: string[] } };
 type PromotionQuote = { standardPrice: string; discountedPrice: string; commission: string; vendorPayable: string; standardVendorPayable: string; currency: string; startTime?: string; promotionApplied: boolean };
-type Promotion = { id: string; name: string; productId: string; productName: string; promotionType: string; discountPercent: number; discountAmount?: number | null; conditionValue?: number | null; startsAt: string | null; endsAt: string | null; bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number | null; sales: number | null; active: boolean; draft?: boolean; impactTrackingAvailable?: boolean; fundingOwner?: string; validWeekdays?: string[]; stackWithPlatform?: boolean; maxDiscountedBookings?: number | null };
+type Promotion = { id: string; name: string; productId: string; productName: string; promotionType: string; discountPercent: number; discountAmount?: number | null; conditionValue?: number | null; startsAt: string | null; endsAt: string | null; bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number | null; sales: number | null; active: boolean; draft?: boolean; impactTrackingAvailable?: boolean; fundingOwner?: string; validWeekdays?: string[]; stackWithPlatform?: boolean; maxDiscountedBookings?: number | null; adminPauseReason?: string | null };
 export function PartnerPromotionsPage() {
   const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<ProductListingResponse['items']>([]); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const formRef = useRef<HTMLDivElement>(null);
@@ -191,7 +191,24 @@ export function PartnerPromotionsPage() {
   return <>
     <PageHeader title="Promotions" description="Discounts you fund to fill slots. Customers see them as a saving on the listing." action={<button className="btn primary" type="button" onClick={() => { formRef.current?.scrollIntoView({ behavior: 'smooth' }); formRef.current?.querySelector('input')?.focus({ preventScroll: true }); }}>+ New promotion</button>} />
     {error && <ErrorBox error={error} />}
-    <div className="table-wrap partner-promotion-list"><table><thead><tr><th>Promotion</th><th>Discount</th><th>Products</th><th>When</th><th className="r">Bookings</th><th className="r">Sales</th><th>Status</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.name}</td><td>{row.promotionType === 'FLAT_OFF' ? money(row.discountAmount || 0) : `${row.discountPercent}%`}{row.conditionValue ? ` · condition ${row.conditionValue}` : ''}</td><td>{row.productName}</td><td>{row.startsAt && row.endsAt ? `${shortDate(row.startsAt)} – ${shortDate(row.endsAt)}` : 'Dates not set'}</td><td className="r">{row.impactTrackingAvailable ? row.bookings : '—'}</td><td className="r">{row.impactTrackingAvailable ? money(row.sales || 0) : '—'}</td><td><Badge value={row.draft ? 'DRAFT' : row.active ? 'LIVE' : 'PAUSED'} /> {row.draft ? <button className="btn small" onClick={() => editDraft(row)}>Edit draft</button> : <button className="btn small" onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}</td></tr>)}</tbody></table>{!rows.length && <div className="empty">No promotions configured.</div>}</div>
+    <div className="table-wrap partner-promotion-list"><table><thead><tr><th>Promotion</th><th>Discount</th><th>Products</th><th>When</th><th className="r">Bookings</th><th className="r">Sales</th><th>Status</th></tr></thead>
+      <tbody>{rows.map(row => <tr key={row.id}>
+        <td>{row.name}</td>
+        <td>{row.promotionType === 'FLAT_OFF' ? money(row.discountAmount || 0) : `${row.discountPercent}%`}{row.conditionValue ? ` · condition ${row.conditionValue}` : ''}</td>
+        <td>{row.productName}</td>
+        <td>{row.startsAt && row.endsAt ? `${shortDate(row.startsAt)} – ${shortDate(row.endsAt)}` : 'Dates not set'}</td>
+        <td className="r">{row.impactTrackingAvailable ? row.bookings : '—'}</td>
+        <td className="r">{row.impactTrackingAvailable ? money(row.sales || 0) : '—'}</td>
+        <td>
+          <Badge value={row.adminPauseReason ? 'Paused by Voya' : row.draft ? 'DRAFT' : row.active ? 'LIVE' : 'PAUSED'} />
+          {row.adminPauseReason
+            ? <small>{row.adminPauseReason}</small>
+            : row.draft
+              ? <button className="btn small" onClick={() => editDraft(row)}>Edit draft</button>
+              : <button className="btn small" onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}
+        </td>
+      </tr>)}</tbody></table>{!rows.length && <div className="empty">No promotions configured.</div>}
+    </div>
     <div ref={formRef} className="partner-promotion-form-anchor"><Panel title={editingDraftId ? 'Edit promotion draft' : 'Create a promotion'}><p className="muted">Pick a type, set the discount, choose products and dates.</p><form className="partner-form-grid" onSubmit={(event) => void savePromotion(event)}>
       <div className="partner-promotion-types" role="group" aria-label="Promotion type">{typeOptions.map(([value,title,description]) => <button key={value} type="button" className={form.promotionType === value ? 'active' : ''} onClick={() => setForm({ ...form, promotionType: value })}><b>{title}</b><span>{description}</span></button>)}</div>
       <label><span>Promotion name</span><input required maxLength={120} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /><small>Only you see this.</small></label>
