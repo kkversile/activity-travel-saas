@@ -34,3 +34,15 @@ export async function readPlatformCouponUsage(db: Prisma.TransactionClient, coup
     };
   });
 }
+
+export function platformCouponActivationBlocker(
+  coupon: Pick<PlatformCoupon, 'endsAt'>,
+  usage: Awaited<ReturnType<typeof readPlatformCouponUsage>>[number],
+  now = new Date(),
+) {
+  if (coupon.endsAt && coupon.endsAt < now) return 'The coupon’s validity period has ended.';
+  if (usage.budgetExhausted) return 'This coupon has reached its budget.';
+  if (usage.useLimitReached) return 'This coupon has reached its redemption limit.';
+  if (usage.budgetNeedsReconciliation) return 'Reconcile historical coupon spend before activating this coupon.';
+  return null;
+}

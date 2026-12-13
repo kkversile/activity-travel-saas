@@ -42,6 +42,67 @@ async function openReview() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin work queue', () => {
+  const coupon = {
+    code: 'NEWYEAR250', name: 'New Year offer', publicCode: 'CPN-0012', queueCode: 'APR-0135', requesterName: 'Neha Kapoor',
+    createdAt: '2026-12-14T00:00:00Z', status: 'PENDING_APPROVAL', discountType: 'FIXED', discountValue: '250',
+    discountCap: null, minimumOrder: '1500', budgetAmount: '50000', maxRedemptions: 200, firstBookingOnly: false,
+    startsAt: '2026-12-19T18:30:00Z', endsAt: '2027-01-05T18:29:59.999Z',
+    usage: { bookings: 0, budgetUsed: '0', verifiedSpend: '0', budgetRemaining: '50000', redemptionsWithoutAmount: 0 },
+  };
+
+  it('opens a coupon review link even when the coupon is outside the loaded queue', async () => {
+    const before = window.location.href;
+    window.history.replaceState(null, '', '/admin/approvals?type=PLATFORM_COUPON&couponReview=coupon-12');
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/platform-coupon/coupon-12/review') return { ...coupon, canDecide: false, approvalBlocker: null } as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    try {
+      render(<AdminApprovals onNavigate={vi.fn()} />);
+      const review = within(await screen.findByRole('dialog', { name: 'Review coupon' }));
+      expect(await review.findByText('NEWYEAR250 · New Year offer')).toBeVisible();
+      expect(review.getByText('Voya', { exact: true })).toBeVisible();
+      expect(review.getByText('₹250 off · orders from ₹1,500')).toBeVisible();
+      expect(review.getByText('0 / 200 uses')).toBeVisible();
+      expect(review.queryByRole('button', { name: 'Approve coupon' })).not.toBeInTheDocument();
+      fireEvent.click(review.getByRole('button', { name: 'Close review' }));
+      expect(screen.queryByRole('dialog', { name: 'Review coupon' })).not.toBeInTheDocument();
+      expect(new URLSearchParams(window.location.search).get('couponReview')).toBeNull();
+    } finally { window.history.replaceState(null, '', before); }
+  });
+
+  it.each(['approve', 'reject'])('can %s a coupon from the dedicated drawer', async decision => {
+    const decisionPath = '/admin/work-queue/PLATFORM_COUPON/coupon-12/decision';
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return [{
+        id: 'coupon-12', type: 'PLATFORM_COUPON', title: coupon.name, status: 'PENDING', updatedAt: coupon.createdAt,
+      }] as never;
+      if (path === '/admin/work-queue/platform-coupon/coupon-12/review') return {
+        ...coupon, canDecide: true, approvalBlocker: decision === 'reject' ? 'This coupon has reached its budget.' : null,
+      } as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return {} as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review New Year offer' }));
+    const review = within(await screen.findByRole('dialog', { name: 'Review coupon' }));
+    const approve = await review.findByRole('button', { name: 'Approve coupon' });
+    const reject = review.getByRole('button', { name: 'Reject' });
+    expect(reject).toBeDisabled();
+    if (decision === 'reject') {
+      expect(approve).toBeDisabled();
+      fireEvent.change(review.getByRole('textbox', { name: 'Comment (required to reject)' }), {
+        target: { value: 'The budget is exhausted.' },
+      });
+    }
+    fireEvent.click(decision === 'approve' ? approve : reject);
+    expect(await screen.findByText(decision === 'approve' ? 'Coupon approved.' : 'Coupon rejected.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(decisionPath, {
+      method: 'POST', body: JSON.stringify({ decision, reason: decision === 'reject' ? 'The budget is exhausted.' : undefined }),
+    });
+  });
+
   it.each(['approve', 'reject'])('can %s a vendor commercial change from its review drawer', async decision => {
     const row = {
       id: 'vendor-change', title: 'Vendor commercial change', publicCode: 'APR-0139', type: 'VENDOR_COMMERCIAL',
