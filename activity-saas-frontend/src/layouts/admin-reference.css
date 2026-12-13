@@ -123,6 +123,8 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .admin-products-filter-row > select { width: auto; max-width: 100%; }
 
 .admin-shell .price-calculator-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.admin-shell .admin-price-calculator .price-calculator-body { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.admin-shell .admin-price-calculator .price-calculator-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
 .admin-shell .price-calculator-body .field { margin-bottom: 10px; }
 .admin-shell .price-calculator-body details > summary { cursor: pointer; margin: 8px 0; }
 .admin-shell .price-quote { background: var(--voya-page); border-radius: 8px; padding: 14px; overflow-wrap: anywhere; }
@@ -138,6 +140,17 @@ html[data-default-midnight] .admin-shell {
   font-variant-numeric: tabular-nums;
 }
 .admin-shell .commission-boosts .badge { white-space: nowrap; }
+.admin-shell .admin-pricing-rules { display: grid; gap: 10px; margin: 18px 0; }
+.admin-shell .admin-pricing-rules h3 { margin: 0 0 10px; }
+.admin-shell .pricing-rule-card { padding: 13px 15px; margin-bottom: 9px; background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 10px; }
+.admin-shell .pricing-rule-card.pending { border-style: dashed; }
+.admin-shell .pricing-rule-card-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.admin-shell .pricing-rule-card p { margin: 5px 0; }
+.admin-shell .pricing-rule-card .waiting-for-approval { color: var(--voya-warning); background: var(--voya-warning-soft); }
+.admin-shell .pricing-rule-card summary, .admin-shell .admin-agent-groups > summary { cursor: pointer; }
+.admin-shell .pricing-rule-card details { margin-top: 8px; }
+.admin-shell .admin-agent-groups { margin-top: 16px; }
+.admin-shell .admin-agent-groups form { margin: 12px 0; align-items: end; }
 @media (max-width: 720px) { .admin-shell .price-calculator-body { grid-template-columns: minmax(0, 1fr); } }
 
 .admin-shell .channel-health { display: grid; gap: 14px; margin-top: 14px; }

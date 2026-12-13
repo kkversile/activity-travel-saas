@@ -2,12 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import AgentInvitation from './AdminAgentInvitation';
 import AgentDetails from './AdminAgentDetails';
+import AdminAgentGroups from './AdminAgentGroups';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 
 type Tier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
 import { agentStatus, money, salesTotal, type TravelAgent } from './admin-agent-data';
 
-export default function AdminAgents({ canImpersonate = false, canManage = false }: { canImpersonate?: boolean; canManage?: boolean }) {
+export default function AdminAgents({ canImpersonate = false, canManage = false, canManageGroups = false }: { canImpersonate?: boolean; canManage?: boolean; canManageGroups?: boolean }) {
   const [tab, setTab] = useState<'Active' | 'Application' | 'All'>(() => new URLSearchParams(location.search).has('q') ? 'All' : 'Active');
   const [inviting, setInviting] = useState(false);
   const [editingTiers, setEditingTiers] = useState(false);
@@ -135,6 +136,7 @@ export default function AdminAgents({ canImpersonate = false, canManage = false 
       <button className="btn primary" onClick={() => void saveTiers()} disabled={saving || tierReason.trim().length < 5}>{saving ? 'Submitting…' : 'Submit for approval'}</button>
       </> : <div className="table-wrap"><table><thead><tr><th>Tier</th><th>Yearly GMV</th><th>Commission</th><th>Credit limit</th><th>Credit days</th></tr></thead>
         <tbody>{savedTiers.map(tier => <tr key={tier.name}><td><b>{tier.name}</b></td><td>{tier.threshold}</td><td>{tier.commissionPercent}%</td><td>{money(tier.creditLimit)}</td><td>{tier.creditDays}</td></tr>)}</tbody></table></div>}
+      {canManageGroups && <AdminAgentGroups agents={agents} />}
     </Panel>
     {selected && <AgentDetails key={selected.id} agent={selected} onClose={() => setSelectedId(null)}>
       {error && <ErrorBox error={error} />}{notice && <p role="status">{notice}</p>}
