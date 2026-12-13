@@ -25,7 +25,7 @@ const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WAL
 const slaHours: Record<string, number> = { PRODUCT: 48, VENDOR: 72, AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
-  FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
+  FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
   AGENT_MANAGER: ['AGENT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'],
 };
 const indiaOffset = 330 * 60000;
@@ -60,6 +60,11 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
 
+function allowedItem(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: string; creditOnly?: boolean }) {
+  return allowed(actor, item.type) &&
+    (actor.staffRole !== 'FINANCE' || item.type !== 'AGENT_COMMERCIAL' || item.creditOnly === true);
+}
+
 @Injectable()
 export class WorkQueueService {
   private readonly logger = new Logger(WorkQueueService.name);
@@ -68,7 +73,7 @@ export class WorkQueueService {
 
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowed(user, row.type));
+    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
     const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
       select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
@@ -104,8 +109,9 @@ export class WorkQueueService {
       const registeredItem = registered.get(row.type + ':' + row.id);
       if (row.type === 'COMMISSION_BOOST' && registeredItem?.decision === 'ACKNOWLEDGED') return [];
       const ageMinutes = workingMinutes(new Date(row.updatedAt), now);
-      const limit = slaHours[row.type] ?? 48;
+      const limit = 'creditOnly' in row && row.creditOnly === true ? 24 : slaHours[row.type] ?? 48;
       return [{ ...row, assigneeId: registeredItem?.assigneeId ?? null, assigneeName: registeredItem?.assigneeId ? names.get(registeredItem.assigneeId) : null,
+        ...(row.type === 'AGENT_COMMERCIAL' && 'canDecide' in row && { canDecide: row.canDecide && hasPermission(user, 'agent.commercial.review') }),
         ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
       }];
     }).sort((a, b) => b.ageMinutes / b.slaHours - a.ageMinutes / a.slaHours);
@@ -235,7 +241,7 @@ export class WorkQueueService {
     const businessDate = new Date(new Date(now.getTime() + indiaOffset).toISOString().slice(0, 10));
     const items = (await this.list({ sub: '', role: UserRole.SUPER_ADMIN, email: '', tenantId: null }, undefined, now, true))
       .filter(item => item.sla === 'OVERDUE');
-    const alerts = items.flatMap(item => staff.filter(person => routed(item.type) ? canReviewApproval(person, item.type, 'superOnly' in item && item.superOnly === true) : allowed(person, item.type)).map(person => ({
+    const alerts = items.flatMap(item => staff.filter(person => routed(item.type) ? canReviewApproval(person, item.type, 'superOnly' in item && item.superOnly === true) : allowedItem(person, item)).map(person => ({
       recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
       businessDate, workingMinutes: item.ageMinutes,
     })));
@@ -286,7 +292,7 @@ export class WorkQueueService {
     if (routed(type)) requireApprovalReviewer(user, type, superOnly);
     if (assigneeId) {
       const assignee = await this.db.user.findFirst({ where: { id: assigneeId, active: true }, select: { role: true, staffRole: true } });
-      if (!assignee || (routed(type) ? !canReviewApproval(assignee, type, superOnly) : !allowed(assignee, type))) throw new BadRequestException('Choose an active staff member who can review this work.');
+      if (!assignee || (routed(type) ? !canReviewApproval(assignee, type, superOnly) : !allowedItem(assignee, work))) throw new BadRequestException('Choose an active staff member who can review this work.');
     }
     return this.db.$transaction(async tx => {
       const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type, referenceId } }, create: { type, referenceId, assigneeId }, update: { assigneeId: assigneeId ?? null } });

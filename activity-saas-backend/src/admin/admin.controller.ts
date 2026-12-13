@@ -741,10 +741,13 @@ export class AdminController {
   ) {
     return this.service.updateAgentCommercials(user, tenantId, dto);
   }
-  @Post("agent-commercial-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") approveAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
+  @Get("agent-commercial-change-requests/:requestId/review") @Permissions("agent.governance.view") agentCommercialReview(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
+    return this.service.agentCommercialReview(user, requestId);
+  }
+  @Post("agent-commercial-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.commercial.review") approveAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
     return this.service.approveAgentCommercialChange(user, requestId);
   }
-  @Post("agent-commercial-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") rejectAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
+  @Post("agent-commercial-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.commercial.review") rejectAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
     return this.service.rejectAgentCommercialChange(user, requestId, dto.reason);
   }
   @Post("agents/:tenantId/wallet/credit")
