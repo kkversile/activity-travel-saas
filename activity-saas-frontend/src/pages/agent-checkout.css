@@ -1,0 +1,73 @@
+.agent-checkout-price {
+  position: sticky;
+  top: 76px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0 0 16px;
+  padding: 12px 18px;
+  background: var(--agent-panel);
+  border: 1px solid var(--agent-line);
+  border-radius: 12px;
+  box-shadow: 0 3px 10px rgb(16 59 53 / 7%);
+}
+
+.agent-checkout-price .agent-offer-price {
+  display: flex;
+  flex: 1 1 420px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  font-size: 14px;
+}
+
+.agent-checkout-price .agent-offer-promotion {
+  min-width: 0;
+}
+
+.agent-checkout-price small {
+  flex-basis: 100%;
+  color: var(--agent-muted);
+}
+
+.agent-checkout-review,
+.agent-checkout-review .booking-review {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.agent-checkout-review > button {
+  justify-self: end;
+}
+
+.agent-checkout-submit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-top: 1px solid var(--agent-line);
+  padding-top: 14px;
+}
+
+.agent-checkout-submit span {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--agent-muted);
+}
+
+@media (max-width: 760px) {
+  .agent-checkout-price {
+    top: 56px;
+    padding: 10px 12px;
+  }
+}
+
+@media (max-height: 480px) {
+  .agent-checkout-price {
+    position: static;
+  }
+}
