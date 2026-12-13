@@ -1,3 +1,4 @@
+import { SharedDatePicker } from './SharedDatePicker';
 import { useRef, useState, type FormEvent } from 'react';
 import { api, type AgentBooking, type BookingRescheduleRequest, type RescheduleSession } from '../api';
 import BookingRescheduleDetails, { rescheduleSessionLabel } from './BookingRescheduleDetails';
@@ -67,7 +68,7 @@ export default function AgentBookingReschedule({ booking, canBook, onChange }: {
     {error && <p role="alert">{error}</p>}
     {open && !pending && eligible && canBook && <form onSubmit={event => void submit(event)}>
       <label className="field"><span>New service date</span>
-        <input type="date" required value={date} disabled={busy} onChange={event => { setDate(event.target.value); setSessions(undefined); setSessionId(''); }} />
+        <SharedDatePicker ariaLabel="New service date" placeholder="New service date" required value={date} disabled={busy} onChange={nextDate => { setDate(nextDate); setSessions(undefined); setSessionId(''); }} />
       </label>
       <button className="btn" type="button" onClick={() => void search()} disabled={busy || !date}>Find available times</button>
       {sessions?.length === 0 && <p role="status">No departures available on the booked terms for this date.</p>}

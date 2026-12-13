@@ -54,7 +54,7 @@ it('uses the booking version and departure the operator reviewed when confirming
   const onAmended = vi.fn();
   render(<AdminBookingAmendment bookingId="booking" amount={1200} currency="INR" onAmended={onAmended} />);
   fireEvent.click(screen.getByRole('button', { name: 'Amend booking' }));
-  fireEvent.change(screen.getByLabelText('New service date'), { target: { value: '2030-06-02' } });
+  selectDate(screen.getByLabelText('New service date'), '2030-06-02');
   fireEvent.click(screen.getByRole('button', { name: 'Find available departures' }));
   await screen.findByRole('option', { name: '2 Jun 2030 · 11:00 · Asia/Kolkata' });
   fireEvent.change(screen.getByLabelText('New departure'), { target: { value: 'new' } });
@@ -72,3 +72,4 @@ it('uses the booking version and departure the operator reviewed when confirming
     requestKey: expect.any(String),
   });
 });
+import { selectDate } from '../test/selectDate';

@@ -638,7 +638,7 @@ body:has(.partner-app-shell)::-webkit-scrollbar-thumb,.partner-app-shell *::-web
 .partner-app-shell .shared-date-picker-weekdays{color:var(--voya-muted, #9aa3b6)}
 .partner-app-shell .shared-date-picker-grid button{background:var(--voya-surface, #161d2a);color:var(--voya-text, #e6e9f1)}
 .partner-app-shell .shared-date-picker-grid button:hover:not(:disabled){background:var(--voya-raised, #232c48);color:var(--voya-text, #e6e9f1)}
-.partner-app-shell .shared-date-picker-grid button.is-selected{background:var(--voya-primary, #8d9df5);color:var(--voya-text, #0e131d)}
+.partner-app-shell .shared-date-picker-grid button.is-selected{background:var(--voya-primary, #8d9df5);color:var(--voya-primary-text, var(--voya-on-primary, #fff))}
 .partner-app-shell .shared-date-picker-grid button.is-outside{color:var(--voya-muted, #66738a)}
 .partner-app-shell .shared-date-picker-grid button.is-outside:hover,.partner-app-shell .shared-date-picker-grid button.is-disabled:hover{background:var(--voya-surface, #161d2a)}
 .partner-app-shell .shared-date-picker-time{color:var(--voya-muted, #9aa3b6)}

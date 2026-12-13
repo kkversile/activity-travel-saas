@@ -1,3 +1,4 @@
+import { SharedDatePicker } from './SharedDatePicker';
 import { useEffect, useState } from 'react';
 import { csvCell } from '../../../activity-saas-backend/src/common/csv';
 import { api } from '../api';
@@ -52,7 +53,7 @@ export default function FinanceTaxReports() {
   }, [month, retry]);
   const pending = error ? 'Unavailable' : month ? 'Loading…' : 'Select a month';
   return <section aria-label="Monthly finance reports">
-    <label>Report month <input aria-label="Report month" type="month" value={month} onChange={event => setMonth(event.target.value)} /></label>
+    <label>Report month <SharedDatePicker placeholder="Report month" clearable aria-label="Report month" monthOnly value={month} onChange={nextDate => setMonth(nextDate)} /></label>
     {error && <p role="alert">{error} <button className="btn small" onClick={() => setRetry(n => n + 1)}>Retry tax report</button></p>}
     <div className="finance-tax-cards">
       <div className="overview-card"><h3>Commission invoices</h3><p>{issued ? `${issued.length} issued · GST ${total(issued.map(i => ({ currency: i.currency, amount: i.gstOnCommissionAmount })))}` : pending}</p>

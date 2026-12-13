@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useRef, useState, type FormEvent } from 'react';
 import { api, type BookingRescheduleRequest, type RescheduleSession } from '../api';
 import { rescheduleSessionLabel } from '../components/BookingRescheduleDetails';
@@ -74,7 +75,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
     {open && <form onSubmit={event => void submit(event)}>
       <p>Change the departure on the booked terms. Voya will replace the voucher after the change.</p>
       <label className="field"><span>New service date</span>
-        <input type="date" required value={date} disabled={busy} onChange={event => { setDate(event.target.value); resetDepartures(); }} />
+        <SharedDatePicker ariaLabel="New service date" placeholder="New service date" required value={date} disabled={busy} onChange={nextDate => { setDate(nextDate); resetDepartures(); }} />
       </label>
       <button className="btn small" type="button" onClick={() => void search()} disabled={busy || !date}>Find available departures</button>
       {availability?.departures.length === 0 && <p role="status">No departures are available on the booked terms for this date.</p>}

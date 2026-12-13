@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../SharedDatePicker';
 import { useEffect, useId, useState } from 'react';
 import { api } from '../../api';
 import { Badge, ErrorBox, Field, money, shortDate } from '../Ui';
@@ -111,8 +112,8 @@ export default function OptionSpecialTerms({ productId, options = [], agreement,
           <option value="NET_RATE">Net rate</option><option value="COMMISSIONABLE">Commission</option>
         </select></Field>
         {model === 'COMMISSIONABLE' && <Field label="Special commission (%)"><input type="number" min="0" max="50" step=".01" value={percent} onChange={event => setPercent(event.target.value)} required /></Field>}
-        <Field label="Activity dates from"><input type="date" min={today()} value={from} onChange={event => setFrom(event.target.value)} required /></Field>
-        <Field label="Activity dates to"><input type="date" min={from || today()} value={to} onChange={event => setTo(event.target.value)} required /></Field>
+        <Field label="Activity dates from"><SharedDatePicker ariaLabel="Activity dates from" placeholder="Activity dates from" min={today()} value={from} onChange={nextDate => setFrom(nextDate)} required /></Field>
+        <Field label="Activity dates to"><SharedDatePicker ariaLabel="Activity dates to" placeholder="Activity dates to" min={from || today()} value={to} onChange={nextDate => setTo(nextDate)} required /></Field>
         {option.priceKeys.map(ticket => <Field key={ticket} label={`${ticketLabel(ticket)} ${model === 'NET_RATE' ? 'net rate' : 'guest price'} (₹, incl. GST)`}>
           <input type="number" min=".01" step=".01" value={rates[ticket] ?? ''} required onChange={event => setRates({ ...rates, [ticket]: event.target.value })} />
         </Field>)}

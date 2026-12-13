@@ -1,3 +1,4 @@
+import { SharedDatePicker } from './SharedDatePicker';
 import { useId, useState } from 'react';
 import { TimePicker } from './TimePicker';
 
@@ -15,8 +16,7 @@ export function DateTimePicker({ label, value, onChange, required }: {
   return <div className="field" role="group" aria-labelledby={labelId}>
     <span id={labelId}>{label}</span>
     <div className="voya-date-time">
-      <input type="date" aria-label={`${label} date`} required={required} value={date} onChange={event => {
-        const nextDate = event.target.value;
+      <SharedDatePicker placeholder="Choose date" aria-label={`${label} date`} required={required} value={date} onChange={nextDate => {
         if (nextDate && time) {
           onChange(`${nextDate}T${time}`);
         } else {

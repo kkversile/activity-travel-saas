@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../SharedDatePicker';
 import { TimePicker } from '../TimePicker';
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
@@ -426,8 +427,8 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
     <WeekdayPicker label="Valid on" value={days} onChange={value => changeSchedule(setDays, value)} error={validation.error("days")} />
     <div className="plan-inset"><strong>Blackout dates</strong>
       <div className="experience-form-grid four">
-      <Field label="Blackout starts" error={validation.error("blackoutStart")}><input type="date" value={blackoutStart} onChange={event => setBlackoutStart(event.target.value)} /></Field>
-      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><input type="date" value={blackoutEnd} onChange={event => setBlackoutEnd(event.target.value)} /></Field>
+      <Field label="Blackout starts" error={validation.error("blackoutStart")}><SharedDatePicker ariaLabel="Blackout starts" placeholder="Blackout starts" clearable value={blackoutStart} onChange={nextDate => setBlackoutStart(nextDate)} /></Field>
+      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><SharedDatePicker ariaLabel="Blackout ends" placeholder="Blackout ends" clearable value={blackoutEnd} onChange={nextDate => setBlackoutEnd(nextDate)} /></Field>
       <Field label="Blackout reason" error={validation.error("blackoutReason")}><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
       <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
     </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}
@@ -455,7 +456,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
       <Field label="Offered commission %" error={validation.error("boost")} hint="Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
           <Choices label="Applies" options={['Always','Only between dates']} value={boostPeriod === 'DATES' ? 'Only between dates' : 'Always'}
             onChange={choice => change(setBoostPeriod, choice === 'Always' ? 'ALWAYS' : 'DATES')} />
-      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><input type="date" value={boostFrom} onChange={event => change(setBoostFrom, event.target.value)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><input type="date" value={boostTo} onChange={event => change(setBoostTo, event.target.value)} /></Field></>}
+      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><SharedDatePicker ariaLabel="Boost starts" placeholder="Boost starts" clearable value={boostFrom} onChange={nextDate => change(setBoostFrom, nextDate)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><SharedDatePicker ariaLabel="Boost ends" placeholder="Boost ends" clearable value={boostTo} onChange={nextDate => change(setBoostTo, nextDate)} /></Field></>}
         </div>
         {boostPeriod === 'DATES' && <>
           <div className="product-tags">

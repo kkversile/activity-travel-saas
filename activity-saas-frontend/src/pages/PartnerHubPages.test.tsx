@@ -136,10 +136,10 @@ describe('Partner Hub promotions prototype parity', () => {
 
     fireEvent.change(name, { target: { value: 'Weekday saver' } });
     fireEvent.change(screen.getByLabelText('Discount (%)'), { target: { value: '15' } });
-    fireEvent.change(bookableFrom, { target: { value: '2026-11-01' } });
-    fireEvent.change(screen.getByLabelText(/Bookable until/), { target: { value: '2026-11-10' } });
-    fireEvent.change(activityFrom, { target: { value: '2026-11-03' } });
-    fireEvent.change(screen.getByLabelText('Activity date ends'), { target: { value: '2026-11-30' } });
+    selectDate(bookableFrom, '2026-11-01');
+    selectDate(screen.getByLabelText(/Bookable until/), '2026-11-10');
+    selectDate(activityFrom, '2026-11-03');
+    selectDate(screen.getByLabelText('Activity date ends'), '2026-11-30');
     fireEvent.click(screen.getByLabelText('Sunrise Trek to Top Station'));
     fireEvent.change(screen.getByLabelText('Valid on activity days'), { target: { value: 'CUSTOM' } });
     expect(screen.getByRole('button', { name: 'Create promotion' })).toBeDisabled();
@@ -336,3 +336,4 @@ describe('Partner Hub notification preferences', () => {
     expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ bookingEmail: false });
   });
 });
+import { selectDate } from '../test/selectDate';

@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import { DateTimePicker } from '../components/DateTimePicker';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
@@ -214,10 +215,10 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
           <label className="row"><input type="checkbox" checked={coupon.always}
             onChange={event => updateCoupon('always', event.target.checked)} /> Always valid</label>
           {!coupon.always && <>
-            <label className="field"><span>Starts</span><input required type="date" value={coupon.startsAt}
-              onChange={event => updateCoupon('startsAt', event.target.value)} /></label>
-            <label className="field"><span>Ends</span><input required type="date" min={coupon.startsAt} value={coupon.endsAt}
-              onChange={event => updateCoupon('endsAt', event.target.value)} /></label>
+            <label className="field"><span>Starts</span><SharedDatePicker ariaLabel="Starts" placeholder="Starts" required value={coupon.startsAt}
+              onChange={nextDate => updateCoupon('startsAt', nextDate)} /></label>
+            <label className="field"><span>Ends</span><SharedDatePicker ariaLabel="Ends" placeholder="Ends" required min={coupon.startsAt} value={coupon.endsAt}
+              onChange={nextDate => updateCoupon('endsAt', nextDate)} /></label>
           </>}
           <div><button className="btn primary" type="submit" disabled={busy}>Create for approval</button></div>
         </form>

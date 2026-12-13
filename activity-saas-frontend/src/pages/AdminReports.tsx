@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
@@ -101,8 +102,8 @@ export default function AdminReports() {
     <div className="admin-hero"><div><h2>Reports</h2><p className="muted">Download or schedule reports for marketplace activity. Booking totals exclude test data.</p></div></div>
     <div className="admin-report-controls">
       <select aria-label="Reporting period" value={period} onChange={e => setPeriod(e.target.value as Period)}>{periods.map(p => <option key={p}>{p}</option>)}</select>
-      {period === 'Custom' && <><label>From <input type="date" value={custom.from} onChange={e => setCustom({ ...custom, from: e.target.value })} /></label>
-        <label>To <input type="date" value={custom.to} onChange={e => setCustom({ ...custom, to: e.target.value })} /></label></>}
+      {period === 'Custom' && <><label>From <SharedDatePicker ariaLabel="From" placeholder="From" clearable value={custom.from} onChange={nextDate => setCustom({ ...custom, from: nextDate })} /></label>
+        <label>To <SharedDatePicker ariaLabel="To" placeholder="To" clearable value={custom.to} onChange={nextDate => setCustom({ ...custom, to: nextDate })} /></label></>}
       <select aria-label="Download format" value={format} onChange={e => setFormat(e.target.value)}><option value="xlsx">Excel</option><option value="csv">CSV</option></select>
     </div>
     {error && <ErrorBox error={error} />}{message && <p role="status">{message}</p>}

@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { ErrorBox, Field, Loading, Panel } from '../components/Ui';
@@ -141,10 +142,10 @@ export default function AdminStatementReconciliation() {
   }
 
   return <Panel title="Reconciliation checks" className="statement-checks">
-    <Field label="Statement month"><input type="month" required value={period} disabled={busy}
-      onChange={event => {
-        if (!validPeriod.test(event.target.value)) return;
-        setPeriod(event.target.value);
+    <Field label="Statement month"><SharedDatePicker ariaLabel="Statement month" placeholder="Statement month" monthOnly required value={period} disabled={busy}
+      onChange={nextDate => {
+        if (!validPeriod.test(nextDate)) return;
+        setPeriod(nextDate);
         setCurrent(undefined);
         choose();
       }} /></Field>

@@ -45,7 +45,7 @@ describe('ApprovedOnboardingDashboard document renewal', () => {
 
     const expiry = await screen.findByLabelText('Public liability insurance new expiry date');
     const row = expiry.closest('tr')!;
-    fireEvent.change(expiry, { target: { value: '2027-12-01' } });
+    selectDate(expiry, '2027-12-01');
     fireEvent.change(screen.getByLabelText('Public liability insurance renewal file'), { target: { files: [new File(['policy'], 'renewed-policy.pdf', { type: 'application/pdf' })] } });
     fireEvent.click(within(row).getByRole('button', { name: 'Upload renewal' }));
 
@@ -58,3 +58,4 @@ describe('ApprovedOnboardingDashboard document renewal', () => {
     expect(within(row).getByText('Pending')).toBeInTheDocument();
   });
 });
+import { selectDate } from '../test/selectDate';

@@ -1,3 +1,4 @@
+import { SharedDatePicker } from './SharedDatePicker';
 import { useEffect, useState } from 'react';
 import { api, type WeatherReschedule } from '../api';
 import { ErrorBox, Field, Loading, shortDate } from './Ui';
@@ -41,7 +42,7 @@ export default function WeatherReschedulePanel({ bookingId, offer, canBook, onCh
       <p>The original voucher is void. A replacement keeps the original booking price.{offer.refundAllowed && ' You can also request a full refund.'}</p>
       {error && <ErrorBox error={error} />}
       {canBook && <>
-        <Field label="Find a specific replacement date"><input type="date" value={date} disabled={busy} onChange={event => setDate(event.target.value)} /></Field>
+        <Field label="Find a specific replacement date"><SharedDatePicker ariaLabel="Find a specific replacement date" placeholder="Find a specific replacement date" clearable value={date} disabled={busy} onChange={nextDate => setDate(nextDate)} /></Field>
         {!choices ? <Loading text="Checking available replacements…" /> : choices.sessions.length
           ? <Field label="Replacement date and time"><select value={sessionId} disabled={busy} onChange={event => setSessionId(event.target.value)}>
             <option value="">Choose a date or time</option>

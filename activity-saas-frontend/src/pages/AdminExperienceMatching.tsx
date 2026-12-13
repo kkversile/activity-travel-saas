@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { ErrorBox, Field, Loading, Panel } from "../components/Ui";
@@ -719,11 +720,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                 </select>
               </Field>
               <Field label="Who wins on">
-                <input
-                  type="date"
+                <SharedDatePicker ariaLabel="Who wins on" placeholder="Who wins on" clearable
                   value={previewDate}
-                  onChange={(event) => setPreviewDate(event.target.value)}
-                />
+                  onChange={nextDate => setPreviewDate(nextDate)} />
               </Field>
               <Field label="Channel">
                 <select

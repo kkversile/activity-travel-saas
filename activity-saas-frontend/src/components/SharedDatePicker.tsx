@@ -1,150 +1,239 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { TimePicker } from './TimePicker';
+import { supportsPickerPopover, usePickerPopover } from './usePickerPopover';
+import './date-picker.css';
 
 type SharedDatePickerProps = {
-  value: string;
-  onChange: (value: string) => void;
+  value?: string;
+  onChange?: (value: string) => void;
   min?: string;
   max?: string;
   disabled?: boolean;
+  required?: boolean;
+  clearable?: boolean;
+  monthOnly?: boolean;
   placeholder?: string;
   id?: string;
+  name?: string;
   ariaLabel?: string;
   ariaInvalid?: boolean;
+  'aria-label'?: string;
+  'aria-invalid'?: boolean;
+  'aria-describedby'?: string;
+  'aria-labelledby'?: string;
   includeTime?: boolean;
 };
 
 const MONTHS = Array.from({ length: 12 }, (_, month) => new Intl.DateTimeFormat('en', { month: 'long' }).format(new Date(2020, month, 1)));
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+const fullDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'full' });
+const pad = (number: number) => String(number).padStart(2, '0');
 
-function parseDate(value: string | undefined) {
+function civilDate(year: number, month: number, day: number) {
+  const date = new Date(0);
+  date.setFullYear(year, month, day);
+  date.setHours(12, 0, 0, 0);
+  return date;
+}
+
+function parseDate(value?: string) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
   const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(year, month - 1, day);
-  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : undefined;
+  const date = civilDate(year, month - 1, day);
+  return year && date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : undefined;
 }
 
 function toIso(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return String(date.getFullYear()).padStart(4, '0') + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
 }
 
-function displayDate(value: string) {
-  const date = parseDate(value.slice(0, 10));
-  return date ? `${String(date.getDate()).padStart(2, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${date.getFullYear()}` : '';
-}
+const monthStart = (date: Date, offset = 0) => civilDate(date.getFullYear(), date.getMonth() + offset, 1);
+const monthEnd = (date: Date) => civilDate(date.getFullYear(), date.getMonth() + 1, 0);
 
-function monthStart(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
-}
-
-function addMonths(date: Date, amount: number) {
-  return new Date(date.getFullYear(), date.getMonth() + amount, 1);
-}
-
-function isBefore(value: string, other?: string) {
-  return Boolean(other && value < other);
-}
-
-function isAfter(value: string, other?: string) {
-  return Boolean(other && value > other);
-}
-
-export function SharedDatePicker({ value, onChange, min, max, disabled = false, placeholder = 'Select date', id, ariaLabel, ariaInvalid = false, includeTime = false }: SharedDatePickerProps) {
-  const selected = parseDate(value.slice(0, 10));
+export function SharedDatePicker({
+  value: controlledValue, onChange, min, max, disabled = false, required, clearable, monthOnly, name,
+  placeholder = 'Select date', id, ariaLabel, ariaInvalid, includeTime = false,
+  'aria-label': ariaName, 'aria-invalid': invalid, 'aria-describedby': describedBy, 'aria-labelledby': labelledBy,
+}: SharedDatePickerProps) {
+  const calendarId = useId();
+  const [localValue, setLocalValue] = useState('');
+  const value = controlledValue ?? localValue;
+  const change = (next: string) => {
+    if (controlledValue === undefined) setLocalValue(next);
+    onChange?.(next);
+  };
+  const label = ariaLabel || ariaName;
+  const title = label || placeholder;
+  const selected = parseDate(monthOnly && value ? value.slice(0, 7) + '-01' : value.slice(0, 10));
+  const earliest = parseDate(monthOnly && min?.length === 7 ? min + '-01' : min?.slice(0, 10));
+  const latest = parseDate(monthOnly && max?.length === 7 ? max + '-01' : max?.slice(0, 10));
+  const today = new Date();
+  const clampDate = (date: Date) => earliest && date < earliest ? earliest : latest && date > latest ? latest : date;
   const [open, setOpen] = useState(false);
-  const [month, setMonth] = useState(() => monthStart(selected || parseDate(min) || new Date()));
+  const [month, setMonth] = useState(() => monthStart(clampDate(selected || earliest || today)));
+  const [focusedDay, setFocusedDay] = useState<string>();
+  const [validationShown, setValidationShown] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const formValue = useRef<HTMLInputElement>(null);
+  const keyboardFocus = useRef(false);
+
+  usePickerPopover(open, setOpen, triggerRef, rootRef, panelRef);
+
+  function close() {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }
 
   useEffect(() => {
-    const next = parseDate(value.slice(0, 10)) || parseDate(min?.slice(0, 10));
-    if (next) setMonth(monthStart(next));
-  }, [value, min]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const close = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    if (!open) return;
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { setOpen(false); triggerRef.current?.focus(); } };
-    document.addEventListener('mousedown', close);
     document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', escape);
-    };
+    return () => document.removeEventListener('keydown', escape);
   }, [open]);
 
-  const years = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const minYear = parseDate(min?.slice(0, 10))?.getFullYear() ?? currentYear - 2;
-    const maxYear = parseDate(max?.slice(0, 10))?.getFullYear() ?? currentYear + 8;
-    const start = Math.min(minYear, selected?.getFullYear() ?? currentYear) - 1;
-    const end = Math.max(maxYear, selected?.getFullYear() ?? currentYear) + 1;
-    return Array.from({ length: end - start + 1 }, (_, index) => start + index);
-  }, [max, min, selected]);
+  useEffect(() => {
+    const form = formValue.current?.form;
+    if (controlledValue !== undefined || !form) return;
+    const reset = () => { setLocalValue(''); setValidationShown(false); };
+    form.addEventListener('reset', reset);
+    return () => form.removeEventListener('reset', reset);
+  }, [controlledValue]);
 
-  const days = useMemo(() => {
-    const firstDay = new Date(month.getFullYear(), month.getMonth(), 1).getDay();
-    const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
-    const previousDays = new Date(month.getFullYear(), month.getMonth(), 0).getDate();
-    return Array.from({ length: 42 }, (_, index) => {
-      const dayOffset = index - firstDay;
-      const day = dayOffset < 0 ? previousDays + dayOffset + 1 : dayOffset >= daysInMonth ? dayOffset - daysInMonth + 1 : dayOffset + 1;
-      const date = new Date(month.getFullYear(), month.getMonth() + (dayOffset < 0 ? -1 : dayOffset >= daysInMonth ? 1 : 0), day);
-      return { date, outside: date.getMonth() !== month.getMonth() };
-    });
-  }, [month]);
+  useLayoutEffect(() => {
+    if (!open || !focusedDay || !keyboardFocus.current) return;
+    keyboardFocus.current = false;
+    panelRef.current?.querySelector<HTMLButtonElement>('[data-day="' + focusedDay + '"]')?.focus({ preventScroll: true });
+  }, [focusedDay, open]);
 
-  const choose = (date: Date) => {
+  const allowsMonth = (date: Date) => (!earliest || monthEnd(date) >= earliest) && (!latest || monthStart(date) <= latest);
+  const inBounds = (date: Date) => (!earliest || date >= earliest) && (!latest || date <= latest);
+  const displayedYear = month.getFullYear();
+  const firstYear = Math.max(1, earliest?.getFullYear() ?? Math.min(today.getFullYear() - 10, displayedYear - 3));
+  const lastYear = Math.min(9999, latest?.getFullYear() ?? Math.max(today.getFullYear() + 15, displayedYear + 3));
+  const years = Array.from({ length: Math.max(0, lastYear - firstYear + 1) }, (_, index) => firstYear + index);
+  const dayCount = Math.ceil((month.getDay() + monthEnd(month).getDate()) / 7) * 7;
+  const days = Array.from({ length: dayCount }, (_, index) =>
+    civilDate(displayedYear, month.getMonth(), index + 1 - month.getDay()));
+  const visibleDays = days.filter(date => date.getMonth() === month.getMonth() && inBounds(date));
+  const tabDay = [focusedDay, selected && toIso(selected), toIso(today)].find(key =>
+    key && visibleDays.some(date => key === toIso(date))) || (visibleDays[0] && toIso(visibleDays[0]));
+
+  function choose(date: Date) {
+    if (monthOnly ? !allowsMonth(date) : !inBounds(date)) return;
     const next = toIso(date);
-    if (isBefore(next, min?.slice(0, 10)) || isAfter(next, max?.slice(0, 10))) return;
-    onChange(includeTime ? `${next}T${value.slice(11, 16) || '00:00'}` : next);
-    setOpen(false);
-    triggerRef.current?.focus();
-  };
+    change(monthOnly ? next.slice(0, 7) : includeTime ? next + 'T' + (value.slice(11, 16) || '00:00') : next);
+    close();
+  }
 
-  return <div className="shared-date-picker" ref={rootRef}>
-    <button
-      ref={triggerRef}
-      type="button"
-      id={id}
-      className={`shared-date-picker-trigger${!value ? ' is-empty' : ''}${ariaInvalid ? ' is-invalid' : ''}`}
-      aria-label={ariaLabel}
-      aria-invalid={ariaInvalid || undefined}
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      disabled={disabled}
-      onClick={() => setOpen((current) => !current)}
-    >
+  function moveDay(event: KeyboardEvent, date: Date) {
+    const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    if (!(event.key in steps)) return;
+    event.preventDefault();
+    const next = civilDate(date.getFullYear(), date.getMonth(), date.getDate() + steps[event.key]);
+    if (!inBounds(next) || next.getFullYear() < 1 || next.getFullYear() > 9999) return;
+    if (toIso(next) === focusedDay) return;
+    keyboardFocus.current = true;
+    setFocusedDay(toIso(next));
+    if (next.getMonth() !== month.getMonth()) setMonth(monthStart(next));
+  }
+
+  const labelDate = selected ? monthOnly ? MONTHS[selected.getMonth()] + ' ' + selected.getFullYear()
+    : pad(selected.getDate()) + '-' + pad(selected.getMonth() + 1) + '-' + String(selected.getFullYear()).padStart(4, '0') : '';
+  const constraintMessage = !selected && required ? (monthOnly ? 'Choose a month.' : 'Choose a date.')
+    : selected && !(monthOnly ? allowsMonth(selected) : inBounds(selected)) ? 'Choose a date within the allowed period.' : '';
+  const showError = validationShown && Boolean(constraintMessage);
+  const previous = monthStart(month, -1);
+  const next = monthStart(month, 1);
+
+  return <div className="shared-date-picker" ref={rootRef} onBlur={event => {
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
+    <button ref={triggerRef} type="button" id={id}
+      className={'shared-date-picker-trigger' + (!value ? ' is-empty' : '') + (ariaInvalid || invalid || showError ? ' is-invalid' : '')}
+      aria-label={label} aria-labelledby={labelledBy}
+      aria-describedby={[describedBy, showError && calendarId + '-error'].filter(Boolean).join(' ') || undefined}
+      aria-invalid={ariaInvalid || invalid || showError || undefined}
+      aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? calendarId : undefined} disabled={disabled}
+      onClick={() => {
+        if (open) { close(); return; }
+        setMonth(monthStart(clampDate(selected || earliest || today)));
+        setFocusedDay(undefined);
+        setOpen(true);
+      }}>
       <svg className="shared-date-picker-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v3M17 3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      <span>{displayDate(value) || placeholder}{includeTime && value.includes('T') ? ` · ${value.slice(11, 16)}` : ''}</span>
+      <span>{labelDate || placeholder}{includeTime && value.includes('T') ? ' · ' + value.slice(11, 16) : ''}</span>
     </button>
-    {open && <div className="shared-date-picker-popover" role="dialog" aria-label={`${ariaLabel || placeholder} calendar`}>
+    {(required || name || min || max) && <input ref={element => {
+      formValue.current = element;
+      element?.setCustomValidity(constraintMessage);
+    }} className="voya-time-constraint" type="text" value={value} name={name}
+      required={required} disabled={disabled} tabIndex={-1} aria-hidden="true"
+      onChange={() => undefined} onInvalid={event => {
+        event.preventDefault();
+        setValidationShown(true);
+        triggerRef.current?.focus();
+      }} />}
+    {showError && <small id={calendarId + '-error'} className="field-error" role="alert">{constraintMessage}</small>}
+    {open && <div className="shared-date-picker-popover" role="dialog" aria-label={title + ' calendar'}
+      id={calendarId} ref={panelRef} tabIndex={-1} popover={supportsPickerPopover ? 'manual' : undefined}>
       <div className="shared-date-picker-toolbar">
-        <strong>{placeholder}</strong>
+        <strong>{title}</strong>
         <div className="shared-date-picker-selects">
-          <select aria-label={`${placeholder} month`} value={month.getMonth()} onChange={(event) => setMonth(new Date(month.getFullYear(), Number(event.target.value), 1))}>
-            {MONTHS.map((label, index) => <option key={label} value={index}>{label}</option>)}
-          </select>
-          <select aria-label={`${placeholder} year`} value={month.getFullYear()} onChange={(event) => setMonth(new Date(Number(event.target.value), month.getMonth(), 1))}>
-            {years.map((year) => <option key={year} value={year}>{year}</option>)}
+          {!monthOnly && <select aria-label={title + ' month'} value={month.getMonth()}
+            onChange={event => setMonth(civilDate(displayedYear, Number(event.target.value), 1))}>
+            {MONTHS.map((text, index) => <option key={text} value={index} disabled={!allowsMonth(civilDate(displayedYear, index, 1))}>{text}</option>)}
+          </select>}
+          <select aria-label={title + ' year'} value={displayedYear}
+            onChange={event => setMonth(monthStart(clampDate(civilDate(Number(event.target.value), month.getMonth(), 1))))}>
+            {years.map(year => <option key={year} value={year}>{year}</option>)}
           </select>
         </div>
       </div>
-      <div className="shared-date-picker-heading">
-        <button type="button" aria-label="Previous month" onClick={() => setMonth((current) => addMonths(current, -1))}>‹</button>
-        <strong>{MONTHS[month.getMonth()]} {month.getFullYear()}</strong>
-        <button type="button" aria-label="Next month" onClick={() => setMonth((current) => addMonths(current, 1))}>›</button>
-      </div>
-      <div className="shared-date-picker-weekdays">{WEEKDAYS.map((day) => <span key={day}>{day}</span>)}</div>
-      <div className="shared-date-picker-grid">{days.map(({ date, outside }) => {
-        const dateValue = toIso(date);
-        const blocked = outside || isBefore(dateValue, min?.slice(0, 10)) || isAfter(dateValue, max?.slice(0, 10));
-        return <button type="button" key={dateValue} className={`${selected && dateValue === value.slice(0, 10) ? 'is-selected ' : ''}${outside ? 'is-outside ' : ''}${blocked ? 'is-disabled' : ''}`} disabled={blocked} onClick={() => choose(date)}>{date.getDate()}</button>;
-      })}</div>{includeTime && <div className="shared-date-picker-time">
-        <TimePicker label="Time" value={value.slice(11, 16)} onChange={time => onChange(`${toIso(selected || month)}T${time || '00:00'}`)} />
+      {monthOnly ? <div className="shared-date-picker-months">
+        {MONTHS.map((text, index) => {
+          const item = civilDate(displayedYear, index, 1);
+          const active = toIso(item).slice(0, 7) === value;
+          return <button key={text} type="button" className={active ? 'is-selected' : ''} aria-pressed={active}
+            disabled={!allowsMonth(item)} onClick={() => choose(item)}>{text}</button>;
+        })}
+      </div> : <>
+        <div className="shared-date-picker-heading">
+          <button type="button" aria-label="Previous month" disabled={previous.getFullYear() < 1 || !allowsMonth(previous)}
+            onClick={() => setMonth(previous)}>‹</button>
+          <strong aria-live="polite">{MONTHS[month.getMonth()]} {displayedYear}</strong>
+          <button type="button" aria-label="Next month" disabled={next.getFullYear() > 9999 || !allowsMonth(next)}
+            onClick={() => setMonth(next)}>›</button>
+        </div>
+        <div className="shared-date-picker-weekdays" aria-hidden="true">{WEEKDAYS.map(day => <span key={day}>{day}</span>)}</div>
+        <div className="shared-date-picker-grid">
+          {days.map(date => {
+            const key = toIso(date);
+            const outside = date.getMonth() !== month.getMonth();
+            const blocked = outside || !inBounds(date);
+            const active = key === value.slice(0, 10);
+            return <button type="button" key={key} data-day={key} className={[
+              active && 'is-selected', outside && 'is-outside', blocked && 'is-disabled',
+            ].filter(Boolean).join(' ')}
+              aria-pressed={active} aria-current={key === toIso(today) ? 'date' : undefined}
+              aria-description={fullDate.format(date)}
+              disabled={blocked} tabIndex={key === tabDay ? 0 : -1} onKeyDown={event => moveDay(event, date)}
+              onClick={() => choose(date)}>{date.getDate()}</button>;
+          })}
+        </div>
+      </>}
+      {includeTime && <div className="shared-date-picker-time">
+        <TimePicker label="Time" value={value.slice(11, 16)}
+          onChange={time => change(toIso(clampDate(selected || month)) + 'T' + (time || '00:00'))} />
       </div>}
+      {clearable && !required && value && <button className="link-button shared-date-picker-clear"
+        type="button" onClick={() => { change(''); close(); }}>Clear {monthOnly ? 'month' : 'date'}</button>}
     </div>}
   </div>;
 }

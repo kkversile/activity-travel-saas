@@ -50,7 +50,10 @@ it('commits a local date and time only after both have been chosen', () => {
   render(<DateTimePicker label="Scheduled" required value="" onChange={onChange} />);
   const trigger = screen.getByRole('button', { name: 'Scheduled time, Choose time' });
   expect(trigger).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('Scheduled date'), { target: { value: '2026-12-15' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Scheduled date' }));
+  fireEvent.change(screen.getByLabelText('Scheduled date year'), { target: { value: '2026' } });
+  fireEvent.change(screen.getByLabelText('Scheduled date month'), { target: { value: '11' } });
+  fireEvent.click(screen.getByRole('button', { name: '15' }));
   expect(onChange).not.toHaveBeenCalled();
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole('button', { name: 'AM or PM, currently AM' }));

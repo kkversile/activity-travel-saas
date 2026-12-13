@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../SharedDatePicker';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import { ErrorBox, Field, FieldFeedback, Loading } from '../Ui';
@@ -281,11 +282,11 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
     {calendar && <>
       <div className="calendar-period">
         {canEditPeriod ? <>
-          <Field label="Selling from" error={validation.error('from')}><input type="date" value={from} disabled={locked || saving || !!edits.length}
-            onChange={event => updateSelling(event.target.value, through)} /></Field>
-          <Field label="Selling until" error={validation.error('through')}><input type="date" value={through} min={from || undefined}
+          <Field label="Selling from" error={validation.error('from')}><SharedDatePicker ariaLabel="Selling from" placeholder="Selling from" clearable value={from} disabled={locked || saving || !!edits.length}
+            onChange={nextDate => updateSelling(nextDate, through)} /></Field>
+          <Field label="Selling until" error={validation.error('through')}><SharedDatePicker ariaLabel="Selling until" placeholder="Selling until" clearable value={through} min={from || undefined}
             max={from ? sellingAnniversary(from) : undefined} disabled={locked || saving || !!edits.length}
-            onChange={event => updateSelling(from, event.target.value)} /></Field>
+            onChange={nextDate => updateSelling(from, nextDate)} /></Field>
         </> : <>
           <div><strong>Selling from</strong><span>{periodFrom ? dateLabel(periodFrom) : 'See rate plan'}</span></div>
           <div><strong>Selling until</strong><span>{periodTo ? dateLabel(periodTo) : 'No end date'}</span></div>

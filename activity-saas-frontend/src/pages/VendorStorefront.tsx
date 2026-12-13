@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
 import { ticketForAge, type TicketAgeBand } from '../../../activity-saas-backend/src/common/vendor-editor-rules';
@@ -245,8 +246,8 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
         try { sessionStorage.removeItem(storageKey); } catch { /* Start again in the current tab. */ }
       }}>Start again</button>}
     </div> : <>
-      <label>Activity date<input required type="date" min={today()} value={day} onChange={event => {
-        setDay(event.target.value); setSlotIndex(''); setSlots([]); setQuote(undefined); setAccepted(false); setError('');
+      <label>Activity date<SharedDatePicker ariaLabel="Activity date" placeholder="Activity date" required min={today()} value={day} onChange={nextDate => {
+        setDay(nextDate); setSlotIndex(''); setSlots([]); setQuote(undefined); setAccepted(false); setError('');
       }} /></label>
       {loadingSlots && <p role="status">Loading departures…</p>}
       {day && !loadingSlots && !slots.length && <p>No departures for this date.</p>}

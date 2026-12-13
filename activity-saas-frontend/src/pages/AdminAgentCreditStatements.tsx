@@ -1,3 +1,4 @@
+import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { downloadFinanceCsv } from '../components/FinanceTaxReports';
@@ -153,7 +154,7 @@ function AgencyStatements({ agency, currentUserId, refreshAccounts, initialState
     </button>}
     {formOpen && !pending && <form className="form-grid three" onSubmit={event => void submit(event)}>
       <p className="muted">Upload all open INR invoices and invoices paid in the last 12 months from the verified agency statement. Use YYYY-MM-DD dates and fill in the full payment date for paid invoices. Enter any credit without an invoice due date separately.</p>
-      <Field label="Statement date"><input type="date" name="statementDate" required /></Field>
+      <Field label="Statement date"><SharedDatePicker ariaLabel="Statement date" placeholder="Statement date" name="statementDate" required /></Field>
       <Field label="Source reference"><input name="reference" required maxLength={120} /></Field>
       <Field label="Balance without due dates (₹)"><input name="undatedBalance" type="number" min="0" step=".01" required
         defaultValue={Number(agency.creditAging?.undatedBalance ?? agency.agentCommercialProfile?.creditOutstanding) > 0 ? '' : '0'} /></Field>

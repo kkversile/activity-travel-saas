@@ -1,15 +1,16 @@
 import { Children, cloneElement, isValidElement, useId, type HTMLAttributes, type ReactNode } from 'react';
+import { SharedDatePicker } from './SharedDatePicker';
 export function Badge({ value }: { value: string }) { return <span className={`badge ${value.toLowerCase().replaceAll('_', '-')}`}>{value.replaceAll('_', ' ')}</span>; }
 export function Panel({ title, action, children, className = '', id }: { title?: string; action?: ReactNode; children: ReactNode; className?: string; id?: string }) { return <section id={id} className={`panel ${className}`}>{(title || action) && <div className="panel-head"><h3>{title}</h3>{action}</div>}<div className="panel-body">{children}</div></section>; }
 export function FieldFeedback({ error, children, labelId }: { error?: string; children: ReactNode; labelId?: string }) {
   const errorId = useId();
   return <>
-    {Children.map(children, child => error && isValidElement<HTMLAttributes<HTMLElement>>(child) && typeof child.type === 'string' &&
-      ['input', 'textarea', 'select', 'button'].includes(child.type)
+    {Children.map(children, child => error && isValidElement<HTMLAttributes<HTMLElement>>(child) &&
+      (child.type === SharedDatePicker || (typeof child.type === 'string' && ['input', 'textarea', 'select', 'button'].includes(child.type)))
       ? cloneElement(child, {
         'aria-invalid': true,
         'aria-describedby': [child.props['aria-describedby'], errorId].filter(Boolean).join(' '),
-        ...(labelId && !child.props['aria-label'] && !child.props['aria-labelledby'] ? { 'aria-labelledby': labelId } : {}),
+        ...(labelId && !child.props['aria-label'] && !child.props['aria-labelledby'] && child.type !== SharedDatePicker ? { 'aria-labelledby': labelId } : {}),
       }) : child)}
     {error && <small className="field-error" role="alert" id={errorId}>{error}</small>}
   </>;

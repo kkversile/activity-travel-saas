@@ -1,5 +1,6 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import './time-picker.css';
+import { supportsPickerPopover, usePickerPopover } from './usePickerPopover';
 
 type TimePickerProps = {
   label: string;
@@ -66,44 +67,8 @@ export function TimePicker({ label, value, onChange, hint, error, disabled, requ
   const minute = Number(draft.minute);
   const valid = hour >= 1 && hour <= 12 && draft.minute !== '' && minute <= 59;
   const hour24 = (hour % 12) + (draft.period === 'PM' ? 12 : 0);
-  const supportsPopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
 
-  useLayoutEffect(() => {
-    const anchor = trigger.current;
-    const popover = panel.current;
-    if (!open || !anchor || !popover) return;
-
-    // The top layer keeps this usable inside scrollable tables and dialogs.
-    popover.showPopover?.();
-    function place() {
-      if (!anchor || !popover) return;
-      const { left, top, bottom } = anchor.getBoundingClientRect();
-      const { offsetWidth, offsetHeight } = popover;
-      const gutter = 8;
-      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
-      const below = viewportHeight - bottom - gutter;
-      const above = top - gutter;
-      const preferredTop = below < offsetHeight && above > below ? top - offsetHeight - gutter : bottom + gutter;
-      popover.style.left = Math.max(gutter, Math.min(left, viewportWidth - offsetWidth - gutter)) + 'px';
-      popover.style.top = Math.max(gutter, Math.min(preferredTop, viewportHeight - offsetHeight - gutter)) + 'px';
-    }
-
-    place();
-    popover.focus({ preventScroll: true });
-    const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !wrapper.current?.contains(event.target)) setOpen(false);
-    };
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    document.addEventListener('pointerdown', dismissOutside);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
-      document.removeEventListener('pointerdown', dismissOutside);
-      if (popover.isConnected && typeof popover.hidePopover === 'function') popover.hidePopover();
-    };
-  }, [open]);
+  usePickerPopover(open, setOpen, trigger, wrapper, panel);
 
   function close() {
     setOpen(false);
@@ -145,7 +110,7 @@ export function TimePicker({ label, value, onChange, hint, error, disabled, requ
         trigger.current?.focus();
       }} />}
     {open && <div className="voya-time-panel" role="dialog" aria-label={label} id={`${id}-dialog`}
-      popover={supportsPopover ? 'manual' : undefined} tabIndex={-1} ref={panel}
+      popover={supportsPickerPopover ? 'manual' : undefined} tabIndex={-1} ref={panel}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); close(); }
         if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
