@@ -315,7 +315,6 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
             const id = selected.id;
             setSelected(current => current?.id === id ? { ...current, rescheduleRequest: request, serviceDate: request.requestedSession.serviceDate, voucherCode: null } : current);
             setCancelPreview(null);
-            setCancelNotice('Booking departure changed. A replacement voucher is being prepared.');
             void refreshAfterReschedule(id);
           }} />}
       {selected.rescheduleRequest && <AdminBookingReschedule key={selected.rescheduleRequest.id}

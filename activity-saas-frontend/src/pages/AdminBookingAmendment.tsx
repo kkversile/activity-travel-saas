@@ -18,6 +18,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
   const [vendorConfirmed, setVendorConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
   const attempt = useRef<{ body: string; key: string }>(null);
   const path = `/admin/bookings/${encodeURIComponent(bookingId)}/reschedule`;
   const departure = availability?.departures.find(item => item.sessionId === sessionId);
@@ -58,6 +59,7 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
       });
       attempt.current = null;
       setOpen(false);
+      setSaved(true);
       resetDepartures();
       setReason('');
       setDate('');
@@ -66,8 +68,9 @@ export default function AdminBookingAmendment({ bookingId, amount, currency, onA
   }
 
   return <section aria-label="Amend booking">
+    {saved && <p role="status" className="alert success">Booking departure changed. A replacement voucher is being prepared.</p>}
     <button className="btn" type="button" aria-expanded={open} disabled={busy}
-      onClick={() => setOpen(!open)}>{open ? 'Close amendment' : 'Amend booking'}</button>
+      onClick={() => { setOpen(!open); setSaved(false); }}>{open ? 'Close amendment' : 'Amend booking'}</button>
     {open && <form onSubmit={event => void submit(event)}>
       <p>Change the departure on the booked terms. Voya will replace the voucher after the change.</p>
       <label className="field"><span>New service date</span>
