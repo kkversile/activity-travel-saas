@@ -17,7 +17,7 @@ type VendorReviewState = {
 };
 
 export function isInitialVendorReview(status: string | undefined, tenant?: VendorReviewState | null) {
-  return status === 'PENDING' && Boolean(tenant?.vendorOnboarding &&
+  return (status === 'PENDING' || status === 'SUSPENDED') && Boolean(tenant?.vendorOnboarding &&
     tenant.vendorOnboarding.status !== 'APPROVED' && tenant.auditLogs.length === 0);
 }
 
