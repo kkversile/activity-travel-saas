@@ -18,6 +18,15 @@ function fixture(overrides: any = {}, cutoffService: any = { evaluate: jest.fn()
 }
 
 describe('EligibilityService Phase 5.1 closure', () => {
+  it('returns the supplier payable only in the requested internal selection metrics', async () => {
+    const f = fixture({ commercial: { ...commercialResult, supplier: { vendorPayable: '73.42' } } });
+    f.commercial.projectForAgent.mockReturnValue({ finalAmount: '100.00', currency: 'INR' });
+    const ordinary = await f.service.evaluate(f.input as any, { client: f.tx });
+    const selection = await f.service.evaluate(f.input as any, { client: f.tx, includeSelectionVendorCost: true });
+    expect(ordinary.selectionMetrics).not.toHaveProperty('vendorPayable');
+    expect(selection.selectionMetrics?.vendorPayable).toBe('73.42');
+    expect(selection.commercial).not.toHaveProperty('supplier');
+  });
   it('uses the supplied transaction client for all authoritative reads and dependencies', async () => { const f = fixture(); const result = await f.service.evaluate(f.input as any, { client: f.tx }); expect(result.eligible).toBe(true); expect(f.tx.ratePlan.findUnique).toHaveBeenCalled(); expect(f.tx.serviceSession.findUnique).toHaveBeenCalled(); expect(f.tx.tenant.findUnique).toHaveBeenCalled(); expect(f.commercial.evaluateInternal).toHaveBeenCalledWith(expect.anything(), f.tx); expect(f.resources.resourceReadiness).toHaveBeenCalledWith('ss1', f.tx); });
   it.each([['PENDING', 'AGENT_NOT_APPROVED'], ['SUSPENDED', 'AGENT_SUSPENDED']])('rejects %s agents', async (status, code) => { const f = fixture({ agent: { agentProfile: { verificationStatus: status } } }); const result = await f.service.evaluate(f.input as any, { client: f.tx }); expect(result.gates.find((g) => g.gate === 'AGENT_GOVERNANCE')?.code).toBe(code); expect(result.eligible).toBe(false); });
   it('rejects a non-agent tenant', async () => { const f = fixture({ agent: { kind: 'VENDOR' } }); expect((await f.service.evaluate(f.input as any, { client: f.tx })).gates.find((g) => g.gate === 'AGENT_GOVERNANCE')?.code).toBe('AGENT_NOT_APPROVED'); });

@@ -261,7 +261,10 @@ describe('ExperienceMatchingService selection preview', () => {
       id: `plan-${id}`, name: `Offer ${id}`, ratePlanCode: `RP-${id}`, basePrice: price, currency: 'INR',
       channelMappings: ['VOYA_WEB', 'VOYA_AGENT'].map((code) => ({ enabled: true, status: 'ACTIVE', inventoryRule: { capacityBuffer: 0, maxPublishedCapacity: null }, channel: { code, active: true } })),
       commercialVersions: [{ currency: 'INR', supplierCommissionPercent: margin, travellerPrices: [{ travellerType: 'ADULT', amount: price }] }],
-      scheduleMappings: [{ active: true, scheduleTemplate: { status: 'ACTIVE', effectiveFrom: new Date('2026-01-01'), effectiveTo: null, capacityUnitReviewRequired: false, sessions: [{ id: `session-${id}`, status: 'OPEN', inventoryState: { totalCapacity: 10, blockedCapacity: 0, heldCapacity: 0, confirmedCapacity: 0 } }] } }],
+      scheduleMappings: [{ active: true, scheduleTemplate: { id: `schedule-${id}`, status: 'ACTIVE', effectiveFrom: new Date('2026-01-01'),
+        effectiveTo: null, capacityUnitReviewRequired: false, sessions: [{ id: `session-${id}`, status: 'OPEN', startsAt: new Date('2026-11-01T03:30:00Z'),
+          serviceDate: new Date('2026-11-01'), slotTemplate: { slotCode: '09:00' },
+          inventoryState: { totalCapacity: 10, blockedCapacity: 0, heldCapacity: 0, confirmedCapacity: 0 } }] } }],
     });
     const product = (id: string, plan: any, verificationStatus = 'VERIFIED') => ({
       id: `product-${id}`, productCode: `P-${id}`, status: 'LIVE', currentRevision: { status: 'PUBLISHED', starRating: 5, voucherCodeSource: id === 'a' ? 'SUPPLIER_API' : 'SUPPLIER_BARCODE_POOL' },
@@ -287,6 +290,7 @@ describe('ExperienceMatchingService selection preview', () => {
         ready: true,
         finalAmount: ratePlanId === 'plan-a' ? '100.00' : '130.00',
         currency: 'INR',
+        supplier: { vendorPayable: ratePlanId === 'plan-a' ? '90.00' : '115.00' },
         voya: { revenue: ratePlanId === 'plan-a' ? '10.00' : '15.00' },
         agent: { commission: agentTenantId ? '7.00' : '0.00' },
         promotionFundingBreakdown: { VOYA: '0.00' },
@@ -318,6 +322,7 @@ describe('ExperienceMatchingService selection preview', () => {
     const { service, prisma, commercial } = previewFixture();
     commercial.evaluateInternal.mockResolvedValue({
       ready: true, finalAmount: '100.00', currency: 'INR', voya: { revenue: '16.00' },
+      supplier: { vendorPayable: '84.00' },
       agent: { commission: '0.00' }, promotionFundingBreakdown: { VOYA: '0.00' },
     });
     prisma.booking.groupBy.mockResolvedValue([{ vendorTenantId: 'vendor-a', _count: { _all: 4 } }]);
@@ -329,5 +334,28 @@ describe('ExperienceMatchingService selection preview', () => {
     expect(prisma.booking.groupBy).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ vendorTenantId: { in: ['vendor-a', 'vendor-b'] } }),
     }));
+  });
+
+  it('quotes the selected slot for supplier cost and omits the amount for viewers without commercial access', async () => {
+    const { service, prisma, commercial } = previewFixture();
+    const current = await prisma.experienceSelectionRuleSet.findFirst();
+    prisma.experienceSelectionRuleSet.findFirst.mockResolvedValue({ ...current, objective: 'LOWEST_VENDOR_COST' });
+    const scenario = { serviceDate: '2026-11-01', channel: 'WEB' };
+    const limited = await service.preview('master-1', scenario);
+    expect(limited).toMatchObject({ winnerProductId: 'product-a', vendorCostComparable: true });
+    expect(limited.offers.every(offer => !('vendorCost' in offer))).toBe(true);
+    const authorized = await service.preview('master-1', scenario, { includeVendorCost: true });
+    expect(authorized.offers.find(offer => offer.productId === 'product-a')).toMatchObject({ vendorCost: 90, score: 100 });
+    expect(authorized.offers.find(offer => offer.productId === 'product-b')).toMatchObject({ vendorCost: 115 });
+    expect(commercial.evaluateInternal).toHaveBeenCalledWith(expect.objectContaining({ ratePlanId: 'plan-b',
+      scheduleTemplateId: 'schedule-b', slotCode: '09:00', activityStartsAt: new Date('2026-11-01T03:30:00Z') }));
+
+    const prior = commercial.evaluateInternal.getMockImplementation()!;
+    commercial.evaluateInternal.mockImplementation(async (input: any) => ({
+      ...await prior(input), ...(input.ratePlanId === 'plan-b' && { currency: 'USD' }),
+    }));
+    const mixed = await service.preview('master-1', scenario, { includeVendorCost: true });
+    expect(mixed.vendorCostComparable).toBe(false);
+    expect(mixed.offers.filter(offer => offer.eligible).map(offer => offer.score)).toEqual([0, 0]);
   });
 });

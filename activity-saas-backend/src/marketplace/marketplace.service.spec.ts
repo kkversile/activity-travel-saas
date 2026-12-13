@@ -80,6 +80,39 @@ describe('MarketplaceService Phase 5.1', () => {
     const sortedByPrice = await service.search(user, { ...dto, sort: 'PRICE_ASC' });
     expect(sortedByPrice.products.map(product => product.productCode)).toEqual(['P1', 'P2']);
   });
+  it('uses approved supplier cost as a distinct objective without exposing it to agents', async () => {
+    const master = { id: 'master-1', displayMode: 'SINGLE_OFFER', selectionPolicy: 'CHEAPEST', placements: [] };
+    const quotes = [
+      { price: '100.00', vendorPayable: '90.00', netMarginAmount: 10 },
+      { price: '120.00', vendorPayable: '60.00', netMarginAmount: 60 },
+      { price: '210.00', vendorPayable: '100.00', netMarginAmount: 110 },
+    ];
+    const candidates = quotes.map((_quote, index) => {
+      const key = index + 1;
+      const item = plan(['session-' + key]);
+      item.id = 'plan-' + key;
+      item.ratePlanCode = 'RP-' + key;
+      Object.assign(item.variant.product, { id: 'p' + key, productCode: 'P' + key, experienceMaster: master });
+      return item;
+    });
+    const { service, prisma, eligibility } = make(candidates);
+    const baseline = await eligibility.evaluate();
+    eligibility.evaluate.mockImplementation(async ({ ratePlanId }: { ratePlanId: string }, options?: { includeSelectionVendorCost?: boolean }) => {
+      const quote = quotes[Number(ratePlanId.slice(-1)) - 1];
+      return { ...baseline, commercial: { ...baseline.commercial, finalAmount: quote.price },
+        selectionMetrics: { netMarginAmount: quote.netMarginAmount, ...(options?.includeSelectionVendorCost && { vendorPayable: quote.vendorPayable }) } };
+    });
+    const findFirst = jest.fn();
+    prisma.experienceSelectionRuleSet = { findFirst };
+    const live = { status: 'LIVE', allocation: 'WINNER_TAKES_ALL', priceWeight: 100, ratingWeight: 0,
+      reliabilityWeight: 0, inventoryWeight: 0, contractWeight: 0 };
+    for (const [objective, winner] of [['LOWEST_PRICE', 'p1'], ['MARGIN', 'p3'], ['LOWEST_VENDOR_COST', 'p2']]) {
+      findFirst.mockResolvedValue({ ...live, objective });
+      const result = await service.search(user, dto);
+      expect(result.products.map(product => product.id)).toEqual([winner]);
+      expect(JSON.stringify(result)).not.toMatch(/vendorPayable|vendorCost|60\.00/);
+    }
+  });
   it('shows the published Vendor inclusions and exclusions even when option lists are empty', async () => {
     const offer = plan();
     offer.variant.inclusions = [];

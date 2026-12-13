@@ -27,7 +27,7 @@ import { channelPublishedCapacity } from "../distribution/distribution-math";
 import { CommercialService } from "../commercial/commercial.service";
 import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT, platformNetMarginAmount, platformNetMarginPercent } from "../commercial/commercial-margin";
 import { ChannelEligibilityService } from "../distribution/channel-eligibility.service";
-import { scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
+import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
 import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from './selection-booking-ties';
 import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
 import {
@@ -295,7 +295,7 @@ export class ExperienceMatchingService {
     return this.selectionRulesView(normalizedScope, updated);
   }
 
-  async preview(id: string, query: ExperiencePreviewQueryDto) {
+  async preview(id: string, query: ExperiencePreviewQueryDto, options: { includeVendorCost?: boolean } = {}) {
     const now = new Date();
     const requestedIdentifier = await this.prisma.publicIdentifier?.findUnique?.({ where: { publicCode: id }, select: { entityType: true, entityId: true } });
     const requestedOption = requestedIdentifier?.entityType === PublicEntity.MASTER_OPTION
@@ -373,7 +373,7 @@ export class ExperienceMatchingService {
                           include: {
                             sessions: {
                               where: { serviceDate, status: "OPEN", archivedAt: null },
-                              include: { inventoryState: true },
+                              include: { inventoryState: true, slotTemplate: { select: { slotCode: true } } },
                             },
                           },
                         },
@@ -421,6 +421,10 @@ export class ExperienceMatchingService {
             if (!schedule || schedule.status !== "ACTIVE" || schedule.effectiveFrom > serviceDate || (schedule.effectiveTo && schedule.effectiveTo <= serviceDate)) return [];
             return (schedule.sessions ?? []).map((session: any) => ({
               sessionId: session.id,
+              serviceDate: session.serviceDate,
+              startsAt: session.startsAt,
+              scheduleTemplateId: schedule.id,
+              slotCode: session.slotTemplate?.slotCode ?? session.sessionKey,
               availableCapacity: session.inventoryState
                 ? calculatedAvailable(Number(session.inventoryState.totalCapacity ?? 0), Number(session.inventoryState.blockedCapacity ?? 0), Number(session.inventoryState.heldCapacity ?? 0), Number(session.inventoryState.confirmedCapacity ?? 0), session.status)
                 : 0,
@@ -440,6 +444,8 @@ export class ExperienceMatchingService {
                 ratePlanId: plan.id,
                 serviceDate,
                 activityStartsAt: availableSession.startsAt,
+                scheduleTemplateId: availableSession.scheduleTemplateId,
+                slotCode: availableSession.slotCode,
                 units: 1,
                 travellers: [{ travellerType: "ADULT", quantity: 1 }],
                 agentTenantId: query.agentTenantId,
@@ -489,6 +495,7 @@ export class ExperienceMatchingService {
             ratePlanPublicCode: ratePlanPublicCodes.get(plan.id) || null,
             price,
             currency: quote?.currency || commercial?.currency || plan.currency,
+            vendorCost: quoteReady ? quotedVendorCost(quote?.supplier?.vendorPayable) : undefined,
             rating: null,
             ratingAvailable: false,
             reliability: null,
@@ -538,19 +545,27 @@ export class ExperienceMatchingService {
     const candidateOffer = (offer: any) => offer.channelAvailable && offer.channelEligible && offer.price > 0 && offer.productPublished && offer.vendorVerified && offer.availableCapacity > 0 && offer.commercialReady;
     const eligibleOffer = (offer: any) => candidateOffer(offer) && offer.marginFloorStatus === "PASS";
     const provisionalOffer = (offer: any) => candidateOffer(offer) && offer.marginFloorStatus === "UNVERIFIED";
+    const provisional = !this.commercial || (channelCode === "VOYA_AGENT" && !query.agentTenantId);
+    const vendorCostObjective = rules?.objective === 'LOWEST_VENDOR_COST';
+    const eligibleForCost = candidateOffers.filter(eligibleOffer);
+    const costCandidates = eligibleForCost.length || !provisional ? eligibleForCost : candidateOffers.filter(provisionalOffer);
+    const minimumVendorCost = vendorCostObjective ? minimumComparableVendorCost(costCandidates) : undefined;
+    const comparableVendorCost = !vendorCostObjective || minimumVendorCost !== undefined;
     const prices = candidateOffers
       .filter((offer: any) => eligibleOffer(offer) || provisionalOffer(offer))
       .map((offer: any) => offer.price);
     const minimumPrice = prices.length ? Math.min(...prices) : 0;
     const maximumMargin = Math.max(0, ...candidateOffers.filter((offer: any) => eligibleOffer(offer) || provisionalOffer(offer)).map((offer: any) => Number(offer.netMarginAmount ?? 0)));
     const weightedOffers: Array<{ score: number; vendorId: string; price: number; productId: string; productVariantId: string; ratePlanCode: string;
-      eligible: boolean; provisionalEligible: boolean }> = candidateOffers
+      vendorCost?: number; eligible: boolean; provisionalEligible: boolean }> = candidateOffers
       .map((offer: any) => {
         const score = rules ? scoreSelectionOffer({
           price: offer.price,
           minimumPrice,
           margin: Number(offer.netMarginAmount ?? 0),
           maximumMargin,
+          vendorCost: offer.vendorCost,
+          minimumVendorCost,
           rating: offer.rating,
           reliability: offer.reliability,
           connectionType: offer.connectionType,
@@ -564,7 +579,6 @@ export class ExperienceMatchingService {
           provisionalEligible: provisionalOffer(offer),
         };
       });
-    const provisional = !this.commercial || (channelCode === "VOYA_AGENT" && !query.agentTenantId);
     const buyBox = master.buyBox?.status === 'OPEN' ? master.buyBox : null;
     const dailyTieBreak = rules && (buyBox?.displayMode ?? master.displayMode) !== 'ALL_OFFERS' &&
       usesDailyBookingTieBreak(rules.allocation, master.selectionPolicy, buyBox?.selectionPolicy);
@@ -577,7 +591,7 @@ export class ExperienceMatchingService {
     const bookingsToday = (offer: (typeof weightedOffers)[number]) => bookingCountsToday.get(offer.vendorId) ?? 0;
     weightedOffers.sort((a, b) =>
       eligibilityRank(b) - eligibilityRank(a) || b.score - a.score ||
-      (eligibilityRank(a) > 0 ? bookingsToday(a) - bookingsToday(b) : 0) || a.price - b.price);
+      (eligibilityRank(a) > 0 ? bookingsToday(a) - bookingsToday(b) : 0) || (comparableVendorCost ? a.price - b.price : 0));
     const eligible = weightedOffers.filter(offer => offer.eligible);
     const automaticWinner = eligible[0] || (provisional ? weightedOffers.find((offer: any) => offer.provisionalEligible) : null) || null;
     const activeOptionPin: any = requestedOption ? await this.prisma.experienceMasterOptionPlacement.findFirst({
@@ -632,8 +646,10 @@ export class ExperienceMatchingService {
       marginFloorPercent: minimumMarginPercent,
       allocationApplied,
       bookingTieBreakApplied,
-      offers: weightedOffers.map((offer: any) => ({
+      vendorCostComparable: vendorCostObjective ? comparableVendorCost : undefined,
+      offers: weightedOffers.map(({ vendorCost, ...offer }) => ({
         ...offer,
+        ...(vendorCostObjective && options.includeVendorCost ? { vendorCost: vendorCost ?? null } : {}),
         ...(bookingCountsToday.has(offer.vendorId) && { vendorBookingsToday: bookingsToday(offer) }),
         selected:
           winner?.productId === offer.productId &&
