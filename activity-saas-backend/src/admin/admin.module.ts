@@ -1,3 +1,6 @@
+import { AdminReportsService } from './admin-reports.service';
+import { AdminReportSchedulesController } from './admin-report-schedules.controller';
+import { AdminReportSchedulesService } from './admin-report-schedules.service';
 import { AdminReportsController } from './admin-reports.controller';
 import { LocationsController } from './locations.controller';
 import { Module } from '@nestjs/common';
@@ -16,5 +19,5 @@ import { CatalogueModule } from '../catalogue/catalogue.module';
 import { CommercialModule } from '../commercial/commercial.module';
 import { OnboardingModule } from '../onboarding/onboarding.module';
 
-@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminReportsController, LocationsController, AdminController, WorkQueueController], providers: [AdminService, WorkQueueService, ExperienceMatchingService] })
+@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminReportsController, AdminReportSchedulesController, LocationsController, AdminController, WorkQueueController], providers: [AdminService, AdminReportsService, AdminReportSchedulesService, WorkQueueService, ExperienceMatchingService] })
 export class AdminModule {}

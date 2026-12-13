@@ -939,6 +939,7 @@ model User {
 
   @@unique([id, tenantId])
   @@index([tenantId, role])
+  adminReportSchedules AdminReportSchedule[]
 }
 
 model VendorOutlet {
@@ -4206,4 +4207,33 @@ model DistributionProjectionFailure {
   attempts Int @default(1)
 
   @@index([channelId])
+}
+
+
+enum AdminReportScheduleFormat {
+  CSV
+  XLSX
+}
+
+enum AdminReportDeliveryStatus {
+  SENDING
+  SENT
+  FAILED
+  ACCESS_REVOKED
+}
+
+model AdminReportSchedule {
+  userId       String
+  user         User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reportId     String
+  format       AdminReportScheduleFormat
+  enabled      Boolean                   @default(true)
+  nextRunAt    DateTime
+  lastRunAt    DateTime?
+  lastStatus   AdminReportDeliveryStatus?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+
+  @@id([userId, reportId])
+  @@index([enabled, nextRunAt])
 }
