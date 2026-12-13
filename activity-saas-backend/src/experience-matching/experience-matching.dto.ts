@@ -55,6 +55,7 @@ export class UpdateExperienceSelectionRulesDto {
   @IsOptional() @IsInt() @Min(0) @Max(100) reliabilityWeight?: number;
   @IsOptional() @IsInt() @Min(0) @Max(100) inventoryWeight?: number;
   @IsOptional() @IsInt() @Min(0) @Max(100) contractWeight?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(100) commissionRankWeightPercent?: number;
   @IsOptional() @IsBoolean() autoFailover?: boolean;
   @IsOptional() @IsIn(['LOWER_OF_50_OR_5_PERCENT', '100', 'NEVER']) absorbPriceGap?: string;
   @IsOptional() @IsInt() @IsIn([10, 15, 30]) lockMinutes?: number;

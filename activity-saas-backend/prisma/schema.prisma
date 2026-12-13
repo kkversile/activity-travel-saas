@@ -1498,6 +1498,7 @@ model ExperienceSelectionRuleSet {
   reliabilityWeight    Int       @default(20)
   inventoryWeight      Int       @default(10)
   contractWeight       Int       @default(10)
+  commissionRankWeightPercent Int?
   autoFailover         Boolean   @default(true)
   absorbPriceGap       String    @default("LOWER_OF_50_OR_5_PERCENT")
   lockMinutes          Int       @default(15)

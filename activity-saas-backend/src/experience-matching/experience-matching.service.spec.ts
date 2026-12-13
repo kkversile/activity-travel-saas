@@ -26,6 +26,7 @@ function make() {
   const prisma: any = {
     experienceSelectionRuleSet: {
       upsert: jest.fn().mockResolvedValue(current),
+      findUnique: jest.fn().mockResolvedValue(current),
       update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ ...current, ...data })),
     },
     $transaction: jest.fn((callback: any) => callback(tx)),
@@ -83,6 +84,44 @@ describe('ExperienceMatchingService selection-rule governance', () => {
     f.setPendingForApproval();
     const result = await f.service.approveSelectionRules(superAdmin, 'VOYA_AGENT');
     expect(result.status).toBe('LIVE');
+  });
+
+  it('reads an inherited channel rule without provisioning or publishing an override', async () => {
+    const f = make();
+    const global = { ...await f.prisma.experienceSelectionRuleSet.findUnique(), scope: 'GLOBAL', id: 'global-1',
+      priceWeight: 35, contractWeight: 15, commissionRankWeightPercent: 20 };
+    f.prisma.experienceSelectionRuleSet.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(global);
+    await expect(f.service.selectionRules('VOYA_WEB')).resolves.toMatchObject({
+      scope: 'VOYA_WEB', liveScope: 'GLOBAL', status: 'INHERITED', priceWeight: 35, contractWeight: 15,
+    });
+    expect(f.prisma.experienceSelectionRuleSet.upsert).not.toHaveBeenCalled();
+    expect(f.prisma.publicIdentifier.upsert).not.toHaveBeenCalled();
+  });
+
+  it('creates the first channel proposal as a draft and carries forward its live Global baseline', async () => {
+    const f = make();
+    const current = { ...await f.prisma.experienceSelectionRuleSet.findUnique(), status: 'DRAFT' };
+    const global = { ...current, scope: 'GLOBAL', id: 'global-1', status: 'LIVE', priceWeight: 35, contractWeight: 15 };
+    f.tx.experienceSelectionRuleSet.findUnique.mockResolvedValueOnce(current).mockResolvedValueOnce(global);
+    f.tx.experienceSelectionRuleSet.update.mockImplementationOnce(({ data }: any) => ({ ...current, ...data }));
+    f.prisma.experienceSelectionRuleSet.findUnique.mockResolvedValueOnce(global);
+    const result = await f.service.updateSelectionRules(admin, { scope: 'VOYA_AGENT', submitForApproval: true });
+    expect(f.tx.experienceSelectionRuleSet.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ status: 'DRAFT' }) }));
+    expect(result).toMatchObject({ status: 'PENDING_APPROVAL', liveScope: 'GLOBAL', priceWeight: 35,
+      pendingConfiguration: { priceWeight: 35, contractWeight: 15 } });
+  });
+
+  it('requires Global approval for search ranking changes and supports a zero weight', async () => {
+    const f = make();
+    await expect(f.service.updateSelectionRules(superAdmin, { scope: 'GLOBAL', commissionRankWeightPercent: 20 }))
+      .rejects.toThrow('independent approval');
+    await expect(f.service.updateSelectionRules(superAdmin, { scope: 'VOYA_WEB', commissionRankWeightPercent: 20, submitForApproval: true }))
+      .rejects.toThrow('Global proposal');
+    const global = { ...await f.prisma.experienceSelectionRuleSet.findUnique(), scope: 'GLOBAL', commissionRankWeightPercent: 25 };
+    f.tx.experienceSelectionRuleSet.findUnique.mockResolvedValueOnce(global);
+    f.tx.experienceSelectionRuleSet.update.mockImplementationOnce(({ data }: any) => ({ ...global, ...data }));
+    const result = await f.service.updateSelectionRules(admin, { scope: 'GLOBAL', commissionRankWeightPercent: 0, submitForApproval: true });
+    expect(result).toMatchObject({ commissionRankWeightEffectivePercent: 25, pendingConfiguration: { commissionRankWeightPercent: 0 } });
   });
 });
 

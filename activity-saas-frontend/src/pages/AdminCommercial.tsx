@@ -26,10 +26,17 @@ type RuleKind = keyof typeof ruleKindLabels;
 type RuleScope = keyof typeof ruleScopeLabels;
 const boostDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
 
-export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, onManageAgentGroups, currentUserId = "" }: { canApprove?: boolean; canManageGuardrails?: boolean; onManageAgentGroups?: () => void; currentUserId?: string }) {
+export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, onManageAgentGroups, onOpenSelectionWeights, currentUserId = "" }: {
+  canApprove?: boolean;
+  canManageGuardrails?: boolean;
+  onManageAgentGroups?: () => void;
+  onOpenSelectionWeights?: () => void;
+  currentUserId?: string;
+}) {
   const [rules, setRules] = useState<PricingRule[]>([]);
   const [revision, setRevision] = useState(0);
   const [boosts, setBoosts] = useState<Boost[]>([]);
+  const [rankWeight, setRankWeight] = useState<number | null>();
   const [selectedBoost, setSelectedBoost] = useState<Boost>();
   const [boostEstimates, setBoostEstimates] = useState<Record<string, SavedBoostEstimate>>({});
   const [groups, setGroups] = useState<AgentGroup[]>([]);
@@ -99,6 +106,14 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   useEffect(() => {
     void load();
   }, []);
+  useEffect(() => {
+    if (!onOpenSelectionWeights) return;
+    let active = true;
+    api.request<{ commissionRankWeightEffectivePercent: number }>('/admin/experience-matching/selection-rules?scope=GLOBAL')
+      .then(result => { if (active) setRankWeight(result.commissionRankWeightEffectivePercent ?? null); })
+      .catch(() => { if (active) setRankWeight(null); });
+    return () => { active = false; };
+  }, [Boolean(onOpenSelectionWeights)]);
   function config() {
     if (kind === "VOYA_REVENUE")
       return {
@@ -349,6 +364,12 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
             </tr>;
           }) : <tr><td colSpan={7} className="empty">No current or scheduled vendor commission boosts.</td></tr>}</tbody>
         </table></div>
+        {onOpenSelectionWeights && <div className="commission-ranking-footer">
+          <span>{rankWeight == null
+            ? rankWeight === null ? 'Commission ranking weight unavailable' : 'Loading commission ranking weight…'
+            : `Ranking weight for commission boosts in travel-agent search · ${rankWeight.toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`}</span>
+          <button type="button" className="btn small" onClick={onOpenSelectionWeights}>Open selection weights</button>
+        </div>}
       </Panel>
       <dialog className="admin-pricing-dialog" ref={boostDialog} aria-label="Estimate extra revenue" onClose={() => setSelectedBoost(undefined)}>
         <Panel title="Estimate extra revenue" action={<button type="button" className="btn small" onClick={() => boostDialog.current?.close()}>Close</button>}>

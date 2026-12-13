@@ -10,6 +10,7 @@ import {
 import { createHash, randomUUID } from "crypto";
 import {
   ExperienceDisplayMode,
+  ExperienceSelectionRuleSet,
   OfferSelectionPolicy,
   Prisma,
   ProductMatchSuggestionStatus,
@@ -27,6 +28,7 @@ import { CommercialService } from "../commercial/commercial.service";
 import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT, platformNetMarginAmount, platformNetMarginPercent } from "../commercial/commercial-margin";
 import { ChannelEligibilityService } from "../distribution/channel-eligibility.service";
 import { scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
+import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
 import {
   CreateExperienceMasterDto,
   DecideExperienceSuggestionDto,
@@ -51,6 +53,21 @@ const productInclude = {
     },
   },
 } as const;
+
+const defaultSelectionConfiguration = {
+  objective: 'MARGIN', priceWeight: 40, ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 10,
+  autoFailover: true, absorbPriceGap: 'LOWER_OF_50_OR_5_PERCENT', lockMinutes: 15, allocation: 'WINNER_TAKES_ALL',
+  commissionRankWeightPercent: null,
+};
+
+function selectionConfiguration(source: typeof defaultSelectionConfiguration | ExperienceSelectionRuleSet) {
+  return {
+    objective: source.objective, priceWeight: source.priceWeight, ratingWeight: source.ratingWeight,
+    reliabilityWeight: source.reliabilityWeight, inventoryWeight: source.inventoryWeight, contractWeight: source.contractWeight,
+    autoFailover: source.autoFailover, absorbPriceGap: source.absorbPriceGap, lockMinutes: source.lockMinutes, allocation: source.allocation,
+    commissionRankWeightPercent: source.commissionRankWeightPercent ?? null,
+  };
+}
 
 function normalize(value: unknown) {
   return String(value ?? "")
@@ -123,17 +140,26 @@ export class ExperienceMatchingService {
     return this.prisma.experienceMasterOption.findUnique({ where: { id: optionId }, select: { id: true, experienceMasterId: true } });
   }
 
-  private selectionRulesView(row: any) {
+  private async selectionRulesView(scope: string, row: ExperienceSelectionRuleSet | null) {
+    const live = row?.status === 'LIVE' ? row : scope !== 'GLOBAL'
+      ? await this.prisma.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
+      : null;
+    const configuration = selectionConfiguration(live ?? defaultSelectionConfiguration);
     return {
       ...row,
-      liveStatus: row.status,
-      status: row.pendingConfiguration ? "PENDING_APPROVAL" : row.status,
+      ...configuration,
+      scope,
+      liveScope: live?.scope ?? null,
+      liveStatus: live?.status ?? 'UNCONFIGURED',
+      status: row?.pendingConfiguration ? 'PENDING_APPROVAL' : live?.scope === scope ? 'LIVE' : live ? 'INHERITED' : 'UNCONFIGURED',
+      commissionRankWeightEffectivePercent: configuration.commissionRankWeightPercent ?? defaultCommissionRankWeightPercent(),
+      publicCode: row ? await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id) : null,
       weights: {
-        price: row.priceWeight,
-        rating: row.ratingWeight,
-        reliability: row.reliabilityWeight,
-        inventory: row.inventoryWeight,
-        contract: row.contractWeight,
+        price: configuration.priceWeight,
+        rating: configuration.ratingWeight,
+        reliability: configuration.reliabilityWeight,
+        inventory: configuration.inventoryWeight,
+        contract: configuration.contractWeight,
       },
     };
   }
@@ -148,17 +174,10 @@ export class ExperienceMatchingService {
       )
     )
       throw new ConflictException("Unsupported selection rule scope");
-    const row = await this.prisma.experienceSelectionRuleSet.upsert({
+    const row = await this.prisma.experienceSelectionRuleSet.findUnique({
       where: { scope: normalizedScope },
-      update: {},
-      create: { scope: normalizedScope },
     });
-    let publicCode = await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id);
-    if (!publicCode) {
-      await ensurePublicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id, await allocatePublicCode(this.prisma, PublicEntity.SELECTION_RULE_SET, "SRS-", 2));
-      publicCode = await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id);
-    }
-    return { ...this.selectionRulesView(row), publicCode };
+    return this.selectionRulesView(normalizedScope, row);
   }
 
   async updateSelectionRules(
@@ -173,11 +192,13 @@ export class ExperienceMatchingService {
     const scope = String(dto.scope || "GLOBAL").trim().toUpperCase();
     if (!["GLOBAL", "VOYA_WEB", "VOYA_AGENT", "VOYA_API"].includes(scope))
       throw new ConflictException("Unsupported selection rule scope");
+    if (dto.commissionRankWeightPercent != null && (scope !== 'GLOBAL' || !dto.submitForApproval))
+      throw new ConflictException('The commission ranking weight requires a Global proposal and independent approval');
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.experienceSelectionRuleSet.upsert({
         where: { scope },
         update: {},
-        create: { scope, createdById: actor.sub },
+        create: { scope, createdById: actor.sub, status: 'DRAFT' },
       });
       await tx.$queryRaw`SELECT "id" FROM "ExperienceSelectionRuleSet" WHERE "scope" = ${scope} FOR UPDATE`;
       const current = await tx.experienceSelectionRuleSet.findUnique({ where: { scope } });
@@ -185,17 +206,22 @@ export class ExperienceMatchingService {
       if (current.pendingConfiguration) {
         throw new ConflictException("A selection-rule change is already awaiting approval");
       }
+      const inherited = scope !== 'GLOBAL' && current.status !== 'LIVE'
+        ? await tx.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
+        : null;
+      const baseline = inherited ?? current;
       const next = {
-        objective: dto.objective ?? current.objective,
-        priceWeight: dto.priceWeight ?? current.priceWeight,
-        ratingWeight: dto.ratingWeight ?? current.ratingWeight,
-        reliabilityWeight: dto.reliabilityWeight ?? current.reliabilityWeight,
-        inventoryWeight: dto.inventoryWeight ?? current.inventoryWeight,
-        contractWeight: dto.contractWeight ?? current.contractWeight,
-        autoFailover: dto.autoFailover ?? current.autoFailover,
-        absorbPriceGap: dto.absorbPriceGap ?? current.absorbPriceGap,
-        lockMinutes: dto.lockMinutes ?? current.lockMinutes,
-        allocation: dto.allocation ?? current.allocation,
+        objective: dto.objective ?? baseline.objective,
+        priceWeight: dto.priceWeight ?? baseline.priceWeight,
+        ratingWeight: dto.ratingWeight ?? baseline.ratingWeight,
+        reliabilityWeight: dto.reliabilityWeight ?? baseline.reliabilityWeight,
+        inventoryWeight: dto.inventoryWeight ?? baseline.inventoryWeight,
+        contractWeight: dto.contractWeight ?? baseline.contractWeight,
+        autoFailover: dto.autoFailover ?? baseline.autoFailover,
+        absorbPriceGap: dto.absorbPriceGap ?? baseline.absorbPriceGap,
+        lockMinutes: dto.lockMinutes ?? baseline.lockMinutes,
+        allocation: dto.allocation ?? baseline.allocation,
+        ...(scope === 'GLOBAL' && { commissionRankWeightPercent: dto.commissionRankWeightPercent ?? current.commissionRankWeightPercent ?? null }),
       };
       const weightTotal = next.priceWeight + next.ratingWeight + next.reliabilityWeight + next.inventoryWeight + next.contractWeight;
       if (weightTotal !== 100)
@@ -207,7 +233,7 @@ export class ExperienceMatchingService {
           })
         : await tx.experienceSelectionRuleSet.update({
             where: { id: current.id },
-            data: { ...next, status: current.status, updatedById: actor.sub },
+            data: { ...next, status: 'LIVE', updatedById: actor.sub },
           });
       if (!(await publicIdentifier(tx, PublicEntity.SELECTION_RULE_SET, updated.id))) {
         await ensurePublicIdentifier(tx, PublicEntity.SELECTION_RULE_SET, updated.id, await allocatePublicCode(tx, PublicEntity.SELECTION_RULE_SET, "SRS-", 2));
@@ -217,21 +243,21 @@ export class ExperienceMatchingService {
         action: dto.submitForApproval ? "EXPERIENCE_SELECTION_RULES_SUBMITTED" : "EXPERIENCE_SELECTION_RULES_UPDATED",
         entityType: "ExperienceSelectionRuleSet",
         entityId: updated.id,
-        beforeState: dto.submitForApproval ? { activeConfiguration: current } : undefined,
+        beforeState: dto.submitForApproval ? { activeConfiguration: selectionConfiguration(baseline) } : undefined,
         afterState: dto.submitForApproval
           ? { pendingConfiguration: next, submittedById: actor.sub, weightsTotal: weightTotal }
           : { ...next, weightsTotal: weightTotal },
       });
       return updated;
     });
-    return { ...this.selectionRulesView(result), publicCode: await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, result.id) };
+    return this.selectionRulesView(scope, result);
   }
 
   async approveSelectionRules(actor: AuthUser, scope = "GLOBAL") {
     if (actor.role !== UserRole.SUPER_ADMIN && actor.role !== UserRole.ADMIN)
       throw new ConflictException("Only an Admin can approve selection rules");
     const normalizedScope = String(scope || "GLOBAL").trim().toUpperCase();
-    const approval = await this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "ExperienceSelectionRuleSet" WHERE "scope" = ${normalizedScope} FOR UPDATE`;
       const current = await tx.experienceSelectionRuleSet.findUnique({ where: { scope: normalizedScope } });
       if (!current) throw new NotFoundException("Selection rule set not found");
@@ -240,18 +266,10 @@ export class ExperienceMatchingService {
       if (current.pendingUpdatedById === actor.sub)
         throw new ConflictException("A different Admin must approve this selection-rule change");
       const configuration = current.pendingConfiguration as Record<string, unknown>;
-      const liveConfiguration = {
-        objective: current.objective,
-        priceWeight: current.priceWeight,
-        ratingWeight: current.ratingWeight,
-        reliabilityWeight: current.reliabilityWeight,
-        inventoryWeight: current.inventoryWeight,
-        contractWeight: current.contractWeight,
-        autoFailover: current.autoFailover,
-        absorbPriceGap: current.absorbPriceGap,
-        lockMinutes: current.lockMinutes,
-        allocation: current.allocation,
-      };
+      const inherited = normalizedScope !== 'GLOBAL' && current.status !== 'LIVE'
+        ? await tx.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
+        : null;
+      const liveConfiguration = selectionConfiguration(inherited ?? current);
       const updated = await tx.experienceSelectionRuleSet.update({
         where: { id: current.id },
         data: {
@@ -263,25 +281,17 @@ export class ExperienceMatchingService {
           pendingUpdatedAt: null,
         },
       });
-      return { updated, configuration, liveConfiguration };
+      await this.audit.write(tx, {
+        actor,
+        action: "EXPERIENCE_SELECTION_RULES_APPROVED",
+        entityType: "ExperienceSelectionRuleSet",
+        entityId: updated.id,
+        beforeState: { scope: updated.scope, liveConfiguration, pendingConfiguration: configuration },
+        afterState: { scope: updated.scope, status: updated.status, liveConfiguration: configuration },
+      });
+      return updated;
     });
-    const { updated, configuration, liveConfiguration } = approval;
-    await this.audit.write(this.prisma, {
-      actor,
-      action: "EXPERIENCE_SELECTION_RULES_APPROVED",
-      entityType: "ExperienceSelectionRuleSet",
-      entityId: updated.id,
-      beforeState: { scope: updated.scope, liveConfiguration, pendingConfiguration: configuration },
-      afterState: { scope: updated.scope, status: updated.status, liveConfiguration: configuration },
-    });
-    return {
-      ...this.selectionRulesView(updated),
-      publicCode: await publicIdentifier(
-        this.prisma,
-        PublicEntity.SELECTION_RULE_SET,
-        updated.id,
-      ),
-    };
+    return this.selectionRulesView(normalizedScope, updated);
   }
 
   async preview(id: string, query: ExperiencePreviewQueryDto) {
