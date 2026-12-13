@@ -1,4 +1,5 @@
 import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './AdminPayoutReview';
+import AdminPayoutWeekReview, { type PayoutWeekMode, type PayoutWeekRow, type PayoutWeekSelection } from './AdminPayoutWeekReview';
 import FinanceTaxReports, { downloadFinanceCsv } from '../components/FinanceTaxReports';
 import AdminBankReviews from '../components/AdminBankReviews';
 import AdminStatementReconciliation from './AdminStatementReconciliation';
@@ -18,7 +19,15 @@ type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationSt
 type Hold = { id: string; scope: string; vendorTenantId: string; bookingId?: string | null; financialEventId?: string | null; reason: string; status?: string };
 type Event = { id: string; vendorTenantId: string; bookingId?: string | null; type: string; currency: string; amount?: string | null; vendorAmount?: string | null; reason?: string | null; reference?: string | null };
 type Liability = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendorSettlementResolved?: boolean; vendor?: { id: string; name: string }; bookingAmount: string; currency: string; financialState: string; refundEntitlement: string; vendorPayable?: string | number; finalVendorPayable?: string | number };
-export type Payout = { beneficiarySnapshot?: Beneficiary | null; failureReason?: string | null; attempts?: PayoutAttempt[]; id: string; publicCode?: string | null; tenantId: string; amount: string; heldAmount?: string | number; currency: string; status: string; publicBatchCode?: string | null; settlementBatch?: { batchCode: string } | null; canApproveRelease?: boolean; canManagePayouts?: boolean; releaseApproval?: { id: string; status: string; externalReference?: string | null; authorization?: object | null; handoffAt?: string | null; requestedAmount?: string | number; note?: string | null; requestedById: string; requestedBy?: { fullName: string; email: string }; reviewedBy?: { fullName: string; email: string }; reviewReason?: string | null } | null };
+export type Payout = {
+  beneficiarySnapshot?: Beneficiary | null; failureReason?: string | null; attempts?: PayoutAttempt[];
+  id: string; publicCode?: string | null; tenantId: string; amount: string; heldAmount?: string | number;
+  currency: string; status: string; publicBatchCode?: string | null; settlementBatch?: { batchCode: string } | null;
+  canApproveRelease?: boolean; canManagePayouts?: boolean; bankVerifiedForRelease?: boolean; authorizationCurrent?: boolean | null;
+  releaseApproval?: { id: string; status: string; externalReference?: string | null; authorization?: object | null;
+    handoffAt?: string | null; requestedAmount?: string | number; note?: string | null; requestedById: string;
+    requestedBy?: { fullName: string; email: string }; reviewedBy?: { fullName: string; email: string }; reviewReason?: string | null } | null;
+};
 type Tab = 'batch' | 'wallets' | 'refunds' | 'invoices' | 'banks' | 'reconciliation' | 'batches' | 'payouts' | 'holds' | 'adjustments' | 'policies' | 'configuration';
 type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfile?: { legalBusinessName?: string; verificationStatus: string } | null; agentCommercialProfile?: { walletBalance?: string | number; creditOutstanding?: string | number; creditLimit?: string | number } | null };
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
@@ -26,10 +35,11 @@ type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType:
 type PrototypeRefund = { id: string; publicCode?: string | null; amount: string | number; currency: string; status: string; externalReference?: string | null; failureReason?: string | null; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
 type WalletCreditApproval = { id: string; publicCode?: string | null; title: string; ownerName?: string; amount: number; currency: string; paymentMethod?: string; reference?: string | null; requestReason?: string; requesterName?: string; canDecide?: boolean; updatedAt: string };
 type PayoutAction = 'failure' | 'reconcile' | null;
+type BankHandoffRow = { payout: string; vendor: string; currency: string; amount: string; bank: string; maskedAccount: string; authorization: string };
 
 const tabs: Array<[Tab, string]> = [['batches', 'Batches'], ['payouts', 'Payouts'], ['banks', 'Bank verification'], ['adjustments', 'Adjustments'], ['policies', 'Policies'], ['configuration', 'Finance Configuration']];
 const post = <T,>(path: string, body: unknown) => api.request<T>(path, { method: 'POST', body: JSON.stringify(body) });
-const reasonCopy: Record<string, string> = { COMMISSION_INVOICE_HAS_NO_BOOKING_LINES: 'This settlement contains adjustments only. No commission invoice applies; use the Vendor settlement statement.', COMMISSION_INVOICE_REQUIRES_RECORDED_COMMISSION_AND_GST: 'The booking lines are missing recorded commission or GST amounts. Review the source evidence before creating an invoice.', COMMISSION_INVOICE_AMOUNT_MUST_BE_POSITIVE: 'No positive booking commission was recorded for this batch. No commission invoice is due.', COMMISSION_INVOICE_REQUIRES_RECONCILED_BATCH: 'Reconcile the settlement batch before creating a commission invoice.', PAYOUT_AMOUNT_FULLY_HELD: 'This payout is fully held. Release the hold before requesting approval.', PAYOUT_RELEASE_AMOUNT_CHANGED: 'The payable amount changed. Reject the request and submit the current amount.', PAYOUT_AUTHORIZATION_CHANGED: 'The payout or bank details changed. Withdraw the approval before preparing a new handoff.', PAYOUT_HANDOFF_APPROVAL_REQUIRED: 'A second staff member must approve this payout first.', PAYOUT_HANDOFF_REQUIRED: 'Prepare the approved bank handoff before recording the bank reference.', PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS: 'Select Voya collects in Finance Configuration before authorizing payouts.', SETTLEMENT_VENDOR_HOLD: 'Vendor settlement is on hold', SETTLEMENT_BOOKING_HOLD: 'Booking settlement is on hold', SETTLEMENT_EVENT_HOLD: 'Financial event is on hold', CANCELLATION_VENDOR_LIABILITY_UNRESOLVED: 'Cancellation vendor liability needs Finance resolution', REFUND_PENDING: 'Customer refund is pending', REFUND_FAILED: 'Customer refund failed and needs review', SETTLEMENT_DELAY_NOT_REACHED: 'Settlement delay period has not elapsed', SETTLEMENT_POLICY_REVIEW_REQUIRED: 'Settlement policy requires review', SETTLEMENT_POLICY_INACTIVE: 'Settlement policy is inactive', SETTLEMENT_POLICY_MISSING: 'Settlement policy is missing', ECONOMICS_SNAPSHOT_MISSING: 'Immutable booking economics are missing', SERVICE_NOT_COMPLETED: 'Service is not completed', SERVICE_NOT_REDEEMED: 'Service is not redeemed', BOOKING_NOT_CONFIRMED: 'Booking is not confirmed' };
+const reasonCopy: Record<string, string> = { COMMISSION_INVOICE_HAS_NO_BOOKING_LINES: 'This settlement contains adjustments only. No commission invoice applies; use the Vendor settlement statement.', COMMISSION_INVOICE_REQUIRES_RECORDED_COMMISSION_AND_GST: 'The booking lines are missing recorded commission or GST amounts. Review the source evidence before creating an invoice.', COMMISSION_INVOICE_AMOUNT_MUST_BE_POSITIVE: 'No positive booking commission was recorded for this batch. No commission invoice is due.', COMMISSION_INVOICE_REQUIRES_RECONCILED_BATCH: 'Reconcile the settlement batch before creating a commission invoice.', PAYOUT_AMOUNT_FULLY_HELD: 'This payout is fully held. Release the hold before requesting approval.', PAYOUT_RELEASE_AMOUNT_CHANGED: 'The payable amount changed. Reject the request and submit the current amount.', PAYOUT_AUTHORIZATION_CHANGED: 'The payout or bank details changed. Withdraw the approval before preparing a new handoff.', PAYOUT_HANDOFF_APPROVAL_REQUIRED: 'A second staff member must approve this payout first.', PAYOUT_HANDOFF_REQUIRED: 'Prepare the approved bank handoff before recording the bank reference.', PAYOUT_WEEK_SELECTION_CHANGED: 'The selected payouts changed. Reopen the week and review the current rows.', PAYOUT_LEGACY_EVIDENCE_REQUIRES_INDIVIDUAL_REVIEW: 'Open existing bank evidence individually.', PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS: 'Select Voya collects in Finance Configuration before authorizing payouts.', SETTLEMENT_VENDOR_HOLD: 'Vendor settlement is on hold', SETTLEMENT_BOOKING_HOLD: 'Booking settlement is on hold', SETTLEMENT_EVENT_HOLD: 'Financial event is on hold', CANCELLATION_VENDOR_LIABILITY_UNRESOLVED: 'Cancellation vendor liability needs Finance resolution', REFUND_PENDING: 'Customer refund is pending', REFUND_FAILED: 'Customer refund failed and needs review', SETTLEMENT_DELAY_NOT_REACHED: 'Settlement delay period has not elapsed', SETTLEMENT_POLICY_REVIEW_REQUIRED: 'Settlement policy requires review', SETTLEMENT_POLICY_INACTIVE: 'Settlement policy is inactive', SETTLEMENT_POLICY_MISSING: 'Settlement policy is missing', ECONOMICS_SNAPSHOT_MISSING: 'Immutable booking economics are missing', SERVICE_NOT_COMPLETED: 'Service is not completed', SERVICE_NOT_REDEEMED: 'Service is not redeemed', BOOKING_NOT_CONFIRMED: 'Booking is not confirmed' };
 const humanReason = (code: string) => reasonCopy[code] || code.replaceAll('_', ' ').toLowerCase();
 const collectionCopy: Record<string, string> = { UNCONFIGURED: 'Reconciliation works; payout release is blocked.', VOYA_COLLECTS: 'Voya authorizes payouts before bank handoff and records the bank reference afterward.', AGENT_COLLECTS: 'The agent collects; no Voya payout assumption is made.', VENDOR_COLLECTS: 'The vendor collects; no Voya payout assumption is made.', EXTERNAL: 'External collection arrangement; payout behavior remains blocked until explicitly defined.' };
 const cycleLabels: Record<string, string> = { MANUAL: 'Manual', DAILY: 'Daily', WEEKLY: 'Weekly', POST_SERVICE: 'Post service' };
@@ -62,6 +72,34 @@ function previewBankFile(rows: Batch[], vendors: Map<string, Vendor>) {
       bank?.bankName || vendor?.vendorProfile?.payoutBankName || '', bank?.accountNumberMasked || vendor?.vendorProfile?.payoutAccountMasked || ''];
   });
   downloadFinanceCsv('voya-bank-file-preview.csv', [header, ...values]);
+}
+
+function downloadApprovedHandoff(filename: string, rows: BankHandoffRow[]) {
+  const header = ['Payout', 'Vendor', 'Currency', 'Authorized amount', 'Bank', 'Masked account', 'Approval reference'];
+  downloadFinanceCsv(filename, [header, ...rows.map(row =>
+    [row.payout, row.vendor, row.currency, row.amount, row.bank, row.maskedAccount, row.authorization])]);
+}
+
+function weeklyReviewRow(batch: Batch, payout: Payout | undefined, vendor: Vendor | undefined, mode: PayoutWeekMode): PayoutWeekRow {
+  const approval = payout?.releaseApproval;
+  const bank = payout?.beneficiarySnapshot ?? batch.payout?.beneficiarySnapshot;
+  const amount = approval?.requestedAmount ?? payout?.amount ?? batch.netPayable;
+  const held = payout?.heldAmount ?? batch.heldAmount ?? 0;
+  let exclusion: string | undefined;
+  if (!payout || batch.status === 'PAYOUT_BLOCKED') exclusion = 'Payout blocked pending bank verification or settlement review';
+  else if (payout.status !== 'READY_TO_RELEASE') exclusion = humanReason(payout.status);
+  else if (Number(payout.amount) <= 0) exclusion = 'Fully held';
+  else if (!bank?.accountNumberMasked || payout.bankVerifiedForRelease === false) exclusion = 'Verified bank account unavailable';
+  else if (payout.authorizationCurrent === false) exclusion = 'Payout details changed. Review this payout again.';
+  else if (mode === 'approve') {
+    if (approval?.status !== 'PENDING') exclusion = 'No pending approval';
+    else if (!approval.authorization) exclusion = 'Existing bank evidence requires individual review';
+    else if (!payout.canApproveRelease) exclusion = 'A different Finance user must approve';
+  } else if (approval?.status !== 'APPROVED' || !approval.authorization) exclusion = 'Second approval pending';
+  else if (approval.handoffAt || approval.externalReference) exclusion = 'Handoff already prepared';
+  return { id: batch.id, approvalId: approval?.id, reference: payout?.publicCode || batch.publicCode || batch.batchCode,
+    vendor: vendor?.name || 'Vendor unavailable', bank: [bank?.bankName, bank?.accountNumberMasked].filter(Boolean).join(' '),
+    amount, held, currency: batch.currency, maker: approval?.requestedBy?.fullName, exclusion };
 }
 
 export function sumLineComponent(lines: any[], key: string): number | null {
@@ -137,6 +175,8 @@ function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: { liabil
 
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
   const [payoutId, setPayoutId] = useState(() => new URLSearchParams(window.location.search).get('payoutId'));
+  const [weekReview, setWeekReview] = useState<{ mode: PayoutWeekMode; week: string }>();
+  const [weekNotice, setWeekNotice] = useState('');
   const [tab, setTab] = useState<Tab>(() => {
     const section = new URLSearchParams(window.location.search).get('tab');
     return section === 'wallets' || section === 'reconciliation' || section === 'payouts' ? section : 'batch';
@@ -217,12 +257,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     const payoutPath = '/admin/payouts/' + payout.id;
     await run(async () => {
       if (action === 'handoff') {
-        const handoff = await post<{ payout: string; vendor: string; currency: string; amount: string; bank: string;
-          maskedAccount: string; authorization: string }>(payoutPath + '/prepare-bank-handoff', {});
-        downloadFinanceCsv('voya-approved-bank-handoff.csv', [
-          ['Payout', 'Vendor', 'Currency', 'Authorized amount', 'Bank', 'Masked account', 'Approval reference'],
-          [handoff.payout, handoff.vendor, handoff.currency, handoff.amount, handoff.bank, handoff.maskedAccount, handoff.authorization],
-        ]);
+        const handoff = await post<BankHandoffRow>(payoutPath + '/prepare-bank-handoff', {});
+        downloadApprovedHandoff('voya-approved-bank-handoff.csv', [handoff]);
         return;
       }
       await post(action === 'approve' || action === 'reject' ? requestPath + '/' + action : payoutPath + '/' + action, body);
@@ -241,13 +277,42 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const weeks = [...new Set(rows.map(payoutWeek).filter(Boolean))].sort().reverse();
   const listed = week ? rows.filter(row => payoutWeek(row) === week) : rows;
   const listedPayouts = new Set(listed.map(row => row.payout?.id));
+  const payoutsById = new Map(payouts.map(payout => [payout.id, payout]));
+  const weekRows = (batches: Batch[], mode: PayoutWeekMode) => batches.map(batch =>
+    weeklyReviewRow(batch, payoutsById.get(batch.payout?.id ?? ''), vendorDirectory.get(batch.vendorTenantId), mode));
+  const approvalRows = weekRows(listed, 'approve').filter(row => !row.exclusion);
+  const handoffRows = weekRows(listed, 'handoff').filter(row => !row.exclusion);
+  function openWeekReview(mode: PayoutWeekMode) {
+    const firstWeek = week || weeks.find(value => weekRows(listed.filter(batch => payoutWeek(batch) === value), mode)
+      .some(row => !row.exclusion));
+    if (!firstWeek) return;
+    setError('');
+    setWeekNotice('');
+    setWeekReview({ mode, week: firstWeek });
+  }
+  function submitWeekReview(selection: PayoutWeekSelection) {
+    const mode = weekReview?.mode;
+    if (!mode || busy) return;
+    void run(async () => {
+      if (mode === 'approve') {
+        const result = await post<{ approved: number }>('/admin/payout-weeks/approve', selection);
+        setWeekNotice(`${result.approved} ${result.approved === 1 ? 'payout authorized' : 'payouts authorized'} for bank handoff.`);
+      } else {
+        const result = await post<{ weekStart: string; rows: BankHandoffRow[] }>('/admin/payout-weeks/prepare-bank-handoff', selection);
+        downloadApprovedHandoff(`voya-approved-bank-handoff-${result.weekStart}.csv`, result.rows);
+        setWeekNotice(`Approved handoff prepared for ${result.rows.length} ${result.rows.length === 1 ? 'payout' : 'payouts'}.`);
+      }
+      setWeekReview(undefined);
+    });
+  }
   const ready = listed.filter(batch => batch.status === 'READY_FOR_PAYOUT' && batch.payout?.status === 'READY_TO_RELEASE' &&
     Number(batch.netPayable) > 0 && hasBankEvidence(batch, vendorDirectory.get(batch.vendorTenantId)));
   const openBatches = listed.filter(batch => ['READY_FOR_PAYOUT', 'PAYOUT_BLOCKED'].includes(batch.status));
   const refundsPending = refundRows.filter(row => row.status === 'PENDING');
   const credit = creditAgingTotals(agentBalances);
   const activeAgents = agentBalances.filter(agent => agent.agentProfile?.verificationStatus === 'APPROVED');
-  const reviewable = payouts.filter(payout => (!week || listedPayouts.has(payout.id)) && payout.status === 'READY_TO_RELEASE' && payout.canApproveRelease && payout.releaseApproval?.status === 'PENDING');
+  const reviewable = payouts.filter(payout => (!week || listedPayouts.has(payout.id)) && payout.status === 'READY_TO_RELEASE' &&
+    payout.canApproveRelease && payout.releaseApproval?.status === 'PENDING' && !payout.releaseApproval.authorization);
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
   const payoutRows = reviewOnly ? reviewable : payouts;
   function clearPayoutSelection() {
@@ -261,7 +326,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const invoiceCandidates = rows.filter((row) => row.status === 'RECONCILED' && !row.commissionInvoice && !invoices.some((invoice) => invoice.settlementBatchId === row.id));
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
   return <div className="admin-finance">
-    {error && !activeLiability && !payoutAction && !reasonAction && <ErrorBox error={reasonCopy[error] || error} />}
+    {error && !activeLiability && !payoutAction && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
     {week && tab !== 'batch' && <p className="muted">Payout and hold totals for the week of {week}. <button className="btn small" onClick={() => setWeek('')}>Show all weeks</button></p>}
     <div className="kpi-row four" aria-label="Finance overview">
       <div className="kpi-card"><span>Payout batch due</span><strong>{currencyTotals(ready, row => Number(row.netPayable), baseCurrency)}</strong><small>{new Set(ready.map(row => row.vendorTenantId)).size} vendors ready to pay in listed batches</small></div>
@@ -275,9 +340,20 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       <button key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}{value === 'refunds' ? ' ' : ''}{value === 'refunds' && <span className="admin-tab-count">{refundsPending.length}</span>}</button>)}</div>
     {tab === 'batch' && <><div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
       <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div><ol className="finance-flow" aria-label="Payout workflow"><li>Prepare batch</li><li>Second approval</li><li>Prepare approved bank handoff</li><li>Record bank reference</li></ol><Panel title="Vendor payouts"><div className="table-wrap"><table><thead><tr><th>Payout ID</th><th>Vendor</th><th className="right">Bookings</th><th className="right">Gross</th><th className="right">Commission + GST</th><th className="right">TDS + TCS</th><th className="right">Adjustments</th><th className="right">Held</th><th className="right">Net payout</th><th>Bank</th></tr></thead><tbody>{listed.map((row: any) => { const lines = row.lines || []; const gross = lines.reduce((sum: number, line: any) => sum + Number(line.grossBookingValue || 0), 0); const commissionAndGst = sumCompleteBookingComponents(lines, ['supplierCommission', 'gstOnCommissionAmount']); const tdsAndTcs = sumCompleteBookingComponents(lines, ['tds194OAmount', 'gstTcsAmount']); const adjustments = lines.reduce((sum: number, line: any) => sum + Number(line.adjustmentAmount || 0), 0); const bookings = new Set(lines.map((line: any) => line.bookingId).filter(Boolean)).size; const vendor = vendors.find((item) => item.id === row.vendorTenantId); const bankSnapshot = row.payout?.beneficiarySnapshot; const bankStatus = bankSnapshot?.accountNumberMasked ? 'Snapshot recorded' : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification'; const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ') : row.outletId ? 'Outlet bank details pending' : vendor?.vendorProfile?.payoutBankName || vendor?.vendorProfile?.payoutAccountMasked || 'Bank details pending'; return <tr key={row.id}><td className="mono">{row.payout?.publicCode || row.publicCode || row.payout?.id || 'Payout not created'}<small>{row.status.replaceAll('_', ' ').toLowerCase()}</small></td><td><b>{vendor?.name || row.vendorTenantId}</b><small>{row.outlet?.name || outlets.find((outlet) => outlet.id === row.outletId)?.name || (row.outletId ? 'Outlet settlement' : 'Legacy vendor scope')}</small></td><td className="right">{bookings}</td><td className="right">{money(gross, row.currency)}</td><td className="right" title="Uses recorded supplier commission and GST-on-commission amounts; no rate-based estimate.">{commissionAndGst === null ? '—' : `−${money(commissionAndGst, row.currency)}`}</td><td className="right" title="Uses recorded TDS 194-O and GST TCS amounts; no rate-based estimate.">{tdsAndTcs === null ? '—' : `−${money(tdsAndTcs, row.currency)}`}</td><td className="right">{money(adjustments, row.currency)}</td><td className="right">{money(row.heldAmount || 0, row.currency)}</td><td className="right"><b>{money(row.netPayable, row.currency)}</b></td><td><Badge value={bankStatus} /><small>{bankDetails}</small></td></tr>; })}</tbody></table>{!listed.length && <div className="empty">No vendor payouts prepared.</div>}</div></Panel>
-      <div className="row-actions"><button className="btn primary" disabled={!reviewable.length} onClick={() => { setReviewOnly(true); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]); }}>Review as second approver ({reviewable.length})</button>
+      {weekNotice && <p role="status" className="alert success">{weekNotice}</p>}
+      <div className="row-actions">
+        <button className="btn primary" disabled={!approvalRows.length} onClick={() => openWeekReview('approve')}>Review as second approver ({approvalRows.length})</button>
+        <button className="btn" disabled={!handoffRows.length} onClick={() => openWeekReview('handoff')}>Prepare approved handoff ({handoffRows.length})</button>
+        {reviewable.length > 0 && <button className="btn" onClick={() => {
+          setReviewOnly(true); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]);
+        }}>Review existing bank evidence ({reviewable.length})</button>}
         <button className="btn" disabled={!ready.length} onClick={() => previewBankFile(ready, vendorDirectory)}>Preview bank file</button></div>
-      <p className="muted">The preview uses masked bank details. An approved payout has a separate handoff file.</p></>}
+      <p className="muted">The preview uses masked bank details. Approved payouts can be downloaded together for the selected week.</p></>}
+    {weekReview && <AdminPayoutWeekReview mode={weekReview.mode}
+      weeks={week ? [week] : weeks} initialWeek={weekReview.week}
+      rowsForWeek={value => weekRows(listed.filter(batch => payoutWeek(batch) === value), weekReview.mode)}
+      busy={busy} error={reasonCopy[error] || error}
+      onClose={() => { setWeekReview(undefined); if (error) void load(); }} onSubmit={submitWeekReview} />}
     {tab === 'wallets' && <><Panel title="Agent wallets"><div className="table-wrap"><table><thead><tr><th>Agent</th><th>Wallet</th><th>Credit used / limit</th><th>Overdue</th></tr></thead><tbody>
       {activeAgents.map(agent => { const profile = agent.agentCommercialProfile; const used = Number(profile?.creditOutstanding ?? 0); return <tr key={agent.id}>
         <td>{agent.agentProfile?.legalBusinessName || agent.name}</td><td>{money(profile?.walletBalance ?? 0)}</td>

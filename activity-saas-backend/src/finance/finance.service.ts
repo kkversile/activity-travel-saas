@@ -35,6 +35,7 @@ import {
   CancellationResolutionDto,
   FailPayoutDto,
   FinanceConfigurationDto,
+  PayoutWeekSelectionDto,
   ReconcilePayoutDto,
   ReleasePayoutDto,
   RequestPayoutAuthorizationDto,
@@ -44,6 +45,8 @@ import {
   VendorAdjustmentDto,
   VendorSettlementPolicyDto,
 } from "./finance.dto";
+
+type PayoutRow = Prisma.PayoutGetPayload<object>;
 
 const settlementTypes = [
   FinancialEventType.BOOKING_CONFIRMED,
@@ -1128,42 +1131,60 @@ export class FinanceService {
       select: { payoutId: true },
     });
     if (!request) throw new NotFoundException("Payout release request not found");
-    return this.payoutTransition(user, request.payoutId, async (tx: any, payout: any) => {
-      const current = await tx.payoutReleaseApprovalRequest.findUnique({ where: { id: requestId } });
-      if (!current || current.status !== PayoutReleaseApprovalStatus.PENDING)
-        throw new ConflictException("PAYOUT_RELEASE_REQUEST_NOT_PENDING");
-      if (current.requestedById === user.sub)
-        throw new ConflictException("PAYOUT_RELEASE_MAKER_CANNOT_APPROVE");
-      const amounts = await this.authorizedPayoutAmounts(tx, payout);
-      if (!this.decimal(current.requestedAmount).eq(amounts.amount))
-        throw new ConflictException("PAYOUT_RELEASE_AMOUNT_CHANGED");
-      if (current.authorization) {
-        if (current.authorization.fingerprint !== this.payoutAuthorization(payout, amounts).fingerprint)
-          throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
-        const approved = await tx.payoutReleaseApprovalRequest.update({
-          where: { id: requestId },
-          data: { status: PayoutReleaseApprovalStatus.APPROVED, reviewedById: user.sub, reviewedAt: new Date() },
-        });
-        await this.audit.write(tx, {
-          actor: user, tenantId: payout.tenantId, action: "PAYOUT_HANDOFF_AUTHORIZED",
-          entityType: "PayoutReleaseApprovalRequest", entityId: requestId,
-          metadata: { payoutId: payout.id, requestedById: current.requestedById, amount: amounts.amount.toString() },
-        });
-        return approved;
+    return this.payoutTransition(user, request.payoutId, (tx, payout) =>
+      this.approvePayoutLocked(tx, user, payout, requestId));
+  }
+
+  async approvePayoutWeek(user: AuthUser, selection: PayoutWeekSelectionDto) {
+    return this.withPayoutWeek(selection, async (tx, payouts) => {
+      for (const { payout, approvalId } of payouts) {
+        await this.approvePayoutLocked(tx, user, payout, approvalId, true);
       }
-      if (!current.externalReference) throw new ConflictException("PAYOUT_EXTERNAL_REFERENCE_REQUIRED");
-      const released = await this.finalizePayoutEvidence(tx, user, payout, amounts, current.externalReference, current.note);
-      await tx.payoutReleaseApprovalRequest.update({
+      await this.audit.write(tx, {
+        actor: user, action: "PAYOUT_WEEK_APPROVED", entityType: "PayoutWeek", entityId: selection.weekStart,
+        metadata: { approvalIds: selection.approvalIds, payoutIds: payouts.map(item => item.payout.id) },
+      });
+      return { approved: payouts.length };
+    });
+  }
+
+  private async approvePayoutLocked(tx: Prisma.TransactionClient, user: AuthUser, payout: PayoutRow, requestId: string, weekly = false) {
+    const current = await tx.payoutReleaseApprovalRequest.findUnique({ where: { id: requestId } });
+    if (!current || current.status !== PayoutReleaseApprovalStatus.PENDING)
+      throw new ConflictException("PAYOUT_RELEASE_REQUEST_NOT_PENDING");
+    if (current.requestedById === user.sub)
+      throw new ConflictException("PAYOUT_RELEASE_MAKER_CANNOT_APPROVE");
+    const amounts = await this.authorizedPayoutAmounts(tx, payout);
+    if (!this.decimal(current.requestedAmount).eq(amounts.amount))
+      throw new ConflictException("PAYOUT_RELEASE_AMOUNT_CHANGED");
+    const authorization = current.authorization as { fingerprint: string } | null;
+    if (authorization) {
+      if (authorization.fingerprint !== this.payoutAuthorization(payout, amounts).fingerprint)
+        throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
+      const approved = await tx.payoutReleaseApprovalRequest.update({
         where: { id: requestId },
         data: { status: PayoutReleaseApprovalStatus.APPROVED, reviewedById: user.sub, reviewedAt: new Date() },
       });
       await this.audit.write(tx, {
-        actor: user, tenantId: payout.tenantId, action: "PAYOUT_RELEASE_APPROVED",
+        actor: user, tenantId: payout.tenantId, action: "PAYOUT_HANDOFF_AUTHORIZED",
         entityType: "PayoutReleaseApprovalRequest", entityId: requestId,
-        metadata: { payoutId: payout.id, externalReference: current.externalReference, requestedById: current.requestedById },
+        metadata: { payoutId: payout.id, requestedById: current.requestedById, amount: amounts.amount.toString() },
       });
-      return released;
+      return approved;
+    }
+    if (weekly) throw new ConflictException("PAYOUT_LEGACY_EVIDENCE_REQUIRES_INDIVIDUAL_REVIEW");
+    if (!current.externalReference) throw new ConflictException("PAYOUT_EXTERNAL_REFERENCE_REQUIRED");
+    const released = await this.finalizePayoutEvidence(tx, user, payout, amounts, current.externalReference, current.note);
+    await tx.payoutReleaseApprovalRequest.update({
+      where: { id: requestId },
+      data: { status: PayoutReleaseApprovalStatus.APPROVED, reviewedById: user.sub, reviewedAt: new Date() },
     });
+    await this.audit.write(tx, {
+      actor: user, tenantId: payout.tenantId, action: "PAYOUT_RELEASE_APPROVED",
+      entityType: "PayoutReleaseApprovalRequest", entityId: requestId,
+      metadata: { payoutId: payout.id, externalReference: current.externalReference, requestedById: current.requestedById },
+    });
+    return released;
   }
 
   private async finalizePayoutEvidence(tx: Prisma.TransactionClient, user: AuthUser, payout: Prisma.PayoutGetPayload<object>,
@@ -1219,29 +1240,76 @@ export class FinanceService {
   }
 
   async prepareBankHandoff(user: AuthUser, id: string) {
-    return this.payoutTransition(user, id, async (tx, payout) => {
-      const amounts = await this.authorizedPayoutAmounts(tx, payout);
-      const request = await this.approvedBankHandoff(tx, id);
-      if (request.authorization.fingerprint !== this.payoutAuthorization(payout, amounts).fingerprint)
-        throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
-      const snapshot = payout.beneficiarySnapshot as { bankName?: string; accountNumberMasked?: string };
-      const [payoutCode, vendor] = await Promise.all([
-        publicIdentifier(tx, PublicEntity.PAYOUT, id),
-        tx.tenant.findUniqueOrThrow({ where: { id: payout.tenantId }, select: { name: true } }),
-      ]);
-      if (!request.handoffAt) {
-        await tx.payoutReleaseApprovalRequest.update({ where: { id: request.id }, data: { handoffAt: new Date() } });
-        await this.audit.write(tx, {
-          actor: user, tenantId: payout.tenantId, action: "PAYOUT_BANK_HANDOFF_PREPARED",
-          entityType: "PayoutReleaseApprovalRequest", entityId: request.id,
-          metadata: { payoutId: id, amount: amounts.amount.toString(), reviewerId: request.reviewedById },
-        });
+    return this.payoutTransition(user, id, (tx, payout) => this.prepareBankHandoffLocked(tx, user, payout));
+  }
+
+  async preparePayoutWeekHandoff(user: AuthUser, selection: PayoutWeekSelectionDto) {
+    return this.withPayoutWeek(selection, async (tx, payouts) => {
+      const rows: Awaited<ReturnType<FinanceService["prepareBankHandoffLocked"]>>[] = [];
+      for (const { payout, approvalId } of payouts) {
+        rows.push(await this.prepareBankHandoffLocked(tx, user, payout, approvalId));
       }
-      return {
-        payout: payoutCode || id, vendor: vendor.name, currency: payout.currency, amount: amounts.amount.toString(),
-        bank: snapshot.bankName ?? "", maskedAccount: snapshot.accountNumberMasked ?? "", authorization: request.id,
-      };
+      return { weekStart: selection.weekStart, rows };
     });
+  }
+
+  private async prepareBankHandoffLocked(tx: Prisma.TransactionClient, user: AuthUser, payout: PayoutRow, expectedApprovalId?: string) {
+    const id = payout.id;
+    const amounts = await this.authorizedPayoutAmounts(tx, payout);
+    const request = await this.approvedBankHandoff(tx, id);
+    if (expectedApprovalId && request.id !== expectedApprovalId)
+      throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
+    if (request.authorization.fingerprint !== this.payoutAuthorization(payout, amounts).fingerprint)
+      throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
+    const snapshot = payout.beneficiarySnapshot as { bankName?: string; accountNumberMasked?: string };
+    const [payoutCode, vendor] = await Promise.all([
+      publicIdentifier(tx, PublicEntity.PAYOUT, id),
+      tx.tenant.findUniqueOrThrow({ where: { id: payout.tenantId }, select: { name: true } }),
+    ]);
+    if (!request.handoffAt) {
+      await tx.payoutReleaseApprovalRequest.update({ where: { id: request.id }, data: { handoffAt: new Date() } });
+      await this.audit.write(tx, {
+        actor: user, tenantId: payout.tenantId, action: "PAYOUT_BANK_HANDOFF_PREPARED",
+        entityType: "PayoutReleaseApprovalRequest", entityId: request.id,
+        metadata: { payoutId: id, amount: amounts.amount.toString(), reviewerId: request.reviewedById },
+      });
+    }
+    return {
+      payout: payoutCode || id, vendor: vendor.name, currency: payout.currency, amount: amounts.amount.toString(),
+      bank: snapshot.bankName ?? "", maskedAccount: snapshot.accountNumberMasked ?? "", authorization: request.id,
+    };
+  }
+
+  private withPayoutWeek<T>(selection: PayoutWeekSelectionDto, work: (
+    tx: Prisma.TransactionClient, payouts: { payout: PayoutRow; approvalId: string }[],
+  ) => Promise<T>) {
+    const starts = new Date(selection.weekStart + "T00:00:00Z");
+    if (!Number.isFinite(+starts) || starts.getUTCDay() !== 1 || starts.toISOString().slice(0, 10) !== selection.weekStart)
+      throw new BadRequestException("PAYOUT_WEEK_MUST_START_ON_MONDAY");
+    const { approvalIds } = selection;
+    if (!approvalIds.length || new Set(approvalIds).size !== approvalIds.length)
+      throw new BadRequestException("PAYOUT_WEEK_SELECTION_INVALID");
+    return this.prisma.$transaction(async tx => {
+      const requests = await tx.payoutReleaseApprovalRequest.findMany({
+        where: { id: { in: approvalIds } }, select: { id: true, payoutId: true },
+      });
+      const requestByPayout = new Map(requests.map(item => [item.payoutId, item.id]));
+      const payoutIds = [...requestByPayout.keys()].sort();
+      if (payoutIds.length !== approvalIds.length) throw new ConflictException("PAYOUT_WEEK_SELECTION_CHANGED");
+
+      await tx.$queryRaw`SELECT id FROM "Payout" WHERE id IN (${Prisma.join(payoutIds)}) ORDER BY id FOR UPDATE`;
+      const rows = await tx.payout.findMany({ where: { id: { in: payoutIds } }, orderBy: { id: "asc" } });
+      if (rows.length !== payoutIds.length || rows.some(payout => +isoWeekInfo(payout.dueDate).start !== +starts))
+        throw new ConflictException("PAYOUT_WEEK_SELECTION_CHANGED");
+
+      // Keep the lock order used for individual payouts, with stable ordering within each table.
+      const outlets = [...new Set(rows.flatMap(payout => payout.outletId ? [payout.outletId] : []))];
+      if (outlets.length) await tx.$queryRaw`SELECT id FROM "VendorOutlet" WHERE id IN (${Prisma.join(outlets)}) ORDER BY id FOR UPDATE`;
+      const accounts = [...new Set(rows.flatMap(payout => payout.bankAccountId ? [payout.bankAccountId] : []))];
+      if (accounts.length) await tx.$queryRaw`SELECT id FROM "VendorBankAccount" WHERE id IN (${Prisma.join(accounts)}) ORDER BY id FOR UPDATE`;
+
+      return work(tx, rows.map(payout => ({ payout, approvalId: requestByPayout.get(payout.id)! })));
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30000, maxWait: 30000 });
   }
 
   private async approvedBankHandoff(tx: Prisma.TransactionClient, payoutId: string) {
@@ -1845,6 +1913,8 @@ export class FinanceService {
         ...(vendorTenantId ? { tenantId: vendorTenantId } : {}),
       },
       include: {
+        outlet: { select: { status: true, bankAccountId: true } },
+        bankAccount: { select: { active: true, verificationStatus: true, currency: true, updatedAt: true } },
         settlementBatch: {
           include: {
             lines: {
@@ -1874,25 +1944,36 @@ export class FinanceService {
       where: { status: SettlementHoldStatus.ACTIVE, vendorTenantId: { in: [...new Set(rows.map((row) => row.tenantId))] } },
       select: { id: true, scope: true, vendorTenantId: true, bookingId: true, financialEventId: true },
     }) : [];
-    return rows.map((row: any) => ({
-      ...row,
-      amount: row.status === PayoutStatus.READY_TO_RELEASE && row.settlementBatch
-        ? Prisma.Decimal.max(this.decimal(row.settlementBatch.netPayable).minus(this.heldAmountForBatch(row.settlementBatch, holds)), 0)
-        : row.amount,
-      heldAmount: [PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED].includes(row.status)
-        ? row.heldAmount
-        : row.settlementBatch ? this.heldAmountForBatch(row.settlementBatch, holds) : this.zero(),
-      publicCode: payoutCodes.get(row.id) || null,
-      publicBatchCode: row.settlementBatchId ? batchCodes.get(row.settlementBatchId) || null : null,
-      releaseApproval: row.releaseApprovalRequests?.[0] ?? null,
-      canApproveRelease: Boolean(
-        row.status === PayoutStatus.READY_TO_RELEASE &&
-        row.releaseApprovalRequests?.[0]?.status === PayoutReleaseApprovalStatus.PENDING &&
-        row.releaseApprovalRequests?.[0]?.requestedById !== currentUserId,
-      ),
-      canManagePayouts,
-      releaseApprovalRequests: undefined,
-    }));
+    return rows.map(row => {
+      const { outlet, bankAccount, releaseApprovalRequests, ...payout } = row;
+      const releaseApproval = releaseApprovalRequests?.[0] ?? null;
+      const ready = row.status === PayoutStatus.READY_TO_RELEASE;
+      const activeHeld = row.settlementBatch ? this.heldAmountForBatch(row.settlementBatch, holds) : this.zero();
+      const amount = ready && row.settlementBatch
+        ? Prisma.Decimal.max(this.decimal(row.settlementBatch.netPayable).minus(activeHeld), 0) : row.amount;
+      const retainHeld = row.status === PayoutStatus.RELEASED || row.status === PayoutStatus.RECONCILED ||
+        row.status === PayoutStatus.RECONCILIATION_REQUIRED;
+      const beneficiary = row.beneficiarySnapshot as { bankAccountId?: string } | null;
+      const bankVerifiedForRelease = Boolean(outlet?.status === "ACTIVE" && outlet.bankAccountId === row.bankAccountId &&
+        beneficiary?.bankAccountId === row.bankAccountId && bankAccount?.active &&
+        bankAccount.verificationStatus === "VERIFIED" && bankAccount.currency === row.currency);
+      const authorization = releaseApproval?.authorization as { fingerprint: string } | null;
+      const authorizationCurrent = ready && row.settlementBatch && authorization
+        ? bankVerifiedForRelease && authorization.fingerprint === this.payoutAuthorization(row, {
+          amount, heldAmount: activeHeld, bankUpdatedAt: bankAccount?.updatedAt,
+          holdIds: this.holdsAffectingBatch(row.settlementBatch, holds).map(hold => hold.id),
+        }).fingerprint
+        : null;
+      return {
+        ...payout, amount, heldAmount: retainHeld ? row.heldAmount : activeHeld,
+        publicCode: payoutCodes.get(row.id) || null,
+        publicBatchCode: row.settlementBatchId ? batchCodes.get(row.settlementBatchId) || null : null,
+        releaseApproval, bankVerifiedForRelease, authorizationCurrent,
+        canApproveRelease: ready && releaseApproval?.status === PayoutReleaseApprovalStatus.PENDING &&
+          releaseApproval.requestedById !== currentUserId,
+        canManagePayouts,
+      };
+    });
   }
   async vendorSettlements(user: AuthUser, outletId?: string) {
     const vendorTenantId = requireTenant(user);
