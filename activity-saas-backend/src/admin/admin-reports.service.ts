@@ -53,7 +53,8 @@ const reports: Report[] = [
     ), tiers AS (
       SELECT entry->>'name' name, entry->>'threshold' threshold
       FROM jsonb_array_elements(COALESCE(
-        (SELECT CASE WHEN jsonb_typeof(value->'tiers') = 'array' THEN value->'tiers' END
+        (SELECT CASE WHEN jsonb_typeof(value->'tiers') = 'array' THEN value->'tiers'
+                     WHEN jsonb_typeof(value) = 'array' THEN value END
          FROM global_settings WHERE "tenantId" IS NULL AND key = ${AGENT_TIERS_SETTING_KEY} ORDER BY "updatedAt" DESC, id LIMIT 1),
         ${JSON.stringify(defaultAgentTiers)}::jsonb
       )) AS entry

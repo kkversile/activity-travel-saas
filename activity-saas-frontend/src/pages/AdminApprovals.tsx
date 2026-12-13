@@ -13,6 +13,7 @@ import type { RefundReviewState } from './AdminRefundCompletion';
 import { formatBoostRevenue } from './AdminPriceCalculator';
 import AdminVendorCommercialReview, { type VendorCommercialReview } from './AdminVendorCommercialReview';
 import AdminPlatformCouponReview from './AdminPlatformCouponReview';
+import AdminAgentTierReview, { type AgentTierReview } from './AdminAgentTierReview';
 
 import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
@@ -24,6 +25,7 @@ type Approval = {
   details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null;
   ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
+  tierReview?: AgentTierReview | null;
   reviewState?: RefundReviewState | null;
   assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
   commissionBoost?: {
@@ -35,7 +37,7 @@ type Approval = {
 };
 
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.productReviewKind || row.type;
-const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
+const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL' || type === 'AGENT_TIER_DEFAULTS';
 const boostDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const boostDays: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
 
@@ -183,7 +185,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   }, []);
   const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
   const vendorCommercialId = decisionRow?.type === 'VENDOR_COMMERCIAL' ? decisionRow.id : undefined;
-  const drawerId = agentReviewId ?? vendorCommercialId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
+  const tierReviewId = decisionRow?.type === 'AGENT_TIER_DEFAULTS' ? decisionRow.id : undefined;
+  const drawerId = agentReviewId ?? vendorCommercialId ?? tierReviewId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
   useEffect(() => {
     setAgentReview(undefined);
     if (!agentReviewId) return;
@@ -452,6 +455,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         if (scheduled) setQueueNotice('Vendor commercial change scheduled.');
         else setQueueNotice(decision === 'approve' ? 'Vendor commercial change approved.' : 'Vendor commercial change rejected.');
       }
+      if (row.type === 'AGENT_TIER_DEFAULTS') setQueueNotice(decision === 'approve' ? 'Agent tier defaults approved.' : 'Agent tier defaults rejected.');
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
@@ -463,11 +467,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
 
   const canDecide = vendorCommercialId ? vendorTerms?.data?.canDecide : decisionRow?.canDecide;
   const decisionDisabled = Boolean(busyId) || canDecide === false || Boolean(agentReviewId && !commercialReview?.data)
-    || Boolean(vendorCommercialId && !vendorTerms?.data);
+    || Boolean(vendorCommercialId && !vendorTerms?.data) || Boolean(tierReviewId && !decisionRow?.tierReview);
   const decisionContent = decisionRow && <>
     <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
     {vendorCommercialId ? <p className="muted">{[decisionRow.ownerName, decisionRow.publicCode, decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
-      : agentReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : agentReviewId || tierReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
       : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
     {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
     {!vendorCommercialId && decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
@@ -479,11 +483,12 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       {vendorTerms?.data && <AdminVendorCommercialReview review={vendorTerms.data} />}
       {vendorTerms?.error && <><ErrorBox error={vendorTerms.error} /><button className="btn small" onClick={() => setCommercialReadAttempt(attempt => attempt + 1)}>Retry review</button></>}
       {!vendorTerms && <Loading text="Loading vendor commercial terms…" />}
-    </> : decisionRow.type === 'COMMISSION_BOOST' ? <CommissionBoostReview row={decisionRow} />
+    </> : tierReviewId ? decisionRow.tierReview ? <AdminAgentTierReview review={decisionRow.tierReview} /> : <ErrorBox error="Reload Work queue to get the tier proposal." />
+      : decisionRow.type === 'COMMISSION_BOOST' ? <CommissionBoostReview row={decisionRow} />
       : decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
     {!vendorCommercialId && decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
     {canDecide === false && <p>{(vendorTerms?.data?.superOnly ?? decisionRow.superOnly) ? 'A different Super Admin must review this change.' : vendorCommercialId ? 'A different Revenue reviewer must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
-    {usesReviewNotes(decisionRow.type) && canDecide !== false && (!vendorCommercialId || vendorTerms?.data) && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
+    {usesReviewNotes(decisionRow.type) && canDecide !== false && (!vendorCommercialId || vendorTerms?.data) && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId || tierReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
     {error && <ErrorBox error={error} />}
     <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
       ? <><button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
@@ -491,7 +496,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
           disabled={Boolean(busyId) || !decisionRow.commissionBoost?.recipient || decisionRow.handoffSent}
           onClick={() => void flagBoost(decisionRow)}>Flag to supply manager</button>}</>
       : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
-        <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button></>}
+        <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId || tierReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button></>}
     </div>
   </>;
 

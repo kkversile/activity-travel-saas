@@ -796,14 +796,16 @@ export class AdminController {
   }
   @Patch("agents/tiers") @Permissions("agent.governance.edit") updateAgentTiers(
     @CurrentUser() user: AuthUser,
-    @Body() dto: { tiers: unknown[]; reason: string },
+    @Body() dto: { tiers: unknown[]; reason: string; baseUpdatedAt?: string | null },
   ) {
-    return this.service.updateAgentTiers(user, dto.tiers, dto.reason);
+    return this.service.updateAgentTiers(user, dto.tiers, dto.reason, dto.baseUpdatedAt);
   }
-  @Post("agent-tier-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") approveAgentTiers(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
-    return this.service.approveAgentTiers(user, requestId);
+  @Post("agent-tier-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.tiers.review") approveAgentTiers(
+    @CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body("reason") reason?: string,
+  ) {
+    return this.service.approveAgentTiers(user, requestId, reason);
   }
-  @Post("agent-tier-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") rejectAgentTiers(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
+  @Post("agent-tier-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.tiers.review") rejectAgentTiers(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
     return this.service.rejectAgentTiers(user, requestId, dto.reason);
   }
   @Patch("agents/:tenantId/commercials")

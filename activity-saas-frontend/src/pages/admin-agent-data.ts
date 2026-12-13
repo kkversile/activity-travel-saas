@@ -1,5 +1,7 @@
 import type { ImpersonationTarget } from '../api';
 
+export type AgentTier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
+
 export type CreditAging = {
   overdue: string; oldestDaysOverdue: number | null; undatedBalance: string; statementDate: string | null;
   paid: number; paidOnTime: number;

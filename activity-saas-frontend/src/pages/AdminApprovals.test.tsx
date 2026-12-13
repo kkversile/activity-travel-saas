@@ -353,4 +353,34 @@ describe('Admin work queue', () => {
     fireEvent.click(group.getByRole('button', { name: 'Product QC' }));
     expect(await screen.findByRole('row', { name: new RegExp(product.title) })).toBeVisible();
   });
+
+  it('compares tier terms and requires a comment before rejecting', async () => {
+    const tier = { name: 'Gold', threshold: '₹5 L – ₹25 L', commissionPercent: 7, creditLimit: 200000, creditDays: 15 };
+    let pending = true;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/agent-tier-change-requests/tier-1/reject') pending = false;
+      if (path === '/admin/work-queue' && pending) return [{
+        id: 'tier-1', ownerId: 'tier-1', type: 'AGENT_TIER_DEFAULTS', status: 'PENDING', canDecide: true,
+        title: 'Agent tier defaults', requesterName: 'Rahul Mehta', publicCode: 'APR-000051',
+        updatedAt: '2026-12-14T00:00:00Z', tierReview: { current: [tier], proposed: [{ ...tier, commissionPercent: 8 }] },
+      }] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Agent tier defaults' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Agent tier defaults' }));
+    const comparison = within(drawer.getByRole('table', { name: 'Proposed tier changes' }));
+    expect(comparison.getByText('7%')).toBeVisible();
+    expect(comparison.getByText('8%')).toBeVisible();
+    expect(comparison.queryByText('Credit limit')).not.toBeInTheDocument();
+    const reject = drawer.getByRole('button', { name: 'Reject' });
+    expect(reject).toBeDisabled();
+    fireEvent.change(drawer.getByLabelText('Review notes (required to reject)'), { target: { value: 'Confirm the current partner rate.' } });
+    fireEvent.click(reject);
+    expect(await screen.findByText('Agent tier defaults rejected.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/agent-tier-change-requests/tier-1/reject', {
+      method: 'POST', body: JSON.stringify({ reason: 'Confirm the current partner rate.' }),
+    });
+  });
 });

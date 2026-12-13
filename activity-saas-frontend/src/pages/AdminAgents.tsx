@@ -6,9 +6,7 @@ import AgentDetails from './AdminAgentDetails';
 import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminAgentGroups from './AdminAgentGroups';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
-
-type Tier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
-import { agentStatus, creditAgingTotals, money, salesTotal, type TravelAgent } from './admin-agent-data';
+import { agentStatus, creditAgingTotals, money, salesTotal, type AgentTier, type TravelAgent } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
 
 export default function AdminAgents({ canImpersonate = false, canResetPassword = false, canManage = false, canManageGroups = false }: {
@@ -17,10 +15,12 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const [tab, setTab] = useState<'Active' | 'Application' | 'All'>(() => new URLSearchParams(location.search).has('q') ? 'All' : 'Active');
   const [inviting, setInviting] = useState(false);
   const [editingTiers, setEditingTiers] = useState(false);
-  const [savedTiers, setSavedTiers] = useState<Tier[]>([]);
+  const [savedTiers, setSavedTiers] = useState<AgentTier[]>([]);
+  const [tierRevision, setTierRevision] = useState<string | null>(null);
+  const [tierProposal, setTierProposal] = useState<string | null>(null);
   const [agents, setAgents] = useState<TravelAgent[]>([]);
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
-  const [tiers, setTiers] = useState<Tier[]>([]);
+  const [tiers, setTiers] = useState<AgentTier[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -39,8 +39,11 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   async function load() {
     setLoading(true); setError('');
     try {
-      const [agentRows, tierResponse] = await Promise.all([api.request<TravelAgent[]>('/admin/agents'), api.request<{ tiers: Tier[] }>('/admin/agents/tiers')]);
+      const [agentRows, tierResponse] = await Promise.all([
+        api.request<TravelAgent[]>('/admin/agents'), api.request<{ tiers: AgentTier[]; updatedAt: string | null }>('/admin/agents/tiers'),
+      ]);
       setAgents(agentRows); setTiers(tierResponse.tiers); setSavedTiers(tierResponse.tiers);
+      setTierRevision(tierResponse.updatedAt);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
   }
@@ -54,11 +57,25 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     return () => window.removeEventListener('popstate', followLink);
   }, []);
 
-  async function saveTiers() {
+  async function saveTiers(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setSaving(true); setError('');
-    try { const request = await api.request<{ publicCode?: string }>('/admin/agents/tiers', { method: 'PATCH', body: JSON.stringify({ tiers, reason: tierReason }) }); setTiers(savedTiers); setEditingTiers(false); setTierReason(''); setNotice(`Tier defaults ${request.publicCode || ''} submitted. A different Admin must approve them before they take effect.`); }
+    try {
+      const request = await api.request<{ publicCode: string }>('/admin/agents/tiers', {
+        method: 'PATCH', body: JSON.stringify({ tiers, reason: tierReason, baseUpdatedAt: tierRevision }),
+      });
+      setTiers(savedTiers);
+      setEditingTiers(false);
+      setTierReason('');
+      setTierProposal(request.publicCode);
+      window.dispatchEvent(new Event('voya:approvals-changed'));
+    }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setSaving(false); }
+  }
+
+  function changeTier(index: number, changes: Partial<AgentTier>) {
+    setTiers(rows => rows.map((tier, rowIndex) => index === rowIndex ? { ...tier, ...changes } : tier));
   }
 
   async function suspendAgent(tenantId: string) {
@@ -138,13 +155,27 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
           </td>
           <td>{salesTotal([agent])}</td><td><Badge value={agentStatus(agent)} /></td></tr>;
       })}</tbody></table>{!filteredAgents.length && <div className="empty">No travel agents match these filters.</div>}</div></Panel>
-    <Panel title="Tiers" action={canManage && <button className="btn small" onClick={() => { setEditingTiers(!editingTiers); setTiers(savedTiers); setTierReason(''); }}>
+    <Panel title="Tiers" action={canManage && <button className="btn small" disabled={saving} onClick={() => { setEditingTiers(!editingTiers); setTiers(savedTiers); setTierReason(''); }}>
       {editingTiers ? 'Cancel edit' : 'Edit (needs approval)'}</button>}>
-      {editingTiers ? <>
-      <div className="table-wrap"><table><thead><tr><th>Tier</th><th>GMV threshold</th><th className="right">Commission %</th><th className="right">Credit limit</th><th className="right">Credit days</th></tr></thead><tbody>{tiers.map((tier, index) => <tr key={tier.name}><td><strong>{tier.name}</strong></td><td>{tier.threshold}</td><td><input className="admin-inline-input" type="number" min="0" max="100" value={tier.commissionPercent} onChange={(event) => setTiers(tiers.map((item, itemIndex) => itemIndex === index ? { ...item, commissionPercent: Number(event.target.value) } : item))} /></td><td><input className="admin-inline-input" type="number" min="0" value={tier.creditLimit} onChange={(event) => setTiers(tiers.map((item, itemIndex) => itemIndex === index ? { ...item, creditLimit: Number(event.target.value) } : item))} /></td><td><input className="admin-inline-input" type="number" min="0" value={tier.creditDays} onChange={(event) => setTiers(tiers.map((item, itemIndex) => itemIndex === index ? { ...item, creditDays: Number(event.target.value) } : item))} /></td></tr>)}</tbody></table></div>
-      <label className="field"><span>Reason for changing the tier defaults</span><input required minLength={5} maxLength={500} value={tierReason} onChange={(event) => setTierReason(event.target.value)} placeholder="Why do these default terms need to change?" /></label>
-      <button className="btn primary" onClick={() => void saveTiers()} disabled={saving || tierReason.trim().length < 5}>{saving ? 'Submitting…' : 'Submit for approval'}</button>
-      </> : <div className="table-wrap"><table><thead><tr><th>Tier</th><th>Yearly GMV</th><th>Commission</th><th>Credit limit</th><th>Credit days</th></tr></thead>
+      {tierProposal && <p role="status">Tier defaults {tierProposal} submitted for independent approval.{' '}
+        <a href={import.meta.env.BASE_URL + 'admin/approvals?type=AGENT_TIER_DEFAULTS'}>Open Work queue</a></p>}
+      {editingTiers ? <form onSubmit={event => void saveTiers(event)}>
+        <div className="table-wrap"><table><thead><tr><th>Tier</th><th>Yearly GMV</th><th className="right">Commission %</th><th className="right">Credit limit</th><th className="right">Credit days</th></tr></thead>
+          <tbody>{tiers.map((tier, index) => <tr key={tier.name}>
+            <td><strong>{tier.name}</strong></td>
+            <td><input aria-label={`${tier.name} yearly GMV band`} maxLength={100} disabled={saving}
+              value={tier.threshold} onChange={event => changeTier(index, { threshold: event.target.value })} /></td>
+            <td className="right"><input className="admin-inline-input" aria-label={`${tier.name} commission percent`} type="number" min="0" max="100" step="0.01" disabled={saving}
+              value={tier.commissionPercent} onChange={event => changeTier(index, { commissionPercent: Number(event.target.value) })} /></td>
+            <td className="right"><input className="admin-inline-input" aria-label={`${tier.name} credit limit`} type="number" min="0" step="0.01" disabled={saving}
+              value={tier.creditLimit} onChange={event => changeTier(index, { creditLimit: Number(event.target.value) })} /></td>
+            <td className="right"><input className="admin-inline-input" aria-label={`${tier.name} credit days`} type="number" min="0" disabled={saving}
+              value={tier.creditDays} onChange={event => changeTier(index, { creditDays: Number(event.target.value) })} /></td>
+          </tr>)}</tbody>
+        </table></div>
+        <label className="field"><span>Reason for changing the tier defaults</span><input required minLength={5} maxLength={500} disabled={saving} value={tierReason} onChange={event => setTierReason(event.target.value)} /></label>
+        <button className="btn primary" disabled={saving || tierReason.trim().length < 5}>{saving ? 'Submitting…' : 'Submit for approval'}</button>
+      </form> : <div className="table-wrap"><table><thead><tr><th>Tier</th><th>Yearly GMV</th><th>Commission</th><th>Credit limit</th><th>Credit days</th></tr></thead>
         <tbody>{savedTiers.map(tier => <tr key={tier.name}><td><b>{tier.name}</b></td><td>{tier.threshold}</td><td>{tier.commissionPercent}%</td><td>{money(tier.creditLimit)}</td><td>{tier.creditDays}</td></tr>)}</tbody></table></div>}
       {canManageGroups && <AdminAgentGroups agents={agents} />}
     </Panel>

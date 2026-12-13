@@ -28,7 +28,7 @@ describe('Agent tier defaults maker-checker', () => {
     const s = setup();
     s.tx.globalSetting.findFirst.mockResolvedValueOnce({ ...(({} as any)), ...{ id: 'tier-change-1', key: 'admin.agent-tiers.pending', adminId: maker.sub, value: { tiers, reason: 'Updated partner agreement' } } }).mockResolvedValueOnce({ id: 'live-tiers', value: { tiers: [] } });
     await expect(s.service.approveAgentTiers(checker, 'tier-change-1')).resolves.toMatchObject({ tiers });
-    expect(s.tx.globalSetting.update).toHaveBeenCalledWith({ where: { id: 'live-tiers' }, data: { value: tiers, adminId: checker.sub } });
+    expect(s.tx.globalSetting.update).toHaveBeenCalledWith({ where: { id: 'live-tiers' }, data: { value: { tiers }, adminId: checker.sub } });
     expect(s.tx.globalSetting.update).toHaveBeenCalledWith({ where: { id: 'tier-change-1' }, data: expect.objectContaining({ key: 'admin.agent-tiers.change.tier-change-1', value: expect.objectContaining({ status: 'APPROVED', reviewedById: checker.sub }) }) });
   });
 
@@ -37,5 +37,28 @@ describe('Agent tier defaults maker-checker', () => {
     s.tx.globalSetting.findFirst.mockResolvedValue({ id: 'tier-change-1', key: 'admin.agent-tiers.pending', adminId: maker.sub, value: { tiers, reason: 'Updated partner agreement' } });
     await expect(s.service.approveAgentTiers(maker, 'tier-change-1')).rejects.toThrow('AGENT_TIER_MAKER_CANNOT_APPROVE');
     expect(s.tx.globalSetting.update).not.toHaveBeenCalled();
+  });
+
+  it('loads both historical arrays and the approved object format', async () => {
+    const s = setup();
+    s.tx.globalSetting.findFirst.mockResolvedValueOnce({ value: tiers }).mockResolvedValueOnce({ value: { tiers } });
+    await expect(s.service.agentTiers(s.tx)).resolves.toMatchObject({ tiers });
+    await expect(s.service.agentTiers(s.tx)).resolves.toMatchObject({ tiers });
+  });
+
+  it('prevents a draft from overwriting defaults approved after the editor opened', async () => {
+    const s = setup();
+    s.tx.globalSetting.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ value: { tiers }, updatedAt: new Date() });
+    await expect(s.service.updateAgentTiers(maker, tiers, 'Updated partner agreement', null)).rejects.toThrow('Reload the approved terms');
+    expect(s.tx.globalSetting.create).not.toHaveBeenCalled();
+  });
+
+  it('allows Revenue tier review without broader agent editing access', async () => {
+    const s = setup();
+    s.tx.globalSetting.findFirst.mockResolvedValue({ id: 'tier-change-1', adminId: maker.sub, value: { tiers } });
+    const finance = { ...checker, staffRole: 'FINANCE' };
+    const revenue = { ...checker, staffRole: 'REVENUE' };
+    await expect(s.service.rejectAgentTiers(finance, 'tier-change-1', 'Check partner agreement')).rejects.toThrow('Your role cannot reject');
+    await expect(s.service.rejectAgentTiers(revenue, 'tier-change-1', 'Check partner agreement')).resolves.toEqual({ id: 'tier-change-1', status: 'REJECTED' });
   });
 });

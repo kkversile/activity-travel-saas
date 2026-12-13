@@ -46,7 +46,7 @@ const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WAL
 const slaHours: Record<string, number> = { AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, [couponRedemptionReviewType]: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
-  FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
+  FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'], REVENUE: ['AGENT_COMMERCIAL', 'COMMISSION_BOOST'],
   AGENT_MANAGER: ['AGENT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'],
 };
 export class AssignWorkDto {
@@ -66,6 +66,7 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   if (type === statementDifferenceType) return hasPermission(actor, 'reconciliation.view');
   if (type === agentCreditStatementType) return hasPermission(actor, 'agent.credit.statement.manage');
   if (type === couponRedemptionReviewType) return canProposePlatformCoupon(actor);
+  if (type === 'AGENT_TIER_DEFAULTS') return hasPermission(actor, 'agent.tiers.review');
   if (type === 'VENDOR_COMMERCIAL') return canReviewApproval(actor, type) || canProposeVendorCommercial(actor);
   if (type === 'PLATFORM_COUPON') return actor.role === 'SUPER_ADMIN' ||
     (actor.staffRole !== 'FINANCE' && hasPermission(actor, 'platform.coupon.view'));

@@ -366,6 +366,16 @@ html[data-default-midnight] .admin-shell {
 .support-priority.low { background: var(--grey-soft); color: var(--grey); }
 .admin-support .support-kpis { margin-top: 14px; }
 .queue-credit-drawer .modal-actions { justify-content: flex-start; }
+.queue-credit-drawer .agent-tier-review { table-layout: fixed; margin-block: 12px 16px; }
+.queue-credit-drawer .agent-tier-review :is(th, td) { padding: 10px; overflow-wrap: anywhere; }
+.queue-credit-drawer .agent-tier-review tbody th {
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.queue-credit-drawer .agent-tier-review th small { display: block; font-weight: normal; }
 .vendor-review-commercial-diff,
 .vendor-review-commercial-history {
   padding: 12px 14px;

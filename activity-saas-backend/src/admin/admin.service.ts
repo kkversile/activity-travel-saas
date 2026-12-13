@@ -1,5 +1,5 @@
 import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from '../catalogue/product-listing-content';
-import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
+import { AGENT_TIERS_SETTING_KEY, readAgentTierDefaults } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { liveFeedProduct, publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
@@ -693,12 +693,14 @@ export class AdminService {
   }
 
   async agentTiers(client = this.prisma as Prisma.TransactionClient) {
-    const setting = await client.globalSetting.findFirst({ where: { tenantId: null, key: AGENT_TIERS_SETTING_KEY }, select: { value: true, updatedAt: true, adminId: true } });
-    const value = setting?.value as { tiers?: typeof defaultAgentTiers } | null;
-    return { tiers: Array.isArray(value?.tiers) ? value.tiers : defaultAgentTiers, updatedAt: setting?.updatedAt || null, updatedById: setting?.adminId || null };
+    const setting = await client.globalSetting.findFirst({
+      where: { tenantId: null, key: AGENT_TIERS_SETTING_KEY }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      select: { value: true, updatedAt: true, adminId: true },
+    });
+    return { tiers: readAgentTierDefaults(setting?.value), updatedAt: setting?.updatedAt || null, updatedById: setting?.adminId || null };
   }
 
-  async updateAgentTiers(actor: AuthUser, tiers: unknown, reasonInput: string) {
+  async updateAgentTiers(actor: AuthUser, tiers: unknown, reasonInput: string, baseUpdatedAt?: string | null) {
     if (!Array.isArray(tiers) || !tiers.length || tiers.some((tier) => !tier || typeof tier !== 'object' || !String((tier as any).name || '').trim() || !Number.isFinite(Number((tier as any).commissionPercent)) || Number((tier as any).commissionPercent) < 0 || Number((tier as any).commissionPercent) > 100 || !Number.isFinite(Number((tier as any).creditLimit)) || Number((tier as any).creditLimit) < 0 || !Number.isInteger(Number((tier as any).creditDays)) || Number((tier as any).creditDays) < 0)) throw new ConflictException('Provide valid agent tier commission, credit limit and credit days.');
     const reason = reasonInput?.trim();
     if (!reason || reason.length < 5 || reason.length > 500) throw new ConflictException('Provide a reason between 5 and 500 characters.');
@@ -707,6 +709,9 @@ export class AdminService {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('agent-tier-defaults'))::text AS locked`;
       const pending = await tx.globalSetting.findFirst({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, select: { id: true } });
       if (pending) throw new ConflictException('Agent tier defaults already have a pending approval.');
+      const current = await this.agentTiers(tx);
+      if (baseUpdatedAt !== undefined && baseUpdatedAt !== (current.updatedAt?.toISOString() ?? null))
+        throw new ConflictException('Agent tier defaults changed. Reload the approved terms before submitting.');
       const request = await tx.globalSetting.create({ data: { key: AGENT_TIERS_PENDING_SETTING_KEY, value: { ...next, reason }, adminId: actor.sub } });
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
       const publicCode = await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
@@ -716,25 +721,45 @@ export class AdminService {
     });
   }
 
-  async approveAgentTiers(actor: AuthUser, requestId: string) {
+  async approveAgentTiers(actor: AuthUser, requestId: string, reviewNote?: string) {
+    if (!hasPermission(actor, 'agent.tiers.review')) throw new ForbiddenException('Your role cannot approve agent tier defaults.');
+    const reviewReason = typeof reviewNote === 'string' ? reviewNote.trim() : '';
+    if (reviewReason.length > 500) throw new ConflictException('Provide a review note no longer than 500 characters.');
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "GlobalSetting" WHERE "id" = ${requestId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM global_settings WHERE id = ${requestId}
+        AND "tenantId" IS NULL AND key = ${AGENT_TIERS_PENDING_SETTING_KEY} FOR UPDATE`;
       const pending = await tx.globalSetting.findFirst({ where: { id: requestId, tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY } });
       if (!pending) throw new NotFoundException('Agent tier change request not found');
       if (pending.adminId === actor.sub) throw new ConflictException('AGENT_TIER_MAKER_CANNOT_APPROVE');
-      const active = await tx.globalSetting.findFirst({ where: { tenantId: null, key: AGENT_TIERS_SETTING_KEY }, select: { id: true, value: true } });
-      const saved = active ? await tx.globalSetting.update({ where: { id: active.id }, data: { value: (pending.value as any).tiers, adminId: actor.sub } }) : await tx.globalSetting.create({ data: { key: AGENT_TIERS_SETTING_KEY, value: (pending.value as any).tiers, adminId: actor.sub } });
-      await tx.globalSetting.update({ where: { id: requestId }, data: { key: `admin.agent-tiers.change.${requestId}`, value: { ...(pending.value as any), status: 'APPROVED', reviewedById: actor.sub, reviewedAt: new Date().toISOString() }, adminId: actor.sub } });
-      await this.audit.write(tx, { actor, action: 'AGENT_TIER_DEFAULTS_APPROVED', entityType: 'GlobalSetting', entityId: requestId, reason: (pending.value as any).reason, beforeState: active?.value || { tiers: defaultAgentTiers }, afterState: { tiers: (pending.value as any).tiers } });
-      return { tiers: saved.value, updatedAt: saved.updatedAt, updatedById: saved.adminId };
+      const active = await tx.globalSetting.findFirst({
+        where: { tenantId: null, key: AGENT_TIERS_SETTING_KEY }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, value: true },
+      });
+      const next = { tiers: (pending.value as any).tiers };
+      const saved = active
+        ? await tx.globalSetting.update({ where: { id: active.id }, data: { value: next, adminId: actor.sub } })
+        : await tx.globalSetting.create({ data: { key: AGENT_TIERS_SETTING_KEY, value: next, adminId: actor.sub } });
+      await tx.globalSetting.update({ where: { id: requestId }, data: {
+        key: `admin.agent-tiers.change.${requestId}`, value: {
+          ...(pending.value as any), status: 'APPROVED', reviewedById: actor.sub,
+          reviewedAt: new Date().toISOString(), reviewReason: reviewReason || null,
+        }, adminId: actor.sub,
+      } });
+      await this.audit.write(tx, {
+        actor, action: 'AGENT_TIER_DEFAULTS_APPROVED', entityType: 'GlobalSetting', entityId: requestId,
+        reason: reviewReason || (pending.value as any).reason, beforeState: { tiers: readAgentTierDefaults(active?.value) }, afterState: next,
+      });
+      return { tiers: readAgentTierDefaults(saved.value), updatedAt: saved.updatedAt, updatedById: saved.adminId };
     });
   }
 
   async rejectAgentTiers(actor: AuthUser, requestId: string, reasonInput: string) {
+    if (!hasPermission(actor, 'agent.tiers.review')) throw new ForbiddenException('Your role cannot reject agent tier defaults.');
     const reason = reasonInput?.trim();
     if (!reason || reason.length < 3 || reason.length > 500) throw new ConflictException('A rejection reason between 3 and 500 characters is required.');
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "GlobalSetting" WHERE "id" = ${requestId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM global_settings WHERE id = ${requestId}
+        AND "tenantId" IS NULL AND key = ${AGENT_TIERS_PENDING_SETTING_KEY} FOR UPDATE`;
       const pending = await tx.globalSetting.findFirst({ where: { id: requestId, tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY } });
       if (!pending) throw new NotFoundException('Agent tier change request not found');
       if (pending.adminId === actor.sub) throw new ConflictException('AGENT_TIER_MAKER_CANNOT_REJECT');
@@ -1203,14 +1228,18 @@ export class AdminService {
     ]);
     const refundRequesterIds = refunds.map(row => row.createdById ?? row.cancellation?.initiatedByUserId)
       .filter((value): value is string => Boolean(value));
-    const [bookingCodes, payoutCodes, refundCodes, refundRequesters] = await Promise.all([
+    const requesterIds = [...new Set([...refundRequesterIds,
+      ...agentTierChanges.flatMap(row => row.adminId ? [row.adminId] : []),
+    ])];
+    const [bookingCodes, payoutCodes, refundCodes, requesters, currentTiers] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [...new Set(refunds.map(row => row.bookingId))]),
       publicIdentifierMap(this.prisma, PublicEntity.PAYOUT, payouts.map(row => row.id)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, refunds.map(row => row.id)),
-      refundRequesterIds.length ? this.prisma.user.findMany({ where: { id: { in: [...new Set(refundRequesterIds)] } },
+      requesterIds.length ? this.prisma.user.findMany({ where: { id: { in: requesterIds } },
         select: { id: true, fullName: true } }) : [],
+      agentTierChanges.length && !forEscalation ? this.agentTiers() : null,
     ]);
-    const refundRequesterNames = new Map(refundRequesters.map(person => [person.id, person.fullName]));
+    const requesterNames = new Map(requesters.map(person => [person.id, person.fullName]));
     const items = [
       ...vendors.flatMap(row => {
         const application = row.tenant.vendorOnboarding;
@@ -1234,7 +1263,7 @@ export class AdminService {
         return {
           id: row.id, type: 'REFUND', title: `${row.status === RefundStatus.FAILED ? 'Failed refund' : 'Refund'} · ${bookingCodes.get(row.bookingId) || row.booking.bookingCode}`,
           status: row.status, reviewState, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId,
-          requesterId, requesterName: requesterId ? refundRequesterNames.get(requesterId) : undefined, publicCode: refundCodes.get(row.id),
+          requesterId, requesterName: requesterId ? requesterNames.get(requesterId) : undefined, publicCode: refundCodes.get(row.id),
           canDecide: reviewState === 'AWAITING_REVIEW' ? requesterId !== currentUserId : undefined,
           updatedAt: row.status === RefundStatus.FAILED ? row.failedAt ?? row.updatedAt : row.reviewedAt ?? row.requestedAt,
         };
@@ -1268,7 +1297,13 @@ export class AdminService {
           requesterName: row.createdBy.fullName || row.createdBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.createdById),
           creditOnly, proposedConfiguration: row.proposedConfiguration, requestReason: row.requestReason, updatedAt: row.createdAt };
       }),
-      ...agentTierChanges.map((row) => ({ id: row.id, type: 'AGENT_TIER_DEFAULTS', title: 'Agent tier defaults', status: 'PENDING', ownerId: row.id, ownerName: 'All travel agents', requesterId: row.adminId, requesterName: row.adminId, canDecide: Boolean(currentUserId && currentUserId !== row.adminId), proposedConfiguration: (row.value as any).tiers, requestReason: (row.value as any).reason, updatedAt: row.updatedAt })),
+      ...agentTierChanges.map(row => ({
+        id: row.id, type: 'AGENT_TIER_DEFAULTS', title: 'Agent tier defaults', status: 'PENDING',
+        ownerId: row.id, requesterId: row.adminId, requesterName: row.adminId ? requesterNames.get(row.adminId) : null,
+        canDecide: Boolean(currentUserId && currentUserId !== row.adminId),
+        tierReview: currentTiers && { current: currentTiers.tiers, proposed: readAgentTierDefaults(row.value) },
+        requestReason: (row.value as any).reason, updatedAt: row.createdAt,
+      })),
     ].sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
     if (forEscalation || !(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));
     return this.prisma.$transaction(async (tx) => {
