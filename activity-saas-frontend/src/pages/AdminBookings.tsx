@@ -297,7 +297,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
       <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}>
         <div><b>{timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</b>
-          {event.eventType === 'BOOKING_FAILOVER_SELECTED' && event.reason && <small>{event.reason}</small>}</div>
+          {(event.eventType === 'BOOKING_FAILOVER_SELECTED' || event.eventType === 'CONFIRMATION_EXPIRED') &&
+            event.reason && <small>{event.reason}</small>}</div>
         <span>{new Date(event.createdAt).toLocaleString()}</span>
       </div>)}</section>
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
