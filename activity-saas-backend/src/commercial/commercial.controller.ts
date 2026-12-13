@@ -19,6 +19,7 @@ import { PermissionsGuard } from "../common/permissions.guard";
 import { Roles } from "../common/roles.decorator";
 import { RolesGuard } from "../common/roles.guard";
 import {
+  AdminPricePreviewDto,
   AgentGroupMemberDto,
   CalculatorOptionsDto,
   CreateAgentGroupDto,
@@ -192,9 +193,12 @@ export class CommercialController {
   @Post("admin/commercial/price-preview")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Permissions("commercial.quote.internal")
-  pricePreview(@Body() dto: QuoteDto) {
-    return this.service.evaluateInternal({
-      ...dto, serviceDate: new Date(dto.serviceDate), agentFacingRequired: dto.channel === 'VOYA_AGENT',
+  pricePreview(@Body() dto: AdminPricePreviewDto) {
+    const { commissionBoostVersionId, expectedBookings, ...quote } = dto;
+    const input = { ...quote, serviceDate: new Date(quote.serviceDate), agentFacingRequired: quote.channel === 'VOYA_AGENT' };
+    if (!commissionBoostVersionId) return this.service.evaluateInternal(input);
+    return this.service.evaluateInternal(input, undefined, undefined, {
+      commissionBoost: { versionId: commissionBoostVersionId, expectedBookings },
     });
   }
 

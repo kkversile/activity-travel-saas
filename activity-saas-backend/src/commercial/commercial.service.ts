@@ -28,6 +28,28 @@ import { OptionSpecialTermsService } from './option-special-terms.service';
 const versionSelect = { travellerPrices: true } as const;
 export type QuoteRead = <T>(key: string, lookup: () => Promise<T>) => Promise<T>;
 const loadQuoteData: QuoteRead = (_key, lookup) => lookup();
+type CommissionBoostPreview = { versionId: string; expectedBookings?: number };
+type CommercialPreview = { vendorPromotion?: VendorPromotionPreviewDto | null; commissionBoost?: CommissionBoostPreview };
+type CalculatedQuote = ReturnType<CommercialCalculatorService['calculate']>;
+type CommissionBoostEstimate =
+  | { status: 'OUTSIDE_BOOST' | 'QUOTE_UNAVAILABLE' }
+  | { status: 'READY'; currency: string; perBooking: string; expectedBookings?: number; total?: string };
+
+function estimateCommissionBoost(boost: CommissionBoostPreview, result: CalculatedQuote, qaOnly: boolean, calculateAgreement: () => CalculatedQuote): CommissionBoostEstimate {
+  if (result.ratePlanCommercialVersionId !== boost.versionId || (result.commissionBoostPoints ?? 0) <= 0) return { status: 'OUTSIDE_BOOST' };
+  if (!result.ready || qaOnly) return { status: 'QUOTE_UNAVAILABLE' };
+  const agreement = calculateAgreement();
+  if (!agreement.ready || !result.voya || !result.agent || !agreement.voya || !agreement.agent) return { status: 'QUOTE_UNAVAILABLE' };
+  const increase = new Prisma.Decimal(result.voya.revenue).minus(agreement.voya.revenue)
+    .minus(result.agent.commission).plus(agreement.agent.commission)
+    .minus(result.promotionFundingBreakdown.VOYA ?? 0).plus(agreement.promotionFundingBreakdown.VOYA ?? 0);
+  return {
+    status: 'READY', currency: result.currency, perBooking: increase.toFixed(2),
+    ...(boost.expectedBookings && {
+      expectedBookings: boost.expectedBookings, total: increase.times(boost.expectedBookings).toFixed(2),
+    }),
+  };
+}
 const dateWindow = (date: Date) => ({ effectiveFrom: { lte: date }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: date } }] });
 const localDayCode = (date: Date, timezone?: string) => {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: timezone || 'UTC', weekday: 'short' }).format(date).toUpperCase().slice(0, 3); }
@@ -255,7 +277,7 @@ export class CommercialService {
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; pickupOption?: PickupOption; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData, promotionPreview?: VendorPromotionPreviewDto | null) {
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; pickupOption?: PickupOption; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData, preview?: CommercialPreview) {
     const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
       where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
     }));
@@ -291,6 +313,7 @@ export class CommercialService {
       rules.push({ rule: { id: `qa-only-voya-revenue:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.VOYA_REVENUE, scopeType: CommercialScopeType.RATE_PLAN, versions: [qaVersion] }, config: { model: 'MARKUP_PERCENT', percent: String(qaOverride.voyaRevenuePercent) } });
       rules.push({ rule: { id: `qa-only-agent-commercial:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.AGENT_COMMERCIAL, scopeType: CommercialScopeType.AGENT, versions: [qaVersion] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: String(qaOverride.agentMarkupAmount) } });
     }
+    const promotionPreview = preview?.vendorPromotion;
     if (promotionPreview === undefined) {
       await this.appendVendorPromotion(rules, plan.variant.productId, input, client, read);
     } else if (promotionPreview && (promotionPreview.stackWithPlatform || !rules.some(item => item.rule.kind === 'PROMOTION'))) {
@@ -303,7 +326,8 @@ export class CommercialService {
     const pricedAddOns = resolveProductAddOns(availableAddOns, input.addOns);
     const pickupFee = input.pickupOption === 'DISTANT' ? pickupOffer(plan.variant)?.distantFee : undefined;
     if (pricedAddOns && pickupFee) pricedAddOns.push({ id: 'distant-pickup', name: 'Distant pickup fee', price: pickupFee, quantity: 1 });
-    const result = this.calculator.calculate({ ...input, ...(pricedAddOns?.length ? { pricedAddOns } : {}) }, version, rules);
+    const pricingInput = { ...input, ...(pricedAddOns?.length ? { pricedAddOns } : {}) };
+    const result = this.calculator.calculate(pricingInput, version, rules);
     if (!pricedAddOns) { result.ready = false; result.reasonCodes.push('ADD_ON_NO_LONGER_AVAILABLE'); }
     Object.assign(result, { availableAddOns });
     Object.assign(result, { visitorPricingAvailable: Array.isArray(version?.sourcePayload?.visitorPrices) && version.sourcePayload.visitorPrices.length > 0, saarcPricingAvailable: Boolean(version?.sourcePayload?.visitorPrices?.some((row: any) => row.saarc != null)) });
@@ -325,6 +349,15 @@ export class CommercialService {
     if (version?.bookingMode !== 'INSTANT' && (!Number.isInteger(version?.confirmationSlaMinutes) || version.confirmationSlaMinutes <= 0)) { if (!result.reasonCodes.includes('CONFIRMATION_SLA_MISSING')) result.reasonCodes.push('CONFIRMATION_SLA_MISSING'); result.ready = false; }
     result.confirmationSlaMinutes = version?.bookingMode === 'INSTANT' ? null : version?.confirmationSlaMinutes ?? null;
     result.quoteFingerprint = this.quoteFingerprint(result);
+    if (preview?.commissionBoost) {
+      const commissionBoostEstimate = estimateCommissionBoost(preview.commissionBoost, result, Boolean(qaOverride && input.channel === 'VOYA_AGENT'), () =>
+        this.calculator.calculate(pricingInput, {
+          ...version,
+          supplierCommissionPercent: version.agreementCommissionBeforeBoost,
+          agreementCommissionBeforeBoost: undefined,
+        }, rules));
+      return { ...result, commissionBoostEstimate };
+    }
     return result;
   }
 
@@ -409,8 +442,8 @@ export class CommercialService {
       ...(session ? { activityStartsAt: session.startsAt, slotCode: session.sessionKey, scheduleTemplateId: session.scheduleTemplateId } : {}),
     };
     const [standard, discounted] = await Promise.all([
-      this.evaluateInternal(input, this.prisma, loadQuoteData, null),
-      this.evaluateInternal(input, this.prisma, loadQuoteData, dto),
+      this.evaluateInternal(input, this.prisma, loadQuoteData, { vendorPromotion: null }),
+      this.evaluateInternal(input, this.prisma, loadQuoteData, { vendorPromotion: dto }),
     ]);
     if (!standard.ready || !discounted.ready || !standard.supplier || !discounted.supplier) {
       throw new BadRequestException('A checkout price is unavailable for this date and ticket selection.');
@@ -457,7 +490,7 @@ export class CommercialService {
       where: { status: 'ACTIVE', supplierModel: 'COMMISSIONABLE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 },
         ratePlan: { status: 'ACTIVE', variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null } } } },
       select: { id: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
-        ratePlan: { select: { name: true, variant: { select: { name: true, product: {
+        ratePlan: { select: { id: true, name: true, variant: { select: { name: true, product: {
           select: { productCode: true, currentRevision: { select: { productName: true } }, tenant: { select: { name: true } } },
         } } } } } },
       orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
@@ -473,7 +506,8 @@ export class CommercialService {
       if (to && (to < today || to < from)) return [];
       const { product } = version.ratePlan.variant;
       return [{ id: version.id, vendor: product.tenant.name, product: product.currentRevision?.productName || product.productCode,
-        plan: version.ratePlan.name, agreement, offered, from, to, weekdays: boost.weekdays || [], status: from > today ? 'Scheduled' : 'In effect' }];
+        ratePlanId: version.ratePlan.id, plan: version.ratePlan.name, agreement, offered, from, to,
+        weekdays: boost.weekdays || [], status: from > today ? 'Scheduled' : 'In effect' }];
     });
   }
 
