@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { Badge, Panel } from '../components/Ui';
 
 type Money = Array<{ currency: string; amount: string }> | null;
@@ -9,7 +9,8 @@ type Channel = {
 export type ChannelHealth = {
   channels: Channel[]; legacySales: Array<{ code: string; name: string; type: string | null; gmv: Money }>;
   failures: Array<{ sourceEventId: string; resourceType: string; resourceId: string; channelId: string | null;
-    errorCode: string; firstFailedAt: string; attempts: number }> | null;
+    errorCode: string; firstFailedAt: string; attempts: number;
+    product?: { title: string; code: string; vendor: string } | null; vendorRequest?: { code: string } | null }> | null;
 };
 type Credential = { channelId: string; keyPrefix: string; status: string; expiresAt?: string | null };
 const groups = [
@@ -29,10 +30,12 @@ function status(channel: Channel) {
   return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
 }
 
-export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onPartner }: {
+export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onPartner, onAskVendor }: {
   health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
-  onProject: () => void; onPartner: () => void;
+  onProject: (sourceEventId?: string) => void; onPartner: () => void;
+  onAskVendor: (sourceEventId: string, message: string) => Promise<boolean>;
 }) {
+  const [draft, setDraft] = useState<{ id: string; message: string }>();
   const { channels, failures } = health;
   const otherSales = health.legacySales.filter(s => !s.type);
   const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
@@ -56,11 +59,36 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
     {otherSales.length > 0 && <details><summary>Other recorded booking sources</summary>
       {otherSales.map(s => <p key={s.code}>{s.name} · GMV 30 d {money(s.gmv)}</p>)}
     </details>}
-    {failures && <div id="sync-errors"><Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={onProject}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
+    {failures && <div id="sync-errors"><Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={() => onProject()}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
       {feedback && <p role="status">{feedback}</p>}
-      {failures.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th></tr></thead>
-        <tbody>{failures.map(f => <tr key={f.sourceEventId}><td>{f.resourceType}<small>{f.resourceId}</small></td><td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
-          <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td></tr>)}</tbody></table></div>
+      {failures.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th>{managing && <th>Action</th>}</tr></thead>
+        <tbody>{failures.map(f => <Fragment key={f.sourceEventId}>
+          <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
+            <td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
+            <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td>
+            {managing && <td><div className="status-actions">
+              <button type="button" className="btn small" disabled={busy} onClick={() => onProject(f.sourceEventId)}>Retry</button>
+              {f.vendorRequest ? <span>Request {f.vendorRequest.code}</span> : f.product && <button type="button" className="btn small"
+                disabled={busy} aria-expanded={draft?.id === f.sourceEventId}
+                onClick={() => setDraft({ id: f.sourceEventId, message: '' })}>Ask vendor</button>}
+            </div></td>}
+          </tr>
+          {managing && f.product && !f.vendorRequest && draft?.id === f.sourceEventId && <tr><td colSpan={6}>
+            <form className="channel-vendor-request" onSubmit={async event => {
+              event.preventDefault();
+              if (await onAskVendor(draft.id, draft.message.trim())) setDraft(undefined);
+            }}>
+              <label className="field"><span>Message to {f.product.vendor} about {f.product.title}</span>
+                <textarea rows={3} required minLength={5} maxLength={1200} disabled={busy} value={draft.message} autoFocus
+                  onChange={event => setDraft({ id: f.sourceEventId, message: event.target.value })} /></label>
+              <p className="muted">The request appears in the vendor’s Voya Support inbox.</p>
+              <div className="status-actions">
+                <button type="submit" className="btn small primary" disabled={busy || draft.message.trim().length < 5}>Send request</button>
+                <button type="button" className="btn small" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</button>
+              </div>
+            </form>
+          </td></tr>}
+        </Fragment>)}</tbody></table></div>
         : <p>No outstanding feed sync errors.</p>}
     </Panel></div>}
     <Panel title="API partners" action={managing && <button className="btn small primary" onClick={onPartner}>+ New partner</button>}>

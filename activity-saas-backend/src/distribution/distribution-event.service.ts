@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { DistributionEventType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsQueryDto } from './distribution.dto';
@@ -53,7 +53,7 @@ export class DistributionEventProjectorService {
     if (ratePlanIds.length) { const rows = await tx.ratePlanChannelMapping.findMany({ where: { ratePlanId: { in: ratePlanIds }, status: 'ACTIVE' }, select: { channelId: true, externalRatePlanCode: true } }); return rows.map((row) => route(row.channelId, row.externalRatePlanCode)); }
     return [];
   }
-  async project(limit = 100) {
+  async project(limit = 100, retrySourceEventId?: string) {
     type FailedEvent = { id: string; createdAt: Date; resourceType: string; resourceId: string; channelId: string | null };
     let current: FailedEvent | undefined;
     try {
@@ -61,10 +61,15 @@ export class DistributionEventProjectorService {
         const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${this.consumerKey})) AS locked`;
         if (!lock?.locked) return { inspected: 0, projected: 0, cursor: null, busy: true };
         const cursor = await tx.distributionProjectionCursor.findUnique({ where: { consumerKey: this.consumerKey } });
+        if (retrySourceEventId && !await tx.distributionProjectionFailure.findUnique({ where: { sourceEventId: retrySourceEventId } })) {
+          return { inspected: 0, projected: 0, cursor, alreadyResolved: true };
+        }
         const events = await tx.outboxEvent.findMany({
-          where: cursor?.lastCreatedAt ? { OR: [{ createdAt: { gt: cursor.lastCreatedAt } }, { createdAt: cursor.lastCreatedAt, id: { gt: cursor.lastEventId ?? '' } }] } : {},
+          where: retrySourceEventId ? { id: retrySourceEventId } : cursor?.lastCreatedAt
+            ? { OR: [{ createdAt: { gt: cursor.lastCreatedAt } }, { createdAt: cursor.lastCreatedAt, id: { gt: cursor.lastEventId ?? '' } }] } : {},
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: limit,
         });
+        if (retrySourceEventId && !events.length) throw new ConflictException('The source event is no longer available to retry.');
         let projected = 0;
         for (const event of events) {
           // The voucher publisher creates its scoped feed row in the same transaction.
@@ -84,10 +89,14 @@ export class DistributionEventProjectorService {
         const last = events.at(-1);
         if (last) {
           await tx.distributionProjectionFailure.deleteMany({ where: { sourceEventId: { in: events.map(event => event.id) } } });
+        }
+        // A focused retry may run ahead of the cursor. Normal projection still visits all earlier events.
+        if (last && !retrySourceEventId) {
           const position = { lastCreatedAt: last.createdAt, lastEventId: last.id };
           await tx.distributionProjectionCursor.upsert({ where: { consumerKey: this.consumerKey }, update: position, create: { consumerKey: this.consumerKey, ...position } });
         }
-        return { inspected: events.length, projected, cursor: last ? { lastCreatedAt: last.createdAt, lastEventId: last.id } : cursor ?? null };
+        return { inspected: events.length, projected,
+          cursor: last && !retrySourceEventId ? { lastCreatedAt: last.createdAt, lastEventId: last.id } : cursor ?? null };
       }, { maxWait: 30000, timeout: 30000 });
     } catch (error) {
       // An unsuccessful batch rolls back. Check the cursor under the same lock before recording
@@ -100,6 +109,7 @@ export class DistributionEventProjectorService {
           const cursor = await tx.distributionProjectionCursor.findUnique({ where: { consumerKey: this.consumerKey } });
           if (cursor?.lastCreatedAt && (cursor.lastCreatedAt > failed.createdAt ||
             (+cursor.lastCreatedAt === +failed.createdAt && (cursor.lastEventId ?? '') >= failed.id))) return;
+          if (retrySourceEventId && !await tx.distributionProjectionFailure.findUnique({ where: { sourceEventId: failed.id } })) return;
           const data = { channelId: failed.channelId, resourceType: failed.resourceType, resourceId: failed.resourceId, errorCode: code };
           await tx.distributionProjectionFailure.upsert({ where: { sourceEventId: failed.id }, create: { sourceEventId: failed.id, ...data },
             update: { ...data, lastFailedAt: new Date(), attempts: { increment: 1 } } });

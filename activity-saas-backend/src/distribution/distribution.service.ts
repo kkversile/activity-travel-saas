@@ -12,6 +12,7 @@ import { ChannelContractService } from './channel-contract.service';
 import { ChannelEligibilityService } from './channel-eligibility.service';
 import { ChannelMappingService } from './channel-mapping.service';
 import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distribution.dto';
+import { feedVendorContext, requestFeedVendorFix } from './feed-vendor-follow-up';
 
 // Older bookings stored the retail source name, and the first agent channel used the
 // database default PARTNER_API. Resolve known Voya sources for reporting only.
@@ -27,6 +28,9 @@ function reportingSource(code: string) {
 @Injectable()
 export class DistributionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly eligibility: ChannelEligibilityService) {}
+  askVendorAboutFeed(actor: AuthUser, sourceEventId: string, message: string) {
+    return requestFeedVendorFix(this.prisma, this.audit, actor, sourceEventId, message);
+  }
   async pushProducts(actor: AuthUser, input: PushProductsDto) {
     const ids = [...input.productIds].sort();
     const selection = JSON.stringify(ids);
@@ -176,7 +180,9 @@ export class DistributionService {
         syncErrors: errorCounts.get(channel.id) ?? 0, gmv: gmv(channel.id),
       })),
       legacySales: Array.from(recorded, ([key, source]) => ({ ...source, gmv: gmv(key) })),
-      failures: canSeeEvents ? failures : null,
+      failures: canSeeEvents ? await Promise.all(failures.map(async failure => ({
+        ...failure, ...await feedVendorContext(this.prisma, failure),
+      }))) : null,
     };
   }
   overview() { return Promise.all([this.prisma.distributionChannel.count({ where: { active: true } }), this.prisma.channelContract.count({ where: { status: 'ACTIVE' } }), this.prisma.productChannelMapping.count({ where: { status: 'ACTIVE' } }), this.prisma.variantChannelMapping.count({ where: { status: 'ACTIVE' } }), this.prisma.ratePlanChannelMapping.count({ where: { status: 'ACTIVE' } })]).then(([activeChannels, activeContracts, mappedProducts, mappedVariants, mappedRatePlans]) => ({ activeChannels, activeContracts, mappedProducts, mappedVariants, mappedRatePlans })); }

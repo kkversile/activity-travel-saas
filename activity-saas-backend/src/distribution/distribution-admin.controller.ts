@@ -1,5 +1,5 @@
 import { PushProductsDto } from './distribution.dto';
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -12,7 +12,7 @@ import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { ChannelContractService } from './channel-contract.service';
 import { ChannelMappingService } from './channel-mapping.service';
-import { CreateChannelDto, CreateContractDto, CreateCredentialDto, InventoryRuleDto, MappingDto, RateMappingDto, UpdateChannelDto, UpdateContractDto, VariantMappingDto } from './distribution.dto';
+import { AskVendorAboutFeedDto, CreateChannelDto, CreateContractDto, CreateCredentialDto, InventoryRuleDto, MappingDto, RateMappingDto, UpdateChannelDto, UpdateContractDto, VariantMappingDto } from './distribution.dto';
 import { DistributionEventProjectorService, DistributionEventService } from './distribution-event.service';
 import { DistributionService } from './distribution.service';
 
@@ -46,6 +46,12 @@ export class DistributionAdminController {
   @Post('credentials') @Permissions('distribution.credential.manage') credential(@CurrentUser() user: AuthUser, @Body() dto: CreateCredentialDto) { return this.service.createCredential(user, dto); }
   @Post('credentials/:id/revoke') @Permissions('distribution.credential.manage') revoke(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.revokeCredential(user, id); }
   @Post('projector/run') @Permissions('distribution.event.view') project() { return this.projector.project(); }
+  @Post('feed-errors/:id/retry') @Permissions('distribution.event.view')
+  retryFeedError(@Param('id', ParseUUIDPipe) id: string) { return this.projector.project(1, id); }
+  @Post('feed-errors/:id/ask-vendor') @Permissions('distribution.event.view', 'distribution.mapping.manage')
+  askVendor(@CurrentUser() user: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AskVendorAboutFeedDto) {
+    return this.service.askVendorAboutFeed(user, id, dto.message);
+  }
   @Get('inventory-rules') @Permissions('distribution.view') inventoryRules(@Query('channelId') channelId?: string) { return this.service.inventoryList(channelId); }
   @Get('events') @Permissions('distribution.event.view') eventFeed(@Query('channelId') channelId?: string, @Query('type') type?: any, @Query('resourceType') resourceType?: string) { return this.events.adminList(channelId, type, resourceType); }
   @Post('readiness') @Permissions('distribution.inspect') readiness(@Body() input: { channelId: string; productId: string; variantId: string; ratePlanId: string; currency?: string; units?: number }) { return this.service.readiness(input); }

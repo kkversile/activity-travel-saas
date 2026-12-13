@@ -253,6 +253,9 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .channel-health [data-health="No active contract"] .badge { background: #fff0d3; color: #704805; }
 .admin-shell .channel-health [data-health="Disabled"] .badge { background: #e7eaec; color: #465158; }
 .admin-shell .channel-health td small { display: block; }
+.admin-shell .channel-vendor-request { max-width: 610px; padding: 4px 0; }
+.admin-shell .channel-vendor-request textarea { width: 100%; resize: vertical; }
+.admin-shell .channel-health .status-actions { flex-wrap: wrap; }
 
 .booking-view-tabs { display: flex; flex-wrap: wrap; }
 .booking-view-count { display: inline-block; margin-left: .4rem; padding: 0 .35rem; border-radius: 1rem; background: #e4eeeb; color: #234a45; font-size: .8em; }
