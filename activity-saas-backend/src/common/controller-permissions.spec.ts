@@ -28,7 +28,9 @@ describe('sensitive controller permission metadata', () => {
   it('protects admin reads explicitly', () => {
     expect(permissionsOf(AdminController, 'dashboard')).toEqual(['admin.dashboard.view']);
     expect(permissionsOf(AdminController, 'auditLog')).toEqual(['audit.view']);
-    expect(permissionsOf(AdminController, 'vendors')).toContain('vendor.profile.view');
+    expect(permissionsOf(AdminController, 'vendors')).toEqual(['admin.vendor.directory']);
+    expect(permissionsOf(AdminController, 'vendorOverview')).toEqual(['admin.vendor.directory']);
+    expect(permissionsOf(AdminController, 'agents')).toEqual(['admin.agent.directory']);
     expect(permissionsOf(AdminController, 'vendor')).toEqual(expect.arrayContaining(['vendor.profile.view', 'document.view']));
     expect(permissionsOf(AdminController, 'activityContentSettingsForProductWizard')).toContain('product.view');
     expect(permissionsOf(CatalogueController, 'reviewQueue')).toContain('product.view');

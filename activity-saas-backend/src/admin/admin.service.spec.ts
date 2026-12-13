@@ -97,7 +97,10 @@ describe('AdminService governance', () => {
     await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'FINANCE' } as any, 'agency')).resolves.toEqual({ ledger: [], bookings: null });
     expect(db.booking.findMany).not.toHaveBeenCalled();
     await service.agentActivity({ role: 'ADMIN' } as any, 'agency');
-    for (const read of [db.booking.findMany, db.agentWalletLedger.findMany]) expect(read).toHaveBeenCalledWith(expect.objectContaining({ where: { agentTenantId: 'agency' }, take: 5 }));
+    expect(db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ agentTenantId: 'agency', product: { isTestData: false } }), take: 5,
+    }));
+    expect(db.agentWalletLedger.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { agentTenantId: 'agency' }, take: 5 }));
   });
 
   it('includes stable public agent IDs in the Admin agent list', async () => {
@@ -284,13 +287,16 @@ describe('AdminService governance', () => {
     const prisma: any = {
       tenant: { findMany: jest.fn().mockResolvedValue([{ id: 'tenant-1', name: 'Demo Vendor', vendorProfile: { defaultSupplierModel: 'NET_RATE', defaultSupplierCommissionPercent: 12.5 }, products: [], _count: { products: 0, vendorBookings: 0, payouts: 0 } }]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
+      booking: { groupBy: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
     const [vendor] = await service.vendors();
 
     expect(vendor).toMatchObject({ commercialModel: 'NET_RATE', commissionPercent: 12.5 });
-    expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ include: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
+    expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
   });
 
   it('does not average vendor commissions across different effective contracts', async () => {
@@ -305,13 +311,16 @@ describe('AdminService governance', () => {
         _count: { products: 1, vendorBookings: 0, payouts: 0 },
       }]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
+      booking: { groupBy: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
     const [vendor] = await service.vendors();
 
     expect(vendor).toMatchObject({ commercialModel: 'MIXED', commissionPercent: null, commissionVaries: true, commissionValues: [18] });
-    const versionsWhere = prisma.tenant.findMany.mock.calls[0][0].include.products.select.variants.select.ratePlans.select.commercialVersions.where;
+    const versionsWhere = prisma.tenant.findMany.mock.calls[0][0].select.products.select.variants.select.ratePlans.select.commercialVersions.where;
     expect(versionsWhere).toMatchObject({ status: 'ACTIVE', effectiveFrom: { lte: expect.any(Date) } });
     expect(versionsWhere.OR).toHaveLength(2);
   });

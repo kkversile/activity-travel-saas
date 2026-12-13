@@ -1,0 +1,182 @@
+import { Fragment, useEffect, useRef } from 'react';
+import { Badge } from '../components/Ui';
+import { money } from './admin-agent-data';
+
+const stages = [
+  ['LEAD', 'Lead'], ['REGISTERED', 'Registered'], ['DOCUMENTS', 'Documents'],
+  ['CONTRACT', 'Contract'], ['FIRST_PRODUCTS', 'First products'], ['LIVE', 'Live'],
+] as const;
+type Stage = typeof stages[number][0];
+type VendorStatus = 'VERIFIED' | 'PENDING' | 'SUSPENDED';
+const tabs = [['ACTIVE', 'Active'], ['VERIFY', 'Onboarding'], ['SUSPENDED', 'Suspended'], ['ALL', 'All']] as const;
+export type VendorFilter = typeof tabs[number][0];
+
+export type VendorDirectoryRow = {
+  id: string; name: string; slug?: string; publicCode?: string | null; createdAt?: string;
+  vendorProfile?: {
+    legalBusinessName: string; operatingCity?: string; operatingRegion?: string; supplierType?: string | null;
+    category?: string | null; voucherShortCode?: string; verificationStatus: VendorStatus;
+    accountManagerName?: string | null; readinessScore?: number;
+  } | null;
+  stage?: Stage; onboardingStatus?: string | null; agreementAcceptedAt?: string | null; agreementCountersignedAt?: string | null;
+  commercialModel?: string | null; commissionPercent?: string | number | null; commissionVaries?: boolean;
+  _count?: { products: number }; categories?: string[]; sales30d?: { currency: string; amount: string; count: number }[];
+  acceptanceRate?: number | null; acceptanceDecisions?: number; rating?: number | null;
+  documents?: { type: string; currentStatus: string; expiresAt: string | null }[];
+};
+export type VendorOverview = VendorDirectoryRow & {
+  bankVerificationStatus: string | null;
+  products: { id: string; publicCode?: string | null; productCode: string; status: string; currentRevision?: { productName?: string } | null }[];
+  payouts: { id: string; amount: string; currency: string; status: string; dueDate: string }[] | null;
+};
+
+const words = (value: string) => value.replaceAll('_', ' ');
+const displayDate = (value: string) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(value));
+const name = (vendor: VendorDirectoryRow) => vendor.vendorProfile?.legalBusinessName || vendor.name;
+const status = (vendor: VendorDirectoryRow) => {
+  if (vendor.vendorProfile?.verificationStatus === 'VERIFIED') return 'Active';
+  return vendor.vendorProfile?.verificationStatus === 'SUSPENDED' ? 'Suspended' : 'Onboarding';
+};
+const stageOf = (vendor: VendorDirectoryRow): Stage => vendor.stage || (status(vendor) === 'Active' ? 'LIVE' : 'REGISTERED');
+const statusMatches = (vendor: VendorDirectoryRow, filter: VendorFilter) => filter === 'ALL' ||
+  (filter === 'ACTIVE' && status(vendor) === 'Active') ||
+  (filter === 'VERIFY' && (status(vendor) === 'Onboarding' || status(vendor) === 'Active' && stageOf(vendor) === 'FIRST_PRODUCTS')) ||
+  (filter === 'SUSPENDED' && status(vendor) === 'Suspended');
+const percent = (value: number) => `${Number(value.toFixed(1))}%`;
+const number = (value: number | string) => Number(value).toLocaleString('en-IN', { maximumFractionDigits: 4 });
+export const vendorSales = (vendor?: VendorDirectoryRow) => vendor?.sales30d?.map(sale => money(sale.amount, sale.currency)).join(' · ') || '—';
+export const vendorAcceptance = (vendor?: VendorDirectoryRow) => vendor?.acceptanceRate == null ? '—' : percent(vendor.acceptanceRate);
+export const vendorDisplayRating = (vendor?: VendorDirectoryRow) => vendor?.rating == null ? '—' : vendor.rating.toFixed(1);
+function categories(vendor: VendorDirectoryRow) {
+  return vendor.categories?.join(', ') || vendor.vendorProfile?.category || '—';
+}
+function commercial(vendor: VendorDirectoryRow) {
+  if (vendor.commercialModel === 'MIXED') return 'Mixed by rate plan';
+  if (vendor.commercialModel === 'NET_RATE') return 'Net rate';
+  if (vendor.commercialModel === 'COMMISSIONABLE') {
+    if (vendor.commissionVaries) return 'Commission varies';
+    return vendor.commissionPercent != null ? `Commission ${number(vendor.commissionPercent)}%` : 'Commission';
+  }
+  return '—';
+}
+function verification(vendor: VendorDirectoryRow) {
+  if (vendor.documents?.some(document => document.expiresAt && Date.parse(document.expiresAt) < Date.now())) return 'Document expired';
+  if (vendor.vendorProfile?.verificationStatus === 'VERIFIED') return 'Verified';
+  return vendor.onboardingStatus ? words(vendor.onboardingStatus) : 'Pending';
+}
+
+function exportVendors(rows: VendorDirectoryRow[]) {
+  const headers = ['Vendor', 'Public ID', 'City', 'Categories', 'Commercials', 'Live products', 'Currency', 'GMV 30 d', 'Acceptance 90 d', 'KYC', 'Supply manager', 'Status'];
+  const content = rows.flatMap(vendor => {
+    const amounts = vendor.sales30d?.length ? vendor.sales30d : [{ currency: '', amount: '', count: 0 }];
+    return amounts.map(sale => [name(vendor), vendor.publicCode || '', vendor.vendorProfile?.operatingCity || '',
+      categories(vendor), commercial(vendor), vendor._count?.products || 0, sale.currency, sale.amount,
+      vendorAcceptance(vendor), verification(vendor), vendor.vendorProfile?.accountManagerName || '', status(vendor)]);
+  });
+  const escape = (value: string | number) => {
+    const cell = String(value);
+    const prefix = /^[\s]*[=+\-@]/.test(cell) && !/^-?\d+(\.\d+)?$/.test(cell) ? "'" : '';
+    return '"' + prefix + cell.replaceAll('"', '""') + '"';
+  };
+  const file = new Blob([ [headers, ...content].map(row => row.map(escape).join(',')).join('\r\n') ], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'voya-vendors.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onOpen, canCreate, onCreate }: {
+  vendors: VendorDirectoryRow[]; filter: VendorFilter; onFilter: (filter: VendorFilter) => void;
+  query: string; onQuery: (query: string) => void; onOpen: (id: string) => void;
+  canCreate: boolean; onCreate: () => void;
+}) {
+  const searched = vendors.filter(vendor => [name(vendor), vendor.name, vendor.publicCode, vendor.slug,
+    vendor.vendorProfile?.operatingCity, vendor.vendorProfile?.voucherShortCode].filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const filtered = searched.filter(vendor => statusMatches(vendor, filter));
+  const visible = filter === 'VERIFY' ? searched.filter(vendor => status(vendor) !== 'Suspended') : filtered;
+  return <>
+    <div className="admin-hero"><div><h2>Vendors</h2><p className="muted">Open a supplier to see verification, commercial terms, products and performance.</p></div>
+      <div className="admin-toolbar"><button className="btn" disabled={!visible.length} onClick={() => exportVendors(visible)}>Export</button>
+        {canCreate && <button className="btn primary" onClick={onCreate}>Create vendor</button>}</div></div>
+    <div className="row admin-vendor-filters"><input className="search" aria-label="Search vendor, city or ID" placeholder="Search vendor, city or ID" value={query} onChange={event => onQuery(event.target.value)} />
+      <div className="chips" aria-label="Vendor status">{tabs.map(([key, label]) =>
+        <button key={key} className={`chip ${filter === key ? 'active' : ''}`} aria-pressed={filter === key} onClick={() => onFilter(key)}>
+          {label}<span className="directory-tab-count">{searched.filter(vendor => statusMatches(vendor, key)).length}</span>
+        </button>)}</div></div>
+    {filter === 'VERIFY' ? <div className="vendor-pipeline" aria-label="Vendor onboarding pipeline">
+      {stages.map(([key, label]) => {
+        const stage = (key === 'LIVE' ? searched.filter(vendor => status(vendor) === 'Active') : filtered).filter(vendor => stageOf(vendor) === key);
+        return <section className="overview-card" key={key} aria-label={label}><h3>{label} <small>{stage.length}</small></h3>
+          {stage.map(vendor => <button type="button" className="btn vendor-pipeline-card" key={vendor.id} onClick={() => onOpen(vendor.id)}>
+            <strong>{name(vendor)}</strong><small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity].filter(Boolean).join(' · ')}</small>
+            <small>{verification(vendor)} · {vendor.vendorProfile?.accountManagerName || 'Unassigned'}</small>
+          </button>)}
+        </section>;
+      })}
+    </div> : <div className="panel admin-vendors-table">
+      <div className="table-wrap"><table><thead><tr><th>Vendor</th><th>Categories</th><th>Commercials</th><th>Live products</th>
+        <th>GMV · 30 d</th><th>Acceptance · 90 d</th><th>KYC</th><th>Supply manager</th><th>Status</th></tr></thead>
+        <tbody>{filtered.map(vendor => <tr key={vendor.id}>
+          <td><button type="button" className="link-button vendor-directory-link" onClick={() => onOpen(vendor.id)}>{name(vendor)}</button>
+            <small>{[vendor.publicCode || vendor.slug, vendor.vendorProfile?.operatingCity].filter(Boolean).join(' · ')}</small></td>
+          <td>{categories(vendor)}</td><td>{commercial(vendor)}
+            {vendor.commissionVaries && vendor.commercialModel === 'MIXED' && <small>Varies</small>}</td>
+          <td>{vendor._count?.products || 0}</td><td>{vendorSales(vendor)}</td>
+          <td title={vendor.acceptanceDecisions ? vendor.acceptanceDecisions + ' recorded decisions' : undefined}>{vendorAcceptance(vendor)}</td>
+          <td><Badge value={verification(vendor)} /></td><td>{vendor.vendorProfile?.accountManagerName || 'Unassigned'}</td>
+          <td><Badge value={status(vendor)} /></td>
+        </tr>)}</tbody>
+      </table>{!filtered.length && <p className="empty">No vendors match these filters.</p>}</div>
+    </div>}
+  </>;
+}
+
+export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewBookings }: {
+  vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { element?.close(); };
+  }, []);
+  return <dialog ref={dialog} className="agent-detail vendor-directory-drawer" aria-labelledby="vendor-overview-title"
+    onCancel={onClose} onClick={event => {
+      if (event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
+    }}>
+    <header className="modal-head"><div><h3 id="vendor-overview-title">{name(vendor)}</h3>
+      <small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'Since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small></div>
+      <button type="button" className="btn small" onClick={onClose}>Close</button></header>
+    <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
+    <div className="kpi-row vendor-overview-metrics">
+      <div className="kpi-card"><span>GMV · 30 d</span><strong>{vendorSales(vendor)}</strong></div>
+      <div className="kpi-card"><span>Acceptance · rating</span><strong>{vendorAcceptance(vendor)} · {vendorDisplayRating(vendor)}</strong><small>Acceptance · last 90 days</small></div>
+    </div>
+    <h4>Commercial terms</h4><dl className="booking-facts">
+      <dt>Model</dt><dd>{commercial(vendor)}</dd>
+      <dt>Agreement</dt><dd>{vendor.agreementCountersignedAt ? 'Countersigned ' + displayDate(vendor.agreementCountersignedAt)
+        : vendor.agreementAcceptedAt ? 'Accepted ' + displayDate(vendor.agreementAcceptedAt) : 'No signed agreement recorded'}</dd>
+      <dt>Supply manager</dt><dd>{vendor.vendorProfile?.accountManagerName || 'Unassigned'}</dd>
+    </dl>
+    <h4>KYC &amp; documents</h4><dl className="booking-facts">
+      <dt>Verification</dt><dd>{verification(vendor)}</dd>
+      {vendor.bankVerificationStatus && <><dt>Bank verification</dt><dd>{words(vendor.bankVerificationStatus)}</dd></>}
+      {vendor.documents?.map(document => <Fragment key={document.type}>
+        <dt>{words(document.type)}</dt><dd>{words(document.currentStatus)}{document.expiresAt ? ' · ' + displayDate(document.expiresAt) : ''}</dd>
+      </Fragment>)}
+    </dl>
+    <h4>Products</h4>{vendor.products.length ? vendor.products.map(product =>
+      <div className="agent-entry" key={product.id}><span>{product.currentRevision?.productName || product.productCode}<small>{product.publicCode || product.productCode}</small></span><Badge value={product.status} /></div>
+    ) : <p>No products recorded.</p>}
+    {vendor.payouts && <><h4>Recent payouts</h4>{vendor.payouts.length ? vendor.payouts.map(payout =>
+      <div className="agent-entry" key={payout.id}><span>{displayDate(payout.dueDate)} · {words(payout.status)}</span><b>{money(payout.amount, payout.currency)}</b></div>
+    ) : <p>No payouts recorded.</p>}</>}
+    {(onViewProducts || canViewBookings) && <div className="status-actions">
+      {onViewProducts && <button type="button" className="btn small" onClick={() => onViewProducts(vendor.id)}>Open products</button>}
+      {canViewBookings && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ vendorId: vendor.id, view: 'all' })}>Open bookings</a>}
+    </div>}
+  </dialog>;
+}
+

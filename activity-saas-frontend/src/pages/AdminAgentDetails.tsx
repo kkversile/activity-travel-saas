@@ -35,9 +35,11 @@ export default function AgentDetails({ agent, onClose, children }: { agent: Trav
       <h4>Last wallet entries</h4>{activity.ledger.length ? activity.ledger.map(row => <div className="agent-entry" key={row.id}>
         <span>{date(row.createdAt)} · {words(row.entryType)}<small>{row.paymentMethod} · Balance {money(row.balanceAfter)}</small></span><b>{money(row.amount)}</b></div>) : <p>No wallet entries recorded.</p>}
       {activity.bookings && <><h4>Recent bookings</h4>{activity.bookings.length ? activity.bookings.map(row => <div className="agent-entry" key={row.id}>
-        <span>{row.publicCode || row.bookingCode}<small>{date(row.serviceDate)} · {words(row.status)}</small></span><b>{money(row.amount, row.currency)}</b></div>) : <p>No bookings recorded.</p>}</>}
+        <span><a href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: row.id })}>{row.publicCode || row.bookingCode}</a>
+          <small>{date(row.serviceDate)} · {words(row.status)}</small></span><b>{money(row.amount, row.currency)}</b></div>) : <p>No bookings recorded.</p>}</>}
     </>}
-    <h4>Users</h4>{agent.users?.length ? agent.users.map(user => <div className="agent-entry" key={user.id}><span>{user.fullName || user.email}
+    <h4>Users</h4>{agent.userSummary ? <p>{agent.userSummary.active} active of {agent.userSummary.total} · {agent.userSummary.lastLoginAt
+      ? 'Last login ' + date(agent.userSummary.lastLoginAt) : 'No login recorded'}</p> : agent.users?.length ? agent.users.map(user => <div className="agent-entry" key={user.id}><span>{user.fullName || user.email}
       <small>{user.organizationRole && words(user.organizationRole)} · {user.active ? 'Active' : 'Inactive'}</small></span>
       {user.lastLoginAt && <small>Last login {date(user.lastLoginAt)}</small>}</div>) : <p>No users recorded.</p>}
     <h4>Verification</h4><p>{agent.agentProfile?.verificationStatus || 'Pending'}{agent.agentProfile?.reviewedAt && ` · ${date(agent.agentProfile.reviewedAt)}`}</p>

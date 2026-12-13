@@ -52,8 +52,8 @@ function refundReviewPath(booking: AdminBooking) {
 
 export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false }: { canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
-  const [view, setView] = useState<BookingView>('ATTENTION');
-  const [vendor, setVendor] = useState('');
+  const [view, setView] = useState<BookingView>(() => new URLSearchParams(location.search).get('view') === 'all' ? 'ALL' : 'ATTENTION');
+  const [vendor, setVendor] = useState(() => new URLSearchParams(location.search).get('vendorId') || '');
   const [counts, setCounts] = useState<AdminBookingPage['counts']>();
   const [options, setOptions] = useState<BookingFilterOptions>();
   const requestId = useRef(0);
@@ -211,8 +211,13 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }
 
   useEffect(() => {
-    const linkedId = new URLSearchParams(window.location.search).get('bookingId');
-    if (linkedId) void openBooking(linkedId);
+    function openLinkedBooking() {
+      const linkedId = new URLSearchParams(window.location.search).get('bookingId');
+      if (linkedId) void openBooking(linkedId);
+    }
+    openLinkedBooking();
+    window.addEventListener('popstate', openLinkedBooking);
+    return () => window.removeEventListener('popstate', openLinkedBooking);
   }, []);
 
   async function refreshAfterReschedule(id: string) {

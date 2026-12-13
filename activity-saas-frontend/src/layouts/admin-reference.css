@@ -80,6 +80,17 @@ html[data-default-midnight] .admin-shell {
 .overview-card .table-wrap { overflow-x: auto; }
 .admin-overview .table-wrap table { min-width: 510px; }
 .admin-overview td small { display: block; }
+.directory-tab-count { margin-left: 6px; font-size: .85em; }
+.vendor-directory-link { font-weight: 700; text-align: left; }
+.admin-vendors-table td small { display: block; }
+.vendor-pipeline { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
+.vendor-pipeline .overview-card { min-height: 9rem; padding: 12px; }
+.vendor-pipeline h3 { font-size: 1rem; }
+.vendor-pipeline h3 small { margin-left: 4px; color: var(--voya-muted); }
+.vendor-pipeline .vendor-pipeline-card { display: grid; width: 100%; text-align: left; gap: 4px; margin: 6px 0; padding: 9px; white-space: normal; }
+.vendor-pipeline-card small { color: var(--voya-muted); }
+.admin-shell .vendor-directory-drawer { padding: 20px; }
+.vendor-overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px; }
 .queue-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .queue-filters button[aria-pressed=true] { background: var(--voya-primary); color: var(--voya-primary-text); }
 @media (max-width: 1100px) {

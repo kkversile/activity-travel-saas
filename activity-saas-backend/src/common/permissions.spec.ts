@@ -61,6 +61,18 @@ describe('Phase 1 permission matrix', () => {
     expect(hasPermission(user(UserRole.VENDOR, OrganizationRole.OWNER), 'admin.dashboard.view')).toBe(false);
   });
 
+  it('grants partner directory reads without granting KYC review or terms changes', () => {
+    const ops = { ...user(UserRole.ADMIN), staffRole: 'OPERATIONS' };
+    expect(hasPermission(ops, 'admin.vendor.directory')).toBe(true);
+    expect(hasPermission(ops, 'admin.agent.directory')).toBe(true);
+    for (const permission of ['vendor.profile.edit', 'document.view', 'document.review', 'payout.view', 'agent.governance.view', 'agent.governance.edit'] as const) {
+      expect(hasPermission(ops, permission)).toBe(false);
+    }
+    expect(hasPermission({ ...user(UserRole.ADMIN), staffRole: 'FINANCE' }, 'admin.vendor.directory')).toBe(true);
+    expect(hasPermission(user(UserRole.VENDOR, OrganizationRole.OWNER), 'admin.vendor.directory')).toBe(false);
+    expect(hasPermission(user(UserRole.TRAVEL_AGENT, OrganizationRole.OWNER), 'admin.agent.directory')).toBe(false);
+  });
+
   it('applies the explicit Agent organization matrix', () => {
     for (const role of [OrganizationRole.OWNER, OrganizationRole.CATALOGUE, OrganizationRole.OPERATIONS, OrganizationRole.VIEWER]) {
       expect(hasPermission(user(UserRole.TRAVEL_AGENT, role), 'marketplace.search')).toBe(true);

@@ -25,6 +25,8 @@ import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRA
 import type { CreatePlatformCouponDto } from './governance.dto';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
 import { readAdminDashboard } from './admin-dashboard';
+import { readVendorDirectory } from './vendor-directory';
+import { productionBookingWhere } from '../common/booking-reporting';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -527,13 +529,24 @@ export class AdminService {
     });
   }
 
-  async agents() {
+  async agents(includeContacts = true) {
     const now = new Date(); const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    const agents = await this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT }, include: { agentProfile: true, agentCommercialProfile: true, users: { select: { id: true, email: true, fullName: true, active: true, organizationRole: true, lastLoginAt: true } } }, orderBy: { createdAt: 'desc' } });
+    const agents = await this.prisma.tenant.findMany({
+      where: { kind: TenantKind.TRAVEL_AGENT }, select: {
+        id: true, name: true, slug: true, createdAt: true,
+        agentProfile: { select: { legalBusinessName: true, verificationStatus: true, reviewedAt: true, ...(includeContacts && { reviewReason: true }) } },
+        agentCommercialProfile: { select: {
+          tier: true, commissionPercent: true, creditLimit: true, creditDays: true,
+          walletBalance: true, creditOutstanding: true, markupAllowedPercent: true,
+        } },
+        users: { select: { active: true, organizationRole: true, lastLoginAt: true, ...(includeContacts && { id: true, email: true, fullName: true }) } },
+      }, orderBy: { createdAt: 'desc' },
+    });
     const [publicCodes, sales] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.AGENT, agents.map(agent => agent.id)),
       this.prisma.booking.groupBy({
-        by: ['agentTenantId', 'currency'], orderBy: { currency: 'asc' }, where: { agentTenantId: { not: null }, createdAt: { gte: since, lte: now } },
+        by: ['agentTenantId', 'currency'], orderBy: { currency: 'asc' },
+        where: { ...productionBookingWhere, agentTenantId: { not: null }, createdAt: { gte: since, lte: now } },
         _count: { _all: true }, _sum: { amount: true },
       }),
     ]);
@@ -544,9 +557,14 @@ export class AdminService {
       amounts.push({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0', count: row._count._all });
       byAgent.set(row.agentTenantId, amounts);
     }
-    return agents.map(agent => {
+    return agents.map(({ users, ...agent }) => {
       const sales30d = byAgent.get(agent.id) ?? [];
-      return { ...agent, publicCode: publicCodes.get(agent.id) || null, sales30d,
+      const userSummary = (users || []).reduce((summary, account) => ({
+        active: summary.active + Number(account.active), total: summary.total + 1,
+        lastLoginAt: account.lastLoginAt && (!summary.lastLoginAt || account.lastLoginAt > summary.lastLoginAt)
+          ? account.lastLoginAt : summary.lastLoginAt,
+      }), { active: 0, total: 0, lastLoginAt: null as Date | null });
+      return { ...agent, ...(includeContacts ? { users } : { userSummary }), publicCode: publicCodes.get(agent.id) || null, sales30d,
         bookings30d: sales30d.reduce((sum, row) => sum + row.count, 0),
         gmv30d: sales30d.reduce((sum, row) => sum + Number(row.amount), 0) };
     });
@@ -598,7 +616,7 @@ export class AdminService {
       this.prisma.agentWalletLedger.findMany({ where: { agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
         select: { id: true, createdAt: true, entryType: true, amount: true, balanceAfter: true, paymentMethod: true } }),
       hasPermission(actor, 'booking.view.admin') ? this.prisma.booking.findMany({
-        where: { agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
+        where: { ...productionBookingWhere, agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
         select: { id: true, bookingCode: true, serviceDate: true, status: true, amount: true, currency: true },
       }) : null,
     ]);
@@ -877,61 +895,27 @@ export class AdminService {
     });
   }
 
-  async vendors() {
-    const asOf = new Date();
-    const rows = await this.prisma.tenant.findMany({
-      where: { kind: TenantKind.VENDOR },
-      include: {
-        ...documentsInclude,
-        vendorProfile: { select: profileSelect },
-        users: { select: { id: true, email: true, fullName: true, active: true } },
-        products: {
-          where: { status: ProductStatus.LIVE, deletedAt: null },
-          select: {
-            variants: {
-              where: { status: { not: 'ARCHIVED' }, archivedAt: null },
-              select: {
-                ratePlans: {
-                  where: { status: 'ACTIVE' },
-                  select: {
-                    commercialVersions: {
-                      where: {
-                        status: 'ACTIVE',
-                        effectiveFrom: { lte: asOf },
-                        OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }],
-                      },
-                      orderBy: { versionNumber: 'desc' },
-                      take: 1,
-                      select: { supplierModel: true, supplierCommissionPercent: true },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-        _count: { select: { products: true, vendorBookings: true, payouts: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.VENDOR, rows.map((row) => row.id));
-    return rows.map((vendor: any) => {
-      const versions = vendor.products.flatMap((product: any) => product.variants.flatMap((variant: any) => variant.ratePlans.flatMap((plan: any) => plan.commercialVersions)));
-      const commercialTerms = summarizeVendorCommercialTerms(versions, {
-        supplierModel: vendor.vendorProfile?.defaultSupplierModel,
-        supplierCommissionPercent: vendor.vendorProfile?.defaultSupplierCommissionPercent,
-      });
-      return {
-        ...vendor,
-        publicCode: publicCodes.get(vendor.id) || null,
-        _count: { ...vendor._count, products: vendor.products.length },
-        commercialModel: commercialTerms.model,
-        commissionPercent: commercialTerms.commissionPercent,
-        commissionVaries: commercialTerms.commissionVaries,
-        commissionValues: commercialTerms.commissionValues,
-        products: undefined,
-      };
-    });
+  vendors() {
+    return readVendorDirectory(this.prisma);
+  }
+
+  async vendorOverview(actor: AuthUser, tenantId: string) {
+    const [vendor] = await readVendorDirectory(this.prisma, tenantId);
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const [products, payouts, onboarding] = await Promise.all([
+      this.prisma.product.findMany({
+        where: { tenantId, deletedAt: null, isTestData: false }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, productCode: true, status: true, currentRevision: { select: { productName: true } } },
+      }),
+      hasPermission(actor, 'payout.view') ? this.prisma.payout.findMany({
+        where: { tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
+        select: { id: true, amount: true, currency: true, status: true, dueDate: true },
+      }) : null,
+      this.prisma.vendorOnboardingApplication.findUnique({ where: { tenantId }, select: { bankVerificationStatus: true } }),
+    ]);
+    const codes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, products.map(row => row.id));
+    return { ...vendor, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
+      payouts, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null };
   }
   // Use the same revision as the product list, including drafts without a published revision.
   private productFilterSource() {
@@ -1066,10 +1050,29 @@ export class AdminService {
     }));
     return { items, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
   }
-  async globalLookup(query: string, canManageUsers = false) {
-    const term = query.trim();
+  async globalLookup(query: string, canManageUsers = false, actor?: AuthUser) {
+    const term = query?.trim();
     if (!term) return { items: [] };
-    const identifiers = await this.prisma.publicIdentifier.findMany({ where: { publicCode: { contains: term, mode: 'insensitive' } }, orderBy: { publicCode: 'asc' }, take: 25 });
+    const staff = actor?.role === UserRole.ADMIN && actor.staffRole ? actor : null;
+    const canReadVendor = !staff || hasPermission(staff, 'admin.vendor.directory') && staff.staffRole !== 'QC';
+    const canReadBooking = !staff || hasPermission(staff, 'admin.booking.read');
+    const entityTypes = staff ? [
+      ...(canReadVendor ? [PublicEntity.VENDOR] : []),
+      ...(hasPermission(staff, 'document.view') ? [PublicEntity.VENDOR_DOCUMENT] : []),
+      ...(canReadBooking ? [PublicEntity.BOOKING] : []),
+      ...(hasPermission(staff, 'admin.agent.directory') ? [PublicEntity.AGENT] : []),
+      ...(hasPermission(staff, 'product.view') ? [PublicEntity.PRODUCT, PublicEntity.VARIANT, PublicEntity.RATE_PLAN] : []),
+      ...(['SUPPLY', 'QC', 'REVENUE'].includes(staff.staffRole || '') ? [PublicEntity.MASTER_PRODUCT, PublicEntity.MASTER_OPTION, PublicEntity.SELECTION_RULE_SET] : []),
+      ...(hasPermission(staff, 'commercial.internal.view') ? [PublicEntity.COMMERCIAL_RULE] : []),
+      ...(hasPermission(staff, 'distribution.view') ? [PublicEntity.DISTRIBUTION_CHANNEL] : []),
+      ...(hasPermission(staff, 'payout.view') ? [PublicEntity.REFUND, PublicEntity.WALLET_LEDGER, PublicEntity.PAYOUT, PublicEntity.SETTLEMENT_BATCH, PublicEntity.COMMISSION_INVOICE] : []),
+      ...(hasPermission(staff, 'audit.view') ? [PublicEntity.AUDIT_EVENT] : []),
+      ...(['REVENUE', 'AGENT_MANAGER'].includes(staff.staffRole || '') ? [PublicEntity.PLATFORM_COUPON] : []),
+    ] : undefined;
+    const identifiers = await this.prisma.publicIdentifier.findMany({
+      where: { publicCode: { contains: term, mode: 'insensitive' }, ...(entityTypes && { entityType: { in: entityTypes } }) },
+      orderBy: { publicCode: 'asc' }, take: 25,
+    });
     const items = await Promise.all(identifiers.map(async (identifier: any) => {
       const { entityType, entityId, publicCode } = identifier;
       let title = publicCode; let detail = entityType; let page: string | null = null;
@@ -1167,16 +1170,16 @@ export class AdminService {
       return { id: entityId, entityType, publicCode, title, detail, page };
     }));
     const [vendorShortCodes, voucherVersions] = await Promise.all([
-      this.prisma.vendorProfile.findMany({
+      canReadVendor ? this.prisma.vendorProfile.findMany({
         where: { voucherShortCode: { contains: term, mode: 'insensitive' } },
         select: { tenantId: true, voucherShortCode: true, legalBusinessName: true, operatingCity: true, tenant: { select: { name: true } } },
         take: 25,
-      }),
-      this.prisma.voucherVersion.findMany({
+      }) : [],
+      canReadBooking ? this.prisma.voucherVersion.findMany({
         where: { voucherCode: { contains: term, mode: 'insensitive' } },
         select: { id: true, voucherCode: true, status: true, booking: { select: { id: true, bookingCode: true, customerName: true } } },
         take: 25,
-      }),
+      }) : [],
     ]);
     const extraItems = [
       ...vendorShortCodes.map((row: any) => ({
