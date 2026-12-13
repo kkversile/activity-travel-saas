@@ -1,5 +1,7 @@
 export const selectionObjectives = ["MARGIN", "LOWEST_PRICE", "LOWEST_VENDOR_COST"] as const;
 export type SelectionObjective = typeof selectionObjectives[number];
+export const selectionFactorBases = ['OPERATIONAL_QUALITY', 'ACCEPTANCE_AND_LIVE_SLOT'] as const;
+export type SelectionFactorBasis = typeof selectionFactorBases[number];
 
 export interface SelectionWeights {
   priceWeight: number;
@@ -8,6 +10,7 @@ export interface SelectionWeights {
   inventoryWeight: number;
   contractWeight: number;
   objective: SelectionObjective;
+  factorBasis?: SelectionFactorBasis;
 }
 
 export interface SelectionScoreInput {
@@ -19,6 +22,7 @@ export interface SelectionScoreInput {
   minimumVendorCost?: number;
   rating?: number | null;
   reliability?: number | null;
+  hasLiveSlot?: boolean;
   connectionType?: string | null;
   contractPriority: number;
   maximumContractPriority: number;
@@ -56,10 +60,13 @@ export function scoreSelectionOffer(input: SelectionScoreInput, weights: Selecti
   const contractScore = input.maximumContractPriority > 0
     ? (input.contractPriority / input.maximumContractPriority) * 100
     : undefined;
-  const inventoryScore = selectionConnectionScore(input.connectionType);
+  const useLiveSlot = weights.factorBasis === 'ACCEPTANCE_AND_LIVE_SLOT';
+  const inventoryScore = useLiveSlot
+    ? (input.hasLiveSlot === undefined ? undefined : input.hasLiveSlot ? 100 : 0)
+    : selectionConnectionScore(input.connectionType);
   const ratingScore = input.rating == null
     ? undefined
-    : Math.max(0, Math.min(100, ((input.rating - 3) / 2) * 100));
+    : Math.max(0, Math.min(100, useLiveSlot ? (input.rating / 5) * 100 : ((input.rating - 3) / 2) * 100));
   const reliabilityScore = input.reliability == null
     ? undefined
     : Math.max(0, Math.min(100, input.reliability));

@@ -29,6 +29,7 @@ import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCEN
 import { ChannelEligibilityService } from "../distribution/channel-eligibility.service";
 import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
 import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from './selection-booking-ties';
+import { referenceVendorMetrics } from './reference-selection-metrics';
 import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
 import {
   CreateExperienceMasterDto,
@@ -57,6 +58,7 @@ const productInclude = {
 
 const defaultSelectionConfiguration = {
   objective: 'MARGIN', priceWeight: 40, ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 10,
+  factorBasis: 'OPERATIONAL_QUALITY',
   autoFailover: true, absorbPriceGap: 'LOWER_OF_50_OR_5_PERCENT', lockMinutes: 15, allocation: 'WINNER_TAKES_ALL',
   commissionRankWeightPercent: null,
 };
@@ -65,6 +67,7 @@ function selectionConfiguration(source: typeof defaultSelectionConfiguration | E
   return {
     objective: source.objective, priceWeight: source.priceWeight, ratingWeight: source.ratingWeight,
     reliabilityWeight: source.reliabilityWeight, inventoryWeight: source.inventoryWeight, contractWeight: source.contractWeight,
+    factorBasis: source.factorBasis ?? 'OPERATIONAL_QUALITY',
     autoFailover: source.autoFailover, absorbPriceGap: source.absorbPriceGap, lockMinutes: source.lockMinutes, allocation: source.allocation,
     commissionRankWeightPercent: source.commissionRankWeightPercent ?? null,
   };
@@ -195,6 +198,8 @@ export class ExperienceMatchingService {
       throw new ConflictException("Unsupported selection rule scope");
     if (dto.commissionRankWeightPercent != null && (scope !== 'GLOBAL' || !dto.submitForApproval))
       throw new ConflictException('The commission ranking weight requires a Global proposal and independent approval');
+    if (dto.factorBasis != null && !dto.submitForApproval)
+      throw new ConflictException('Changing selection factor sources requires independent approval');
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.experienceSelectionRuleSet.upsert({
         where: { scope },
@@ -218,6 +223,7 @@ export class ExperienceMatchingService {
         reliabilityWeight: dto.reliabilityWeight ?? baseline.reliabilityWeight,
         inventoryWeight: dto.inventoryWeight ?? baseline.inventoryWeight,
         contractWeight: dto.contractWeight ?? baseline.contractWeight,
+        factorBasis: dto.factorBasis ?? baseline.factorBasis ?? 'OPERATIONAL_QUALITY',
         autoFailover: dto.autoFailover ?? baseline.autoFailover,
         absorbPriceGap: dto.absorbPriceGap ?? baseline.absorbPriceGap,
         lockMinutes: dto.lockMinutes ?? baseline.lockMinutes,
@@ -524,7 +530,11 @@ export class ExperienceMatchingService {
       ),
     ));
     const candidateOffers = rawOffers.filter(Boolean);
-    const qualityRows = this.prisma.supplierQualitySnapshot?.findFirst
+    const usesReferenceFactors = rules?.factorBasis === 'ACCEPTANCE_AND_LIVE_SLOT';
+    const referenceMetrics = usesReferenceFactors
+      ? await referenceVendorMetrics(this.prisma, [...new Set<string>(candidateOffers.map(offer => offer.vendorId))], now)
+      : null;
+    const qualityRows = !usesReferenceFactors && this.prisma.supplierQualitySnapshot?.findFirst
       ? await Promise.all([...new Set(candidateOffers.map((offer: any) => offer.vendorId))].map((vendorTenantId) =>
           this.prisma.supplierQualitySnapshot.findFirst({
             where: { vendorTenantId },
@@ -536,11 +546,14 @@ export class ExperienceMatchingService {
     const qualityByVendor = new Map<string, any>();
     for (const snapshot of qualityRows) if (snapshot) qualityByVendor.set(snapshot.vendorTenantId, snapshot);
     for (const offer of candidateOffers) {
-      const quality = selectionQualitySignals(qualityByVendor.get(offer.vendorId)?.metricSnapshots ?? []);
+      const reference = referenceMetrics?.get(offer.vendorId);
+      const quality = referenceMetrics ? { rating: reference?.rating ?? null, reliability: reference?.acceptance ?? null }
+        : selectionQualitySignals(qualityByVendor.get(offer.vendorId)?.metricSnapshots ?? []);
       offer.rating = quality.rating;
       offer.ratingAvailable = quality.rating !== null;
       offer.reliability = quality.reliability;
       offer.reliabilityAvailable = quality.reliability !== null;
+      if (reference) offer.acceptanceDecisions = reference.decisions;
     }
     const candidateOffer = (offer: any) => offer.channelAvailable && offer.channelEligible && offer.price > 0 && offer.productPublished && offer.vendorVerified && offer.availableCapacity > 0 && offer.commercialReady;
     const eligibleOffer = (offer: any) => candidateOffer(offer) && offer.marginFloorStatus === "PASS";
@@ -569,6 +582,7 @@ export class ExperienceMatchingService {
           rating: offer.rating,
           reliability: offer.reliability,
           connectionType: offer.connectionType,
+          hasLiveSlot: offer.availableCapacity > 0,
           contractPriority: offer.contractPriority,
           maximumContractPriority: maxPlacementPriority,
         }, rules) : (offer.price > 0 && minimumPrice > 0 ? minimumPrice / offer.price * 100 : 0);
@@ -640,6 +654,7 @@ export class ExperienceMatchingService {
       channel: query.channel || "WEB",
       channelCode,
       rulesStatus: rules?.status || "DEFAULT",
+      factorBasis: rules?.factorBasis ?? 'OPERATIONAL_QUALITY',
       provisional,
       masterOption: requestedOption ? { id: requestedOption.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.MASTER_OPTION, requestedOption.id) } : null,
       pin: activePin ? { productId: activePin.productId, productVariantId: activePin.productVariantId ?? null, pinnedUntil: activePin.pinnedUntil, reason: activePin.pinReason, applied: pinApplied, unavailable: !pinnedWinner } : null,

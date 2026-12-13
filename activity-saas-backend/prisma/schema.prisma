@@ -1498,6 +1498,7 @@ model ExperienceSelectionRuleSet {
   reliabilityWeight    Int       @default(20)
   inventoryWeight      Int       @default(10)
   contractWeight       Int       @default(10)
+  factorBasis          String    @default("OPERATIONAL_QUALITY")
   commissionRankWeightPercent Int?
   autoFailover         Boolean   @default(true)
   absorbPriceGap       String    @default("LOWER_OF_50_OR_5_PERCENT")
@@ -3167,6 +3168,7 @@ model BookingEvent {
   createdAt   DateTime       @default(now())
 
   @@index([bookingId, createdAt])
+  @@index([eventType, createdAt])
 }
 
 model BookingEconomicsSnapshot {

@@ -16,6 +16,7 @@ import { BuyBoxService } from '../buy-box/buy-box.service';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from '../experience-matching/selection-scoring';
 import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from '../experience-matching/selection-booking-ties';
+import { referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import { getQaOnlyEligibilityOverridesForAgent } from '../qa/qa-only-eligibility';
 
 type SearchOptions = { productId?: string; includeSelectionVendorCost?: boolean };
@@ -134,7 +135,7 @@ export class MarketplaceService {
           const inventoryRule = channelMapping?.inventoryRule;
           const available = Number((result.inventory as any)?.availableCapacity ?? 0);
           const publishedAvailable = channelPublishedCapacity(available, inventoryRule?.capacityBuffer ?? 0, inventoryRule?.maxPublishedCapacity ?? undefined);
-          if (publishedAvailable <= 0) {
+          if (publishedAvailable < (result.capacityConsumption ?? 1)) {
             countFailure('INSUFFICIENT_INVENTORY');
             soldOutSessionIds.add(session.id);
             continue;
@@ -180,10 +181,12 @@ export class MarketplaceService {
 
   private async collapseLinkedOffers(items: any[], selectionRules?: any, lockedSelections = new Map<string, any>()) {
     const now = new Date();
-    const scoredVendorIds = selectionRules?.status === 'LIVE'
+    const activeRules = selectionRules?.status === 'LIVE' ? selectionRules : null;
+    const usesReferenceFactors = activeRules?.factorBasis === 'ACCEPTANCE_AND_LIVE_SLOT';
+    const scoredVendorIds: string[] = activeRules
       ? [...new Set(items.filter((item) => item.product.experienceMaster && item.product.experienceMaster.displayMode !== 'ALL_OFFERS').map((item) => item._supplierId).filter(Boolean))]
       : [];
-    const qualityRows = scoredVendorIds.length && (this.prisma as any).supplierQualitySnapshot?.findFirst
+    const qualityRows = !usesReferenceFactors && scoredVendorIds.length && (this.prisma as any).supplierQualitySnapshot?.findFirst
       ? await Promise.all(scoredVendorIds.map((vendorTenantId) =>
           (this.prisma as any).supplierQualitySnapshot.findFirst({
             where: { vendorTenantId }, orderBy: { generatedAt: 'desc' }, include: { metricSnapshots: true },
@@ -191,9 +194,13 @@ export class MarketplaceService {
         ))
       : [];
     const qualityByVendor = new Map(qualityRows.filter(Boolean).map((row: any) => [row.vendorTenantId, selectionQualitySignals(row.metricSnapshots ?? [])]));
+    if (usesReferenceFactors) {
+      for (const [id, metrics] of await referenceVendorMetrics(this.prisma, scoredVendorIds, now)) {
+        qualityByVendor.set(id, { rating: metrics.rating, reliability: metrics.acceptance });
+      }
+    }
     const groups = new Map<string, any[]>();
     for (const item of items) { const master = item.product.experienceMaster; const key = master?.id ?? item.product.id; const group = groups.get(key) ?? []; group.push(item); groups.set(key, group); }
-    const activeRules = selectionRules?.status === 'LIVE' ? selectionRules : null;
     const tiedVendorIds = new Set<string>();
     const rankedGroups = [...groups.values()].map(group => {
       const master = group[0].product.experienceMaster;
@@ -222,6 +229,7 @@ export class MarketplaceService {
           minimumVendorCost,
           ...qualityByVendor.get(item._supplierId),
           connectionType: item._connectionType,
+          hasLiveSlot: Number(item.offer.availability?.availableCapacity ?? 0) > 0,
           contractPriority: placementPriority(item),
           maximumContractPriority,
         }, activeRules));

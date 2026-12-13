@@ -47,6 +47,16 @@ describe('multi-supplier selection scoring', () => {
     expect(scoreSelectionOffer({ ...input, connectionType: 'NONE' }, weights)).toBe(40);
     expect(scoreSelectionOffer(input, weights)).toBe(0);
   });
+  it('scores actual slot availability, vendor stars and observed acceptance in the reference weights', () => {
+    const weights = { ...base, priceWeight: 40, ratingWeight: 25, reliabilityWeight: 20, inventoryWeight: 15,
+      objective: 'LOWEST_VENDOR_COST' as const, factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT' as const };
+    const input = { price: 100, minimumPrice: 100, margin: 50, maximumMargin: 50, vendorCost: 50, minimumVendorCost: 50,
+      contractPriority: 0, maximumContractPriority: 0, rating: 4, reliability: 75, hasLiveSlot: true };
+    expect(scoreSelectionOffer({ ...input, connectionType: 'NONE' }, weights)).toBe(90);
+    expect(scoreSelectionOffer({ ...input, connectionType: 'SUPPLIER_API' }, weights)).toBe(90);
+    expect(scoreSelectionOffer({ ...input, hasLiveSlot: false }, weights)).toBe(75);
+    expect(scoreSelectionOffer({ ...input, reliability: null }, weights)).toBe(93.75);
+  });
   it('derives reliability from sampled operational metrics and excludes unavailable feedback', () => {
     expect(selectionQualitySignals([
       { metricCode: 'CUSTOMER_RATING', rawValue: null, sampleSize: 0, status: 'UNAVAILABLE' },
