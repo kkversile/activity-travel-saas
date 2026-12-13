@@ -18,6 +18,11 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
   const activeContract = useMemo(() => channels.find((item) => item.id === credentialForm.channelId)?.contracts?.[0], [channels, credentialForm.channelId]);
   const load = async () => { const [o, c, ct, m, r, k, h] = await Promise.all([api.request<any>('/admin/distribution/overview'), api.request<any[]>('/admin/distribution/channels'), api.request<any[]>('/admin/distribution/contracts'), api.request<any>('/admin/distribution/mappings'), api.request<any[]>('/admin/distribution/inventory-rules'), api.request<any[]>('/admin/distribution/credentials'), api.request<ChannelHealth>('/admin/distribution/health')]); setHealth(h); setOverview(o); setChannels(c); setContracts(ct); setWorkspace(m); setRules(r); setCredentials(k); if (!contractForm.channelId && c[0]) setContractForm((old) => ({ ...old, channelId: c[0].id })); if (!credentialForm.channelId && c[0]) setCredentialForm((old) => ({ ...old, channelId: c[0].id })); };
   useEffect(() => { load().catch((e) => setError((e as Error).message)); }, []);
+  useEffect(() => {
+    if (health && tab === 'Overview' && new URLSearchParams(window.location.search).get('section') === 'sync-errors') {
+      document.getElementById('sync-errors')?.scrollIntoView({ block: 'start' });
+    }
+  }, [health, tab]);
   const run = async (action: () => Promise<void>) => { try { setBusy(true); setError(''); await action(); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const toggleCapability = (value: string, selected: string[], update: (next: string[]) => void) => update(selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value]);
   const createChannel = () => run(async () => { await api.request('/admin/distribution/channels', { method: 'POST', body: JSON.stringify({ ...channelForm, active: true }) }); setChannelForm({ code: '', name: '', type: 'PARTNER_API', description: '' }); });

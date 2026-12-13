@@ -46,6 +46,21 @@ describe('Phase 1 permission matrix', () => {
     expect(hasPermission(user(UserRole.SUPER_ADMIN), 'payout.release')).toBe(true);
   });
 
+  it('allows staff dashboards without granting audit access or booking changes', () => {
+    for (const staffRole of ['SUPPLY', 'QC', 'OPERATIONS', 'FINANCE', 'REVENUE', 'AGENT_MANAGER']) {
+      expect(hasPermission({ ...user(UserRole.ADMIN), staffRole }, 'admin.dashboard.view')).toBe(true);
+    }
+    expect(hasPermission({ ...user(UserRole.ADMIN), staffRole: 'QC' }, 'audit.view')).toBe(false);
+    for (const staffRole of ['SUPPLY', 'FINANCE']) {
+      const staff = { ...user(UserRole.ADMIN), staffRole };
+      expect(hasPermission(staff, 'admin.booking.read')).toBe(true);
+      expect(hasPermission(staff, 'booking.view.admin')).toBe(false);
+      expect(hasPermission(staff, 'booking.cancel.admin')).toBe(false);
+      expect(hasPermission(staff, 'booking.manual.decide')).toBe(false);
+    }
+    expect(hasPermission(user(UserRole.VENDOR, OrganizationRole.OWNER), 'admin.dashboard.view')).toBe(false);
+  });
+
   it('applies the explicit Agent organization matrix', () => {
     for (const role of [OrganizationRole.OWNER, OrganizationRole.CATALOGUE, OrganizationRole.OPERATIONS, OrganizationRole.VIEWER]) {
       expect(hasPermission(user(UserRole.TRAVEL_AGENT, role), 'marketplace.search')).toBe(true);

@@ -184,12 +184,12 @@ export class AdminController {
   @ApiQuery({ name: "page", required: false, type: Number, minimum: 1, default: 1 })
   @ApiQuery({ name: "limit", required: false, type: Number, minimum: 1, maximum: 100, default: 25 })
   @ApiOkResponse({ description: "A page of matching bookings and pagination metadata.", schema: { type: "object", required: ["items", "pagination"], properties: { items: { type: "array", items: { type: "object", additionalProperties: true } }, pagination: { type: "object", required: ["page", "limit", "total", "totalPages"], properties: { page: { type: "integer" }, limit: { type: "integer" }, total: { type: "integer" }, totalPages: { type: "integer" } } } } } })
-  @Permissions("booking.view.admin") bookingsList(
+  @Permissions("admin.booking.read") bookingsList(
     @Query() query: BookingListQueryDto,
   ) {
     return this.bookings.adminList(query);
   }
-  @Get("bookings/:id") @Permissions("booking.view.admin") bookingsDetail(
+  @Get("bookings/:id") @Permissions("admin.booking.read") bookingsDetail(
     @Param("id") id: string,
   ) {
     return this.bookings.adminDetail(id);
@@ -309,10 +309,12 @@ export class AdminController {
   ) {
     return this.cancellations.resolveFinancial(user, id, dto);
   }
-  @Get("dashboard") @Permissions("audit.view") dashboard(
+  @Get("dashboard") @Permissions("admin.dashboard.view") async dashboard(
+    @CurrentUser() user: AuthUser,
     @Query("period") period?: string,
   ) {
-    return this.service.dashboard(period);
+    const [overview, queue] = await Promise.all([this.service.dashboard(user, period), this.workQueue.summary(user)]);
+    return { ...overview, queue, approvals: { total: queue.total } };
   }
   @Get("approvals") @Permissions("workQueue.view") approvals(
     @Query("type") type?: string,

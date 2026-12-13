@@ -71,6 +71,23 @@ export class WorkQueueService {
   private runningEscalation = false;
   constructor(private readonly db: PrismaService, private readonly admin: AdminService, private readonly audit: AuditService, private readonly commercial: CommercialService, private readonly matching: ExperienceMatchingService) {}
 
+  async summary(user: AuthUser) {
+    const rows = await this.list(user, undefined, new Date(), true);
+    const groups = new Map<string, { type: string; count: number; overdue: number }>();
+    let overdue = 0;
+    for (const row of rows) {
+      const key = 'creditOnly' in row && row.creditOnly === true ? 'CREDIT_LIMIT' : row.type;
+      const group = groups.get(key) ?? { type: key, count: 0, overdue: 0 };
+      group.count++;
+      if (row.sla === 'OVERDUE') {
+        group.overdue++;
+        overdue++;
+      }
+      groups.set(key, group);
+    }
+    return { total: rows.length, overdue, types: Array.from(groups.values()) };
+  }
+
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
     const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));

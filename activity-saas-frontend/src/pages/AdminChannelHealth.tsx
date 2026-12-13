@@ -56,13 +56,13 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
     {otherSales.length > 0 && <details><summary>Other recorded booking sources</summary>
       {otherSales.map(s => <p key={s.code}>{s.name} · GMV 30 d {money(s.gmv)}</p>)}
     </details>}
-    {failures && <Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={onProject}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
+    {failures && <div id="sync-errors"><Panel title="Feed sync errors" action={managing && <button className="btn small" disabled={busy} onClick={onProject}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
       {feedback && <p role="status">{feedback}</p>}
       {failures.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th></tr></thead>
         <tbody>{failures.map(f => <tr key={f.sourceEventId}><td>{f.resourceType}<small>{f.resourceId}</small></td><td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
           <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td></tr>)}</tbody></table></div>
         : <p>No outstanding feed sync errors.</p>}
-    </Panel>}
+    </Panel></div>}
     <Panel title="API partners" action={managing && <button className="btn small primary" onClick={onPartner}>+ New partner</button>}>
       {partners.length ? <div className="table-wrap"><table><thead><tr><th>Partner</th><th>Active key prefixes</th><th>Live mapped products</th><th>Authenticated calls · 24 h</th><th>Errors · 24 h</th><th>Status</th></tr></thead>
         <tbody>{partners.map(c => {
