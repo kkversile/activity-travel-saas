@@ -1,6 +1,6 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma, TravellerType } from '@prisma/client';
-import { CommercialService, type QuoteRead } from '../commercial/commercial.service';
+import { cacheQuoteReads, CommercialService } from '../commercial/commercial.service';
 import { guestEligibilityOf } from '../common/guest-eligibility';
 import { groupGuestRule, vendorGroupPricing } from '../common/vendor-group-pricing';
 import { CutoffService } from '../eligibility/cutoff.service';
@@ -40,17 +40,6 @@ function representativeParties(plan: {
     }
   }
   return [...parties.values()];
-}
-
-function sessionQuoteRead(): QuoteRead {
-  const reads = new Map<string, Promise<unknown>>();
-  return <T>(key: string, lookup: () => Promise<T>) => {
-    const prior = reads.get(key);
-    if (prior) return prior as Promise<T>;
-    const value = Promise.resolve(lookup());
-    reads.set(key, value);
-    return value;
-  };
 }
 
 const visitorCategories = ['INDIAN', 'FOREIGN', 'SAARC'] as const;
@@ -99,7 +88,7 @@ export class WebsitePriceParityService {
               !this.cutoff.evaluate({ ...session, scheduleTemplate: schedule }, plan.cutOffMinutes, plan.dateLevelCutoffTime, now).eligible) continue;
           const available = calculatedAvailable(stock.totalCapacity, stock.blockedCapacity, stock.heldCapacity, stock.confirmedCapacity, session.status);
           if (available < 1) continue;
-          const read = sessionQuoteRead();
+          const read = cacheQuoteReads();
           const unitsToCheck = schedule.capacityUnit === 'UNIT' ? new Set([1, Math.min(available, 24)]) : [1];
           const parties = Array.from(unitsToCheck).flatMap(units => {
             const pricedUnits = group?.perUnit && schedule.capacityUnit === 'UNIT' ? units : 1;

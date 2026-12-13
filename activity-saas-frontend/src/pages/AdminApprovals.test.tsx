@@ -53,6 +53,10 @@ describe('Admin work queue', () => {
         return [flagged ? { ...row, handoffSent: true, assigneeId: 'supply-manager', assigneeName: 'Priya Nair' } : row] as never;
       }
       if (path === '/admin/work-queue/staff') return [] as never;
+      if (path === '/admin/work-queue/commission-boost/boost-version/history') return {
+        period: { from: '2025-12-25', to: '2026-01-02' }, bookingCount: 5,
+        estimate: { pricedBookings: 4, totals: [{ currency: 'INR', amount: '250.00' }] },
+      } as never;
       if (path === '/admin/work-queue/alerts') return { unread: 1, items: [
         { id: 'handoff-alert', workType: 'COMMISSION_BOOST_HANDOFF', referenceId: row.id,
           title: 'Commission boost flagged · Shared kayak', createdAt: '2026-12-12T10:00:00Z', workingMinutes: 0 },
@@ -69,6 +73,9 @@ describe('Admin work queue', () => {
     expect(review.getByText('10% agreement')).toBeVisible();
     expect(review.getByText('15% offered')).toBeVisible();
     expect(review.getByText('Sat, Sun')).toBeVisible();
+    expect(await review.findByText('+₹250.00')).toBeVisible();
+    expect(review.getByText('4 of 5 bookings priced using the current terms')).toBeVisible();
+    expect(review.getByText('25 Dec 2025 – 2 Jan 2026 · 52 weeks earlier')).toBeVisible();
     fireEvent.click(review.getByRole('button', { name: 'Flag to supply manager' }));
     expect(await review.findByText('Flagged to Priya Nair.')).toBeVisible();
     expect(review.getByRole('button', { name: 'Flag to supply manager' })).toBeDisabled();

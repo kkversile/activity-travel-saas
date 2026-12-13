@@ -12,9 +12,13 @@ type CommissionVersion = {
   effectiveTo: Date | null;
 };
 
+export function commissionBoostTerms(sourcePayload: Prisma.JsonValue) {
+  return (sourcePayload as { commissionBoost?: { percent?: number; from?: string; to?: string; weekdays?: string[] } } | null)?.commissionBoost;
+}
+
 export function currentCommissionBoost(version: CommissionVersion, now = new Date()) {
   const today = now.toISOString().slice(0, 10);
-  const boost = (version.sourcePayload as { commissionBoost?: { percent?: number; from?: string; to?: string; weekdays?: string[] } })?.commissionBoost;
+  const boost = commissionBoostTerms(version.sourcePayload);
   const agreement = Number(version.supplierCommissionPercent);
   const offered = Number(boost?.percent);
   if (!boost || !(offered > agreement && offered <= 40)) return null;

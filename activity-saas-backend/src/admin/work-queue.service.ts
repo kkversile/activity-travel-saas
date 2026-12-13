@@ -9,7 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AdminService } from './admin.service';
 
 import { CommercialService } from '../commercial/commercial.service';
-import { commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
+import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
 import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
@@ -21,6 +21,7 @@ import { agentCreditStatementType } from './agent-credit-statements.service';
 import { couponRedemptionReviewType } from './platform-coupon-redemptions.service';
 import { productQcChecks } from '../catalogue/product-qc-checklist';
 import { productQcVendorSite } from '../catalogue/product-qc-vendor-site';
+import { readCommissionBoostHistory } from './admin-commission-boost-history';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
@@ -32,7 +33,7 @@ const statementDifferenceType = 'FINANCE_STATEMENT_DIFFERENCE';
 const boostHandoffType = 'COMMISSION_BOOST_HANDOFF';
 const boostVersionSelect = {
   id: true, updatedAt: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
-  ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: {
+  ratePlan: { select: { id: true, name: true, variant: { select: { name: true, product: { select: {
     tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, accountManager: {
       select: { id: true, fullName: true, role: true, staffRole: true, active: true },
     } } } } },
@@ -464,6 +465,22 @@ export class WorkQueueService {
         afterState: { commercialVersionId: id }, metadata: { workTitle: notice.title } });
       return { acknowledged: true };
     });
+  }
+
+  async commissionBoostHistory(user: AuthUser, id: string) {
+    if (!allowed(user, 'COMMISSION_BOOST')) throw new ForbiddenException('Your staff role cannot view commission boosts.');
+    const now = new Date();
+    const [version, work] = await Promise.all([
+      this.db.ratePlanCommercialVersion.findFirst({ where: { ...commissionBoostVersionWhere, id }, select: boostVersionSelect }),
+      this.db.adminWorkItem.findUnique({ where: { type_referenceId: { type: 'COMMISSION_BOOST', referenceId: id } }, select: { decidedAt: true } }),
+    ]);
+    const boost = version && currentCommissionBoost(version, now);
+    if (!version || !boost || work?.decidedAt) throw new NotFoundException('Commission notice is no longer in the queue.');
+    const campaignEnd = commissionBoostTerms(version.sourcePayload)?.to ? boost.to : undefined;
+    return readCommissionBoostHistory(this.db, this.commercial, {
+      id, ratePlanId: version.ratePlan.id, vendorId: version.ratePlan.variant.product.tenant.id,
+      from: boost.from, to: campaignEnd, weekdays: boost.weekdays, effectiveTo: version.effectiveTo,
+    }, hasPermission(user, 'commercial.internal.view'), now);
   }
 
   async flagCommissionBoost(user: AuthUser, id: string, input: FlagCommissionBoostDto) {
