@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Query,
   Patch,
@@ -92,7 +93,8 @@ export class CommercialController {
   }
   @Get("admin/commercial-rules")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
-  @Permissions("commercial.internal.view")
+  @Permissions("commercial.rules.view")
+  @Header("Cache-Control", "private, no-store")
   rules() {
     return this.service.listRules();
   }

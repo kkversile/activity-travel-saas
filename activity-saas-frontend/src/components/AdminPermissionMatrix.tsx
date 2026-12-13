@@ -1,16 +1,16 @@
 const roles = ['Super Admin', 'Supply', 'QC', 'Ops & Support', 'Finance', 'Revenue', 'Agent mgr'];
 
 const permissionRows = [
-  ['Approve vendors & KYC', '✓', '✓', '—', '—', '—', '—', '—'],
+  ['Approve vendors & KYC', '✓', '✓', '—', '—', '—', 'View', '—'],
   ['Approve products & edits', '✓', 'View', '✓', '—', '—', '—', '—'],
   ['Edit any product', '✓', '✓', '✓', '—', '—', '—', '—'],
   ['Set vendor commercial terms', '✓', 'Propose', '—', '—', 'View', 'Approve', '—'],
-  ['Pricing & margin rules', '✓', '—', '—', '—', 'Approve', 'Propose', '—'],
+  ['Pricing & margin rules', '✓', 'View', '—', '—', 'Approve', 'Propose', '—'],
   ['Approve agents & credit', '✓', '—', '—', '—', 'Approve credit', 'View', '✓'],
   ['Cancel / amend bookings', '✓', 'View', '—', '✓', 'View', '—', 'View'],
   ['Refunds', '✓', '—', '—', 'Raise', 'Approve', '—', '—'],
   ['Release payouts (2 people)', '✓', '—', '—', '—', 'Maker / checker', '—', '—'],
-  ['Coupons (Voya-funded)', 'Approve', '—', '—', '—', '—', 'Propose', 'Propose'],
+  ['Coupons (Voya-funded)', 'Approve', '—', '—', '—', 'View', 'Propose', 'Propose'],
   ['Log in as vendor / agent', '✓', '—', '—', '—', '—', '—', '—'],
   ['Staff, roles & settings', '✓', '—', '—', '—', '—', '—', '—'],
 ] as const;

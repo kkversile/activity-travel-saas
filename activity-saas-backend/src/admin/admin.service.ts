@@ -959,6 +959,31 @@ export class AdminService {
     return readVendorDirectory(this.prisma);
   }
 
+  async vendorVerificationSummary() {
+    const rows = await this.prisma.tenant.findMany({
+      where: { kind: TenantKind.VENDOR },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true, name: true,
+        vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } },
+        vendorDocuments: {
+          orderBy: { type: 'asc' },
+          select: { type: true, currentStatus: true, versions: {
+            take: 1, orderBy: { versionNumber: 'desc' }, select: { expiresAt: true },
+          } },
+        },
+      },
+    });
+    const codes = await publicIdentifierMap(this.prisma, PublicEntity.VENDOR, rows.map(row => row.id));
+    return rows.map(row => ({
+      id: row.id, name: row.vendorProfile?.legalBusinessName || row.name,
+      publicCode: codes.get(row.id) ?? null, verificationStatus: row.vendorProfile?.verificationStatus ?? 'PENDING',
+      documents: row.vendorDocuments.map(({ type, currentStatus, versions }) => ({
+        type, status: currentStatus, expiresAt: versions[0]?.expiresAt ?? null,
+      })),
+    }));
+  }
+
   async vendorOverview(actor: AuthUser, tenantId: string) {
     const [vendor] = await readVendorDirectory(this.prisma, tenantId);
     if (!vendor) throw new NotFoundException('Vendor not found');

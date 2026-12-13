@@ -83,6 +83,28 @@ describe('Phase 1 permission matrix', () => {
     expect(hasPermission(user(UserRole.TRAVEL_AGENT, OrganizationRole.OWNER), 'admin.agent.directory')).toBe(false);
   });
 
+  it('grants pricing rule, vendor verification and platform coupon reads to their assigned staff', () => {
+    for (const staffRole of STAFF_ROLES) {
+      const staff = { ...user(UserRole.ADMIN), staffRole };
+      expect(hasPermission(staff, 'commercial.rules.view')).toBe(['SUPPLY', 'REVENUE'].includes(staffRole));
+      expect(hasPermission(staff, 'admin.vendor.verification.view')).toBe(staffRole === 'REVENUE');
+      expect(hasPermission(staff, 'platform.coupon.view')).toBe(['FINANCE', 'REVENUE', 'AGENT_MANAGER'].includes(staffRole));
+    }
+    const supply = { ...user(UserRole.ADMIN), staffRole: 'SUPPLY' };
+    expect(hasPermission(supply, 'commercial.quote.internal')).toBe(false);
+    expect(hasPermission(supply, 'commercial.internal.edit')).toBe(false);
+    const revenue = { ...user(UserRole.ADMIN), staffRole: 'REVENUE' };
+    expect(hasPermission(revenue, 'document.view')).toBe(false);
+    expect(hasPermission(revenue, 'document.review')).toBe(false);
+    const finance = { ...user(UserRole.ADMIN), staffRole: 'FINANCE' };
+    expect(hasPermission(finance, 'product.publish')).toBe(false);
+    for (const role of [UserRole.VENDOR, UserRole.TRAVEL_AGENT]) {
+      expect(hasPermission(user(role, OrganizationRole.OWNER), 'platform.coupon.view')).toBe(false);
+      expect(hasPermission(user(role, OrganizationRole.OWNER), 'commercial.rules.view')).toBe(false);
+      expect(hasPermission(user(role, OrganizationRole.OWNER), 'admin.vendor.verification.view')).toBe(false);
+    }
+  });
+
   it('applies the explicit Agent organization matrix', () => {
     for (const role of [OrganizationRole.OWNER, OrganizationRole.CATALOGUE, OrganizationRole.OPERATIONS, OrganizationRole.VIEWER]) {
       expect(hasPermission(user(UserRole.TRAVEL_AGENT, role), 'marketplace.search')).toBe(true);

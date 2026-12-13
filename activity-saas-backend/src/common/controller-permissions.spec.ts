@@ -7,6 +7,7 @@ import { ResourcesController } from '../resources/resources.controller';
 import { AdminController } from '../admin/admin.controller';
 import { VendorToolsController } from '../vendor-tools/vendor-tools.controller';
 import { FinanceController } from '../finance/finance.controller';
+import { CommercialController } from '../commercial/commercial.controller';
 import { ROLES_KEY } from './roles.decorator';
 
 const permissionsOf = (controller: any, method: string) => Reflect.getMetadata(PERMISSIONS_KEY, controller.prototype[method]);
@@ -41,6 +42,15 @@ describe('sensitive controller permission metadata', () => {
       'saveReviewSlas', 'saveCompanySettings', 'saveNotificationTemplate']) {
       expect(permissionsOf(AdminController, action)).toEqual(['platform.settings.manage']);
     }
+  });
+
+  it('uses separate permissions for the staff read views and their corresponding mutations', () => {
+    expect(permissionsOf(CommercialController, 'rules')).toEqual(['commercial.rules.view']);
+    expect(permissionsOf(CommercialController, 'ruleWithInitialVersion')).toEqual(['commercial.internal.edit']);
+    expect(permissionsOf(CommercialController, 'archive')).toEqual(['commercial.internal.edit']);
+    expect(permissionsOf(AdminController, 'vendorVerificationSummary')).toEqual(['admin.vendor.verification.view']);
+    expect(permissionsOf(AdminController, 'platformCoupons')).toEqual(['platform.coupon.view']);
+    expect(permissionsOf(AdminController, 'approvePlatformCoupon')).toEqual(['product.publish']);
   });
 
   it('lets normal admins create vendors while limiting platform-admin creation to super admins', () => {

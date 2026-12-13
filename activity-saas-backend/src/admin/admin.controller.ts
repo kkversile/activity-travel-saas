@@ -491,6 +491,11 @@ export class AdminController {
   @Get("vendors") @Permissions("admin.vendor.directory") vendors() {
     return this.service.vendors();
   }
+  @Get("vendor-verification-summary") @Permissions("admin.vendor.verification.view")
+  @Header("Cache-Control", "private, no-store")
+  vendorVerificationSummary() {
+    return this.service.vendorVerificationSummary();
+  }
   @Patch("products/:id/test-data") @Permissions("distribution.mapping.manage")
   markProductTestData(@CurrentUser() actor: AuthUser, @Param("id") id: string, @Body() dto: ProductTestDataDto) {
     return this.service.markProductTestData(actor, id, dto.isTestData);
@@ -561,7 +566,8 @@ export class AdminController {
   ) {
     return this.service.updatePromotion(user, id, dto);
   }
-  @Get("platform-coupons") @Permissions("workQueue.view") platformCoupons() {
+  @Get("platform-coupons") @Permissions("platform.coupon.view") @Header("Cache-Control", "private, no-store")
+  platformCoupons() {
     return this.service.platformCoupons();
   }
   @Post("platform-coupons") @Permissions("workQueue.view") createPlatformCoupon(

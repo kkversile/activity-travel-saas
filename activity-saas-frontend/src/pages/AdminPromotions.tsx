@@ -85,7 +85,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   async function toggle(row: Promotion) { setBusy(true); setError(''); try { await api.request(`/admin/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active: !row.active }) }); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
   return <div className="admin-products-page">
     <div className="admin-hero">
-      <div><h2>Promotions</h2><p className="muted">Coupons Voya funds, and promotions vendors run on their own products.</p></div>
+      <div><h2>Promotions</h2><p className="muted">{showVendorPromotions ? 'Coupons Voya funds, and promotions vendors run on their own products.' : 'Coupons funded by Voya.'}</p></div>
       {canProposeCoupon && <button className="btn primary" aria-expanded={couponFormOpen} onClick={() => setCouponFormOpen(!couponFormOpen)}>{couponFormOpen ? 'Close coupon form' : '+ New coupon'}</button>}
     </div>
     {error && <ErrorBox error={error} />}
