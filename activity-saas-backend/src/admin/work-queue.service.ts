@@ -15,6 +15,7 @@ import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../com
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
 import { hasPermission } from '../common/permissions';
 import { readPlatformControls } from '../common/platform-controls';
+import { reviewBusinessDate, workingMinutes } from '../common/platform-review-clock';
 import { agentCreditStatementType } from './agent-credit-statements.service';
 import { couponRedemptionReviewType } from './platform-coupon-redemptions.service';
 import { productQcChecks } from '../catalogue/product-qc-checklist';
@@ -34,24 +35,6 @@ const roleQueues: Record<string, string[]> = {
   FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
   AGENT_MANAGER: ['AGENT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'],
 };
-const indiaOffset = 330 * 60000;
-const weekdays = (day: Date) => day.getUTCDay() !== 0 && day.getUTCDay() !== 6;
-export function workingMinutes(from: Date, to: Date) {
-  const begin = from.getTime() + indiaOffset;
-  const end = to.getTime() + indiaOffset;
-  if (end <= begin) return 0;
-  const day = new Date(begin);
-  day.setUTCHours(0, 0, 0, 0);
-  let total = 0;
-  for (; day.getTime() < end; day.setUTCDate(day.getUTCDate() + 1)) {
-    if (!weekdays(day)) continue;
-    const open = day.getTime() + 9 * 3600000;
-    const close = day.getTime() + 18 * 3600000;
-    total += Math.max(0, Math.min(close, end) - Math.max(open, begin));
-  }
-  return Math.floor(total / 60000);
-}
-
 export class AssignWorkDto {
   @IsOptional() @IsUUID() assigneeId?: string | null;
   @IsOptional() @IsUUID() expectedAssigneeId?: string | null;
@@ -325,7 +308,7 @@ export class WorkQueueService {
       select: { id: true, role: true, staffRole: true },
     });
     if (!staff.length) return { created: 0 };
-    const businessDate = new Date(new Date(now.getTime() + indiaOffset).toISOString().slice(0, 10));
+    const businessDate = reviewBusinessDate(now);
     const items = (await this.list({ sub: '', role: UserRole.SUPER_ADMIN, email: '', tenantId: null }, undefined, now, true))
       .filter(item => item.sla === 'OVERDUE');
     const alerts = items.flatMap(item =>

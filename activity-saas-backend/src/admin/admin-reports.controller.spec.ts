@@ -32,6 +32,31 @@ describe('Admin report access and date ranges', () => {
     await expect(reports.download(admin, 'revenue', '2026-01-01', '2026-01-31')).rejects.toThrow(/10,000 rows/);
   });
 
+  it('evaluates completed QC against the policy in force at review and keeps direct publication out of SLA results', async () => {
+    const friday = new Date('2026-12-11T11:30:00Z'); // Friday, 17:00 IST
+    const monday = new Date('2026-12-14T05:30:00Z'); // Monday, 11:00 IST
+    const returned = { productCode: 'VY-101', versionNumber: 2, submittedAt: friday, reviewedAt: monday,
+      status: 'REJECTED', rejectionReason: 'Add a safety briefing.', reviewer: 'QC Reviewer',
+      decision: 'Sent back', policy: { sla: { qcHours: 3 } } };
+    query.mockResolvedValueOnce([
+      returned,
+      { ...returned, productCode: 'VY-102', status: 'SUPERSEDED', rejectionReason: null, decision: 'Approved',
+        policy: { sla: { qcHours: 2 } } },
+      { ...returned, productCode: 'VY-103', status: 'PUBLISHED', rejectionReason: null, submittedAt: monday,
+        decision: 'Published directly' },
+      { ...returned, productCode: 'VY-104', status: 'PUBLISHED', rejectionReason: null, submittedAt: null,
+        reviewer: null, decision: null },
+    ]);
+    const data = await reports.download({ ...admin, staffRole: 'QC' }, 'qc', '2026-12-14', '2026-12-14');
+    expect(data.columns.slice(-5)).toEqual(['Reviewer', 'Review decision', 'Working hours', 'SLA target at review (working hours)', 'SLA result']);
+    expect(data.rows).toEqual([
+      ['VY-101', 2, friday.toISOString(), monday.toISOString(), 66, 'REJECTED', 'Add a safety briefing.', 'QC Reviewer', 'Sent back', 3, 3, 'Within SLA'],
+      ['VY-102', 2, friday.toISOString(), monday.toISOString(), 66, 'SUPERSEDED', null, 'QC Reviewer', 'Approved', 3, 2, 'Overdue'],
+      ['VY-103', 2, monday.toISOString(), monday.toISOString(), 0, 'PUBLISHED', null, 'QC Reviewer', 'Published directly', null, null, 'Not applicable'],
+      ['VY-104', 2, null, monday.toISOString(), null, 'PUBLISHED', null, null, null, null, null, 'Unrecorded'],
+    ]);
+  });
+
   it('exports configured supply gaps and merges legacy destination aliases while keeping distinct vendors', async () => {
     const kochi = { country: 'India', state: 'Kerala', city: 'Kochi' };
     const panaji = { country: 'India', state: 'Goa', city: 'Panaji' };
