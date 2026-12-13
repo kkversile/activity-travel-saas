@@ -206,6 +206,8 @@ html[data-default-midnight] .admin-shell {
 .booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .booking-money { padding: 1rem; background: #f1f6f4; border-radius: .5rem; font-variant-numeric: tabular-nums; }
 .booking-staff-note p { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .25rem; }
+.booking-reschedule-confirmation { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; }
+.booking-reschedule-confirmation input { width: auto; }
 
 .agent-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-bottom: 16px; }
 .agent-metrics .kpi-card { min-width: 0; overflow-wrap: anywhere; }

@@ -192,10 +192,19 @@ export type BookingSnapshot = { addOns?: import('./components/BookingAddOnLines'
 export type BookingCancellation = { id: string; initiator: string; reasonCategory: string; reason: string; financialState: string; cancellationCharge: string | number; refundEntitlement: string | number; refund?: { id: string; amount: string | number; currency: string; status: string; externalReference?: string | null } | null };
 export type WeatherReschedule = { id: string; status: 'PENDING' | 'RESCHEDULED' | 'REFUNDED'; reason: string; refundAllowed: boolean; createdAt: string; resolvedAt?: string | null };
 export type CanonicalBooking = { id: string; bookingCode: string; publicCode?: string | null; recordType: 'CANONICAL' | 'LEGACY'; status: string; bookingMode?: string | null; channel?: string | null; serviceDate: string; openValidFrom?: string; openValidTo?: string; serviceTimezone?: string | null; confirmationDueAt?: string | null; confirmedAt?: string | null; rejectedAt?: string | null; expiredAt?: string | null; customerName: string; customerEmail?: string | null; customerPhone?: string | null; voucherCode?: string | null; amount?: number; currency?: string; snapshot?: BookingSnapshot | null; travellers: Array<Record<string, any>>; timeline: BookingTimelineEvent[]; weatherReschedule?: WeatherReschedule | null; cancellation?: BookingCancellation | null };
-export type AgentBooking = CanonicalBooking & { economics?: Record<string, any> | null };
+export type RescheduleSession = { sessionId: string; serviceDate: string; localStartTime: string | null; timezone: string };
+export type BookingRescheduleRequest = {
+  id: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
+  originalSession: RescheduleSession;
+  requestedSession: RescheduleSession;
+  reason: string;
+  decisionNote: string | null;
+};
+export type AgentBooking = CanonicalBooking & { economics?: Record<string, any> | null; rescheduleRequest?: BookingRescheduleRequest | null };
 export type VendorBooking = CanonicalBooking & { vendor: { id?: string; name?: string }; agent?: { id: string; name: string } | null; economics?: Record<string, any> | null };
 export type AdminBookingNote = { id: string; createdAt: string; reason: string | null };
-export type AdminBooking = CanonicalBooking & { notes?: AdminBookingNote[]; attentionReasons?: string[]; vendorTenant?: Record<string, any>; agentTenant?: Record<string, any>; agentUser?: Record<string, any>; product?: Record<string, any>; ratePlan?: Record<string, any>; economicsSnapshot?: Record<string, any> | null; inventoryHolds?: Array<Record<string, any>>; inventoryAllocations?: Array<Record<string, any>> };
+export type AdminBooking = CanonicalBooking & { rescheduleRequest?: BookingRescheduleRequest | null; notes?: AdminBookingNote[]; attentionReasons?: string[]; vendorTenant?: Record<string, any>; agentTenant?: Record<string, any>; agentUser?: Record<string, any>; product?: Record<string, any>; ratePlan?: Record<string, any>; economicsSnapshot?: Record<string, any> | null; inventoryHolds?: Array<Record<string, any>>; inventoryAllocations?: Array<Record<string, any>> };
 export type BookingView = 'ATTENTION' | 'TODAY' | 'UPCOMING' | 'PAST' | 'ALL';
 export type BookingFilterOptions = { channels: string[]; vendors: { id: string; name: string }[] };
 export type AdminBookingPage = { counts?: Record<BookingView, number>; filterOptions?: BookingFilterOptions; items: AdminBooking[]; pagination: { page: number; limit: number; total: number; totalPages: number } };
