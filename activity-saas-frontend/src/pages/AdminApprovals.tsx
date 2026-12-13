@@ -357,7 +357,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
         <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
           <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
-            {row.type === 'REFUND' && row.reviewState && <small>{refundReviewLabel(row.reviewState)}</small>}</td>
+            {row.type === 'REFUND' && row.reviewState && <div><small>{refundReviewLabel(row.reviewState)}</small></div>}</td>
           <td>{queueLabels[queueTab(row)] || row.type}</td>
           <td>{row.requesterName || row.ownerName || '—'}</td>
           <td title={new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}>

@@ -92,7 +92,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
       </tr></thead><tbody>{visibleRefunds.map(row => {
         const needsReview = row.reviewState === 'AWAITING_REVIEW' || row.reviewState === 'REJECTED';
         return <tr key={row.id}>
-          <td className="mono">{row.booking.publicCode || row.booking.bookingCode}{row.publicCode && <small>{row.publicCode}</small>}</td>
+          <td className="mono"><div>{row.booking.publicCode || row.booking.bookingCode}</div>{row.publicCode && <small>{row.publicCode}</small>}</td>
           <td>{row.booking.customerName}</td><td>{money(row.amount, row.currency)}</td>
           <td><div>{row.status}</div>{row.reviewState && <small>{refundReviewLabel(row.reviewState)}</small>}</td>
           <td>{refundFunderLabel(row)}</td><td>{row.failureReason || row.externalReference || '—'}</td>
