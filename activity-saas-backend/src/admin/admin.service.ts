@@ -32,7 +32,7 @@ import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-rev
 import { readPlatformCouponUsage } from './platform-coupon-usage';
 import { readAdminDashboard } from './admin-dashboard';
 import { readVendorDirectory } from './vendor-directory';
-import { productionBookingWhere } from '../common/booking-reporting';
+import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
 import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
 import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AuditFilters, listAdminAudit } from './admin-audit-query';
@@ -818,10 +818,7 @@ export class AdminService {
       FROM "Booking" b
       WHERE b."agentTenantId" = ${request.tenantId}
         AND b."createdAt" BETWEEN (${now}::timestamp - INTERVAL '12 months') AND ${now}
-        AND NOT EXISTS (
-          SELECT 1 FROM "BookingSnapshot" snapshot WHERE snapshot."bookingId" = b.id
-            AND snapshot."productSnapshot"->'qaOnlyTestFixture' = 'true'::jsonb
-        )
+        AND ${productionBookingSql}
       GROUP BY b.currency ORDER BY b.currency
     `;
     return {
@@ -1376,7 +1373,7 @@ export class AdminService {
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit, select: {
         id: true, productCode: true, currency: true, status: true, updatedAt: true, isTestData: true, outlet: { select: { status: true } },
-        _count: { select: { bookings: { where: { createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
+        _count: { select: { bookings: { where: { ...productionBookingWhere, createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
         tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } } } },
         currentRevision: { select: revisionSelect },
         revisions: { ...listingCandidates, select: revisionSelect },
@@ -1608,7 +1605,7 @@ export class AdminService {
     const vendor = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, include: { ...documentsInclude, vendorProfile: { select: profileSelect }, vendorCommercialChangeRequests: { where: { status: VendorCommercialChangeStatus.PENDING }, include: { createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'desc' } }, users: { select: { id: true, email: true, fullName: true, active: true } }, products: { where: { deletedAt: null }, include: { currentRevision: true, variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, include: { ratePlans: { where: { status: 'ACTIVE' }, include: { commercialVersions: { where: { status: 'ACTIVE', effectiveFrom: { lte: asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }] }, orderBy: { versionNumber: 'desc' }, take: 1 } } } } } }, orderBy: { updatedAt: 'desc' } }, _count: { select: { vendorBookings: true, payouts: true } } } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     const from = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const bookings = await this.prisma.booking.findMany({ where: { vendorTenantId: tenantId, createdAt: { gte: from } }, select: { id: true, status: true, bookingMode: true, confirmedAt: true, amount: true, cancellation: { select: { initiator: true } } } });
+    const bookings = await this.prisma.booking.findMany({ where: { ...productionBookingWhere, vendorTenantId: tenantId, createdAt: { gte: from } }, select: { id: true, status: true, bookingMode: true, confirmedAt: true, amount: true, cancellation: { select: { initiator: true } } } });
     const versions = vendor.products.flatMap((product: any) => product.variants.flatMap((variant: any) => variant.ratePlans.flatMap((plan: any) => plan.commercialVersions || [])));
     const metrics = summarizeVendorMetrics(bookings);
     const ratePlanTerms = versions.length ? summarizeVendorCommercialTerms(versions, {

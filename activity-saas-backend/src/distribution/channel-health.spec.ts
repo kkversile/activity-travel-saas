@@ -22,6 +22,18 @@ describe('Channel health', () => {
     };
     const service = new DistributionService(db as never, {} as never, {} as never, {} as never, {} as never, {} as never);
     const result = await service.channelHealth(true, true);
+    expect(db.booking.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        product: { isTestData: false },
+        OR: expect.arrayContaining([
+          { operationalSnapshot: { is: null } },
+          { operationalSnapshot: { is: { OR: [
+            { productSnapshot: { path: ['qaOnlyTestFixture'], equals: Prisma.AnyNull } },
+            { productSnapshot: { path: ['qaOnlyTestFixture'], not: true } },
+          ] } } },
+        ]),
+      }),
+    }));
     expect(result.channels[0]).toMatchObject({ name: 'Agent portal', type: 'INTERNAL_MARKETPLACE', products: 2, calls: 7, requestErrors: 1, syncErrors: 1,
       gmv: [{ currency: 'INR', amount: '127.35' }, { currency: 'USD', amount: '7' }] });
     expect(result.legacySales).toEqual([{ code: 'VOYA_WEB', name: 'Website & app', type: 'DIRECT', gmv: [{ currency: 'INR', amount: '19' }] }, { code: 'RETIRED', name: 'RETIRED', type: null, gmv: [{ currency: 'USD', amount: '8' }] }]);

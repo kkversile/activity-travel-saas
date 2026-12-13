@@ -162,7 +162,7 @@ export default function AdminPlatformControls() {
       <Panel title="Data">
         <dl className="platform-settings-facts">
           <Fact label="Test products">{data.testProducts} flagged</Fact>
-          <Fact label="Live channel feeds">Test products excluded</Fact>
+          <Fact label="Reports and live channel feeds">Test products excluded</Fact>
         </dl>
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/products?qa=include'}>Review test products</a>
       </Panel>

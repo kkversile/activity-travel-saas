@@ -5,6 +5,7 @@ import { ChannelApiCredential, ChannelCredentialStatus, DistributionCapability, 
 import { createHash, randomBytes } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { productionBookingWhere } from '../common/booking-reporting';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { allocatePublicCode, ensurePublicIdentifier, publicIdentifier, publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
@@ -144,7 +145,7 @@ export class DistributionService {
       this.prisma.distributionTrafficMinute.groupBy({ by: ['channelId'], where: { minute: { gte: trafficStart, lte: minute } }, _sum: { calls: true, errors: true } }),
       this.prisma.distributionProjectionFailure.findMany({ orderBy: { firstFailedAt: 'asc' } }),
       canSeeSales ? this.prisma.booking.groupBy({ by: ['distributionChannelId', 'channel', 'currency'],
-        where: { createdAt: { gte: new Date(+now - 30 * 86400000), lte: now }, vendorTenant: { kind: 'VENDOR' } }, _sum: { amount: true } }) : Promise.resolve([]),
+        where: { ...productionBookingWhere, createdAt: { gte: new Date(+now - 30 * 86400000), lte: now } }, _sum: { amount: true } }) : Promise.resolve([]),
     ]);
     const mmtCategoryIssues = canSeeEvents && channels.some(channel => channel.active && isMakeMyTripChannel(channel.code))
       ? await listMissingMmtMappings(this.prisma, now) : [];
