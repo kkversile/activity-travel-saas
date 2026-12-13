@@ -14,7 +14,7 @@ type BoostEstimate =
 type Quote = {
   ready: boolean; currency: string; ratePlanCommercialVersionId?: string; finalAmount: string;
   supplier: { model?: string; vendorPayable: string; commission: string; grossBasis: string };
-  voya: { revenue: string }; agent: { commission: string; facingAmount: string };
+  voya: { revenue: string }; agent: { commission: string; facingAmount: string; markup?: string };
   tax: { amount: string }; promotionFundingBreakdown?: Record<string, string>; reasonCodes: string[];
   appliedRules: unknown[]; calculationOutputs: Record<string, unknown>; commercialEligibility: string;
   commissionBoostEstimate?: BoostEstimate;
@@ -107,19 +107,22 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
   const content = <>
     {optionsError && <ErrorBox error={optionsError} />}
     <div className="price-calculator-body"><div>
-      {boost ? <p><b>{boost.product} · {boost.plan}</b></p> : <>
+      {boost && <p><b>{boost.product} · {boost.plan}</b></p>}
+      <div className="price-calculator-filters">
+      {!boost && <div>
         <Field label="Product and rate plan"><select aria-label="Product and rate plan" value={plan?.id ?? ''} onChange={e => selectPlan(e.target.value)}>
         {!plan && <option value="">Choose a product</option>}
         {plan && !plans.some(p => p.id === plan.id) && <option value={plan.id}>{plan.product} · {plan.option} · {plan.name}</option>}
         {plans.map(p => <option key={p.id} value={p.id}>{p.product} · {p.option} · {p.name} ({p.code})</option>)}
       </select></Field>
         {(options?.morePlans || search) && <Field label="Find a rate plan"><input type="search" maxLength={200} value={search} onChange={e => setSearch(e.target.value)} /></Field>}
-      </>}
+      </div>}
       <Field label="Channel"><select aria-label="Channel" value={channel} onChange={e => setChannel(e.target.value)}>
         {channels.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
       </select></Field>
       {isAgent && <Field label="Agent and tier"><select aria-label="Agent and tier" value={agent} onChange={e => setAgent(e.target.value)}><option value="">Select an agency</option>
         {options?.agents.map(a => <option key={a.id} value={a.id}>{a.name}{a.tier ? ' · ' + a.tier : ''}</option>)}</select></Field>}
+      </div>
       {boost && <Field label="Expected bookings"><input type="number" min="1" max="1000000" step="1" value={expectedBookings} onChange={e => setExpectedBookings(e.target.value)} /></Field>}
       <details open={boost ? true : undefined}><summary>Service date and travellers</summary><div className="form-grid two">
         <Field label="Service date"><SharedDatePicker includeTime value={date} onChange={setDate} ariaLabel="Service date" /></Field>
@@ -148,8 +151,9 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
         {quote.ratePlanCommercialVersionId && <dl>
           <dt>Vendor receives</dt><dd>{money(quote.supplier.vendorPayable)}</dd>
           <dt>{quote.supplier.model === 'COMMISSIONABLE' ? 'Vendor commission' : 'Voya revenue'}</dt><dd>{money(quote.supplier.model === 'COMMISSIONABLE' ? quote.supplier.commission : quote.voya.revenue)}</dd>
+          {Number(quote.agent.markup ?? 0) !== 0 && <><dt>Agent markup</dt><dd>{money(quote.agent.markup ?? 0)}</dd></>}
           <dt>Tax</dt><dd>{money(quote.tax.amount)}</dd>
-          <dt>Customer price</dt><dd>{money(quote.finalAmount)}</dd>
+          <dt><b>Customer price including tax</b></dt><dd><b>{money(quote.finalAmount)}</b></dd>
           {(isAgent || Number(quote.agent.commission) !== 0) && <><dt>Agent commission</dt><dd>{money(quote.agent.commission)}</dd></>}
           <dt title="Quoted Voya revenue after agent commission and Voya-funded promotions"><b>Voya keeps</b></dt><dd><b>{money(kept)}{Number(quote.finalAmount) > 0 ? ' · '+(100*kept/Number(quote.finalAmount)).toFixed(1)+'%' : ''}</b></dd>
         </dl>}

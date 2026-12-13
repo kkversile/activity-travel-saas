@@ -579,7 +579,27 @@ export class CommercialService {
     };
   }
 
-  async listRules() { const rows = await this.prisma.commercialRule.findMany({ where: { archivedAt: null }, include: { versions: { orderBy: { versionNumber: 'desc' } } }, orderBy: { createdAt: 'desc' } }); const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.COMMERCIAL_RULE, rows.map((row) => row.id)); return rows.map((row) => ({ ...row, publicCode: publicCodes.get(row.id) || null })); }
+  async listRules() {
+    const rows = await this.prisma.commercialRule.findMany({
+      where: { archivedAt: null },
+      include: {
+        vendorTenant: { select: { name: true } },
+        product: { select: { productCode: true, currentRevision: { select: { productName: true } } } },
+        variant: { select: { name: true } },
+        ratePlan: { select: { name: true } },
+        agentGroup: { select: { name: true } },
+        agentTenant: { select: { name: true } },
+        distributionChannel: { select: { name: true } },
+        versions: {
+          orderBy: { versionNumber: 'desc' },
+          include: { createdBy: { select: { fullName: true } }, activatedBy: { select: { fullName: true } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.COMMERCIAL_RULE, rows.map(row => row.id));
+    return rows.map(row => ({ ...row, publicCode: publicCodes.get(row.id) || null }));
+  }
   private async validateScope(dto: CreateCommercialRuleDto) {
     const ids: Record<string, string | undefined> = { VENDOR: dto.vendorTenantId, PRODUCT: dto.productId, VARIANT: dto.variantId, RATE_PLAN: dto.ratePlanId, AGENT_GROUP: dto.agentGroupId, AGENT: dto.agentTenantId };
     const fields = Object.entries(ids).filter(([, value]) => Boolean(value));
