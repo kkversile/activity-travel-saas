@@ -28,6 +28,7 @@ import { CommercialService } from "../commercial/commercial.service";
 import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT, platformNetMarginAmount, platformNetMarginPercent } from "../commercial/commercial-margin";
 import { ChannelEligibilityService } from "../distribution/channel-eligibility.service";
 import { scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
+import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from './selection-booking-ties';
 import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
 import {
   CreateExperienceMasterDto,
@@ -295,6 +296,7 @@ export class ExperienceMatchingService {
   }
 
   async preview(id: string, query: ExperiencePreviewQueryDto) {
+    const now = new Date();
     const requestedIdentifier = await this.prisma.publicIdentifier?.findUnique?.({ where: { publicCode: id }, select: { entityType: true, entityId: true } });
     const requestedOption = requestedIdentifier?.entityType === PublicEntity.MASTER_OPTION
       ? await this.prisma.experienceMasterOption.findUnique({ where: { id: requestedIdentifier.entityId }, select: { id: true, experienceMasterId: true } })
@@ -322,6 +324,7 @@ export class ExperienceMatchingService {
       where: { id: masterId },
       include: {
         placements: true,
+        buyBox: { select: { status: true, selectionPolicy: true, displayMode: true } },
         products: {
           where: { deletedAt: null, status: { not: ProductStatus.ARCHIVED } },
           include: {
@@ -540,7 +543,8 @@ export class ExperienceMatchingService {
       .map((offer: any) => offer.price);
     const minimumPrice = prices.length ? Math.min(...prices) : 0;
     const maximumMargin = Math.max(0, ...candidateOffers.filter((offer: any) => eligibleOffer(offer) || provisionalOffer(offer)).map((offer: any) => Number(offer.netMarginAmount ?? 0)));
-    const weightedOffers = candidateOffers
+    const weightedOffers: Array<{ score: number; vendorId: string; price: number; productId: string; productVariantId: string; ratePlanCode: string;
+      eligible: boolean; provisionalEligible: boolean }> = candidateOffers
       .map((offer: any) => {
         const score = rules ? scoreSelectionOffer({
           price: offer.price,
@@ -559,10 +563,22 @@ export class ExperienceMatchingService {
           eligible: eligibleOffer(offer),
           provisionalEligible: provisionalOffer(offer),
         };
-      })
-      .sort((a: any, b: any) => b.score - a.score || a.price - b.price);
-    const eligible = weightedOffers.filter((offer: any) => offer.eligible);
+      });
     const provisional = !this.commercial || (channelCode === "VOYA_AGENT" && !query.agentTenantId);
+    const buyBox = master.buyBox?.status === 'OPEN' ? master.buyBox : null;
+    const dailyTieBreak = rules && (buyBox?.displayMode ?? master.displayMode) !== 'ALL_OFFERS' &&
+      usesDailyBookingTieBreak(rules.allocation, master.selectionPolicy, buyBox?.selectionPolicy);
+    const eligibilityRank = (offer: (typeof weightedOffers)[number]) => offer.eligible ? 2 : provisional && offer.provisionalEligible ? 1 : 0;
+    const tiedVendorIds = dailyTieBreak ? new Set([
+      ...tiedVendors(weightedOffers.filter(offer => eligibilityRank(offer) === 2)),
+      ...tiedVendors(weightedOffers.filter(offer => eligibilityRank(offer) === 1)),
+    ]) : new Set<string>();
+    const bookingCountsToday = await vendorBookingsToday(this.prisma, tiedVendorIds, now);
+    const bookingsToday = (offer: (typeof weightedOffers)[number]) => bookingCountsToday.get(offer.vendorId) ?? 0;
+    weightedOffers.sort((a, b) =>
+      eligibilityRank(b) - eligibilityRank(a) || b.score - a.score ||
+      (eligibilityRank(a) > 0 ? bookingsToday(a) - bookingsToday(b) : 0) || a.price - b.price);
+    const eligible = weightedOffers.filter(offer => offer.eligible);
     const automaticWinner = eligible[0] || (provisional ? weightedOffers.find((offer: any) => offer.provisionalEligible) : null) || null;
     const activeOptionPin: any = requestedOption ? await this.prisma.experienceMasterOptionPlacement.findFirst({
       where: { masterOptionId: requestedOption.id, pinnedById: { not: null }, OR: [{ pinnedUntil: null }, { pinnedUntil: { gt: new Date() } }] },
@@ -596,6 +612,9 @@ export class ExperienceMatchingService {
         allocationApplied = winner.vendorId === selectedSupplier;
       }
     }
+    const bookingTieBreakApplied = Boolean(winner && !pinApplied && !allocationApplied && tiedVendorIds.has(winner.vendorId) &&
+      weightedOffers.some(offer => eligibilityRank(offer) === eligibilityRank(winner) && offer.score === winner.score &&
+        bookingsToday(offer) > bookingsToday(winner)));
     return {
       master: {
         id: master.id,
@@ -612,8 +631,10 @@ export class ExperienceMatchingService {
       pin: activePin ? { productId: activePin.productId, productVariantId: activePin.productVariantId ?? null, pinnedUntil: activePin.pinnedUntil, reason: activePin.pinReason, applied: pinApplied, unavailable: !pinnedWinner } : null,
       marginFloorPercent: minimumMarginPercent,
       allocationApplied,
+      bookingTieBreakApplied,
       offers: weightedOffers.map((offer: any) => ({
         ...offer,
+        ...(bookingCountsToday.has(offer.vendorId) && { vendorBookingsToday: bookingsToday(offer) }),
         selected:
           winner?.productId === offer.productId &&
           winner?.ratePlanCode === offer.ratePlanCode,

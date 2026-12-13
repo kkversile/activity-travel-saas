@@ -64,6 +64,7 @@ type MasterPreview = {
   provisional?: boolean;
   marginFloorPercent?: number;
   allocationApplied?: boolean;
+  bookingTieBreakApplied?: boolean;
   masterOption?: { id: string; publicCode?: string | null } | null;
   offers: Array<{
     productId: string;
@@ -96,6 +97,7 @@ type MasterPreview = {
     netMarginPercent?: number | null;
     commercialReady?: boolean;
     score: number;
+    vendorBookingsToday?: number;
     eligible: boolean;
     provisionalEligible?: boolean;
     selected: boolean;
@@ -515,6 +517,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   const rankWeightChanged = ruleScope === "GLOBAL" &&
     commissionRankDraft !== String(selectionRules?.commissionRankWeightEffectivePercent ?? "");
   const rankWeightInvalid = rankWeightChanged && (!/^\d+$/.test(commissionRankDraft) || Number(commissionRankDraft) > 100);
+  const previewShowsBookingCounts = preview?.offers.some(offer => offer.vendorBookingsToday !== undefined);
 
   return (
     <div className="experience-matching-page">
@@ -653,6 +656,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
         </Panel>
         {selectionRules && <Panel title="Who gets the booking">
           <p className="muted">The engine scores eligible vendor offers using the live rules for {selectionRules.scope.replaceAll("_", " ")}.</p>
+          <p className="muted">When scores tie under Winner takes all, the vendor with fewer bookings placed today in India time ranks first.</p>
           <div className="table-wrap"><table><thead><tr><th>Selection factor</th><th>Weight</th></tr></thead>
             <tbody>{([
               [selectionRules.objective === "MARGIN" ? "Net margin" : "Price", selectionRules.priceWeight],
@@ -744,6 +748,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                   </b>
                 </div>
                 {preview.provisional && <p className="muted">This result is provisional. Select an approved agent to evaluate agent commission and confirm the {preview.marginFloorPercent ?? 4}% net-margin floor.</p>}
+                {preview.bookingTieBreakApplied && <p role="status" className="muted">The winning vendor had fewer bookings today than an equally ranked vendor.</p>}
                 {preview.offers.length ? (
                   <div className="table-wrap">
                     <table>
@@ -757,6 +762,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                           <th>Reliability</th>
                           <th>Connection</th>
                           <th>Score</th>
+                          {previewShowsBookingCounts && <th>Bookings today (IST)</th>}
                           <th>Availability</th>
                           <th>Outcome</th>
                           <th>Supplier pin</th>
@@ -790,6 +796,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                             <td>{offer.reliabilityAvailable && offer.reliability != null ? `${offer.reliability.toFixed(0)}%` : "No data"}</td>
                             <td>{connectionLabel(offer.connectionType)}</td>
                             <td>{offer.score}</td>
+                            {previewShowsBookingCounts && <td>{offer.vendorBookingsToday ?? "—"}</td>}
                             <td>
                               {offer.eligible
                                 ? `Eligible · ${offer.availableCapacity} available`
