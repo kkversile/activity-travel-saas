@@ -368,6 +368,8 @@ html[data-default-midnight] .admin-shell {
   padding: .5rem 0;
   border-bottom: 1px solid var(--voya-border, #dbe4e1);
 }
+.admin-booking-timeline .timeline-row small { display: block; color: var(--voya-muted, #466071); }
+.platform-settings-facts dd small { display: block; margin-top: .25rem; }
 .booking-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
 .booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .booking-money { padding: 1rem; background: #f1f6f4; border-radius: .5rem; font-variant-numeric: tabular-nums; }

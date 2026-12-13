@@ -49,7 +49,7 @@ export async function referenceVendorMetrics(
         WHERE e."eventType" = 'BOOKING_FAILOVER_SELECTED' AND e."createdAt" >= ${start} AND e."createdAt" < ${now}
           AND e.metadata->>'fromVendorTenantId' IN (${vendors}) AND b."recordType" = 'CANONICAL' AND ${realBooking}
           AND (e."fromStatus" IN ('VENDOR_REJECTED', 'CONFIRMATION_EXPIRED')
-            OR (e."fromStatus" = 'PENDING_VENDOR_CONFIRMATION' AND e.metadata->>'failureType' IN ('VENDOR_REJECTED', 'VENDOR_API_FAILURE')))
+            OR (e."fromStatus" = 'PENDING_VENDOR_CONFIRMATION' AND e.metadata->>'failureType' IN ('VENDOR_REJECTED', 'VENDOR_API_FAILURE', 'VENDOR_CONFIRMATION_TIMEOUT')))
       )
       SELECT "vendorId", COUNT(*) FILTER (WHERE accepted)::int AS accepted, COUNT(*)::int AS decisions
       FROM outcomes WHERE "decidedAt" >= ${start} AND "decidedAt" < ${now} GROUP BY "vendorId"

@@ -7,8 +7,9 @@ export const OUTBOX_DELIVERY_LEASE_MS = 120_000;
 @Injectable()
 export class OutboxService {
   constructor(private readonly prisma: PrismaService) {}
-  enqueue(client: DbClient, input: { tenantId?: string | null; eventType: string; aggregateType: string; aggregateId?: string | null; payload: Record<string, unknown> }) {
-    return client.outboxEvent.create({ data: { tenantId: input.tenantId ?? null, eventType: input.eventType, aggregateType: input.aggregateType, aggregateId: input.aggregateId ?? null, payload: input.payload as Prisma.InputJsonValue } });
+  enqueue(client: DbClient, input: { tenantId?: string | null; eventType: string; aggregateType: string; aggregateId?: string | null; availableAt?: Date; payload: Record<string, unknown> }) {
+    return client.outboxEvent.create({ data: { tenantId: input.tenantId ?? null, eventType: input.eventType, aggregateType: input.aggregateType,
+      aggregateId: input.aggregateId ?? null, ...(input.availableAt && { availableAt: input.availableAt }), payload: input.payload as Prisma.InputJsonValue } });
   }
   requeueExpiredProcessing(eventTypes: string[]) {
     if (!eventTypes.length) throw new Error('Explicit leased event types are required');
