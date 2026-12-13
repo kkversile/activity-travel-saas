@@ -3,13 +3,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
 import AdminApprovals from './AdminApprovals';
 
+if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+if (!HTMLDialogElement.prototype.close) HTMLDialogElement.prototype.close = function () { this.open = false; };
+
 const product = { id: 'revision-8', type: 'PRODUCT', title: 'Munnar Sunrise Walk', ownerName: 'Munnar Adventures', updatedAt: '2026-11-01T00:00:00Z' };
 const other = { ...product, id: 'revision-3', title: 'Goa Kayak Tour' };
 const reviewPath = '/admin/work-queue/product/' + product.id;
+const checklist = ['CONTENT', 'IMAGES', 'INCLUSIONS_AND_PRICE', 'RATE_PARITY', 'VENUE_AND_TRANSFERS', 'CANCELLATION_AND_SAFETY', 'ACTIVITY_LICENCE'];
+const listing = { productName: product.title, description: 'A guided walk.', highlights: [], addOns: [], variants: [] };
 const detail = {
   vendorName: product.ownerName,
-  revision: { productName: product.title, shortDescription: 'Meet at the eastern gate' },
-  previous: { productName: product.title, shortDescription: 'Meet at the western gate' },
+  currency: 'INR', licences: [], vendorSite: null,
+  checklist: checklist.map(key => ({ key, label: key })),
+  revision: { ...listing, shortDescription: 'Meet at the eastern gate' },
+  previous: { ...listing, shortDescription: 'Meet at the western gate' },
 };
 
 function mockRequests(loadReview = async () => detail) {
@@ -120,20 +127,24 @@ describe('Admin work queue', () => {
     const request = mockRequests();
     render(<AdminApprovals onNavigate={vi.fn()} />);
     const dialog = await openReview();
-    const publish = await within(dialog).findByRole('button', { name: 'Publish' });
+    const publish = await within(dialog).findByRole('button', { name: 'Approve & publish' });
     expect(publish).toBeDisabled();
     if (decision === 'publish') {
-      within(dialog).getAllByRole('checkbox').slice(1).forEach(checkbox => fireEvent.click(checkbox));
+      within(dialog).getAllByRole('checkbox').forEach(checkbox => fireEvent.click(checkbox));
+      expect(publish).toBeDisabled();
+      fireEvent.change(within(dialog).getByLabelText('Rate parity evidence (required to publish)'), { target: { value: 'Vendor’s signed fare sheet.' } });
       expect(publish).toBeEnabled();
       fireEvent.click(publish);
     } else {
-      fireEvent.change(within(dialog).getByLabelText('Feedback for vendor'), { target: { value: 'Please clarify the meeting point.' } });
-      fireEvent.click(within(dialog).getByRole('button', { name: decision === 'reject' ? 'Reject' : 'Request changes' }));
+      fireEvent.change(within(dialog).getByLabelText('Comments for vendor'), { target: { value: 'Please clarify the meeting point.' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: decision === 'reject' ? 'Reject' : 'Send back with comments' }));
     }
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('row', { name: new RegExp(other.title) })).toBeVisible();
     const call = request.mock.calls.find(([path]) => path === reviewPath + '/decision');
-    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ decision, checklist: decision === 'publish' ? expect.arrayContaining(['CONTENT', 'IMAGES']) : [] });
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual(decision === 'publish'
+      ? { decision, checklist, rateParityNote: 'Vendor’s signed fare sheet.' }
+      : { decision, checklist: [], reason: 'Please clarify the meeting point.' });
     expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
   });
 

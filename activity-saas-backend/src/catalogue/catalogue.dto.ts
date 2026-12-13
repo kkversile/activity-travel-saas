@@ -2,7 +2,8 @@ import { BookingMode, BookingQuestionType, CapacityUnit, ChargeType, EvidenceMat
 import { Transform, Type } from 'class-transformer';
 import { canonicalDuration, DURATION_UNITS, MONEY_AMOUNT_PATTERN, MONEY_AMOUNT_GUIDANCE } from '../common/product-import-contract';
 import { OmitType, PartialType } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Matches, Max, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { productQcChecks } from './product-qc-checklist';
 
 export class ProductFulfilmentPolicyDto {
   @IsOptional() @IsEnum(FulfilmentMode) mode?: FulfilmentMode;
@@ -292,10 +293,13 @@ export class ArchiveVariantDto {
   @IsDefined() @Type(() => Number) @IsInt() @Min(1) expectedVersion!: number;
 }
 
-export class ProductQcDecisionDto {
+export class ProductQcPublishDto {
+  @IsOptional() @IsArray() @ArrayMaxSize(productQcChecks.length) @IsString({ each: true }) checklist?: string[];
+  @IsOptional() @IsString() @MaxLength(1000) rateParityNote?: string;
+}
+export class ProductQcDecisionDto extends ProductQcPublishDto {
   @IsIn(['publish', 'request-changes', 'reject']) decision!: 'publish' | 'request-changes' | 'reject';
   @IsOptional() @IsString() reason?: string;
-  @IsOptional() @IsArray() @ArrayMaxSize(5) @IsString({ each: true }) checklist?: string[];
 }
 export class RejectProductRevisionDto { @IsString() @MinLength(5) reason!: string; }
 

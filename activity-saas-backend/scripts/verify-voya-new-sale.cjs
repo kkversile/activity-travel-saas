@@ -49,7 +49,13 @@ async function main() {
     await vendorReq('/product-revisions/'+rev.id+'/submit',{});
     [rev] = await revisions();
   }
-  if (rev.status === 'UNDER_REVIEW') await req(admin,'/admin/product-revisions/'+rev.id+'/publish',{});
+  if (rev.status === 'UNDER_REVIEW') {
+    const review = await req(admin, '/admin/work-queue/product/' + rev.id);
+    await req(admin, '/admin/product-revisions/' + rev.id + '/publish', {
+      checklist: review.checklist.map(check => check.key),
+      rateParityNote: 'Browser-created QA fixture has no external prices.',
+    });
+  }
   assert.equal((await revisions())[0].status,'PUBLISHED');
   console.log('Verified QC return, correction, resubmission and publication');
   const plan = await db.ratePlan.findFirstOrThrow({where:{variant:{revisionId:rev.id}}});

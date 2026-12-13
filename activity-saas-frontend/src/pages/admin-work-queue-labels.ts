@@ -3,7 +3,7 @@ export const additionalTypes = [
   ['PLATFORM_COUPON', 'Platform coupons'], ['PRODUCT_MATCH', 'Product matches'],
 ] as const;
 export const queueLabels: Record<string, string> = {
-  VENDOR: 'Vendor', PRODUCT: 'Product QC', AGENT: 'Agent application',
+  VENDOR: 'Vendor', PRODUCT: 'Product QC', NEW_PRODUCT: 'New product', PRODUCT_EDIT: 'Product edit', AGENT: 'Agent application',
   AGENT_COMMERCIAL: 'Agent commercial terms', CREDIT_LIMIT: 'Credit limit', AGENT_TIER_DEFAULTS: 'Agent tier defaults',
   REFUND: 'Refund', PAYOUT: 'Payout', AGENT_WALLET_CREDIT: 'Agent wallet credit',
   COMMISSION_BOOST: 'Commission boost', VENDOR_CHANNEL_REQUEST: 'Channel request',

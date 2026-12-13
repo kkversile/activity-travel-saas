@@ -20,10 +20,10 @@ type Approval = {
   ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
   assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
-  ageMinutes?: number; slaHours?: number; sla?: string;
+  ageMinutes?: number; slaHours?: number; sla?: string; productReviewKind?: 'NEW_PRODUCT' | 'PRODUCT_EDIT';
 };
 
-const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.type;
+const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.productReviewKind || row.type;
 const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL';
 const agentTermLabels = {
   tier: 'Tier', commissionPercent: 'Commission', creditLimit: 'Credit limit',
@@ -116,7 +116,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const commercialReview = agentReviewId && agentReview?.id === agentReviewId ? agentReview : undefined;
   const types = Array.from(new Set([...rows.map(queueTab), ...(type ? [type] : [])]));
   function matchesQueue(row: Approval) {
-    if (type && type !== queueTab(row)) return false;
+    if (type && type !== queueTab(row) && !(type === 'PRODUCT' && row.type === 'PRODUCT')) return false;
     if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
     if (queueView === 'MINE') return row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true;
     return true;
@@ -385,7 +385,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         window.dispatchEvent(new Event('voya:approvals-changed'));
         void load();
       }} />}
-    {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} onClose={() => setQc(undefined)} onDecided={() => { setQc(undefined); void load(); }} />}
+    {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} code={qc.publicCode} ageMinutes={qc.ageMinutes} onClose={() => setQc(undefined)}
+      onDecided={message => { setQc(undefined); setQueueNotice(message); void load(); }} />}
     {decisionRow && (agentReviewId
       ? <dialog ref={creditDrawer} className="queue-credit-drawer" aria-label={decisionRow.title}
         onCancel={event => { event.preventDefault(); if (!busyId) setDecisionRow(undefined); }}

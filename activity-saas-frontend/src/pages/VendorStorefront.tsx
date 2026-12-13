@@ -314,6 +314,11 @@ export default function VendorStorefront({ slug }: { slug: string }) {
     }).catch(cause => { if (active) setError(cause.message); });
     return () => { active = false; };
   }, [slug]);
+  useEffect(() => {
+    if (site && location.hash.startsWith('#activity-')) {
+      document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    }
+  }, [site]);
   if (!site) return <main className="storefront">{error ? <ErrorBox error={error} /> : <Loading text="Loading activities…" />}</main>;
   return <main className={'storefront storefront-' + site.template.toLowerCase()}>
     <header className="storefront-head" style={{ borderColor: site.colour }}><p>Activities &amp; experiences</p><h1>{site.name}</h1>{site.tagline && <p>{site.tagline}</p>}</header>
@@ -322,7 +327,7 @@ export default function VendorStorefront({ slug }: { slug: string }) {
     {!site.payments && <p className="storefront-notice">Online payment is currently unavailable.</p>}
     <div className="storefront-products">
       {!site.products.length && <p>No activities are available right now.</p>}
-      {site.products.map(item => <article key={item.id} className="storefront-card">
+      {site.products.map(item => <article key={item.id} id={`activity-${item.id}`} className="storefront-card">
         {item.imageId && <img src={API_BASE + '/files/public/' + item.imageId + '/content'} alt="" loading="lazy" />}
         <div className="storefront-card-content"><h2>{item.name}</h2>{item.city && <p className="muted">{item.city}</p>}{item.summary && <p>{item.summary}</p>}
           {site.payments && <button type="button" aria-expanded={selected === item.id} onClick={() => setSelected(value => value === item.id ? '' : item.id)}>Check availability</button>}

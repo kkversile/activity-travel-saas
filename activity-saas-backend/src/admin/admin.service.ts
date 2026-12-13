@@ -1094,7 +1094,7 @@ export class AdminService {
           } } } },
         },
       }),
-      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, currentRevision: { select: { status: true } }, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({
         where: { verificationStatus: AgentVerificationStatus.PENDING },
         select: {
@@ -1141,6 +1141,7 @@ export class AdminService {
           : [];
       }),
       ...products.map((row) => ({ id: row.id, type: 'PRODUCT', title: row.productName, status: 'UNDER_REVIEW', ownerId: row.product.tenantId,
+        productReviewKind: row.product.currentRevision?.status === ProductRevisionStatus.PUBLISHED ? 'PRODUCT_EDIT' : 'NEW_PRODUCT',
         ownerName: row.product.tenant.vendorProfile?.legalBusinessName || row.product.tenant.name, requesterId: row.createdById,
         canDecide: row.createdById !== currentUserId, updatedAt: row.submittedAt || row.updatedAt })),
       ...agents.map(row => ({

@@ -47,7 +47,13 @@ module.exports=async function sixFixChecks(context){
   const publish=async target=>{
     const patched=await fetch(base+'/product-revisions/'+target.revisionId,{method:'PATCH',headers:{Authorization:'Bearer '+token(owner),'Content-Type':'application/json'},body:JSON.stringify({category:'Guided tours'})});assert.equal(patched.status,200,await patched.text());
     const submitted=await request(owner,'/product-revisions/'+target.revisionId+'/submit',{});assert.equal(submitted.status,201,JSON.stringify(submitted));
-    const admin=await db.user.findFirstOrThrow({where:{role:'SUPER_ADMIN',active:true}}),published=await request(admin,'/admin/product-revisions/'+target.revisionId+'/publish',{});assert.equal(published.status,201,JSON.stringify(published));
+    const admin=await db.user.findFirstOrThrow({where:{role:'SUPER_ADMIN',active:true}});
+    const review=await request(admin,'/admin/work-queue/product/'+target.revisionId);
+    assert.equal(review.status,200,JSON.stringify(review));
+    const published=await request(admin,'/admin/product-revisions/'+target.revisionId+'/publish',{
+      checklist:review.body.checklist.map(check=>check.key),rateParityNote:'Disposable import fixture has no external prices.',
+    });
+    assert.equal(published.status,201,JSON.stringify(published));
   };
   const quote=(version,travellers,visitorCategory)=>new CommercialCalculatorService().calculate({serviceDate:'2026-12-15',travellers,units:1,visitorCategory,visitorEligibilityVerified:true,agentFacingRequired:false},version,[]);
   const activeVersions=target=>db.ratePlanCommercialVersion.findMany({where:{ratePlan:{variantId:target.option.variantId},status:'ACTIVE'},include:{travellerPrices:{orderBy:{travellerType:'asc'}}},orderBy:{id:'asc'}});

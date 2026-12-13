@@ -25,18 +25,43 @@
 .queue-sla.overdue { background: #f7e5e2; color: #8a2420; }
 .admin-products-page .table-wrap td > b { display: block; }
 .queue-proposal { white-space: pre-wrap; overflow-wrap: anywhere; }
-.modal-card.product-qc-review { width: min(100% - 2rem, 65rem); margin-inline: auto; max-height: calc(100dvh - 2rem); overflow-y: auto; }
-.product-qc-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.25rem; }
-.product-qc-body legend { font-weight: 700; margin-bottom: .5rem; }
-.product-qc-check { display: flex; margin-bottom: .65rem; }
-.product-qc-diff > div { padding: .65rem 0; border-bottom: 1px solid #d9e1df; }
-.product-qc-diff dt { font-weight: 700; }
-.product-qc-diff dd { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.product-qc-diff p { margin: 0; }
-.product-qc-images { display: flex; flex-wrap: wrap; gap: .4rem; }
-.product-qc-images img { width: 8rem; aspect-ratio: 3 / 2; object-fit: cover; border-radius: .3rem; }
+.product-qc-review .panel-head { align-items: flex-start; padding: 0; margin-bottom: 12px; background: transparent; border: 0; }
+.product-qc-review .panel-head .btn { flex: none; }
+.product-qc-review .panel-head h2 { margin: 0 0 8px; overflow-wrap: anywhere; }
+.product-qc-review .panel-head p { margin: 0; color: var(--voya-muted); }
+.product-qc-review .panel-head .product-qc-close { font-size: 21px; padding: 0 5px; background: transparent; border-color: transparent; }
+.product-qc-summary { margin: 0 0 16px; background: var(--voya-raised); border: 1px solid var(--voya-border); padding: 8px 12px; border-radius: 8px; }
+.product-qc-summary h3, .product-qc-preview h3 { font-size: 1rem; margin: 6px 0 10px; }
+.product-qc-summary p { margin: 8px 0 4px; }
+.product-qc-body legend { font-weight: 700; margin-bottom: 6px; }
+.product-qc-check { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 3px; border-bottom: 1px solid var(--voya-border); font-size: .875rem; }
+.product-qc-check input { flex: none; width: 16px; height: 16px; margin: 0; }
+.product-qc-links, .product-qc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.product-qc-links { margin-top: 12px; }
+.product-qc-links a, .product-qc-review .link-button { color: var(--voya-brand, #0d5e55); text-decoration: underline; }
+.product-qc-evidence { margin: 6px 0; }
+.product-qc-feedback { display: grid; margin: 12px 0; }
+.product-qc-feedback textarea { resize: vertical; }
+.product-qc-fields, .product-qc-diff { margin: 0; }
+.product-qc-fields > div, .product-qc-diff > div { padding: 5px 0; border-bottom: 1px solid var(--voya-border); }
+.product-qc-fields > div:last-child, .product-qc-diff > div:last-child { border-bottom: 0; }
+.product-qc-fields dt, .product-qc-diff dt { font-weight: 650; }
+.product-qc-fields dd, .product-qc-diff dd { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.product-qc-summary .product-qc-fields > div { display: grid; grid-template-columns: 110px 1fr; gap: 8px; }
+.product-qc-summary .product-qc-fields dt { color: var(--voya-muted); font-weight: 500; }
+.product-qc-summary .product-qc-fields dd { margin: 0; text-align: end; }
+.product-qc-diff :is(del, ins) { display: block; margin: 3px 0; padding: 3px 6px; border-radius: 4px; }
+.product-qc-diff del { background: var(--voya-danger-soft, #fbe9e8); }
+.product-qc-diff ins { background: var(--voya-success-soft, #e7f7ed); text-decoration: none; }
+.product-qc-preview > .btn { margin-bottom: 10px; }
+.product-qc-preview h4 { margin-top: 16px; }
+.product-qc-images { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.product-qc-images figure { width: min(130px, 100%); margin: 0; overflow-wrap: anywhere; }
+.product-qc-images img { width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 4px; }
+.product-qc-images figcaption { font-size: .8rem; }
+.product-qc-option { padding: 8px 12px; margin-top: 8px; border: 1px solid var(--voya-border); border-radius: 8px; }
+.product-qc-option summary { font-weight: 650; cursor: pointer; }
 @media (max-width: 640px) {
-  .product-qc-body { grid-template-columns: minmax(0, 1fr); }
   .vendor-calendar-day { min-height: 3rem; padding: .2rem 0; }
   .vendor-calendar-day small { font-size: .625rem; }
   .vendor-calendar-grid { gap: .25rem; }
