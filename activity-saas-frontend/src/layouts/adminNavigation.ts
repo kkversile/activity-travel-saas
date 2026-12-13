@@ -14,7 +14,6 @@ export const adminNavigation: AdminNavSection[] = [
     ['vendors', 'Vendors', '🏢'],
     ['products', 'Products', '📦'],
     ['matching', 'Product matching', '🧩'],
-    ['locations', 'Locations', '📍'],
     ['catalogue', 'Catalogue setup', '🗂️'],
   ] },
   { label: 'Sales & revenue', items: [
@@ -35,6 +34,5 @@ export const adminNavigation: AdminNavSection[] = [
     ['users', 'Staff & roles', '👥'],
     ['audit', 'Audit log', '📜'],
     ['settings', 'Settings', '⚙️'],
-    ['developer', 'Developer notes', '📄'],
   ] },
 ];

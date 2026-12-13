@@ -10,7 +10,7 @@ type Place = { country: string; state: string; city: string };
 type Usage = { categories: Record<string, number>; destinations: Array<Place & { products: number; vendors: number }> };
 const placeKey = (p: Place) => JSON.stringify([p.country,p.state,p.city].map(value => value.trim().toLowerCase()));
 
-function DestinationList({ canAdd, usage }: { canAdd: boolean; usage: Usage | null }) {
+function DestinationList({ canAdd, usage, openLocations }: { canAdd: boolean; usage: Usage | null; openLocations?: () => void }) {
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -19,7 +19,8 @@ function DestinationList({ canAdd, usage }: { canAdd: boolean; usage: Usage | nu
   if (editing) return <><button className="btn" onClick={() => { setEditing(false); setRevision(revision + 1); }}>Back to destinations</button><ProductDestinationSettings /></>;
   return <div>
     <div className="admin-dashboard-tools"><input aria-label="Search city" placeholder="Search city" value={query} onChange={e => setQuery(e.target.value)} />
-      {canAdd && <button className="btn primary" onClick={() => setEditing(true)}>Add destination</button>}</div>
+      {canAdd && <button className="btn primary" onClick={() => setEditing(true)}>Add destination</button>}
+      {openLocations && <button className="btn" onClick={openLocations}>Locations</button>}</div>
     {catalogue.error && <p role="alert">{catalogue.error}</p>}
     <div className="table-wrap"><table><thead><tr><th>City</th><th>State</th><th>Country</th><th>Live products</th><th>Vendors</th></tr></thead><tbody>
       {catalogue.destinations.filter(p => p.city.toLowerCase().includes(query.trim().toLowerCase())).map(p => <tr key={placeKey(p)}>
@@ -88,7 +89,12 @@ function CategoryMapping({ category, canEdit, onSaved }: {
   </form></td></>;
 }
 
-export default function AdminCatalogue({ canManageDestinations, canManageSignup, canEditMapping }: { canManageDestinations: boolean; canManageSignup: boolean; canEditMapping: boolean }) {
+export default function AdminCatalogue({ canManageDestinations, canManageSignup, canEditMapping, openLocations }: {
+  canManageDestinations: boolean;
+  canManageSignup: boolean;
+  canEditMapping: boolean;
+  openLocations?: () => void;
+}) {
   const [tab, setTab] = useState('Categories');
   const [categories, setCategories] = useState<CatalogueCategory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -132,7 +138,7 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
     {tab === 'Vendor sign-up' ? <div className="overview-card"><p>Vendor sign-up uses the product categories selected in Catalogue setup.</p>
       <button className="btn" onClick={() => setTab('Categories')}>Choose categories for sign-up</button>
       <details><summary>Manage registration options and display order</summary><AdminRegistrationOfferTypes /></details></div> : <div className="overview-card">
-      {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} /> :
+      {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} openLocations={openLocations} /> :
         tab === 'Languages' ? <LanguageList canAdd={canManageDestinations} /> :
         loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No active product categories.</p> : <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
           {categories.map(category => {
