@@ -11,6 +11,7 @@ import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalRe
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { refundReviewState } from '../bookings/refund-review';
 import { hasPermission } from '../common/permissions';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -1113,9 +1114,10 @@ export class AdminService {
         },
       }),
       normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({
-        where: { status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] } },
+        where: { status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
         select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true, failedAt: true, updatedAt: true,
-          booking: { select: { bookingCode: true } } },
+          reviewDecision: true, reviewedAt: true, createdById: true, cancellation: { select: { initiatedByUserId: true } },
+          booking: { select: { bookingCode: true, channel: true } } },
         orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100,
       }),
       normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({
@@ -1135,10 +1137,16 @@ export class AdminService {
       normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
       normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
     ]);
-    const [bookingCodes, payoutCodes] = await Promise.all([
+    const refundRequesterIds = refunds.map(row => row.createdById ?? row.cancellation?.initiatedByUserId)
+      .filter((value): value is string => Boolean(value));
+    const [bookingCodes, payoutCodes, refundCodes, refundRequesters] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [...new Set(refunds.map(row => row.bookingId))]),
       publicIdentifierMap(this.prisma, PublicEntity.PAYOUT, payouts.map(row => row.id)),
+      publicIdentifierMap(this.prisma, PublicEntity.REFUND, refunds.map(row => row.id)),
+      refundRequesterIds.length ? this.prisma.user.findMany({ where: { id: { in: [...new Set(refundRequesterIds)] } },
+        select: { id: true, fullName: true } }) : [],
     ]);
+    const refundRequesterNames = new Map(refundRequesters.map(person => [person.id, person.fullName]));
     const items = [
       ...vendors.flatMap(row => {
         const application = row.tenant.vendorOnboarding;
@@ -1156,11 +1164,17 @@ export class AdminService {
         ownerId: row.tenantId, updatedAt: row.updatedAt,
         requesterName: row.tenant.users[0]?.fullName || 'Agency invitation',
       })),
-      ...refunds.map(row => ({
-        id: row.id, type: 'REFUND', title: `${row.status === RefundStatus.FAILED ? 'Failed refund' : 'Refund'} · ${bookingCodes.get(row.bookingId) || row.booking.bookingCode}`,
-        status: row.status, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId,
-        updatedAt: row.status === RefundStatus.FAILED ? row.failedAt ?? row.updatedAt : row.requestedAt,
-      })),
+      ...refunds.map(row => {
+        const reviewState = refundReviewState(row);
+        const requesterId = row.createdById ?? row.cancellation?.initiatedByUserId;
+        return {
+          id: row.id, type: 'REFUND', title: `${row.status === RefundStatus.FAILED ? 'Failed refund' : 'Refund'} · ${bookingCodes.get(row.bookingId) || row.booking.bookingCode}`,
+          status: row.status, reviewState, amount: Number(row.amount), currency: row.currency, ownerId: row.bookingId,
+          requesterId, requesterName: requesterId ? refundRequesterNames.get(requesterId) : undefined, publicCode: refundCodes.get(row.id),
+          canDecide: reviewState === 'AWAITING_REVIEW' ? requesterId !== currentUserId : undefined,
+          updatedAt: row.status === RefundStatus.FAILED ? row.failedAt ?? row.updatedAt : row.reviewedAt ?? row.requestedAt,
+        };
+      }),
       ...payouts.map(row => {
         const ownerName = row.tenant.vendorProfile?.legalBusinessName || row.tenant.name;
         const approval = row.releaseApprovalRequests[0];

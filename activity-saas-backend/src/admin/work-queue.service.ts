@@ -76,7 +76,7 @@ function allowedItem(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: 
 
 function canOwnWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: string; status: string; creditOnly?: boolean }) {
   if (!allowedItem(actor, item)) return false;
-  if (item.type === 'REFUND' && item.status === 'FAILED') return hasPermission(actor, 'refund.manage');
+  if (item.type === 'REFUND') return hasPermission(actor, 'refund.manage');
   if (item.type === 'PAYOUT' && item.status === 'RELEASE_FAILED') return hasPermission(actor, 'payout.release');
   if (item.type === 'PAYOUT' && item.status === 'RECONCILIATION_REQUIRED') return hasPermission(actor, 'payout.reconcile');
   return true;
@@ -90,6 +90,7 @@ type WorkAssignmentTarget = {
 type AssignmentReviewer = Pick<AuthUser, 'role' | 'staffRole'> & { id: string };
 
 function canAssignWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: WorkAssignmentTarget) {
+  if (item.type === 'REFUND') return allowed(actor, item.type) && hasPermission(actor, 'refund.manage');
   const group = reviewerGroup(item.type);
   return allowed(actor, item.type) && (!group || canReviewApproval(actor, group, item.superOnly));
 }
@@ -190,7 +191,8 @@ export class WorkQueueService {
       const ageMinutes = workingMinutes(new Date(row.updatedAt), now);
       const limit = 'creditOnly' in row && row.creditOnly === true ? 24 : limits[row.type] ?? 48;
       const canDecide = 'canDecide' in row && typeof row.canDecide === 'boolean'
-        ? row.canDecide && (row.type !== 'AGENT_COMMERCIAL' || hasPermission(user, 'agent.commercial.review')) : undefined;
+        ? row.canDecide && (row.type !== 'AGENT_COMMERCIAL' || hasPermission(user, 'agent.commercial.review')) &&
+          (row.type !== 'REFUND' || hasPermission(user, 'refund.manage')) : undefined;
       const item = { ...row, canDecide };
       const canAssign = !registeredItem?.decidedAt && canAssignWork(user, item);
       const assigneeId = registeredItem?.assigneeId ?? null;

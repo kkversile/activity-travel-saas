@@ -338,7 +338,7 @@ html[data-default-midnight] .admin-shell {
 }
 
 
-.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-completion-dialog) {
+.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer) {
   width: min(520px, 100%);
   max-width: 100%;
   height: 100dvh;
@@ -351,8 +351,8 @@ html[data-default-midnight] .admin-shell {
   color: var(--console-surface-text);
   box-shadow: -10px 0 30px rgb(0 0 0 / 15%);
 }
-.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-completion-dialog)::backdrop { background: rgb(8 20 18 / 35%); }
-.admin-shell :is(.queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-completion-dialog) { padding: 20px; }
+.admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer)::backdrop { background: rgb(8 20 18 / 35%); }
+.admin-shell :is(.queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer) { padding: 20px; }
 .admin-support-filters { margin-bottom: 12px; }
 .admin-support-filters .field { max-width: 230px; }
 .admin-support .admin-support-inbox { padding: 0; min-width: 0; }

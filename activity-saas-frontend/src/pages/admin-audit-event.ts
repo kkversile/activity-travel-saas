@@ -47,6 +47,8 @@ const labels: Record<string, string> = {
   PAYOUT_BANK_HANDOFF_PREPARED: 'Prepared approved payout handoff',
   PAYOUT_BANK_REFERENCE_RECORDED: 'Recorded payout bank reference',
   REFUND_CONFIRMED: 'Confirmed refund',
+  REFUND_APPROVED: 'Approved refund',
+  REFUND_REVIEW_REJECTED: 'Rejected refund review',
   REFUND_FUNDER_RECORDED: 'Recorded who paid the refund',
   PLATFORM_COUPON_CREATED: 'Proposed Voya-funded coupon',
   PLATFORM_COUPON_APPROVED: 'Approved Voya-funded coupon',

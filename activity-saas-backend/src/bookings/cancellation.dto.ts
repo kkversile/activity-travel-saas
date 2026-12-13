@@ -1,5 +1,5 @@
-import { CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, RefundFunder } from '@prisma/client';
-import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Matches, Min } from 'class-validator';
+import { CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, RefundFunder, RefundReviewDecision } from '@prisma/client';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
 
 const INR_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 
@@ -29,6 +29,12 @@ export class RefundConfirmDto {
 
 export class RefundFailDto {
   @IsString() reason!: string;
+}
+
+export class DecideRefundReviewDto {
+  @IsEnum(RefundReviewDecision) decision!: RefundReviewDecision;
+  @IsInt() @Min(1) expectedVersion!: number;
+  @IsOptional() @IsString() @MaxLength(1000) reason?: string;
 }
 
 export class FinancialResolutionDto {
