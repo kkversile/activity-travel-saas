@@ -114,12 +114,15 @@ export class AdminReportSchedulesService {
             continue;
           }
           const ext = schedule.format.toLowerCase();
+          const snapshot = 'asOf' in data ? data.asOf : null;
+          const suffix = snapshot ? snapshot.slice(0, 10) : `${from}_${to}`;
+          const periodLabel = snapshot ? 'Current as of ' + suffix : from + ' to ' + to;
           await transporter.sendMail({
             from: { name: process.env.SMTP_FROM_NAME || 'Voya', address: process.env.SMTP_FROM_EMAIL || options.auth.user },
             to: actor.email,
-            subject: `Voya ${report.name} · ${from} to ${to}`,
-            text: `Your weekly Voya report for ${from} through ${to} (UTC) is attached. Manage delivery in Admin Reports.`,
-            attachments: [{ filename: `voya-${report.id}-${from}_${to}.${ext}`, content: attachment }],
+            subject: `Voya ${report.name} · ${periodLabel}`,
+            text: `Your weekly Voya report is attached. ${periodLabel} (UTC). Manage delivery in Admin Reports.`,
+            attachments: [{ filename: `voya-${report.id}-${suffix}.${ext}`, content: attachment }],
           });
           await this.prisma.adminReportSchedule.updateMany({ where: attempt, data: { lastStatus: 'SENT' } });
         } catch {

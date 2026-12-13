@@ -17,7 +17,7 @@ export class AdminReportsController {
   list(@CurrentUser() user: AuthUser) { return this.reports.list(user); }
 
   @Get(':id')
-  download(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('from') from: string, @Query('to') to: string) {
+  download(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('from') from?: string, @Query('to') to?: string) {
     return this.reports.download(user, id, from, to);
   }
 }

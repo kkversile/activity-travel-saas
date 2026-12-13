@@ -8,7 +8,7 @@ type ScheduleState = { deliveryAvailable: boolean; items: Schedule[] };
 const scheduleTime = (value: string) => new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
 }).format(new Date(value));
-type ExportData = { columns: string[]; rows: Array<Array<string | number | null>> };
+type ExportData = { columns: string[]; rows: Array<Array<string | number | null>>; asOf?: string; gapCount?: number };
 type Period = 'Last 30 days' | 'This month' | 'Last month' | 'FY to date' | 'Custom';
 const periods: Period[] = ['Last 30 days', 'This month', 'Last month', 'FY to date', 'Custom'];
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -73,22 +73,26 @@ export default function AdminReports() {
   }, []);
 
   async function download(report: Report) {
-    if (!range.from || !range.to || range.from > range.to) {
+    const currentCoverage = report.id === 'supply';
+    if (!currentCoverage && (!range.from || !range.to || range.from > range.to)) {
       setError('Select a start date on or before the end date.'); return;
     }
     setBusy(report.id); setError(''); setMessage('');
     try {
-      const params = new URLSearchParams(range);
-      const data = await api.request<ExportData>(`/admin/reports/${report.id}?${params}`);
+      const params = currentCoverage ? '' : '?' + new URLSearchParams(range);
+      const data = await api.request<ExportData>(`/admin/reports/${report.id}${params}`);
       const XLSX = await import('xlsx');
       const safeCell = (value: string | number | null) =>
         format === 'csv' && typeof value === 'string' && /^\s*[=+@-]/.test(value) ? "'" + value : value;
       const sheet = XLSX.utils.aoa_to_sheet([data.columns, ...data.rows.map(row => row.map(safeCell))]);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, sheet, 'Report');
-      const suffix = report.id === 'supply' ? iso(new Date()) : range.from + '_' + range.to;
+      const suffix = currentCoverage ? data.asOf?.slice(0, 10) || iso(new Date()) : range.from + '_' + range.to;
       XLSX.writeFile(workbook, `voya-${report.id}-${suffix}.${format}`, { bookType: format === 'csv' ? 'csv' : 'xlsx' });
-      setMessage(`${report.name} downloaded with ${data.rows.length} data rows.`);
+      if (currentCoverage && data.gapCount !== undefined) {
+        const gap = data.gapCount === 1 ? 'gap' : 'gaps';
+        setMessage(`${report.name} downloaded with ${data.gapCount} supply ${gap} across ${data.rows.length} city and category pairs.`);
+      } else setMessage(`${report.name} downloaded with ${data.rows.length} data rows.`);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(''); }
   }
@@ -122,7 +126,8 @@ export default function AdminReports() {
     {scheduleFor && <dialog ref={scheduleDialog} className="modal-card admin-report-schedule-dialog" aria-labelledby="admin-report-schedule-title"
       onCancel={event => { event.preventDefault(); if (!scheduleBusy) setScheduleFor(undefined); }}>
       <div className="modal-head"><h3 id="admin-report-schedule-title">Schedule {scheduleFor.name}</h3></div>
-      <div className="modal-body"><p>Email a {format === 'csv' ? 'CSV' : 'spreadsheet'} to your Admin account every Monday at 9:00 am IST. Each delivery covers the previous Monday through Sunday (UTC).</p>
+      <div className="modal-body"><p>Email a {format === 'csv' ? 'CSV' : 'spreadsheet'} to your Admin account every Monday at 9:00 am IST.
+        {scheduleFor.id === 'supply' ? ' Each delivery shows live supply at the time it is sent.' : ' Each delivery covers the previous Monday through Sunday (UTC).'}</p>
         {scheduleError && <ErrorBox error={scheduleError} />}</div>
       <div className="modal-foot"><button className="btn" autoFocus disabled={scheduleBusy} onClick={() => setScheduleFor(undefined)}>Cancel</button>
         <button className="btn primary" disabled={scheduleBusy} onClick={() => void changeSchedule(scheduleFor, true)}>{scheduleBusy ? 'Saving…' : 'Schedule weekly email'}</button></div>

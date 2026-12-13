@@ -43,8 +43,11 @@ export const DEFAULT_PRODUCT_DESTINATIONS: ProductDestination[] = Object.entries
 export const locationToken = (value: unknown) => String(value ?? '').trim().normalize('NFKC').toLocaleLowerCase('en').replace(/\s+/g, ' ');
 const aliases: Record<string, string> = { india: 'India', in: 'India', uae: 'United Arab Emirates', uk: 'United Kingdom', usa: 'United States', 'united states of america': 'United States', cochin: 'Kochi', alleppey: 'Alappuzha', bangalore: 'Bengaluru', mysore: 'Mysuru', bombay: 'Mumbai', calcutta: 'Kolkata', 'new york': 'New York City' };
 const aliasToken = (value: unknown, field: 'country'|'state'|'city') => field === 'state' ? locationToken(value) : locationToken(aliases[locationToken(value)] || value);
+export const productDestinationKey = (place: ProductDestination) =>
+  JSON.stringify((['country', 'state', 'city'] as const).map(field => aliasToken(place[field], field)));
 export function resolveProductDestination(input: ProductDestination, destinations = DEFAULT_PRODUCT_DESTINATIONS): ProductDestination | null {
-  const matches = destinations.filter(row => (['country', 'state', 'city'] as const).every(field => aliasToken(row[field],field) === aliasToken(input[field],field)));
+  const key = productDestinationKey(input);
+  const matches = destinations.filter(row => productDestinationKey(row) === key);
   return matches.find(row => locationToken(row.city) === aliasToken(input.city, 'city') && locationToken(row.country) === aliasToken(input.country, 'country')) || matches[0] || null;
 }
 
