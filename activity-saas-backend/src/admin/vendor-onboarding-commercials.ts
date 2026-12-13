@@ -46,7 +46,9 @@ export async function hasUnapprovedInitialCommission(
 ) {
   if (!needsInitialCommissionReview(model, percent)) return false;
   const approval = await tx.vendorCommercialChangeRequest.findFirst({
-    where: { tenantId, status: 'APPROVED', proposedSupplierModel: 'COMMISSIONABLE', proposedCommissionPercent: percent, reviewedAt: { not: null } },
+    where: { tenantId, status: 'APPROVED', proposedSupplierModel: 'COMMISSIONABLE', proposedCommissionPercent: percent, reviewedAt: { not: null },
+      OR: [{ effectiveAt: null }, { appliedAt: { not: null } }],
+    },
     select: { id: true },
   });
   return !approval;

@@ -1173,6 +1173,8 @@ model VendorCommercialChangeRequest {
   reviewedBy                User?                        @relation("VendorCommercialChangeReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
   reviewReason              String?
   reviewedAt                DateTime?
+  effectiveAt               DateTime?
+  appliedAt                 DateTime?
   createdAt                 DateTime                     @default(now())
   updatedAt                 DateTime                     @updatedAt
 

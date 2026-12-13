@@ -33,6 +33,7 @@ const labels: Record<string, string> = {
   VENDOR_INVITATION_EMAILED: 'Sent vendor setup invitation',
   VENDOR_COMMERCIAL_CHANGE_REQUESTED: 'Proposed vendor commercial terms',
   VENDOR_COMMERCIAL_CHANGE_APPROVED: 'Approved vendor commercial terms',
+  VENDOR_COMMERCIAL_CHANGE_APPLIED: 'Applied scheduled vendor commercial terms',
   BOOKING_VENDOR_CONFIRMED: 'Confirmed booking',
   BOOKING_VENDOR_REJECTED: 'Declined booking',
   BOOKING_AUTO_FAILOVER_SELECTED: 'Reassigned booking automatically',

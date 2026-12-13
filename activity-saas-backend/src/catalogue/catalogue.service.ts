@@ -4,6 +4,7 @@ import { groupGuestRule } from '../common/vendor-group-pricing';
 import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
 import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
+import { applyDueVendorCommercialChange } from '../commercial/vendor-commercial-schedule';
 import { normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
 import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from './product-listing-content';
@@ -5412,10 +5413,12 @@ export class CatalogueService {
           include: { unitRows: { orderBy: { rank: 'asc' }, take: 1 } },
         });
         const byId = new Map(variants.map((variant) => [variant.id, variant]));
-        const agreement = dto.options.some(option => option.agreementPricing) ? await tx.vendorProfile.findUnique({
+        const usesAgreement = dto.options.some(option => option.agreementPricing);
+        if (usesAgreement) await applyDueVendorCommercialChange(tx, tenantId, this.audit, this.outbox);
+        const agreement = usesAgreement ? await tx.vendorProfile.findUnique({
           where: { tenantId }, select: { defaultSupplierModel: true, defaultSupplierCommissionPercent: true },
         }) : null;
-        if (dto.options.some(option => option.agreementPricing) && (!agreement || !['NET_RATE','COMMISSIONABLE'].includes(agreement.defaultSupplierModel || '') ||
+        if (usesAgreement && (!agreement || !['NET_RATE','COMMISSIONABLE'].includes(agreement.defaultSupplierModel || '') ||
           (agreement.defaultSupplierModel === 'COMMISSIONABLE' && (agreement.defaultSupplierCommissionPercent == null ||
             Number(agreement.defaultSupplierCommissionPercent) < 0 || Number(agreement.defaultSupplierCommissionPercent) > 50)))) {
           throw new ConflictException('Ask your account manager to configure the vendor pricing agreement before saving rates.');

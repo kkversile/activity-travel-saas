@@ -416,8 +416,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (decision === 'reject' && !reason) return;
     setBusyId(`${row.type}-${row.id}`); setError('');
     try {
+      let scheduled = false;
       if (routedApproval(row.type)) {
-        await api.request('/admin/work-queue/' + row.type + '/' + row.id + '/decision', { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) });
+        const result = await api.request<{ scheduled?: boolean }>('/admin/work-queue/' + row.type + '/' + row.id + '/decision', { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) });
+        scheduled = result?.scheduled === true;
       } else if (row.type === 'AGENT_WALLET_CREDIT') {
         await api.request(`/admin/agent-wallet-credit-requests/${row.id}/${decision}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) });
       } else if (row.type === 'AGENT_COMMERCIAL') {
@@ -428,7 +430,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         openTarget(row); return;
       }
       setDecisionRow(undefined);
-      if (row.type === 'VENDOR_COMMERCIAL') setQueueNotice(decision === 'approve' ? 'Vendor commercial change approved.' : 'Vendor commercial change rejected.');
+      if (row.type === 'VENDOR_COMMERCIAL') {
+        if (scheduled) setQueueNotice('Vendor commercial change scheduled.');
+        else setQueueNotice(decision === 'approve' ? 'Vendor commercial change approved.' : 'Vendor commercial change rejected.');
+      }
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
