@@ -85,12 +85,15 @@ export class SettlementHoldReleaseDto {
   @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
   reason!: string;
 }
-export class ReleasePayoutDto {
+export class RequestPayoutAuthorizationDto {
+  @IsOptional() @IsString() note?: string;
+}
+
+export class ReleasePayoutDto extends RequestPayoutAuthorizationDto {
   @IsString()
   @MinLength(1)
   @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
   externalReference!: string;
-  @IsOptional() @IsString() note?: string;
 }
 export class RejectPayoutReleaseDto {
   @IsString()

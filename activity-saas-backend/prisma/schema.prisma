@@ -3429,7 +3429,9 @@ model PayoutReleaseApprovalRequest {
   id                String                      @id @default(uuid())
   payoutId          String
   payout            Payout                      @relation(fields: [payoutId], references: [id], onDelete: Restrict)
-  externalReference String
+  externalReference String?
+  authorization     Json?
+  handoffAt         DateTime?
   requestedAmount   Decimal                     @db.Decimal(18, 4)
   note              String?
   status            PayoutReleaseApprovalStatus @default(PENDING)

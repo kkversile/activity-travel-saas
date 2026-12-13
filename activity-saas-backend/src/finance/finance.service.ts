@@ -37,6 +37,7 @@ import {
   FinanceConfigurationDto,
   ReconcilePayoutDto,
   ReleasePayoutDto,
+  RequestPayoutAuthorizationDto,
   SettlementBatchDto,
   SettlementHoldDto,
   SettlementPreviewDto,
@@ -1074,50 +1075,51 @@ export class FinanceService {
     );
   }
 
-  async requestRelease(user: AuthUser, id: string, dto: ReleasePayoutDto) {
-    const reference = dto.externalReference?.trim();
-    if (!reference)
-      throw new ConflictException("PAYOUT_EXTERNAL_REFERENCE_REQUIRED");
-    const note = dto.note?.trim() || undefined;
-    return this.payoutTransition(user, id, async (tx: any, payout: any) => {
-      if (payout.status !== PayoutStatus.READY_TO_RELEASE)
-        throw new ConflictException(`PAYOUT_NOT_READY:${payout.status}`);
-      if (payout.recordType !== PayoutRecordType.CANONICAL)
-        throw new ConflictException("CANONICAL_PAYOUT_REQUIRED");
-      const releaseAmounts = await this.payoutReleaseAmounts(tx, payout);
-      if (!releaseAmounts.amount.gt(0))
-        throw new ConflictException("PAYOUT_AMOUNT_FULLY_HELD");
-      const config = await tx.financeConfiguration.findUnique({
-        where: { id: "default" },
+  async requestRelease(user: AuthUser, id: string, dto: RequestPayoutAuthorizationDto) {
+    const note = dto.note?.trim() || null;
+    return this.payoutTransition(user, id, async (tx, payout) => {
+      const amounts = await this.authorizedPayoutAmounts(tx, payout);
+      const current = await tx.payoutReleaseApprovalRequest.findFirst({
+        where: { payoutId: id, OR: [
+          { status: PayoutReleaseApprovalStatus.PENDING },
+          { status: PayoutReleaseApprovalStatus.APPROVED, externalReference: null },
+        ] },
       });
-      if (config?.paymentCollectionMode !== PaymentCollectionMode.VOYA_COLLECTS)
-        throw new ConflictException(
-          "PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS",
-        );
-      const pending = await tx.payoutReleaseApprovalRequest.findFirst({
-        where: { payoutId: id, status: PayoutReleaseApprovalStatus.PENDING },
-      });
-      if (pending) throw new ConflictException("PAYOUT_RELEASE_APPROVAL_ALREADY_PENDING");
+      if (current) throw new ConflictException("PAYOUT_RELEASE_APPROVAL_ALREADY_PENDING");
+      const authorization = this.payoutAuthorization(payout, amounts);
       const request = await tx.payoutReleaseApprovalRequest.create({
-        data: { payoutId: id, externalReference: reference, requestedAmount: releaseAmounts.amount, note: note ?? null, requestedById: user.sub },
+        data: { payoutId: id, requestedAmount: amounts.amount, authorization, note, requestedById: user.sub },
       });
       await this.audit.write(tx, {
-        actor: user,
-        tenantId: payout.tenantId,
-        action: "PAYOUT_RELEASE_REQUESTED",
-        entityType: "PayoutReleaseApprovalRequest",
-        entityId: request.id,
-        metadata: { payoutId: id, externalReference: reference, requestedAmount: releaseAmounts.amount.toString(), heldAmount: releaseAmounts.heldAmount.toString(), note: note ?? null },
-      });
-      await this.outbox.enqueue(tx, {
-        tenantId: payout.tenantId,
-        eventType: "PAYOUT_RELEASE_REQUESTED",
-        aggregateType: "Payout",
-        aggregateId: id,
-        payload: { requestId: request.id, amount: releaseAmounts.amount.toString(), heldAmount: releaseAmounts.heldAmount.toString(), currency: payout.currency },
+        actor: user, tenantId: payout.tenantId, action: "PAYOUT_HANDOFF_REQUESTED",
+        entityType: "PayoutReleaseApprovalRequest", entityId: request.id,
+        metadata: { payoutId: id, requestedAmount: amounts.amount.toString(), heldAmount: amounts.heldAmount.toString(), note },
       });
       return request;
     });
+  }
+
+  private async authorizedPayoutAmounts(tx: Prisma.TransactionClient, payout: Prisma.PayoutGetPayload<object>) {
+    if (payout.recordType !== PayoutRecordType.CANONICAL || !payout.settlementBatchId)
+      throw new ConflictException("CANONICAL_PAYOUT_REQUIRED");
+    if (payout.status !== PayoutStatus.READY_TO_RELEASE)
+      throw new ConflictException("PAYOUT_NOT_READY:" + payout.status);
+    const amounts = await this.payoutReleaseAmounts(tx, payout);
+    if (!amounts.amount.gt(0)) throw new ConflictException("PAYOUT_AMOUNT_FULLY_HELD");
+    const config = await tx.financeConfiguration.findUnique({ where: { id: "default" } });
+    if (config?.paymentCollectionMode !== PaymentCollectionMode.VOYA_COLLECTS)
+      throw new ConflictException("PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS");
+    return amounts;
+  }
+
+  private payoutAuthorization(payout: Prisma.PayoutGetPayload<object>, amounts: Awaited<ReturnType<FinanceService["payoutReleaseAmounts"]>>) {
+    const heldAmount = amounts.heldAmount.toString();
+    const holdIds = [...amounts.holdIds].sort();
+    const fingerprint = createHash("sha256").update(JSON.stringify([
+      payout.id, payout.version, payout.settlementBatchId, payout.bankAccountId, payout.currency,
+      amounts.amount.toString(), heldAmount, holdIds, amounts.bankUpdatedAt,
+    ])).digest("hex");
+    return { fingerprint, heldAmount, holdIds };
   }
 
   async approveRelease(user: AuthUser, requestId: string) {
@@ -1132,35 +1134,25 @@ export class FinanceService {
         throw new ConflictException("PAYOUT_RELEASE_REQUEST_NOT_PENDING");
       if (current.requestedById === user.sub)
         throw new ConflictException("PAYOUT_RELEASE_MAKER_CANNOT_APPROVE");
-      if (payout.status !== PayoutStatus.READY_TO_RELEASE)
-        throw new ConflictException(`PAYOUT_NOT_READY:${payout.status}`);
-      const releaseAmounts = await this.payoutReleaseAmounts(tx, payout);
-      if (!releaseAmounts.amount.gt(0))
-        throw new ConflictException("PAYOUT_AMOUNT_FULLY_HELD");
-      if (!this.decimal(current.requestedAmount).eq(releaseAmounts.amount))
+      const amounts = await this.authorizedPayoutAmounts(tx, payout);
+      if (!this.decimal(current.requestedAmount).eq(amounts.amount))
         throw new ConflictException("PAYOUT_RELEASE_AMOUNT_CHANGED");
-      const config = await tx.financeConfiguration.findUnique({ where: { id: "default" } });
-      if (config?.paymentCollectionMode !== PaymentCollectionMode.VOYA_COLLECTS)
-        throw new ConflictException("PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS");
-      const attempt = await this.nextAttempt(tx, { ...payout, amount: releaseAmounts.amount }, PayoutAttemptStatus.RELEASE_RECORDED, current.externalReference, undefined, user.sub);
-      const updated = await tx.payout.update({
-        where: { id: payout.id },
-        data: { amount: releaseAmounts.amount, heldAmount: releaseAmounts.heldAmount, heldHoldIds: releaseAmounts.holdIds as Prisma.InputJsonValue, status: PayoutStatus.RELEASED, reference: current.externalReference, releasedAt: new Date(), releasedById: user.sub, version: { increment: 1 } },
-      });
-      await tx.settlementBatch.update({ where: { id: payout.settlementBatchId }, data: { status: SettlementBatchStatus.RELEASED, releasedAt: new Date(), version: { increment: 1 } } });
-      await tx.settlementEventAllocation.updateMany({
-        where: { batchId: payout.settlementBatchId, status: SettlementAllocationStatus.ALLOCATED },
-        data: { status: SettlementAllocationStatus.SETTLED, releasedAt: new Date() },
-      });
-      await tx.financialEvent.create({
-        data: {
-          eventKey: `payout-released:${payout.id}:${attempt.id}`, vendorTenantId: payout.tenantId, outletId: payout.outletId,
-          settlementBatchId: payout.settlementBatchId, payoutId: payout.id, type: FinancialEventType.PAYOUT_RELEASED,
-          status: FinancialEventStatus.POSTED, currency: payout.currency, amount: releaseAmounts.amount, vendorAmount: releaseAmounts.amount,
-          components: { externalReference: current.externalReference, note: current.note }, reference: current.externalReference,
-          actorUserId: user.sub, occurredAt: new Date(),
-        },
-      });
+      if (current.authorization) {
+        if (current.authorization.fingerprint !== this.payoutAuthorization(payout, amounts).fingerprint)
+          throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
+        const approved = await tx.payoutReleaseApprovalRequest.update({
+          where: { id: requestId },
+          data: { status: PayoutReleaseApprovalStatus.APPROVED, reviewedById: user.sub, reviewedAt: new Date() },
+        });
+        await this.audit.write(tx, {
+          actor: user, tenantId: payout.tenantId, action: "PAYOUT_HANDOFF_AUTHORIZED",
+          entityType: "PayoutReleaseApprovalRequest", entityId: requestId,
+          metadata: { payoutId: payout.id, requestedById: current.requestedById, amount: amounts.amount.toString() },
+        });
+        return approved;
+      }
+      if (!current.externalReference) throw new ConflictException("PAYOUT_EXTERNAL_REFERENCE_REQUIRED");
+      const released = await this.finalizePayoutEvidence(tx, user, payout, amounts, current.externalReference, current.note);
       await tx.payoutReleaseApprovalRequest.update({
         where: { id: requestId },
         data: { status: PayoutReleaseApprovalStatus.APPROVED, reviewedById: user.sub, reviewedAt: new Date() },
@@ -1168,14 +1160,41 @@ export class FinanceService {
       await this.audit.write(tx, {
         actor: user, tenantId: payout.tenantId, action: "PAYOUT_RELEASE_APPROVED",
         entityType: "PayoutReleaseApprovalRequest", entityId: requestId,
-        metadata: { payoutId: payout.id, externalReference: current.externalReference, note: current.note, attemptId: attempt.id, requestedById: current.requestedById, requestedAmount: releaseAmounts.amount.toString(), heldAmount: releaseAmounts.heldAmount.toString() },
+        metadata: { payoutId: payout.id, externalReference: current.externalReference, requestedById: current.requestedById },
       });
-      await this.outbox.enqueue(tx, {
-        tenantId: payout.tenantId, eventType: "PAYOUT_RELEASE_RECORDED", aggregateType: "Payout", aggregateId: payout.id,
-        payload: { externalReference: current.externalReference, amount: releaseAmounts.amount.toString(), heldAmount: releaseAmounts.heldAmount.toString(), currency: payout.currency, approvedById: user.sub },
-      });
-      return updated;
+      return released;
     });
+  }
+
+  private async finalizePayoutEvidence(tx: Prisma.TransactionClient, user: AuthUser, payout: Prisma.PayoutGetPayload<object>,
+    amounts: { amount: Prisma.Decimal; heldAmount: Prisma.Decimal; holdIds: string[] }, reference: string, note: string | null) {
+    const now = new Date();
+    const attempt = await this.nextAttempt(tx, { ...payout, amount: amounts.amount },
+      PayoutAttemptStatus.RELEASE_RECORDED, reference, undefined, user.sub);
+    const updated = await tx.payout.update({
+      where: { id: payout.id },
+      data: { amount: amounts.amount, heldAmount: amounts.heldAmount, heldHoldIds: amounts.holdIds,
+        status: PayoutStatus.RELEASED, reference, releasedAt: now, releasedById: user.sub, version: { increment: 1 } },
+    });
+    await tx.settlementBatch.update({ where: { id: payout.settlementBatchId! },
+      data: { status: SettlementBatchStatus.RELEASED, releasedAt: now, version: { increment: 1 } } });
+    await tx.settlementEventAllocation.updateMany({
+      where: { batchId: payout.settlementBatchId!, status: SettlementAllocationStatus.ALLOCATED },
+      data: { status: SettlementAllocationStatus.SETTLED, releasedAt: now },
+    });
+    await tx.financialEvent.create({
+      data: {
+        eventKey: 'payout-released:' + payout.id + ':' + attempt.id, vendorTenantId: payout.tenantId, outletId: payout.outletId,
+        settlementBatchId: payout.settlementBatchId, payoutId: payout.id, type: FinancialEventType.PAYOUT_RELEASED,
+        status: FinancialEventStatus.POSTED, currency: payout.currency, amount: amounts.amount, vendorAmount: amounts.amount,
+        components: { externalReference: reference, note }, reference, actorUserId: user.sub, occurredAt: now,
+      },
+    });
+    await this.outbox.enqueue(tx, {
+      tenantId: payout.tenantId, eventType: "PAYOUT_RELEASE_RECORDED", aggregateType: "Payout", aggregateId: payout.id,
+      payload: { externalReference: reference, amount: amounts.amount.toString(), heldAmount: amounts.heldAmount.toString(), currency: payout.currency },
+    });
+    return updated;
   }
 
   async rejectRelease(user: AuthUser, requestId: string, reason: string) {
@@ -1185,9 +1204,10 @@ export class FinanceService {
     if (!trimmed) throw new ConflictException("PAYOUT_RELEASE_REJECTION_REASON_REQUIRED");
     return this.payoutTransition(user, request.payoutId, async (tx: any, payout: any) => {
       const current = await tx.payoutReleaseApprovalRequest.findUnique({ where: { id: requestId } });
-      if (!current || current.status !== PayoutReleaseApprovalStatus.PENDING)
+      const canWithdraw = current?.status === PayoutReleaseApprovalStatus.APPROVED && current.authorization && !current.handoffAt;
+      if (!current || (current.status !== PayoutReleaseApprovalStatus.PENDING && !canWithdraw))
         throw new ConflictException("PAYOUT_RELEASE_REQUEST_NOT_PENDING");
-      if (current.requestedById === user.sub)
+      if (!canWithdraw && current.requestedById === user.sub)
         throw new ConflictException("PAYOUT_RELEASE_MAKER_CANNOT_REJECT");
       const rejected = await tx.payoutReleaseApprovalRequest.update({
         where: { id: requestId },
@@ -1198,9 +1218,80 @@ export class FinanceService {
     });
   }
 
-  async recordRelease(user: AuthUser, id: string, dto: ReleasePayoutDto) {
-    return this.requestRelease(user, id, dto);
+  async prepareBankHandoff(user: AuthUser, id: string) {
+    return this.payoutTransition(user, id, async (tx, payout) => {
+      const amounts = await this.authorizedPayoutAmounts(tx, payout);
+      const request = await this.approvedBankHandoff(tx, id);
+      if (request.authorization.fingerprint !== this.payoutAuthorization(payout, amounts).fingerprint)
+        throw new ConflictException("PAYOUT_AUTHORIZATION_CHANGED");
+      const snapshot = payout.beneficiarySnapshot as { bankName?: string; accountNumberMasked?: string };
+      const [payoutCode, vendor] = await Promise.all([
+        publicIdentifier(tx, PublicEntity.PAYOUT, id),
+        tx.tenant.findUniqueOrThrow({ where: { id: payout.tenantId }, select: { name: true } }),
+      ]);
+      if (!request.handoffAt) {
+        await tx.payoutReleaseApprovalRequest.update({ where: { id: request.id }, data: { handoffAt: new Date() } });
+        await this.audit.write(tx, {
+          actor: user, tenantId: payout.tenantId, action: "PAYOUT_BANK_HANDOFF_PREPARED",
+          entityType: "PayoutReleaseApprovalRequest", entityId: request.id,
+          metadata: { payoutId: id, amount: amounts.amount.toString(), reviewerId: request.reviewedById },
+        });
+      }
+      return {
+        payout: payoutCode || id, vendor: vendor.name, currency: payout.currency, amount: amounts.amount.toString(),
+        bank: snapshot.bankName ?? "", maskedAccount: snapshot.accountNumberMasked ?? "", authorization: request.id,
+      };
+    });
   }
+
+  private async approvedBankHandoff(tx: Prisma.TransactionClient, payoutId: string) {
+    const request = await tx.payoutReleaseApprovalRequest.findFirst({
+      where: { payoutId, status: PayoutReleaseApprovalStatus.APPROVED, externalReference: null },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+    const authorization = request?.authorization as { fingerprint: string; heldAmount: string; holdIds: string[] } | null;
+    if (!request || !authorization || !request.reviewedById || request.reviewedById === request.requestedById)
+      throw new ConflictException("PAYOUT_HANDOFF_APPROVAL_REQUIRED");
+    return { ...request, authorization };
+  }
+
+  async recordRelease(user: AuthUser, id: string, dto: ReleasePayoutDto) {
+    const reference = dto.externalReference?.trim();
+    if (!reference) throw new ConflictException("PAYOUT_EXTERNAL_REFERENCE_REQUIRED");
+    const note = dto.note?.trim() || null;
+    return this.payoutTransition(user, id, async (tx, payout) => {
+      if (payout.recordType !== PayoutRecordType.CANONICAL || !payout.settlementBatchId)
+        throw new ConflictException("CANONICAL_PAYOUT_REQUIRED");
+      if ([PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED].includes(payout.status) &&
+          payout.reference === reference) return payout;
+      if (payout.status !== PayoutStatus.READY_TO_RELEASE)
+        throw new ConflictException("PAYOUT_NOT_READY:" + payout.status);
+      const request = await this.approvedBankHandoff(tx, id);
+      if (!request.handoffAt) throw new ConflictException("PAYOUT_HANDOFF_REQUIRED");
+      const amounts = {
+        amount: request.requestedAmount,
+        heldAmount: this.decimal(request.authorization.heldAmount),
+        holdIds: request.authorization.holdIds,
+      };
+      const released = await this.finalizePayoutEvidence(tx, user, payout, amounts, reference, note);
+      await tx.payoutReleaseApprovalRequest.update({ where: { id: request.id }, data: { externalReference: reference } });
+      await this.audit.write(tx, {
+        actor: user, tenantId: payout.tenantId, action: "PAYOUT_BANK_REFERENCE_RECORDED",
+        entityType: "Payout", entityId: id,
+        metadata: { requestId: request.id, reviewerId: request.reviewedById, externalReference: reference },
+      });
+      if (amounts.holdIds.length) {
+        const cleared = await tx.settlementHold.findMany({
+          where: { id: { in: amounts.holdIds }, status: SettlementHoldStatus.RELEASED },
+          orderBy: [{ releasedAt: "asc" }, { id: "asc" }],
+        });
+        for (const hold of cleared) await this.releaseHeldPayoutAmount(tx, hold, user);
+        if (cleared.length) return tx.payout.findUniqueOrThrow({ where: { id } });
+      }
+      return released;
+    });
+  }
+
   async recordFailure(user: AuthUser, id: string, dto: FailPayoutDto) {
     const reason = dto.failureReason?.trim();
     if (!reason) throw new ConflictException("PAYOUT_FAILURE_REASON_REQUIRED");
@@ -1564,13 +1655,19 @@ export class FinanceService {
     if (payout.recordType === PayoutRecordType.CANONICAL && !payout.outletId) {
       throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
     }
+    let bankUpdatedAt: Date | undefined;
     if (payout.outletId) {
       if (!payout.bankAccountId || !payout.beneficiarySnapshot) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+      await tx.$queryRawUnsafe('SELECT "id" FROM "VendorOutlet" WHERE "id" = $1 FOR UPDATE', payout.outletId);
+      const outlet = await tx.vendorOutlet.findFirst({ where: { id: payout.outletId, tenantId: payout.tenantId, status: 'ACTIVE' },
+        select: { bankAccountId: true } });
+      if (outlet?.bankAccountId !== payout.bankAccountId) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
       await tx.$queryRawUnsafe('SELECT "id" FROM "VendorBankAccount" WHERE "id" = $1 FOR UPDATE', payout.bankAccountId);
-      const bank = await tx.vendorBankAccount.findFirst({ where: { id: payout.bankAccountId, tenantId: payout.tenantId, active: true, verificationStatus: 'VERIFIED', currency: payout.currency }, select: { id: true } });
+      const bank = await tx.vendorBankAccount.findFirst({ where: { id: payout.bankAccountId, tenantId: payout.tenantId, active: true, verificationStatus: 'VERIFIED', currency: payout.currency }, select: { id: true, updatedAt: true } });
       if (!bank || payout.beneficiarySnapshot.bankAccountId !== bank.id) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+      bankUpdatedAt = bank.updatedAt;
     }
-    if (!payout.settlementBatchId) return { amount: this.decimal(payout.amount), heldAmount: this.zero(), holdIds: [] as string[] };
+    if (!payout.settlementBatchId) return { amount: this.decimal(payout.amount), heldAmount: this.zero(), holdIds: [] as string[], bankUpdatedAt };
     const batch = await tx.settlementBatch.findUnique({
       where: { id: payout.settlementBatchId },
       include: { lines: { include: { allocations: { include: { financialEvent: { select: { amount: true, vendorAmount: true } } } } } } },
@@ -1579,12 +1676,13 @@ export class FinanceService {
       where: { vendorTenantId: payout.tenantId, status: SettlementHoldStatus.ACTIVE },
       select: { id: true, scope: true, vendorTenantId: true, bookingId: true, financialEventId: true },
     });
-    if (!batch) return { amount: this.decimal(payout.amount), heldAmount: this.zero(), holdIds: [] as string[] };
+    if (!batch) return { amount: this.decimal(payout.amount), heldAmount: this.zero(), holdIds: [] as string[], bankUpdatedAt };
     const heldAmount = this.heldAmountForBatch(batch, holds);
     return {
       amount: Prisma.Decimal.max(this.decimal(batch.netPayable).minus(heldAmount), 0),
       heldAmount,
-      holdIds: this.holdsAffectingBatch(batch, holds).map((hold: any) => hold.id),
+      holdIds: this.holdsAffectingBatch(batch, holds).map((hold: any) => hold.id) as string[],
+      bankUpdatedAt,
     };
   }
   private holdsAffectingBatch(batch: any, holds: any[]) {
@@ -1891,7 +1989,10 @@ export class FinanceService {
   }
   private async supersedePendingPayoutApprovals(tx: any, payoutId: string, user: AuthUser) {
     const result = await tx.payoutReleaseApprovalRequest.updateMany({
-      where: { payoutId, status: PayoutReleaseApprovalStatus.PENDING },
+      where: { payoutId, OR: [
+        { status: PayoutReleaseApprovalStatus.PENDING },
+        { status: PayoutReleaseApprovalStatus.APPROVED, externalReference: null },
+      ] },
       data: {
         status: PayoutReleaseApprovalStatus.REJECTED,
         reviewedById: user.sub,

@@ -1007,7 +1007,8 @@ export class AdminService {
           tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } },
           attempts: { orderBy: { attemptNumber: 'desc' }, take: 1, select: { occurredAt: true } },
           releaseApprovalRequests: { orderBy: { createdAt: 'desc' }, take: 1, select: {
-            status: true, createdAt: true, requestedBy: { select: { fullName: true } },
+            status: true, createdAt: true, handoffAt: true, reviewedAt: true, externalReference: true,
+            requestedBy: { select: { fullName: true } },
           } },
         },
         orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100,
@@ -1033,14 +1034,20 @@ export class AdminService {
         const ownerName = row.tenant.vendorProfile?.legalBusinessName || row.tenant.name;
         const approval = row.releaseApprovalRequests[0];
         const pendingApproval = row.status === PayoutStatus.READY_TO_RELEASE && approval?.status === PayoutReleaseApprovalStatus.PENDING;
+        const authorized = row.status === PayoutStatus.READY_TO_RELEASE &&
+          approval?.status === PayoutReleaseApprovalStatus.APPROVED && approval.externalReference === null;
         const task = row.status === PayoutStatus.RELEASE_FAILED ? 'Failed payout'
           : row.status === PayoutStatus.RECONCILIATION_REQUIRED ? 'Payout needs reconciliation'
-          : pendingApproval ? 'Payout release review' : 'Payout evidence needed';
+          : pendingApproval ? 'Payout release review'
+          : authorized && approval.handoffAt ? 'Payout bank reference needed'
+          : authorized ? 'Payout bank handoff ready' : 'Prepare payout release';
         const reference = payoutCodes.get(row.id);
         return { id: row.id, type: 'PAYOUT', title: `${task} · ${reference || ownerName}`, status: row.status,
           amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName,
           requesterName: pendingApproval ? approval.requestedBy.fullName : undefined,
-          updatedAt: pendingApproval ? approval.createdAt : row.attempts[0]?.occurredAt ?? row.createdAt };
+          updatedAt: pendingApproval ? approval.createdAt
+            : authorized ? approval.handoffAt ?? approval.reviewedAt ?? approval.createdAt
+            : row.attempts[0]?.occurredAt ?? row.createdAt };
       }),
       ...walletCredits.map((row) => ({ id: row.id, type: 'AGENT_WALLET_CREDIT', title: `Manual wallet credit · ${row.agentTenant.name}`, status: row.status, amount: Number(row.amount), currency: 'INR', paymentMethod: row.paymentMethod, reference: row.reference, requestReason: row.reason, ownerId: row.agentTenantId, ownerName: row.agentTenant.name, requesterId: row.requestedById, requesterName: row.requestedBy.fullName || row.requestedBy.email, canDecide: Boolean(currentUserId && currentUserId !== row.requestedById), updatedAt: row.createdAt })),
       ...agentCommercialChanges.map((row) => {

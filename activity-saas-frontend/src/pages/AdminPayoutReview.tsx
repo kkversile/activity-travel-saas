@@ -1,0 +1,93 @@
+import { useEffect, useRef, useState } from 'react';
+import { Badge, ErrorBox, money } from '../components/Ui';
+import type { Payout } from './AdminSettlements';
+
+export type PayoutReviewAction = 'request-authorization' | 'approve' | 'reject' | 'handoff' | 'record-release';
+
+export function payoutStage(payout: Payout) {
+  if (payout.status !== 'READY_TO_RELEASE') return payout.status;
+  if (Number(payout.amount) <= 0 && Number(payout.heldAmount ?? 0) > 0) return 'On hold';
+  const approval = payout.releaseApproval;
+  if (approval?.status === 'PENDING') return 'Awaiting second approval';
+  if (approval?.status === 'APPROVED' && approval.authorization)
+    return approval.handoffAt ? 'Bank reference needed' : 'Handoff approved';
+  return approval?.status === 'REJECTED' ? 'Approval rejected' : 'Ready for approval';
+}
+
+export default function AdminPayoutReview({ payout, vendorName, busy, error, onClose, onAction }: {
+  payout: Payout; vendorName?: string; busy: boolean; error: string;
+  onClose: () => void; onAction: (action: PayoutReviewAction, body: Record<string, string>) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [note, setNote] = useState('');
+  const [reference, setReference] = useState('');
+  const [reason, setReason] = useState('');
+  useEffect(() => {
+    const view = dialog.current;
+    if (view && !view.open) view.showModal();
+    return () => { if (view?.open) view.close(); };
+  }, []);
+  const approval = payout.releaseApproval;
+  const ready = payout.status === 'READY_TO_RELEASE';
+  const canRequest = ready && (!approval || approval.status === 'REJECTED');
+  const canReview = ready && approval?.status === 'PENDING' && payout.canApproveRelease;
+  const handoff = ready && approval?.status === 'APPROVED' && Boolean(approval.authorization);
+  const bank = payout.beneficiarySnapshot;
+  return <dialog ref={dialog} className="admin-payout-drawer" aria-labelledby="payout-review-title"
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+    onClick={event => {
+      if (!busy && event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
+    }}>
+    <div className="modal-head"><h3 id="payout-review-title">Review payout {payout.publicCode || payout.id}</h3>
+      <button type="button" className="btn small" disabled={busy} onClick={onClose}>Close</button></div>
+    <p className="muted">{payout.publicBatchCode || payout.settlementBatch?.batchCode}</p>
+    <Badge value={payoutStage(payout)} />
+    <dl className="platform-settings-facts payout-review-facts">
+      <div><dt>Vendor</dt><dd>{vendorName || '—'}</dd></div>
+      <div><dt>Bank account</dt><dd>{[bank?.bankName, bank?.accountNumberMasked].filter(Boolean).join(' · ') || 'Unavailable'}</dd></div>
+      <div><dt>Held</dt><dd>{money(payout.heldAmount || 0, payout.currency)}</dd></div>
+      <div><dt>{approval ? 'Amount submitted' : 'Amount to release'}</dt>
+        <dd><strong>{money(approval?.requestedAmount ?? payout.amount, payout.currency)}</strong></dd></div>
+      {approval?.requestedBy?.fullName && <div><dt>Prepared by</dt><dd>{approval.requestedBy.fullName}</dd></div>}
+      {approval?.reviewedBy?.fullName && <div><dt>Checked by</dt><dd>{approval.reviewedBy.fullName}</dd></div>}
+      {approval?.externalReference && <div><dt>Bank reference</dt><dd>{approval.externalReference}</dd></div>}
+    </dl>
+    {error && <ErrorBox error={error} />}
+    {payout.failureReason && <p>{payout.failureReason}</p>}
+    {approval?.reviewReason && <p>{approval.reviewReason}</p>}
+    {approval?.note && <p>{approval.note}</p>}
+    {['RECONCILIATION_REQUIRED', 'RELEASE_FAILED'].includes(payout.status) &&
+      <p>{payout.canManagePayouts ? 'Open the action in the payout list to continue.' : 'Super Admin review required'}</p>}
+    {canRequest && <>
+      {Number(payout.amount) <= 0 && Number(payout.heldAmount ?? 0) > 0 && <p>Fully held. Release the hold before requesting approval.</p>}
+      <label className="field"><span>Note for reviewer</span><textarea value={note} onChange={event => setNote(event.target.value)} /></label>
+      <button className="btn primary" disabled={busy || Number(payout.amount) <= 0}
+        onClick={() => onAction('request-authorization', { note: note.trim() })}>Request approval</button>
+    </>}
+    {ready && approval?.status === 'PENDING' && !canReview && <p>A different Finance approver must review this payout.</p>}
+    {canReview && <>
+      <p>{approval?.authorization ? 'Approval enables the bank handoff.' : 'Review the bank evidence already submitted for this payout.'}</p>
+      <label className="field"><span>Reason to reject</span><textarea value={reason} onChange={event => setReason(event.target.value)} /></label>
+      <div className="row-actions">
+        <button className="btn primary" disabled={busy} onClick={() => onAction('approve', {})}>
+          {approval?.authorization ? 'Approve bank handoff' : 'Approve recorded payment'}
+        </button>
+        <button className="btn" disabled={busy || !reason.trim()} onClick={() => onAction('reject', { reason: reason.trim() })}>Reject request</button>
+      </div>
+    </>}
+    {handoff && <>
+      <p>Use the authorized amount and verified beneficiary in your bank portal.</p>
+      <button className="btn" disabled={busy} onClick={() => onAction('handoff', {})}>
+        {approval?.handoffAt ? 'Download handoff again' : 'Download approved handoff'}
+      </button>
+      {approval?.handoffAt ? <>
+        <label className="field"><span>Bank reference or UTR</span><input value={reference} onChange={event => setReference(event.target.value)} /></label>
+        <button className="btn primary" disabled={busy || !reference.trim()}
+          onClick={() => onAction('record-release', { externalReference: reference.trim() })}>Record bank reference</button>
+      </> : <>
+        <label className="field"><span>Reason to withdraw</span><textarea value={reason} onChange={event => setReason(event.target.value)} /></label>
+        <button className="btn" disabled={busy || !reason.trim()} onClick={() => onAction('reject', { reason: reason.trim() })}>Withdraw approval</button>
+      </>}
+    </>}
+  </dialog>;
+}

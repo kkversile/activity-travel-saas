@@ -9,6 +9,8 @@ function service(payoutReleaseApprovalRequest: any, payout: any = {}) {
     $queryRawUnsafe: jest.fn(),
     payout: { findUnique: jest.fn().mockResolvedValue({ id: 'payout-1', tenantId: 'vendor-1', outletId: 'outlet-1', bankAccountId: 'bank-1', beneficiarySnapshot: { bankAccountId: 'bank-1' }, settlementBatchId: 'batch-1', amount: '1250', currency: 'INR', recordType: PayoutRecordType.CANONICAL, status: PayoutStatus.READY_TO_RELEASE, ...payout }), findMany: jest.fn().mockResolvedValue([]), update: jest.fn().mockResolvedValue({ id: 'payout-1', status: PayoutStatus.RELEASED }) },
     vendorBankAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank-1' }) },
+    vendorOutlet: { findFirst: jest.fn().mockResolvedValue({ bankAccountId: 'bank-1' }) },
+    tenant: { findUniqueOrThrow: jest.fn().mockResolvedValue({ name: 'Sample vendor' }) },
     payoutAttempt: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue({ id: 'attempt-1' }) },
     settlementBatch: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ id: 'batch-1', vendorTenantId: 'vendor-1', netPayable: '1250', lines: [{ id: 'line-1', bookingId: 'booking-1', netVendorPayable: '1250', vendorPayableBase: '1250', adjustmentAmount: '0', allocations: [{ financialEventId: 'event-1', financialEvent: { amount: '1250', vendorAmount: '1250' } }] }] }) },
     settlementEventAllocation: { updateMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
@@ -49,13 +51,43 @@ describe('payout release maker-checker', () => {
     expect(s.tx.payout.update).not.toHaveBeenCalled();
     expect(s.tx.payoutAttempt.create).not.toHaveBeenCalled();
   });
-  it('records release evidence as a pending request without changing payout status', async () => {
+  it('requests approval before accepting bank evidence or changing payout status', async () => {
     const create = jest.fn().mockResolvedValue({ id: 'request-1', status: PayoutReleaseApprovalStatus.PENDING });
     const s = service({ findFirst: jest.fn().mockResolvedValue(null), create });
-    await expect(s.service.requestRelease(maker, 'payout-1', { externalReference: 'bank-ref-1', note: 'Paid externally' } as any)).resolves.toMatchObject({ status: PayoutReleaseApprovalStatus.PENDING });
-    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ payoutId: 'payout-1', requestedById: maker.sub, externalReference: 'bank-ref-1' }) });
+    await expect(s.service.requestRelease(maker, 'payout-1', { note: 'Scheduled batch' })).resolves.toMatchObject({ status: PayoutReleaseApprovalStatus.PENDING });
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ payoutId: 'payout-1', requestedById: maker.sub,
+      authorization: { fingerprint: expect.any(String), heldAmount: '0', holdIds: [] } }) });
+    expect(create.mock.calls[0][0].data.externalReference).toBeUndefined();
     expect(s.tx.payout.update).not.toHaveBeenCalled();
-    expect(s.audit.write).toHaveBeenCalledWith(s.tx, expect.objectContaining({ action: 'PAYOUT_RELEASE_REQUESTED' }));
+    expect(s.audit.write).toHaveBeenCalledWith(s.tx, expect.objectContaining({ action: 'PAYOUT_HANDOFF_REQUESTED' }));
+  });
+
+  it('requires independent approval before issuing a handoff and records the release only after a bank reference', async () => {
+    const requests = { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn(), create: jest.fn(), update: jest.fn() };
+    const s = service(requests, { beneficiarySnapshot: { bankAccountId: 'bank-1', bankName: 'Sample bank', accountNumberMasked: '••••4321' } });
+    requests.create.mockImplementation(async ({ data }) => ({ id: 'request-1', status: 'PENDING', ...data }));
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).rejects.toThrow('PAYOUT_HANDOFF_APPROVAL_REQUIRED');
+    await expect(s.service.recordRelease(maker, 'payout-1', { externalReference: 'UTR-1' })).rejects.toThrow('PAYOUT_HANDOFF_APPROVAL_REQUIRED');
+    let current = await s.service.requestRelease(maker, 'payout-1', {});
+    requests.findUnique.mockImplementation(async () => current);
+    requests.findFirst.mockImplementation(async () => current.status === 'APPROVED' ? current : null);
+    requests.update.mockImplementation(async ({ data }) => (current = { ...current, ...data }));
+    await expect(s.service.approveRelease(maker, 'request-1')).rejects.toThrow('PAYOUT_RELEASE_MAKER_CANNOT_APPROVE');
+    await expect(s.service.approveRelease(checker, 'request-1')).resolves.toMatchObject({ status: 'APPROVED' });
+    expect(s.tx.financialEvent.create).not.toHaveBeenCalled();
+    await expect(s.service.recordRelease(maker, 'payout-1', { externalReference: 'UTR-1' })).rejects.toThrow('PAYOUT_HANDOFF_REQUIRED');
+    s.tx.vendorBankAccount.findFirst.mockResolvedValueOnce({ id: 'bank-1', updatedAt: new Date('2026-12-13') });
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).rejects.toThrow('PAYOUT_AUTHORIZATION_CHANGED');
+    s.tx.vendorOutlet.findFirst.mockResolvedValueOnce({ bankAccountId: 'bank-2' });
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).rejects.toThrow('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).resolves.toMatchObject({ amount: '1250', maskedAccount: '••••4321', authorization: 'request-1' });
+    await s.service.prepareBankHandoff(maker, 'payout-1');
+    expect(s.audit.write.mock.calls.filter(([, event]: any) => event.action === 'PAYOUT_BANK_HANDOFF_PREPARED')).toHaveLength(1);
+    expect(s.tx.financialEvent.create).not.toHaveBeenCalled();
+    await expect(s.service.rejectRelease(checker, 'request-1', 'Outdated authorization')).rejects.toThrow('PAYOUT_RELEASE_REQUEST_NOT_PENDING');
+    await expect(s.service.recordRelease(maker, 'payout-1', { externalReference: 'UTR-1' })).resolves.toMatchObject({ status: 'RELEASED' });
+    expect(s.tx.financialEvent.create).toHaveBeenCalledTimes(1);
+    expect(requests.update).toHaveBeenLastCalledWith({ where: { id: 'request-1' }, data: { externalReference: 'UTR-1' } });
   });
 
   it('prevents the maker from approving their own payout release request', async () => {

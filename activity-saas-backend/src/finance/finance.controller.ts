@@ -7,7 +7,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../common/roles.guard';
 import { PermissionsGuard } from '../common/permissions.guard';
 import { AuthUser } from '../common/auth.types';
-import { CancellationResolutionDto, CreateCommissionInvoiceDto, FailPayoutDto, FinanceConfigurationDto, ReconcilePayoutDto, RejectPayoutReleaseDto, ReleasePayoutDto, SettlementBatchDto, SettlementHoldDto, SettlementHoldReleaseDto, SettlementPreviewDto, VendorAdjustmentDto, VendorSettlementPolicyDto } from './finance.dto';
+import { CancellationResolutionDto, CreateCommissionInvoiceDto, FailPayoutDto, FinanceConfigurationDto, ReconcilePayoutDto, RejectPayoutReleaseDto, ReleasePayoutDto, RequestPayoutAuthorizationDto, SettlementBatchDto, SettlementHoldDto, SettlementHoldReleaseDto, SettlementPreviewDto, VendorAdjustmentDto, VendorSettlementPolicyDto } from './finance.dto';
 import { FinanceService } from './finance.service';
 
 @Controller()
@@ -36,7 +36,11 @@ export class FinanceController {
   @Get('admin/vendor-settlement-policies') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.policy.manage') policies() { return this.finance.policies(); }
   @Post('admin/vendor-settlement-policies/:vendorTenantId') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('settlement.policy.manage') policy(@CurrentUser() u: AuthUser, @Param('vendorTenantId') v: string, @Body() d: VendorSettlementPolicyDto) { return this.finance.updatePolicy(u, v, d); }
   @Get('admin/payouts') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.view') adminPayouts(@CurrentUser() u: AuthUser, @Query('vendorTenantId') v?: string) { return this.finance.payouts(v, u.sub, u.role === UserRole.SUPER_ADMIN); }
-  @Post('admin/payouts/:id/record-release') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request') recordRelease(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() d: ReleasePayoutDto) { return this.finance.requestRelease(u, id, d); }
+  @Post('admin/payouts/:id/request-authorization') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request')
+  requestAuthorization(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() d: RequestPayoutAuthorizationDto) { return this.finance.requestRelease(u, id, d); }
+  @Post('admin/payouts/:id/prepare-bank-handoff') @Header('Cache-Control', 'no-store') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request')
+  prepareBankHandoff(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.finance.prepareBankHandoff(u, id); }
+  @Post('admin/payouts/:id/record-release') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request') recordRelease(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() d: ReleasePayoutDto) { return this.finance.recordRelease(u, id, d); }
   @Post('admin/payout-release-requests/:requestId/approve') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.approve') approveRelease(@CurrentUser() u: AuthUser, @Param('requestId') id: string) { return this.finance.approveRelease(u, id); }
   @Post('admin/payout-release-requests/:requestId/reject') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.approve') rejectRelease(@CurrentUser() u: AuthUser, @Param('requestId') id: string, @Body() d: RejectPayoutReleaseDto) { return this.finance.rejectRelease(u, id, d.reason); }
   @Post('admin/payouts/:id/record-failure') @Roles(UserRole.SUPER_ADMIN) @Permissions('payout.release') recordFailure(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() d: FailPayoutDto) { return this.finance.recordFailure(u, id, d); }
