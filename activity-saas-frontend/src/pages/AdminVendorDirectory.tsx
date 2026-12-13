@@ -30,9 +30,21 @@ export type VendorOverview = VendorDirectoryRow & {
   bankVerificationStatus: string | null;
   products: { id: string; publicCode?: string | null; productCode: string; status: string; currentRevision?: { productName?: string } | null }[];
   payouts: { id: string; amount: string; currency: string; status: string; dueDate: string }[] | null;
+  payoutPolicy?: { cycleMode: string; weeklyDay: number | null; active: boolean; reviewRequired: boolean } | null;
+  ownerContact?: { name: string | null; phone: string | null };
 };
 
 const words = (value: string) => value.replaceAll('_', ' ');
+const payoutCycles: Record<string, string> = {
+  DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'After service', MANUAL: 'Manual',
+};
+const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function payoutCycle(policy: VendorOverview['payoutPolicy']) {
+  if (!policy) return 'No policy recorded';
+  const day = policy.cycleMode === 'WEEKLY' && policy.weeklyDay != null ? weekdays[policy.weeklyDay] : null;
+  return [payoutCycles[policy.cycleMode] || words(policy.cycleMode), day, !policy.active && 'Inactive',
+    policy.reviewRequired && 'Review required'].filter(Boolean).join(' · ');
+}
 const displayDate = (value: string) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(value));
 const name = (vendor: VendorDirectoryRow) => vendor.vendorProfile?.legalBusinessName || vendor.name;
 const status = (vendor: VendorDirectoryRow) => {
@@ -136,9 +148,11 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   </>;
 }
 
-export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewBookings, canImpersonate, canManageNotes }: {
+export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, onProposeChange,
+  onChangeStatus, canViewBookings, canImpersonate, canManageNotes, loadingDetails, detailError }: {
   vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
-  canManageNotes?: boolean;
+  canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; onProposeChange?: () => void;
+  onChangeStatus?: () => void; loadingDetails: boolean; detailError: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -152,19 +166,21 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewB
     }}>
     <header className="modal-head"><div><h3 id="vendor-overview-title">{name(vendor)}</h3>
       <small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'Since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small></div>
-      <div className="status-actions">{canImpersonate && <PartnerSupportButton tenantId={vendor.id} name={name(vendor)} kind="vendor" />}
-        <button type="button" className="btn small" onClick={onClose}>Close</button></div></header>
+      <button type="button" className="btn small" onClick={onClose}>Close</button></header>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
+    {detailError && <div className="alert error" role="alert">{detailError}</div>}
+    {loadingDetails && <p className="muted" role="status">Opening vendor details…</p>}
     <div className="kpi-row vendor-overview-metrics">
       <div className="kpi-card"><span>GMV · 30 d</span><strong>{vendorSales(vendor)}</strong></div>
       <div className="kpi-card"><span>Acceptance · rating</span><strong>{vendorAcceptance(vendor)} · {vendorDisplayRating(vendor)}</strong><small>Acceptance · last 90 days</small></div>
     </div>
     <h4>Commercial terms</h4><dl className="booking-facts">
       <dt>Model</dt><dd>{commercial(vendor)}</dd>
+      <dt>Payout cycle</dt><dd>{payoutCycle(vendor.payoutPolicy)}</dd>
       <dt>Agreement</dt><dd>{vendor.agreementCountersignedAt ? 'Countersigned ' + displayDate(vendor.agreementCountersignedAt)
         : vendor.agreementAcceptedAt ? 'Accepted ' + displayDate(vendor.agreementAcceptedAt) : 'No signed agreement recorded'}</dd>
-      <dt>Supply manager</dt><dd>{vendor.vendorProfile?.accountManagerName || 'Unassigned'}</dd>
     </dl>
+    {onProposeChange && <button type="button" className="btn small" onClick={onProposeChange} disabled={loadingDetails}>Propose change</button>}
     <h4>KYC &amp; documents</h4><dl className="booking-facts">
       <dt>Verification</dt><dd>{verification(vendor)}</dd>
       {vendor.bankVerificationStatus && <><dt>Bank verification</dt><dd>{words(vendor.bankVerificationStatus)}</dd></>}
@@ -172,16 +188,28 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewB
         <dt>{words(document.type)}</dt><dd>{words(document.currentStatus)}{document.expiresAt ? ' · ' + displayDate(document.expiresAt) : ''}</dd>
       </Fragment>)}
     </dl>
-    <h4>Products</h4>{vendor.products.length ? vendor.products.map(product =>
+    <h4>Products ({vendor.products.length})</h4>{vendor.products.length ? vendor.products.map(product =>
       <div className="agent-entry" key={product.id}><span>{product.currentRevision?.productName || product.productCode}<small>{product.publicCode || product.productCode}</small></span><Badge value={product.status} /></div>
     ) : <p>No products recorded.</p>}
+    <h4>Contacts</h4><dl className="booking-facts">
+      {vendor.ownerContact && <><dt>Owner</dt><dd>
+        {vendor.ownerContact.name && <div>{vendor.ownerContact.name}</div>}
+        {vendor.ownerContact.phone ? <a href={`tel:${vendor.ownerContact.phone}`}>{vendor.ownerContact.phone}</a> : 'No phone recorded'}
+      </dd></>}
+      <dt>Supply manager</dt><dd>{vendor.vendorProfile?.accountManagerName || 'Unassigned'}</dd>
+    </dl>
     {vendor.payouts && <><h4>Recent payouts</h4>{vendor.payouts.length ? vendor.payouts.map(payout =>
       <div className="agent-entry" key={payout.id}><span>{displayDate(payout.dueDate)} · {words(payout.status)}</span><b>{money(payout.amount, payout.currency)}</b></div>
     ) : <p>No payouts recorded.</p>}</>}
-    {(onViewProducts || canViewBookings) && <div className="status-actions">
+    <div className="status-actions">
+      {canImpersonate && <PartnerSupportButton tenantId={vendor.id} name={name(vendor)} kind="vendor" />}
+      {onChangeStatus && <button type="button" className={`btn small ${status(vendor) === 'Suspended' ? 'primary' : 'danger'}`}
+        disabled={loadingDetails} onClick={onChangeStatus}>{status(vendor) === 'Suspended' ? 'Reactivate vendor' : 'Suspend vendor'}</button>}
+      {onManageVendor && <button type="button" className="btn small" onClick={onManageVendor} disabled={loadingDetails}>Manage vendor</button>}
+      {onCreateActivity && <button type="button" className="btn small" onClick={() => onCreateActivity(vendor.id)}>Create activity for them</button>}
       {onViewProducts && <button type="button" className="btn small" onClick={() => onViewProducts(vendor.id)}>Open products</button>}
       {canViewBookings && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ vendorId: vendor.id, view: 'all' })}>Open bookings</a>}
-    </div>}
+    </div>
     {canManageNotes && <AdminVendorNotes key={vendor.id} vendorId={vendor.id} />}
   </dialog>;
 }

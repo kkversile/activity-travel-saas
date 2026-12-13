@@ -12,6 +12,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       vendorProfile: { select: {
         legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, category: true,
         accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true,
+        accountManager: { select: { fullName: true } },
         verificationStatus: true, readinessScore: true,
       } },
       vendorOnboarding: { select: {
@@ -68,6 +69,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
   }
   return rows.map(row => {
     const onboarding = row.vendorOnboarding;
+    const { accountManager, ...profile } = row.vendorProfile ?? { accountManager: null, accountManagerName: null };
     const verified = row.vendorProfile?.verificationStatus === 'VERIFIED';
     const stage = row.products.length && verified ? 'LIVE'
       : verified || onboarding?.agreementCountersignedAt ? 'FIRST_PRODUCTS'
@@ -84,7 +86,8 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
     });
     const categories = [...new Set(row.products.flatMap(product => product.currentRevision?.category ? [product.currentRevision.category] : []))];
     return {
-      id: row.id, name: row.name, slug: row.slug, createdAt: row.createdAt, vendorProfile: row.vendorProfile,
+      id: row.id, name: row.name, slug: row.slug, createdAt: row.createdAt,
+      vendorProfile: row.vendorProfile && { ...profile, accountManagerName: accountManager?.fullName || profile.accountManagerName },
       publicCode: publicCodes.get(row.id) ?? null, commercialModel: terms.model, commissionPercent: terms.commissionPercent,
       commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage,
       _count: { products: row.products.length }, sales30d: byVendor.get(row.id) ?? [],

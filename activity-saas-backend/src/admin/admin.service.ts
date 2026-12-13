@@ -1249,7 +1249,8 @@ export class AdminService {
   async vendorOverview(actor: AuthUser, tenantId: string) {
     const [vendor] = await readVendorDirectory(this.prisma, tenantId);
     if (!vendor) throw new NotFoundException('Vendor not found');
-    const [products, payouts, onboarding] = await Promise.all([
+    const canViewOwnerContact = hasPermission(actor, 'vendor.contact.admin');
+    const [products, payouts, onboarding, payoutPolicy, owner, profile] = await Promise.all([
       this.prisma.product.findMany({
         where: { tenantId, deletedAt: null, isTestData: false }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         select: { id: true, productCode: true, status: true, currentRevision: { select: { productName: true } } },
@@ -1258,11 +1259,29 @@ export class AdminService {
         where: { tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
         select: { id: true, amount: true, currency: true, status: true, dueDate: true },
       }) : null,
-      this.prisma.vendorOnboardingApplication.findUnique({ where: { tenantId }, select: { bankVerificationStatus: true } }),
+      this.prisma.vendorOnboardingApplication.findUnique({
+        where: { tenantId },
+        select: { bankVerificationStatus: true, contactNumber: canViewOwnerContact, phoneVerifiedAt: canViewOwnerContact },
+      }),
+      this.prisma.vendorSettlementPolicy.findUnique({
+        where: { vendorTenantId: tenantId }, select: { cycleMode: true, weeklyDay: true, active: true, reviewRequired: true },
+      }),
+      canViewOwnerContact ? this.prisma.user.findFirst({
+        where: { tenantId, active: true, role: UserRole.VENDOR, organizationRole: 'OWNER' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { fullName: true },
+      }) : null,
+      canViewOwnerContact ? this.prisma.vendorProfile.findUnique({
+        where: { tenantId }, select: { registrationMobile: true },
+      }) : null,
     ]);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, products.map(row => row.id));
+    const phones = [onboarding?.phoneVerifiedAt ? onboarding.contactNumber : null, profile?.registrationMobile];
+    const phone = phones.map(value => value?.trim().replace(/[\s().-]/g, ''))
+      .find(value => value && /^\+?\d{7,15}$/.test(value));
     return { ...vendor, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
-      payouts, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null };
+      payouts, payoutPolicy, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null,
+      ...(canViewOwnerContact && { ownerContact: { name: owner?.fullName ?? null, phone: phone ?? null } }),
+    };
   }
   // Use the same revision as the product list, including drafts without a published revision.
   private productFilterSource() {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, distributionReasonLabel, type VendorOnboardingApplication } from '../api';
 import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
 import PartnerSupportButton from '../components/PartnerSupportButton';
@@ -7,6 +7,7 @@ import { VendorDirectory, VendorOverviewDrawer, vendorAcceptance, vendorDisplayR
   type VendorDirectoryRow, type VendorFilter, type VendorOverview } from './AdminVendorDirectory';
 
 type ReasonModal = { kind: 'onboarding'; status: 'CHANGES_REQUESTED' | 'REJECTED'; expectedUpdatedAt: string } | { kind: 'suspend' } | { kind: 'document'; versionId: string } | { kind: 'commercial'; requestId: string };
+type VendorDetailAction = 'manage' | 'commercial' | 'suspend';
 
 export default function AdminVendors({ canImpersonate = false, canResetPassword = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, canManageNotes = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; canManageNotes?: boolean; currentUserId?: string;
@@ -14,6 +15,9 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
 }) {
   const [vendors, setVendors] = useState<VendorDirectoryRow[]>([]);
   const [overview, setOverview] = useState<VendorOverview | null>(null);
+  const [overviewAction, setOverviewAction] = useState(false);
+  const [overviewError, setOverviewError] = useState('');
+  const vendorSelection = useRef(0);
   const [selected, setSelected] = useState<any>(null);
   const [onboarding, setOnboarding] = useState<VendorOnboardingApplication | null>(null);
   const [viewing, setViewing] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
@@ -48,14 +52,67 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     window.addEventListener('popstate', followLink);
     return () => window.removeEventListener('popstate', followLink);
   }, []);
-  async function open(id: string) {
+  async function openOverview(id: string) {
+    const selection = ++vendorSelection.current;
     setError('');
-    if (!canReviewVendor) {
-      try { setOverview(await api.request<VendorOverview>('/admin/vendors/' + id + '/overview')); }
-      catch (error) { setError((error as Error).message); }
-      return;
+    setOverviewAction(false);
+    setOverviewError('');
+    try {
+      const result = await api.request<VendorOverview>(`/admin/vendors/${id}/overview`);
+      if (vendorSelection.current === selection) setOverview(result);
+    } catch (e) {
+      if (vendorSelection.current === selection) setError((e as Error).message);
     }
-    try { const [vendor, application] = await Promise.all([api.request<any>('/admin/vendors/' + id), api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>('/admin/vendors/' + id + '/onboarding')]); setSelected(vendor); setOnboarding(application.vendorOnboarding); } catch (e) { setError((e as Error).message); } }
+  }
+  function closeOverview() {
+    vendorSelection.current++;
+    setOverview(null);
+  }
+  async function open(id: string, action?: VendorDetailAction) {
+    const selection = vendorSelection.current;
+    setError('');
+    if (action) {
+      setOverviewAction(true);
+      setOverviewError('');
+    }
+    try {
+      const [vendor, application] = await Promise.all([
+        api.request<any>(`/admin/vendors/${id}`),
+        api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>(`/admin/vendors/${id}/onboarding`),
+      ]);
+      if (vendorSelection.current !== selection) return;
+      setSelected(vendor);
+      setOnboarding(application.vendorOnboarding);
+      if (action) {
+        setOverview(null);
+        setCommercialEdit(false);
+        if (action === 'commercial') startCommercialEdit(vendor);
+        if (action === 'suspend') openReasonModal({ kind: 'suspend' });
+      }
+    } catch (e) {
+      if (vendorSelection.current === selection) {
+        (action ? setOverviewError : setError)((e as Error).message);
+      }
+    } finally {
+      if (action && vendorSelection.current === selection) setOverviewAction(false);
+    }
+  }
+  async function reactivateFromOverview(id: string) {
+    const selection = vendorSelection.current;
+    setOverviewAction(true);
+    setOverviewError('');
+    try {
+      await api.request(`/admin/vendors/${id}/verification`, { method: 'PATCH', body: JSON.stringify({ status: 'VERIFIED' }) });
+      await load();
+      if (vendorSelection.current !== selection) return;
+      const result = await api.request<VendorOverview>(`/admin/vendors/${id}/overview`);
+      if (vendorSelection.current === selection) setOverview(result);
+    } catch (e) {
+      if (vendorSelection.current === selection) setOverviewError((e as Error).message);
+    } finally {
+      if (vendorSelection.current === selection) setOverviewAction(false);
+    }
+  }
   async function update(path: string, body: any) { try { await api.request(path, { method: 'PATCH', body: JSON.stringify(body) }); if (selected) await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
   async function verifyDocument(versionId: string) {
     if (!selected || verifyingDocumentId) return;
@@ -89,7 +146,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       setVerifyingDocumentId(null);
     }
   }
-  function startCommercialEdit() { const model = selected?.commercialTerms?.model || selected?.vendorProfile?.defaultSupplierModel || 'COMMISSIONABLE'; setCommercialForm({ supplierModel: model === 'NET_RATE' ? 'NET_RATE' : 'COMMISSIONABLE', commissionPercent: selected?.commercialTerms?.commissionPercent == null ? String(selected?.ratePlanTerms?.commissionValues?.[0] ?? 18) : String(selected.commercialTerms.commissionPercent), reason: '' }); setCommercialEdit(true); }
+  function startCommercialEdit(vendor: typeof selected) { const model = vendor?.commercialTerms?.model || vendor?.vendorProfile?.defaultSupplierModel || 'COMMISSIONABLE'; setCommercialForm({ supplierModel: model === 'NET_RATE' ? 'NET_RATE' : 'COMMISSIONABLE', commissionPercent: vendor?.commercialTerms?.commissionPercent == null ? String(vendor?.ratePlanTerms?.commissionValues?.[0] ?? 18) : String(vendor.commercialTerms.commissionPercent), reason: '' }); setCommercialEdit(true); }
   async function submitCommercialChange(event: FormEvent) { event.preventDefault(); if (!selected) return; setCommercialBusy(true); setError(''); try { await api.request(`/admin/vendors/${selected.id}/commercials`, { method: 'PATCH', body: JSON.stringify({ supplierModel: commercialForm.supplierModel, commissionPercent: commercialForm.supplierModel === 'COMMISSIONABLE' ? Number(commercialForm.commissionPercent) : undefined, reason: commercialForm.reason }) }); setCommercialEdit(false); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } finally { setCommercialBusy(false); } }
   async function approveCommercialChange(requestId: string) { if (!selected) return; setCommercialBusy(true); setError(''); try { await api.request(`/admin/vendors/${selected.id}/commercials/${requestId}/approve`, { method: 'POST', body: JSON.stringify({}) }); await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } finally { setCommercialBusy(false); } }
   async function activateForAgents(productId: string) { try { await api.request(`/admin/distribution/products/${productId}/activate-agent`, { method: 'POST' }); if (selected) await open(selected.id); await load(); } catch (e) { setError((e as Error).message); } }
@@ -137,7 +194,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   }
   function openReasonModal(modal: ReasonModal) { setReasonText(''); setReasonModal(modal); }
   function closeReasonModal() { if (reasonBusy) return; setReasonModal(null); setReasonText(''); }
-  function closeVendorDetail() { setSelected(null); setOnboarding(null); }
+  function closeVendorDetail() { vendorSelection.current++; setSelected(null); setOnboarding(null); }
   async function submitReason() {
     if (!reasonModal || !reasonText.trim()) return;
     setReasonBusy(true); setError('');
@@ -167,12 +224,19 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   return <>
     {error && <div className="alert error">{error}</div>}
     <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
-      onOpen={id => void open(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
+      onOpen={id => void openOverview(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
       onCreate={() => { setError(''); setCreatedInvite(null); setCreateOpen(true); }} />
-    {overview && <VendorOverviewDrawer vendor={overview} onClose={() => setOverview(null)}
+    {overview && <VendorOverviewDrawer vendor={overview} onClose={closeOverview} loadingDetails={overviewAction} detailError={overviewError}
+      onCreateActivity={canReviewVendor ? onCreateActivity : undefined}
+      onManageVendor={canReviewVendor ? () => void open(overview.id, 'manage') : undefined}
+      onProposeChange={canReviewVendor ? () => void open(overview.id, 'commercial') : undefined}
+      onChangeStatus={canReviewVendor ? () => {
+        if (overview.vendorProfile?.verificationStatus === 'SUSPENDED') void reactivateFromOverview(overview.id);
+        else void open(overview.id, 'suspend');
+      } : undefined}
       onViewProducts={onViewProducts} canViewBookings={canViewBookings} canImpersonate={canImpersonate} canManageNotes={canManageNotes} />}
     {selected && <div className="modal-backdrop admin-vendor-detail-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeVendorDetail(); }}><div className="panel admin-detail admin-vendor-detail-modal" role="dialog" aria-modal="true" aria-labelledby="admin-vendor-detail-title"><div className="panel-head admin-vendor-detail-heading"><div className="admin-vendor-identity"><span className="mono muted">{selected.publicCode || selected.slug}</span><h3 id="admin-vendor-detail-title">{selected.vendorProfile?.legalBusinessName || selected.name}</h3><p className="muted">{selected.vendorProfile?.operatingCity || 'City not set'} · {selected.products?.filter((product: any) => product.status === 'LIVE').length || 0} live activities · status <b>{selected.vendorProfile?.verificationStatus === 'VERIFIED' ? 'Active' : selected.vendorProfile?.verificationStatus === 'SUSPENDED' ? 'Suspended' : 'In verification'}</b></p></div><div className="status-actions admin-vendor-heading-actions">{canImpersonate && selected.users?.some((item: any) => item.active && item.id) && <PartnerSupportButton tenantId={selected.id} name={selected.vendorProfile?.legalBusinessName || selected.name} kind="vendor" />}{onCreateActivity && <button className="btn small" onClick={() => onCreateActivity(selected.id)}>Create activity for them</button>}<button type="button" className="btn small ghost" onClick={closeVendorDetail}>Close</button></div></div><div className="panel-body">
-        <div className="admin-vendor-overview-grid"><section className="admin-vendor-terms"><div className="admin-vendor-section-label">Commercial terms</div><div className="admin-vendor-term-grid"><div className="field"><label>Model</label><div className="admin-vendor-term-value">{(selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'MIXED' ? 'Varies by rate plan' : (selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'COMMISSIONABLE' ? 'Commission on sell price' : (selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'NET_RATE' ? 'Net rate' : 'No approved default'}</div></div><div className="field"><label>Commission / markup</label><div className="admin-vendor-term-value">{selected.commercialTerms?.commissionPercent != null ? `${selected.commercialTerms.commissionPercent}%` : selected.ratePlanTerms?.commissionPercent != null ? `${selected.ratePlanTerms.commissionPercent}% · rate plans` : selected.ratePlanTerms?.commissionVaries ? 'Varies by rate plan' : (selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'NET_RATE' ? 'Not applicable' : 'No approved default'}</div></div><div className="field"><label>Settlement</label><div className="admin-vendor-term-value">Managed in Finance</div></div><div className="field"><label>Payout hold</label><div className="admin-vendor-term-value">Check Finance holds</div></div></div><div className="admin-vendor-save-row"><button className="btn small primary" onClick={startCommercialEdit}>Save for approval</button><span className="muted">A second admin approves commercial changes. They apply to new bookings only.</span></div>{commercialEdit && <><p className="muted admin-vendor-term-note">Commercial changes require approval by a different admin. Settlement schedules and payout holds are managed separately in Finance.</p><form className="admin-vendor-commercial-form" onSubmit={(event) => void submitCommercialChange(event)}><label className="field"><span>Model</span><select value={commercialForm.supplierModel} onChange={(event) => setCommercialForm((current) => ({ ...current, supplierModel: event.target.value }))}><option value="COMMISSIONABLE">Commission on sell price</option><option value="NET_RATE">Net rate</option></select></label><label className="field"><span>Commission / markup</span><input type="number" min="0" max="100" step="0.01" required={commercialForm.supplierModel === 'COMMISSIONABLE'} disabled={commercialForm.supplierModel === 'NET_RATE'} value={commercialForm.commissionPercent} onChange={(event) => setCommercialForm((current) => ({ ...current, commissionPercent: event.target.value }))} /></label><label className="field admin-vendor-commercial-reason"><span>Reason for change *</span><input required minLength={5} value={commercialForm.reason} onChange={(event) => setCommercialForm((current) => ({ ...current, reason: event.target.value }))} placeholder="Contract renewal, negotiated rate…" /></label><div className="modal-actions"><button type="button" className="btn small" onClick={() => setCommercialEdit(false)} disabled={commercialBusy}>Cancel</button><button className="btn small primary" disabled={commercialBusy}>{commercialBusy ? 'Submitting…' : 'Submit for review'}</button></div></form></>}</section>
+        <div className="admin-vendor-overview-grid"><section className="admin-vendor-terms"><div className="admin-vendor-section-label">Commercial terms</div><div className="admin-vendor-term-grid"><div className="field"><label>Model</label><div className="admin-vendor-term-value">{(selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'MIXED' ? 'Varies by rate plan' : (selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'COMMISSIONABLE' ? 'Commission on sell price' : (selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'NET_RATE' ? 'Net rate' : 'No approved default'}</div></div><div className="field"><label>Commission / markup</label><div className="admin-vendor-term-value">{selected.commercialTerms?.commissionPercent != null ? `${selected.commercialTerms.commissionPercent}%` : selected.ratePlanTerms?.commissionPercent != null ? `${selected.ratePlanTerms.commissionPercent}% · rate plans` : selected.ratePlanTerms?.commissionVaries ? 'Varies by rate plan' : (selected.commercialTerms?.model || selected.ratePlanTerms?.model) === 'NET_RATE' ? 'Not applicable' : 'No approved default'}</div></div><div className="field"><label>Settlement</label><div className="admin-vendor-term-value">Managed in Finance</div></div><div className="field"><label>Payout hold</label><div className="admin-vendor-term-value">Check Finance holds</div></div></div><div className="admin-vendor-save-row"><button className="btn small primary" onClick={() => startCommercialEdit(selected)}>Save for approval</button><span className="muted">A second admin approves commercial changes. They apply to new bookings only.</span></div>{commercialEdit && <><p className="muted admin-vendor-term-note">Commercial changes require approval by a different admin. Settlement schedules and payout holds are managed separately in Finance.</p><form className="admin-vendor-commercial-form" onSubmit={(event) => void submitCommercialChange(event)}><label className="field"><span>Model</span><select value={commercialForm.supplierModel} onChange={(event) => setCommercialForm((current) => ({ ...current, supplierModel: event.target.value }))}><option value="COMMISSIONABLE">Commission on sell price</option><option value="NET_RATE">Net rate</option></select></label><label className="field"><span>Commission / markup</span><input type="number" min="0" max="100" step="0.01" required={commercialForm.supplierModel === 'COMMISSIONABLE'} disabled={commercialForm.supplierModel === 'NET_RATE'} value={commercialForm.commissionPercent} onChange={(event) => setCommercialForm((current) => ({ ...current, commissionPercent: event.target.value }))} /></label><label className="field admin-vendor-commercial-reason"><span>Reason for change *</span><input required minLength={5} value={commercialForm.reason} onChange={(event) => setCommercialForm((current) => ({ ...current, reason: event.target.value }))} placeholder="Contract renewal, negotiated rate…" /></label><div className="modal-actions"><button type="button" className="btn small" onClick={() => setCommercialEdit(false)} disabled={commercialBusy}>Cancel</button><button className="btn small primary" disabled={commercialBusy}>{commercialBusy ? 'Submitting…' : 'Submit for review'}</button></div></form></>}</section>
           <section className="admin-vendor-metrics-panel"><div className="admin-vendor-section-label">Last 30 days</div><div className="table-wrap admin-vendor-metrics-table"><table><tbody><tr><td>Bookings</td><td className="right">{directoryRecord?.sales30d ? directoryRecord.sales30d.reduce((count, sale) => count + sale.count, 0) : selected.metrics?.bookings ?? '—'}</td></tr><tr><td>GMV</td><td className="right">{vendorSales(directoryRecord)}</td></tr><tr><td>Acceptance · 90 d</td><td className="right">{vendorAcceptance(directoryRecord)}</td></tr><tr><td>Cancellations by vendor</td><td className="right">{selected.metrics?.cancellationsByVendor == null ? '—' : `${selected.metrics.cancellationsByVendor}%`}</td></tr><tr><td>Rating</td><td className="right">{vendorDisplayRating(directoryRecord)}</td></tr></tbody></table></div><div className="admin-vendor-suspend-row">{selected.vendorProfile?.verificationStatus === 'SUSPENDED' ? <button className="btn small primary" onClick={() => void update(`/admin/vendors/${selected.id}/verification`, { status: 'VERIFIED' })}>Reactivate vendor</button> : <button className="btn small danger" onClick={() => openReasonModal({ kind: 'suspend' })}>Suspend vendor</button>}<span className="muted">Suspending hides their activities. Existing bookings stay valid.</span></div></section></div>
         {canManageNotes && <AdminVendorNotes key={selected.id} vendorId={selected.id} />}
         <dl className="admin-agreement-fields admin-vendor-profile-facts"><div><dt>Supplier type</dt><dd>{(selected.vendorProfile?.supplierType || '—').replaceAll('_', ' ')}</dd></div><div><dt>Voucher prefix</dt><dd className="mono">{selected.vendorProfile?.voucherShortCode || '—'}</dd></div><div><dt>Owner</dt><dd>{selected.users?.find((item: any) => item.active)?.fullName || '—'}</dd></div><div><dt>Email</dt><dd>{selected.users?.find((item: any) => item.active)?.email || selected.users?.[0]?.email || '—'}</dd></div><div><dt>Mobile</dt><dd>{selected.vendorProfile?.registrationMobile || '—'}</dd></div><div><dt>Account manager</dt><dd>{selected.vendorProfile?.accountManagerName || '—'}</dd></div></dl>

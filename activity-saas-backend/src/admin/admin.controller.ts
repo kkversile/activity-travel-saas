@@ -886,7 +886,7 @@ export class AdminController {
       channelCode: "VOYA_AGENT",
     });
   }
-  @Get("vendors/:tenantId/overview") @Permissions("admin.vendor.directory")
+  @Get("vendors/:tenantId/overview") @Permissions("admin.vendor.directory") @Header("Cache-Control", "private, no-store")
   vendorOverview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
     return this.service.vendorOverview(user, tenantId);
   }
