@@ -1,0 +1,77 @@
+.agent-offer-row {
+  display: grid;
+  grid-template-columns: minmax(132px, 1fr) minmax(0, 2fr) minmax(120px, 0.85fr);
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--agent-line, #dbe7e5);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.agent-offer-time,
+.agent-offer-amounts,
+.agent-offer-promotion {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.agent-offer-price {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.agent-offer-party,
+.agent-offer-amounts del {
+  color: var(--agent-muted, #516465);
+}
+
+.agent-offer-amounts strong {
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+.agent-offer-discount {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--voya-success-soft, #def3ea);
+  color: var(--voya-success, #166347);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.agent-offer-promotion {
+  gap: 2px 10px;
+  color: var(--voya-success, #166347);
+}
+
+.agent-offer-promotion span:first-child::first-letter {
+  text-transform: uppercase;
+}
+
+.agent-offer-promotion span:last-child {
+  font-weight: 600;
+}
+
+@media (max-width: 1024px) {
+  .agent-offer-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .agent-offer-time {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 600px) {
+  .agent-offer-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}

@@ -9,9 +9,40 @@ export type TaxRoundingPolicy = 'HALF_UP' | 'HALF_EVEN' | 'DOWN' | 'UP';
 const roundingMode: Record<TaxRoundingPolicy, number> = { HALF_UP: Prisma.Decimal.ROUND_HALF_UP, HALF_EVEN: Prisma.Decimal.ROUND_HALF_EVEN, DOWN: Prisma.Decimal.ROUND_DOWN, UP: Prisma.Decimal.ROUND_UP };
 export function roundCurrency(value: Prisma.Decimal, policy: TaxRoundingPolicy = 'HALF_UP') { return value.toDecimalPlaces(2, (roundingMode[policy] ?? roundingMode.HALF_UP) as any); }
 
+type PricingRule = { rule: any; config: any };
+
+function promotionLabel({ rule, config }: PricingRule) {
+  // Commercial rule names can contain internal notes. Only vendor campaigns have a public name.
+  if (rule.id === 'vendor-promotion:' + config.vendorPromotionId && typeof config.vendorPromotionName === 'string') {
+    return config.vendorPromotionName.trim() || 'Vendor promotion';
+  }
+  return 'Platform promotion';
+}
+
 @Injectable()
 export class CommercialCalculatorService {
-  calculate(input: QuoteInput, version: any, rules: Array<{ rule: any; config: any }>): QuoteResult {
+  calculate(input: QuoteInput, version: any, rules: PricingRule[]): QuoteResult {
+    const applied = input.channel === 'VOYA_AGENT' ? new Set<string>() : undefined;
+    const quote = this.calculateTotals(input, version, rules, applied);
+    if (!applied?.size || !quote.ready || !D(quote.promotionAmount).gt(0)) return quote;
+
+    // Compare the same dated selection without promotions. A pre-tax discount can
+    // change tax, and the advertised per-ticket MRP may not be the selling price.
+    const standard = this.calculateTotals(input, version, rules.filter(item => item.rule.kind !== 'PROMOTION'));
+    const original = D(standard.finalAmount);
+    const savings = original.minus(quote.finalAmount);
+    if (standard.ready && original.gt(0) && savings.gt(0) && savings.lte(original)) {
+      quote.promotionDisplay = {
+        name: [...applied].join(' + '),
+        originalAmount: standard.finalAmount,
+        savings: money(savings),
+        discountPercent: savings.times(100).div(original).toDecimalPlaces(2).toString(),
+      };
+    }
+    return quote;
+  }
+
+  private calculateTotals(input: QuoteInput, version: any, rules: PricingRule[], applied?: Set<string>): QuoteResult {
     const reasons: ReasonCode[] = [];
     const add = (reason: ReasonCode) => { if (!reasons.includes(reason)) reasons.push(reason); };
     if (!version) add('NO_ACTIVE_COMMERCIAL_VERSION');
@@ -210,6 +241,7 @@ export class CommercialCalculatorService {
         const other = Prisma.Decimal.min(room.minus(supplier), channelShare).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
         const discount = supplier.plus(other);
         if (!discount.gt(0)) continue;
+        applied?.add(promotionLabel(promotion));
         funding.SUPPLIER = funding.SUPPLIER.plus(supplier);
         if (channelShare.gt(0)) {
           const voyaShare = other.times(D(c.funding.voyaPercent)).div(D(100).minus(supplierShare.times(100))).toDecimalPlaces(2);
@@ -224,6 +256,7 @@ export class CommercialCalculatorService {
       }
       const amount = Prisma.Decimal.min(channelDiscount, agentFacingPreTax.minus(totalPromotionDiscount));
       if (!amount.greaterThan(0)) continue;
+      applied?.add(promotionLabel(promotion));
       totalPromotionDiscount = totalPromotionDiscount.plus(amount);
       if (c.applicationStage === 'PRE_TAX') promotionPreTax = promotionPreTax.plus(amount); else promotionPostTax = promotionPostTax.plus(amount);
       promotionFunder = promotionFunder && promotionFunder !== c.funder ? 'MULTIPLE' : c.funder; promotionStage = promotionStage && promotionStage !== c.applicationStage ? 'MIXED' : c.applicationStage;
