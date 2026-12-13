@@ -31,6 +31,7 @@ import { readVendorDirectory } from './vendor-directory';
 import { productionBookingWhere } from '../common/booking-reporting';
 import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
 import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
+import { AuditFilters, listAdminAudit } from './admin-audit-query';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
@@ -281,40 +282,8 @@ export class AdminService {
     return rows.map(staffDirectoryEntry);
   }
 
-  async auditLog(input: { action?: string; entityType?: string; limit?: string; people?: string; search?: string }) {
-    const parsedLimit = Number(input.limit);
-    const take = Number.isInteger(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 100;
-    const query = input.search?.trim().slice(0, 160);
-    const [matchedUsers, matchedCodes] = query ? await Promise.all([
-      this.prisma.user.findMany({ where: { fullName: { contains: query, mode: 'insensitive' } }, select: { id: true } }),
-      this.prisma.publicIdentifier.findMany({ where: { publicCode: { contains: query, mode: 'insensitive' } }, select: { entityId: true } }),
-    ]) : [[], []];
-    const rows = await this.prisma.auditLog.findMany({
-      where: {
-        ...(input.people === 'STAFF' ? { actorRole: { in: [UserRole.SUPER_ADMIN, UserRole.ADMIN] } } :
-          input.people === 'VENDORS' ? { actorRole: UserRole.VENDOR } :
-          input.people === 'SYSTEM' ? { actorId: null, actorRole: null } : {}),
-        ...(query ? { OR: [
-          { action: { contains: query, mode: 'insensitive' as const } },
-          { reason: { contains: query, mode: 'insensitive' as const } },
-          { tenant: { name: { contains: query, mode: 'insensitive' as const } } },
-          { id: { in: [query, ...matchedCodes.map(code => code.entityId)] } },
-          { entityId: { in: [query, ...matchedCodes.map(code => code.entityId)] } },
-          { actorId: { in: [query, ...matchedUsers.map(user => user.id)] } },
-        ] } : {}),
-        ...(input.action?.trim() ? { action: { contains: input.action.trim(), mode: 'insensitive' } } : {}),
-        ...(input.entityType?.trim() ? { entityType: { contains: input.entityType.trim(), mode: 'insensitive' } } : {}),
-      },
-      orderBy: { createdAt: 'desc' },
-      take,
-      select: { id: true, tenantId: true, actorId: true, actorRole: true, action: true, entityType: true, entityId: true, reason: true, beforeState: true, afterState: true, metadata: true, correlationId: true, createdAt: true },
-    });
-    const codes = await publicIdentifierMap(this.prisma, PublicEntity.AUDIT_EVENT, rows.map((row) => row.id));
-    const actorIds = [...new Set(rows.flatMap(row => row.actorId ? [row.actorId] : []))];
-    const names = new Map((actorIds.length ? await this.prisma.user.findMany({
-      where: { id: { in: actorIds } }, select: { id: true, fullName: true },
-    }) : []).map(user => [user.id, user.fullName]));
-    return rows.map((row) => ({ ...row, actorName: row.actorId ? names.get(row.actorId) || null : null, publicCode: codes.get(row.id) || null }));
+  auditLog(input: AuditFilters) {
+    return listAdminAudit(this.prisma, input);
   }
 
   async promotions() {

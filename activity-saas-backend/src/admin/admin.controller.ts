@@ -341,14 +341,16 @@ export class AdminController {
   ) {
     return user?.staffRole ? this.workQueue.list(user, type) : this.service.approvals(type, user?.sub);
   }
-  @Get("audit-log") @Permissions("audit.view") auditLog(
+  @Get("audit-log") @Permissions("audit.view") @Header("Cache-Control", "private, no-store") auditLog(
     @Query("action") action?: string,
     @Query("entityType") entityType?: string,
     @Query("limit") limit?: string,
     @Query("people") people?: string,
     @Query("q") search?: string,
+    @Query("category") category?: string,
+    @Query("before") before?: string,
   ) {
-    return this.service.auditLog({ action, entityType, limit, people, search });
+    return this.service.auditLog({ action, category, entityType, limit, people, search, before });
   }
   @Get("settings/appearance")
   @Permissions("platform.settings.manage")

@@ -141,8 +141,31 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .admin-catalogue .table-wrap { position: relative; width: 100%; max-width: 100%; margin: 0; overflow: auto; }
 .admin-catalogue .catalogue-languages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .catalogue-languages li { background: var(--voya-raised); border: 1px solid var(--voya-border); border-radius: 16px; padding: 5px 12px; }
-.audit-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
-.audit-filters .field { min-width: 120px; flex: 1; margin: 0; }
+.admin-audit-page { min-width: 0; }
+.admin-audit-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.admin-audit-filters input { flex: 1 1 210px; min-width: 0; }
+.admin-audit-filters select { width: auto; min-width: 130px; }
+.admin-audit-table { padding: 0; margin-bottom: 14px; }
+.admin-audit-table table { min-width: 750px; }
+.admin-shell .admin-audit-table th {
+  background: var(--voya-surface); text-transform: none; letter-spacing: normal; font-size: 12px;
+}
+.admin-audit-table td { vertical-align: top; }
+.admin-audit-table td:nth-child(1) { white-space: nowrap; }
+.admin-audit-table td:nth-child(5) { width: 31%; }
+.admin-audit-table td small { display: block; margin-top: 4px; color: var(--voya-muted); }
+.admin-audit-table td .link-button { padding: 0; margin-top: 4px; text-align: left; }
+.admin-audit-reason { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.admin-audit-more { padding: 12px; }
+.admin-audit-retry { display: flex; gap: 10px; align-items: center; }
+.admin-shell .admin-audit-drawer { padding: 20px; width: min(540px, 100vw); }
+.admin-audit-event-summary { padding: 0 0 10px; overflow-wrap: anywhere; }
+.admin-audit-event-summary p { margin: 7px 0 0; }
+.admin-audit-changes td, .admin-audit-changes th { vertical-align: top; }
+.admin-audit-changes pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+.admin-audit-reference { margin-top: 14px; overflow-wrap: anywhere; }
+.admin-audit-reference dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
+.admin-audit-reference dd { margin: 0; }
 .admin-shell .admin-team-page .table-wrap { position: relative; margin: 0; width: 100%; overflow: auto; }
 .admin-shell .admin-staff-page { min-width: 0; }
 .admin-shell .staff-table, .admin-shell .staff-matrix { padding: 0; margin-bottom: 14px; }
