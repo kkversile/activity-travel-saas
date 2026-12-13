@@ -15,6 +15,7 @@ import { channelPublishedCapacity } from '../distribution/distribution-math';
 import { BuyBoxService } from '../buy-box/buy-box.service';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from '../experience-matching/selection-scoring';
+import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from '../experience-matching/selection-booking-ties';
 import { getQaOnlyEligibilityOverridesForAgent } from '../qa/qa-only-eligibility';
 
 type SearchOptions = { productId?: string };
@@ -174,6 +175,7 @@ export class MarketplaceService {
   }
 
   private async collapseLinkedOffers(items: any[], selectionRules?: any, lockedSelections = new Map<string, any>()) {
+    const now = new Date();
     const scoredVendorIds = selectionRules?.status === 'LIVE'
       ? [...new Set(items.filter((item) => item.product.experienceMaster && item.product.experienceMaster.displayMode !== 'ALL_OFFERS').map((item) => item._supplierId).filter(Boolean))]
       : [];
@@ -187,22 +189,22 @@ export class MarketplaceService {
     const qualityByVendor = new Map(qualityRows.filter(Boolean).map((row: any) => [row.vendorTenantId, selectionQualitySignals(row.metricSnapshots ?? [])]));
     const groups = new Map<string, any[]>();
     for (const item of items) { const master = item.product.experienceMaster; const key = master?.id ?? item.product.id; const group = groups.get(key) ?? []; group.push(item); groups.set(key, group); }
-    const output: any[] = [];
-    for (const group of groups.values()) {
+    const activeRules = selectionRules?.status === 'LIVE' ? selectionRules : null;
+    const tiedVendorIds = new Set<string>();
+    const rankedGroups = [...groups.values()].map(group => {
       const master = group[0].product.experienceMaster;
       const buyBoxPolicy = this.buyBox?.selectionPolicy(master);
       const showAll = this.buyBox?.shouldShowAll(master) ?? (master?.displayMode === 'ALL_OFFERS');
-      const buyBoxSorted = (items: any[]) => [...items].sort((a, b) => { const bidA = this.buyBox?.activeBidAmount(master, a.product.id) ?? -1; const bidB = this.buyBox?.activeBidAmount(master, b.product.id) ?? -1; return bidB - bidA || Number(a.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY) - Number(b.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY); });
-      if (!master || showAll) { output.push(...(buyBoxPolicy === 'HIGHEST_BID' ? buyBoxSorted(group) : group)); continue; }
-      const placementPriority = (item: any) => master.placements?.find((placement: any) => placement.productId === item.product.id)?.priority ?? 0;
-      const activeRules = selectionRules?.status === 'LIVE' ? selectionRules : null;
+      const placementPriority = (item: any) => master?.placements?.find((placement: any) => placement.productId === item.product.id)?.priority ?? 0;
+      const scores = new Map<any, number>();
+      const ranking = { master, group, buyBoxPolicy, showAll, placementPriority, scores, dailyTieBreak: false };
+      if (!activeRules || !master || showAll) return ranking;
       const minimumPrice = Math.min(...group.map((item: any) => Number(item.offer.price?.finalAmount)).filter((value: number) => Number.isFinite(value) && value > 0), Number.POSITIVE_INFINITY);
       const maximumMargin = Math.max(...group.map((item: any) => Number(item._commissionScore)).filter((value: number) => Number.isFinite(value) && value > 0), 0);
       const maximumContractPriority = Math.max(...group.map(placementPriority), 0);
-      const weightedScore = (item: any) => {
-        if (!activeRules) return 0;
+      for (const item of group) {
         const amount = Number(item.offer.price?.finalAmount);
-        return scoreSelectionOffer({
+        scores.set(item, scoreSelectionOffer({
           price: Number.isFinite(amount) ? amount : 0,
           minimumPrice: Number.isFinite(minimumPrice) ? minimumPrice : 0,
           margin: Number(item._commissionScore ?? 0),
@@ -211,12 +213,28 @@ export class MarketplaceService {
           connectionType: item._connectionType,
           contractPriority: placementPriority(item),
           maximumContractPriority,
-        }, activeRules);
-      };
+        }, activeRules));
+      }
+      ranking.dailyTieBreak = usesDailyBookingTieBreak(activeRules.allocation, master.selectionPolicy, buyBoxPolicy);
+      if (ranking.dailyTieBreak) {
+        for (const vendorId of tiedVendors(group.map(item => ({ score: scores.get(item)!, vendorId: item._supplierId })))) tiedVendorIds.add(vendorId);
+      }
+      return ranking;
+    });
+    const bookingCountsToday = await vendorBookingsToday(this.prisma, tiedVendorIds, now);
+    const output: any[] = [];
+    for (const { master, group, buyBoxPolicy, showAll, placementPriority, scores, dailyTieBreak } of rankedGroups) {
+      const buyBoxSorted = (items: any[]) => [...items].sort((a, b) => { const bidA = this.buyBox?.activeBidAmount(master, a.product.id) ?? -1; const bidB = this.buyBox?.activeBidAmount(master, b.product.id) ?? -1; return bidB - bidA || Number(a.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY) - Number(b.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY); });
+      if (!master || showAll) { output.push(...(buyBoxPolicy === 'HIGHEST_BID' ? buyBoxSorted(group) : group)); continue; }
+      const weightedScore = (item: any) => scores.get(item) ?? 0;
       const ordered = [...group].sort((a, b) => {
         if (master.selectionPolicy === 'ADMIN_SELECTED' && placementPriority(a) !== placementPriority(b)) return placementPriority(b) - placementPriority(a);
         if (buyBoxPolicy === 'HIGHEST_BID') { const bidA = this.buyBox?.activeBidAmount(master, a.product.id) ?? -1; const bidB = this.buyBox?.activeBidAmount(master, b.product.id) ?? -1; if (bidA !== bidB) return bidB - bidA; }
         if (activeRules && master.selectionPolicy !== 'ADMIN_SELECTED') { const scoreA = weightedScore(a); const scoreB = weightedScore(b); if (scoreA !== scoreB) return scoreB - scoreA; }
+        if (dailyTieBreak) {
+          const byBookings = (bookingCountsToday.get(a._supplierId) ?? 0) - (bookingCountsToday.get(b._supplierId) ?? 0);
+          if (byBookings) return byBookings;
+        }
         if (master.selectionPolicy === 'HIGHEST_COMMISSION' && a._commissionScore !== b._commissionScore) return b._commissionScore - a._commissionScore;
         if (master.selectionPolicy === 'BALANCED' && a._ranking.score !== b._ranking.score) return b._ranking.score - a._ranking.score;
         return Number(a.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY) - Number(b.offer.price?.finalAmount ?? Number.POSITIVE_INFINITY);

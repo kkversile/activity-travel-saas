@@ -16,6 +16,47 @@ function make(plans: any[] = [plan()]) {
 
 describe('MarketplaceService Phase 5.1', () => {
   const dto: any = { serviceDate: '2026-10-10', destination: 'Munnar', travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
+  it('uses today’s vendor count for equal live scores and preserves an existing eligible lock', async () => {
+    const first = plan(['session-a']);
+    const second = plan(['session-b']);
+    second.id = 'rp2';
+    second.ratePlanCode = 'RP2';
+    second.variant.product.id = 'p2';
+    second.variant.product.productCode = 'P2';
+    const master = { id: 'master-1', displayMode: 'SINGLE_OFFER', selectionPolicy: 'CHEAPEST', placements: [] };
+    Object.assign(first.variant.product, { experienceMaster: master });
+    Object.assign(second.variant.product, { experienceMaster: master });
+    const { service, prisma, eligibility } = make([first, second]);
+    const baseline = await eligibility.evaluate();
+    eligibility.evaluate.mockImplementation(async ({ ratePlanId }: { ratePlanId: string }) => ({
+      ...baseline,
+      commercial: { ...baseline.commercial, finalAmount: ratePlanId === first.id ? '100.00' : '130.00' },
+      selectionMetrics: { netMarginAmount: '20.00' },
+    }));
+    const liveRules = { id: 'rules-1', scope: 'GLOBAL', status: 'LIVE', allocation: 'WINNER_TAKES_ALL',
+      objective: 'MARGIN', priceWeight: 100, ratingWeight: 0, reliabilityWeight: 0, inventoryWeight: 0, contractWeight: 0 };
+    prisma.experienceSelectionRuleSet = { findFirst: jest.fn().mockResolvedValue(liveRules) };
+    prisma.booking.groupBy.mockResolvedValue([{ vendorTenantId: 'p1', _count: { _all: 4 } }, { vendorTenantId: 'p2', _count: { _all: 1 } }]);
+
+    jest.useFakeTimers().setSystemTime(new Date('2026-10-01T19:00:00Z'));
+    try {
+      const result = await service.search(user, dto);
+      expect(result.products.map(product => product.id)).toEqual(['p2']);
+      expect(prisma.booking.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.booking.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ vendorTenantId: { in: ['p1', 'p2'] }, createdAt: {
+          gte: new Date('2026-10-01T18:30:00Z'), lt: new Date('2026-10-02T18:30:00Z'),
+        } }),
+      }));
+      expect(JSON.stringify(result)).not.toContain('vendorBookingsToday');
+      prisma.experienceSelectionLock = { findMany: jest.fn().mockResolvedValue([{
+        experienceMasterId: master.id, productId: 'p1', ratePlanId: 'rp1', sessionId: 'session-a',
+        expiresAt: new Date('2026-10-01T19:15:00Z'),
+      }]) };
+      const locked = await service.search(user, { ...dto, searchAttemptId: '0a12017c-bdd5-4ac7-bea8-8e5848d271ce' });
+      expect(locked.products.map(product => product.id)).toEqual(['p1']);
+    } finally { jest.useRealTimers(); }
+  });
   it('uses only the approved global commission rank weight for travel-agent relevance', async () => {
     const first = plan(['session-a']);
     const boosted = plan(['session-b']);

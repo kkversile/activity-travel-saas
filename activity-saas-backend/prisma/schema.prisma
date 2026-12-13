@@ -2908,6 +2908,7 @@ model Booking {
   @@index([sessionId, status])
   @@index([confirmationDueAt, status])
   @@index([vendorTenantId, serviceDate])
+  @@index([vendorTenantId, createdAt])
 }
 
 enum WeatherRescheduleStatus {

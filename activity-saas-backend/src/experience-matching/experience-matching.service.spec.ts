@@ -256,7 +256,7 @@ describe('ExperienceMatchingService master-option mappings', () => {
 });
 
 describe('ExperienceMatchingService selection preview', () => {
-  it('uses live eligibility, the configured objective, and only measurable scoring inputs', async () => {
+  function previewFixture() {
     const offer = (id: string, price: number, margin: number) => ({
       id: `plan-${id}`, name: `Offer ${id}`, ratePlanCode: `RP-${id}`, basePrice: price, currency: 'INR',
       channelMappings: ['VOYA_WEB', 'VOYA_AGENT'].map((code) => ({ enabled: true, status: 'ACTIVE', inventoryRule: { capacityBuffer: 0, maxPublishedCapacity: null }, channel: { code, active: true } })),
@@ -270,7 +270,9 @@ describe('ExperienceMatchingService selection preview', () => {
     });
     const prisma: any = {
       experienceMaster: { findUnique: jest.fn().mockResolvedValue({ id: 'master-1', canonicalName: 'Test experience', selectionPolicy: 'CHEAPEST', placements: [], products: [product('a', offer('a', 100, 5)), product('b', offer('b', 130, 20)), product('c', offer('c', 1, 100), 'PENDING')] }) },
-      experienceSelectionRuleSet: { findFirst: jest.fn().mockResolvedValue({ scope: 'VOYA_WEB', status: 'LIVE', objective: 'MARGIN', priceWeight: 100, ratingWeight: 0, reliabilityWeight: 0, inventoryWeight: 0, contractWeight: 0 }) },
+      experienceSelectionRuleSet: { findFirst: jest.fn().mockResolvedValue({ scope: 'VOYA_WEB', status: 'LIVE', allocation: 'WINNER_TAKES_ALL',
+        objective: 'MARGIN', priceWeight: 100, ratingWeight: 0, reliabilityWeight: 0, inventoryWeight: 0, contractWeight: 0 }) },
+      booking: { groupBy: jest.fn().mockResolvedValue([]) },
       tenant: { findUnique: jest.fn().mockResolvedValue({ kind: 'TRAVEL_AGENT', agentProfile: { verificationStatus: 'APPROVED' } }) },
       supplierQualitySnapshot: { findFirst: jest.fn().mockImplementation(({ where }: any) => Promise.resolve({ vendorTenantId: where.vendorTenantId, metricSnapshots: where.vendorTenantId === 'vendor-a' ? [
         { metricCode: 'CUSTOMER_RATING', rawValue: 4.8, sampleSize: 50, status: 'PASS' },
@@ -280,7 +282,7 @@ describe('ExperienceMatchingService selection preview', () => {
       ] : [] })) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null) },
     };
-    const service = new ExperienceMatchingService(prisma, { write: jest.fn() } as any, {
+    const commercial = {
       evaluateInternal: jest.fn(async ({ ratePlanId, agentTenantId }: any) => ({
         ready: true,
         finalAmount: ratePlanId === 'plan-a' ? '100.00' : '130.00',
@@ -289,7 +291,12 @@ describe('ExperienceMatchingService selection preview', () => {
         agent: { commission: agentTenantId ? '7.00' : '0.00' },
         promotionFundingBreakdown: { VOYA: '0.00' },
       })),
-    } as any);
+    };
+    return { prisma, commercial, service: new ExperienceMatchingService(prisma, { write: jest.fn() } as any, commercial as any) };
+  }
+
+  it('uses live eligibility, the configured objective, and only measurable scoring inputs', async () => {
+    const { service, prisma } = previewFixture();
     const preview = await service.preview('master-1', { serviceDate: '2026-11-01', channel: 'WEB' } as any);
     expect(preview.winnerProductId).toBe('product-b');
     expect(preview.offers.filter((row: any) => row.productId !== 'product-c').every((row: any) => row.eligible)).toBe(true);
@@ -297,6 +304,7 @@ describe('ExperienceMatchingService selection preview', () => {
     expect(preview.offers.filter((row: any) => row.eligible).every((row: any) => row.marginFloorStatus === 'PASS')).toBe(true);
     expect(preview.provisional).toBe(false);
     expect(preview.offers.find((row: any) => row.vendorId === 'vendor-a')).toMatchObject({ rating: 4.8, ratingAvailable: true, reliability: 94, reliabilityAvailable: true, connectionType: 'SUPPLIER_API' });
+    expect(prisma.booking.groupBy).not.toHaveBeenCalled();
     const unscopedAgentPreview = await service.preview('master-1', { serviceDate: '2026-11-01', channel: 'AGENT' } as any);
     expect(unscopedAgentPreview.provisional).toBe(true);
     expect(unscopedAgentPreview.offers.find((row: any) => row.productId === 'product-b')).toMatchObject({ provisionalEligible: true, eligible: false });
@@ -304,5 +312,22 @@ describe('ExperienceMatchingService selection preview', () => {
     expect(agentScopedPreview.provisional).toBe(false);
     expect(agentScopedPreview.offers.find((row: any) => row.productId === 'product-a')).toMatchObject({ marginFloorStatus: 'FAIL', eligible: false });
     expect(agentScopedPreview.offers.find((row: any) => row.productId === 'product-b')).toMatchObject({ marginFloorStatus: 'PASS', eligible: true });
+  });
+
+  it('explains why today’s booking count broke a tie between eligible vendors', async () => {
+    const { service, prisma, commercial } = previewFixture();
+    commercial.evaluateInternal.mockResolvedValue({
+      ready: true, finalAmount: '100.00', currency: 'INR', voya: { revenue: '16.00' },
+      agent: { commission: '0.00' }, promotionFundingBreakdown: { VOYA: '0.00' },
+    });
+    prisma.booking.groupBy.mockResolvedValue([{ vendorTenantId: 'vendor-a', _count: { _all: 4 } }]);
+    const preview = await service.preview('master-1', { serviceDate: '2026-11-01', channel: 'WEB' });
+    expect(preview).toMatchObject({ winnerProductId: 'product-b', bookingTieBreakApplied: true });
+    expect(preview.offers.find(offer => offer.vendorId === 'vendor-a')).toMatchObject({ score: 100, vendorBookingsToday: 4, selected: false });
+    expect(preview.offers.find(offer => offer.vendorId === 'vendor-b')).toMatchObject({ score: 100, vendorBookingsToday: 0, selected: true });
+    expect(preview.offers.find(offer => offer.vendorId === 'vendor-c')).not.toHaveProperty('vendorBookingsToday');
+    expect(prisma.booking.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ vendorTenantId: { in: ['vendor-a', 'vendor-b'] } }),
+    }));
   });
 });
