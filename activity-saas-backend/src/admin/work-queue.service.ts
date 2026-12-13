@@ -71,6 +71,14 @@ function allowedItem(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: 
     (actor.staffRole !== 'FINANCE' || item.type !== 'AGENT_COMMERCIAL' || item.creditOnly === true);
 }
 
+function canOwnWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: string; status: string; creditOnly?: boolean }) {
+  if (!allowedItem(actor, item)) return false;
+  if (item.type === 'REFUND' && item.status === 'FAILED') return hasPermission(actor, 'refund.manage');
+  if (item.type === 'PAYOUT' && item.status === 'RELEASE_FAILED') return hasPermission(actor, 'payout.release');
+  if (item.type === 'PAYOUT' && item.status === 'RECONCILIATION_REQUIRED') return hasPermission(actor, 'payout.reconcile');
+  return true;
+}
+
 @Injectable()
 export class WorkQueueService {
   private readonly logger = new Logger(WorkQueueService.name);
@@ -294,7 +302,7 @@ export class WorkQueueService {
     const alerts = items.flatMap(item => {
       const group = reviewerGroup(item.type);
       return staff.filter(person => group ? canReviewApproval(person, group, 'superOnly' in item && item.superOnly === true)
-        : allowedItem(person, item)).map(person => ({
+        : canOwnWork(person, item)).map(person => ({
         recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
         businessDate, workingMinutes: item.ageMinutes,
       }));
@@ -347,7 +355,7 @@ export class WorkQueueService {
     if (group) requireApprovalReviewer(user, group, superOnly);
     if (assigneeId) {
       const assignee = await this.db.user.findFirst({ where: { id: assigneeId, active: true }, select: { role: true, staffRole: true } });
-      if (!assignee || (group ? !canReviewApproval(assignee, group, superOnly) : !allowedItem(assignee, work))) throw new BadRequestException('Choose an active staff member who can review this work.');
+      if (!assignee || (group ? !canReviewApproval(assignee, group, superOnly) : !canOwnWork(assignee, work))) throw new BadRequestException('Choose an active staff member who can review this work.');
     }
     return this.db.$transaction(async tx => {
       const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type, referenceId } }, create: { type, referenceId, assigneeId }, update: { assigneeId: assigneeId ?? null } });

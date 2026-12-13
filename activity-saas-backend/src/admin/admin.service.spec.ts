@@ -60,6 +60,57 @@ describe('AdminService governance', () => {
     expect(tx.publicIdentifier.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ entityType: 'APPROVAL', entityId: 'VENDOR:vendor-profile-uuid', publicCode: 'APR-000001' }) }));
   });
 
+  it('queues a failed refund with its booking reference and failure time', async () => {
+    const requestedAt = new Date('2026-11-01T08:00:00Z');
+    const updatedAt = new Date('2026-11-02T10:00:00Z');
+    const prisma = {
+      refund: { findMany: jest.fn().mockResolvedValue([{
+        id: 'refund-1', bookingId: 'booking-1', booking: { bookingCode: 'VY-001' },
+        status: 'FAILED', requestedAt, updatedAt, amount: '4800.00', currency: 'INR',
+      }]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityId: 'booking-1', publicCode: 'VY-PUBLIC' }]) },
+    };
+    const service = new AdminService(prisma as any, {} as any, {} as any);
+
+    await expect(service.approvals('REFUND', 'reviewer', true)).resolves.toMatchObject([{
+      id: 'refund-1', ownerId: 'booking-1', title: 'Failed refund · VY-PUBLIC', status: 'FAILED', amount: 4800, updatedAt,
+    }]);
+    expect(prisma.refund.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: { in: ['PENDING', 'FAILED'] } },
+    }));
+  });
+
+  it('routes canonical payout reviews and exceptions with their actual event times', async () => {
+    const createdAt = new Date('2026-10-30T12:00:00Z');
+    const attemptedAt = new Date('2026-11-01T12:00:00Z');
+    const approvalAt = new Date('2026-11-02T12:00:00Z');
+    const payout = { createdAt, tenantId: 'vendor-1', amount: '6300.00', currency: 'INR',
+      tenant: { name: 'Sample Vendor', vendorProfile: { legalBusinessName: 'Coastal Adventures' } },
+      attempts: [{ occurredAt: attemptedAt }], releaseApprovalRequests: [] };
+    const prisma = {
+      payout: { findMany: jest.fn().mockResolvedValue([
+        { ...payout, id: 'exception', status: 'RECONCILIATION_REQUIRED' },
+        { ...payout, id: 'failure', status: 'RELEASE_FAILED' },
+        { ...payout, id: 'ready', status: 'READY_TO_RELEASE', releaseApprovalRequests: [{
+          status: 'PENDING', createdAt: approvalAt, requestedBy: { fullName: 'Finance Maker' },
+        }] },
+      ]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([
+        { entityId: 'exception', publicCode: 'PO-001' }, { entityId: 'ready', publicCode: 'PO-003' },
+      ]) },
+    };
+    const service = new AdminService(prisma as any, {} as any, {} as any);
+
+    await expect(service.approvals('PAYOUT', 'reviewer', true)).resolves.toMatchObject([
+      { id: 'exception', title: 'Payout needs reconciliation · PO-001', updatedAt: attemptedAt },
+      { id: 'failure', ownerName: 'Coastal Adventures', title: 'Failed payout · Coastal Adventures', updatedAt: attemptedAt },
+      { id: 'ready', title: 'Payout release review · PO-003', requesterName: 'Finance Maker', updatedAt: approvalAt },
+    ]);
+    expect(prisma.payout.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { recordType: 'CANONICAL', status: { in: ['READY_TO_RELEASE', 'RELEASE_FAILED', 'RECONCILIATION_REQUIRED'] } },
+    }));
+  });
+
   it('resolves public product IDs to navigable Admin records', async () => {
     const prisma: any = lookupPrisma({
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityType: 'PRODUCT', entityId: 'product-uuid', publicCode: 'TA-GA-0318' }]) },

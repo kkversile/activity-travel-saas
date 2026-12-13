@@ -8,6 +8,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Admin refund queues', () => {
+  it('shows exactly the linked refund and opens its current status', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending');
+    const shared = { amount: '4800', currency: 'INR', status: 'FAILED',
+      booking: { bookingCode: 'VY-001', customerName: 'Sample guest' },
+      cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Operator cancellation' } };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.startsWith('/admin/refunds') ? [
+      { ...shared, id: 'refund-1', publicCode: 'RF-001', failureReason: 'First refund' },
+      { ...shared, id: 'refund-2', publicCode: 'RF-002', failureReason: 'Requested refund failed' },
+    ] : []) as never);
+    render(<AdminRefunds canManageRefunds={false} />);
+    expect(await screen.findByText('Requested refund failed')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Failed refunds' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('RF-002')).toBeVisible();
+    expect(screen.queryByText('RF-001')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
   it('opens only the selected booking and keeps the existing review visible to read-only staff', async () => {
     const bookingId = '12345678-1234-4234-8234-123456789abc';
     window.history.replaceState({}, '', '/admin/refunds?tab=pending&bookingId=' + bookingId);

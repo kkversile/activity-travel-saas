@@ -54,7 +54,11 @@ function AgentCreditReview({ review }: { review: AgentCommercialReview }) {
   </>;
 }
 
-export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: { hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean; onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements') => void }) {
+export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: {
+  hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean;
+  onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements', selection?:
+    { bookingId?: string; refundId?: string; payoutId?: string; tab: 'pending' | 'failed' | 'payouts' }) => void;
+}) {
   const [rows, setRows] = useState<Approval[]>([]);
   const [type, setType] = useState(() => new URLSearchParams(window.location.search).get('type') || '');
   const [queueView, setQueueView] = useState('ALL');
@@ -194,7 +198,14 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const openTarget = (row: Approval) => {
     if (row.type === 'VENDOR') { void reviewVendor(row); return; }
     if (row.type === 'PRODUCT') { setQc(row); return; }
-    if (row.type === 'REFUND' || row.type === 'PAYOUT') { onNavigate(row.type === 'REFUND' ? 'refunds' : 'settlements'); return; }
+    if (row.type === 'REFUND') {
+      onNavigate('refunds', { bookingId: row.ownerId || undefined, refundId: row.id, tab: row.status === 'FAILED' ? 'failed' : 'pending' });
+      return;
+    }
+    if (row.type === 'PAYOUT') {
+      onNavigate('settlements', { payoutId: row.id, tab: 'payouts' });
+      return;
+    }
     if (row.type === 'FINANCE_STATEMENT_DIFFERENCE' && row.details?.Month) {
       const params = new URLSearchParams({ tab: 'reconciliation', month: row.details.Month, source: row.details.Source || '' });
       window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
@@ -288,7 +299,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
           <td>{row.requesterName || row.ownerName || '—'}<small>{new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}</small></td>
           <td><span className={'queue-sla ' + (row.sla || '').toLowerCase()}>{row.sla === 'OVERDUE' ? 'Overdue' : row.sla === 'DUE_SOON' ? 'Due soon' : 'On track'}</span><small>{Math.floor((row.ageMinutes || 0) / 60)} h of {row.slaHours || 48} h</small></td>
           <td>{staff.length ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={busyId === row.id} onChange={event => void assign(row, event.target.value)}><option value="">Unassigned</option>{staff.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}</select> : row.assigneeName || 'Unassigned'}</td>
-          <td><button type="button" className="btn small" onClick={() => openTarget(row)}>Review<span className="sr-only"> {row.title}</span></button></td>
+          <td><button type="button" className="btn small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
     <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} />
