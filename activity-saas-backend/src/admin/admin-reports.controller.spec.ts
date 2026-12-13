@@ -1,11 +1,12 @@
 import { ForbiddenException } from '@nestjs/common';
 import type { AuthUser } from '../common/auth.types';
 import type { PrismaService } from '../prisma/prisma.service';
+import { AdminReportsService } from './admin-reports.service';
 import { AdminReportsController } from './admin-reports.controller';
 
 describe('Admin report access and date ranges', () => {
   const query = jest.fn();
-  const reports = new AdminReportsController({ $queryRaw: query } as unknown as PrismaService);
+  const reports = new AdminReportsController(new AdminReportsService({ $queryRaw: query } as unknown as PrismaService));
   const admin: AuthUser = { role: 'ADMIN', sub: 'operator', email: 'admin@example.test', tenantId: null };
   beforeEach(() => query.mockReset());
 
