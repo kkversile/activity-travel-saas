@@ -6,6 +6,7 @@ import { productionBookingSql } from '../common/booking-reporting';
 import { Permission, hasPermission } from '../common/permissions';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { productQcReportColumns, readProductQcReport } from './admin-product-qc-report';
 import { readSupplyCoverage } from './admin-supply-coverage-report';
 
 type Period = (column: Prisma.Sql) => Prisma.Sql;
@@ -15,9 +16,10 @@ type Report = {
   description: string;
   permissions: Permission[];
   columns: string[];
-} & ({ query: (period: Period) => Prisma.Sql } | { id: 'supply'; query?: undefined });
+} & ({ query: (period: Period) => Prisma.Sql } | { id: 'qc' | 'supply'; query?: undefined });
 
 const sql = Prisma.sql;
+const exportRowLimit = 10000;
 const bookingDate = sql`b."createdAt"`;
 const reports: Report[] = [
   { id: 'revenue', name: 'GMV & revenue', description: 'By booking day (UTC), channel, city, category and currency', permissions: ['booking.view.admin', 'commercial.internal.view'],
@@ -123,10 +125,8 @@ const reports: Report[] = [
       LEFT JOIN "CancellationVendorSettlementResolution" recovery ON recovery."cancellationId"=c.id
       LEFT JOIN "FinancialEvent" recovery_event ON recovery_event.id=recovery."financialEventId"
       WHERE ${period(sql`c."cancelledAt"`)} AND ${productionBookingSql} ORDER BY c."cancelledAt",c.id` },
-  { id: 'qc', name: 'QC & SLA', description: 'Reviewed revisions, elapsed review hours and reasons for return', permissions: ['product.publish'],
-    columns: ['Product code','Revision','Submitted (UTC)','Reviewed (UTC)','Review hours','Decision status','Return reason'],
-    query: period => sql`SELECT p."productCode",r."versionNumber",r."submittedAt",r."reviewedAt",round(extract(epoch from (r."reviewedAt"-r."submittedAt"))/3600,2) hours,r.status::text,r."rejectionReason"
-      FROM "ProductRevision" r JOIN "Product" p ON p.id=r."productId" WHERE NOT p."isTestData" AND ${period(sql`r."reviewedAt"`)} ORDER BY r."reviewedAt",r.id` },
+  { id: 'qc', name: 'QC & SLA', description: 'Reviewers, review times, working-hours SLA results and reasons for return', permissions: ['product.publish'],
+    columns: productQcReportColumns },
   { id: 'supply', name: 'Supply coverage', description: 'Current live products, vendors and supply gaps by city and category', permissions: ['product.view'],
     columns: ['Country','State','City','Category','Live products','Distinct vendors','Coverage'] },
 ];
@@ -151,17 +151,23 @@ export class AdminReportsService {
     const report = reports.find(item => item.id === id);
     if (!report) throw new NotFoundException('Unknown report.');
     if (!report.permissions.every(permission => hasPermission(user, permission))) throw new ForbiddenException('This report requires additional permissions.');
-    if (!report.query) return { columns: report.columns, ...await readSupplyCoverage(this.prisma, this.destinations) };
+    if (!report.query && report.id === 'supply') return { columns: report.columns, ...await readSupplyCoverage(this.prisma, this.destinations) };
     const start = isoDay(from);
     const end = isoDay(to);
     end.setUTCDate(end.getUTCDate() + 1);
     if (start >= end || end.getTime() - start.getTime() > 366 * 86400000) throw new BadRequestException('Choose a period from 1 to 366 days.');
-    const query = report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`);
+    const rows = report.query
+      ? await this.readSqlRows(report.columns, report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`))
+      : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
+    if (rows.length > exportRowLimit) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
+    return { columns: report.columns, rows };
+  }
+
+  private async readSqlRows(columns: string[], query: Prisma.Sql) {
     // PostgreSQL preserves the SELECT order inside a JSON array built from explicit columns.
-    const aliases = report.columns.map((_, i) => Prisma.raw('c' + i));
+    const aliases = columns.map((_, i) => Prisma.raw('c' + i));
     const data = await this.prisma.$queryRaw<Array<{ cells: Array<string | number | null> }>>`
-      SELECT json_build_array(${Prisma.join(aliases)}) AS cells FROM (${query} LIMIT 10001) AS report_rows(${Prisma.join(aliases)})`;
-    if (data.length > 10000) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
-    return { columns: report.columns, rows: data.map(row => row.cells) };
+      SELECT json_build_array(${Prisma.join(aliases)}) AS cells FROM (${query} LIMIT ${exportRowLimit + 1}) AS report_rows(${Prisma.join(aliases)})`;
+    return data.map(row => row.cells);
   }
 }
