@@ -103,6 +103,12 @@ enum PlatformCouponStatus {
   REJECTED
 }
 
+enum CouponRedemptionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum UserRole {
   SUPER_ADMIN
   ADMIN
@@ -931,6 +937,8 @@ model User {
   reviewedAgentWalletCredits      AgentWalletCreditApprovalRequest[] @relation("AgentWalletCreditReviewedBy")
   submittedAgentCreditStatements AgentCreditStatement[]             @relation("AgentCreditStatementSubmittedBy")
   reviewedAgentCreditStatements  AgentCreditStatement[]             @relation("AgentCreditStatementReviewedBy")
+  reportedCouponRedemptions      PlatformCouponRedemption[]        @relation("CouponRedemptionReportedBy")
+  reviewedCouponRedemptions      PlatformCouponRedemption[]        @relation("CouponRedemptionReviewedBy")
   createdAgentCommercialChanges   AgentCommercialChangeRequest[]     @relation("AgentCommercialChangeCreatedBy")
   reviewedAgentCommercialChanges  AgentCommercialChangeRequest[]     @relation("AgentCommercialChangeReviewedBy")
   createdProductChannelMappings   ProductChannelMapping[]            @relation("ProductChannelMappingCreatedBy")
@@ -2840,8 +2848,34 @@ model PlatformCoupon {
   decisionReason String?
   createdAt      DateTime             @default(now())
   updatedAt      DateTime             @updatedAt
+  redemptions    PlatformCouponRedemption[]
 
   @@index([status, startsAt, endsAt])
+}
+
+model PlatformCouponRedemption {
+  id                String @id
+  couponId          String
+  coupon            PlatformCoupon @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  bookingId         String
+  booking           Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  fundingEventId    String
+  fundingEvent      FinancialEvent @relation(fields: [fundingEventId], references: [id], onDelete: Restrict)
+  bookingReference  String
+  sourceReference   String
+  amount            Decimal @db.Decimal(12, 2)
+  alreadyCounted    Boolean @default(false)
+  status            CouponRedemptionStatus @default(PENDING)
+  reportedById      String
+  reportedBy        User @relation("CouponRedemptionReportedBy", fields: [reportedById], references: [id], onDelete: Restrict)
+  reviewedById      String?
+  reviewedBy        User? @relation("CouponRedemptionReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewReason      String?
+  reviewedAt        DateTime?
+  createdAt         DateTime @default(now())
+
+  @@index([couponId, status, createdAt])
+  @@index([status, createdAt])
 }
 
 model PricingRule {
@@ -2919,6 +2953,7 @@ model Booking {
   customerEmail                           String?
   version                                 Int                                      @default(1)
   economicsSnapshot                       BookingEconomicsSnapshot?
+  couponRedemptions                       PlatformCouponRedemption[]
   settlementLines                         SettlementLine[]
   settlementHolds                         SettlementHold[]
   cancellationVendorSettlementResolutions CancellationVendorSettlementResolution[]
@@ -3333,6 +3368,7 @@ model FinancialEvent {
   cancellationSettlementResolution CancellationVendorSettlementResolution?
   settlementHolds                  SettlementHold[]
   settlementAllocations            SettlementEventAllocation[]
+  couponRedemptions                PlatformCouponRedemption[]
   type                             FinancialEventType
   status                           FinancialEventStatus
   currency                         String

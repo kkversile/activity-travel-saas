@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
+import AdminCouponRedemptions from './AdminCouponRedemptions';
 
 type Product = { id: string; name: string; productCode: string; vendor: { name: string } };
 type Promotion = {
@@ -26,6 +27,11 @@ type Coupon = {
   endsAt: string | null;
   maxRedemptions?: number | null;
   redeemedCount: number;
+  bookings?: number;
+  verifiedSpend?: string;
+  verifiedCount?: number;
+  redemptionsWithoutAmount?: number;
+  pendingRedemptions?: number;
   status: 'PENDING_APPROVAL' | 'ACTIVE' | 'PAUSED' | 'REJECTED';
 };
 type ProductResponse = { items: Product[] };
@@ -35,8 +41,14 @@ const initialCoupon = {
   always: false, startsAt: '', endsAt: '', maxRedemptions: '',
 };
 const couponMoney = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 });
+const couponMoneyWithPaise = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 });
 const couponDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
 const weekdayNames: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
+
+function formatCouponBudget(value?: string) {
+  const amount = Number(value ?? 0);
+  return (Number.isInteger(amount) ? couponMoney : couponMoneyWithPaise).format(amount);
+}
 
 function vendorDiscount(row: Promotion) {
   const value = row.conditionValue;
@@ -66,8 +78,8 @@ function couponStatus(row: Coupon) {
   return offerStatus(row.status === 'ACTIVE' ? 'Live' : 'Paused', row.startsAt, row.endsAt);
 }
 
-export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true }: {
-  showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean; canOpenCouponQueue?: boolean;
+export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true, currentUserId = '' }: {
+  showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean; canOpenCouponQueue?: boolean; currentUserId?: string;
 } = {}) {
   const [couponFormOpen, setCouponFormOpen] = useState(false);
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
@@ -78,6 +90,12 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   const [pauseReason, setPauseReason] = useState('');
   const [pauseError, setPauseError] = useState('');
   const [notice, setNotice] = useState('');
+  const [couponLedger, setCouponLedger] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('couponId');
+    return id ? { id, recordId: params.get('redemptionId') } : null;
+  });
+  const ledgerCoupon = coupons.find(row => row.id === couponLedger?.id);
   const pauseDialog = useRef<HTMLDialogElement>(null);
   const updateCoupon = <K extends keyof typeof initialCoupon,>(field: K, value: (typeof initialCoupon)[K]) =>
     setCoupon(current => ({ ...current, [field]: value }));
@@ -191,12 +209,20 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               <td>{[offer, cap, minimum, row.firstBookingOnly && 'first booking'].filter(Boolean).join(' · ')}</td>
               <td>Website &amp; app</td>
               <td>{row.startsAt && row.endsAt ? couponDate.format(new Date(row.startsAt)) + ' – ' + couponDate.format(new Date(row.endsAt)) : 'Always'}</td>
-              <td className="admin-coupon-budget">{row.budgetUsed == null ? 'Spend unavailable' : couponMoney.format(Number(row.budgetUsed))}
-                {row.budgetAmount == null ? <small>Budget not set</small> : ' / ' + couponMoney.format(Number(row.budgetAmount))}
-                <small>{row.redeemedCount}{row.maxRedemptions ? ' / ' + row.maxRedemptions : ''} recorded redemptions</small>
+              <td className="admin-coupon-budget">{row.budgetUsed == null
+                ? Number(row.verifiedCount) > 0 ? `${formatCouponBudget(row.verifiedSpend)} verified` : 'Spend unavailable'
+                : formatCouponBudget(row.budgetUsed)}
+                {row.budgetAmount == null ? <small>Budget not set</small> : ' / ' + formatCouponBudget(row.budgetAmount)}
+                <small>{row.bookings ?? row.redeemedCount}{row.maxRedemptions ? ' / ' + row.maxRedemptions : ''} recorded redemptions</small>
+                {Number(row.redemptionsWithoutAmount) > 0 && <small>{row.redemptionsWithoutAmount} without verified spend</small>}
+                {row.budgetAmount != null && Number(row.verifiedSpend) > Number(row.budgetAmount) && <small className="warn">Over budget</small>}
               </td>
               <td><Badge value={couponStatus(row)} /></td>
               <td className="status-actions">
+                {['ACTIVE', 'PAUSED'].includes(row.status) && <button className="btn small" type="button"
+                  aria-label={`Redemptions for ${row.code}`} onClick={() => setCouponLedger({ id: row.id, recordId: null })}>
+                  Redemptions{Boolean(row.pendingRedemptions) && ` (${row.pendingRedemptions} to review)`}
+                </button>}
                 {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/approvals?type=PLATFORM_COUPON'}>Open Work Queue</a>}
                 {canManageCoupon && couponStatus(row) !== 'Ended' && row.status === 'ACTIVE' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'PAUSED')}>Pause</button>}
                 {canManageCoupon && couponStatus(row) !== 'Ended' && row.status === 'PAUSED' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'ACTIVE')}>Resume</button>}
@@ -207,6 +233,9 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
         {!coupons.length && <div className="empty">No platform coupons found.</div>}
       </div>}
     </Panel>
+    {ledgerCoupon && <AdminCouponRedemptions key={ledgerCoupon.id} coupon={ledgerCoupon} initialRecordId={couponLedger?.recordId}
+      canReport={canProposeCoupon} canReview={canManageCoupon} currentUserId={currentUserId}
+      onClose={() => setCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
     {showVendorPromotions && <Panel title="Vendor promotions" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
       {vendorFormOpen && canEditVendorPromotions && <div className="form-grid five"><label className="field"><span>Product</span><select aria-label="Product" value={productId} onChange={(e) => setProductId(e.target.value)}><option value="">Select product</option>{products.map((item) => <option key={item.id} value={item.id}>{item.vendor.name} · {item.name || item.productCode}</option>)}</select></label><label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} /></label><label className="field"><span>Discount %</span><input type="number" min="1" max="100" value={discount} onChange={(e) => setDiscount(e.target.value)} /></label><label className="field"><span>Starts</span><input type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} /></label><label className="field"><span>Ends</span><input type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} /></label><button className="btn primary" disabled={busy || !productId || !name.trim() || !discount || !startsAt || !endsAt} onClick={() => void createPromotion()}>Create</button></div>}{loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>Promotion</th><th>Vendor</th><th>Discount</th><th>Valid</th><th>Bookings</th><th>Status</th><th /></tr></thead>
         <tbody>{rows.map((row) => {

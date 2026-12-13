@@ -277,7 +277,7 @@ html[data-default-midnight] .admin-shell {
 .admin-coupon-table td small { display: block; }
 .agent-credit-overdue { color: var(--voya-danger, #b42318); font-weight: 650; }
 .agent-credit-overdue, .queue-review-details dd small, .agent-detail dd small { display: block; }
-.modal-card.agent-credit-statement-dialog {
+.modal-card:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) {
   width: min(900px, calc(100% - 32px));
   max-width: none;
   max-height: calc(100dvh - 32px);
@@ -287,10 +287,10 @@ html[data-default-midnight] .admin-shell {
   background: var(--voya-surface);
   border: 1px solid var(--voya-border);
 }
-.agent-credit-statement-dialog::backdrop { background: rgb(12 31 35 / 56%); }
-.agent-credit-statement-dialog .modal-body { display: grid; gap: 12px; min-width: 0; padding: clamp(12px, 2vw, 20px); }
-.agent-credit-statement-dialog .modal-body > :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
-.agent-credit-statement-dialog .modal-body .table-wrap {
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog)::backdrop { background: rgb(12 31 35 / 56%); }
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) .modal-body { display: grid; gap: 12px; min-width: 0; padding: clamp(12px, 2vw, 20px); }
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) .modal-body > :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) .modal-body .table-wrap {
   position: relative;
   width: 100%;
   margin: 0;
@@ -299,9 +299,11 @@ html[data-default-midnight] .admin-shell {
   border: 1px solid var(--voya-border);
   border-radius: 8px;
 }
-.agent-credit-statement-dialog .table-wrap table { min-width: 620px; }
-.agent-credit-statement-dialog .table-wrap th { position: sticky; top: 0; z-index: 1; }
-.agent-credit-statement-dialog .modal-actions { margin: 0; flex-wrap: wrap; }
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) .table-wrap table { min-width: 620px; }
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) .table-wrap th { position: sticky; top: 0; z-index: 1; }
+:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) .modal-actions { margin: 0; flex-wrap: wrap; }
+.coupon-redemption-dialog .modal-head { padding: 0 0 12px; }
+.coupon-redemption-dialog .booking-facts { overflow-wrap: anywhere; }
 .statement-checks td small { display: block; }
 .statement-checks .table-wrap { position: relative; width: 100%; max-width: 100%; margin: 0; overflow: auto; }
 .statement-checks .table-wrap button { position: relative; }

@@ -4,6 +4,9 @@ import { AuthUser } from './auth.types';
 export const routedApprovalTypes = ['VENDOR_COMMERCIAL', 'PRICING_RULE', 'PLATFORM_COUPON', 'PRODUCT_MATCH'] as const;
 export type RoutedApprovalType = typeof routedApprovalTypes[number];
 
+export const canProposePlatformCoupon = (user: Pick<AuthUser, 'role' | 'staffRole'>) =>
+  user.role === 'SUPER_ADMIN' || (user.role === 'ADMIN' && ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole ?? ''));
+
 const reviewers: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['REVENUE'],
   PRICING_RULE: ['FINANCE'],

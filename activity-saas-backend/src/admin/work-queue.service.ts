@@ -10,21 +10,23 @@ import { AdminService } from './admin.service';
 
 import { CommercialService } from '../commercial/commercial.service';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
-import { canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer, requiresSuperAdminForVendorChange, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
 import { hasPermission } from '../common/permissions';
 import { readPlatformControls } from '../common/platform-controls';
 import { agentCreditStatementType } from './agent-credit-statements.service';
+import { couponRedemptionReviewType } from './platform-coupon-redemptions.service';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
 };
 const routed = (type: string): type is RoutedApprovalType => routedApprovalTypes.some(key => key === type);
+const reviewerGroup = (type: string) => type === couponRedemptionReviewType ? 'PLATFORM_COUPON' : routed(type) ? type : undefined;
 
 const statementDifferenceType = 'FINANCE_STATEMENT_DIFFERENCE';
-const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, agentCreditStatementType, ...routedApprovalTypes] as const;
-const slaHours: Record<string, number> = { AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, PRODUCT_MATCH: 72 };
+const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, agentCreditStatementType, couponRedemptionReviewType, ...routedApprovalTypes] as const;
+const slaHours: Record<string, number> = { AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, [couponRedemptionReviewType]: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
   FINANCE: ['PAYOUT', 'REFUND', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL'], REVENUE: ['AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST'],
@@ -59,6 +61,7 @@ export class StaffRoleDto {
 function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   if (type === statementDifferenceType) return hasPermission(actor, 'reconciliation.view');
   if (type === agentCreditStatementType) return hasPermission(actor, 'agent.credit.statement.manage');
+  if (type === couponRedemptionReviewType) return canProposePlatformCoupon(actor);
   if (routed(type)) return canReviewApproval(actor, type) || actor.role === 'ADMIN' && proposer[type].includes(actor.staffRole || '');
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
@@ -93,7 +96,7 @@ export class WorkQueueService {
 
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === agentCreditStatementType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
+    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === agentCreditStatementType || type === couponRedemptionReviewType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
     const boosts = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: { status: 'ACTIVE', sourcePayload: { path: ['commissionBoost', 'percent'], gt: 0 } },
       select: { id: true, updatedAt: true, sourcePayload: true, ratePlan: { select: { name: true, variant: { select: { name: true, product: { select: { tenant: { select: { name: true } } } } } } } } },
@@ -119,7 +122,18 @@ export class WorkQueueService {
           tenant: { select: { name: true, agentProfile: { select: { legalBusinessName: true } } } },
           submittedBy: { select: { fullName: true } } },
       }) : [];
-    const items = [...ordinary, ...routedItems, ...requests, ...creditStatements.map(row => ({
+    const couponRedemptions = (!type || type === couponRedemptionReviewType) && allowed(user, couponRedemptionReviewType)
+      ? await this.db.platformCouponRedemption.findMany({
+        where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100,
+        select: { id: true, couponId: true, bookingReference: true, createdAt: true, reportedById: true,
+          coupon: { select: { code: true } }, reportedBy: { select: { fullName: true } } },
+      }) : [];
+    const items = [...ordinary, ...routedItems, ...requests, ...couponRedemptions.map(row => ({
+      id: row.id, type: couponRedemptionReviewType, title: row.coupon.code + ' · ' + row.bookingReference,
+      ownerId: row.couponId, ownerName: row.coupon.code, requesterName: row.reportedBy.fullName,
+      updatedAt: row.createdAt, status: 'PENDING', publicCode: null,
+      canDecide: canReviewApproval(user, 'PLATFORM_COUPON') && row.reportedById !== user.sub,
+    })), ...creditStatements.map(row => ({
       id: row.id, type: agentCreditStatementType, title: row.reference, ownerId: row.tenantId,
       ownerName: row.tenant.agentProfile?.legalBusinessName || row.tenant.name, requesterName: row.submittedBy.fullName,
       updatedAt: row.createdAt, status: 'PENDING', publicCode: null, canDecide: row.submittedById !== user.sub,
@@ -277,10 +291,14 @@ export class WorkQueueService {
     const businessDate = new Date(new Date(now.getTime() + indiaOffset).toISOString().slice(0, 10));
     const items = (await this.list({ sub: '', role: UserRole.SUPER_ADMIN, email: '', tenantId: null }, undefined, now, true))
       .filter(item => item.sla === 'OVERDUE');
-    const alerts = items.flatMap(item => staff.filter(person => routed(item.type) ? canReviewApproval(person, item.type, 'superOnly' in item && item.superOnly === true) : allowedItem(person, item)).map(person => ({
-      recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
-      businessDate, workingMinutes: item.ageMinutes,
-    })));
+    const alerts = items.flatMap(item => {
+      const group = reviewerGroup(item.type);
+      return staff.filter(person => group ? canReviewApproval(person, group, 'superOnly' in item && item.superOnly === true)
+        : allowedItem(person, item)).map(person => ({
+        recipientId: person.id, workType: item.type, referenceId: item.id, title: item.title,
+        businessDate, workingMinutes: item.ageMinutes,
+      }));
+    });
     let created = 0;
     for (let index = 0; index < alerts.length; index += 500) {
       const batch = await this.db.staffSlaAlert.createMany({ data: alerts.slice(index, index + 500), skipDuplicates: true });
@@ -325,10 +343,11 @@ export class WorkQueueService {
     const work = (await this.list(user, type)).find(row => row.id === referenceId);
     if (!work) throw new NotFoundException('Work item is no longer in the queue.');
     const superOnly = 'superOnly' in work && work.superOnly === true;
-    if (routed(type)) requireApprovalReviewer(user, type, superOnly);
+    const group = reviewerGroup(type);
+    if (group) requireApprovalReviewer(user, group, superOnly);
     if (assigneeId) {
       const assignee = await this.db.user.findFirst({ where: { id: assigneeId, active: true }, select: { role: true, staffRole: true } });
-      if (!assignee || (routed(type) ? !canReviewApproval(assignee, type, superOnly) : !allowedItem(assignee, work))) throw new BadRequestException('Choose an active staff member who can review this work.');
+      if (!assignee || (group ? !canReviewApproval(assignee, group, superOnly) : !allowedItem(assignee, work))) throw new BadRequestException('Choose an active staff member who can review this work.');
     }
     return this.db.$transaction(async tx => {
       const item = await tx.adminWorkItem.upsert({ where: { type_referenceId: { type, referenceId } }, create: { type, referenceId, assigneeId }, update: { assigneeId: assigneeId ?? null } });

@@ -20,6 +20,8 @@ import { CommercialModule } from '../commercial/commercial.module';
 import { OnboardingModule } from '../onboarding/onboarding.module';
 import { AgentCreditStatementsController } from './agent-credit-statements.controller';
 import { AgentCreditStatementsService } from './agent-credit-statements.service';
+import { PlatformCouponRedemptionsController } from './platform-coupon-redemptions.controller';
+import { PlatformCouponRedemptionsService } from './platform-coupon-redemptions.service';
 
-@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminReportsController, AdminReportSchedulesController, LocationsController, AdminController, WorkQueueController, AgentCreditStatementsController], providers: [AdminService, AdminReportsService, AdminReportSchedulesService, WorkQueueService, ExperienceMatchingService, AgentCreditStatementsService] })
+@Module({ imports: [AuditModule, PrismaModule, AuthModule, EligibilityModule, BookingsModule, DistributionModule, CatalogueModule, CommercialModule, OnboardingModule], controllers: [AdminReportsController, AdminReportSchedulesController, LocationsController, AdminController, WorkQueueController, AgentCreditStatementsController, PlatformCouponRedemptionsController], providers: [AdminService, AdminReportsService, AdminReportSchedulesService, WorkQueueService, ExperienceMatchingService, AgentCreditStatementsService, PlatformCouponRedemptionsService] })
 export class AdminModule {}
