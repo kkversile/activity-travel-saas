@@ -96,8 +96,11 @@ export function PlanSetup({ form, setForm, validation, revisionForm }: PlanField
                 <Field label="Venue longitude" error={validation.error("longitude")}><input type="number" step="any" min="-180" max="180" value={logistics.longitude ?? ''} onChange={event => changeLogistics({ longitude: event.target.value })} /></Field>
               </div>
               <OnboardingLocationMap latitude={logistics.latitude} longitude={logistics.longitude} address={logistics.venue} city={revisionForm.cityName} state={revisionForm.stateName} country={revisionForm.countryName}
-                searchId={'rate-plan-venue-' + form.variantCode} mapLabel="Rate plan venue map"
+                searchId={'rate-plan-venue-' + form.variantCode} mapLabel="Rate plan venue map" searchOnType={false}
                 onChange={(latitude, longitude) => changeLogistics({ latitude, longitude })}
+                onConfirmCandidate={({ address, name, lat, lon }) =>
+                  changeLogistics({ venue: address || name, latitude: String(lat), longitude: String(lon) })}
+                onUsePublishedAddress={venue => changeLogistics({ venue, latitude: '', longitude: '' })}
                 onReverseGeocode={({ address }) => { if (address) changeLogistics({ venue: address }); }} />
               </details></div>
       </>}

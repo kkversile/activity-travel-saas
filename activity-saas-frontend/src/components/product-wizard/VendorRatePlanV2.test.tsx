@@ -4,15 +4,18 @@ import { api, type ProductVariant } from '../../api';
 import VendorRatePlanV2 from './VendorRatePlanV2';
 import { emptyFulfilmentForm, emptyRevisionForm, type WizardStepProps } from './types';
 
-vi.mock('../OnboardingLocationMap', () => ({ OnboardingLocationMap: () => <div>Venue map</div> }));
 afterEach(() => vi.restoreAllMocks());
 
 const basics = { address: 'North entrance', lat: '9.9797944', lon: '77.06135', meetingPinConfirmed: true };
 const point = { venue: basics.address, latitude: basics.lat, longitude: basics.lon };
 const apply = '/products/p/prices-availability/apply';
-async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[] } = {}) {
+async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[],
+  locationResults = {} as Record<string, unknown> } = {}) {
   let submit: (() => Promise<boolean>) | null = null;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+    if (path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate') {
+      return (locationResults[path] ?? []) as never;
+    }
     if (path.endsWith('/prices-availability')) return { options: [] } as never;
     if (path.endsWith('/variants')) return { id: JSON.parse(String(init?.body)).variantCode, version: 1 } as never;
     if (path.endsWith('/blueprint') && failBlueprint) { failBlueprint = false; throw new Error('Blueprint failed'); }
@@ -32,6 +35,7 @@ async function setup({ confirmed = true, failBlueprint = false, variants = [] as
   await screen.findByText(/Rate plan 1 ·/);
   return {
     onError, onSaveDraft,
+    locationCalls: () => request.mock.calls.filter(([path]) => path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate'),
     bodies: (path: string) => request.mock.calls.filter(([uri]) => uri === path).map(([, init]) => JSON.parse(String(init?.body))),
     save: async () => { let result = false; await act(async () => { result = await submit!(); }); return result; },
   };
@@ -62,6 +66,68 @@ function fill(position = 1) {
   change(scope.getByLabelText('Adult net rate'), String(200 * position));
   change(scope.getByLabelText('Adult MRP'), '500');
 }
+
+describe('rate plan venue search', () => {
+  const name = 'KDHP Tea Museum';
+  const address = 'KDHP Tea Museum, Munnar, Kerala';
+  const savedSearch = '/vendor/locations/saved?q=KDHP%20Tea%20Museum';
+  const mapSearch = '/vendor/locations/search?q=KDHP%20Tea%20Museum&provider=openstreetmap';
+  const research = '/activity-ai/location-candidate';
+  const venue = { name, address, lat: 10.089646, lon: 77.064733 };
+  const source = { url: 'https://example.org/tea-museum', title: 'Tea museum listing' };
+
+  function searchVenue() {
+    change(screen.getByLabelText('Search location'), name);
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  }
+
+  it.each([
+    ['database', savedSearch, [savedSearch]],
+    ['OpenStreetMap', mapSearch, [savedSearch, mapSearch]],
+  ] as const)('uses a %s match and saves its address and pin on the rate plan', async (_provider, path, expectedCalls) => {
+    const test = await setup({ confirmed: false, locationResults: { [path]: [{ ...venue, id: 'tea-museum' }] } });
+    searchVenue();
+    fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
+    expect(test.locationCalls().map(([url]) => url)).toEqual(expectedCalls);
+    expect(screen.getByLabelText(/Venue address/)).toHaveValue(address);
+    expect(screen.getByLabelText('Venue latitude')).toHaveValue(venue.lat);
+    expect(screen.getByLabelText('Venue longitude')).toHaveValue(venue.lon);
+    fill();
+    expect(await test.save()).toBe(true);
+    expect(test.bodies('/products/p/variants')[0].sourcePayload.editorLogistics).toMatchObject({
+      venue: address, latitude: String(venue.lat), longitude: String(venue.lon),
+    });
+  });
+
+  it('researches only after both lookups miss and applies a sourced pin on confirmation', async () => {
+    const test = await setup({ confirmed: false, locationResults: {
+      [research]: { candidate: { ...venue, source, evidence: '10.089646, 77.064733' }, lead: null },
+    } });
+    searchVenue();
+    const confirm = await screen.findByRole('button', { name: 'Confirm pin' });
+    expect(test.locationCalls()).toEqual([
+      [savedSearch], [mapSearch], [research, { method: 'POST', body: JSON.stringify({ query: name }) }],
+    ]);
+    expect(screen.getByLabelText(/Venue address/)).toHaveValue('');
+    expect(screen.getByLabelText('Venue latitude')).toHaveValue(null);
+    fireEvent.click(confirm);
+    expect(screen.getByLabelText(/Venue address/)).toHaveValue(address);
+    expect(screen.getByLabelText('Venue latitude')).toHaveValue(venue.lat);
+    expect(screen.getByLabelText('Venue longitude')).toHaveValue(venue.lon);
+  });
+
+  it('clears the previous pin when applying an address-only result', async () => {
+    await setup({ locationResults: { [research]: { candidate: null, lead: { name, address, source } } } });
+    fireEvent.click(screen.getByLabelText('Use meeting point from Basics'));
+    fireEvent.click(screen.getByText('Venue map pin'));
+    expect(screen.getByLabelText('Venue latitude')).toHaveValue(Number(basics.lat));
+    searchVenue();
+    fireEvent.click(await screen.findByRole('button', { name: 'Use address' }));
+    expect(screen.getByLabelText(/Venue address/)).toHaveValue(address);
+    expect(screen.getByLabelText('Venue latitude')).toHaveValue(null);
+    expect(screen.getByLabelText('Venue longitude')).toHaveValue(null);
+  });
+});
 
 describe('single form per vendor rate plan', () => {
   it('validates every plan before writing and submits both confirmed venues with their own rates in one batch', async () => {
