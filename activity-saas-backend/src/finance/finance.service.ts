@@ -149,6 +149,10 @@ export class FinanceService {
       async (tx) => {
         await this.vendorIn(tx, vendorTenantId);
         await tx.$queryRawUnsafe(
+          `SELECT "id" FROM "Tenant" WHERE "id" = $1 FOR UPDATE`,
+          vendorTenantId,
+        );
+        await tx.$queryRawUnsafe(
           `SELECT "id" FROM "VendorSettlementPolicy" WHERE "vendorTenantId" = $1 FOR UPDATE`,
           vendorTenantId,
         );

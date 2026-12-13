@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { DocumentReviewStatus, ProductType, VendorVerificationStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { CreateProductDraftDto } from '../catalogue/catalogue.dto';
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 
@@ -65,6 +65,10 @@ export class VendorCommercialChangeDto {
   @IsString() @MinLength(5) @MaxLength(500) reason!: string;
 }
 export class VendorCommercialReviewDto { @IsOptional() @IsString() @MinLength(5) @MaxLength(500) reason?: string; }
+export class VendorAccountManagerDto {
+  @ValidateIf((_object, value) => value !== null) @IsUUID() managerId!: string | null;
+  @ValidateIf((_object, value) => value !== null) @IsUUID() expectedManagerId!: string | null;
+}
 export class CommercialGuardrailConfigurationDto {
   @Type(() => Number) @IsNumber() @Min(0) @Max(100) minimumNetMarginPercent!: number;
   @Type(() => Number) @IsNumber() @Min(0) @Max(20) websiteGatewayFeePercent!: number;

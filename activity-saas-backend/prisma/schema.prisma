@@ -777,6 +777,7 @@ enum SettlementCycleMode {
   MANUAL
   DAILY
   WEEKLY
+  FORTNIGHTLY
   POST_SERVICE
 }
 
@@ -932,6 +933,7 @@ model User {
   activatedChannelContracts       ChannelContract[]                  @relation("ChannelContractActivatedBy")
   retiredChannelContracts         ChannelContract[]                  @relation("ChannelContractRetiredBy")
   createdVendorCommercialChanges  VendorCommercialChangeRequest[]    @relation("VendorCommercialChangeCreatedBy")
+  managedVendorProfiles           VendorProfile[]                    @relation("VendorAccountManager")
   reviewedVendorCommercialChanges VendorCommercialChangeRequest[]    @relation("VendorCommercialChangeReviewedBy")
   requestedPayoutReleases         PayoutReleaseApprovalRequest[]     @relation("PayoutReleaseRequestedBy")
   reviewedPayoutReleases          PayoutReleaseApprovalRequest[]     @relation("PayoutReleaseReviewedBy")
@@ -1119,6 +1121,8 @@ model VendorProfile {
   supplierType                     String?
   voucherShortCode                 String                   @unique
   accountManagerName               String?
+  accountManagerId                 String?
+  accountManager                   User?                    @relation("VendorAccountManager", fields: [accountManagerId], references: [id], onDelete: SetNull)
   defaultSupplierModel             SupplierCommercialModel?
   defaultSupplierCommissionPercent Decimal?                 @db.Decimal(7, 4)
   gstin                            String?
@@ -1138,6 +1142,8 @@ model VendorProfile {
   documentStatus                   Json                     @default("{}")
   createdAt                        DateTime                 @default(now())
   updatedAt                        DateTime                 @updatedAt
+
+  @@index([accountManagerId])
 }
 
 model VendorCommercialChangeRequest {

@@ -1,11 +1,15 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VendorOnboardingApplication, VendorOnboardingDocument } from '../api';
+import AdminVendorCommercialTerms from './AdminVendorCommercialTerms';
 
 export type VendorReviewDecision = 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED';
 
 type Props = {
   application: VendorOnboardingApplication;
+  tenantId: string;
   vendorName: string;
+  reviewCode?: string | null;
+  onCommercialProposed?: () => void;
   onClose: () => void;
   onReview: (status: 'UNDER_REVIEW' | 'APPROVED' | 'CHANGES_REQUESTED' | 'REJECTED') => void;
   onReopen: () => void;
@@ -62,10 +66,15 @@ function DocumentStatus({ application, type, label, actions }: { application: Ve
   return <div className="admin-onboarding-document admin-onboarding-document-review"><span><b>{label}</b><small>{notApplicable ? 'Not applicable' : version?.fileAsset.originalName || 'No document uploaded'}{version?.rejectionReason ? ` · ${version.rejectionReason}` : ''}</small></span><span className={`badge ${notApplicable ? 'not-applicable' : status === 'NOT UPLOADED' ? 'missing' : status.toLowerCase().replaceAll('_', '-')}`}>{notApplicable ? 'NOT APPLICABLE' : status.replaceAll('_', ' ')}</span>{actions && <span className="admin-onboarding-document-actions">{rejecting && version ? <form className="admin-document-reject-form" onSubmit={(event) => { event.preventDefault(); if (reason.trim().length < 5 || actions.verifyingVersionId) return; void Promise.resolve(actions.onReject(version.id, reason.trim())).then((success) => { if (success) { setRejecting(false); setReason(''); } }); }}><input aria-label={`Reason for rejecting ${label}`} required minLength={5} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Reason for rejection (min 5 chars)" /><button type="submit" className="btn small" disabled={reason.trim().length < 5 || !!actions.verifyingVersionId}>{actions.verifyingVersionId === version.id ? 'Rejecting…' : 'Reject document'}</button><button type="button" className="btn small" disabled={!!actions.verifyingVersionId} onClick={() => { setRejecting(false); setReason(''); }}>Cancel</button></form> : <><button type="button" className="btn small" disabled={!version || notApplicable} onClick={() => version && actions.onView(version.fileAsset.id, version.fileAsset.originalName, version.fileAsset.mimeType)}>View</button><button type="button" className="btn small" disabled={!pending || !!actions.verifyingVersionId} onClick={() => version && actions.onVerify(version.id)}>{actions.verifyingVersionId === version?.id ? 'Verifying…' : status === 'VERIFIED' ? 'Verified' : 'Verify'}</button><button type="button" className="btn small" disabled={!pending || !!actions.verifyingVersionId} onClick={() => { setReason(''); setRejecting(true); }}>Reject</button></>}</span>}</div>;
 }
 
-export default function AdminOnboardingReviewModal({ application, vendorName, onClose, onReview, onReopen, busy = false, readOnly = false, reviewActions, documentActions }: Props) {
+export default function AdminOnboardingReviewModal({ application, tenantId, vendorName, reviewCode, onCommercialProposed, onClose, onReview, onReopen, busy = false, readOnly = false, reviewActions, documentActions }: Props) {
   const [step, setStep] = useState(reviewActions ? 2 : 0);
   const [comment, setComment] = useState('');
-  const supplemental = (application.supplementalData || {}) as { supplierType?: string; entityType?: string; operatingCities?: string; categories?: string; website?: string; contacts?: Array<{ role?: string; name?: string; designation?: string; mobile?: string; email?: string; hours?: string }>; insuranceAmount?: string; insurerPolicy?: string; commercialModel?: string; settlementCycle?: string; accountManager?: string };
+  const navigation = useRef<HTMLElement>(null);
+  const queueReview = Boolean(reviewActions);
+  useEffect(() => {
+    if (queueReview) navigation.current?.children.item(step)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [queueReview, step]);
+  const supplemental = (application.supplementalData || {}) as { supplierType?: string; entityType?: string; operatingCities?: string; categories?: string; website?: string; contacts?: Array<{ role?: string; name?: string; designation?: string; mobile?: string; email?: string; hours?: string }>; insuranceAmount?: string; insurerPolicy?: string };
   const canReview = application.status !== 'APPROVED';
   const canDecideFromQueue = ['SUBMITTED', 'UNDER_REVIEW'].includes(application.status);
   const canReopen = ['SUBMITTED', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'REJECTED'].includes(application.status);
@@ -73,11 +82,15 @@ export default function AdminOnboardingReviewModal({ application, vendorName, on
   const actionBusy = busy || Boolean(reviewActions?.busy);
   const trimmedComment = comment.trim();
 
-  return <div className="modal-backdrop admin-onboarding-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !actionBusy) onClose(); }}>
+  return <div className={`modal-backdrop admin-onboarding-backdrop${reviewActions ? ' admin-onboarding-backdrop--queue' : ''}`}
+    onMouseDown={event => { if (event.target === event.currentTarget && !actionBusy) onClose(); }}>
     <div className={reviewActions ? 'admin-onboarding-modal queue-vendor-onboarding' : 'admin-onboarding-modal'}
       role="dialog" aria-modal="true" aria-labelledby="admin-onboarding-title">
-      <div className="admin-onboarding-head"><div><span className="label">Admin review · {vendorName}</span><h2 id="admin-onboarding-title">Vendor onboarding</h2><p className="muted">Review the submitted Partner Hub application before approving marketplace access.</p></div><div className="admin-onboarding-head-actions"><span className="badge">{application.status.replaceAll('_', ' ')}</span><button className="modal-close" type="button" onClick={onClose} disabled={actionBusy} aria-label="Close">×</button></div></div>
-      <div className="admin-onboarding-body"><nav className="admin-onboarding-steps" aria-label="Onboarding sections">{steps.map((label, index) => <button type="button" key={label} className={index === step ? 'active' : ''} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav><main className="admin-onboarding-content">{reviewActions?.error && <div className="alert error" role="alert">{reviewActions.error}</div>}{documentActions?.error && <div className="alert error" role="alert">{documentActions.error}</div>}
+      <div className="admin-onboarding-head"><div><h2 id="admin-onboarding-title">Vendor onboarding</h2>
+        <p className="muted">{[reviewCode, vendorName].filter(Boolean).join(' · ')}</p></div>
+        <div className="admin-onboarding-head-actions"><span className="badge">{application.status.replaceAll('_', ' ')}</span>
+          <button className="modal-close" type="button" onClick={onClose} disabled={actionBusy} aria-label="Close">×</button></div></div>
+      <div className="admin-onboarding-body"><nav className="admin-onboarding-steps" ref={navigation} aria-label="Onboarding sections">{steps.map((label, index) => <button type="button" key={label} className={index === step ? 'active' : ''} aria-current={index === step ? 'step' : undefined} onClick={() => setStep(index)}><span aria-hidden="true">{index + 1}</span>{label}</button>)}</nav><main className="admin-onboarding-content">{reviewActions?.error && <div className="alert error" role="alert">{reviewActions.error}</div>}{documentActions?.error && <div className="alert error" role="alert">{documentActions.error}</div>}
         {reviewActions && canDecideFromQueue && <label className="field queue-vendor-comment">
           <span>Comment</span>
           <textarea value={comment} rows={2} maxLength={500} disabled={actionBusy}
@@ -88,7 +101,9 @@ export default function AdminOnboardingReviewModal({ application, vendorName, on
         {step === 2 && <section><header><h3>3 · KYC documents</h3><p>Review the vendor’s identity, tax and supporting document status.</p></header><div className="admin-onboarding-grid"><Field label="PAN number">{value(application.panNumber)}</Field><Field label="GST status">{value(application.gstStatus).replaceAll('_', ' ')}</Field><Field label="GSTIN">{value(application.gstin)}</Field><Field label="Declaration">{yesNo(application.gstDeclarationAccepted)}</Field></div><div className="admin-onboarding-documents">{[['PAN', 'PAN document'], ['GSTIN', 'GST certificate'], ['LLP_AGREEMENT', 'LLP agreement'], ['LLPIN_CERTIFICATE', 'LLPIN certificate'], ['AUTH_SIGNATORY_ID', 'Authorised signatory ID'], ['AUTHORIZATION_LETTER', 'Authorisation letter'], ['ADDRESS_PROOF', 'Address proof'], ['UDYAM_CERTIFICATE', 'Udyam certificate']].map(([type, label]) => <DocumentStatus key={type} application={application} type={type} label={label} actions={documentActions} />)}</div></section>}
         {step === 3 && <section><header><h3>4 · Licences, permits &amp; insurance</h3><p>Check activity permits and insurance evidence required for the supplier’s categories.</p></header><div className="admin-onboarding-documents"><DocumentStatus application={application} type="TRADE_LICENSE" label="Trade licence / activity permit" actions={documentActions} /><DocumentStatus application={application} type="TOURISM_REGISTRATION" label="Tourism trade registration" actions={documentActions} /><DocumentStatus application={application} type="VEHICLE_PERMIT" label="Tourist vehicle permit" actions={documentActions} /><DocumentStatus application={application} type="PUBLIC_LIABILITY_INSURANCE" label="Public liability insurance" actions={documentActions} /><DocumentStatus application={application} type="BOAT_LICENSE" label="Boat licence / Captain of Ports registration" actions={documentActions} /><DocumentStatus application={application} type="ADVENTURE_WATER_SPORTS_LICENSE" label="Adventure / water sports licence" actions={documentActions} /><DocumentStatus application={application} type="FSSAI_LICENSE" label="FSSAI licence" actions={documentActions} /></div><div className="admin-onboarding-grid"><Field label="Public liability cover">{value(supplemental.insuranceAmount)}</Field><Field label="Insurer &amp; policy">{value(supplemental.insurerPolicy)}</Field></div></section>}
         {step === 4 && <section><header><h3>5 · Bank &amp; tax</h3><p>Bank numbers remain masked. Review ownership and verification evidence before approval.</p></header><div className="admin-onboarding-grid"><Field label="Account holder">{value(application.accountHolderName)}</Field><Field label="Bank">{value(application.bankName)}</Field><Field label="Account">{value(application.bankAccountMasked)}</Field><Field label="IFSC">{value(application.ifscCode)}</Field><Field label="Account type">{value(application.accountType)}</Field><Field label="Bank verification">{value(application.bankVerificationStatus).replaceAll('_', ' ')}</Field><Field label="Ownership declaration">{yesNo(application.bankOwnershipConfirmed)}</Field></div><div className="admin-onboarding-documents"><DocumentStatus application={application} type="BANK_PROOF" label="Cancelled cheque / bank proof" actions={documentActions} /></div></section>}
-        {step === 5 && <section><header><h3>6 · Commercial terms</h3><p>Review the commercial terms offered by the partnerships team before agreement signing.</p></header><div className="admin-onboarding-grid"><Field label="Model">{value(supplemental.commercialModel || 'Not configured')}</Field><Field label="Payout cycle">{value(supplemental.settlementCycle || 'Not configured')}</Field><Field label="Account manager">{value(supplemental.accountManager || 'Not assigned')}</Field><Field label="Prices and availability">Completed in the main product wizard</Field></div></section>}
+        {step === 5 && <section><header><h3>6 · Commercial terms</h3></header>
+          <AdminVendorCommercialTerms tenantId={tenantId} onProposed={onCommercialProposed} />
+        </section>}
         {step === 6 && <section><header><h3>7 · Agreement &amp; e-sign</h3><p>Confirm the accepted agreement, authorized representative and saved signature.</p></header><div className="admin-onboarding-grid"><Field label="Agreement version">{value(application.agreementVersion)}</Field><Field label="Accepted">{application.agreementAcceptedAt ? new Date(application.agreementAcceptedAt).toLocaleString() : 'Not accepted'}</Field><Field label="Authorized business">{value(application.authorizedBusinessName)}</Field><Field label="Authorized representative">{value(application.authorizedRepresentative)}</Field></div><div className="admin-signature-preview admin-onboarding-signature"><b>Saved signature</b>{application.signatureData ? <img src={application.signatureData} alt="Vendor signature" /> : <span className="muted">No signature saved.</span>}</div></section>}
         {step === 7 && <section><header><h3>8 · Review &amp; submit</h3><p>Confirm the application is complete before making an approval decision.</p></header><div className="admin-onboarding-grid"><Field label="Application step">{`${application.currentStep || 1} of 8`}</Field><Field label="Phone verification">{application.phoneVerifiedAt ? `Verified ${new Date(application.phoneVerifiedAt).toLocaleString()}` : 'Not verified'}</Field><Field label="Documents">{application.documents.length} uploaded document(s)</Field><Field label="Review status">{application.status.replaceAll('_', ' ')}</Field></div><div className="admin-onboarding-map-note">Admin approval unlocks the vendor’s Partner Hub catalogue. Product prices, availability and fulfilment remain vendor-entered in the main product wizard.</div></section>}
       </main></div>
@@ -109,7 +124,7 @@ export default function AdminOnboardingReviewModal({ application, vendorName, on
             <button type="button" className="btn" disabled={actionBusy || !canDecideFromQueue || !trimmedComment}
               onClick={() => reviewActions.onDecision('REJECTED', trimmedComment)}>Reject</button>
           </>}
-          <button type="button" className="btn" disabled={actionBusy} onClick={onClose}>Close review</button>
+          {!reviewActions && <button type="button" className="btn" disabled={actionBusy} onClick={onClose}>Close review</button>}
         </div> : <div className="status-actions">
           <button type="button" className="btn" disabled={busy || !canReview} onClick={() => onReview('UNDER_REVIEW')}>Mark under review</button>
           <button type="button" className="btn" disabled={busy || !canReview} onClick={() => onReview('CHANGES_REQUESTED')}>Ask for documents</button>

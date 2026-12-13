@@ -4,7 +4,7 @@ import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
-import { canProposePlatformCoupon, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer, requiresSuperAdminForVendorChange } from '../common/work-queue-approval-roles';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -22,7 +22,7 @@ import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor
 import { assertVendorOnboardingDocumentsApproved, vendorOnboardingReviewStatuses } from './vendor-onboarding-approval';
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
 import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
-import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdminDto, CreatePlatformCouponDto, InviteStaffDto } from './governance.dto';
+import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdminDto, CreatePlatformCouponDto, InviteStaffDto, VendorAccountManagerDto } from './governance.dto';
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
@@ -1603,8 +1603,80 @@ export class AdminService {
       ratePlanTerms,
     };
   }
+  async vendorCommercialReview(actor: AuthUser, tenantId: string) {
+    const profile = await this.prisma.vendorProfile.findFirst({
+      where: { tenantId, tenant: { kind: TenantKind.VENDOR } },
+      select: {
+        defaultSupplierModel: true, defaultSupplierCommissionPercent: true, accountManagerId: true, accountManagerName: true,
+        accountManager: { select: { fullName: true } },
+      },
+    });
+    if (!profile) throw new NotFoundException('Vendor profile not found.');
+    const canPropose = canProposeVendorCommercial(actor);
+    const canAssignManager = canPropose && hasPermission(actor, 'vendor.profile.edit');
+    const [payout, pending, managers] = await Promise.all([
+      this.prisma.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: {
+        cycleMode: true, weeklyDay: true, eligibilityTrigger: true, settlementDelayDays: true,
+        active: true, reviewRequired: true, version: true,
+      } }),
+      this.prisma.vendorCommercialChangeRequest.findFirst({
+        where: { tenantId, status: VendorCommercialChangeStatus.PENDING },
+        select: { proposedSupplierModel: true, proposedCommissionPercent: true },
+      }),
+      canAssignManager ? this.prisma.user.findMany({
+        where: { role: UserRole.ADMIN, staffRole: 'SUPPLY', active: true },
+        select: { id: true, fullName: true, email: true }, orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
+      }) : [],
+    ]);
+    const names = new Map<string, number>();
+    for (const manager of managers) {
+      const name = manager.fullName.toLowerCase();
+      names.set(name, (names.get(name) ?? 0) + 1);
+    }
+    return {
+      supplierModel: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent,
+      managerId: profile.accountManagerId, managerName: profile.accountManager?.fullName || profile.accountManagerName,
+      managers: managers.map(({ id, fullName, email }) => ({
+        id, fullName, ...((names.get(fullName.toLowerCase()) ?? 0) > 1 ? { email } : {}),
+      })), payout, canPropose, canAssignManager, canEditPayout: hasPermission(actor, 'settlement.policy.manage'),
+      pending: pending && {
+        ...pending, reviewer: requiresSuperAdminForVendorChange(profile.defaultSupplierCommissionPercent, pending.proposedCommissionPercent)
+          ? 'SUPER_ADMIN' : 'REVENUE',
+      },
+    };
+  }
+
+  async setVendorAccountManager(actor: AuthUser, tenantId: string, input: VendorAccountManagerDto) {
+    if (!canProposeVendorCommercial(actor) || !hasPermission(actor, 'vendor.profile.edit'))
+      throw new ForbiddenException('Only Supply can assign a vendor account manager.');
+    return this.prisma.$transaction(async tx => {
+      const profile = await tx.vendorProfile.findFirst({
+        where: { tenantId, tenant: { kind: TenantKind.VENDOR } },
+        select: { id: true, accountManagerName: true, accountManagerId: true },
+      });
+      if (!profile) throw new NotFoundException('Vendor profile not found.');
+      const conflict = 'The Supply manager changed. Review the current assignment and try again.';
+      if (profile.accountManagerId !== input.expectedManagerId) throw new ConflictException(conflict);
+      const manager = input.managerId === null ? null : await tx.user.findFirst({
+        where: { id: input.managerId, role: UserRole.ADMIN, staffRole: 'SUPPLY', active: true },
+        select: { fullName: true },
+      });
+      if (input.managerId !== null && !manager) throw new BadRequestException('Select an active Supply manager.');
+      const data = { accountManagerId: input.managerId, accountManagerName: manager?.fullName ?? null };
+      if (profile.accountManagerId !== data.accountManagerId || profile.accountManagerName !== data.accountManagerName) {
+        const saved = await tx.vendorProfile.updateMany({ where: {
+          id: profile.id, accountManagerId: profile.accountManagerId, accountManagerName: profile.accountManagerName,
+        }, data });
+        if (saved.count !== 1) throw new ConflictException(conflict);
+        await this.audit.write(tx, { actor, tenantId, action: 'VENDOR_ACCOUNT_MANAGER_UPDATED', entityType: 'VendorProfile',
+          entityId: profile.id, beforeState: profile, afterState: data });
+      }
+      return data;
+    });
+  }
+
   async requestVendorCommercialChange(actor: AuthUser, tenantId: string, input: { supplierModel: string; commissionPercent?: number; reason: string }) {
-    if (actor.role !== UserRole.SUPER_ADMIN && (actor.role !== UserRole.ADMIN || actor.staffRole && actor.staffRole !== 'SUPPLY'))
+    if (!canProposeVendorCommercial(actor))
       throw new ForbiddenException('Only Supply can propose a vendor commercial change.');
     const model = input.supplierModel as SupplierCommercialModel;
     const commissionPercent = model === SupplierCommercialModel.COMMISSIONABLE ? Number(input.commissionPercent) : null;

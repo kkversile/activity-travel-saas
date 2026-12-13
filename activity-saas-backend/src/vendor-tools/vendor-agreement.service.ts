@@ -22,7 +22,10 @@ export class VendorAgreementService {
     const product = { tenantId, status: 'LIVE' as const, deletedAt: null };
     const channel = { active: true };
     const [profile, payout, change, directMappings, planMappings, versions, latest] = await Promise.all([
-      this.db.vendorProfile.findUnique({ where: { tenantId }, select: { defaultSupplierModel: true, defaultSupplierCommissionPercent: true, termsAcceptedAt: true, accountManagerName: true } }),
+      this.db.vendorProfile.findUnique({ where: { tenantId }, select: {
+        defaultSupplierModel: true, defaultSupplierCommissionPercent: true, termsAcceptedAt: true, accountManagerName: true,
+        accountManager: { select: { fullName: true } },
+      } }),
       this.db.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: { cycleMode: true, weeklyDay: true, active: true, settlementDelayDays: true } }),
       this.db.vendorCommercialChangeRequest.findFirst({ where: { tenantId, status: 'APPROVED' }, orderBy: { reviewedAt: 'desc' }, select: { reviewedAt: true } }),
       this.db.productChannelMapping.findMany({ where: { product, status: 'ACTIVE', channel }, select: { productId: true, channel: { select: { code: true, name: true, type: true } } } }),
@@ -69,7 +72,7 @@ export class VendorAgreementService {
     }) : [];
     return {
       model: profile.defaultSupplierModel, commissionPercent: profile.defaultSupplierCommissionPercent,
-      effectiveFrom: change?.reviewedAt ?? profile.termsAcceptedAt, manager: profile.accountManagerName,
+      effectiveFrom: change?.reviewedAt ?? profile.termsAcceptedAt, manager: profile.accountManager?.fullName || profile.accountManagerName,
       payout: payout?.active ? payout : null, channels: channels.map(({ key, name, products }) => ({ key, name, active: products.size > 0, products: products.size })),
       boosts, canRequest: user.organizationRole === 'OWNER',
       request: latest && { reason: latest.reason, createdAt: latest.createdAt, reviewedAt: item?.decidedAt ?? null },
@@ -87,8 +90,13 @@ export class VendorAgreementService {
         const work = await tx.adminWorkItem.findUnique({ where: { type_referenceId: { type: workType, referenceId: existing.id } } });
         if (work && !work.decidedAt) return { pending: true };
       }
-      const profile = await tx.vendorProfile.findUnique({ where: { tenantId }, select: { accountManagerName: true } });
-      const managers = profile?.accountManagerName ? await tx.user.findMany({ where: { fullName: { equals: profile.accountManagerName, mode: 'insensitive' }, role: 'ADMIN', staffRole: 'SUPPLY', active: true }, take: 2, select: { id: true } }) : [];
+      const profile = await tx.vendorProfile.findUnique({ where: { tenantId }, select: { accountManagerId: true, accountManagerName: true } });
+      const managers = profile?.accountManagerId || profile?.accountManagerName ? await tx.user.findMany({
+        where: {
+          ...(profile.accountManagerId ? { id: profile.accountManagerId } : { fullName: { equals: profile.accountManagerName!, mode: 'insensitive' } }),
+          role: 'ADMIN', staffRole: 'SUPPLY', active: true,
+        }, take: 2, select: { id: true },
+      }) : [];
       const event = await this.audit.write(tx, { tenantId, actor: user, action: requestAction, entityType: 'VendorAgreement', entityId: tenantId, reason: note });
       await tx.adminWorkItem.create({ data: { type: workType, referenceId: event.id, assigneeId: managers.length === 1 ? managers[0].id : null } });
       return { pending: true };

@@ -166,13 +166,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     setDocumentActionError('');
     setVendorReview({ row, vendorName: row.ownerName || row.title, application: null, loading: true, error: '' });
     try {
-      const [vendor, result] = await Promise.all([
-        api.request<any>(`/admin/vendors/${row.ownerId}`),
-        api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>(`/admin/vendors/${row.ownerId}/onboarding`),
-      ]);
+      const result = await api.request<{ name: string; vendorProfile?: { legalBusinessName?: string }; vendorOnboarding: VendorOnboardingApplication | null }>(
+        `/admin/vendors/${row.ownerId}/onboarding`);
       setVendorReview(current => current?.row.id === row.id ? {
         row,
-        vendorName: vendor.vendorProfile?.legalBusinessName || vendor.name || row.ownerName || row.title,
+        vendorName: result.vendorProfile?.legalBusinessName || result.name || row.ownerName || row.title,
         application: result.vendorOnboarding || null,
         loading: false,
         error: '',
@@ -338,6 +336,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   </>;
 
   const vendorApplication = vendorReview?.application;
+  const vendorTenantId = vendorReview?.row.ownerId;
   return <div className="admin-products-page admin-work-queue">
     {error && <div role="alert" className="alert error">{error}</div>}
     {queueNotice && <p role="status" className="alert success">{queueNotice}</p>}
@@ -406,8 +405,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       </div>)}
     </div></details>}
     {!hideLegacyTerms && <details className="advanced-details"><summary>Dated terms already in use</summary><AdminSpecialTerms /></details>}
-    {vendorReview && (vendorApplication
-      ? <AdminOnboardingReviewModal key={vendorReview.row.id} application={vendorApplication} vendorName={vendorReview.vendorName}
+    {vendorReview && (vendorApplication && vendorTenantId
+      ? <AdminOnboardingReviewModal key={vendorReview.row.id} application={vendorApplication} tenantId={vendorTenantId}
+        vendorName={vendorReview.vendorName} reviewCode={vendorReview.row.publicCode} onCommercialProposed={() => void load()}
         onClose={() => setVendorReview(null)} onReview={() => undefined} onReopen={() => undefined} readOnly
         reviewActions={{
           onDecision: (status, reason) => void decideVendorApplication(vendorReview.row, vendorApplication, status, reason),
