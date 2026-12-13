@@ -1,7 +1,7 @@
 import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from '../catalogue/product-listing-content';
 import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
-import { publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
+import { liveFeedProduct, publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -1063,7 +1063,7 @@ export class AdminService {
 
   async catalogueUsage() {
     const products = await this.prisma.product.findMany({
-      where: { status: ProductStatus.LIVE, deletedAt: null, tenant: { kind: TenantKind.VENDOR } },
+      where: liveFeedProduct,
       select: { tenantId: true, currentRevision: { select: { category: true, countryName: true, stateName: true, cityName: true } } },
     });
     const categories = new Map<string, number>();

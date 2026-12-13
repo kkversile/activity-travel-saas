@@ -507,6 +507,10 @@ describe('Admin catalogue usage', () => {
       categories: { ADVENTURE: 3 },
       destinations: [{ country: 'India', state: 'Kerala', city: 'Munnar', products: 3, vendors: 2 }],
     });
-    expect(findMany.mock.calls[0][0].where).toEqual({ status: ProductStatus.LIVE, deletedAt: null, tenant: { kind: 'VENDOR' } });
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      status: ProductStatus.LIVE, isTestData: false, deletedAt: null,
+      currentRevision: { status: 'PUBLISHED' }, outlet: { status: 'ACTIVE' },
+      tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: 'VERIFIED' } },
+    });
   });
 });

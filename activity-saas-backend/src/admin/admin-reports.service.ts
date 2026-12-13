@@ -5,6 +5,8 @@ import { AuthUser } from '../common/auth.types';
 import { productionBookingSql } from '../common/booking-reporting';
 import { Permission, hasPermission } from '../common/permissions';
 import { PrismaService } from '../prisma/prisma.service';
+import { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { readSupplyCoverage } from './admin-supply-coverage-report';
 
 type Period = (column: Prisma.Sql) => Prisma.Sql;
 type Report = {
@@ -13,8 +15,7 @@ type Report = {
   description: string;
   permissions: Permission[];
   columns: string[];
-  query: (period: Period) => Prisma.Sql;
-};
+} & ({ query: (period: Period) => Prisma.Sql } | { id: 'supply'; query?: undefined });
 
 const sql = Prisma.sql;
 const bookingDate = sql`b."createdAt"`;
@@ -126,15 +127,12 @@ const reports: Report[] = [
     columns: ['Product code','Revision','Submitted (UTC)','Reviewed (UTC)','Review hours','Decision status','Return reason'],
     query: period => sql`SELECT p."productCode",r."versionNumber",r."submittedAt",r."reviewedAt",round(extract(epoch from (r."reviewedAt"-r."submittedAt"))/3600,2) hours,r.status::text,r."rejectionReason"
       FROM "ProductRevision" r JOIN "Product" p ON p.id=r."productId" WHERE NOT p."isTestData" AND ${period(sql`r."reviewedAt"`)} ORDER BY r."reviewedAt",r.id` },
-  { id: 'supply', name: 'Supply coverage', description: 'Current live products and vendors per city and category', permissions: ['product.view'],
-    columns: ['Country','State','City','Category','Live products','Distinct vendors'],
-    query: () => sql`SELECT r."countryName",r."stateName",r."cityName",r.category,count(*)::int products,count(distinct p."tenantId")::int vendors
-      FROM "Product" p JOIN "ProductRevision" r ON r.id=p."currentRevisionId" JOIN "Tenant" t ON t.id=p."tenantId"
-      WHERE NOT p."isTestData" AND p.status='LIVE' AND p."deletedAt" IS NULL AND t.kind='VENDOR' GROUP BY 1,2,3,4 ORDER BY 1,2,3,4` },
+  { id: 'supply', name: 'Supply coverage', description: 'Current live products, vendors and supply gaps by city and category', permissions: ['product.view'],
+    columns: ['Country','State','City','Category','Live products','Distinct vendors','Coverage'] },
 ];
 
-function isoDay(value: string): Date {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) throw new BadRequestException('Select valid start and end dates.');
+function isoDay(value?: string): Date {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new BadRequestException('Select valid start and end dates.');
   const day = new Date(value + 'T00:00:00Z');
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) throw new BadRequestException('Invalid calendar date.');
   return day;
@@ -142,17 +140,18 @@ function isoDay(value: string): Date {
 
 @Injectable()
 export class AdminReportsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly destinations: ProductDestinationsService) {}
 
   list(user: AuthUser) {
     return reports.filter(report => report.permissions.every(permission => hasPermission(user, permission)))
       .map(({ id, name, description }) => ({ id, name, description }));
   }
 
-  async download(user: AuthUser, id: string, from: string, to: string) {
+  async download(user: AuthUser, id: string, from?: string, to?: string) {
     const report = reports.find(item => item.id === id);
     if (!report) throw new NotFoundException('Unknown report.');
     if (!report.permissions.every(permission => hasPermission(user, permission))) throw new ForbiddenException('This report requires additional permissions.');
+    if (!report.query) return { columns: report.columns, ...await readSupplyCoverage(this.prisma, this.destinations) };
     const start = isoDay(from);
     const end = isoDay(to);
     end.setUTCDate(end.getUTCDate() + 1);
