@@ -1,3 +1,4 @@
+import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from '../catalogue/product-listing-content';
 import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
@@ -1370,7 +1371,7 @@ export class AdminService {
     if (query.status === 'CHANGES_PENDING') where.AND.push({ status: ProductStatus.LIVE, revisions: { some: { status: ProductRevisionStatus.UNDER_REVIEW } } });
     if (query.status === 'DRAFT') where.AND.push({ OR: [{ status: 'DRAFT' }, { revisions: { some: { status: ProductRevisionStatus.DRAFT } } }] });
     if (!query.status) where.AND.push({ OR: [{ status: { in: [ProductStatus.DRAFT, ProductStatus.LIVE, ProductStatus.SUSPENDED, ProductStatus.ARCHIVED] } }, { revisions: { some: { status: { in: [ProductRevisionStatus.DRAFT, ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED] } } } }] });
-    const revisionSelect = { id: true, versionNumber: true, status: true, productName: true, type: true, category: true, subCategory: true, cityName: true, stateName: true, countryName: true, channels: true, description: true, highlights: true, included: true, meetingPoint: true, sourcePayload: true };
+    const revisionSelect = { ...listingRevisionSelect, channels: true, sourcePayload: true };
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.product.count({ where }),
       this.prisma.product.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit, select: {
@@ -1378,7 +1379,7 @@ export class AdminService {
         _count: { select: { bookings: { where: { createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
         tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } } } },
         currentRevision: { select: revisionSelect },
-        revisions: { where: { status: { in: [ProductRevisionStatus.DRAFT, ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED] } }, orderBy: { versionNumber: 'desc' }, take: 1, select: revisionSelect },
+        revisions: { ...listingCandidates, select: revisionSelect },
         variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, select: { id: true, ratePlans: { where: { status: 'ACTIVE' }, select: { id: true, basePrice: true, currency: true, commercialVersions: { where: { status: 'ACTIVE' }, orderBy: { versionNumber: 'desc' }, take: 1, select: { supplierBaseAmount: true, supplierCommissionPercent: true, travellerPrices: { select: { amount: true } } } } } } } },
       } }),
     ]);
@@ -1399,10 +1400,10 @@ export class AdminService {
       }),
     ]) : [[], []];
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((product: any) => product.id));
-    const items = await Promise.all(rows.map(async (product: any) => {
+    const items = await Promise.all(rows.map(async (product) => {
       const latest = product.revisions[0];
       const workingRevision = latest && (!product.currentRevision || latest.versionNumber >= product.currentRevision.versionNumber) ? latest : product.currentRevision;
-      const revision: any = product.currentRevision || workingRevision;
+      const { display: revision } = listingRevisions(product);
       const plans = product.variants.flatMap((variant: any) => variant.ratePlans);
       const prices = plans.map((plan: any) => Number(plan.commercialVersions?.[0]?.travellerPrices?.[0]?.amount ?? plan.basePrice)).filter((value: number) => Number.isFinite(value) && value > 0);
       const sellPrice = prices.length ? Math.min(...prices) : null;
@@ -1411,8 +1412,7 @@ export class AdminService {
       const netMargin = sellPrice && supplierCost != null ? Math.max(0, ((sellPrice - supplierCost) / sellPrice) * 100) : null;
       const sourceAdmin = (revision?.sourcePayload as any)?.admin || {};
       const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
-      const contentFields = [revision?.productName, revision?.description, revision?.cityName, revision?.stateName, revision?.countryName, revision?.meetingPoint, ...(revision?.highlights || []), ...(revision?.included || [])];
-      const contentScore = Math.round((contentFields.filter((value: unknown) => String(value || '').trim()).length / Math.max(contentFields.length, 1)) * 100);
+      const contentScore = productContentScore(revision).score;
       const visible = !product.isTestData && product.status === 'LIVE' && product.currentRevision?.status === 'PUBLISHED' && product.outlet?.status === 'ACTIVE' && product.tenant.vendorProfile?.verificationStatus === 'VERIFIED';
       const feeds = mappings.filter(mapping => mapping.productId === product.id).map(({ channel, status }) => {
         const failure = failures.find(item => item.channelId === channel.id && [product.id, product.currentRevision?.id].includes(item.resourceId));

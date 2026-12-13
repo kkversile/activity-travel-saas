@@ -19,6 +19,79 @@ function make() {
   return { service: catalogue, prisma, tx, storage, audit, outbox, catalogueEmail };
 }
 
+describe('Catalogue revision privacy', () => {
+  const staffSettings = {
+    channels: ['WEBSITE_APP'], internalNote: 'Private instructions', rankingBoost: 'PLUS_ONE',
+    marginOverride: 'CUSTOM_RULE', approvalMode: 'SEND_TO_QC',
+  };
+  const notice = { editedByAdmin: true, lastEditedAt: '2026-06-01T00:00:00Z', lastEditedByName: 'Ops' };
+  const revision = {
+    ...baseRevision, channels: staffSettings.channels, highlightedPriority: 1, rank: 2,
+    sourcePayload: {
+      meetingPinConfirmed: true, admin: staffSettings,
+      adminEdit: { ...notice, lastEditedById: 'operator', changedFields: ['admin.internalNote'] },
+    },
+    media: [{ id: 'photo', rank: 1 }],
+  };
+
+  function expectVendorRevision(value: any) {
+    expect(value.sourcePayload).toEqual({ meetingPinConfirmed: true, adminEdit: notice });
+    expect(value).not.toHaveProperty('channels');
+    expect(value).not.toHaveProperty('highlightedPriority');
+    expect(value).not.toHaveProperty('rank');
+    expect(value.media).toEqual(revision.media);
+  }
+
+  it('filters both current and historical revisions in the catalogue and details, preserving staff reads', async () => {
+    const { prisma, service } = make();
+    const product = {
+      id: 'p1', tenantId: 't1', currentRevision: { ...revision, id: 'live', status: 'PUBLISHED' },
+      revisions: [revision, { ...revision, id: 'past', status: 'SUPERSEDED' }], variants: [],
+    };
+    prisma.product.findMany = jest.fn().mockResolvedValue([product]);
+    prisma.product.findFirstOrThrow = jest.fn().mockResolvedValue(product);
+    const [listed] = await service.list(vendor, {});
+    const detail = await service.get(vendor, product.id);
+    for (const result of [listed, detail]) {
+      expectVendorRevision(result.currentRevision);
+      expect(result.revisions).toHaveLength(2);
+      result.revisions.forEach(expectVendorRevision);
+    }
+    for (const role of [UserRole.ADMIN, UserRole.SUPER_ADMIN]) {
+      const full = await service.get({ ...admin, role }, product.id);
+      expect(full.currentRevision.sourcePayload.admin).toEqual(staffSettings);
+      expect(full.revisions[0].channels).toEqual(['WEBSITE_APP']);
+    }
+  });
+
+  it('keeps hidden settings in storage when the vendor editor sends empty channels or replacement metadata', async () => {
+    const { service, prisma, tx } = make();
+    prisma.productRevision.findFirst.mockResolvedValue(revision);
+    tx.productRevision.findUnique.mockResolvedValue(revision);
+    tx.productRevision.update.mockImplementation(({ data }: any) => Promise.resolve({ ...revision, ...data }));
+    const saved = await service.updateRevision(vendor, revision.id, {
+      description: 'Edited', channels: [], rank: 10, highlightedPriority: 8,
+      sourcePayload: { meetingPinConfirmed: true, admin: { internalNote: 'Overwrite' }, adminEdit: {} },
+    });
+    expectVendorRevision(saved);
+    expect(tx.productRevision.update.mock.calls[0][0].data).toEqual({
+      description: 'Edited', sourcePayload: revision.sourcePayload,
+    });
+  });
+
+  it('filters responses from opening a working revision, submitting it and withdrawing it', async () => {
+    const { service, tx } = make();
+    tx.productRevision.findFirst.mockResolvedValue(revision);
+    expectVendorRevision(await service.createRevision(vendor, 'p1'));
+    tx.productRevision.updateMany.mockResolvedValue({ count: 1 });
+    const submitted = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW };
+    tx.productRevision.findUniqueOrThrow.mockResolvedValueOnce(submitted).mockResolvedValueOnce(revision);
+    expectVendorRevision(await service.submitRevision(vendor, revision.id));
+    tx.productRevision.findFirst.mockResolvedValue(submitted);
+    expectVendorRevision(await service.withdrawRevision(vendor, revision.id));
+  });
+});
+
 function photoFixture() {
   const buffer = Buffer.alloc(1024 * 1024);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer);
