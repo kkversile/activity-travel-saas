@@ -123,7 +123,7 @@ describe('Admin vendor list', () => {
   it('opens the existing commercial proposal and submits a selected effective date', async () => {
     const date = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Kolkata' })
       .format(new Date(Date.now() + 86_400_000));
-    const [year, month, day] = date.split('-').map(Number);
+    const [year, month] = date.split('-').map(Number);
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path === '/admin/vendors') return [vendorRow] as never;
       if (path === '/admin/vendors/vendor-1/overview') return vendorOverview as never;
@@ -139,9 +139,11 @@ describe('Admin vendor list', () => {
     expect(screen.getByRole('spinbutton', { name: 'Commission / markup' })).toHaveValue(14);
     expect(screen.queryByText('Weekly · Tuesday')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Effective date' }));
-    fireEvent.change(screen.getByLabelText('Effective date month'), { target: { value: String(month - 1) } });
     fireEvent.change(screen.getByLabelText('Effective date year'), { target: { value: String(year) } });
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Effective date calendar' })).getByRole('button', { name: String(day), exact: true }));
+    fireEvent.change(screen.getByLabelText('Effective date month'), { target: { value: String(month - 1) } });
+    const day = screen.getByRole('dialog', { name: 'Effective date calendar' }).querySelector<HTMLButtonElement>(`[data-day="${date}"]`)!;
+    expect(day).toBeEnabled();
+    fireEvent.click(day);
     fireEvent.change(screen.getByRole('spinbutton', { name: 'Commission / markup' }), { target: { value: '12' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Reason for change *' }), { target: { value: 'Updated signed agreement' } });
     fireEvent.click(screen.getByRole('button', { name: 'Submit for review' }));
