@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 import AdminCouponRedemptions from './AdminCouponRedemptions';
 
@@ -22,6 +22,11 @@ type Coupon = {
   minimumOrder: string | null;
   budgetAmount: string | null;
   budgetUsed: string | null;
+  budgetRemaining?: string | null;
+  budgetExhausted?: boolean;
+  overBudget?: boolean;
+  useLimitReached?: boolean;
+  budgetNeedsReconciliation?: boolean;
   firstBookingOnly: boolean;
   startsAt: string | null;
   endsAt: string | null;
@@ -75,7 +80,16 @@ function offerStatus(state: string, start: string | null, end: string | null) {
 function couponStatus(row: Coupon) {
   if (row.status === 'PENDING_APPROVAL') return 'Waiting for approval';
   if (row.status === 'REJECTED') return 'Rejected';
-  return offerStatus(row.status === 'ACTIVE' ? 'Live' : 'Paused', row.startsAt, row.endsAt);
+  const state = offerStatus(row.status === 'ACTIVE' ? 'Live' : 'Paused', row.startsAt, row.endsAt);
+  return row.status === 'ACTIVE' && state !== 'Ended' ? couponLimit(row) || state : state;
+}
+
+function couponLimit(row: Coupon) {
+  if (row.overBudget) return 'Over budget';
+  if (row.budgetExhausted) return 'Budget reached';
+  if (row.useLimitReached) return 'Use limit reached';
+  if (row.budgetNeedsReconciliation) return 'Reconcile spend';
+  return '';
 }
 
 export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true, currentUserId = '' }: {
@@ -127,7 +141,19 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       setBusy(false);
     }
   }
-  async function setCouponStatus(row: Coupon, status: 'ACTIVE' | 'PAUSED') { setBusy(true); setError(''); try { await api.request(`/admin/platform-coupons/${row.id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
+  async function setCouponStatus(row: Coupon, status: 'ACTIVE' | 'PAUSED') {
+    setBusy(true);
+    setError('');
+    try {
+      await api.request(`/admin/platform-coupons/${row.id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      await load();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) await load();
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
   function openPause(row: Promotion) {
     setPauseTarget(row);
     setPauseReason('');
@@ -158,7 +184,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       <div><h2>Promotions</h2><p className="muted">{showVendorPromotions ? 'Coupons Voya funds, and promotions vendors run on their own products.' : 'Coupons funded by Voya.'}</p></div>
       {canProposeCoupon && <button className="btn primary" aria-expanded={couponFormOpen} onClick={() => setCouponFormOpen(!couponFormOpen)}>{couponFormOpen ? 'Close coupon form' : '+ New coupon'}</button>}
     </div>
-    {error && <ErrorBox error={error} />}
+    {error && <div role="alert"><ErrorBox error={error} /></div>}
     {notice && <div className="alert success" role="status">{notice}</div>}
     <Panel title="Voya coupons">
       {canProposeCoupon && couponFormOpen && <>
@@ -201,6 +227,8 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
             const offer = row.discountType === 'PERCENT' ? row.discountValue + '% off' : couponMoney.format(Number(row.discountValue)) + ' off';
             const cap = row.discountCap != null && 'max ' + couponMoney.format(Number(row.discountCap));
             const minimum = row.minimumOrder != null && 'orders from ' + couponMoney.format(Number(row.minimumOrder));
+            const status = couponStatus(row);
+            const limit = couponLimit(row);
             return <tr key={row.id}>
               <td><b className="mono">{row.code}</b><small>{row.name}</small>
                 {row.publicCode && <button className="btn small" aria-label={`Copy ${row.publicCode}`}
@@ -213,19 +241,20 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
                 ? Number(row.verifiedCount) > 0 ? `${formatCouponBudget(row.verifiedSpend)} verified` : 'Spend unavailable'
                 : formatCouponBudget(row.budgetUsed)}
                 {row.budgetAmount == null ? <small>Budget not set</small> : ' / ' + formatCouponBudget(row.budgetAmount)}
+                {row.budgetRemaining != null && <small>{formatCouponBudget(row.budgetRemaining)} remaining</small>}
                 <small>{row.bookings ?? row.redeemedCount}{row.maxRedemptions ? ' / ' + row.maxRedemptions : ''} recorded redemptions</small>
                 {Number(row.redemptionsWithoutAmount) > 0 && <small>{row.redemptionsWithoutAmount} without verified spend</small>}
-                {row.budgetAmount != null && Number(row.verifiedSpend) > Number(row.budgetAmount) && <small className="warn">Over budget</small>}
+                {limit && status !== limit && <small className="warn">{limit}</small>}
               </td>
-              <td><Badge value={couponStatus(row)} /></td>
+              <td>{limit === status ? <span className="badge coupon-limit-status">{status}</span> : <Badge value={status} />}</td>
               <td className="status-actions">
                 {['ACTIVE', 'PAUSED'].includes(row.status) && <button className="btn small" type="button"
                   aria-label={`Redemptions for ${row.code}`} onClick={() => setCouponLedger({ id: row.id, recordId: null })}>
                   Redemptions{Boolean(row.pendingRedemptions) && ` (${row.pendingRedemptions} to review)`}
                 </button>}
                 {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/approvals?type=PLATFORM_COUPON'}>Open Work Queue</a>}
-                {canManageCoupon && couponStatus(row) !== 'Ended' && row.status === 'ACTIVE' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'PAUSED')}>Pause</button>}
-                {canManageCoupon && couponStatus(row) !== 'Ended' && row.status === 'PAUSED' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'ACTIVE')}>Resume</button>}
+                {canManageCoupon && status !== 'Ended' && row.status === 'ACTIVE' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'PAUSED')}>Pause</button>}
+                {canManageCoupon && status !== 'Ended' && row.status === 'PAUSED' && <button className="btn small" disabled={busy || Boolean(limit)} onClick={() => void setCouponStatus(row, 'ACTIVE')}>Resume</button>}
               </td>
             </tr>;
           })}</tbody>

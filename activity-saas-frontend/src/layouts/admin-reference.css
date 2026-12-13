@@ -274,6 +274,7 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .booking-list-panel th { text-transform: none; letter-spacing: normal; background: #fff; }
 .admin-shell .booking-view-tabs button { background: transparent; box-shadow: none; }
 .admin-coupon-table .admin-coupon-budget { font-variant-numeric: tabular-nums; }
+.admin-coupon-table .coupon-limit-status { background: var(--warn-soft); color: var(--warn); }
 .admin-coupon-table td small { display: block; }
 .agent-credit-overdue { color: var(--voya-danger, #b42318); font-weight: 650; }
 .agent-credit-overdue, .queue-review-details dd small, .agent-detail dd small { display: block; }

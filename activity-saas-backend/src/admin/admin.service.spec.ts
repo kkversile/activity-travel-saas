@@ -276,6 +276,30 @@ describe('AdminService governance', () => {
       bookings: 4, budgetUsed: null, verifiedSpend: '300.70', verifiedCount: 2, redemptionsWithoutAmount: 2 }]);
   });
 
+  it.each([
+    { limits: { budgetAmount: '300.70' }, message: 'reached its budget' },
+    { limits: { maxRedemptions: 1 }, message: 'reached its redemption limit' },
+    { limits: { budgetAmount: '500', redeemedCount: 1 }, message: 'Reconcile historical coupon spend' },
+    { limits: { endsAt: new Date('2020-01-01') }, message: 'validity period has ended' },
+  ])('rejects coupon resumption when $message', async ({ limits, message }) => {
+    const coupon = { id: 'coupon-1', status: 'PAUSED', redeemedCount: 0, ...limits };
+    const updateMany = jest.fn();
+    const tx = {
+      $queryRaw: jest.fn(),
+      platformCoupon: { findFirst: jest.fn().mockResolvedValue(coupon), updateMany },
+      platformCouponRedemption: { groupBy: jest.fn().mockResolvedValue([
+        { couponId: coupon.id, status: 'APPROVED', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '300.70' } },
+        { couponId: coupon.id, status: 'PENDING', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '100.00' } },
+      ]) },
+    };
+    const audit = { write: jest.fn() };
+    const service = new AdminService({ $transaction: (run: any) => run(tx) } as any, audit as any, {} as any);
+    await expect(service.setPlatformCouponStatus(actor, coupon.id, 'ACTIVE')).rejects.toThrow(message);
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+  });
+
+
   it('atomically records a promotion pause and vendor notice, including retries', async () => {
     const reason = 'Review rates for price parity.';
     const product = { tenantId: 'vendor-1', deletedAt: null, isTestData: false };
