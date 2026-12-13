@@ -945,7 +945,7 @@ export class AdminController {
     @Param("tenantId") tenantId: string,
     @Body() dto: VendorVerificationDto,
   ) {
-    return this.service.verification(user, tenantId, dto.status, dto.reason);
+    return this.service.verification(user, tenantId, dto.status, dto.reason, dto.expectedStatus);
   }
   @Patch("vendors/:tenantId/documents/versions/:versionId")
   @ApiBody({

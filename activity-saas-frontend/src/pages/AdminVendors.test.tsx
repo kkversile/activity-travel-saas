@@ -71,6 +71,34 @@ describe('Admin vendor list', () => {
     expect(request).not.toHaveBeenCalledWith('/admin/vendors/vendor-1');
   });
 
+  it('records a suspension from the summary and displays its saved reason', async () => {
+    let suspended = false;
+    const reason = 'Current insurance document needs review.';
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      const row = suspended ? { ...vendorRow, vendorProfile: { ...vendorRow.vendorProfile, verificationStatus: 'SUSPENDED' } } : vendorRow;
+      if (path === '/admin/vendors') return [row] as never;
+      if (path.endsWith('/overview')) return { ...vendorOverview, ...row, suspensionReason: suspended ? reason : null } as never;
+      if (path.endsWith('/verification')) {
+        suspended = true;
+        return {} as never;
+      }
+      throw new Error('Unexpected request to ' + path);
+    });
+    render(<AdminVendors />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Suspend vendor' }));
+    const prompt = within(await screen.findByRole('dialog', { name: 'Suspend vendor' }));
+    expect(prompt.getByRole('button', { name: 'Save reason' })).toBeDisabled();
+    fireEvent.change(prompt.getByRole('textbox', { name: 'Reason *' }), { target: { value: reason } });
+    fireEvent.click(prompt.getByRole('button', { name: 'Save reason' }));
+    expect(await screen.findByRole('button', { name: 'Reactivate vendor' })).toBeInTheDocument();
+    const drawer = within(screen.getByRole('dialog', { name: 'Coastal Adventures' }));
+    expect(drawer.getByText(reason)).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/vendors/vendor-1/verification', {
+      method: 'PATCH', body: JSON.stringify({ status: 'SUSPENDED', expectedStatus: 'VERIFIED', reason }),
+    });
+  });
+
   it('opens the existing commercial proposal with the approved values from the summary', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path === '/admin/vendors') return [vendorRow] as never;
