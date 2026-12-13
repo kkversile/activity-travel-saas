@@ -5,6 +5,14 @@ import { STAFF_ROLES } from './staff-roles';
 const user = (role: UserRole, organizationRole: OrganizationRole | null = null) => ({ role, organizationRole });
 
 describe('Phase 1 permission matrix', () => {
+  it('limits the vendor notes workspace to Admin, Supply and Operations staff', () => {
+    expect(hasPermission(user(UserRole.ADMIN), 'vendor.note.admin')).toBe(true);
+    expect(hasPermission(user(UserRole.SUPER_ADMIN), 'vendor.note.admin')).toBe(true);
+    for (const staffRole of STAFF_ROLES) {
+      expect(hasPermission({ ...user(UserRole.ADMIN), staffRole }, 'vendor.note.admin')).toBe(['SUPPLY', 'OPERATIONS'].includes(staffRole));
+    }
+    expect(hasPermission(user(UserRole.VENDOR, OrganizationRole.OWNER), 'vendor.note.admin')).toBe(false);
+  });
   it('allows owner catalogue and operations work but keeps governance platform-only', () => {
     expect(hasPermission(user(UserRole.VENDOR, OrganizationRole.OWNER), 'product.edit')).toBe(true);
     expect(hasPermission(user(UserRole.VENDOR, OrganizationRole.OWNER), 'booking.confirm')).toBe(true);

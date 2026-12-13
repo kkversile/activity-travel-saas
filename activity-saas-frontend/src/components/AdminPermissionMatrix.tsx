@@ -2,6 +2,7 @@ const roles = ['Super Admin', 'Supply', 'QC', 'Ops & Support', 'Finance', 'Reven
 
 const permissionRows = [
   ['Approve vendors & KYC', '✓', '✓', '—', '—', '—', 'View', '—'],
+  ['Add vendor staff notes', '✓', '✓', '—', '✓', '—', '—', '—'],
   ['Approve products & edits', '✓', 'View', '✓', '—', '—', '—', '—'],
   ['Edit any product', '✓', '✓', '✓', '—', '—', '—', '—'],
   ['Set vendor commercial terms', '✓', 'Propose', '—', '—', 'View', 'Approve', '—'],

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef } from 'react';
 import PartnerSupportButton from '../components/PartnerSupportButton';
+import AdminVendorNotes from '../components/AdminVendorNotes';
 import { Badge } from '../components/Ui';
 import { money } from './admin-agent-data';
 
@@ -135,8 +136,9 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   </>;
 }
 
-export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewBookings, canImpersonate }: {
+export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewBookings, canImpersonate, canManageNotes }: {
   vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
+  canManageNotes?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -180,6 +182,7 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, canViewB
       {onViewProducts && <button type="button" className="btn small" onClick={() => onViewProducts(vendor.id)}>Open products</button>}
       {canViewBookings && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ vendorId: vendor.id, view: 'all' })}>Open bookings</a>}
     </div>}
+    {canManageNotes && <AdminVendorNotes key={vendor.id} vendorId={vendor.id} />}
   </dialog>;
 }
 

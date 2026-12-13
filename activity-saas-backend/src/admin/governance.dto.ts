@@ -20,6 +20,10 @@ export class CategoryMappingDto {
 }
 
 export class VendorVerificationDto { @IsEnum(VendorVerificationStatus) status!: VendorVerificationStatus; @IsOptional() @IsString() @MinLength(5) reason?: string; }
+export class VendorNoteDto {
+  @IsString() @MaxLength(2000) note!: string;
+  @IsUUID() requestId!: string;
+}
 export class DocumentReviewDto { @IsEnum(DocumentReviewStatus) status!: DocumentReviewStatus; @IsOptional() @IsString() @MinLength(5) reason?: string; }
 export class CreateRegistrationOfferTypeDto { @IsString() @MinLength(2) @MaxLength(80) label!: string; @IsOptional() @IsBoolean() status?: boolean; @IsOptional() @IsInt() @Min(0) sortOrder?: number; }
 export class UpdateRegistrationOfferTypeDto { @IsOptional() @IsString() @MinLength(2) @MaxLength(80) label?: string; @IsOptional() @IsBoolean() status?: boolean; @IsOptional() @IsInt() @Min(0) sortOrder?: number; }
