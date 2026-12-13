@@ -589,7 +589,7 @@ export class AdminController {
     return this.matching.selectionRules(scope || "GLOBAL");
   }
   @Patch("experience-matching/selection-rules")
-  @Permissions("product.publish")
+  @Permissions("selection.rules.propose")
   updateMatchingSelectionRules(
     @CurrentUser() user: AuthUser,
     @Body() dto: UpdateExperienceSelectionRulesDto,
@@ -597,7 +597,7 @@ export class AdminController {
     return this.matching.updateSelectionRules(user, dto);
   }
   @Put("selection-rules/:scope")
-  @Permissions("product.publish")
+  @Permissions("selection.rules.propose")
   updateDocumentedSelectionRules(@CurrentUser() user: AuthUser, @Param("scope") scope: string, @Body() dto: UpdateExperienceSelectionRulesDto) {
     return this.matching.updateSelectionRules(user, { ...dto, scope });
   }

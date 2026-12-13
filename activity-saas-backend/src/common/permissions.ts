@@ -3,7 +3,7 @@ import { AuthUser } from './auth.types';
 
 export const PERMISSIONS = [
   'vendor.profile.view', 'vendor.profile.edit', 'vendor.outlet.view', 'vendor.outlet.manage', 'vendor.bank.manage', 'vendor.team.manage', 'vendor.bank.verify', 'document.view', 'document.upload', 'document.review',
-  'workQueue.view', 'product.view', 'product.edit', 'product.submit', 'product.publish', 'rateplan.view', 'rateplan.edit',
+  'workQueue.view', 'product.view', 'product.edit', 'product.submit', 'product.publish', 'selection.rules.propose', 'rateplan.view', 'rateplan.edit',
   'inventory.view', 'inventory.edit', 'schedule.view', 'schedule.edit', 'resource.view', 'resource.edit', 'booking.view', 'booking.confirm', 'booking.cancel', 'booking.cancel.agent', 'booking.cancel.vendor', 'booking.cancel.admin', 'booking.create', 'booking.view.own', 'booking.view.vendor', 'booking.confirm.vendor', 'booking.reject.vendor', 'booking.view.admin', 'booking.manual.decide', 'booking.note.admin', 'booking.expiry.run', 'refund.view', 'refund.manage', 'financial.cancellation.resolve', 'financial.event.view', 'payout.view', 'settlement.view', 'settlement.manage', 'settlement.hold', 'settlement.policy.manage', 'reconciliation.view', 'vendor.adjustment.manage', 'payout.release.request', 'payout.release.approve', 'payout.release', 'payout.reconcile', 'finance.config.manage', 'audit.view',
   'commercial.vendor.view', 'commercial.vendor.edit', 'commercial.internal.view', 'commercial.internal.edit', 'commercial.agent-groups.manage', 'commercial.quote.internal', 'marketplace.search', 'marketplace.view', 'eligibility.inspect', 'agent.governance.view', 'agent.governance.edit', 'marketplace.channel.manage', 'fulfilment.view.vendor', 'fulfilment.edit.vendor', 'fulfilment.view.agent', 'fulfilment.view.admin', 'fulfilment.retry.admin', 'manifest.view', 'manifest.checkin', 'voucher.share',
   'supplier.quality.view.own', 'supplier.quality.view.admin', 'supplier.quality.policy.manage', 'supplier.quality.snapshot.manage', 'supplier.quality.issue.manage', 'supplier.tier.manage',
@@ -37,10 +37,10 @@ const agent: Record<OrganizationRole, Permission[]> = {
 
 const staffPermissions: Record<string, Permission[]> = {
   SUPPLY: ['vendor.profile.view', 'vendor.profile.edit', 'document.view', 'document.review', 'product.view', 'product.edit', 'commercial.vendor.view'],
-  QC: ['vendor.profile.view', 'product.view', 'product.edit', 'product.publish', 'rateplan.view', 'schedule.view', 'inventory.view'],
+  QC: ['vendor.profile.view', 'product.view', 'product.edit', 'product.publish', 'selection.rules.propose', 'rateplan.view', 'schedule.view', 'inventory.view'],
   OPERATIONS: ['booking.view.admin', 'booking.cancel.admin', 'booking.manual.decide', 'booking.note.admin', 'refund.view', 'fulfilment.view.admin', 'product.view'],
   FINANCE: ['refund.view', 'refund.manage', 'payout.view', 'payout.release.approve', 'settlement.view', 'settlement.manage', 'settlement.hold', 'agent.governance.view', 'reconciliation.view', 'audit.view'],
-  REVENUE: ['commercial.internal.view', 'commercial.internal.edit', 'commercial.quote.internal', 'commercial.vendor.view', 'agent.governance.view', 'distribution.view', 'product.view'],
+  REVENUE: ['commercial.internal.view', 'commercial.internal.edit', 'commercial.quote.internal', 'commercial.vendor.view', 'agent.governance.view', 'distribution.view', 'product.view', 'selection.rules.propose'],
   AGENT_MANAGER: ['agent.governance.view', 'agent.governance.edit', 'booking.view.admin'],
 };
 export function permissionsFor(user: Pick<AuthUser, 'role' | 'organizationRole' | 'staffRole'>): Set<Permission> {

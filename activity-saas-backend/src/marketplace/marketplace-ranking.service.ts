@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
+import { defaultCommissionRankWeightPercent } from '../experience-matching/commission-rank-weight';
 
 @Injectable()
 export class MarketplaceRankingService {
-  score(item: any, dto: { destination?: string; query?: string }) {
+  score(item: any, dto: { destination?: string; query?: string }, commissionRankWeightPercent = defaultCommissionRankWeightPercent()) {
     const destination = (dto.destination ?? '').trim().toLowerCase();
     const query = (dto.query ?? '').trim().toLowerCase();
     const product = item.product;
@@ -15,9 +16,8 @@ export class MarketplaceRankingService {
     if (item.offer.bookingMode === 'INSTANT') { score += 5; matchReasons.push('Instant confirmation'); }
     const adminBoost = item._adminRankingBoost === 'PLUS_TWO' ? 2 : item._adminRankingBoost === 'PLUS_ONE' ? 1 : 0;
     score += adminBoost;
-    const weight = Number(process.env.VENDOR_COMMISSION_RANK_WEIGHT ?? '0.25');
     const boost = Number(item._commissionBoostPoints || 0);
-    if (Number.isFinite(weight) && boost > 0 && boost <= 40) score += boost * Math.max(0, Math.min(weight, 1));
+    if (boost > 0 && boost <= 40) score += boost * commissionRankWeightPercent / 100;
     return { score, matchReasons };
   }
 

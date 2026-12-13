@@ -140,6 +140,8 @@ html[data-default-midnight] .admin-shell {
   font-variant-numeric: tabular-nums;
 }
 .admin-shell .commission-boosts .badge { white-space: nowrap; }
+.admin-shell .commission-ranking-footer { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 10px 16px; color: var(--voya-muted); }
+.admin-shell .selection-commission-weight { border-top: 1px solid var(--voya-border); margin-top: 12px; padding: 12px 0; }
 .admin-shell .admin-pricing-rules { display: grid; gap: 10px; margin: 18px 0; }
 .admin-shell .admin-pricing-rules h3 { margin: 0 0 10px; }
 .admin-shell .pricing-rule-card { padding: 13px 15px; margin-bottom: 9px; background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 10px; }

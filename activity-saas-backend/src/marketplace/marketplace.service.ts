@@ -160,7 +160,14 @@ export class MarketplaceService {
       if (s.priceMax != null && (!Number.isFinite(amount) || amount > s.priceMax)) return false;
       return true;
     });
-    for (const item of filtered) { item._ranking = this.ranking.score(item, s); item.matchReasons = item._ranking.matchReasons; offers.push(item); }
+    const globalRanking = filtered.length ? await this.prisma.experienceSelectionRuleSet?.findUnique?.({
+      where: { scope: 'GLOBAL', status: 'LIVE' }, select: { commissionRankWeightPercent: true },
+    }) : null;
+    for (const item of filtered) {
+      item._ranking = this.ranking.score(item, s, globalRanking?.commissionRankWeightPercent ?? undefined);
+      item.matchReasons = item._ranking.matchReasons;
+      offers.push(item);
+    }
     const requestedCurrency = String(s.currency ?? '').toUpperCase(); const requestedValues = priceValues.get(requestedCurrency) ?? [];
     const priceCeilingMiss = s.priceMax != null && eligibleBeforePrice.length > 0 && filtered.length === 0 && requestedValues.length > 0 && Math.min(...requestedValues) > s.priceMax;
     return { serviceDate: dto.serviceDate, offers, diagnostics: { candidateRatePlanCount: plans.length, candidateSessionCount: plans.reduce((sum, plan) => sum + plan.scheduleMappings.reduce((inner: number, mapping: any) => inner + mapping.scheduleTemplate.sessions.length, 0), 0), eligibleOfferCountBeforePrice: eligibleBeforePrice.length, resultProductCount: new Set(offers.map((item) => item.product.id)).size, resultOfferCount: offers.length, eligibilityFailureCounts, soldOutSessionIds: [...soldOutSessionIds], priceDiagnostics: { byCurrency: priceSummary, priceCeilingMiss } } };

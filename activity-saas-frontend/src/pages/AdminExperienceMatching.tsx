@@ -37,7 +37,7 @@ type Master = {
 };
 type ProductSearchPage = { items: Product[]; pagination: { page: number; total: number; totalPages: number } };
 type SelectionRules = {
-  id: string;
+  id?: string;
   scope: string;
   objective: "MARGIN" | "LOWEST_PRICE";
   priceWeight: number;
@@ -45,12 +45,15 @@ type SelectionRules = {
   reliabilityWeight: number;
   inventoryWeight: number;
   contractWeight: number;
+  commissionRankWeightPercent?: number | null;
+  commissionRankWeightEffectivePercent?: number;
   autoFailover: boolean;
   absorbPriceGap: "LOWER_OF_50_OR_5_PERCENT" | "100" | "NEVER";
   lockMinutes: 10 | 15 | 30;
   allocation: "WINNER_TAKES_ALL" | "SPLIT_70_30" | "ROUND_ROBIN";
   status: string;
   liveStatus?: string;
+  liveScope?: string | null;
   pendingConfiguration?: Partial<SelectionRules> | null;
   pendingUpdatedById?: string | null;
 };
@@ -135,7 +138,12 @@ function connectionLabel(value?: string | null) {
   return 'Not configured';
 }
 
-export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false }: { canApprove?: boolean; canReadAgents?: boolean }) {
+export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false, rulesOnly = false, currentUserId }: {
+  canApprove?: boolean;
+  canReadAgents?: boolean;
+  rulesOnly?: boolean;
+  currentUserId?: string;
+}) {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [masters, setMasters] = useState<Master[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -148,6 +156,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     null,
   );
   const [ruleDraft, setRuleDraft] = useState<SelectionRules | null>(null);
+  const [commissionRankDraft, setCommissionRankDraft] = useState("");
   const [ruleScope, setRuleScope] = useState<
     "GLOBAL" | "VOYA_WEB" | "VOYA_AGENT" | "VOYA_API"
   >("GLOBAL");
@@ -183,9 +192,19 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   const [notice, setNotice] = useState("");
   const [activeTab, setActiveTab] = useState<
     "map" | "master" | "rules" | "insights"
-  >("map");
+  >(() => rulesOnly || new URLSearchParams(location.search).get("section") === "selection-weights" ? "rules" : "map");
+
+  function showRules(next: SelectionRules) {
+    setSelectionRules(next);
+    setRuleDraft(next);
+    setCommissionRankDraft(String(next.commissionRankWeightEffectivePercent ?? ""));
+  }
 
   const load = async () => {
+    if (rulesOnly) {
+      showRules(await api.request<SelectionRules>(`/admin/experience-matching/selection-rules?scope=${ruleScope}`));
+      return;
+    }
     const [
       nextSuggestions,
       nextMasters,
@@ -214,8 +233,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     setProductsBPagination(nextProducts.pagination || { page: 1, total: nextProducts.items?.length || 0, totalPages: 1 });
     setVendors(nextVendors);
     setAgents(nextAgents);
-    setSelectionRules(nextSelectionRules);
-    setRuleDraft(nextSelectionRules);
+    showRules(nextSelectionRules);
     setInsights(nextInsights);
     setPreviewMasterId((current) => current || nextMasters[0]?.id || "");
     setLinkMasterId((current) => current || nextMasters[0]?.id || "");
@@ -262,6 +280,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     };
   }, [productA, productB]);
   useEffect(() => {
+    if (rulesOnly) return;
     let active = true;
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({ page: String(productPageA), limit: "25" });
@@ -275,9 +294,10 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       }).catch((e) => { if (active) setError((e as Error).message); });
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [searchA, vendorA, productPageA]);
+  }, [searchA, vendorA, productPageA, rulesOnly]);
 
   useEffect(() => {
+    if (rulesOnly) return;
     let active = true;
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({ page: String(productPageB), limit: "25" });
@@ -291,9 +311,10 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       }).catch((e) => { if (active) setError((e as Error).message); });
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [searchB, vendorB, productPageB]);
+  }, [searchB, vendorB, productPageB, rulesOnly]);
 
   useEffect(() => {
+    if (rulesOnly) return;
     let active = true;
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({ page: String(linkPage), limit: "25" });
@@ -308,7 +329,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       }).catch((e) => { if (active) setError((e as Error).message); });
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [linkSearch, linkVendorId, linkPage, linkRefreshKey]);
+  }, [linkSearch, linkVendorId, linkPage, linkRefreshKey, rulesOnly]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -438,8 +459,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
           body: JSON.stringify({ ...patch, scope: ruleScope }),
         },
       );
-      setSelectionRules(updated);
-      setRuleDraft(updated);
+      showRules(updated);
       setNotice(
         updated.status === "PENDING_APPROVAL"
           ? "Selection rules submitted for approval."
@@ -453,13 +473,14 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
         "/admin/experience-matching/selection-rules/approve",
         { method: "POST", body: JSON.stringify({ scope: ruleScope }) },
       );
-      setSelectionRules(updated);
-      setRuleDraft(updated);
+      showRules(updated);
       setNotice("Selection rules approved and are now live.");
     });
   }
   async function changeRuleScope(scope: typeof ruleScope) {
     setRuleScope(scope);
+    setSelectionRules(null);
+    setRuleDraft(null);
     setBusy(true);
     setError("");
     setNotice("");
@@ -467,8 +488,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       const next = await api.request<SelectionRules>(
         `/admin/experience-matching/selection-rules?scope=${scope}`,
       );
-      setSelectionRules(next);
-      setRuleDraft(next);
+      showRules(next);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -492,6 +512,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     (total, item) => total + item.failoversHandled,
     0,
   );
+  const rankWeightChanged = ruleScope === "GLOBAL" &&
+    commissionRankDraft !== String(selectionRules?.commissionRankWeightEffectivePercent ?? "");
+  const rankWeightInvalid = rankWeightChanged && (!/^\d+$/.test(commissionRankDraft) || Number(commissionRankDraft) > 100);
 
   return (
     <div className="experience-matching-page">
@@ -505,6 +528,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
           </p>
         </div>
       </div>
+      {rulesOnly && error && <ErrorBox error={error} />}
+      {rulesOnly && notice && <div className="alert info">{notice}</div>}
+      {!rulesOnly && <>
       <Panel title="How it works">
         <div className="matching-flow">
           <span className="matching-flow-node">
@@ -1086,6 +1112,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
           </Panel>
         </div>
       </div>
+      </>}
       <div className={activeTab === "rules" ? "" : "admin-tab-panel-hidden"}>
         {selectionRules?.pendingConfiguration && (
           <Panel title="Selection-rule change awaiting approval">
@@ -1093,10 +1120,13 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
             <div className="table-wrap"><table><tbody>
               <tr><td>Objective</td><td>{selectionRules.pendingConfiguration.objective === "LOWEST_PRICE" ? "Lowest customer price" : "Our margin"}</td></tr>
               <tr><td>Weights</td><td>Price {selectionRules.pendingConfiguration.priceWeight}% · Rating {selectionRules.pendingConfiguration.ratingWeight}% · Reliability {selectionRules.pendingConfiguration.reliabilityWeight}% · Inventory {selectionRules.pendingConfiguration.inventoryWeight}% · Contract {selectionRules.pendingConfiguration.contractWeight}%</td></tr>
+              {ruleScope === "GLOBAL" && selectionRules.pendingConfiguration.commissionRankWeightPercent != null &&
+                <tr><td>Commission boost ranking</td><td>{selectionRules.pendingConfiguration.commissionRankWeightPercent}%</td></tr>}
               <tr><td>Failover &amp; allocation</td><td>{selectionRules.pendingConfiguration.autoFailover ? "Auto failover" : "No auto failover"} · {selectionRules.pendingConfiguration.allocation?.replaceAll("_", " ")}</td></tr>
               <tr><td>Submitted by</td><td>{selectionRules.pendingUpdatedById || "Admin"}</td></tr>
             </tbody></table></div>
-            {canApprove && <button type="button" className="btn primary" disabled={busy} onClick={() => void approveSelectionRules()}>Approve and publish proposal</button>}
+            {canApprove && selectionRules.pendingUpdatedById !== currentUserId &&
+              <button type="button" className="btn primary" disabled={busy} onClick={() => void approveSelectionRules()}>Approve and publish proposal</button>}
           </Panel>
         )}
         <div className="matching-rule-layout">
@@ -1106,6 +1136,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
               <select
                 aria-label="Selection rule scope"
                 value={ruleScope}
+                disabled={busy}
                 onChange={(event) =>
                   void changeRuleScope(event.target.value as typeof ruleScope)
                 }
@@ -1115,9 +1146,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                 <option value="VOYA_AGENT">Travel agents</option>
                 <option value="VOYA_API">API partners</option>
               </select>
-              . The rule is stored in the database and applied to the selected
-              channel.
             </p>
+            {ruleScope !== "GLOBAL" && selectionRules?.liveScope === "GLOBAL" &&
+              <p className="muted">This channel uses the Global rules until a channel proposal is approved.</p>}
             {ruleDraft && (
               <>
                 <Field label="Optimise price factor for">
@@ -1195,6 +1226,14 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     ruleDraft.contractWeight}
                   %
                 </div>
+                {ruleScope === "GLOBAL" && <div className="selection-commission-weight">
+                  <Field label="Commission boost ranking weight (%)"
+                    error={rankWeightInvalid ? "Enter a whole percentage from 0 to 100." : undefined}>
+                    <input type="number" min="0" max="100" step="1" value={commissionRankDraft}
+                      onChange={event => setCommissionRankDraft(event.target.value)} />
+                  </Field>
+                  <small>Live weight {selectionRules?.commissionRankWeightEffectivePercent ?? "—"}% · Adds to relevance in travel-agent search.</small>
+                </div>}
                 <div className="experience-footer-actions">
                   <span className="muted">
                     Status: {ruleDraft.status.replaceAll("_", " ")}
@@ -1204,6 +1243,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     className="btn primary"
                     disabled={
                       busy ||
+                      rankWeightInvalid ||
                       Boolean(selectionRules?.pendingConfiguration) ||
                       ruleDraft.priceWeight +
                         ruleDraft.ratingWeight +
@@ -1220,6 +1260,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                         reliabilityWeight: ruleDraft.reliabilityWeight,
                         inventoryWeight: ruleDraft.inventoryWeight,
                         contractWeight: ruleDraft.contractWeight,
+                        ...(rankWeightChanged && { commissionRankWeightPercent: Number(commissionRankDraft) }),
                         autoFailover: ruleDraft.autoFailover,
                         absorbPriceGap: ruleDraft.absorbPriceGap,
                         lockMinutes: ruleDraft.lockMinutes,
@@ -1364,7 +1405,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
           </div>
         </div>
       </div>
-      <div className={activeTab === "insights" ? "" : "admin-tab-panel-hidden"}>
+      {!rulesOnly && <div className={activeTab === "insights" ? "" : "admin-tab-panel-hidden"}>
         <Panel title="Vendor win rates">
           <p className="muted">
             Live booking outcomes are calculated from mapped products and
@@ -1403,7 +1444,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
             <div className="empty">No mapped vendor offers yet.</div>
           )}
         </Panel>
-      </div>
+      </div>}
       {busy && <Loading text="Updating experience matching…" />}
     </div>
   );

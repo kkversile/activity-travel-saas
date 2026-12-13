@@ -16,6 +16,29 @@ function make(plans: any[] = [plan()]) {
 
 describe('MarketplaceService Phase 5.1', () => {
   const dto: any = { serviceDate: '2026-10-10', destination: 'Munnar', travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
+  it('uses only the approved global commission rank weight for travel-agent relevance', async () => {
+    const first = plan(['session-a']);
+    const boosted = plan(['session-b']);
+    boosted.id = 'rp2';
+    boosted.variant.product.id = 'p2';
+    boosted.variant.product.productCode = 'P2';
+    const { service, prisma, eligibility } = make([first, boosted]);
+    const baseline = await eligibility.evaluate();
+    eligibility.evaluate.mockImplementation(async ({ ratePlanId }: { ratePlanId: string }) => ({
+      ...baseline,
+      commissionBoostPoints: ratePlanId === boosted.id ? 8 : 0,
+    }));
+    const findUnique = jest.fn().mockResolvedValue({ commissionRankWeightPercent: 0, pendingConfiguration: { commissionRankWeightPercent: 20 } });
+    prisma.experienceSelectionRuleSet = { findUnique };
+    const beforeApproval = await service.search(user, dto);
+    expect(beforeApproval.products.map(product => product.productCode)).toEqual(['P1', 'P2']);
+    expect(findUnique).toHaveBeenCalledWith({ where: { scope: 'GLOBAL', status: 'LIVE' }, select: { commissionRankWeightPercent: true } });
+    findUnique.mockResolvedValue({ commissionRankWeightPercent: 20 });
+    const afterApproval = await service.search(user, dto);
+    expect(afterApproval.products.map(product => product.productCode)).toEqual(['P2', 'P1']);
+    const sortedByPrice = await service.search(user, { ...dto, sort: 'PRICE_ASC' });
+    expect(sortedByPrice.products.map(product => product.productCode)).toEqual(['P1', 'P2']);
+  });
   it('shows the published Vendor inclusions and exclusions even when option lists are empty', async () => {
     const offer = plan();
     offer.variant.inclusions = [];
