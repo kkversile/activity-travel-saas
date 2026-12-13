@@ -6,6 +6,7 @@ import { validMeetingPin } from '../common/single-product-qc';
 import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
 import { normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
+import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from './product-listing-content';
 import { productQcChecks } from './product-qc-checklist';
 import { productQcVendorSite } from './product-qc-vendor-site';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
@@ -33,6 +34,7 @@ import {
   CapacityUnit,
   OperatingModel,
   Prisma,
+  type ProductRevision,
   ProductRevisionStatus,
   ProductStatus,
   PricingUnit,
@@ -118,21 +120,47 @@ function changedJsonPaths(before: unknown, after: unknown, path = ""): string[] 
   });
 }
 
-function sourcePayloadForReader(role: UserRole, sourcePayload?: unknown) {
-  if (!sourcePayload || typeof sourcePayload !== "object" || Array.isArray(sourcePayload)) return sourcePayload;
-  const safe = { ...(sourcePayload as Record<string, unknown>) };
-  if (role === UserRole.VENDOR) {
-    delete safe.admin;
-    const edit = safe.adminEdit && typeof safe.adminEdit === "object" && !Array.isArray(safe.adminEdit)
-      ? safe.adminEdit as Record<string, unknown>
-      : null;
-    if (edit) safe.adminEdit = {
-      editedByAdmin: Boolean(edit.editedByAdmin),
-      lastEditedByName: typeof edit.lastEditedByName === "string" ? edit.lastEditedByName : null,
-      lastEditedAt: typeof edit.lastEditedAt === "string" ? edit.lastEditedAt : null,
+// Sales channels and merchandising fields live on the revision itself as
+// well as in Admin metadata. A Vendor save must never reset hidden fields.
+function revisionFieldsForRole<T extends { channels?: unknown; highlightedPriority?: unknown; rank?: unknown }>(
+  role: UserRole,
+  fields: T,
+) {
+  if (role !== UserRole.VENDOR) return fields;
+  const { channels, highlightedPriority, rank, ...safe } = fields;
+  return safe;
+}
+
+function revisionForReader<T extends ProductRevision>(role: UserRole, revision: T) {
+  if (role !== UserRole.VENDOR) return revision;
+  const safe = revisionFieldsForRole(role, revision);
+  const payload = revision.sourcePayload;
+  if (payload == null) return safe;
+  if (typeof payload !== "object" || Array.isArray(payload))
+    return { ...safe, sourcePayload: null };
+
+  // Keep the vendor-facing edit notice, never the note, edit history or settings.
+  const { admin, adminEdit, ...visible } = payload;
+  if (adminEdit && typeof adminEdit === "object" && !Array.isArray(adminEdit)) {
+    visible.adminEdit = {
+      editedByAdmin: Boolean(adminEdit.editedByAdmin),
+      lastEditedByName: typeof adminEdit.lastEditedByName === "string" ? adminEdit.lastEditedByName : null,
+      lastEditedAt: typeof adminEdit.lastEditedAt === "string" ? adminEdit.lastEditedAt : null,
     };
   }
-  return safe;
+  return { ...safe, sourcePayload: visible };
+}
+
+function productForReader<T extends { currentRevision: ProductRevision | null; revisions: ProductRevision[] }>(
+  role: UserRole,
+  product: T,
+) {
+  if (role !== UserRole.VENDOR) return product;
+  return {
+    ...product,
+    currentRevision: product.currentRevision ? revisionForReader(role, product.currentRevision) : null,
+    revisions: product.revisions.map(revision => revisionForReader(role, revision)),
+  };
 }
 
 const revisionInclude = {
@@ -531,6 +559,7 @@ export class CatalogueService {
   }
 
   private data(
+    role: UserRole,
     dto: ProductRevisionDto | UpdateProductRevisionDto,
   ): Prisma.ProductRevisionUncheckedCreateInput {
     const {
@@ -540,7 +569,7 @@ export class CatalogueService {
       ...rest
     } = dto as ProductRevisionDto;
     return {
-      ...rest,
+      ...revisionFieldsForRole(role, rest),
       ...(faqs !== undefined ? { faqs: faqs as Prisma.InputJsonValue } : {}),
       ...(sourcePayload !== undefined
         ? { sourcePayload: sourcePayload as Prisma.InputJsonValue }
@@ -796,7 +825,7 @@ export class CatalogueService {
   async list(user: AuthUser, query: ProductQueryDto) {
     const tenantId = requireTenant(user);
     const outletScope = user.role === UserRole.VENDOR ? await this.outletAccess!.resolve(user, query.outletId, { aggregateRead: true }) : null;
-    return this.prisma.product.findMany({
+    const products = await this.prisma.product.findMany({
       where: {
         tenantId,
         ...(outletScope?.outletIds ? { outletId: { in: outletScope.outletIds } } : {}),
@@ -827,6 +856,7 @@ export class CatalogueService {
       },
       orderBy: { updatedAt: "desc" },
     });
+    return products.map(product => productForReader(user.role, product));
   }
 
   /**
@@ -927,56 +957,9 @@ export class CatalogueService {
     if (query.status === "ARCHIVED")
       where.AND = [...(where.AND || []), { status: ProductStatus.ARCHIVED }];
 
-    const revisionSelect = {
-      id: true,
-      versionNumber: true,
-      status: true,
-      productName: true,
-      type: true,
-      subType: true,
-      category: true,
-      cityName: true,
-      stateName: true,
-      countryName: true,
-      subCategory: true,
-      shortDescription: true,
-      description: true,
-      highlights: true,
-      included: true,
-      notIncluded: true,
-      terms: true,
-      importantInfo: true,
-      thingsToCarry: true,
-      safetyMeasures: true,
-      durationValue: true,
-      durationUnit: true,
-      meetingPoint: true,
-      endPoint: true,
-      cancellationPreset: true,
-      voucherCodeSource: true,
-      voucherAcceptedAs: true,
-      voucherInstructions: true,
-      media: { where: { archivedAt: null }, select: { id: true, kind: true } },
-      itineraryStops: { select: { id: true } },
-      bookingQuestions: { where: { archivedAt: null }, select: { id: true } },
-      fulfilmentPolicy: { select: { mode: true } },
-      updatedAt: true,
-    };
     const include: any = {
-      currentRevision: { select: revisionSelect },
-      revisions: {
-        where: {
-          status: {
-            in: [
-              ProductRevisionStatus.DRAFT,
-              ProductRevisionStatus.UNDER_REVIEW,
-              ProductRevisionStatus.REJECTED,
-            ],
-          },
-        },
-        orderBy: { versionNumber: "desc" },
-        select: revisionSelect,
-      },
+      currentRevision: { select: listingRevisionSelect },
+      revisions: { ...listingCandidates, select: listingRevisionSelect },
       variants: {
         where: { status: { not: VariantStatus.ARCHIVED }, archivedAt: null },
         select: {
@@ -1130,46 +1113,6 @@ export class CatalogueService {
     };
   }
 
-  private contentScore(revision: any) {
-    if (!revision) return { score: null, status: "NOT_SCORED" as const };
-    const hasText = (value: unknown) =>
-      typeof value === "string" && value.trim().length > 0;
-    const hasList = (value: unknown, minimum = 1) =>
-      Array.isArray(value) &&
-      value.filter(
-        (item) => (item !== null && typeof item === "object") || hasText(item),
-      ).length >= minimum;
-    const checks = [
-      hasText(revision.productName),
-      hasText(revision.type),
-      hasText(revision.subType),
-      hasText(revision.category),
-      hasText(revision.cityName) &&
-        hasText(revision.stateName) &&
-        hasText(revision.countryName),
-      hasText(revision.shortDescription),
-      hasText(revision.description),
-      hasList(revision.highlights, 3),
-      hasList(revision.included),
-      hasList(revision.notIncluded),
-      hasList(revision.itineraryStops),
-      hasText(revision.durationValue) && hasText(revision.durationUnit),
-      hasText(revision.endPoint || revision.meetingPoint),
-      hasList(revision.media),
-      hasList(revision.terms),
-      hasText(revision.cancellationPreset),
-      hasText(revision.voucherCodeSource) &&
-        hasText(revision.voucherAcceptedAs) &&
-        hasText(revision.voucherInstructions),
-      hasText(revision.fulfilmentPolicy?.mode),
-      hasList(revision.bookingQuestions),
-    ];
-    return {
-      score: Math.round((checks.filter(Boolean).length / checks.length) * 100),
-      status: "SCORED" as const,
-    };
-  }
-
   async listingPreviewPrice(user: AuthUser, productId: string, revisionId: string) {
     await this.product(user, productId);
     const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, productId }, select: { sourcePayload: true } });
@@ -1184,22 +1127,7 @@ export class CatalogueService {
   }
 
   private async toListingItem(user: AuthUser, product: any) {
-    const revisions = product.revisions || [];
-    const published =
-      product.currentRevision?.status === ProductRevisionStatus.PUBLISHED
-        ? product.currentRevision
-        : null;
-    const working =
-      revisions.find(
-        (revision: any) =>
-          revision.status === ProductRevisionStatus.DRAFT ||
-          revision.status === ProductRevisionStatus.UNDER_REVIEW,
-      ) || null;
-    const rejected =
-      revisions.find(
-        (revision: any) => revision.status === ProductRevisionStatus.REJECTED,
-      ) || null;
-    const display = published || working || rejected || product.currentRevision;
+    const { published, working, rejected, display } = listingRevisions(product);
     const displayStatus =
       product.status === ProductStatus.ARCHIVED
         ? "ARCHIVED"
@@ -1306,7 +1234,7 @@ export class CatalogueService {
       maxDurationMinutes: durations.length ? Math.max(...durations) : null,
       bookability: readiness,
       distribution,
-      quality: this.contentScore(display),
+      quality: productContentScore(display),
       action: displayStatus === "NEEDS_CHANGES" ? "FIX" : "OPEN",
       actions,
     };
@@ -1515,16 +1443,8 @@ export class CatalogueService {
       revisionVariants.length || !allVariants.length
         ? revisionVariants
         : allVariants;
-    if (user.role === UserRole.VENDOR) {
-      if (result.currentRevision)
-        result.currentRevision = { ...result.currentRevision, sourcePayload: sourcePayloadForReader(user.role, result.currentRevision.sourcePayload) ?? null };
-      result.revisions = result.revisions.map((revision: any) => ({
-        ...revision,
-        sourcePayload: sourcePayloadForReader(user.role, revision.sourcePayload) ?? null,
-      }));
-    }
     result.publicCode = await publicIdentifier(this.prisma, PublicEntity.PRODUCT, result.id);
-    return result;
+    return productForReader(user.role, result);
   }
 
   async adminItinerary(revisionId: string) {
@@ -1624,7 +1544,7 @@ export class CatalogueService {
         );
         const revision = await tx.productRevision.create({
           data: {
-            ...this.data(initialRevision),
+            ...this.data(user.role, initialRevision),
             productId: product.id,
             versionNumber: 1,
             createdById: user.sub,
@@ -1802,7 +1722,7 @@ export class CatalogueService {
           shortDescription: dto.shortDescription?.trim() || null,
           description: dto.description?.trim() || "",
           highlights: dto.highlights || [],
-          channels: dto.channels || [],
+          channels: user.role === UserRole.VENDOR ? [] : dto.channels || [],
           terms: dto.terms || [],
           importantInfo: dto.importantInfo || [],
           thingsToCarry: dto.thingsToCarry || [],
@@ -3365,7 +3285,7 @@ export class CatalogueService {
         });
       }
     }
-    return result;
+    return revisionForReader(user.role, result);
   }
 
   async listBookingQuestions(user: AuthUser, revisionId: string) {
@@ -3613,7 +3533,7 @@ export class CatalogueService {
       this.assertMutableRevision(current);
       dto = await this.normalizeEntry(dto, current);
       const { itineraryStops, ...fields } = dto;
-      const updateData = this.data(fields) as Prisma.ProductRevisionUpdateInput;
+      const updateData = this.data(user.role, fields) as Prisma.ProductRevisionUpdateInput;
       // Omission preserves existing rows. An explicitly empty itinerary clears them.
       if (itineraryStops !== undefined) {
         if (!Array.isArray(itineraryStops) || itineraryStops.length === 1) {
@@ -3770,7 +3690,7 @@ export class CatalogueService {
         this.catalogueEmail?.notifyAdminEdited(id, user.fullName || user.email),
       );
     }
-    return changed.updated;
+    return revisionForReader(user.role, changed.updated);
   }
 
   async submitRevision(user: AuthUser, id: string) {
@@ -3887,7 +3807,7 @@ export class CatalogueService {
         this.catalogueEmail?.notifySubmitted(submitted.id),
       );
     }
-    return submitted;
+    return revisionForReader(user.role, submitted);
   }
 
   async withdrawRevision(user: AuthUser, id: string) {
@@ -3939,7 +3859,7 @@ export class CatalogueService {
       });
       return tx.productRevision.findUniqueOrThrow({ where: { id } });
     });
-    return withdrawn;
+    return revisionForReader(user.role, withdrawn);
   }
 
   private async changeVendorProductStatus(

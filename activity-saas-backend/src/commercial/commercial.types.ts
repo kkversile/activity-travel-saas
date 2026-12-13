@@ -34,6 +34,7 @@ export type QuoteResult = {
   agent?: { model?: AgentCommercialModel; markup: string; commission: string; facingAmount: string };
   tax?: { mode: TaxMode; amount: string; context?: Record<string, unknown> };
   promotionAmount: string;
+  promotionDisplay?: { name: string; originalAmount: string; savings: string; discountPercent: string };
   promotionFunder?: string | null;
   promotionApplicationStage?: string | null;
   promotionFundingBreakdown: Record<string, string>;

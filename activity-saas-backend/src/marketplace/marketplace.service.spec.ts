@@ -16,6 +16,24 @@ function make(plans: any[] = [plan()]) {
 
 describe('MarketplaceService Phase 5.1', () => {
   const dto: any = { serviceDate: '2026-10-10', destination: 'Munnar', travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
+  it('uses the first public photo when a video, private asset or archived file ranks ahead of it', async () => {
+    const offer = plan();
+    const asset = { visibility: 'PUBLIC', purpose: 'PRODUCT_MEDIA', archivedAt: null };
+    const media = [
+      { kind: 'VIDEO', externalUrl: 'https://example.org/video' },
+      { kind: 'IMAGE', fileAssetId: 'private', fileAsset: { ...asset, visibility: 'PRIVATE' } },
+      { kind: 'IMAGE', fileAssetId: 'gone', fileAsset: { ...asset, archivedAt: new Date() } },
+      { id: 'cover', kind: 'IMAGE', fileAssetId: 'photo', fileAsset: asset },
+    ];
+    Object.assign(offer.variant.product.currentRevision, { media });
+    const { service } = make([offer]);
+    const result = await service.search(user, dto);
+    expect(result.products[0].coverMedia).toMatchObject({ id: 'cover', url: '/api/files/public/photo/content' });
+
+    media.pop();
+    expect((await service.search(user, dto)).products[0].coverMedia).toBeNull();
+  });
+
   it('uses today’s vendor count for equal live scores and preserves an existing eligible lock', async () => {
     const first = plan(['session-a']);
     const second = plan(['session-b']);

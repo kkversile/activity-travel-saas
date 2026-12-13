@@ -165,7 +165,14 @@ describe('catalogue hierarchy and revision state machine', () => {
     expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1' } });
   });
   it('rejects Product creation without revision v1', async () => { const s = service(); await expect(s.service.create(vendor, { productCode: 'P-1' } as any)).rejects.toMatchObject({ status: 400 }); expect(s.tx.product.create).not.toHaveBeenCalled(); });
-  it('returns the existing working revision instead of creating a second one', async () => { const s = service(); s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' }); s.tx.productRevision.findFirst.mockResolvedValue(revision); await expect(s.service.createRevision(vendor, 'p1')).resolves.toEqual(revision); expect(s.tx.productRevision.create).not.toHaveBeenCalled(); });
+  it('returns the vendor fields of an existing working revision without creating a second one', async () => {
+    const s = service();
+    s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    const { channels, highlightedPriority, rank, ...vendorRevision } = revision;
+    await expect(s.service.createRevision(vendor, 'p1')).resolves.toEqual(vendorRevision);
+    expect(s.tx.productRevision.create).not.toHaveBeenCalled();
+  });
   it('clones published content using max existing version plus one', async () => { const s = service(); const published = { ...revision, status: ProductRevisionStatus.PUBLISHED, versionNumber: 1, id: 'r1', media: [] }; s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' }); s.tx.productRevision.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(published); s.tx.productRevision.aggregate.mockResolvedValue({ _max: { versionNumber: 2 } }); s.tx.productRevision.create.mockResolvedValue({ ...revision, id: 'r3', versionNumber: 3 }); await expect(s.service.createRevision(vendor, 'p1')).resolves.toMatchObject({ versionNumber: 3 }); expect(s.tx.productRevision.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ versionNumber: 3, status: ProductRevisionStatus.DRAFT, productId: 'p1' }) })); });
   it('clones option ticket types and unit rows into the new revision with new variant ownership', async () => {
     const s = service();
