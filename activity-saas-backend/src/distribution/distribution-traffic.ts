@@ -17,11 +17,21 @@ export class DistributionTraffic implements NestMiddleware {
       minute.setUTCSeconds(0, 0);
       const errors = res.statusCode >= 400 ? 1 : 0;
       void this.prisma.$executeRaw`
-        INSERT INTO "DistributionTrafficMinute" ("channelId", "minute", calls, errors)
-        VALUES (${channelId}, ${minute}, 1, ${errors})
-        ON CONFLICT ("channelId", "minute") DO UPDATE SET
-          calls = "DistributionTrafficMinute".calls + 1,
-          errors = "DistributionTrafficMinute".errors + EXCLUDED.errors
+        WITH delta AS (
+          SELECT ${channelId}::text AS "channelId", ${minute}::timestamp AS minute, ${errors}::int AS errors
+        ), minute_count AS (
+          INSERT INTO "DistributionTrafficMinute" ("channelId", "minute", calls, errors)
+          SELECT "channelId", minute, 1, errors FROM delta WHERE true
+          ON CONFLICT ("channelId", "minute") DO UPDATE SET
+            calls = "DistributionTrafficMinute".calls + 1,
+            errors = "DistributionTrafficMinute".errors + EXCLUDED.errors
+          RETURNING "channelId"
+        )
+        INSERT INTO "DistributionTrafficDay" ("channelId", day, calls, errors)
+        SELECT "channelId", minute::date, 1, errors FROM delta WHERE EXISTS (SELECT 1 FROM minute_count)
+        ON CONFLICT ("channelId", day) DO UPDATE SET
+          calls = "DistributionTrafficDay".calls + 1,
+          errors = "DistributionTrafficDay".errors + EXCLUDED.errors
       `.catch(() => this.log.warn('Could not record distribution request count'));
     });
     next();
@@ -29,6 +39,10 @@ export class DistributionTraffic implements NestMiddleware {
 
   @Cron('17 * * * *')
   async expireOldCounts() {
-    await this.prisma.distributionTrafficMinute.deleteMany({ where: { minute: { lt: new Date(Date.now() - 48 * 3600000) } } });
+    const now = Date.now();
+    await this.prisma.$transaction([
+      this.prisma.distributionTrafficMinute.deleteMany({ where: { minute: { lt: new Date(now - 48 * 3600000) } } }),
+      this.prisma.distributionTrafficDay.deleteMany({ where: { day: { lt: new Date(new Date(now - 366 * 86400000).toISOString().slice(0, 10)) } } }),
+    ]);
   }
 }

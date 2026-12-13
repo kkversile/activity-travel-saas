@@ -1,3 +1,4 @@
+import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -24,13 +25,7 @@ import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRA
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
 const documentsInclude = { vendorDocuments: { include: { versions: { orderBy: { versionNumber: 'desc' as const }, include: { fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true } } } } } } };
-const AGENT_TIERS_SETTING_KEY = 'admin.agent-tiers';
 const AGENT_TIERS_PENDING_SETTING_KEY = 'admin.agent-tiers.pending';
-const defaultAgentTiers = [
-  { name: 'Silver', threshold: 'Up to ₹5 L', commissionPercent: 5, creditLimit: 50000, creditDays: 7 },
-  { name: 'Gold', threshold: '₹5 L – ₹25 L', commissionPercent: 7, creditLimit: 200000, creditDays: 15 },
-  { name: 'Platinum', threshold: 'Above ₹25 L', commissionPercent: 9, creditLimit: 1000000, creditDays: 30 },
-];
 
 @Injectable()
 export class AdminService {
