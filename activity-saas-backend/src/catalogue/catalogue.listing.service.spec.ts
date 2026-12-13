@@ -1,4 +1,5 @@
 import { ProductStatus, UserRole } from '@prisma/client';
+import { AdminService } from '../admin/admin.service';
 import { CatalogueService } from './catalogue.service';
 import { attachCatalogueTestOutletAccess } from './catalogue-test-outlet-access';
 
@@ -16,6 +17,48 @@ describe('CatalogueService listing projection', () => {
     const result = await service.listing(vendor, { page: 1, limit: 25 });
     return { item: result.items[0], prisma };
   }
+
+  it('scores shared content and related records identically for Admin and Vendor', async () => {
+    const complete = {
+      id: 'r1', versionNumber: 1, status: 'DRAFT', productName: 'Day trip', type: 'ACTIVITY',
+      subType: 'Tour', category: 'Outdoors', cityName: 'Munnar', stateName: 'Kerala', countryName: 'India',
+      shortDescription: 'Summary', description: 'Details', highlights: ['A', 'B', 'C'], included: ['Guide'],
+      notIncluded: ['Lunch'], itineraryStops: [{ id: 'stop' }], durationValue: '2', durationUnit: 'hours',
+      meetingPoint: 'Entrance', media: [{ id: 'photo' }], terms: ['Terms'], cancellationPreset: 'Flexible',
+      voucherCodeSource: 'Code', voucherAcceptedAs: 'Print', voucherInstructions: 'Show voucher',
+      fulfilmentPolicy: { mode: 'Manual' }, bookingQuestions: [{ id: 'name' }],
+    };
+    const sparse = { id: 'r2', versionNumber: 2, status: 'DRAFT', productName: 'New draft' };
+    const live = { ...complete, status: 'PUBLISHED' };
+    const cases = [
+      { currentRevision: null, revisions: [complete], expected: 100 },
+      { currentRevision: null, revisions: [sparse], expected: 5 },
+      { currentRevision: live, revisions: [sparse], expected: 100 },
+      { currentRevision: null, revisions: [{ ...sparse, status: 'REJECTED' }, complete], expected: 100 },
+      { currentRevision: null, revisions: [], expected: null },
+    ];
+    for (const { currentRevision, revisions, expected } of cases) {
+      const { item, prisma } = await listingWithVariants([], { currentRevision, revisions });
+      const row = {
+        id: 'p1', status: currentRevision ? 'LIVE' : 'DRAFT', currentRevision, revisions, variants: [],
+        tenant: { id: 'vendor', name: 'Vendor' }, _count: { bookings: 0 },
+      };
+      prisma.product.findMany.mockResolvedValueOnce([row]);
+      prisma.$transaction = (queries: Promise<unknown>[]) => Promise.all(queries);
+      const admin = await new AdminService(prisma, {} as any, {} as any).products({});
+      expect(item.quality.score).toBe(expected);
+      expect(admin.items[0].contentScore).toBe(item.quality.score);
+      const vendorFields = prisma.product.findMany.mock.calls[0][0].include;
+      const adminFields = prisma.product.findMany.mock.calls[2][0].select;
+      for (const key of ['currentRevision', 'revisions']) {
+        expect(adminFields[key].select).toMatchObject(vendorFields[key].select);
+        expect(adminFields[key].select).toMatchObject({
+          media: { where: { archivedAt: null } }, bookingQuestions: { where: { archivedAt: null } },
+          itineraryStops: { select: { id: true } }, fulfilmentPolicy: { select: { mode: true } },
+        });
+      }
+    }
+  });
 
   it.each([
     ['USD', ['175.50', '90.25'], 90.25],
