@@ -32,8 +32,8 @@ export default function AdminVendorVerification() {
     {error && <ErrorBox error={error} />}
     {!rows && !error && <Loading text="Loading vendor verification…" />}
     {filtered && <>
-      <div className="row admin-vendor-filters">
-        <input className="search" type="search" aria-label="Search vendor name or ID" placeholder="Search vendor name or ID"
+      <div className="admin-vendor-verification-filters">
+        <input type="search" aria-label="Search vendor name or ID" placeholder="Search vendor name or ID"
           value={search} onChange={event => setSearch(event.target.value)} />
         <select aria-label="KYC status" value={status} onChange={event => setStatus(event.target.value)}>
           <option value="">All statuses</option><option value="VERIFIED">Verified</option>

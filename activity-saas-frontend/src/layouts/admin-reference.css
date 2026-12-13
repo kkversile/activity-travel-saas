@@ -84,9 +84,9 @@ html[data-default-midnight] .admin-shell {
 .vendor-directory-link { font-weight: 700; text-align: left; }
 .admin-vendors-table td small { display: block; }
 .admin-shell .admin-vendor-verification .admin-vendors-table table { min-width: 0; }
-.admin-vendor-verification .admin-vendor-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-.admin-vendor-verification .admin-vendor-filters .search { flex: 1 1 240px; min-width: 0; width: auto; }
-.admin-vendor-verification .admin-vendor-filters select { width: auto; max-width: 100%; }
+.admin-vendor-verification-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+.admin-vendor-verification-filters input { flex: 1 1 220px; min-width: 0; width: auto; }
+.admin-vendor-verification-filters select { width: auto; max-width: 100%; }
 .admin-shell .admin-vendor-verification th[scope="row"] { text-transform: none; letter-spacing: normal; font-size: inherit; }
 .admin-vendor-verification th small { display: block; color: var(--voya-muted); }
 .admin-vendor-verification td details ul { display: grid; gap: 7px; padding-left: 16px; }

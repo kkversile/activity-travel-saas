@@ -45,7 +45,9 @@ function couponStatus(row: Coupon) {
   return offerStatus(row.status === 'ACTIVE' ? 'Live' : 'Paused', row.startsAt, row.endsAt);
 }
 
-export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true }: { showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean } = {}) {
+export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true }: {
+  showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean; canOpenCouponQueue?: boolean;
+} = {}) {
   const [couponFormOpen, setCouponFormOpen] = useState(false);
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
   const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<Product[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
@@ -144,7 +146,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               </td>
               <td><Badge value={couponStatus(row)} /></td>
               <td className="status-actions">
-                {row.status === 'PENDING_APPROVAL' && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/approvals?type=PLATFORM_COUPON'}>Open Work Queue</a>}
+                {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/approvals?type=PLATFORM_COUPON'}>Open Work Queue</a>}
                 {canManageCoupon && couponStatus(row) !== 'Ended' && row.status === 'ACTIVE' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'PAUSED')}>Pause</button>}
                 {canManageCoupon && couponStatus(row) !== 'Ended' && row.status === 'PAUSED' && <button className="btn small" disabled={busy} onClick={() => void setCouponStatus(row, 'ACTIVE')}>Resume</button>}
               </td>
