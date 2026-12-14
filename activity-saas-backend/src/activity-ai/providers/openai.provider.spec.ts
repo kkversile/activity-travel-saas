@@ -1,4 +1,4 @@
-import { OpenAiProvider } from './openai.provider';
+import { OpenAiProvider, WebSearchUnavailableException } from './openai.provider';
 
 describe('OpenAiProvider', () => {
   const config = { get: (key: string, fallback?: string) => ({
@@ -30,6 +30,15 @@ describe('OpenAiProvider', () => {
   it('keeps provider error bodies out of authentication errors', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('provider-private body', { status: 401 }));
     await expect(new OpenAiProvider(config as any).generate({ system: 'system', user: 'input' })).rejects.toThrow('OpenAI rejected the configured credential.');
+  });
+
+  it('distinguishes a rejected search tool from an invalid model', async () => {
+    const invalid = (param: string) => Response.json({ error: { param } }, { status: 400 });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(invalid('tools[0].type')).mockResolvedValueOnce(invalid('model'));
+    const provider = new OpenAiProvider(config as any);
+    const request = { system: 'Research the venue', user: 'A theme park', requireWebSearch: true };
+    await expect(provider.generate(request)).rejects.toBeInstanceOf(WebSearchUnavailableException);
+    await expect(provider.generate(request)).rejects.toThrow('HTTP 400');
   });
 
   it('requires web search for researched wording and separates trusted citations from the paste-ready text', async () => {
