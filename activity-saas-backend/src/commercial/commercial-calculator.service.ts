@@ -157,6 +157,19 @@ export class CommercialCalculatorService {
       else if (c.model === 'AGENT_SPECIFIC_PRICE') agentFacingPreTax = D(c.price);
     }
 
+    const markupRule = rules.find(r => r.rule.kind === 'CHANNEL_MARKUP');
+    const requestedChannelMarkup = markupRule
+      ? roundCurrency(Prisma.Decimal.max(0, agentFacingPreTax).times(D(markupRule.config.percent)).div(100)) : D(0);
+    let channelMarkup = requestedChannelMarkup;
+    if (channelMarkup.gt(0)) {
+      voyaRevenue = voyaRevenue.plus(channelMarkup);
+      platformCommercialBase = platformCommercialBase.plus(channelMarkup);
+      agentFacingPreTax = agentFacingPreTax.plus(channelMarkup);
+      if (agentModel === 'SELLING_PRICE_COMMISSION') {
+        agentCommission = platformCommercialBase.times(D(agentRule?.config.commissionPercent)).div(100);
+      }
+    }
+
     const eligibilityRule = rules.find((r) => r.rule.kind === 'ELIGIBILITY');
     let commercialEligibility: QuoteResult['commercialEligibility'] = 'NOT_APPLICABLE';
     if (input.agentTenantId) {
@@ -192,7 +205,9 @@ export class CommercialCalculatorService {
           const excess = agentFacingPreTax.minus(maxBeforeTax);
           const absorbByAgent = Prisma.Decimal.min(agentMarkup, excess);
           agentMarkup = agentMarkup.minus(absorbByAgent);
-          voyaRevenue = voyaRevenue.minus(excess.minus(absorbByAgent));
+          const absorbedByVoya = excess.minus(absorbByAgent);
+          channelMarkup = Prisma.Decimal.max(0, channelMarkup.minus(absorbedByVoya));
+          voyaRevenue = voyaRevenue.minus(absorbedByVoya);
           if (voyaRevenue.lessThan(0)) add('TICKET_MRP_BELOW_COST');
           platformCommercialBase = vendorPayable.plus(voyaRevenue);
           agentFacingPreTax = maxBeforeTax;
@@ -220,7 +235,18 @@ export class CommercialCalculatorService {
         }, D(0));
         if (excess.gt(0)) {
           const retained = agentFacingPreTax.minus(excess).toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
-          agentMarkup = Prisma.Decimal.max(0, agentMarkup.minus(agentFacingPreTax.minus(retained)));
+          const reduction = agentFacingPreTax.minus(retained);
+          const absorbByAgent = Prisma.Decimal.min(agentMarkup, reduction);
+          agentMarkup = agentMarkup.minus(absorbByAgent);
+          const trimChannelMarkup = Prisma.Decimal.min(channelMarkup, reduction.minus(absorbByAgent));
+          if (trimChannelMarkup.gt(0)) {
+            channelMarkup = channelMarkup.minus(trimChannelMarkup);
+            voyaRevenue = voyaRevenue.minus(trimChannelMarkup);
+            platformCommercialBase = platformCommercialBase.minus(trimChannelMarkup);
+            if (agentModel === 'SELLING_PRICE_COMMISSION') {
+              agentCommission = platformCommercialBase.times(D(agentRule?.config.commissionPercent)).div(100);
+            }
+          }
           agentFacingPreTax = retained;
           if (!['SUPPLIER_BASIS', 'VENDOR_PAYABLE', 'EXPLICIT_BASE'].includes(tax?.taxableBase)) taxableBase = retained;
         }
@@ -275,7 +301,7 @@ export class CommercialCalculatorService {
       commission = commission.minus(reduction);
       vendorPayable = discountedBasis.minus(commission);
       voyaRevenue = voyaRevenue.minus(reduction);
-      platformCommercialBase = discountedBasis;
+      platformCommercialBase = discountedBasis.plus(channelMarkup);
     }
     const rawPromotionTaxableBase = taxableBase.minus(promotionPreTax);
     const promotionTaxableBase = rawPromotionTaxableBase.lessThan(0) ? D(0) : rawPromotionTaxableBase;
@@ -316,6 +342,9 @@ export class CommercialCalculatorService {
     });
     const appliedRules: AppliedRule[] = rules.map((r) => { const v = r.rule.versions?.[0] || r.rule; return { ruleId: r.rule.id, ruleVersionId: v.id, kind: r.rule.kind, scope: r.rule.scopeType, priority: v.priority, stackingMode: v.stackingMode, effectiveFrom: v.effectiveFrom, effectiveTo: v.effectiveTo, config: r.config }; });
     const ready = reasons.length === 0 && commercialEligibility !== 'DENIED' && commercialEligibility !== 'UNCONFIGURED';
-    return { ready, reasonCodes: reasons, ratePlanCommercialVersionId: version?.id, commercialVersionNumber: version?.versionNumber, currency: version?.currency || 'INR', pricingUnit: version?.pricingUnit, bookingMode: version?.bookingMode, supplier: { model: version?.supplierModel, grossBasis: money(supplierBasis), commission: money(commission), vendorPayable: money(vendorPayable) }, voya: { model: voyaModel, revenue: money(voyaRevenue) }, agent: { model: agentModel, markup: money(agentMarkup), commission: money(agentCommission), facingAmount: money(agentFacingPreTax) }, tax: { mode: taxMode, amount: money(preTaxTax), context: tax ? { rate: tax.rate, taxableBase: tax.taxableBase, accountableParty: tax.accountableParty, roundingPolicy: roundingPolicy } : undefined }, promotionAmount: money(promotionPreTax.plus(promotionPostTax)), promotionFunder, promotionApplicationStage: promotionStage, promotionFundingBreakdown: Object.fromEntries(Object.entries(funding).map(([key, value]) => [key, money(value)])), foc: { applied: focApplied, freeChargeableQuantity, discountAmount: money(focDiscount), funder: focFunder }, commercialEligibility, agentFacingAmount: money(agentFacingPreTax), focAmount: money(focDiscount), commissionBoostPoints: boostPoints, agentBoostDiscount: money(agentBoostDiscount), finalAmount: money(finalAmount), appliedRules, calculationInputs: input, calculationOutputs: { ...(comparisonMrp?.gt(ticketAmount) ? { ticketMrp: money(comparisonMrp) } : {}), ...(addOnLines.length ? { addOns: addOnLines, ticketAmount: money(ticketAmount) } : {}), supplierBasis: money(supplierBasis), supplierCommission: money(commission), vendorPayable: money(vendorPayable), voyaRevenue: money(voyaRevenue), platformCommercialBase: money(platformCommercialBase), agentMarkup: money(agentMarkup), agentCommission: money(agentCommission), agentFacingPreTax: money(agentFacingPreTax), agentBoostDiscount: money(agentBoostDiscount), promotionPreTax: money(promotionPreTax), taxableBase: money(promotionTaxableBase), taxAmount: money(preTaxTax), promotionPostTax: money(promotionPostTax), finalAmount: money(finalAmount), visitorCategory: input.visitorCategory ?? null, visitorEligibilityBasis: visitorPayload.visitorEligibilityBasis ?? null, visitorVerificationMode: visitorPayload.visitorVerificationMode ?? null } };
+    const markup = markupRule ? {
+      channelMarkup: { percent: markupRule.config.percent, amount: money(channelMarkup), capped: channelMarkup.lt(requestedChannelMarkup) },
+    } : {};
+    return { ...markup, ready, reasonCodes: reasons, ratePlanCommercialVersionId: version?.id, commercialVersionNumber: version?.versionNumber, currency: version?.currency || 'INR', pricingUnit: version?.pricingUnit, bookingMode: version?.bookingMode, supplier: { model: version?.supplierModel, grossBasis: money(supplierBasis), commission: money(commission), vendorPayable: money(vendorPayable) }, voya: { model: voyaModel, revenue: money(voyaRevenue) }, agent: { model: agentModel, markup: money(agentMarkup), commission: money(agentCommission), facingAmount: money(agentFacingPreTax) }, tax: { mode: taxMode, amount: money(preTaxTax), context: tax ? { rate: tax.rate, taxableBase: tax.taxableBase, accountableParty: tax.accountableParty, roundingPolicy: roundingPolicy } : undefined }, promotionAmount: money(promotionPreTax.plus(promotionPostTax)), promotionFunder, promotionApplicationStage: promotionStage, promotionFundingBreakdown: Object.fromEntries(Object.entries(funding).map(([key, value]) => [key, money(value)])), foc: { applied: focApplied, freeChargeableQuantity, discountAmount: money(focDiscount), funder: focFunder }, commercialEligibility, agentFacingAmount: money(agentFacingPreTax), focAmount: money(focDiscount), commissionBoostPoints: boostPoints, agentBoostDiscount: money(agentBoostDiscount), finalAmount: money(finalAmount), appliedRules, calculationInputs: input, calculationOutputs: { ...markup, ...(comparisonMrp?.gt(ticketAmount) ? { ticketMrp: money(comparisonMrp) } : {}), ...(addOnLines.length ? { addOns: addOnLines, ticketAmount: money(ticketAmount) } : {}), supplierBasis: money(supplierBasis), supplierCommission: money(commission), vendorPayable: money(vendorPayable), voyaRevenue: money(voyaRevenue), platformCommercialBase: money(platformCommercialBase), agentMarkup: money(agentMarkup), agentCommission: money(agentCommission), agentFacingPreTax: money(agentFacingPreTax), agentBoostDiscount: money(agentBoostDiscount), promotionPreTax: money(promotionPreTax), taxableBase: money(promotionTaxableBase), taxAmount: money(preTaxTax), promotionPostTax: money(promotionPostTax), finalAmount: money(finalAmount), visitorCategory: input.visitorCategory ?? null, visitorEligibilityBasis: visitorPayload.visitorEligibilityBasis ?? null, visitorVerificationMode: visitorPayload.visitorVerificationMode ?? null } };
   }
 }

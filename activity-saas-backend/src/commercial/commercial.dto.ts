@@ -31,9 +31,10 @@ export class VendorPromotionPreviewDto {
   @IsInt() @Min(1) @Max(99) partySize!: number;
 }
 export type VoyaRevenueRuleConfig = { model: VoyaRevenueModel; fixedAmount?: string; percent?: string };
+export type ChannelMarkupRuleConfig = { percent: string };
 export type AgentCommercialRuleConfig = { model: AgentCommercialModel; markupAmount?: string; commissionPercent?: string; price?: string };
 export type TaxRuleConfig = { mode: TaxMode; rate: string; taxableBase: 'AGENT_PRE_TAX' | 'SUPPLIER_BASIS' | 'VENDOR_PAYABLE' | 'EXPLICIT_BASE'; explicitBase?: string; accountableParty: 'VENDOR' | 'VOYA' | 'AGENT' | 'NONE'; roundingPolicy: 'HALF_UP' | 'HALF_EVEN' | 'DOWN' | 'UP' };
 export type PromotionRuleConfig = { discountType: 'FIXED' | 'PERCENT'; value: string; funder: 'SUPPLIER' | 'VOYA' | 'AGENT' | 'SHARED'; applicationStage: 'PRE_TAX' | 'POST_TAX'; funding?: { vendorPercent: string; voyaPercent: string; agentPercent: string } };
 export type FocRuleConfig = { enabled: boolean; qualifyingQuantity: number; freeQuantity: number; appliesTo: TravellerType; funder: 'SUPPLIER' | 'VOYA' | 'AGENT' | 'SHARED' };
 export type AgentEligibilityRuleConfig = { decision: 'ALLOW' | 'DENY' };
-export type CommercialRuleConfig = VoyaRevenueRuleConfig | AgentCommercialRuleConfig | TaxRuleConfig | PromotionRuleConfig | FocRuleConfig | AgentEligibilityRuleConfig;
+export type CommercialRuleConfig = VoyaRevenueRuleConfig | ChannelMarkupRuleConfig | AgentCommercialRuleConfig | TaxRuleConfig | PromotionRuleConfig | FocRuleConfig | AgentEligibilityRuleConfig;

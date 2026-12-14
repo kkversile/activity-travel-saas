@@ -47,6 +47,7 @@ enum CommercialRuleKind {
   PROMOTION
   FOC
   ELIGIBILITY
+  CHANNEL_MARKUP
 }
 
 enum CommercialScopeType {

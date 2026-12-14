@@ -31,6 +31,7 @@ export type QuoteResult = {
   commercialVersionNumber?: number;
   supplier?: { model?: SupplierCommercialModel; grossBasis: string; commission: string; vendorPayable: string };
   voya?: { model?: VoyaRevenueModel; revenue: string };
+  channelMarkup?: { percent: string; amount: string; capped: boolean };
   agent?: { model?: AgentCommercialModel; markup: string; commission: string; facingAmount: string };
   tax?: { mode: TaxMode; amount: string; context?: Record<string, unknown> };
   promotionAmount: string;

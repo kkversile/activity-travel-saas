@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminCommercial from './AdminCommercial';
@@ -6,6 +6,48 @@ import AdminCommercial from './AdminCommercial';
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
+  it('requires a specific channel for a markup draft and displays the applied premium in quotes', async () => {
+    const channel = { id: 'mmt', code: 'MMT', name: 'MakeMyTrip', type: 'OTA' };
+    const direct = { id: 'web', code: 'VOYA_WEB', name: 'Website & app', type: 'DIRECT' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path.startsWith('/admin/commercial/quote-options?')) return {
+        plans: [{ id: 'rp', code: 'RP-01', name: 'Adult', option: 'Tandem', product: 'Calangute Beach Parasailing',
+          validFrom: '2020-01-01', validTo: '2099-01-01' }], channels: [channel, direct], agents: [], morePlans: false,
+      } as never;
+      if (path === '/admin/commercial/price-preview') {
+        const { channel: selected } = JSON.parse(String(init?.body));
+        return {
+          ready: true, currency: 'INR', ratePlanCommercialVersionId: 'v1',
+          supplier: { model: 'COMMISSIONABLE', vendorPayable: '1275.00', commission: '225.00' },
+          voya: { revenue: selected === 'MMT' ? '275.00' : '225.00' },
+          ...(selected === 'MMT' ? { channelMarkup: { percent: '8', amount: '50.00', capped: true } } : {}),
+          agent: { commission: '0.00' }, tax: { amount: '0.00' }, finalAmount: selected === 'MMT' ? '1550.00' : '1500.00',
+          reasonCodes: [], appliedRules: [], calculationOutputs: {},
+        } as never;
+      }
+      return [] as never;
+    });
+    render(<AdminCommercial currentUserId="maker" />);
+    expect(await screen.findByText('Customer price including tax')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'MMT' } });
+    const markup = await screen.findByText('MakeMyTrip markup (8% rule)');
+    expect(markup.nextElementSibling).toHaveTextContent('₹50.00 · Limited by ticket MRP');
+    fireEvent.click(screen.getByRole('button', { name: /New rule/ }));
+    const form = within(screen.getByRole('dialog', { name: 'New pricing rule' }));
+    fireEvent.change(form.getByLabelText('Code'), { target: { value: 'MMT-MARKUP' } });
+    fireEvent.change(form.getByLabelText('Name'), { target: { value: 'MakeMyTrip markup' } });
+    fireEvent.change(form.getByLabelText('What does the rule change?'), { target: { value: 'CHANNEL_MARKUP' } });
+    fireEvent.change(form.getByLabelText('Percentage'), { target: { value: '8' } });
+    expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
+    expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Website & app' })).not.toBeInTheDocument();
+    fireEvent.change(form.getByLabelText('Sales channel'), { target: { value: 'mmt' } });
+    fireEvent.click(form.getByRole('button', { name: 'Create draft version' }));
+    const draft = request.mock.calls.find(([path]) => path === '/admin/commercial-rules/with-initial-version');
+    expect(JSON.parse(String(draft?.[1]?.body))).toMatchObject({
+      rule: { kind: 'CHANNEL_MARKUP', distributionChannelId: 'mmt' }, version: { config: { percent: '8' } },
+    });
+  });
+
   it('loads draft rules for a normal Admin without requesting Super Admin guardrails', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path === '/admin/commercial-rules') return [{

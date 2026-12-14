@@ -13,7 +13,7 @@ import { applyDateRateTerms } from './rate-plan-calendar-pricing';
 import { commissionBoostVersionWhere, currentCommissionBoost } from './current-commission-boost';
 import { openDatedValidity } from "../bookings/open-dated";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, Prisma, TenantKind } from '@prisma/client';
+import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, DistributionChannelType, Prisma, TenantKind } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
@@ -32,6 +32,7 @@ import { OptionSpecialTermsService } from './option-special-terms.service';
 // `include` automatically returns scalar columns such as sourcePayload. Only
 // relation fields belong in the include object; listing sourcePayload there
 // makes Prisma reject every readiness/listing query at runtime.
+const markupChannelTypes: DistributionChannelType[] = ['OTA', 'PARTNER_API'];
 const versionSelect = { travellerPrices: true } as const;
 export type QuoteRead = <T>(key: string, lookup: () => Promise<T>) => Promise<T>;
 export function cacheQuoteReads(): QuoteRead {
@@ -217,8 +218,10 @@ export class CommercialService {
   private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma,
     read: QuoteRead = loadQuoteData) {
     const date = new Date(input.serviceDate);
-    const channelId = input.channel ? (await read('channel:' + input.channel, () =>
-      client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true } })))?.id : undefined;
+    const channel = input.channel ? await read('channel:' + input.channel, () =>
+      client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true, type: true, active: true } })) : null;
+    const channelId = channel?.id;
+    const markupChannelId = channel?.active && markupChannelTypes.includes(channel.type) ? channel.id : undefined;
     const active = { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) };
     const candidates: any[] = await read('rules:' + date.toISOString(), () => client.commercialRule.findMany({
       where: { archivedAt: null, versions: { some: active } },
@@ -232,7 +235,9 @@ export class CommercialService {
     const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId, VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: input.agentTenantId };
     const specificity: Record<string, number> = { GLOBAL: 0, VENDOR: 1, PRODUCT: 2, VARIANT: 3, RATE_PLAN: 4, AGENT_GROUP: 5, AGENT: 6 };
     const scopeField: Record<string, string> = { VENDOR: 'vendorTenantId', PRODUCT: 'productId', VARIANT: 'variantId', RATE_PLAN: 'ratePlanId' };
-    const matching = candidates.filter((r) => (r.distributionChannelId == null || r.distributionChannelId === channelId) && (r.scopeType === 'GLOBAL' || (r.scopeType === 'AGENT_GROUP' ? groupIds.includes(r.agentGroupId) : r.scopeType === 'AGENT' ? r.agentTenantId === input.agentTenantId : r[scopeField[r.scopeType]] === ids[r.scopeType])));
+    const matching = candidates.filter((r) => (r.kind === CommercialRuleKind.CHANNEL_MARKUP
+      ? Boolean(markupChannelId && r.distributionChannelId === markupChannelId)
+      : r.distributionChannelId == null || r.distributionChannelId === channelId) && (r.scopeType === 'GLOBAL' || (r.scopeType === 'AGENT_GROUP' ? groupIds.includes(r.agentGroupId) : r.scopeType === 'AGENT' ? r.agentTenantId === input.agentTenantId : r[scopeField[r.scopeType]] === ids[r.scopeType])));
     const selected: any[] = [];
     for (const kind of Object.values(CommercialRuleKind)) {
       const sameKind = matching.filter((r) => r.kind === kind).map((r) => ({ r, v: r.versions[0] })).filter((x) => x.v);
@@ -611,7 +616,7 @@ export class CommercialService {
             product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } } },
         orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 51,
       }),
-      this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true, type: true }, orderBy: { name: 'asc' } }),
       this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT, users: { some: { active: true } } },
         select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
     ]);
@@ -685,6 +690,13 @@ export class CommercialService {
     return rows.map(row => ({ ...row, publicCode: publicCodes.get(row.id) || null }));
   }
   private async validateScope(dto: CreateCommercialRuleDto) {
+    if (dto.kind === CommercialRuleKind.CHANNEL_MARKUP) {
+      if (!dto.distributionChannelId) throw new ConflictException('Select a partner sales channel for the markup.');
+      const channel = await this.prisma.distributionChannel.findFirst({
+        where: { id: dto.distributionChannelId, active: true, type: { in: markupChannelTypes } }, select: { id: true },
+      });
+      if (!channel) throw new NotFoundException('Active partner sales channel not found.');
+    }
     const ids: Record<string, string | undefined> = { VENDOR: dto.vendorTenantId, PRODUCT: dto.productId, VARIANT: dto.variantId, RATE_PLAN: dto.ratePlanId, AGENT_GROUP: dto.agentGroupId, AGENT: dto.agentTenantId };
     const fields = Object.entries(ids).filter(([, value]) => Boolean(value));
     if (dto.scopeType === 'GLOBAL' && fields.length) throw new ConflictException('GLOBAL rules cannot contain scope ids');

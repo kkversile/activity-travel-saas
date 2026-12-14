@@ -65,14 +65,15 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [ruleError, setRuleError] = useState("");
 
   const models = modelsByKind[kind as keyof typeof modelsByKind] ?? [];
-  const hasAmount = kind === 'VOYA_REVENUE' || kind === 'AGENT_COMMERCIAL' || kind === 'PROMOTION';
-  const percentModel = kind === 'PROMOTION' || model === 'MARKUP_PERCENT' || model === 'COMMISSION_PERCENT' || model === 'SELLING_PRICE_COMMISSION';
+  const ruleChannels = kind === 'CHANNEL_MARKUP' ? channels.filter(channel => channel.type === 'OTA' || channel.type === 'PARTNER_API') : channels;
+  const hasAmount = kind === 'VOYA_REVENUE' || kind === 'CHANNEL_MARKUP' || kind === 'AGENT_COMMERCIAL' || kind === 'PROMOTION';
+  const percentModel = kind === 'CHANNEL_MARKUP' || kind === 'PROMOTION' || model === 'MARKUP_PERCENT' || model === 'COMMISSION_PERCENT' || model === 'SELLING_PRICE_COMMISSION';
   const fromInstant = new Date(effectiveFrom + '+05:30');
   const toInstant = effectiveTo ? new Date(effectiveTo + '+05:30') : null;
   const validDates = Number.isFinite(fromInstant.valueOf()) && (!toInstant || toInstant > fromInstant);
   const validAmount = !hasAmount || (/^\d+(\.\d{1,4})?$/.test(value) && (!percentModel || Number(value) <= 100));
   const canSubmitRule = Boolean(code.trim() && name.trim() && (scopeType === 'GLOBAL' || scopeId.trim()) &&
-    validDates && validAmount && Number.isInteger(Number(priority)));
+    (kind !== 'CHANNEL_MARKUP' || ruleChannels.some(channel => channel.id === ruleChannel)) && validDates && validAmount && Number.isInteger(Number(priority)));
 
   function selectRuleKind(next: RuleKind) {
     setKind(next);
@@ -123,6 +124,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           ? { fixedAmount: value }
           : { percent: value }),
       };
+    if (kind === "CHANNEL_MARKUP") return { percent: value };
     if (kind === "AGENT_COMMERCIAL")
       return {
         model,
@@ -295,7 +297,8 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
               <input value={scopeId} onChange={(e) => setScopeId(e.target.value)} />
             </Field>}
           <Field label="Sales channel"><select aria-label="Sales channel" value={ruleChannel} onChange={e => setRuleChannel(e.target.value)}>
-            <option value="">All channels</option>{channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <option value="">{kind === "CHANNEL_MARKUP" ? "Choose a partner sales channel" : "All channels"}</option>
+            {ruleChannels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select></Field>
           {models.length > 0 && <Field label="Calculation">
             <select value={model} onChange={(e) => setModel(e.target.value)}>
@@ -333,6 +336,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           </Field>
         </div>
         {!validDates && <p role="alert">Choose a start date and time. The end must be later than the start.</p>}
+        {kind === "CHANNEL_MARKUP" && <p className="muted">The markup adds to the price on this channel. The vendor payable stays based on the agreement.</p>}
         {kind === "TAX" && <p className="muted">This rule applies no tax.</p>}
         {kind === "PROMOTION" && <p className="muted">Voya funds the percentage discount before tax.</p>}
         {kind === "FOC" && <p className="muted">The supplier funds one free adult place for every ten qualifying adults.</p>}
