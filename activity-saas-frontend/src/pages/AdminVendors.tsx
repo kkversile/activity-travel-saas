@@ -20,6 +20,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const [overviewAction, setOverviewAction] = useState('');
   const [overviewError, setOverviewError] = useState('');
   const vendorSelection = useRef(0);
+  const linkedVendor = useRef<string | null>(null);
   const [selected, setSelected] = useState<any>(null);
   const [onboarding, setOnboarding] = useState<VendorOnboardingApplication | null>(null);
   const [viewing, setViewing] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
@@ -50,11 +51,25 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   }, [reasonModal]);
   useEffect(() => {
     function followLink() {
-      const query = new URLSearchParams(location.search).get('q');
+      const params = new URLSearchParams(location.search);
+      const query = params.get('q');
+      const vendorId = params.get('vendorId');
       if (query != null) { setQ(query); setStatusFilter('ALL'); }
+      if (linkedVendor.current === vendorId) return;
+      linkedVendor.current = vendorId;
+      if (vendorId) {
+        setSelected(null);
+        setOverview(null);
+        void openOverview(vendorId);
+      } else closeOverview();
     }
+    followLink();
     window.addEventListener('popstate', followLink);
-    return () => window.removeEventListener('popstate', followLink);
+    return () => {
+      window.removeEventListener('popstate', followLink);
+      vendorSelection.current++;
+      linkedVendor.current = null;
+    };
   }, []);
   async function openOverview(id: string) {
     const selection = ++vendorSelection.current;
@@ -62,7 +77,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     setOverviewAction('');
     setOverviewError('');
     try {
-      const result = await api.request<VendorOverview>(`/admin/vendors/${id}/overview`);
+      const result = await api.request<VendorOverview>(`/admin/vendors/${encodeURIComponent(id)}/overview`);
       if (vendorSelection.current === selection) setOverview(result);
     } catch (e) {
       if (vendorSelection.current === selection) setError((e as Error).message);
@@ -70,6 +85,12 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   }
   function closeOverview() {
     vendorSelection.current++;
+    linkedVendor.current = null;
+    const url = new URL(location.href);
+    if (url.searchParams.has('vendorId')) {
+      url.searchParams.delete('vendorId');
+      window.history.replaceState(window.history.state, '', url);
+    }
     setOverview(null);
   }
   async function open(id: string, action?: VendorDetailAction) {

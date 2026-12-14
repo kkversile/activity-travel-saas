@@ -151,7 +151,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     const params = new URLSearchParams(window.location.search);
     return params.get('type') || (params.has('couponReview') ? 'PLATFORM_COUPON' : '');
   });
-  const [queueView, setQueueView] = useState('ALL');
+  const [queueView, setQueueView] = useState<string>(() => new URLSearchParams(window.location.search).get('view') === 'mine' ? 'MINE' : 'ALL');
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();

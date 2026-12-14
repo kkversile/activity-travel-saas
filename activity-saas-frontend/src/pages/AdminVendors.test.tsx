@@ -16,6 +16,30 @@ const vendorOverview = {
 };
 
 describe('Admin vendor list', () => {
+  it('opens the vendor in a dashboard link by ID even when vendors share a name', async () => {
+    const originalUrl = location.href;
+    const other = { ...vendorRow, id: 'vendor-2' };
+    const requests = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/admin/vendors') return [vendorRow, other] as never;
+      if (path === '/admin/vendors/vendor-2/overview') {
+        return { ...vendorOverview, id: other.id, ownerContact: { name: 'Coastal North owner' } } as never;
+      }
+      return {} as never;
+    });
+    try {
+      history.replaceState({}, '', '/admin/vendors?vendorId=vendor-2');
+      render(<AdminVendors />);
+      const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+      expect(drawer.getByText('Coastal North owner')).toBeVisible();
+      expect(requests).not.toHaveBeenCalledWith('/admin/vendors/vendor-1/overview');
+      fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('dialog', { name: 'Coastal Adventures' })).not.toBeInTheDocument();
+      expect(location.search).toBe('');
+    } finally {
+      history.replaceState({}, '', originalUrl);
+    }
+  });
+
   it('creates a categorized vendor with a Supply manager and retries email without creating a second account', async () => {
     let attempts = 0;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
