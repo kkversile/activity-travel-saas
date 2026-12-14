@@ -683,7 +683,25 @@ describe('ActivityAiService', () => {
       .mockResolvedValueOnce({ content: { text: revised }, webSources: sources })
       .mockResolvedValueOnce({ content: { faithful: true } });
     await expect(service.rewrite(actor, { field, text })).resolves.toEqual({ text: revised, sources, researchAttempts: 2 });
-    expect(provider.generate).toHaveBeenCalledTimes(field === 'highlights' ? 2 : 3);
+    expect(provider.generate).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a sourced lake name that the vendor did not give in existing highlights', async () => {
+    const { provider, service } = generateHarness();
+    const text = 'Family rides\nShaded picnic areas\nLakeside walking paths';
+    const proposed = text + ' along Nagavara Lake';
+    const revised = 'Rides for families\nShaded picnic areas\nWalking paths by the lake';
+    provider.generate
+      .mockResolvedValueOnce({ content: { text: proposed }, webSources: [{ title: 'Lake', url: 'https://example.org/lake' }] })
+      .mockResolvedValueOnce({ content: { faithful: false } })
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
+      .mockResolvedValueOnce({ content: { text: revised } })
+      .mockResolvedValueOnce({ content: { faithful: true } });
+    await expect(service.rewrite(actor, { field: 'highlights', text }))
+      .resolves.toMatchObject({ text: revised, sourceBasis: 'draft', researchAttempts: 2 });
+    expect(provider.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      user: JSON.stringify({ original: text, proposed }), allowWebSearch: false,
+    }));
   });
 
   it.each([

@@ -510,6 +510,7 @@ export class ActivityAiService {
           LISTING_RESEARCH_PROMPT,
           ...(!researchedList ? [LISTING_FIELD_SUBJECT_GUIDANCE] : []),
           LISTING_RESEARCH_GUIDANCE[field],
+          ...(field === 'highlights' && text ? ['Reword only the supplied highlights. Keep every feature and qualifier. Never infer a venue, lake or other place from a generic feature. Return NO_MATCH if the attraction cannot be identified.'] : []),
           ...(ticketList ? [TICKET_EDIT_GUIDANCE] : []),
           LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone],
         ].join('\n\n'),
@@ -571,7 +572,7 @@ export class ActivityAiService {
           } else {
             const candidate = entries.join('\n');
             if (candidate !== text && validList(field, entries, listEntries(text)) &&
-                (!ticketList || await this.isFaithfulEdit(text, candidate))) {
+                (!text || (quantities(text) === quantities(candidate) && await this.isFaithfulEdit(text, candidate)))) {
               return { text: candidate, sources: result.webSources, ...retryInfo };
             }
           }
