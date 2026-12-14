@@ -4,6 +4,8 @@ import { appendFeedChanges } from '../distribution/distribution-event.service';
 import { publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { readCatalogueUsage } from './admin-catalogue-usage';
+import { listAdminTaxonomy, readTaxonomyRetirement, setTaxonomyActive } from './admin-taxonomy-retirement';
+import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
@@ -600,6 +602,7 @@ export class AdminService {
     const passwordHash = await hash(randomBytes(32).toString('base64url'), 10);
     const slugBase = vendorName.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'vendor';
     const created = await this.prisma.$transaction(async (tx) => {
+      if (invitation) await lockActivityTaxonomy(tx);
       const [manager, category] = invitation ? await Promise.all([
         tx.user.findFirst({ where: { id: input.accountManagerId, ...activeSupplyManager }, select: { id: true, fullName: true } }),
         this.registrationOfferTypes(tx).then(({ items }) => items.find(item => item.id === input.offerTypeId && item.status)),
@@ -1154,6 +1157,19 @@ export class AdminService {
 
   catalogueUsage() {
     return readCatalogueUsage(this.prisma, this.productDestinations ?? new ProductDestinationsService(this.prisma, this.audit));
+  }
+
+  catalogueTaxonomy() {
+    return listAdminTaxonomy(this.prisma);
+  }
+
+  taxonomyRetirementUsage(categoryId: string, subcategoryId?: string) {
+    return readTaxonomyRetirement(this.prisma, categoryId, subcategoryId);
+  }
+
+  updateTaxonomyStatus(actor: AuthUser, categoryId: string, input: { subcategoryId?: string; active: boolean; reason: string }) {
+    if (!hasPermission(actor, 'platform.settings.manage')) throw new ForbiddenException('Your role cannot change Catalogue availability.');
+    return setTaxonomyActive(this.prisma, this.audit, actor, categoryId, input);
   }
 
   dashboard(actor: AuthUser, period = '30d') {

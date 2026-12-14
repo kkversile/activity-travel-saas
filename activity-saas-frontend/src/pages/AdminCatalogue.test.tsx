@@ -5,6 +5,43 @@ import AdminCatalogue from './AdminCatalogue';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it('shows historical blockers and retires an unused sub-category through the review', async () => {
+  const unused = { id: 'unused', code: 'CAMPING', name: 'Camping', active: true };
+  const used = { id: 'used', code: 'TREKKING', name: 'Trekking', active: true };
+  const category = { id: 'outdoors', code: 'ADVENTURE', name: 'Adventure', active: true,
+    subcategories: [used, unused], mmtCategoryCode: 'ADVENTURE' };
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+    if (path === '/vendor/activity-categories' || path === '/admin/catalogue/taxonomy') return [category] as never;
+    if (path.includes('/usage?subcategoryId=')) {
+      const item = path.endsWith('subcategoryId=used') ? used : unused;
+      return { ...item, parentActive: true, used: item === used,
+        counts: { drafts: 0, published: 0, historical: item === used ? 2 : 0, vendors: 0 } } as never;
+    }
+    if (path.endsWith('/status') && options?.method === 'PATCH') {
+      unused.active = false;
+      return { id: unused.id, active: false } as never;
+    }
+    return { categories: {}, destinations: [] } as never;
+  });
+  render(<AdminCatalogue canManageDestinations canManageSignup={false} canEditMapping={false} />);
+  fireEvent.click(await screen.findByText('2 sub-categories'));
+  fireEvent.click(screen.getByRole('button', { name: 'Check usage of Trekking' }));
+  const historical = within(await screen.findByRole('dialog', { name: 'Trekking usage' }));
+  expect(await historical.findByText('This entry is in use. Retirement is unavailable.')).toBeVisible();
+  expect(historical.queryByRole('button', { name: 'Retire entry' })).not.toBeInTheDocument();
+  fireEvent.click(historical.getByRole('button', { name: 'Close review' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Check usage of Camping' }));
+  const available = within(await screen.findByRole('dialog', { name: 'Camping usage' }));
+  const retire = await available.findByRole('button', { name: 'Retire entry' });
+  expect(retire).toBeDisabled();
+  fireEvent.change(available.getByLabelText('Reason for retirement'), { target: { value: 'Seasonal tag cleanup' } });
+  fireEvent.click(retire);
+  expect(await screen.findByText('Camping retired.')).toBeVisible();
+  expect(request).toHaveBeenCalledWith('/admin/catalogue/taxonomy/outdoors/status', {
+    method: 'PATCH', body: JSON.stringify({ active: false, subcategoryId: 'unused', reason: 'Seasonal tag cleanup' }),
+  });
+});
+
 it('shows live usage and searches a canonical destination using its legacy spelling', async () => {
   vi.spyOn(api, 'request').mockImplementation(async path => {
     if (path === '/vendor/activity-categories') return [{

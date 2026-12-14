@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { DocumentReviewStatus, FilePurpose, FileVisibility, Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { protectTaxonomySelection } from '../common/activity-taxonomy-lock';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
@@ -51,7 +52,16 @@ export class VendorService {
     const tenantId = requireTenant(user);
     const before = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { legalBusinessName: true, operatingCity: true, operatingRegion: true, gstin: true, category: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } });
     if (!before) throw new NotFoundException('Vendor profile not found');
-    await this.prisma.$transaction(async (tx) => { const after = await tx.vendorProfile.update({ where: { tenantId }, data: dto }); await this.audit.write(tx, { actor: user, tenantId, action: 'VENDOR_PROFILE_UPDATED', entityType: 'VendorProfile', entityId: after.id, beforeState: before, afterState: dto }); });
+    await this.prisma.$transaction(async (tx) => {
+      if (dto.category !== undefined) {
+        const [current] = await tx.$queryRaw<Array<{ category: string | null }>>`
+          SELECT category FROM "VendorProfile" WHERE "tenantId" = ${tenantId} FOR UPDATE
+        `;
+        await protectTaxonomySelection(tx, dto, current);
+      }
+      const after = await tx.vendorProfile.update({ where: { tenantId }, data: dto });
+      await this.audit.write(tx, { actor: user, tenantId, action: 'VENDOR_PROFILE_UPDATED', entityType: 'VendorProfile', entityId: after.id, beforeState: before, afterState: dto });
+    });
     return this.getProfile(user);
   }
   async uploadDocument(user: AuthUser, key: string, file: { buffer: Buffer; mimetype: string; size: number; originalname: string }, expiresAtInput?: string) {

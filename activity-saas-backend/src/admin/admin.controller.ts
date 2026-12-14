@@ -1,6 +1,6 @@
 import { PartnerVoucherService } from '../distribution/partner-voucher.service';
 import { hasPermission } from '../common/permissions';
-import { CategoryMappingDto, InviteAgencyDto } from './governance.dto';
+import { CategoryMappingDto, InviteAgencyDto, TaxonomyStatusDto } from './governance.dto';
 import {
   Body,
   Controller,
@@ -466,6 +466,25 @@ export class AdminController {
   @Permissions("product.view")
   catalogueUsage() {
     return this.service.catalogueUsage();
+  }
+
+  @Get("catalogue/taxonomy")
+  @Permissions("product.view")
+  catalogueTaxonomy() {
+    return this.service.catalogueTaxonomy();
+  }
+
+  @Get("catalogue/taxonomy/:id/usage")
+  @Permissions("product.view")
+  taxonomyRetirementUsage(@Param("id", ParseUUIDPipe) id: string,
+    @Query("subcategoryId", new ParseUUIDPipe({ optional: true })) subcategoryId?: string) {
+    return this.service.taxonomyRetirementUsage(id, subcategoryId);
+  }
+
+  @Patch("catalogue/taxonomy/:id/status")
+  @Permissions("platform.settings.manage")
+  updateTaxonomyStatus(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() input: TaxonomyStatusDto) {
+    return this.service.updateTaxonomyStatus(user, id, input);
   }
 
   @Get("registration-offer-types")

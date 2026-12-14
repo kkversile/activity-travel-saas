@@ -112,6 +112,10 @@ const auditTarget = Prisma.sql`
   SELECT s.subject, s.code, NULL, NULL, NULL
   FROM "VendorSupportTicket" s WHERE a."entityType" = 'VendorSupportTicket' AND s.id = a."entityId"
   UNION ALL
+  SELECT a."afterState" ->> 'name', NULL, NULL, NULL, a."afterState" ->> 'category'
+  WHERE a."entityType" IN ('ActivityCategory', 'ActivitySubcategory')
+    AND a.action IN ('CATALOGUE_ENTRY_RETIRED', 'CATALOGUE_ENTRY_RESTORED')
+  UNION ALL
   SELECT a.metadata ->> 'workTitle', a.metadata ->> 'workPublicCode', NULL, NULL, a."afterState" ->> 'assigneeName'
   WHERE a."entityType" = 'AdminWorkItem' AND a.action IN (
     'ADMIN_WORK_CLAIMED', 'ADMIN_WORK_ASSIGNED', 'COMMISSION_BOOST_FLAGGED', 'COMMISSION_BOOST_ACKNOWLEDGED')

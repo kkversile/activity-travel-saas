@@ -26,6 +26,7 @@ import { randomUUID } from "crypto";
 import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from "../common/product-import-contract";
 import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
 import { ProductDestinationsService } from './product-destinations.service';
+import { lockActivityTaxonomy, protectTaxonomySelection } from '../common/activity-taxonomy-lock';
 import { fingerprint } from "../bookings/booking-fingerprint";
 import { ACTIVITY_CONTENT_SETTINGS_KEY, defaultActivityContentSettings, normalizeActivityContentSettings } from "../common/activity-content-settings";
 import {
@@ -1523,6 +1524,7 @@ export class CatalogueService {
     };
     const created = await this.prisma
       .$transaction(async (tx) => {
+        if (this.productDestinations) await protectTaxonomySelection(tx, initialRevision);
         const product = await tx.product.create({
           data: {
             tenantId,
@@ -1689,6 +1691,7 @@ export class CatalogueService {
     const productCode = `PRD-${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`;
     const draftSourcePayload = sourcePayloadForRole(user.role, dto.sourcePayload);
     const created = await this.prisma.$transaction(async (tx) => {
+      if (this.productDestinations) await protectTaxonomySelection(tx, { ...dto, sourcePayload: draftSourcePayload });
       const product = await tx.product.create({
         data: {
           tenantId,
@@ -2917,6 +2920,7 @@ export class CatalogueService {
     const product = await this.product(user, productId);
     const clonedSchedules: Array<{ id: string; effectiveFrom: Date; effectiveTo: Date | null }> = [];
     const result = await this.prisma.$transaction(async (tx) => {
+      if (this.productDestinations) await lockActivityTaxonomy(tx);
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`,
       );
@@ -3533,6 +3537,7 @@ export class CatalogueService {
       if (!current) throw new NotFoundException("Product revision not found");
       this.assertMutableRevision(current);
       dto = await this.normalizeEntry(dto, current);
+      if (this.productDestinations) await protectTaxonomySelection(tx, dto, current);
       const { itineraryStops, ...fields } = dto;
       const updateData = this.data(user.role, fields) as Prisma.ProductRevisionUpdateInput;
       // Omission preserves existing rows. An explicitly empty itinerary clears them.
