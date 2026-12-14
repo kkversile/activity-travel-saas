@@ -332,6 +332,54 @@ describe('ActivityAiService', () => {
     }));
   });
 
+  describe('Know before you go', () => {
+    const text = 'Bring your ticket.\nArrive 15 minutes early.\nClosed shoes are recommended.';
+    const input = { field: 'thingsToKnow', text, context: { title: 'Unrelated venue', description: 'Bring a passport.' } } as const;
+    const revised = text.replace('Bring your ticket.', 'Bring your ticket with you.');
+
+    it.each([text, text.toUpperCase(), text.replace('15', '25'), text.split('\n')[0], 'NO_MATCH', text + ' www.example.org'])(
+      'retries unusable visitor notes from the original (%s)', async candidate => {
+        const { provider, service } = generateHarness();
+        provider.generate.mockResolvedValueOnce({ content: { text: candidate } })
+          .mockResolvedValueOnce({ content: { text: revised } })
+          .mockResolvedValueOnce({ content: { faithful: true } });
+        await expect(service.rewrite(actor, input)).resolves.toEqual({ text: revised, sourceBasis: 'draft', draftAttempts: 2 });
+        const calls = provider.generate.mock.calls.map(([r]) => r);
+        expect(calls).toHaveLength(3);
+        expect(calls.every(r => r.allowWebSearch === false && !r.requireWebSearch)).toBe(true);
+        expect(JSON.parse(calls[0].user)).toEqual({ task: 'rewrite-listing-field', field: input.field, text });
+        expect(calls[1].user).toBe(calls[0].user);
+        expect(calls[1].system).toContain('Rephrase one line');
+        expect(JSON.parse(calls[2].user)).toEqual({ original: text, proposed: revised });
+      });
+
+    it('retains the original if both suggestions turn advice into a requirement', async () => {
+      const { provider, service } = generateHarness();
+      for (const word of ['required', 'mandatory']) {
+        provider.generate.mockResolvedValueOnce({ content: { text: text.replace('recommended', word) } })
+          .mockResolvedValueOnce({ content: { faithful: false } });
+      }
+      await expect(service.rewrite(actor, input)).resolves.toEqual({ text, sourceBasis: 'draft', draftAttempts: 2 });
+      expect(provider.generate).toHaveBeenCalledTimes(4);
+    });
+
+    it('keeps the notes after two timeouts and never invents notes from other fields', async () => {
+      const { provider, service } = generateHarness();
+      provider.generate.mockRejectedValue(new GatewayTimeoutException());
+      await expect(service.rewrite(actor, { ...input, text: ' ' })).rejects.toThrow('Write something');
+      await expect(service.rewrite(actor, input)).resolves.toEqual({ text, sourceBasis: 'draft', draftAttempts: 2 });
+      expect(provider.generate).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops after a faithful first edit', async () => {
+      const { provider, service } = generateHarness();
+      provider.generate.mockResolvedValueOnce({ content: { text: revised } })
+        .mockResolvedValueOnce({ content: { faithful: true } });
+      await expect(service.rewrite(actor, input)).resolves.toEqual({ text: revised, sourceBasis: 'draft' });
+      expect(provider.generate).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('retries when the first title suggestion only changes capitalization', async () => {
     const config = { get: jest.fn((key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED')) };
     const provider = { generate: jest.fn()
