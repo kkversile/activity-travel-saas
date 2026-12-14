@@ -71,8 +71,6 @@
   cursor: pointer;
 }
 .kyc-profile .kyc-button:hover { background: var(--voya-raised); }
-.kyc-profile .kyc-renew { display: inline-flex; align-items: center; font: inherit; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.kyc-renew:is(:hover, :focus-visible) .kyc-status { text-decoration: underline; }
 .kyc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .kyc-status { display: inline-block; border-radius: 999px; font-size: 12px; font-weight: 600; padding: 2px 9px; white-space: nowrap; }
 .kyc-card dd .kyc-status { white-space: normal; }
@@ -109,6 +107,21 @@
 @media (max-width: 600px) {
   .kyc-card dl { grid-template-columns: 110px minmax(0,1fr); }
 }
-@media (max-width: 380px) {
-  .kyc-row .kyc-actions { max-width: 128px; justify-content: flex-end; }
+.kyc-profile section[id] { scroll-margin-top: 88px; }
+.kyc-next { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 14px; }
+.kyc-next button {
+  padding: 0; border: 0; background: transparent; color: var(--voya-primary); font: inherit;
+  font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.kyc-profile .kyc-row button.kyc-link { margin: 4px 0 0; }
+.kyc-requirement { display: inline-block; border: 1px solid var(--voya-border); color: var(--voya-muted);
+  margin-inline-start: 8px; padding: 1px 7px; border-radius: 6px; font-size: 12px; }
+.kyc-identity { display: grid; gap: 10px; margin: 0; border: 1px solid var(--voya-border); border-radius: 10px; padding: 12px; }
+.kyc-identity legend { font-weight: 600; padding: 0 4px; }
+.kyc-dialog .kyc-declaration { grid-template-columns: auto 1fr; align-items: start; }
+.kyc-dialog .kyc-declaration input { width: 16px; height: 16px; }
+@media (max-width: 680px) {
+  .kyc-documents .kyc-row { grid-template-columns: minmax(0,1fr); gap: 6px; padding-block: 14px; }
+  .kyc-documents .kyc-actions { justify-content: space-between; }
+  .kyc-profile .kyc-button { min-height: 42px; }
 }

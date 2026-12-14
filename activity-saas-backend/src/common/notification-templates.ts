@@ -28,6 +28,7 @@ export const documentNotificationTypes = {
   PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL: 'Activity resumed after document renewal',
   VENDOR_DOCUMENT_EXPIRY_REMINDER_30: 'Document expires in 30 days',
   VENDOR_DOCUMENT_EXPIRY_REMINDER_15: 'Document expires in 15 days',
+  VENDOR_DOCUMENT_EXPIRY_REMINDER_7: 'Document expires in 7 days',
   VENDOR_DOCUMENT_EXPIRY_REMINDER_3: 'Document expires in 3 days',
 } as const;
 export const rescheduleAgentEvent = 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED';

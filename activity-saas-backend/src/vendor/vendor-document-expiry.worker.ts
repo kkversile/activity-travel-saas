@@ -10,7 +10,7 @@ import { documentVersions, effectiveVersion, validCoverage } from './document-he
 
 const AUTO_PAUSED = 'PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY';
 const AUTO_RESUMED = 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL';
-const EXPIRY_REMINDERS = [30, 15, 3] as const;
+const EXPIRY_REMINDERS = [30, 15, 7, 3] as const;
 
 @Injectable()
 export class VendorDocumentExpiryWorker {

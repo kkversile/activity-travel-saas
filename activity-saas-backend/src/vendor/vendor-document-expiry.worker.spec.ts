@@ -45,7 +45,7 @@ describe('VendorDocumentExpiryWorker', () => {
     expect(f.outbox.enqueue).toHaveBeenCalledWith(f.tx, expect.objectContaining({ eventType: 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL' }));
   });
 
-  it('queues one 30/15/3-day reminder per verified document version and records deduplication state', async () => {
+  it('queues one 30/15/7/3-day reminder per verified document version and records deduplication state', async () => {
     const f = fixture([], []);
     f.prisma.vendorDocument.findMany.mockResolvedValueOnce([{
       id: 'document-1', tenantId: 'vendor-1', type: 'PUBLIC_LIABILITY_INSURANCE',
@@ -54,11 +54,25 @@ describe('VendorDocumentExpiryWorker', () => {
 
     await expect(f.worker.sendExpiryReminders(new Date('2026-11-04T12:00:00Z'))).resolves.toBe(1);
 
-    expect(f.prisma.vendorDocument.findMany).toHaveBeenCalledTimes(3);
+    expect(f.prisma.vendorDocument.findMany).toHaveBeenCalledTimes(4);
     expect(f.tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(f.tx.auditLog.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ action: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', entityId: 'version-1' }) }));
     expect(f.audit.write).toHaveBeenCalledWith(f.tx, expect.objectContaining({ action: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', entityId: 'version-1' }));
     expect(f.outbox.enqueue).toHaveBeenCalledWith(f.tx, expect.objectContaining({ eventType: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', aggregateId: 'version-1' }));
+  });
+
+  it('queues the seven-day reminder for the current verified licence during renewal review', async () => {
+    const f = fixture([], []);
+    f.prisma.vendorDocument.findMany.mockResolvedValue([{
+      id: 'document-1', tenantId: 'vendor-1', type: 'BOAT_LICENSE',
+      versions: [{ id: 'new', status: 'PENDING' },
+        { id: 'current', status: 'VERIFIED', expiresAt: new Date('2026-12-04T14:00:00Z') }],
+    }]);
+    await expect(f.worker.sendExpiryReminders(new Date('2026-11-27T12:00:00Z'))).resolves.toBe(1);
+    expect(f.outbox.enqueue).toHaveBeenCalledWith(f.tx, expect.objectContaining({
+      eventType: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_7', aggregateId: 'current',
+      payload: expect.objectContaining({ daysRemaining: 7 }),
+    }));
   });
 
   it('does not enqueue a duplicate reminder for a document version', async () => {
