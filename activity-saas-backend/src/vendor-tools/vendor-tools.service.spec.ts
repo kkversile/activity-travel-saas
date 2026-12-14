@@ -114,6 +114,39 @@ describe('VendorToolsService persistence and ownership', () => {
     await expect(service.searchSavedActivityLocations(owner, 'Charminar')).resolves.toEqual([result]);
   });
 
+  it('scopes published products and rejects legacy QA fixtures at write time too', async () => {
+    const findMany = jest.fn().mockResolvedValue([
+      { id: 'qa', productCode: 'T1', currentRevision: { productName: 'QA - Garden' } },
+      { id: 'test', productCode: 'T2', currentRevision: { productName: 'Test' } },
+      { id: 'real', productCode: 'T3', currentRevision: { productName: 'Garden walk' }, currency: 'INR' },
+    ]);
+    const service = new VendorToolsService({ product: { findMany } } as any);
+    expect(await service.promotionProducts(owner, 'outlet-1')).toEqual([{ id: 'real', experienceName: 'Garden walk', currency: 'INR' }]);
+    expect(findMany.mock.calls[0][0].where).toMatchObject({ tenantId: 'vendor-1', outletId: { in: ['outlet-1'] },
+      status: 'LIVE', currentRevision: { status: 'PUBLISHED' }, isTestData: false, deletedAt: null });
+    findMany.mockResolvedValue([]);
+    await expect(service.createPromotion(owner, { draft: true, productIds: ['qa'] })).rejects.toThrow('live products');
+  });
+
+  it('counts all bookings for the share but sums only attributed supplier funding, by currency', async () => {
+    const $queryRaw = jest.fn().mockResolvedValue([
+      { id: null, name: null, bookings: 5n, currency: 'INR', funded: '1200' },
+      { id: 'a', name: 'A', bookings: 3n, currency: 'INR', funded: '120.50' },
+      { id: 'b', name: 'B', bookings: 1n, currency: 'INR', funded: '30' },
+      { id: 'c', name: 'C', bookings: 1n, currency: 'USD', funded: '12' },
+    ]);
+    const service = new VendorToolsService({ $queryRaw } as any);
+    expect(await service.promotionSummary(owner, 'outlet-1')).toEqual({ allBookings: 10, bookings: 5,
+      amounts: [{ currency: 'INR', funded: 150.5, bookings: 4 }, { currency: 'USD', funded: 12, bookings: 1 }],
+      best: { name: 'A', bookings: 3 } });
+    const [, tenant, outlets, from, until] = $queryRaw.mock.calls[0];
+    expect(tenant).toBe('vendor-1');
+    expect(outlets.values).toEqual(['outlet-1']);
+    expect(until.getTime() - from.getTime()).toBe(90 * 86400000);
+    $queryRaw.mockResolvedValue([]);
+    expect(await service.promotionSummary(owner)).toEqual({ bookings: 0, allBookings: 0, amounts: [], best: null });
+  });
+
   it('returns promotion impact tied to the promotion ID in booking snapshots', async () => {
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([{ id: 'promotion-1', productId: 'product-1', name: 'Spring offer', promotionType: 'PERCENTAGE_OFF', discountPercent: 10, discountAmount: null, conditionValue: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-30'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-001', currentRevision: { productName: 'Tea walk' } } }]) },
@@ -126,7 +159,7 @@ describe('VendorToolsService persistence and ownership', () => {
 
   it('enforces the Admin pause during both lookup and the final vendor update', async () => {
     const promotion = { id: 'p1', productId: 'product-1', draft: false, adminPauseReason: 'Review for price parity.' };
-    const prisma = { promotion: { findFirst: jest.fn().mockResolvedValueOnce(promotion).mockResolvedValueOnce({ ...promotion, adminPauseReason: null }),
+    const prisma = { product: { findMany: jest.fn().mockResolvedValue([{ id: 'product-1' }]) }, promotion: { findFirst: jest.fn().mockResolvedValueOnce(promotion).mockResolvedValueOnce({ ...promotion, adminPauseReason: null }),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }) } };
     const service = new VendorToolsService(prisma as any);
     await expect(service.updatePromotion(owner, 'p1', { active: true })).rejects.toThrow('Voya Admin paused this promotion');
@@ -190,6 +223,7 @@ describe('VendorToolsService persistence and ownership', () => {
     const existing = { id: 'draft-1', productId: 'product-1', draft: true };
     const update = jest.fn().mockResolvedValue({ id: 'draft-1', active: true, draft: false });
     const prisma: any = {
+      product: { findMany: jest.fn().mockResolvedValue([{ id: 'product-1' }]) },
       promotion: { findFirst: jest.fn().mockResolvedValueOnce(existing).mockResolvedValueOnce(null), update },
     };
     await new VendorToolsService(prisma).updatePromotion(owner, 'draft-1', {

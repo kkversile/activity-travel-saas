@@ -4,6 +4,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import nodemailer from 'nodemailer';
 import ExcelJS from 'exceljs';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/auth.types';
 import { productToolUser } from '../common/product-tool-user';
@@ -425,12 +426,75 @@ export class VendorToolsService {
     return this.prisma.reportSchedule.update({ where: { id }, data: { status } });
   }
 
+  private async eligiblePromotionProducts(scope: OutletScope, ids?: string[]) {
+    const products = await this.prisma.product.findMany({
+      where: {
+        tenantId: scope.tenantId, status: 'LIVE', deletedAt: null, isTestData: false,
+        currentRevision: { status: 'PUBLISHED' },
+        ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}),
+        ...(ids ? { id: { in: ids } } : {}),
+      },
+      select: { id: true, productCode: true, currency: true, currentRevision: { select: { productName: true } } },
+      orderBy: { currentRevision: { productName: 'asc' } },
+    });
+    // Older QA fixtures can predate the isTestData flag.
+    const fixture = /^(?:qa|test)(?:$|[\s_:.–-])/i;
+    return products.filter(p => !fixture.test(p.currentRevision?.productName.trim() ?? '') && !fixture.test(p.productCode))
+      .map(p => ({ id: p.id, experienceName: p.currentRevision?.productName || p.productCode, currency: p.currency }));
+  }
+
+  async promotionProducts(user: AuthUser, outletId?: string) {
+    return this.eligiblePromotionProducts(await this.resolveOutlet(user, outletId, true));
+  }
+
+  async promotionSummary(user: AuthUser, outletId?: string) {
+    const { tenantId, outletIds } = await this.resolveOutlet(user, outletId, true);
+    const until = new Date();
+    const since = new Date(until.getTime() - 90 * 86400000);
+    const outlets = outletIds === null ? Prisma.empty : outletIds.length
+      ? Prisma.sql`AND b."outletId" IN (${Prisma.join(outletIds)})` : Prisma.sql`AND FALSE`;
+    // Null promotion groups are part of the denominator. Each booking has at most one economics snapshot.
+    const rows = await this.prisma.$queryRaw<Array<{
+      id: string | null; name: string | null; currency: string; bookings: bigint; funded: string;
+    }>>`
+      SELECT p.id, p.name, b.currency, COUNT(*)::bigint AS bookings,
+        SUM(COALESCE((s."promotionContext" #>> '{fundingBreakdown,SUPPLIER}')::numeric,
+          CASE WHEN s."promotionFunder" = 'SUPPLIER' THEN s."promotionAmount" ELSE 0 END))::text AS funded
+      FROM "Booking" b
+      LEFT JOIN "BookingEconomicsSnapshot" s ON s."bookingId" = b.id
+      LEFT JOIN "Promotion" p ON p.id = s."promotionContext" ->> 'vendorPromotionId'
+        AND p."productId" = b."productId"
+      WHERE b."vendorTenantId" = ${tenantId} ${outlets}
+        AND b."createdAt" >= ${since} AND b."createdAt" < ${until}
+        AND b.status NOT IN ('CANCELLED','VENDOR_REJECTED','MANUAL_REJECTED','CONFIRMATION_EXPIRED')
+      GROUP BY p.id, p.name, b.currency
+      ORDER BY bookings DESC, p.id ASC
+    `;
+    const totals = new Map<string, { currency: string; funded: number; bookings: number }>();
+    const ranking = new Map<string, { name: string; bookings: number }>();
+    let allBookings = 0;
+    let bookings = 0;
+    for (const row of rows) {
+      const count = Number(row.bookings);
+      allBookings += count;
+      if (!row.id || !row.name) continue;
+      bookings += count;
+      const currency = totals.get(row.currency) ?? { currency: row.currency, funded: 0, bookings: 0 };
+      currency.funded += Number(row.funded);
+      currency.bookings += count;
+      totals.set(row.currency, currency);
+      ranking.set(row.id, { name: row.name, bookings: (ranking.get(row.id)?.bookings ?? 0) + count });
+    }
+    const best = [...ranking.values()].sort((a, b) => b.bookings - a.bookings)[0] ?? null;
+    return { bookings, allBookings, amounts: [...totals.values()], best };
+  }
+
   async listPromotions(user: AuthUser, outletId?: string) {
     const scope = await this.resolveOutlet(user, outletId, true); const tenantId = scope.tenantId;
     const rows = await this.prisma.promotion.findMany({ where: { product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, include: { product: { include: { currentRevision: { select: { productName: true } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
     const impact = await vendorPromotionImpact(this.prisma, rows.map(row => row.id));
     return rows.map(row => ({
-      id: row.id, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode,
+      id: row.id, name: row.name, productId: row.productId, currency: row.product.currency, productName: row.product.currentRevision?.productName || row.product.productCode,
       promotionType: row.promotionType, discountPercent: Number(row.discountPercent),
       discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue,
       startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
@@ -442,7 +506,7 @@ export class VendorToolsService {
   }
 
   async createPromotion(user: AuthUser, input: Record<string, unknown>, outletId?: string) {
-    const scope = await this.resolveOutlet(user, outletId); const tenantId = scope.tenantId;
+    const scope = await this.resolveOutlet(user, outletId);
     const productIds = Array.isArray(input.productIds) ? [...new Set(input.productIds.map(String).filter(Boolean))] : input.productId ? [String(input.productId)] : [];
     const draft = Boolean(input.draft);
     const name = String(input.name || '').trim() || (draft ? 'Untitled promotion' : '');
@@ -464,17 +528,19 @@ export class VendorToolsService {
     const requiresCondition = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
     const maxDiscountedBookings = input.maxDiscountedBookings == null || input.maxDiscountedBookings === '' ? null : Number(input.maxDiscountedBookings);
     const supportedType = ['PERCENTAGE_OFF', 'FLAT_OFF', 'EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
-    const invalidDiscount = promotionType === 'FLAT_OFF'
+    const fixed = promotionType === 'FLAT_OFF' || (['EARLY_BIRD','LAST_MINUTE','GROUP_DISCOUNT'].includes(promotionType) && discountAmount != null && discountPercent === 0);
+    const invalidDiscount = fixed
       ? (draft ? (discountAmount != null && (!Number.isFinite(discountAmount) || discountAmount < 0)) : (!Number.isFinite(discountAmount) || (discountAmount as number) <= 0))
       : (draft ? (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) : (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100));
     const datesInvalid = (startsAt && Number.isNaN(startsAt.getTime())) || (endsAt && Number.isNaN(endsAt.getTime())) || (startsAt && endsAt && endsAt <= startsAt);
     const conditionInvalid = requiresCondition && (draft ? conditionValue != null && (!Number.isInteger(conditionValue) || conditionValue < 1) : (!Number.isInteger(conditionValue) || (conditionValue as number) < 1));
     if (!productIds.length || !supportedType || invalidDiscount || datesInvalid || (!draft && (!name || !startsAt || !endsAt)) || conditionInvalid || (maxDiscountedBookings != null && (!Number.isInteger(maxDiscountedBookings) || maxDiscountedBookings < 1)) || (bookingStartsAt && Number.isNaN(bookingStartsAt.getTime())) || (bookingEndsAt && Number.isNaN(bookingEndsAt.getTime())) || (bookingStartsAt && bookingEndsAt && bookingEndsAt <= bookingStartsAt) || validWeekdays.some((day) => !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(day))) throw new BadRequestException('Choose a product and provide valid promotion details. Published promotions require a discount and activity date range.');
-    const products = await this.prisma.product.findMany({ where: { id: { in: productIds }, tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, select: { id: true } });
-    if (products.length !== productIds.length) throw new NotFoundException('One or more products were not found in this vendor workspace.');
+    const products = await this.eligiblePromotionProducts(scope, productIds);
+    if (products.length !== productIds.length) throw new NotFoundException('Choose live products available in this outlet.');
+    if (fixed && new Set(products.map(p => p.currency)).size > 1) throw new BadRequestException('Fixed discounts require products in one currency.');
     const overlap = draft || !startsAt || !endsAt ? null : await this.prisma.promotion.findFirst({ where: { productId: { in: productIds }, active: true, draft: false, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } });
     if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
-    const rows = await this.prisma.$transaction(productIds.map((productId) => this.prisma.promotion.create({ data: { productId, name, promotionType, discountPercent: promotionType === 'FLAT_OFF' ? 0 : discountPercent, discountAmount, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: 'SUPPLIER', maxDiscountedBookings, draft, active: !draft } })));
+    const rows = await this.prisma.$transaction(productIds.map((productId) => this.prisma.promotion.create({ data: { productId, name, promotionType, discountPercent: fixed ? 0 : discountPercent, discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: 'SUPPLIER', maxDiscountedBookings, draft, active: !draft } })));
     return { ids: rows.map((row) => row.id) };
   }
 
@@ -482,8 +548,11 @@ export class VendorToolsService {
     const scope = await this.resolveOutlet(user, outletId); const tenantId = scope.tenantId;
     const existing = await this.prisma.promotion.findFirst({ where: { id, product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, select: { id: true, productId: true, draft: true, startsAt: true, endsAt: true, adminPauseReason: true } });
     if (!existing) throw new NotFoundException('Promotion not found.');
+    if (input.active !== false && existing.adminPauseReason) throw new ConflictException('Voya Admin paused this promotion. Contact Voya for review.');
+    if (input.active !== false && !(await this.eligiblePromotionProducts(scope, [existing.productId])).length) {
+      throw new BadRequestException('This product is no longer live. Choose a live product for a new promotion.');
+    }
     if (typeof input.active === 'boolean') {
-      if (input.active && existing.adminPauseReason) throw new ConflictException('Voya Admin paused this promotion. Contact Voya for review.');
       if (input.active && existing.draft) throw new BadRequestException('Edit and complete the promotion draft before publishing it.');
       if (input.active && existing.startsAt && existing.endsAt) {
         const overlap = await this.prisma.promotion.findFirst({ where: { id: { not: id }, productId: existing.productId, active: true, draft: false, startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } }, select: { id: true } });
@@ -516,7 +585,8 @@ export class VendorToolsService {
     const validWeekdays = Array.isArray(input.validWeekdays) ? input.validWeekdays.map(String) : [];
     const conditionRequired = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
     const maxDiscountedBookings = input.maxDiscountedBookings == null || input.maxDiscountedBookings === '' ? null : Number(input.maxDiscountedBookings);
-    const invalidDiscount = promotionType === 'FLAT_OFF'
+    const fixed = promotionType === 'FLAT_OFF' || (['EARLY_BIRD','LAST_MINUTE','GROUP_DISCOUNT'].includes(promotionType) && discountAmount != null && discountPercent === 0);
+    const invalidDiscount = fixed
       ? (active ? (!Number.isFinite(discountAmount) || (discountAmount as number) <= 0) : discountAmount != null && (!Number.isFinite(discountAmount) || discountAmount < 0))
       : (active ? (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100) : (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100));
     const datesInvalid = (startsAt && Number.isNaN(startsAt.getTime())) || (endsAt && Number.isNaN(endsAt.getTime())) || (startsAt && endsAt && endsAt <= startsAt);
@@ -526,7 +596,7 @@ export class VendorToolsService {
       const overlap = await this.prisma.promotion.findFirst({ where: { id: { not: id }, productId: existing.productId, active: true, draft: false, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } });
       if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
     }
-    return this.prisma.promotion.update({ where: { id }, data: { name, promotionType, discountPercent: promotionType === 'FLAT_OFF' ? 0 : discountPercent, discountAmount, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), maxDiscountedBookings, draft: !active, active } });
+    return this.prisma.promotion.update({ where: { id }, data: { name, promotionType, discountPercent: fixed ? 0 : discountPercent, discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), maxDiscountedBookings, draft: !active, active } });
   }
 
   private async readReports(tenantId: string): Promise<ReportSnapshot[]> {

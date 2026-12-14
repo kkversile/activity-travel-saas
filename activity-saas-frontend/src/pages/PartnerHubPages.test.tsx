@@ -99,27 +99,61 @@ describe('Partner Hub dashboard', () => {
 });
 
 describe('Partner Hub promotions prototype parity', () => {
-  it('shows existing promotions before the create form and exposes the header action', async () => {
-    vi.spyOn(api, 'request').mockImplementation(async (path) => {
-      if (path === '/vendor/promotions') return [{ id: 'promo-1', name: 'Low Occupancy Booster', productId: 'p1', productName: 'Sunrise Trek to Top Station', promotionType: 'PERCENTAGE_OFF', discountPercent: 18, startsAt: '2026-11-03T00:00:00.000Z', endsAt: '2026-11-05T00:00:00.000Z', bookings: 0, sales: 0, active: true, impactTrackingAvailable: true }] as never;
-      if (path === '/products/listing?limit=100') return { items: [{ id: 'p1', experienceName: 'Sunrise Trek to Top Station', startingPrice: 1200 }] } as never;
-      throw new Error(`Unexpected request: ${path}`);
+  it('shows scoped metrics before opening the dialog and resets edits on cancel', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/vendor/promotions') return [] as never;
+      if (path === '/vendor/promotions/summary') return { bookings: 4, allBookings: 20,
+        amounts: [{ currency: 'INR', funded: 600, bookings: 4 }], best: { name: 'Tea saver', bookings: 4 } } as never;
+      if (path === '/vendor/promotions/products') return [] as never;
+      throw new Error('Unexpected request');
     });
-
     render(<PartnerPromotionsPage />);
+    expect(await screen.findByText('20% of all bookings')).toBeVisible();
+    expect(screen.getByText('Average ₹150 per booking')).toBeVisible();
+    expect(screen.getByText('Tea saver')).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const open = screen.getByRole('button', { name: '+ New promotion' });
+    fireEvent.click(open);
+    expect(await screen.findByText(/No eligible live products/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Promotion name'), { target: { value: 'Unsaved' } });
+    expect(screen.queryByLabelText('Bookable from')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(open);
+    await screen.findByText(/No eligible live products/);
+    expect(screen.getByLabelText('Promotion name')).toHaveValue('');
+  });
 
-    const table = await screen.findByRole('table');
-    const createHeading = screen.getByRole('heading', { name: 'Create a promotion' });
-    expect(screen.getByRole('button', { name: '+ New promotion' })).toBeInTheDocument();
-    expect(table.compareDocumentPosition(createHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(table).getByText('Sunrise Trek to Top Station')).toBeInTheDocument();
-    const types = within(screen.getByRole('group', { name: 'Promotion type' }));
-    expect(types.getByRole('button', { name: 'Percentage off' })).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(types.getByRole('button', { name: 'Early bird' }));
-    expect(types.getByRole('button', { name: 'Early bird' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByLabelText('Book at least this many days ahead')).toBeVisible();
-    expect(screen.getByRole('columnheader', { name: 'Bookings' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Sales' })).toBeInTheDocument();
+  it('searches live products, previews a fixed group discount and saves an incomplete draft', async () => {
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/vendor/promotions') return [] as never;
+      if (path === '/vendor/promotions/products') return [
+        { id: '1', experienceName: 'Tea walk', currency: 'INR' }, { id: '2', experienceName: 'Hill trek', currency: 'INR' },
+      ] as never;
+      if (path === '/products/1/prices-availability') return { options: [{ ratePlans: [{ id: 'rp1', name: 'Morning',
+        versions: [{ status: 'ACTIVE', effectiveFrom: '2020-01-01', travellerPrices: [{ travellerType: 'ADULT', amount: '500' }] }] }] }] } as never;
+      if (path === '/vendor/promotions/preview') {
+        expect(JSON.parse(String(options?.body))).toMatchObject({ partySize: 3, discountType: 'FIXED', value: 200, ratePlanId: 'rp1' });
+        return { currency: 'INR', standardPrice: '1500', discountedPrice: '1300', commission: '130', vendorPayable: '1170', standardVendorPayable: '1350', promotionApplied: true } as never;
+      }
+      throw new Error('Unexpected request');
+    });
+    render(<PartnerPromotionsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ New promotion' }));
+    await screen.findByText('Hill trek');
+    fireEvent.change(screen.getByLabelText('Search your live products'), { target: { value: 'TEA' } });
+    expect(screen.queryByText('Hill trek')).toBeNull();
+    fireEvent.click(screen.getByText('Group discount'));
+    fireEvent.change(screen.getByLabelText('Discount unit'), { target: { value: 'fixed' } });
+    fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '200' } });
+    fireEvent.change(screen.getByLabelText('Minimum group size'), { target: { value: '3' } });
+    fireEvent.click(screen.getByText('Tea walk'));
+    expect(await screen.findByText('₹1,170')).toBeVisible();
+    expect(screen.getByText(/Without this promotion you receive ₹1,350/)).toBeVisible();
+    fireEvent.click(screen.getByText('Save as draft'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const saved = request.mock.calls.find(([url, opts]) => url === '/vendor/promotions' && opts?.method === 'POST');
+    expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({ promotionType: 'GROUP_DISCOUNT', discountAmount: 200, discountPercent: 0, draft: true, productIds: ['1'] });
   });
 
   it('shows compact promotion terms and respects expiry, draft and admin pause states', async () => {
@@ -160,31 +194,27 @@ describe('Partner Hub promotions prototype parity', () => {
     expect(within(blocked).queryByRole('button')).toBeNull();
   });
 
-  it('keeps the prototype field order and sends booking/activity windows to their separate API fields', async () => {
+  it('keeps booking and activity windows separate for early bird offers', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path === '/vendor/promotions') return [] as never;
-      if (path === '/products/listing?limit=100') return { items: [{ id: 'p1', experienceName: 'Sunrise Trek to Top Station', startingPrice: 1200 }] } as never;
+      if (path === '/vendor/promotions/products') return [{ id: 'p1', experienceName: 'Sunrise Trek to Top Station', currency: 'INR' }] as never;
       throw new Error(`Unexpected request: ${path}`);
     });
-
     render(<PartnerPromotionsPage />);
-    const typeGroup = await screen.findByRole('group', { name: 'Promotion type' });
-    const name = screen.getByLabelText(/Promotion name/);
-    const bookableFrom = screen.getByLabelText(/Bookable from/);
+    fireEvent.click(await screen.findByRole('button', { name: '+ New promotion' }));
+    await screen.findByText('Sunrise Trek to Top Station');
+    fireEvent.click(screen.getByRole('button', { name: 'Early bird' }));
+    const bookableFrom = screen.getByLabelText('Bookable from');
     const activityFrom = screen.getByLabelText('Activity date starts');
-    const applyTo = screen.getByText('Apply to');
-    expect(typeGroup.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(name.compareDocumentPosition(bookableFrom) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(bookableFrom.compareDocumentPosition(applyTo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    fireEvent.change(name, { target: { value: 'Weekday saver' } });
-    fireEvent.change(screen.getByLabelText('Discount (%)'), { target: { value: '15' } });
+    fireEvent.change(screen.getByLabelText('Book at least this many days ahead'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Promotion name'), { target: { value: 'Weekday saver' } });
+    fireEvent.change(screen.getByLabelText('Discount'), { target: { value: '15' } });
     selectDate(bookableFrom, '2026-11-01');
     selectDate(screen.getByLabelText(/Bookable until/), '2026-11-10');
     selectDate(activityFrom, '2026-11-03');
     selectDate(screen.getByLabelText('Activity date ends'), '2026-11-30');
-    fireEvent.click(screen.getByLabelText('Sunrise Trek to Top Station'));
-    fireEvent.change(screen.getByLabelText('Valid on activity days'), { target: { value: 'CUSTOM' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sunrise Trek to Top Station' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
     expect(screen.getByRole('button', { name: 'Create promotion' })).toBeDisabled();
     fireEvent.click(screen.getByLabelText('MON'));
     fireEvent.click(screen.getByRole('button', { name: 'Create promotion' }));

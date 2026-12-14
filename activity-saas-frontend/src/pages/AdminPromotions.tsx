@@ -72,7 +72,7 @@ function vendorDiscount(row: Promotion) {
   const weekdays = row.validWeekdays ?? [];
   const when = weekdays.length === 5 && ['MON', 'TUE', 'WED', 'THU', 'FRI'].every(day => weekdays.includes(day))
     ? 'weekdays' : weekdays.map(day => weekdayNames[day]).filter(Boolean).join(', ');
-  const discount = row.promotionType === 'FLAT_OFF' ? couponMoney.format(row.discountAmount ?? 0) + ' off' : `${row.discountPercent}% off`;
+  const discount = row.promotionType === 'FLAT_OFF' || (row.discountAmount != null && Number(row.discountPercent) === 0) ? couponMoney.format(row.discountAmount ?? 0) + ' off' : `${row.discountPercent}% off`;
   return [discount, value && conditions[row.promotionType], when].filter(Boolean).join(' · ');
 }
 
