@@ -3,7 +3,7 @@ import { api } from '../api';
 import { queueLabels } from './admin-work-queue-labels';
 
 type Destination = 'vendors' | 'agents' | 'products' | 'bookings' | 'approvals' | 'distribution';
-type Navigation = { q?: string; vendorId?: string; queueType?: string; queueView?: 'mine'; section?: 'sync-errors' };
+type Navigation = { q?: string; queueType?: string; queueView?: 'mine'; section?: 'sync-errors' };
 type Market = {
   currency: string; gmv: number; bookings: number; cancelled: number; disputes?: number;
   netRevenue?: number | null; revenueRecorded?: number; changePercent: number | null;
@@ -28,9 +28,9 @@ const channelName = (code: string) => channelNames[code] || code.replaceAll('_',
 const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
 
-export default function AdminDashboard({ role, canNavigate, onNavigate, onQueueLoaded }: {
+export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVendor, onQueueLoaded }: {
   role: string; canNavigate: (page: Destination) => boolean;
-  onNavigate: (page: Destination, options?: Navigation) => void; onQueueLoaded: (count: number) => void;
+  onNavigate: (page: Destination, options?: Navigation) => void; onOpenVendor: (vendorId: string) => void; onQueueLoaded: (count: number) => void;
 }) {
   const [data, setData] = useState<Summary | null>(null);
   const [period, setPeriod] = useState<'30d' | 'month' | 'fy'>('30d');
@@ -109,7 +109,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onQueueL
         <section className="overview-card"><h3>Top vendors</h3><div className="table-wrap"><table>
           <thead><tr><th>Vendor</th><th>GMV</th><th>Bookings</th><th>Acceptance · 90 d</th><th>Rating</th></tr></thead>
           <tbody>{market.vendors.map(v => <tr key={v.id}><td>{canNavigate('vendors')
-            ? <button className="link-button" onClick={() => onNavigate('vendors', { vendorId: v.id })}>{v.name}</button> : v.name}
+            ? <button className="link-button" onClick={() => onOpenVendor(v.id)}>{v.name}</button> : v.name}
             {v.city && <small>{v.city}</small>}</td><td>{money(v.value)}</td><td>{v.bookings}</td>
             <td>{v.acceptance == null ? '—' : <span title={v.decisions + ' recorded decisions'}>{percent(v.acceptance)}</span>}</td>
             <td>{v.rating == null ? '—' : v.rating.toFixed(1)}</td></tr>)}</tbody>
@@ -126,7 +126,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onQueueL
         <section className="overview-card"><h3>Alerts</h3>
           {alerts.map(alert => <div className={alert.section === 'sync-errors' ? 'overview-alert sync-alert' : 'overview-alert'} key={alert.page + (alert.vendorId ?? alert.q ?? '')}>
             <span>{alert.count} {alert.count === 1 ? alert.singular : alert.plural}</span>
-            <button className="btn small" onClick={() => onNavigate(alert.page, { q: alert.vendorId ? undefined : alert.q, vendorId: alert.vendorId, section: alert.section })}>Open</button>
+            <button className="btn small" onClick={() => alert.vendorId ? onOpenVendor(alert.vendorId) : onNavigate(alert.page, { q: alert.q, section: alert.section })}>Open</button>
           </div>)}
           {queueTypes.filter(group => group.overdue > 0 && group.type === 'PRODUCT').map(group => <div className="overview-alert" key={group.type}>
             <span>{group.overdue} {group.overdue === 1 ? 'product review is' : 'product reviews are'} past SLA</span>

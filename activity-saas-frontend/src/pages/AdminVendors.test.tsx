@@ -16,6 +16,20 @@ const vendorOverview = {
 };
 
 describe('Admin vendor list', () => {
+  it('opens and dismisses the dashboard drawer without fetching the directory', async () => {
+    const close = vi.fn();
+    const request = vi.spyOn(api, 'request').mockResolvedValue(vendorOverview as never);
+
+    render(<AdminVendors dashboardDrawer={{ vendorId: vendorRow.id, onClose: close }} />);
+    expect(screen.getByRole('dialog', { name: 'Vendor overview' })).toHaveTextContent('Opening vendor');
+    const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+    expect(drawer.getByText('Vendor Owner')).toBeVisible();
+    expect(request).toHaveBeenCalledExactlyOnceWith('/admin/vendors/vendor-1/overview');
+
+    fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('opens the vendor in a dashboard link by ID even when vendors share a name', async () => {
     const originalUrl = location.href;
     const other = { ...vendorRow, id: 'vendor-2' };
