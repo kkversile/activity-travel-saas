@@ -65,7 +65,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [ruleError, setRuleError] = useState("");
 
   const models = modelsByKind[kind as keyof typeof modelsByKind] ?? [];
-  const ruleChannels = kind === 'CHANNEL_MARKUP' ? channels.filter(channel => channel.type === 'OTA' || channel.type === 'PARTNER_API') : channels;
+  const ruleChannels = kind === 'CHANNEL_MARKUP' ? channels.filter(channel => channel.supportsChannelMarkup) : channels;
   const hasAmount = kind === 'VOYA_REVENUE' || kind === 'CHANNEL_MARKUP' || kind === 'AGENT_COMMERCIAL' || kind === 'PROMOTION';
   const percentModel = kind === 'CHANNEL_MARKUP' || kind === 'PROMOTION' || model === 'MARKUP_PERCENT' || model === 'COMMISSION_PERCENT' || model === 'SELLING_PRICE_COMMISSION';
   const fromInstant = new Date(effectiveFrom + '+05:30');
@@ -336,7 +336,9 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           </Field>
         </div>
         {!validDates && <p role="alert">Choose a start date and time. The end must be later than the start.</p>}
-        {kind === "CHANNEL_MARKUP" && <p className="muted">The markup adds to the price on this channel. The vendor payable stays based on the agreement.</p>}
+        {kind === "CHANNEL_MARKUP" && <p className="muted">{ruleChannels.length
+          ? 'The markup adds to the price on this channel. The vendor payable stays based on the agreement.'
+          : 'No active partner sales channels are available for markups.'}</p>}
         {kind === "TAX" && <p className="muted">This rule applies no tax.</p>}
         {kind === "PROMOTION" && <p className="muted">Voya funds the percentage discount before tax.</p>}
         {kind === "FOC" && <p className="muted">The supplier funds one free adult place for every ten qualifying adults.</p>}
