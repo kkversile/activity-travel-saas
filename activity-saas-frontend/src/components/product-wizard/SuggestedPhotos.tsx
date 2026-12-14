@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { MAX_SUGGESTED_PHOTOS, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
+import { WEB_RIGHTS, MAX_SUGGESTED_PHOTOS, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
 import './suggested-photos.css';
 
 type Props = {
@@ -42,6 +42,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
   const [webError, setWebError] = useState('');
   const [chosen, setChosen] = useState<SuggestedPhoto[]>([]);
   const [cover, setCover] = useState<string>();
+  const [credits, setCredits] = useState<Record<string, string>>({});
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -52,11 +53,17 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
   const selected = chosen.map(p => p.id);
   const lookup = encodeURIComponent([title, city].filter(Boolean).join(' '));
 
-  function change(photos: SuggestedPhoto[], coverId: string | undefined, approved = false) {
+  function selection(photos: SuggestedPhoto[], coverId: string | undefined, approved: boolean, values = credits): PhotoSelection {
+    const web = photos.flatMap(p => p.web ? [{ id: p.id, proof: p.web.proof, credit: values[p.id]?.trim() || undefined }] : []);
+    return { ids: photos.map(p => p.id), coverId, confirmed: approved, ...(web.length ? { web } : {}) };
+  }
+
+  function change(photos: SuggestedPhoto[], coverId: string | undefined, approved = false, values = credits) {
     setChosen(photos);
     setCover(coverId);
     setConfirmed(approved);
-    onChange?.(photos.length ? { ids: photos.map(p => p.id), coverId, confirmed: approved } : undefined);
+    setCredits(Object.fromEntries(photos.filter(p => p.web).map(p => [p.id, values[p.id] || ''])));
+    onChange?.(photos.length ? selection(photos, coverId, approved, values) : undefined);
   }
 
   async function search(text: string) {
@@ -108,7 +115,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     setError(''); setSaving(true); manual.onBusy(true);
     try {
       const { added } = await api.request<{ added: number }>('/activity-ai/photos/import', {
-        method: 'POST', body: JSON.stringify({ revisionId: manual.revisionId, ids: selected, coverId: cover, confirmed }),
+        method: 'POST', body: JSON.stringify({ revisionId: manual.revisionId, ...selection(chosen, cover, confirmed) }),
       });
       change([], undefined);
       setNotice(added ? (added === 1 ? '1 photo added.' : added + ' photos added.') : 'These photos are already in your gallery.');
@@ -122,7 +129,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
   const chosenByFile = new Map(chosen.map(p => [fingerprint(p), p]));
   const photos = [...chosen.filter(p => !matches.some(item => fingerprint(item) === fingerprint(p))),
     ...matches.map(p => chosenByFile.get(fingerprint(p)) || p)];
-  const recommended = [...(web?.photos || []), ...matches].find(p => p.width >= p.height && p.width <= p.height * 2 && !manual?.sources.includes(p.sourceUrl));
+  const recommended = [...(web?.photos || []), ...matches].find(p => p.width >= p.height && p.width <= p.height * 2 && !manual?.sources.includes(p.web?.imageUrl || p.sourceUrl));
   const references = web?.references || [];
   const searching = loading || webBusy;
   if (!open) return <div className="suggested-photos">
@@ -137,7 +144,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
         request.current?.abort(); change([], undefined); setOpen(false);
       }}>Cancel</button>}
     </div>
-    <p>Choose up to {MAX_SUGGESTED_PHOTOS} photos. Only verified CC0 and public domain photos from Wikimedia Commons can be added.</p>
+    <p>Choose up to {MAX_SUGGESTED_PHOTOS} photos. Check each source for commercial usage rights and required credits.</p>
     <div className="sp-search">
       <input aria-label="Photo search" value={query} disabled={locked} maxLength={200}
         placeholder="Activity or landmark" onChange={event => setQuery(event.target.value)}
@@ -147,7 +154,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     </div>
     <div className="sp-heading">
       <span role="status">{webBusy ? 'Searching the web with OpenAI…' : loading ? 'Searching Wikimedia Commons…'
-        : web && !web.disabled ? 'AI web search · ' + web.photos.length + ' eligible · ' + references.length + ' for reference'
+        : web && !web.disabled ? 'Online search · ' + web.photos.filter(p => p.web).length + ' web photos · ' + references.length + ' for reference'
         : results?.matched ? 'Results for “' + results.matched + '”' : ''}</span>
       <span>Explore on <a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query=' + lookup}>Google Maps</a>
         {' · '}<a target="_blank" rel="noreferrer" href={'https://www.google.com/search?tbm=isch&q=' + lookup}>Google Images</a></span>
@@ -158,7 +165,9 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     <div className="sp-grid">
       {photos.map(photo => {
         const pos = selected.indexOf(photo.id);
-        const existing = manual?.sources.includes(photo.sourceUrl);
+        const existing = manual?.sources.includes(photo.web?.imageUrl || photo.sourceUrl);
+        const origin = photo.web ? (photo.web.imageUrl.startsWith('https://pd.w.org/') && photo.license === 'CC0'
+          ? 'Web photo · WordPress CC0' : 'AI web photo') : webIds.has(fingerprint(photo)) ? 'AI match' : '';
         return <article key={photo.id} className={pos >= 0 ? 'sp-picked' : ''}>
           <button type="button" className="sp-thumb" disabled={locked || existing || (pos < 0 && chosen.length >= MAX_SUGGESTED_PHOTOS)}
             aria-pressed={pos >= 0} aria-label={'Select photo ' + photo.title} onClick={() => toggle(photo)}>
@@ -166,11 +175,14 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
             <span>{existing ? 'In gallery' : photo.id === cover ? 'Cover' : pos >= 0 ? '✓ Selected' : 'Select'}</span>
           </button>
           <div className="sp-caption">
-            {(webIds.has(fingerprint(photo)) || recommended?.id === photo.id) && <span className="sp-origin">
-              {[webIds.has(fingerprint(photo)) && 'AI match', recommended?.id === photo.id && 'Suggested cover'].filter(Boolean).join(' · ')}
+            {(origin || recommended?.id === photo.id) && <span className="sp-origin">
+              {[origin, recommended?.id === photo.id && 'Suggested cover'].filter(Boolean).join(' · ')}
             </span>}
             <strong title={photo.title}>{photo.title}</strong>
-            <span>{photo.width} × {photo.height} · <a href={photo.sourceUrl} target="_blank" rel="noreferrer" aria-label={'View source for ' + photo.title}>{photo.license} ↗</a></span>
+            <span>{!!photo.width && !!photo.height && (photo.width + ' × ' + photo.height + ' · ')}
+              <a href={photo.sourceUrl} target="_blank" rel="noreferrer" aria-label={'View source for ' + photo.title}>
+                {photo.web ? new URL(photo.sourceUrl).hostname : photo.license} ↗</a></span>
+            {photo.web && <span>Confirm usage rights</span>}
             {pos >= 0 && <button type="button" className="link-button" disabled={locked || photo.id === cover}
               aria-label={'Set cover ' + photo.title} onClick={() => change(chosen, photo.id, confirmed)}>
               {photo.id === cover ? 'Cover photo' : 'Set as cover'}</button>}
@@ -184,16 +196,26 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
           onClick={() => change(chosen, undefined, confirmed)}>Keep current cover</button> : <span>Current cover retained</span>)}
         <button type="button" className="link-button" disabled={locked} onClick={() => change([], undefined)}>Clear selection</button>
       </div>
+      {chosen.some(p => p.web) && <div className="sp-credits">
+        <strong>Web photo credits</strong>
+        <p>Enter any credit required by the owner or licence. Leave blank if none is required.</p>
+        {chosen.map((photo, index) => photo.web && <label key={photo.id}>
+          <span>{index + 1}. {photo.title}</span>
+          <input type="text" maxLength={200} aria-label={'Photo credit ' + (index + 1)}
+            placeholder="Photographer or licence credit" disabled={locked} value={credits[photo.id] || ''}
+            onChange={event => change(chosen, cover, false, { ...credits, [photo.id]: event.target.value })} />
+        </label>)}
+      </div>}
       <label className="sp-confirm"><input type="checkbox" checked={confirmed} disabled={locked}
         onChange={event => change(chosen, cover, event.target.checked)} />
-        I confirm these photos represent the activity and I have the right to use them.</label>
+        {WEB_RIGHTS}</label>
       {manual ? <button type="button" className="btn accent" disabled={locked || !confirmed} onClick={() => void add()}>
         {saving ? 'Adding photos…' : 'Add selected photos'}</button>
         : <p>Selected photos will appear in Details &amp; photos when you save this draft.</p>}
     </>}
     {references.length > 0 && <details className="sp-references">
-      <summary>AI web images for reference ({references.length})</summary>
-      <p>Reuse rights are unverified. Open the source to check permissions. If you have permission, upload the original in Details &amp; photos.</p>
+      <summary>Reference only ({references.length})</summary>
+      <p>These sources or file sizes are unsuitable for direct import. If you have permission, upload a high-resolution original in Details &amp; photos.</p>
       <div className="sp-grid">
         {references.map((photo, i) => <Reference key={photo.sourceUrl + i} photo={photo} />)}
       </div>

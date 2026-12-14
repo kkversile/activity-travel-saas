@@ -17,6 +17,7 @@ import { productToolUser } from '../common/product-tool-user';
 import { requireTenant } from '../common/tenant';
 import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-product-qc';
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
+import { directoryPhotos } from './web-photo';
 import { prepareSelection, searchPhotos, webPhotoResults } from './photo-search';
 import { PhotoSearchDto, WebPhotoSearchDto, ImportPhotosDto } from './photo-selection.dto';
 import { ActivityAiResearchService } from './activity-ai-research.service';
@@ -208,7 +209,12 @@ export class ActivityAiService {
     await this.consume(user);
     try {
       const result = await this.openAi.searchImages(dto.query.trim(), dto.city || '', dto.activity || '');
-      return await webPhotoResults(result, dto.query, dto.city);
+      const batch = await webPhotoResults(result, dto.query, dto.city, user);
+      if (batch.photos.filter(p => p.web).length < 2) {
+        const extras = await directoryPhotos(user, dto.city || '', result.phrase || dto.query).catch(() => []);
+        batch.photos.push(...extras.filter(extra => !batch.photos.some(p => p.id === extra.id)));
+      }
+      return batch;
     } catch {
       throw new ServiceUnavailableException('AI image search is temporarily unavailable.');
     }
@@ -569,7 +575,7 @@ export class ActivityAiService {
     basic.sub_type = taxonomy.subType;
     const tenantId = requireTenant(user); const sourceImportKey = `AI-${dto.generationId.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase()}`;
     if (dto.photos) this.checkPhotoSearch(user);
-    const preparedPhotos = dto.photos ? await prepareSelection(dto.photos) : undefined;
+    const preparedPhotos = dto.photos ? await prepareSelection(dto.photos, user) : undefined;
     const existing = await this.prisma.product.findFirst({ where: { tenantId, sourceImportKey }, select: { id: true, status: true } });
     let product: any;
     if (existing) {

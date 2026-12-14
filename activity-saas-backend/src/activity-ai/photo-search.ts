@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ServiceUnavailableException } f
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_MIN_HEIGHT } from '../common/product-photo';
+import { prepareWebPhoto, verifyWebPhoto, webCandidate, webUrl, type PhotoActor } from './web-photo';
 import type { WebImage } from './providers/openai.provider';
 import { MAX_SUGGESTED_PHOTOS, PhotoSelection, SuggestedPhoto, WebPhotoResults } from '../common/suggested-photos';
 
@@ -17,7 +18,9 @@ type Page = {
   }>;
 };
 type Candidate = SuggestedPhoto & { original: string };
-export type PreparedSuggestion = SuggestedPhoto & { buffer: Buffer };
+export type PreparedSuggestion = Pick<SuggestedPhoto, 'id' | 'title' | 'sourceUrl'> & {
+  buffer: Buffer; license?: string; webSource?: string; credit?: string;
+};
 
 function candidate(page: Page): Candidate[] {
   const file = page.imageinfo?.[0];
@@ -72,19 +75,7 @@ export async function searchPhotos(text: string, city = '', attempts = 3) {
   return { photos: [], matched: '' };
 }
 
-function webUrl(raw?: string) {
-  if (!raw || typeof raw !== 'string' || raw.length > 4096) return;
-  try {
-    const url = new URL(raw);
-    if (url.username || url.password) return;
-    if (url.protocol !== 'https:' || url.port) return;
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname) ||
-        /(^|\.)(google\.[a-z.]+|googleusercontent\.com|gstatic\.com|goo\.gl|local|internal)$/i.test(url.hostname)) return;
-    return url;
-  } catch { return; }
-}
-
-// Resolve a Commons original or thumbnail by file name. No provider URL is fetched by the server.
+// Resolve known Commons files through the existing licence check.
 function commonsFile(image: URL, source: URL) {
   const path = image.hostname === 'upload.wikimedia.org'
     ? image.pathname.match(/^\/wikipedia\/commons\/(?:thumb\/)?[a-f0-9]\/[a-f0-9]{2}\/([^/]+)/)?.[1]
@@ -97,7 +88,7 @@ function commonsFile(image: URL, source: URL) {
 }
 
 export async function webPhotoResults(
-  result: { images: WebImage[]; phrase: string }, query: string, city = '',
+  result: { images: WebImage[]; phrase: string }, query: string, city = '', actor?: PhotoActor,
 ): Promise<WebPhotoResults> {
   const seen = new Set<string>();
   const hits = result.images.flatMap(hit => {
@@ -108,7 +99,7 @@ export async function webPhotoResults(
     const thumb = webUrl(hit.thumbnail_url);
     const previewUrl = thumb?.hostname === 'images.openai.com' ? thumb.href : undefined;
     const title = typeof hit.caption === 'string' && hit.caption.trim() ? hit.caption.trim().slice(0, 150) : source.hostname;
-    return [{ file: commonsFile(image, source), reference: { sourceUrl: source.href, title, previewUrl } }];
+    return [{ file: commonsFile(image, source), image, source, hit, reference: { sourceUrl: source.href, title, previewUrl } }];
   });
   const files = [...new Set(hits.flatMap(hit => hit.file ? [hit.file] : []))];
   const phrase = result.phrase;
@@ -130,9 +121,15 @@ export async function webPhotoResults(
     const hash = p.id.split(':')[1];
     if (!photos.has(hash)) photos.set(hash, p);
   }
-  const references = hits.filter(hit => !hit.file || !byFile.has(hit.file))
-    .map(hit => hit.reference).slice(0, 8);
-  return { photos: [...photos.values()].slice(0, 8), references, matched: related?.matched || query };
+  const references: WebPhotoResults['references'] = [];
+  for (const { file, image, source, reference, hit } of hits) {
+    if (file && byFile.has(file)) continue;
+    const photo = actor && !file && webCandidate(actor, image, source, reference.title, reference.previewUrl,
+      hit.image_width, hit.image_height);
+    if (photo) photos.set(photo.id, photo);
+    else if (references.length < 8) references.push(reference);
+  }
+  return { photos: [...photos.values()], references, matched: related?.matched || query };
 }
 
 async function prepare(photo: Candidate): Promise<PreparedSuggestion> {
@@ -152,21 +149,34 @@ async function prepare(photo: Candidate): Promise<PreparedSuggestion> {
   return { ...photo, buffer };
 }
 
-export async function prepareSelection(selection: PhotoSelection) {
+export async function prepareSelection(selection: PhotoSelection, actor?: PhotoActor) {
   const { ids, coverId, confirmed } = selection;
   if (confirmed !== true || !Array.isArray(ids) || !ids.length || ids.length > MAX_SUGGESTED_PHOTOS ||
-      ids.some(id => typeof id !== 'string' || !/^\d{1,12}:[0-9a-f]{40}$/.test(id)) ||
+      ids.some(id => typeof id !== 'string' || !/^(?:\d{1,12}:[0-9a-f]{40}|web:[a-f0-9]{64})$/.test(id)) ||
       new Set(ids.map(id => id.split(':')[1])).size !== ids.length || (coverId != null && !ids.includes(coverId))) {
     throw new BadRequestException('Select up to five different photos and confirm their use.');
   }
-  // Never accept a URL or license from the browser. Recheck the exact file revision on Commons.
+  const commonsIds = ids.filter(id => !id.startsWith('web:'));
+  const permissions = selection.web || [];
+  if (!Array.isArray(permissions) || permissions.length !== ids.length - commonsIds.length ||
+    permissions.some(item => !item || !ids.includes(item.id) || !item.id.startsWith('web:')) ||
+    new Set(permissions.map(item => item.id)).size !== permissions.length || (permissions.length && !actor)) {
+    throw new BadRequestException('Confirm usage rights for each selected web photo.');
+  }
+  const claims = new Map(permissions.map(item => [item.id, verifyWebPhoto(actor!, item)]));
   try {
-    const pages = await commons({ pageids: ids.map(id => id.split(':')[0]).join('|') });
+    const pages = commonsIds.length ? await commons({ pageids: commonsIds.map(id => id.split(':')[0]).join('|') }) : [];
     const photos: PreparedSuggestion[] = [];
+    const hashes = new Set<string>();
     for (const id of ids) {
-      const photo = pages.find(p => p.id === id);
+      const claim = claims.get(id);
+      const match = pages.find(p => p.id === id);
+      const photo = claim ? await prepareWebPhoto(claim) : match ? await prepare(match) : undefined;
       if (!photo) throw new ConflictException('A selected photo changed or is no longer eligible. Search again.');
-      photos.push(await prepare(photo));
+      const hash = createHash('sha256').update(photo.buffer).digest('hex');
+      if (hashes.has(hash)) throw new ConflictException('Two selections contain the same photo. Choose different photos.');
+      hashes.add(hash);
+      photos.push(photo);
     }
     return photos;
   } catch (error) {

@@ -1,5 +1,5 @@
 import { prepareSelection, type PreparedSuggestion } from '../activity-ai/photo-search';
-import type { PhotoSelection } from '../common/suggested-photos';
+import { WEB_RIGHTS, type PhotoSelection } from '../common/suggested-photos';
 import { vendorGuestQuestions } from '../common/guest-question-presets';
 import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { groupGuestRule } from '../common/vendor-group-pricing';
@@ -30,7 +30,7 @@ import {
   NotFoundException,
   Optional,
 } from "@nestjs/common";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from "../common/product-import-contract";
 import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
 import { ProductDestinationsService } from './product-destinations.service';
@@ -7160,7 +7160,7 @@ export class CatalogueService {
     const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, product: { tenantId } } });
     if (!revision) throw new NotFoundException('Product revision not found');
     this.assertMutableRevision(revision);
-    const photos = prepared ?? await prepareSelection(selection);
+    const photos = prepared ?? await prepareSelection(selection, user);
     const staged: Array<{ photo: PreparedSuggestion; storageKey: string; sizeBytes: number }> = [];
     const used = new Set<string>();
     let committed = false;
@@ -7177,27 +7177,35 @@ export class CatalogueService {
         this.assertMutableRevision(current);
         const gallery = await tx.productMedia.findMany({
           where: { revisionId, archivedAt: null, rank: { lt: ILLUSTRATION_RANK } }, orderBy: [{ rank: 'asc' }, { id: 'asc' }],
+          include: { fileAsset: { select: { originalName: true } } },
         });
         const added: string[] = [];
+        const mediaIds = new Map<string, string>();
         let cover: string | undefined;
         for (const { photo, storageKey, sizeBytes } of staged) {
-          let media = gallery.find(m => m.sourceUrl === photo.sourceUrl);
+          const originalName = photo.webSource
+            ? 'web-' + createHash('sha256').update(photo.buffer).digest('hex') + '.jpg'
+            : photo.title + '.jpg';
+          let media = gallery.find(m => m.sourceUrl === photo.sourceUrl ||
+            (photo.webSource && m.sourceType === 'AI_WEB_SEARCH' && m.fileAsset?.originalName === originalName));
           if (!media) {
             const asset = await tx.fileAsset.create({ data: {
-              tenantId, storageKey, sizeBytes, originalName: photo.title + '.jpg', mimeType: 'image/jpeg',
+              tenantId, storageKey, sizeBytes, originalName, mimeType: 'image/jpeg',
               visibility: FileVisibility.PUBLIC, purpose: FilePurpose.PRODUCT_MEDIA,
               entityType: 'ProductRevision', entityId: revisionId, createdById: user.sub,
             } });
             media = await tx.productMedia.create({ data: {
-              revisionId, kind: 'IMAGE', fileAssetId: asset.id, sourceType: 'WIKIMEDIA_COMMONS',
-              sourceUrl: photo.sourceUrl, rightsStatus: 'VENDOR_REVIEWED',
-              rightsNote: photo.license + ' · Wikimedia Commons', description: photo.title, seoTitle: photo.title,
+              revisionId, kind: 'IMAGE', fileAssetId: asset.id, sourceType: photo.webSource ? 'AI_WEB_SEARCH' : 'WIKIMEDIA_COMMONS',
+              sourceUrl: photo.sourceUrl, rightsStatus: photo.webSource ? 'VENDOR_CONFIRMED' : 'VENDOR_REVIEWED',
+              rightsNote: photo.webSource ? 'Vendor confirmed · ' + new URL(photo.webSource).hostname : photo.license + ' · Wikimedia Commons',
+              description: photo.credit ? photo.title + ' · Photo credit ' + photo.credit : photo.title, seoTitle: photo.title,
               rank: gallery.length + 1,
-            } });
+            }, include: { fileAsset: { select: { originalName: true } } } });
             used.add(storageKey);
             added.push(media.id);
             gallery.push(media);
           }
+          mediaIds.set(photo.id, media.id);
           if (photo.id === selection.coverId) cover = media.id;
         }
         // Leave existing media in place unless the vendor explicitly chooses a new cover.
@@ -7207,7 +7215,12 @@ export class CatalogueService {
         }
         await this.audit.write(tx, { actor: user, tenantId, action: 'PRODUCT_MEDIA_UPLOADED',
           entityType: 'ProductRevision', entityId: revisionId,
-          afterState: { revisionId, added, cover, confirmed: true, sources: selection.ids } });
+          afterState: { revisionId, added, cover, confirmed: true, sources: selection.ids,
+            confirmedAt: new Date().toISOString(), confirmedBy: user.sub, declaration: WEB_RIGHTS,
+            webPhotos: photos.filter(p => p.webSource).map(p => ({
+              id: p.id, page: p.webSource, original: p.sourceUrl, credit: p.credit,
+              mediaId: mediaIds.get(p.id),
+            })) } });
         return { added: added.length, cover };
       });
       committed = true;
