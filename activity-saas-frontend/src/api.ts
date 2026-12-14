@@ -208,7 +208,7 @@ export type BookingRescheduleRequest = {
   decisionNote: string | null;
 };
 export type AgentBooking = CanonicalBooking & { economics?: Record<string, any> | null; rescheduleRequest?: BookingRescheduleRequest | null };
-export type VendorBooking = CanonicalBooking & { vendor: { id?: string; name?: string }; agent?: { id: string; name: string } | null; economics?: Record<string, any> | null };
+export type VendorBooking = CanonicalBooking & { createdAt?: string; pax?: number; vendor: { id?: string; name?: string }; agent?: { id: string; name: string } | null; economics?: Record<string, any> | null };
 export type AdminBookingNote = { id: string; createdAt: string; reason: string | null };
 export type AdminBooking = CanonicalBooking & { hasOpenDispute?: boolean; rescheduleRequest?: BookingRescheduleRequest | null; notes?: AdminBookingNote[]; attentionReasons?: string[]; vendorTenant?: Record<string, any>; agentTenant?: Record<string, any>; agentUser?: Record<string, any>; product?: Record<string, any>; ratePlan?: Record<string, any>; economicsSnapshot?: Record<string, any> | null; inventoryHolds?: Array<Record<string, any>>; inventoryAllocations?: Array<Record<string, any>> };
 export type BookingView = 'ATTENTION' | 'TODAY' | 'UPCOMING' | 'PAST' | 'ALL';

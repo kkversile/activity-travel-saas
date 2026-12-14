@@ -15,6 +15,7 @@ describe('Vendor completion workflow', () => {
       return (path.includes('/page?') ? { items: [row], pagination: { page: 1, totalPages: 1, total: 1, limit: 25 } } : { ...row, publicCode: undefined }) as never;
     });
     render(<Bookings />);
+    fireEvent.click(await screen.findByRole('button',{name:'View AG-1'}));
     fireEvent.click(await screen.findByRole('button', { name: 'Complete service' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Complete service' }));
     expect(dialog.getByText('AG-1')).toBeInTheDocument();
@@ -29,13 +30,15 @@ describe('Vendor completion workflow', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Complete service' })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/vendor/manifest/bookings/booking-1/complete', expect.objectContaining({ body: JSON.stringify({ reason: 'Walk delivered' }) }));
-    fireEvent.click(screen.getByRole('button', { name: 'Completed' }));
+    fireEvent.click(screen.getByRole('button',{name:'More filters'}));
+    fireEvent.change(screen.getByLabelText('Booking status'),{target:{value:'COMPLETED'}});
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('status=COMPLETED'))).toBe(true));
   });
   it('requires a reason if the booking has no scheduled end time', async () => {
     const row = { ...booking, snapshot: { ...booking.snapshot, sessionSnapshot: {} } };
     vi.spyOn(api, 'request').mockImplementation(async (path: string) => (path.includes('/page?') ? { items: [row], pagination: { page: 1, totalPages: 1, total: 1, limit: 25 } } : row) as never);
     render(<Bookings />);
+    fireEvent.click(await screen.findByRole('button',{name:'View AG-1'}));
     fireEvent.click(await screen.findByRole('button', { name: 'Complete service' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Complete service' }));
     expect(dialog.getByRole('button', { name: 'Confirm completion' })).toBeDisabled();

@@ -1,3 +1,4 @@
+import { vendorQueueFilters, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
 import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
 import { pickupOffer, resolvePickup } from '../common/pickup-options';
@@ -573,9 +574,13 @@ export class BookingsService {
     const search = query.q?.trim();
     const serviceDates = serviceDateRange(query.from, query.to);
     const publicMatches = search ? await this.prisma.publicIdentifier.findMany({ where: { entityType: PublicEntity.BOOKING, publicCode: { contains: search, mode: 'insensitive' } }, select: { entityId: true } }) : [];
-    const where: any = {
+    const scope = {
       vendorTenantId,
       ...(outletScope.outletIds ? { outletId: { in: outletScope.outletIds } } : {}),
+    };
+    const base: Prisma.BookingWhereInput = {
+      ...scope,
+      ...(query.productId ? { productId: query.productId } : {}),
       ...(query.status ? { status: query.status } : query.statusGroup === 'REJECTED' ? { status: { in: [BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED, BookingStatus.CONFIRMATION_EXPIRED] } } : {}),
       ...(query.recordType ? { recordType: query.recordType } : {}),
       ...(query.bookingMode ? { bookingMode: query.bookingMode } : {}),
@@ -586,16 +591,37 @@ export class BookingsService {
         { bookingCode: { contains: search, mode: 'insensitive' } }, { customerName: { contains: search, mode: 'insensitive' } },
         { customerEmail: { contains: search, mode: 'insensitive' } }, { travellers: { some: { phone: { contains: search, mode: 'insensitive' } } } },
         { vouchers: { some: { voucherCode: { contains: search, mode: 'insensitive' } } } }, { product: { productCode: { contains: search, mode: 'insensitive' } } },
+        { travellers: { some: { fullName: { contains: search, mode: 'insensitive' } } } },
+        { agentTenant: { name: { contains: search, mode: 'insensitive' } } },
+        { productRevision: { productName: { contains: search, mode: 'insensitive' } } },
+        { product: { currentRevision: { productName: { contains: search, mode: 'insensitive' } } } },
+        { operationalSnapshot: { productSnapshot: { path: ['productName'], string_contains: search, mode: 'insensitive' } } },
         ...(publicMatches.length ? [{ id: { in: publicMatches.map((row: any) => row.entityId) } }] : []),
       ] } : {}),
     };
-    const [total, items] = await Promise.all([
-      this.prisma.booking.count({ where }),
-      this.prisma.booking.findMany({ where, include: bookingInclude, orderBy: [{ confirmationDueAt: 'asc' }, { createdAt: 'desc' }], skip: (page - 1) * limit, take: limit }),
+    const filters = vendorQueueFilters();
+    const whereFor = (queue?: VendorQueue): Prisma.BookingWhereInput =>
+      queue && queue !== 'ALL' ? { AND: [base, filters[queue]] } : base;
+    const where = whereFor(query.queue);
+    const [totals, items, products] = await Promise.all([
+      query.counts
+        ? Promise.all(vendorQueues.map(async queue => [queue, await this.prisma.booking.count({ where: whereFor(queue) })] as const))
+        : this.prisma.booking.count({ where }),
+      this.prisma.booking.findMany({ where, include: bookingInclude, orderBy: vendorQueueOrder(query.queue), skip: (page - 1) * limit, take: limit }),
+      query.filterOptions ? this.prisma.product.findMany({
+        where: { tenantId: vendorTenantId, bookings: { some: scope } },
+        select: { id: true, productCode: true, currentRevision: { select: { productName: true } } },
+        orderBy: [{ currentRevision: { productName: 'asc' } }, { id: 'asc' }],
+      }) : undefined,
     ]);
+    const counts = typeof totals === 'number' ? undefined : Object.fromEntries(totals);
+    const total = typeof totals === 'number' ? totals : counts![query.queue ?? 'ALL'];
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, (items as any[]).map((row) => row.id));
     const rows = (items as any[]).map((row) => { row.publicCode = publicCodes.get(row.id) || null; return this.projection.forVendor(row); });
-    return { items: rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return { items: rows,
+      ...(counts ? { counts } : {}),
+      ...(products ? { products: products.map(product => ({ id: product.id, name: product.currentRevision?.productName || product.productCode })) } : {}),
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
   async vendorCsv(user: AuthUser, query: BookingListQueryDto) {
     const rows: any[] = [];
