@@ -12,7 +12,8 @@ type Market = {
   vendors: { id: string; name: string; city?: string | null; value: number; bookings: number; rating?: number | null; acceptance?: number | null; decisions?: number }[];
 };
 type Health = { liveProducts?: number; revisedThisPeriod?: number; verifiedVendors?: number; vendorOnboarding?: number;
-  activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; vendorAcceptance?: { rate: number | null; decisions: number } };
+  activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; qcTargetHours?: number;
+  vendorAcceptance?: { rate: number | null; decisions: number } };
 type Summary = { periodLabel: string; market?: Market[]; queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
 
 const channelNames: Record<string, string> = {
@@ -58,7 +59,8 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
   const queueTypes = mine?.types ?? [];
   const periodLabel = data.periodLabel || 'last 30 days';
   const alerts = actionAlerts(data.alerts ?? [], queue).filter(alert => canNavigate(alert.page));
-  const showHealth = overview.liveProducts != null || overview.verifiedVendors != null || overview.activeAgents != null || overview.averageQcHours != null || acceptance != null;
+  const showQc = overview.averageQcHours != null || overview.qcTargetHours != null;
+  const showHealth = overview.liveProducts != null || overview.verifiedVendors != null || overview.activeAgents != null || showQc || acceptance != null;
   return <section className="admin-overview">
     <div className="admin-hero">
       <div><h2>Marketplace overview</h2><p className="muted">{periodLabel} · all channels · viewing as {role}</p></div>
@@ -133,7 +135,10 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
           {overview.liveProducts != null && <div><dt>Live products</dt><dd>{overview.liveProducts}</dd></div>}
           {overview.verifiedVendors != null && <div><dt>Verified vendors</dt><dd>{overview.verifiedVendors} · {overview.vendorOnboarding} pending</dd></div>}
           {overview.activeAgents != null && <div><dt>Active agents</dt><dd>{overview.activeAgents} · {overview.pendingApplications} applications</dd></div>}
-          {overview.averageQcHours != null && <div><dt>Average QC time</dt><dd>{Math.round(overview.averageQcHours)} h</dd></div>}
+          {showQc && <div><dt>Average QC time</dt><dd>
+            {overview.averageQcHours == null ? 'No measured reviews' : `${overview.averageQcHours.toLocaleString('en-IN')} working h`}
+            {overview.qcTargetHours != null && <small className="overview-qc-target muted">Target {overview.qcTargetHours} working h</small>}
+          </dd></div>}
           {acceptance && <div><dt>Vendor acceptance rate · 90 d</dt><dd title={acceptance.decisions + ' recorded decisions'}>
             {acceptance.rate == null ? '—' : percent(acceptance.rate)}</dd></div>}
         </dl></section>}

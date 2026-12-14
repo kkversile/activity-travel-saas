@@ -144,6 +144,7 @@ html[data-default-midnight] .admin-shell {
 .overview-card dl > div { display: flex; justify-content: space-between; padding: 7px 0; gap: 10px; }
 .overview-card dl > div { border-bottom: 1px solid var(--voya-border); }
 .overview-card dd { margin: 0; font-weight: 600; }
+.overview-card .overview-qc-target { display: block; text-align: right; }
 .overview-bars { height: 134px; display: flex; align-items: end; gap: 1px; overflow: hidden; border-bottom: 1px solid var(--voya-border); }
 .overview-bars span { flex: 1; background: var(--voya-primary); border-radius: 2px 2px 0 0; min-width: 0; }
 .overview-bars + details { margin-top: 8px; }

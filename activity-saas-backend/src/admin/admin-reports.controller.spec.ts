@@ -3,6 +3,7 @@ import type { AuthUser } from '../common/auth.types';
 import type { PrismaService } from '../prisma/prisma.service';
 import { AdminReportsService } from './admin-reports.service';
 import { AdminReportsController } from './admin-reports.controller';
+import { readProductQcSummary } from './admin-product-qc-report';
 import type { ProductDestinationsService } from '../catalogue/product-destinations.service';
 
 describe('Admin report access and date ranges', () => {
@@ -55,6 +56,26 @@ describe('Admin report access and date ranges', () => {
       ['VY-103', 2, monday.toISOString(), monday.toISOString(), 0, 'PUBLISHED', null, 'QC Reviewer', 'Published directly', null, null, 'Not applicable'],
       ['VY-104', 2, null, monday.toISOString(), null, 'PUBLISHED', null, null, null, null, null, 'Unrecorded'],
     ]);
+  });
+
+  it('uses completed reviews and the current target for the dashboard QC average', async () => {
+    const friday = new Date('2026-12-11T11:30:00Z');
+    const monday = new Date('2026-12-14T05:30:00Z');
+    const summaryDb = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { submittedAt: friday, reviewedAt: monday, decision: 'Sent back' },
+        { submittedAt: new Date('2026-12-14T04:30:00Z'), reviewedAt: monday, decision: 'Approved' },
+        { submittedAt: friday, reviewedAt: monday, decision: 'Published directly' },
+        { submittedAt: monday, reviewedAt: monday, decision: null },
+        { submittedAt: null, reviewedAt: monday, decision: null },
+      ]),
+      globalSetting: { findUnique: jest.fn().mockResolvedValue({ value: { sla: { qcHours: 36 } } }) },
+    };
+    const summarize = () => readProductQcSummary(summaryDb as unknown as PrismaService, friday, monday);
+
+    await expect(summarize()).resolves.toEqual({ averageQcHours: 2, qcTargetHours: 36 });
+    summaryDb.$queryRaw.mockResolvedValueOnce([]);
+    await expect(summarize()).resolves.toEqual({ averageQcHours: null, qcTargetHours: 36 });
   });
 
   it('exports configured supply gaps and merges legacy destination aliases while keeping distinct vendors', async () => {
