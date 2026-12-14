@@ -4,7 +4,7 @@ import { ErrorBox, Field, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 
 type Plan = { id: string; name: string; code: string; option: string; product: string; validFrom: string; validTo: string };
-export type PriceChannel = { id: string; code: string; name: string };
+export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API' };
 type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[] };
 export type BoostScenario = { id: string; ratePlanId: string; plan: string; product: string; from: string; to?: string; weekdays: string[] };
 export type SavedBoostEstimate = { total: string; currency: string; expectedBookings: number; date: string; channel: string };
@@ -14,7 +14,7 @@ type BoostEstimate =
 type Quote = {
   ready: boolean; currency: string; ratePlanCommercialVersionId?: string; finalAmount: string;
   supplier: { model?: string; vendorPayable: string; commission: string; grossBasis: string };
-  voya: { revenue: string }; agent: { commission: string; facingAmount: string; markup?: string };
+  voya: { revenue: string }; channelMarkup?: { percent: string; amount: string; capped: boolean }; agent: { commission: string; facingAmount: string; markup?: string };
   tax: { amount: string }; promotionFundingBreakdown?: Record<string, string>; reasonCodes: string[];
   appliedRules: unknown[]; calculationOutputs: Record<string, unknown>; commercialEligibility: string;
   commissionBoostEstimate?: BoostEstimate;
@@ -97,6 +97,7 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
   const money = (value: number | string) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: quote!.currency }).format(Number(value));
   const kept = quote ? Number(quote.voya.revenue) - Number(quote.agent.commission) - Number(quote.promotionFundingBreakdown?.VOYA ?? 0) : 0;
   const estimate = quote?.commissionBoostEstimate;
+  const channelMarkup = quote?.channelMarkup;
   const plans = options?.plans ?? [];
   const channels = [...knownChannels, ...(options?.channels ?? []).filter(c => !knownChannels.some(k => k.code === c.code))];
   const savedEstimate = estimate?.status === 'READY' && estimate.total !== undefined && estimate.expectedBookings !== undefined
@@ -150,7 +151,12 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
         </>}
         {quote.ratePlanCommercialVersionId && <dl>
           <dt>Vendor receives</dt><dd>{money(quote.supplier.vendorPayable)}</dd>
-          <dt>{quote.supplier.model === 'COMMISSIONABLE' ? 'Vendor commission' : 'Voya revenue'}</dt><dd>{money(quote.supplier.model === 'COMMISSIONABLE' ? quote.supplier.commission : quote.voya.revenue)}</dd>
+          <dt>{quote.supplier.model === 'COMMISSIONABLE' ? 'Vendor commission' : channelMarkup ? 'Voya base margin' : 'Voya revenue'}</dt>
+          <dd>{money(quote.supplier.model === 'COMMISSIONABLE' ? quote.supplier.commission : Number(quote.voya.revenue) - Number(channelMarkup?.amount ?? 0))}</dd>
+          {channelMarkup && <>
+            <dt>{channels.find(item => item.code === channel)?.name ?? channel} markup ({channelMarkup.percent}% rule)</dt>
+            <dd>{money(channelMarkup.amount)}{channelMarkup.capped && <small> · Limited by ticket MRP</small>}</dd>
+          </>}
           {Number(quote.agent.markup ?? 0) !== 0 && <><dt>Agent markup</dt><dd>{money(quote.agent.markup ?? 0)}</dd></>}
           <dt>Tax</dt><dd>{money(quote.tax.amount)}</dd>
           <dt><b>Customer price including tax</b></dt><dd><b>{money(quote.finalAmount)}</b></dd>

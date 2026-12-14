@@ -8,6 +8,37 @@ const input = (overrides: any = {}) => ({ ratePlanId: 'rp', serviceDate: new Dat
 
 describe('CommercialCalculatorService Phase 3.1 correctness', () => {
   const calculator = new CommercialCalculatorService();
+  const channel = { rule: { kind: 'CHANNEL_MARKUP', id: 'mmt', scopeType: 'GLOBAL', versions: [{ id: 'mmt-v1' }] },
+    config: { percent: '8' } };
+
+  it('adds a selected channel premium on top of the base selling price before tax', () => {
+    const plan = version({ supplierBaseAmount: '1000', travellerPrices: [{ travellerType: 'ADULT', amount: '1000' }] });
+    const rules = [voya({ model: 'MARKUP_PERCENT', percent: '12' }), tax('EXCLUSIVE', '5')];
+    const terms = input({ agentFacingRequired: false, travellers: [{ travellerType: 'ADULT', quantity: 1 }] });
+    const base = calculator.calculate({ ...terms, channel: 'VOYA_WEB' }, plan, rules);
+    const mmt = calculator.calculate({ ...terms, channel: 'MMT' }, plan, [...rules, channel]);
+    expect(base).toMatchObject({ finalAmount: '1176.00', voya: { revenue: '120.00' } });
+    expect(base).not.toHaveProperty('channelMarkup');
+    expect(mmt).toMatchObject({
+      finalAmount: '1270.08', tax: { amount: '60.48' }, supplier: { vendorPayable: '1000.00' },
+      voya: { revenue: '209.60' }, channelMarkup: { percent: '8', amount: '89.60', capped: false },
+    });
+  });
+
+  it('shows the markup actually retained when a commissionable ticket is capped', () => {
+    const plan = version({ supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '15',
+      supplierBaseAmount: '1500', travellerPrices: [{ travellerType: 'ADULT', amount: '1500' }],
+      sourcePayload: { agreementPricing: true, editorV2: true, ticketMrp: { ADULT: '1550' } },
+    });
+    const quote = calculator.calculate(input({ channel: 'MMT', agentFacingRequired: false,
+      travellers: [{ travellerType: 'ADULT', quantity: 1 }],
+    }), plan, [voya(), channel, tax()]);
+    expect(quote).toMatchObject({
+      ready: true, finalAmount: '1550.00', supplier: { commission: '225.00', vendorPayable: '1275.00' },
+      voya: { revenue: '275.00' }, channelMarkup: { percent: '8', amount: '50.00', capped: true },
+    });
+  });
+
   it('caps markup with the chosen category MRP and rejects an unselected category', () => {
     const terms = version({ sourcePayload: { editorV2: true, ticketMrp: { ADULT: '110' }, visitorPrices: [
       { travellerType: 'ADULT', indian: '100', foreign: '200', categoryMrp: { indian: '110', foreign: '205' } },

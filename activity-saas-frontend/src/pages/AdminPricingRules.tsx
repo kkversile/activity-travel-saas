@@ -35,6 +35,7 @@ export type PricingRule = {
 
 export const ruleKindLabels = {
   VOYA_REVENUE: 'Voya revenue',
+  CHANNEL_MARKUP: 'Channel markup',
   AGENT_COMMERCIAL: 'Agent pricing and commission',
   TAX: 'Tax',
   PROMOTION: 'Promotion',
@@ -75,6 +76,8 @@ function describeRule(kind: string, config: Record<string, unknown>) {
       if (config.model === 'MARKUP_PERCENT') return `Add ${amount(config.percent)}% to the vendor payable as Voya revenue.`;
       if (config.model === 'COMMISSION_PERCENT') return `Calculate Voya revenue at ${amount(config.percent)}% of the vendor payable.`;
       break;
+    case 'CHANNEL_MARKUP':
+      return `Add ${amount(config.percent)}% to the selected channel price before tax for Voya.`;
     case 'AGENT_COMMERCIAL':
       if (config.model === 'NET_PLUS_MARKUP') return `Add ${amount(config.markupAmount)} in the rate plan currency to the agent price.`;
       if (config.model === 'SELLING_PRICE_COMMISSION') return `Pay the agent ${amount(config.commissionPercent)}% of the selling price as commission.`;
