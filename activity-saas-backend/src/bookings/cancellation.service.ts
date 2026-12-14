@@ -1,3 +1,4 @@
+import { historicalInclude, inspectHistory, ReconcileWeatherDto, requireDemoAdmin } from './historical-weather';
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
@@ -288,18 +289,91 @@ export class CancellationService {
     await tx.bookingEvent.create({data:{bookingId:booking.id,eventType:'AUTO_REFUND_QUEUED',metadata}});
   }
 
+  async historicalWeather(user: AuthUser) {
+    requireDemoAdmin(user);
+    const [config, rows] = await Promise.all([
+      this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}}),
+      this.prisma.refund.findMany({
+        where:{status:'PENDING',autoReason:null,cancellation:{reasonCategory:'WEATHER'},
+          booking:{channel:'VOYA_AGENT',weatherReschedules:{some:{sourceCategory:null,status:'REFUNDED',refundAllowed:true}}}},
+        include:historicalInclude, orderBy:{requestedAt:'asc'},
+      }),
+    ]);
+    const [bookings, refunds] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map(r=>r.bookingId)),
+      publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map(r=>r.id)),
+    ]);
+    return rows.map(row=>({
+      id:row.id, version:row.version, bookingCode:bookings.get(row.bookingId) ?? row.booking.bookingCode,
+      refundCode:refunds.get(row.id), amount:row.amount.toString(), currency:row.currency,
+      payment:row.booking.paymentOrder?.state ?? 'Missing', weatherReason:row.booking.weatherReschedules[0]?.reason,
+      vendorAmount:row.booking.economicsSnapshot?.vendorPayable.toString(), ...inspectHistory(row,config),
+    }));
+  }
+
+  async reconcileWeather(user: AuthUser, id: string, input: ReconcileWeatherDto) {
+    requireDemoAdmin(user);
+    return this.prisma.$transaction(async tx=>{
+      const locked = await tx.$queryRaw<{bookingId:string}[]>`SELECT "bookingId" FROM "Refund" WHERE id = ${id} FOR UPDATE`;
+      if (!locked.length) throw new NotFoundException('Refund not found');
+      await tx.$queryRaw`SELECT id FROM "Booking" WHERE id = ${locked[0].bookingId} FOR UPDATE`;
+      const row = await tx.refund.findUniqueOrThrow({where:{id},include:historicalInclude});
+      const b = row.booking, offer = b.weatherReschedules[0];
+      const config = await tx.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
+      const check = inspectHistory(row, config);
+      if (!config || check.evidence==='BLOCKED') throw new ConflictException(check.reason);
+      if (input.expectedVersion!==row.version || input.evidence!==check.evidence)
+        throw new ConflictException('Refund changed. Refresh historical refunds.');
+      const now = new Date();
+      let reference = b.paymentOrder?.events.find(e=>e.state==='CAPTURED')?.reference;
+      if (check.evidence==='SIMULATE') {
+        const bookingCode = await publicIdentifier(tx,PublicEntity.BOOKING,b.id);
+        const refundCode = await publicIdentifier(tx,PublicEntity.REFUND,id);
+        const keys = [b.id,b.bookingCode,bookingCode,refundCode,id].filter((key):key is string=>!!key);
+        if (await tx.agentWalletLedger.findFirst({where:{agentTenantId:b.agentTenantId!,
+          OR:keys.map(key=>({reference:{contains:key}}))},select:{id:true}}))
+          throw new ConflictException('Wallet evidence needs Finance review.');
+        const order = await tx.paymentOrder.create({data:{
+          requestKey:'historical-weather:'+id, source:'QA_WEATHER_RECONCILIATION:'+id, provider:gatewayId,
+          agentTenantId:b.agentTenantId!, vendorTenantId:b.vendorTenantId, outletId:b.outletId!,
+          title:'Historical weather simulation · '+(bookingCode || b.bookingCode), mode:b.bookingMode!,
+          amount:row.amount, vendorNet:b.economicsSnapshot!.vendorPayable, state:'OPEN',
+          trigger:config.trigger, cycle:config.cycle, weekday:config.weekday, slaMinutes:0,
+        }});
+        const receipt = await postGatewayResult(tx,order,'CAPTURE',user.sub,'HISTORICAL_SIMULATION',b.id);
+        reference = receipt.reference;
+        await tx.booking.update({where:{id:b.id},data:{mockPayment:true,version:{increment:1}}});
+      }
+      // Retain the original choice and timestamps. Only a gateway receipt can complete this offer now.
+      await tx.bookingWeatherReschedule.update({where:{id:offer.id},data:{
+        sourceCategory:'WEATHER',status:'REFUND_REQUESTED',
+      }});
+      await this.recordWeatherAdjustment(tx,b,row.cancellationId,offer.id,now);
+      await tx.refund.update({where:{id},data:{version:{increment:1}}});
+      await this.queueAutomatic(tx,b,id,weatherChoice,config,now);
+      const metadata = {refundId:id,bookingId:b.id,offerId:offer.id,previousOfferStatus:offer.status,
+        previousCategory:offer.sourceCategory, evidence:check.evidence, reference, amount:row.amount.toString()};
+      await tx.bookingEvent.create({data:{bookingId:b.id,eventType:'DEMO_WEATHER_REFUND_RECONCILED',
+        actorUserId:user.sub,actorRole:user.role,metadata}});
+      await this.audit.write(tx,{actor:user,action:'DEMO_WEATHER_REFUND_RECONCILED',tenantId:b.vendorTenantId,
+        entityType:'Refund',entityId:id,metadata});
+      return {id, status:'PENDING', evidence:check.evidence};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:20000});
+  }
+
   async refunds(bookingId?: string, scope?: AdminRefundListQueryDto['scope']) {
     const where: Prisma.RefundWhereInput = { ...(bookingId && { bookingId }), ...(scope === 'automatic-failures' && automaticRefundAlertWhere) };
     const rows = await this.prisma.refund.findMany({ where,
-      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, ...testBookingSelect } } }, orderBy: { createdAt: 'asc' } });
+      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, paymentOrder:{select:{method:true}}, ...testBookingSelect } } }, orderBy: { createdAt: 'asc' } });
     const [bookingCodes, refundCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.booking.id)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map((row) => row.id)),
     ]);
     return rows.map(row => {
-      const { product, operationalSnapshot, ...booking } = row.booking;
+      const { product, operationalSnapshot, paymentOrder, ...booking } = row.booking;
       return {
-        ...row, testData: isTestBooking(row.booking), reviewState: refundReviewState(row),
+        ...row, ...(paymentOrder?.method==='HISTORICAL_SIMULATION' && {historicalSimulation:true}),
+        testData: isTestBooking(row.booking), reviewState: refundReviewState(row),
         ...(refundCodes.get(row.id) ? { publicCode: refundCodes.get(row.id) } : {}),
         booking: { ...booking, publicCode: bookingCodes.get(booking.id) ?? null },
       };

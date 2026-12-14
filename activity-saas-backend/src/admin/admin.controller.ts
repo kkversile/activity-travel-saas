@@ -66,6 +66,7 @@ import {
 } from "../bookings/booking.dto";
 import { BookingExpiryService } from "../bookings/booking-expiry.service";
 import { BookingsService } from "../bookings/bookings.service";
+import { ReconcileWeatherDto } from "../bookings/historical-weather";
 import { CancellationService } from "../bookings/cancellation.service";
 import {
   AdminCancellationListQueryDto,
@@ -311,6 +312,15 @@ export class AdminController {
   }
   @Get("refunds") @Permissions("refund.view") refunds(@Query() query: AdminRefundListQueryDto = {}) {
     return this.cancellations.refunds(query.bookingId, query.scope);
+  }
+  @Get("refunds/historical-weather") @Roles(UserRole.SUPER_ADMIN) @Permissions("refund.manage")
+  @Header("Cache-Control", "private, no-store")
+  historicalWeather(@CurrentUser() user: AuthUser) {
+    return this.cancellations.historicalWeather(user);
+  }
+  @Post("refunds/:id/reconcile-weather") @Roles(UserRole.SUPER_ADMIN) @Permissions("refund.manage")
+  reconcileWeather(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: ReconcileWeatherDto) {
+    return this.cancellations.reconcileWeather(user, id, dto);
   }
   @Get("refunds/:id/review") @Permissions("refund.view") refundReview(
     @CurrentUser() user: AuthUser, @Param("id") id: string,

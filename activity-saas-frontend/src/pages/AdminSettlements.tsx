@@ -1,3 +1,4 @@
+import HistoricalWeatherRefunds from './HistoricalWeatherRefunds';
 import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './AdminPayoutReview';
@@ -48,7 +49,7 @@ type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfil
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
 type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number;
   balanceAfter?: string | number; reference?: string | null; createdAt: string; agentTenant: { id: string; name: string } };
-type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; testData?: boolean; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
+type PrototypeRefund = RefundCompletionRow & { historicalSimulation?: boolean; publicCode?: string | null; failureReason?: string | null; testData?: boolean; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
 type WalletCreditApproval = { id: string; publicCode?: string | null; title: string; ownerName?: string; amount: number; currency: string; paymentMethod?: string; reference?: string | null; requestReason?: string; requesterName?: string; canDecide?: boolean; updatedAt: string };
 type PayoutAction = 'failure' | 'reconcile' | null;
 type BankHandoffRow = { payout: string; vendor: string; currency: string; amount: string; bank: string; maskedAccount: string; authorization: string };
@@ -372,6 +373,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const [refundFilter, filterRefunds] = useState('All');
   const [detailId, showDetail] = useState('');
   const detailRefund = refundRows.find(row => row.id === detailId);
+  const canReconcile = canConfigure && !financeStaff && window.location.origin==='https://demo.dhisoft.in';
   const automatic = refundRows.filter(row => !!row.autoReason);
   const processing = automatic.filter(row => row.status === 'PENDING');
   const exceptions = automatic.filter(row => row.status === 'FAILED');
@@ -588,16 +590,21 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     <WalletEntries rows={walletLedger} focused={false} /></>)}
     {tab === 'refunds' && <Panel title="Refunds"
       action={onOpenRefunds && <button className="btn small" onClick={onOpenRefunds}>Customer cancellation review</button>}>
-      {automatic.length > 0 && <div className="booking-pay">
+      {(automatic.length > 0 || canReconcile) && <div className="booking-pay">
         <div className="bp-row" aria-label="Automatic refund totals">
           <strong>Test payments · Automatically refunded {money(automatic.filter(r=>r.status==='CONFIRMED').reduce((n,r)=>n+Number(r.amount),0),'INR')}</strong>
           <span>Processing {processing.length}</span><span>Needs attention {exceptions.length}</span>
         </div>
         <div className="bp-row" role="group" aria-label="Filter refunds">
-          {['All','Automatic','Manual review','Processing','Failed'].map(filter=>
+          {['All','Automatic','Manual review','Processing','Failed',...(canReconcile?['Historical refunds']:[])].map(filter=>
             <button key={filter} className="btn small" aria-pressed={filter===refundFilter} onClick={()=>{filterRefunds(filter);showDetail('');}}>{filter}</button>)}
         </div>
       </div>}
+      {refundFilter==='Historical refunds' && canReconcile ? <HistoricalWeatherRefunds onQueued={id=>{
+        filterRefunds('Automatic');
+        showDetail(id);
+        void load();
+      }}/> : <>
       {detailRefund?.autoReason && <section className="booking-pay" aria-label="Automatic refund details">
         <div className="bp-row"><strong>{detailRefund.publicCode} · {detailRefund.booking.publicCode || detailRefund.booking.bookingCode}</strong>
         <button className="btn small" onClick={()=>showDetail('')}>Close details</button></div>
@@ -606,6 +613,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         {detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' && detailRefund.cancellation.vendorSettlementResolution &&
           <p>Final vendor payable {money(0,detailRefund.currency)} · {detailRefund.cancellation.vendorSettlementResolution.reference?.startsWith('WEATHER_RECOVERY:')
             ? 'Recovery due on prior payout' : 'Vendor entitlement reversed'}</p>}
+        {detailRefund.historicalSimulation && <p>Historical simulation · Synthetic capture and refund only. No real money moved.</p>}
         <p>Gateway attempts {detailRefund.autoAttempts} · {detailRefund.externalReference || detailRefund.failureReason || 'Awaiting processing'}</p>
         {detailRefund.nextAttemptAt && <p>Next attempt {new Date(detailRefund.nextAttemptAt).toLocaleString('en-IN')}</p>}
         {detailRefund.status==='FAILED' && <button className="btn small" disabled={busy}
@@ -619,7 +627,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           return <tr key={refund.id}>
             <td className="mono">{refund.publicCode || refund.id}</td>
             <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode}
-              {refund.booking.mockPayment ? <small>Test payment</small> : refund.testData && <small>QA booking</small>}</td>
+              {refund.historicalSimulation ? <small>Historical simulation</small> : refund.booking.mockPayment ? <small>Test payment</small> : refund.testData && <small>QA booking</small>}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
             <td>{refund.autoReason === 'WEATHER_REFUND_CHOSEN' && recovery != null
@@ -636,6 +644,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             </td>
           </tr>;
         })}</tbody></table>{!visibleRefunds.length && <div className="empty">No refunds recorded.</div>}</div>
+      </>}
     </Panel>}
     {tab === 'invoices' && <><FinanceTaxReports /><Panel title="Commission invoices"><p className="muted">Drafts use commission and GST amounts stored on the reconciled settlement batch. Issuing a draft requires a second Admin. Each invoice is linked to one batch and keeps a vendor and source-line snapshot.</p><div className="form-grid three"><Field label="Reconciled settlement batch"><select value={invoiceBatchId} onChange={(event) => setInvoiceBatchId(event.target.value)}><option value="">Select batch</option>{invoiceCandidates.filter((row) => !commissionInvoiceBlockReason(row)).map((row) => <option key={row.id} value={row.id}>{row.publicCode || row.batchCode} · {vendors.find((vendor) => vendor.id === row.vendorTenantId)?.name || row.vendorTenantId} · {money(row.netPayable, row.currency)}</option>)}</select></Field><button className="btn primary" disabled={!invoiceBatchId || busy} onClick={() => void createInvoiceDraft()}>Create draft invoice</button></div>{blockedInvoiceBatches.length > 0 && <div className="table-wrap"><table aria-label="Commission invoice eligibility"><thead><tr><th>Payout / batch</th><th>Vendor</th><th>Why an invoice is not available</th></tr></thead><tbody>{blockedInvoiceBatches.map((row) => <tr key={row.id}><td className="mono">{row.payout?.publicCode || row.publicCode || row.batchCode}<div className="muted">{row.publicCode || row.batchCode}</div></td><td>{vendors.find((vendor) => vendor.id === row.vendorTenantId)?.name || row.vendorTenantId}</td><td>{commissionInvoiceBlockReason(row)}</td></tr>)}</tbody></table></div>}<div className="table-wrap"><table><thead><tr><th>Invoice ID</th><th>Vendor</th><th>Batch</th><th>Supplier GSTIN</th><th className="right">Commission</th><th className="right">GST on commission</th><th className="right">Total</th><th>Status</th><th>Action</th></tr></thead><tbody>{invoices.map((invoice) => <tr key={invoice.id}><td className="mono">{invoice.invoiceNumber}<small>FY {invoice.financialYear}</small><button className="btn small" aria-label={`Copy ${invoice.invoiceNumber}`} onClick={() => void navigator.clipboard.writeText(invoice.invoiceNumber)}>Copy ID</button></td><td>{invoice.vendorLegalName}</td><td className="mono">{rows.find((row) => row.id === invoice.settlementBatchId)?.publicCode || invoice.settlementBatchId}</td><td className="mono">{invoice.vendorGstin || '—'}</td><td className="right">{money(invoice.commissionSubtotal, invoice.currency)}</td><td className="right">{money(invoice.gstOnCommissionAmount, invoice.currency)}</td><td className="right"><b>{money(invoice.totalAmount, invoice.currency)}</b></td><td><Badge value={invoice.status} />{invoice.testPayment && <small>Test payment</small>}</td><td>{invoice.status === 'DRAFT' && !invoice.testPayment && <button className="btn small primary" disabled={busy || !currentUserId || currentUserId === invoice.createdById} title={currentUserId === invoice.createdById ? 'The draft creator cannot issue their own invoice.' : undefined} onClick={() => void issueInvoice(invoice)}>Issue</button>}</td></tr>)}</tbody></table>{!invoices.length && <div className="empty">No commission invoices recorded.</div>}</div></Panel></>}
     {tab === 'banks' && !financeStaff && <AdminBankReviews />}
