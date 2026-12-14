@@ -7,7 +7,7 @@ import { normalizeTaxonomy, suggestProductType } from './activity-ai.schema';
 import { ListingAssistant } from './listing-assistant';
 import type { ListingDraftDto, IllustrationDto, AcceptIllustrationDto } from './listing-assistant.dto';
 import { AiProvider, AiProviderResult } from './providers/ai-provider.interface';
-import { OpenAiProvider, WebSearchUnavailableException } from './providers/openai.provider';
+import { InvalidDraftResponseException, OpenAiProvider, WebSearchUnavailableException } from './providers/openai.provider';
 import { stripOuterQuotes } from './providers/groq.provider';
 import { findPublishedLocation } from './activity-ai-geo-coordinates';
 import { CatalogueService } from '../catalogue/catalogue.service';
@@ -322,6 +322,22 @@ export class ActivityAiService {
   }
 
   private async editDraftCopy(field: CopyField, text: string, tone: ListingRewriteTone) {
+    // Retry only the draft edit, inside the same vendor request and quota charge.
+    const attempts = field === 'summary' ? 2 : 1;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        const candidate = await this.tryDraftEdit(field, text, tone, attempt > 1);
+        if (candidate) return { text: candidate, sourceBasis: 'draft' as const, ...(attempt > 1 ? { draftAttempts: attempt } : {}) };
+      } catch (error) {
+        const retryable = error instanceof GatewayTimeoutException || error instanceof InvalidDraftResponseException;
+        if (!retryable || attempt === attempts) throw error;
+      }
+    }
+    const label = field === 'summary' ? 'short summary after two attempts' : 'full description';
+    throw new BadRequestException('Could not reword the ' + label + ' while preserving your details. Add a specific detail about the experience and try again.');
+  }
+
+  private async tryDraftEdit(field: CopyField, text: string, tone: ListingRewriteTone, retry: boolean) {
     const isSummary = field === 'summary';
     // Keep the failed research and other listing fields out of both copy-editing calls.
     const edit = await this.provider.generate({
@@ -330,6 +346,7 @@ export class ActivityAiService {
         isSummary ? 'Write a one-line short summary of 20–160 characters.' :
           'Write a full description of 100–10,000 characters. Use short paragraphs where helpful.',
         'Edit only the supplied text. Keep numbers and currencies exactly as written. Never invent details to meet the length limit. If necessary, return the original.',
+        ...(retry ? ['Try a different sentence structure. Make a small, clear edit to the original wording. Keep every qualifier and exclusion, remove repetition and stay within 20–160 characters on one line.'] : []),
         'Return exactly one JSON object shaped like {"text":"the rewritten wording"}.',
       ].join('\n\n'),
       user: JSON.stringify({ task: 'rewrite-listing-field', field, text }),
@@ -348,11 +365,9 @@ export class ActivityAiService {
         allowWebSearch: false,
       });
       if ((review.content as { faithful?: unknown } | null)?.faithful === true) {
-        return { text: candidate, sourceBasis: 'draft' as const };
+        return candidate;
       }
     }
-    const label = isSummary ? 'short summary' : 'full description';
-    throw new BadRequestException('Could not reword the ' + label + ' while preserving your details. Add a specific detail about the experience and try again.');
   }
 
   async rewrite(user: AuthUser, dto: ActivityAiRewriteDto, vendorId?: string) {

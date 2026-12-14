@@ -38,6 +38,7 @@ function readWebResult(parts: OutputPart[]) {
 }
 
 export class WebSearchUnavailableException extends BadGatewayException {}
+export class InvalidDraftResponseException extends BadGatewayException {}
 
 @Injectable()
 export class OpenAiProvider implements AiProvider {
@@ -128,7 +129,7 @@ export class OpenAiProvider implements AiProvider {
 
     if (result.status !== 'completed') {
       if (input.requireWebSearch) throw new WebSearchUnavailableException('OpenAI web search did not complete.');
-      throw new BadGatewayException('OpenAI returned an incomplete activity draft.');
+      throw new InvalidDraftResponseException('OpenAI returned an incomplete activity draft.');
     }
     const parts = result.output
       ?.flatMap(item => item.type === 'message' ? item.content ?? [] : [])
@@ -141,9 +142,9 @@ export class OpenAiProvider implements AiProvider {
     }
     const raw = parts.map(part => part.text).join('');
     let content: unknown;
-    try { content = JSON.parse(raw || ''); } catch { throw new BadGatewayException('OpenAI returned invalid draft JSON.'); }
+    try { content = JSON.parse(raw || ''); } catch { throw new InvalidDraftResponseException('OpenAI returned invalid draft JSON.'); }
     if (!content || typeof content !== 'object' || Array.isArray(content)) {
-      throw new BadGatewayException('OpenAI returned an invalid draft object.');
+      throw new InvalidDraftResponseException('OpenAI returned an invalid draft object.');
     }
     return { content, model: result.model || model, usage: result.usage, metadata: { provider: 'openai', webSearch: false } };
   }

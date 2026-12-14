@@ -300,8 +300,8 @@ describe('ActivityAiService', () => {
       user: JSON.stringify({ task: 'research-listing-summary', text, context: { destination: 'Hyderabad, India' } }),
     }));
     expect(provider.generate).toHaveBeenCalledTimes(1);
-    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not reword the short summary');
-    expect(provider.generate).toHaveBeenCalledTimes(4);
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not reword the short summary after two attempts');
+    expect(provider.generate).toHaveBeenCalledTimes(5);
   });
 
   it('uses the short-summary attraction ahead of conflicting draft context and retries unusable copy', async () => {
@@ -393,6 +393,7 @@ describe('ActivityAiService', () => {
     const context = { title: 'Another venue', destination: 'Munnar', summary: 'Complimentary transfers' };
     await expect(service.rewrite(actor, { field, text, tone: 'casual', context }))
       .resolves.toEqual({ text: edited, sourceBasis: 'draft' });
+    expect(provider.generate).toHaveBeenCalledTimes(4);
     const [first, retry, edit, review] = provider.generate.mock.calls.map(([request]) => request);
     expect(first.requireWebSearch && retry.requireWebSearch).toBe(true);
     for (const request of [edit, review]) {
@@ -403,6 +404,33 @@ describe('ActivityAiService', () => {
     expect(edit.system).toContain('conversational');
     expect(JSON.parse(edit.user)).toEqual({ task: 'rewrite-listing-field', field, text });
     expect(JSON.parse(review.user)).toEqual({ original: text, proposed: edited });
+  });
+
+  it('retries a rejected summary from the original without repeating research or charging another quota unit', async () => {
+    const config = { get: (key: string, fallback?: string) => ({
+      AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'true', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1',
+    }[key] ?? fallback) };
+    const text = 'Enjoy park rides. Lunch is not included.';
+    const revised = 'Enjoy the park rides. Lunch is excluded.';
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
+      .mockResolvedValueOnce({ content: { text: 'Enjoy park rides with lunch included.' } })
+      .mockResolvedValueOnce({ content: { faithful: false } })
+      .mockResolvedValueOnce({ content: { text: revised } })
+      .mockResolvedValueOnce({ content: { faithful: true } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider);
+    const input = { field: 'summary', tone: 'casual', text } as const;
+    await expect(service.rewrite(actor, input)).resolves.toEqual({ text: revised, sourceBasis: 'draft', draftAttempts: 2 });
+    const requests = provider.generate.mock.calls.map(([request]) => request);
+    expect(requests.filter(r => r.requireWebSearch)).toHaveLength(2);
+    expect(requests[4].allowWebSearch).toBe(false);
+    expect(requests[4].user).toBe(requests[2].user);
+    expect(requests[4].system).toContain('conversational');
+    expect(requests[4].system).toContain('Try a different sentence structure');
+    expect(JSON.parse(requests[5].user)).toEqual({ original: text, proposed: revised });
+    await expect(service.rewrite(actor, input)).rejects.toThrow('Daily AI generation limit');
+    expect(provider.generate).toHaveBeenCalledTimes(6);
   });
 
   it.each([
@@ -416,19 +444,32 @@ describe('ActivityAiService', () => {
   ])('blocks invalid or altered copy before review (%s)', async candidate => {
     const { provider, service } = generateHarness();
     provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
-      .mockResolvedValueOnce({ content: { text: candidate } });
+      .mockResolvedValue({ content: { text: candidate } });
     await expect(service.rewrite(actor, { field: 'summary', text: 'Spend a day at the park for ₹500.' }))
       .rejects.toThrow('Could not reword');
-    expect(provider.generate).toHaveBeenCalledTimes(2);
+    expect(provider.generate).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, 'true', undefined])('requires an explicit positive review before showing a draft edit (%s)', async faithful => {
     const { provider, service } = generateHarness();
     provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
       .mockResolvedValueOnce({ content: { text: 'Enjoy park rides with lunch included.' } })
+      .mockResolvedValueOnce({ content: { faithful } })
+      .mockResolvedValueOnce({ content: { text: 'Lunch is included with the park rides.' } })
       .mockResolvedValueOnce({ content: { faithful } });
     await expect(service.rewrite(actor, { field: 'summary', text: 'Enjoy park rides. Lunch is not included.' }))
-      .rejects.toThrow('Could not reword');
+      .rejects.toThrow('after two attempts');
+    expect(provider.generate).toHaveBeenCalledTimes(5);
+  });
+
+  it('retries a timed-out edit once but stops on a provider rate limit', async () => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
+      .mockRejectedValueOnce(new GatewayTimeoutException())
+      .mockRejectedValueOnce(new BadGatewayException('Rate limited'));
+    await expect(service.rewrite(actor, { field: 'summary', text: 'A family day at the theme park.' }))
+      .rejects.toThrow('Rate limited');
+    expect(provider.generate).toHaveBeenCalledTimes(3);
   });
 
   it('uses OpenAI without web tools for both the edit and the check after an incomplete search', async () => {
@@ -442,13 +483,14 @@ describe('ActivityAiService', () => {
     const text = 'Enjoy a day at a Bengaluru theme park.';
     const fetchMock = jest.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json({ status: 'incomplete' }))
+      .mockResolvedValueOnce(Response.json({ status: 'completed', output: [] }))
       .mockResolvedValueOnce(answer({ text }))
       .mockResolvedValueOnce(answer({ faithful: true }));
     await expect(service.rewrite(actor, { field: 'summary', text: 'A day at a theme park in Bengaluru.' }))
-      .resolves.toEqual({ text, sourceBasis: 'draft' });
-    const [search, edit, review] = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+      .resolves.toEqual({ text, sourceBasis: 'draft', draftAttempts: 2 });
+    const [search, edit, retry, review] = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
     expect(search.tool_choice).toBe('required');
-    for (const request of [edit, review]) {
+    for (const request of [edit, retry, review]) {
       expect(request.tools).toBeUndefined();
       expect(request.text.format.type).toBe('json_object');
     }
