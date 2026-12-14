@@ -2,12 +2,18 @@ import { Prisma, PaymentOrder } from '@prisma/client';
 import {
   captureBooking,
   demoHost,
+  gatewayBusinessDate,
   gatewayId,
   MockGateway,
   postGatewayResult,
   simulationAvailable,
 } from './payment-flow';
 import { FinanceService } from '../finance/finance.service';
+
+it('uses the same India calendar day for scheduling and payout dates across midnight', () => {
+  expect(gatewayBusinessDate(new Date('2026-12-14T18:29:59Z')).toISOString()).toBe('2026-12-14T00:00:00.000Z');
+  expect(gatewayBusinessDate(new Date('2026-12-14T18:30:00Z')).toISOString()).toBe('2026-12-15T00:00:00.000Z');
+});
 
 const order = {
   id: 'payment',
