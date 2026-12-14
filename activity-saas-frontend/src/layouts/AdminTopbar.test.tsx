@@ -19,7 +19,7 @@ describe('Admin toolbar alerts', () => {
       }] } as never;
     });
     const navigate = vi.fn();
-    render(<AdminTopbar title="Reports" role="Admin" name="Kunal Shah" navigate={navigate}
+    render(<AdminTopbar title="Reports" role="Admin" name="Kunal Shah" navigate={navigate} hrefFor={page => '/admin/' + page}
       canOpen={page => page !== 'vendors' && page !== 'users' && page !== 'settings'}
       queueSummary={{ total: 2, overdue: 1, types: [{ type: 'PRODUCT', count: 2, overdue: 1 }] }}
       mobileMenuOpen={false} mobileSearchOpen={false} onOpenMenu={vi.fn()} onCloseSearch={vi.fn()} logout={vi.fn()} />);
@@ -28,13 +28,15 @@ describe('Admin toolbar alerts', () => {
     fireEvent.click(bell);
     const alerts = within(screen.getByRole('region', { name: 'Alerts' }));
     expect(alerts.queryByText('1 vendor document expires')).not.toBeInTheDocument();
-    fireEvent.click(alerts.getByRole('button', { name: '2 feed sync errors' }));
+    const feed = alerts.getByRole('link', { name: '2 feed sync errors' });
+    expect(feed).toHaveAttribute('href', '/admin/distribution');
+    fireEvent.click(feed);
     expect(navigate).toHaveBeenLastCalledWith('distribution', { section: 'sync-errors', vendorId: undefined });
     fireEvent.click(bell);
-    fireEvent.click(alertsForScreen().getByRole('button', { name: '1 product review is past SLA' }));
+    fireEvent.click(alertsForScreen().getByRole('link', { name: '1 product review is past SLA' }));
     expect(navigate).toHaveBeenLastCalledWith('approvals', { queueType: 'PRODUCT', queueView: 'overdue' });
     fireEvent.click(bell);
-    fireEvent.click(alertsForScreen().getByRole('button', { name: /^Review the kayak listing/ }));
+    fireEvent.click(alertsForScreen().getByRole('link', { name: /^Review the kayak listing/ }));
     expect(navigate).toHaveBeenLastCalledWith('approvals', { queueType: 'PRODUCT', workItemId: 'revision-1' });
 
     unread = 0;
@@ -43,8 +45,8 @@ describe('Admin toolbar alerts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
     const account = within(screen.getByRole('region', { name: 'Account' }));
     expect(account.getByRole('button', { name: 'Sign out' })).toBeVisible();
-    expect(account.queryByRole('button', { name: 'Staff & roles' })).not.toBeInTheDocument();
-    expect(account.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument();
+    expect(account.queryByRole('link', { name: 'Staff & roles' })).not.toBeInTheDocument();
+    expect(account.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
   });
 });
 

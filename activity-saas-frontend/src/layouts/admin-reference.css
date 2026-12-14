@@ -85,16 +85,33 @@ html[data-default-midnight] .admin-shell {
 }
 .admin-bar-popover button { text-align: left; }
 .admin-bar-popover small { display: block; }
-.admin-alert-panel button {
-  padding: 7px 9px;
-  border: 1px solid var(--voya-border);
-  border-radius: 7px;
-  background: var(--voya-surface);
+.admin-menu-popover {
+  box-sizing: border-box;
+  inset-inline-end: max(var(--admin-toolbar-gutter), env(safe-area-inset-right, 0px));
+  top: calc(100% - 1px);
+  width: min(340px, 92vw, calc(100% - env(safe-area-inset-left, 0px) - max(var(--admin-toolbar-gutter), env(safe-area-inset-right, 0px))));
+  display: block;
+  padding: 8px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
+}
+.admin-reference-bar .admin-menu-row {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--voya-text);
+  font-size: 14px;
+  line-height: 1.45;
+  box-shadow: none;
+  text-decoration: none;
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.admin-alert-panel button:hover { background: var(--voya-raised); }
-.admin-alert-panel .admin-alert-group { margin-top: 5px; }
+.admin-reference-bar :is(a, button).admin-menu-row:hover { background: var(--voya-raised); }
+.admin-reference-bar :is(a, button).admin-menu-row:focus-visible { outline: 2px solid var(--voya-primary); outline-offset: -2px; }
+.admin-menu-row small, .admin-reference-bar .admin-alert-group { color: var(--voya-muted); font-size: 12.5px; }
 .admin-bar-search .admin-bar-popover { inset: calc(100% + 6px) 0 auto; width: 100%; }
 @media (width > 900px) {
   .admin-bar-search { flex: 1; min-width: 128px; max-width: 420px; }
