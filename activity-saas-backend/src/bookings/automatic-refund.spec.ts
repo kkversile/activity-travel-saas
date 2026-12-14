@@ -1,5 +1,5 @@
 import { Booking, PaymentGatewayConfig, PaymentOrder, Prisma, Refund } from '@prisma/client';
-import { automaticReason, validAutomaticRefund, afterFailure } from './automatic-refund';
+import { automaticReason, validAutomaticRefund, afterFailure, weatherEnabled, weatherChoice } from './automatic-refund';
 import { CancellationService } from './cancellation.service';
 import { demoHost, gatewayId } from './payment-flow';
 import { refundReviewState } from './refund-review';
@@ -74,4 +74,85 @@ it('retries with backoff and sends one failure to Finance after exhaustion',asyn
   expect(data.status).toBe('FAILED');
   expect(data.nextAttemptAt).toBeNull();
   expect(outbox.enqueue).toHaveBeenCalledTimes(1);
+});
+
+describe('Weather refunds', () => {
+  const enabled = {...config,autoWeather:true};
+  const cancelled = {...booking,status:'CANCELLED'} as Booking;
+  const choice = {...refund,autoReason:weatherChoice};
+
+  it.each(['INSTANT','VENDOR_CONFIRMATION'])('requires a verified guest choice and matching capture for %s', mode=>{
+    const row = {...cancelled,bookingMode:mode} as Booking;
+    expect(weatherEnabled(row,enabled)).toBe(true);
+    expect(weatherEnabled(row,{...enabled,autoWeather:false})).toBe(false);
+    expect(validAutomaticRefund(choice,row,order)).toBe(false);
+    expect(validAutomaticRefund(choice,row,order,true)).toBe(true);
+    expect(validAutomaticRefund(choice,row,{...order,state:'REFUNDED'},true)).toBe(false);
+    expect(validAutomaticRefund(choice,{...row,status:'WEATHER_RESCHEDULING'},order,true)).toBe(false);
+    expect(validAutomaticRefund(choice,{...row,status:'CONFIRMED'},order,true)).toBe(false);
+    expect(weatherEnabled({...row,channel:'VENDOR_WEBSITE'},enabled)).toBe(false);
+    expect(weatherEnabled({...row,mockPayment:false},enabled)).toBe(false);
+  });
+
+  it('checks the recorded offer again and does not replay a successful payment',async()=>{
+    const {service,tx,data}=fixture();
+    Object.assign(data,{booking:cancelled,autoReason:weatherChoice});
+    Object.assign(data.cancellation,{initiator:'VENDOR',reasonCategory:'WEATHER',calculationSnapshot:{policy:weatherChoice,weatherOfferId:'rain'}});
+    const lookup=jest.fn().mockResolvedValueOnce(null).mockResolvedValue({id:'rain'});
+    tx.bookingWeatherReschedule={findFirst:lookup,updateMany:jest.fn()};
+    const run=()=>(service as any).refundTransition(null,'r','CONFIRM','MOCK_AUTO','Full refund',undefined,1);
+    await expect(run()).rejects.toThrow('Payment linkage changed');
+    expect(tx.paymentTransaction.create).not.toHaveBeenCalled();
+    await run(); await run();
+    expect(lookup.mock.calls[0][0].where).toMatchObject({sourceCategory:'WEATHER',refundAllowed:true,status:'REFUND_REQUESTED',replacementSessionId:null});
+    expect(tx.paymentTransaction.create).toHaveBeenCalledTimes(1);
+    expect(tx.bookingWeatherReschedule.updateMany).toHaveBeenCalledWith({where:{bookingId:'b',status:'REFUND_REQUESTED'},data:{status:'REFUNDED'}});
+  });
+
+  it('keeps a weather choice pending until retries are exhausted',async()=>{
+    const {service,tx,data,outbox}=fixture();
+    Object.assign(data,{booking:cancelled,autoReason:weatherChoice});
+    tx.bookingWeatherReschedule={updateMany:jest.fn()};
+    await (service as any).deferAutomaticRefund('r',1);
+    expect(tx.bookingWeatherReschedule.updateMany).not.toHaveBeenCalled();
+    await (service as any).deferAutomaticRefund('r',2);
+    expect(tx.bookingWeatherReschedule.updateMany.mock.calls[0][0].data.status).toBe('REFUND_FAILED');
+    expect(outbox.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true,false])('reverses only the vendor amount, prior settlement %s',async paid=>{
+    const {service,tx}=fixture();
+    tx.settlementEventAllocation={findFirst:async()=>paid?{id:'paid'}:null};
+    tx.financialEvent.create=jest.fn().mockResolvedValue({id:'adjustment'});
+    tx.cancellationVendorSettlementResolution={create:jest.fn()};
+    await (service as any).recordWeatherAdjustment(tx,{...booking,economicsSnapshot:{id:'e',vendorPayable:850}},'cancel','offer',new Date());
+    const row=tx.cancellationVendorSettlementResolution.create.mock.calls[0][0].data;
+    expect(row.reference).toBe(paid?'WEATHER_RECOVERY:offer':'WEATHER_REVERSAL:offer');
+    expect(row.vendorAdjustmentAmount.toString()).toBe('-850');
+    expect(row.finalVendorPayable).toBe(0);
+  });
+});
+
+it.each([
+  ['WEATHER',true,true],['WEATHER',false,false],['SAFETY',true,false],[null,true,false],
+] as const)('queues one guest choice for %s with the switch set to %s',async (sourceCategory,autoWeather,automatic)=>{
+  const {service,tx}=fixture();
+  const row:any={...booking, vendorTenantId:'v',status:'WEATHER_RESCHEDULING',serviceDate:new Date(),
+    operationalSnapshot:{cancellationPolicySnapshot:[{kind:'THRESHOLD_REFUND',weather:'RESCHEDULE_OR_REFUND'}]},
+    economicsSnapshot:{vendorPayable:new Prisma.Decimal(850)}};
+  const offer:any={id:'rain',bookingId:'b',refundAllowed:true,status:'PENDING',sourceCategory};
+  let existing:any=null;
+  tx.booking={findUniqueOrThrow:async()=>row,findUnique:async()=>row,update:async()=>({...row,status:'CANCELLED'})};
+  tx.bookingWeatherReschedule={findFirst:async()=>offer,update:async({data}:any)=>Object.assign(offer,data)};
+  tx.bookingCancellation={findUnique:async()=>existing,create:async({data}:any)=>(existing={id:'cancel',...data})};
+  tx.paymentGatewayConfig={findUnique:async()=>({...config,autoWeather,autoRetry:true,retryLimit:3})};
+  const create=jest.spyOn(service as any,'createRefund').mockResolvedValue(refund);
+  const adjust=jest.spyOn(service as any,'recordWeatherAdjustment').mockResolvedValue(undefined);
+  const choose=()=>service.weatherRefund({role:'TRAVEL_AGENT',tenantId:'a',sub:'agent'} as any,'b','rain');
+  await choose();await choose();
+  expect(offer.status).toBe('REFUND_REQUESTED');
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(adjust).toHaveBeenCalledTimes(automatic?1:0);
+  expect(tx.refund.update).toHaveBeenCalledTimes(automatic?1:0);
+  if(automatic) expect(tx.refund.update.mock.calls[0][0].data.autoReason).toBe(weatherChoice);
 });

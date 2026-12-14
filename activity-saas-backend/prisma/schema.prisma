@@ -3077,6 +3077,8 @@ model Booking {
 
 enum WeatherRescheduleStatus {
   PENDING
+  REFUND_REQUESTED
+  REFUND_FAILED
   RESCHEDULED
   REFUNDED
 }
@@ -3110,6 +3112,7 @@ model BookingRescheduleRequest {
 }
 
 model BookingWeatherReschedule {
+  sourceCategory      CancellationReasonCategory?
   id                  String                  @id @default(uuid())
   bookingId           String
   booking             Booking                 @relation(fields: [bookingId], references: [id], onDelete: Restrict)
@@ -4506,6 +4509,7 @@ model AdminReportSchedule {
 model PaymentGatewayConfig {
   autoReject        Boolean @default(true)
   autoExpiry        Boolean @default(true)
+  autoWeather       Boolean @default(true)
   autoRetry         Boolean @default(true)
   retryLimit        Int @default(3)
   notifyFinance     Boolean @default(true)

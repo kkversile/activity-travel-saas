@@ -53,7 +53,7 @@ describe('CancellationService authorization and invariants', () => {
     };
     const service = new CancellationService(prisma, {} as any, {} as any, {} as any);
     await expect(service.refunds()).resolves.toEqual([{
-      ...refund, reviewState: 'AWAITING_REVIEW', publicCode: 'RF-26110001',
+      ...refund, testData: false, reviewState: 'AWAITING_REVIEW', publicCode: 'RF-26110001',
       booking: { ...refund.booking, publicCode: 'VYB-000001' },
     }]);
   });

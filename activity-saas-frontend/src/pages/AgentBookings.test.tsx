@@ -14,6 +14,29 @@ const cancellation = { id: 'cancel-1', initiator: 'AGENT', reasonCategory: 'CUST
 afterEach(() => vi.restoreAllMocks());
 
 describe('Agent cancellation and refund details', () => {
+  it.each([true,false])('only submits a weather refund after confirmation (automatic %s)',async automatic=>{
+    const offer = {id:'rain',status:'PENDING',reason:'Heavy rain',refundAllowed:true};
+    const current = {...booking,weatherReschedule:offer,status:'WEATHER_RESCHEDULING',paymentMethod:'UPI'};
+    const submit=vi.fn();
+    vi.spyOn(api,'request').mockImplementation(async path=>{
+      if (path.endsWith('/weather/rain/refund')) { submit(); return {} as never; }
+      if (path.endsWith('/weather/rain')) return {sessions:[],automatic} as never;
+      return (path.includes('/bookings?') ? [current] : current) as never;
+    });
+    render(<AgentBookings canBook />);
+    fireEvent.click(await screen.findByRole('button',{name:'Weather options'}));
+    const request=await screen.findByRole('button',{name:'Request full refund'});
+    await waitFor(()=>expect(request.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(request);
+    expect(await screen.findByText(automatic ? /process the refund automatically/ : /Finance for review/)).toBeTruthy();
+    expect(screen.getByText(/Original payment.*UPI/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Keep rescheduling offer'}));
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Request full refund'}));
+    fireEvent.click(screen.getByRole('button',{name:'Confirm full refund'}));
+    await waitFor(()=>expect(submit).toHaveBeenCalledTimes(1));
+  });
+
   it('keeps the weather confirmation inside the affected booking when searching for another guest', async () => {
     const offer = { id: 'rain', status: 'PENDING', reason: 'Weather', refundAllowed: true };
     const other = { ...booking, id: 'booking-2', publicCode: 'AG-26110013' };
