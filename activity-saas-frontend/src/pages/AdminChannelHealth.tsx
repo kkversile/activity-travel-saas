@@ -24,6 +24,15 @@ const groups = [
   ['DIRECT', 'Website & app'], ['INTERNAL_MARKETPLACE', 'Agent portal'], ['OTA', 'OTA channels'], ['PARTNER_API', 'Partner API'],
 ];
 const time = (value: string) => new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+const number = new Intl.NumberFormat('en-IN');
+const errorRate = new Intl.NumberFormat('en-IN', { style: 'percent', maximumFractionDigits: 1 });
+function age(value: string, now: number) {
+  const minutes = Math.max(0, Math.floor((now - Date.parse(value)) / 60000));
+  if (!Number.isFinite(minutes)) return '—';
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)} d`;
+  if (minutes >= 60) return `${Math.floor(minutes / 60)} h`;
+  return minutes > 0 ? `${minutes} min` : 'Just now';
+}
 function money(amounts: Money) {
   if (!amounts) return 'Restricted';
   return amounts.length ? amounts.map(({ currency, amount }) =>
@@ -38,9 +47,9 @@ function status(channel: Channel) {
   return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
 }
 
-export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onPartner, onAskVendor, scope }: {
+export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onRetryAll, onPartner, onAskVendor, scope }: {
   health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
-  onProject: (sourceEventId?: string) => void; onPartner: () => void;
+  onProject: (sourceEventId: string) => void; onRetryAll: (sourceEventIds: string[]) => void; onPartner: () => void;
   onAskVendor: (sourceEventId: string, message: string) => Promise<boolean>;
   scope?: ChannelProductScope;
 }) {
@@ -51,7 +60,8 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
   const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => !scope || (issue.productId === scope.productId && issue.channelId === scope.channelId));
   const otherSales = scope ? [] : health.legacySales.filter(s => !s.type);
   const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
-  return <div className="channel-health">
+  const now = Date.now();
+  return <div className={scope ? 'channel-health scoped' : 'channel-health'}>
     <div className="channel-health-cards">
       {groups.map(([type, label]) => {
         const rows = channels.filter(c => c.type === type);
@@ -72,20 +82,26 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
     {otherSales.length > 0 && <details><summary>Other recorded booking sources</summary>
       {otherSales.map(s => <p key={s.code}>{s.name} · GMV 30 d {money(s.gmv)}</p>)}
     </details>}
-    {failures && <div id="sync-errors"><Panel title="Feed sync errors" action={managing && !scope && <button className="btn small" disabled={busy} onClick={() => onProject()}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
+    {failures && <div id="sync-errors"><Panel title="Sync errors" className="channel-health-table"
+      action={managing && !scope && failures.length > 0 && <button type="button" className="btn small" disabled={busy}
+        onClick={() => onRetryAll(failures.map(failure => failure.sourceEventId))}>Retry all</button>}>
       {feedback && <p role="status">{feedback}</p>}
-      {failures.length || categoryIssues.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th>{managing && <th>Action</th>}</tr></thead>
+      {failures.length || categoryIssues.length ? <div className="table-wrap"><table><thead><tr>
+        <th scope="col">Product</th><th scope="col">Channel</th><th scope="col">Error</th><th scope="col">Since</th>{managing && <th scope="col">Action</th>}
+      </tr></thead>
         <tbody>{categoryIssues.map(issue => <tr key={issue.channelId + ':' + issue.productId}>
           <td>{issue.title}<small>{issue.code} · {issue.vendor}</small></td>
           <td>{channels.find(channel => channel.id === issue.channelId)?.name || 'MakeMyTrip'}</td>
-          <td>Category not mapped · {issue.category.name}</td><td>—</td><td>—</td>
+          <td>Category not mapped · {issue.category.name}</td><td>—</td>
           {managing && <td><a className="btn small" href={import.meta.env.BASE_URL + 'admin/catalogue?' +
             new URLSearchParams({ mapCategory: issue.category.id, ...(scope && { returnProduct: scope.productId, returnChannel: scope.channelId }) })}>Map category</a></td>}
         </tr>)}
         {failures.map(f => <Fragment key={f.sourceEventId}>
           <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
             <td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
-            <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td>
+            <td>Feed update failed{f.errorCode !== 'PROJECTION_FAILED' && <small>{f.errorCode}</small>}</td>
+            <td><time dateTime={f.firstFailedAt} title={time(f.firstFailedAt)}>{age(f.firstFailedAt, now)}</time>
+              <small>{f.attempts} {f.attempts === 1 ? 'attempt' : 'attempts'}</small></td>
             {managing && <td><div className="status-actions">
               <button type="button" className="btn small" disabled={busy} onClick={() => onProject(f.sourceEventId)}>Retry</button>
               {f.vendorRequest ? <span>Request {f.vendorRequest.code}</span> : f.product && <button type="button" className="btn small"
@@ -93,7 +109,7 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
                 onClick={() => setDraft({ id: f.sourceEventId, message: '' })}>Ask vendor</button>}
             </div></td>}
           </tr>
-          {managing && f.product && !f.vendorRequest && draft?.id === f.sourceEventId && <tr><td colSpan={6}>
+          {managing && f.product && !f.vendorRequest && draft?.id === f.sourceEventId && <tr><td colSpan={5}>
             <form className="channel-vendor-request" onSubmit={async event => {
               event.preventDefault();
               if (await onAskVendor(draft.id, draft.message.trim())) setDraft(undefined);
@@ -111,14 +127,21 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
         </Fragment>)}</tbody></table></div>
         : <p>{scope ? 'No outstanding feed sync errors for this product and channel.' : 'No outstanding feed sync errors.'}</p>}
     </Panel></div>}
-    {(!scope || partners.length > 0) && <Panel title="API partners" action={managing && !scope && <button className="btn small primary" onClick={onPartner}>+ New partner</button>}>
-      {partners.length ? <div className="table-wrap"><table><thead><tr><th>Partner</th><th>Active key prefixes</th><th>API access</th><th>Live mapped products</th><th>Authenticated calls · 24 h</th><th>Errors · 24 h</th><th>Status</th></tr></thead>
+    {(!scope || partners.length > 0) && <Panel title="API partners" className="channel-health-table"
+      action={managing && !scope && <button type="button" className="btn small primary" onClick={onPartner}>+ New partner</button>}>
+      {partners.length ? <div className="table-wrap"><table><thead><tr>
+        <th scope="col">Partner</th><th scope="col">Key</th><th scope="col" className="num">Products</th>
+        <th scope="col" className="num">Calls · 24 h</th><th scope="col" className="num">Errors</th><th scope="col">Status</th>
+      </tr></thead>
         <tbody>{partners.map(c => {
-          const keys = credentials.filter(k => k.channelId === c.id && k.status === 'ACTIVE' && (!k.expiresAt || new Date(k.expiresAt).getTime() > Date.now()));
+          const keys = credentials.filter(k => k.channelId === c.id && k.status === 'ACTIVE' && (!k.expiresAt || new Date(k.expiresAt).getTime() > now));
           const access = c.active ? c.capabilities?.filter(capability => keys.some(key => key.scopes?.includes(capability))) : [];
-          return <tr key={c.id}><td>{c.name}<small>{c.code}</small></td><td>{keys.map(k => '••••'+k.keyPrefix.slice(-4)).join(', ') || '—'}</td>
-            <td>{access?.map(capability => capabilityLabels[capability] || capability).join(', ') || '—'}</td><td>{c.products}</td>
-            <td>{c.calls}</td><td>{c.requestErrors}{c.calls > 0 && ` (${(100*c.requestErrors/c.calls).toFixed(1)}%)`}</td><td><Badge value={status(c)} /></td></tr>;
+          return <tr key={c.id}><td><strong>{c.name}</strong><small>{c.code}</small>
+            {access?.length ? <small>{access.map(capability => capabilityLabels[capability] || capability).join(', ')}</small> : null}</td>
+            <td>{keys.map(k => '••••' + k.keyPrefix.slice(-4)).join(', ') || '—'}</td><td className="num">{number.format(c.products)}</td>
+            <td className="num">{number.format(c.calls)}</td><td className="num">
+              {c.calls > 0 ? <>{errorRate.format(c.requestErrors / c.calls)}<small>{number.format(c.requestErrors)} errors</small></> : '—'}
+            </td><td><span data-health={status(c)}><Badge value={status(c)} /></span></td></tr>;
         })}</tbody></table></div> : <p>No API partners configured.</p>}
     </Panel>}
   </div>;
