@@ -6,6 +6,7 @@ import { referenceVendorAcceptance, referenceVendorMetrics } from '../experience
 import type { PrismaService } from '../prisma/prisma.service';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
 import { agencyApplicationReady } from './agent-application-readiness';
+import { readProductQcSummary } from './admin-product-qc-report';
 
 const msPerDay = 24 * 60 * 60 * 1000;
 const indiaOffset = 330 * 60 * 1000;
@@ -125,7 +126,7 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
   const seeVendorHealth = hasPermission(actor, 'vendor.profile.view') || role === 'OPERATIONS' || role === 'FINANCE';
   const seeAgentHealth = hasPermission(actor, 'agent.governance.view') || role === 'OPERATIONS';
   const seeQc = unrestricted || role === 'SUPPLY' || role === 'QC';
-  const [market, live, liveSinceStart, vendors, pendingVendors, agents, pendingAgents, reviewTimes, alerts, vendorAcceptance] = await Promise.all([
+  const [market, live, liveSinceStart, vendors, pendingVendors, agents, pendingAgents, qc, alerts, vendorAcceptance] = await Promise.all([
     showBookings ? marketplace(prisma, start, now, period === '30d', showRevenue, showDisputes) : undefined,
     hasPermission(actor, 'product.view') ? prisma.product.count({ where: liveProducts }) : undefined,
     hasPermission(actor, 'product.view') ? prisma.product.count({ where: { ...liveProducts, currentRevision: { reviewedAt: { gte: start, lte: now } } } }) : undefined,
@@ -133,18 +134,14 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
     seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'PENDING' } }) : undefined,
     seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED' } }) : undefined,
     seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'PENDING', tenant: agencyApplicationReady } }) : undefined,
-    seeQc ? prisma.$queryRaw<Array<{ average: number | null }>>`
-      SELECT (AVG(EXTRACT(EPOCH FROM (r."reviewedAt" - r."submittedAt"))) / 3600)::float AS average
-      FROM "ProductRevision" r JOIN "Product" p ON p.id=r."productId" JOIN "Tenant" t ON t.id=p."tenantId"
-      WHERE t.kind='VENDOR' AND NOT p."isTestData" AND r."reviewedAt" BETWEEN ${start} AND ${now}
-        AND r."submittedAt" <= r."reviewedAt"
-    ` : undefined,
+    seeQc ? readProductQcSummary(prisma, start, now) : undefined,
     readAdminOperationalAlerts(prisma, actor, now),
     seeVendorHealth ? referenceVendorAcceptance(prisma, now) : undefined,
   ]);
   return { periodLabel: label, market, alerts, health: {
     liveProducts: live, revisedThisPeriod: liveSinceStart, verifiedVendors: vendors, vendorOnboarding: pendingVendors,
-    activeAgents: agents, pendingApplications: pendingAgents, averageQcHours: reviewTimes?.[0]?.average ?? null, vendorAcceptance,
+    activeAgents: agents, pendingApplications: pendingAgents, averageQcHours: qc?.averageQcHours ?? null,
+    qcTargetHours: qc?.qcTargetHours, vendorAcceptance,
   } };
 }
 
