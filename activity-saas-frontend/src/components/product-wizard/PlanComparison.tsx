@@ -3,7 +3,7 @@ import { amendmentSummary } from '../../../../activity-saas-backend/src/common/a
 import type { RevisionForm } from './types';
 
 export type PlanSummary = {
-  id: string; code: string; name: string; duration?: number; minAge?: number;
+  id: string; code: string; name: string; duration?: number; minAge?: number; maxAge?: number;
   departures: string[]; date?: string; start?: string; cancellation?: string; amendments?: string;
   periods: { from: string; to?: string; days: string[] }[];
   prices?: {ticket: string; band?: string; net?: string; amount: string | null; mrp?: string; currency: string}[];
@@ -30,7 +30,7 @@ export function PlanComparison({plans,form,edit}: {plans: PlanSummary[]; form: R
       {plans.map(plan => <article key={plan.id}>
         <div className="gp-line"><strong>{plan.code} · {plan.name}</strong>
           {edit && <button type="button" className="link-button" onClick={() => edit(plan.id)}>Edit {plan.code}</button>}</div>
-        <p>{[plan.duration && plan.duration+' min',plan.minAge!=null && 'Ages '+plan.minAge+'+',plan.departures.map(time).join(', ')].filter(Boolean).join(' · ')}</p>
+        <p>{[plan.duration && plan.duration+' min',plan.minAge!=null && 'Ages '+plan.minAge+(plan.maxAge!=null ? '–'+plan.maxAge : '+'),plan.departures.map(time).join(', ')].filter(Boolean).join(' · ')}</p>
         {plan.date && <small>Sample · {dateLabel(plan.date)} {plan.start && time(plan.start)}</small>}
         {plan.prices?.length ? <table aria-label={plan.code+' prices'}>
           <thead><tr><th>Ticket</th><th>Net</th><th>Guest</th><th>MRP</th></tr></thead>

@@ -16,6 +16,14 @@ export function eligibleTicket(ticket: string, limits: PreviewLimits) {
   return min <= max && (limits.rules.length === 0 || limits.rules.some(r => r.type === ticket && r.maxCount > 0));
 }
 
+// A product may store the age restriction only on its enabled tickets.
+export function previewMinimum(limits: PreviewLimits) {
+  if (limits.unit !== 'PERSON') return limits.minAge;
+  const enabled = limits.ages.filter(age => eligibleTicket(age.travellerType, limits));
+  if (!enabled.length || enabled.some(age => age.minAge == null)) return limits.minAge;
+  return Math.max(limits.minAge ?? 0, Math.min(...enabled.map(age => age.minAge!)));
+}
+
 export function previewBasket(raw: string, limits: PreviewLimits, extras: ProductAddOn[], tickets: string[], bands: readonly (string | undefined)[]) {
   const invalid = () => new BadRequestException('Check the selected tickets and extras.');
   if (typeof raw !== 'string' || raw.length > 3000) throw invalid();

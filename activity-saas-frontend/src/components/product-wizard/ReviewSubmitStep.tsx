@@ -1,3 +1,4 @@
+import { amendmentSummary } from '../../../../activity-saas-backend/src/common/amendment-terms';
 import { PlanComparison, scheduleSummary, type PlanSummary } from './PlanComparison';
 import type { VisitorIssue } from '../../../../activity-saas-backend/src/common/visitor-rates';
 import { listingKeys } from '../../../../activity-saas-backend/src/common/listing-draft';
@@ -145,9 +146,13 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
   const ai = photos.filter(item => item.sourceType === 'AI_GENERATED').length;
   const details = data?.sections.availability.details;
   const progress = data ? groups.filter(group => group.keys.every(key => data.sections[key].ready)).length : 0;
+  const allAges = comparison.map(p => p.minAge);
+  const minAge = allAges.length && allAges.every(age => age != null) ? Math.min(...allAges as number[]) : revisionForm?.guestEligibility?.minAge;
+  const changes = [...new Set(comparison.map(p => p.amendments || (revisionForm?.amendmentPolicy
+    ? amendmentSummary({mode:revisionForm.amendmentPolicy}) : '')).filter(Boolean))];
   const summaries: Partial<Record<WizardStep, string>> = {
     1: [revisionForm?.productName, revisionForm?.cityName, revisionForm?.stateName, revisionForm?.category,
-      revisionForm?.guestEligibility?.minAge && 'Ages ' + revisionForm.guestEligibility.minAge + '+'].filter(Boolean).join(' · '),
+      minAge != null && minAge !== '' && 'Ages ' + minAge + (revisionForm?.guestEligibility?.maxAge ? '–' + revisionForm.guestEligibility.maxAge : '+')].filter(Boolean).join(' · '),
     2: [listingKeys.filter(key => revisionForm?.[key]?.trim()).length + ' of 6 fields filled', (photos.length - ai) + (photos.length - ai === 1 ? ' original photo' : ' original photos'), ai + (ai === 1 ? ' AI illustration' : ' AI illustrations'),
       revisionForm?.listingReview?.fields.length ? (revisionForm.listingReview.verifiedAt ? 'AI content verified' : 'AI review pending') : ''].filter(Boolean).join(' · '),
     4: [plans.map(v => v.variantCode + ' ' + v.name).join(' · '),
@@ -155,7 +160,8 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
       comparison.some(p => p.prices?.some(row => row.band)) && [...new Set(comparison.flatMap(p => p.prices?.map(row => row.band) || []).filter(Boolean))].join(', '),
       revisionForm?.addOns?.length && revisionForm.addOns.length + ' optional extras'].filter(Boolean).join(' · '),
     6: [scheduleSummary(comparison), details?.slotCount != null && details.slotCount + ' scheduled slots · ' + details.blackoutCount + ' blackout dates'].filter(Boolean).join(' · '),
-    7: [revisionForm?.cancellationPreset, revisionForm?.amendmentPolicy].filter(Boolean).map(text => text!.replaceAll('_',' ').toLowerCase()).join(' · '),
+    7: [revisionForm?.cancellationPreset && revisionForm.cancellationPreset.replaceAll('_',' ').toLowerCase() + ' cancellation',
+      changes.length > 1 ? 'Date changes vary by plan' : changes[0] || (revisionForm?.amendmentPolicy && amendmentSummary({mode:revisionForm.amendmentPolicy}))].filter(Boolean).join(' · '),
   };
   const focusFulfilment = () => {
     const details = fulfilmentDetails.current;
