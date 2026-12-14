@@ -23,12 +23,12 @@ const sql = Prisma.sql;
 const exportRowLimit = 10000;
 const bookingDate = sql`b."createdAt"`;
 const reports: Report[] = [
-  { id: 'revenue', name: 'GMV & revenue', description: 'By booking day (UTC), channel, city, category and currency', permissions: ['booking.view.admin', 'commercial.internal.view'],
+  { id: 'revenue', name: 'GMV & revenue', description: 'By UTC booking day, channel, city and category', permissions: ['booking.view.admin', 'commercial.internal.view'],
     columns: ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue'],
     query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, b.channel, r."cityName" city, r.category, b.currency, count(*)::int bookings,
       sum(b.amount) gmv, sum(e."voyaRevenue") revenue FROM "Booking" b LEFT JOIN "ProductRevision" r ON r.id=b."productRevisionId"
       LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
-  { id: 'vendors', name: 'Vendor performance', description: 'GMV by currency, vendor acceptance, cancellations and guest rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
+  { id: 'vendors', name: 'Vendor performance', description: 'GMV, vendor acceptance, cancellations and rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
     columns: ['Vendor ID','Vendor','Currency','Bookings','GMV','Confirmed at any point','Cancelled','Average published rating in period',
       'Vendor confirmation decisions (all currencies)','Vendor confirmations accepted','Vendor acceptance (%)'],
     query: (period, start, end) => sql`WITH ratings AS (
@@ -61,9 +61,9 @@ const reports: Report[] = [
       SELECT p."productCode",r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,round(100.0*coalesce(b.n,0)/nullif(v.n,0),2) ratio
       FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
-  { id: 'agents', name: 'Agent performance', description: 'GMV by currency, wallet, credit and progress toward the next tier',
+  { id: 'agents', name: 'Agent performance', description: 'GMV, wallet, credit and progress toward the next tier',
     permissions: ['agent.governance.view','booking.view.admin'], columns: agentPerformanceColumns },
-  { id: 'channels', name: 'Channel report', description: 'Booking outcomes and recorded API requests and errors per channel', permissions: ['distribution.view','booking.view.admin'],
+  { id: 'channels', name: 'Channel report', description: 'Bookings, API requests and errors by channel', permissions: ['distribution.view','booking.view.admin'],
     columns: ['Channel', 'Booking status', 'Currency', 'Bookings', 'GMV', 'API calls recorded', 'API errors recorded', 'Days with recorded API traffic'],
     query: period => sql`WITH sales AS (
       SELECT coalesce(ch.code, b.channel), b.status::text, b.currency, count(*)::int, sum(b.amount),
@@ -76,15 +76,15 @@ const reports: Report[] = [
       WHERE ${period(sql`d.day`)} GROUP BY ch.id, ch.code
     )
     SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
-  { id: 'payouts', name: 'Payouts', description: 'Payouts created in the period, batches, amounts held and references', permissions: ['payout.view','settlement.view'],
+  { id: 'payouts', name: 'Payouts', description: 'Batches, amounts held and release references', permissions: ['payout.view','settlement.view'],
     columns: ['Batch','Payout ID','Vendor','Currency','Amount','Held amount','Status','Release reference'],
     query: period => sql`SELECT b."batchCode",p.id,t.name,p.currency,p.amount,p."heldAmount",p.status::text,p.reference FROM "Payout" p
       JOIN "Tenant" t ON t.id=p."tenantId" LEFT JOIN "SettlementBatch" b ON b.id=p."settlementBatchId" WHERE ${period(sql`p."createdAt"`)} ORDER BY p."createdAt",p.id` },
-  { id: 'tax', name: 'Tax', description: 'Recorded commission GST, TDS 194-O and GST TCS per booking', permissions: ['reconciliation.view','settlement.view'],
+  { id: 'tax', name: 'Tax', description: 'Commission GST, TDS 194-O and GST TCS', permissions: ['reconciliation.view','settlement.view'],
     columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
     query: period => sql`SELECT b."bookingCode",e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
       FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} AND ${productionBookingSql} ORDER BY b."createdAt",b.id` },
-  { id: 'refunds', name: 'Cancellations & refunds', description: 'Cancellation reasons, who paid each refund, and vendor recovery', permissions: ['refund.view'],
+  { id: 'refunds', name: 'Cancellations & refunds', description: 'Reasons, refund funding and vendor recovery', permissions: ['refund.view'],
     columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status',
       'Refund paid by','Refund reference','Recorded vendor recovery','Recovery settlement status','Vendor recovery reference','Finance review'],
     query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text,
@@ -120,9 +120,9 @@ const reports: Report[] = [
       LEFT JOIN "CancellationVendorSettlementResolution" recovery ON recovery."cancellationId"=c.id
       LEFT JOIN "FinancialEvent" recovery_event ON recovery_event.id=recovery."financialEventId"
       WHERE ${period(sql`c."cancelledAt"`)} AND ${productionBookingSql} ORDER BY c."cancelledAt",c.id` },
-  { id: 'qc', name: 'QC & SLA', description: 'Reviewers, review times, working-hours SLA results and reasons for return', permissions: ['product.publish'],
+  { id: 'qc', name: 'QC & SLA', description: 'Review times, SLA and reasons for return', permissions: ['product.publish'],
     columns: productQcReportColumns },
-  { id: 'supply', name: 'Supply coverage', description: 'Current live products, vendors and supply gaps by city and category', permissions: ['product.view'],
+  { id: 'supply', name: 'Supply coverage', description: 'Live supply and gaps by city and category', permissions: ['product.view'],
     columns: ['Country','State','City','Category','Live products','Distinct vendors','Coverage'] },
 ];
 
