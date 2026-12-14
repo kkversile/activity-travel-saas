@@ -62,8 +62,36 @@ it('accepts a matching gateway receipt without inventing a second capture',()=>{
   r.booking.paymentOrder.events[0].receipt=null;
   expect(inspectHistory(r,config).evidence).toBe('BLOCKED');
 });
-it('revalidates after locking, queues the existing refund once and records a synthetic capture',async()=>{
-  const r=fixture();
+function legacy() {
+  const r=fixture(), b=r.booking;
+  b.customerEmail='traveller@example.invalid';
+  b.weatherReschedules[0].reason=b.events[0].reason='QA weather scenario';
+  b.operationalSnapshot.ratePlanSnapshot.ratePlanCode='ACTIVITY-OPT-1';
+  b.economicsSnapshot.ratePlanCommercialVersion.sourcePayload={};
+  b.session.scheduleTemplate.sourcePayload={};
+  b.financialEvents.push(...['BOOKING_CONFIRMED','BOOKING_CANCELLED'].map(type=>({type,settlementAllocations:[]})));
+  return r;
+}
+
+it('limits assisted verification to corroborated legacy tests with clean accounting',()=>{
+  expect(inspectHistory(legacy(),config).evidence).toBe('VERIFY_TEST');
+  const changes:Array<(r:any)=>void>=[
+    r=>r.booking.customerEmail='qa@real.org',
+    r=>r.booking.customerEmail='user@example.invalid.org',
+    r=>r.booking.events[0].reason=r.booking.weatherReschedules[0].reason='Rain',
+    r=>r.booking.session.scheduleTemplateId='different',
+    r=>r.booking.session.scheduleTemplate.sourcePayload.qaOnly=false,
+    r=>r.booking.economicsSnapshot.ratePlanCommercialVersion.sourcePayload.testReference='QA-wrong',
+    r=>r.booking.financialEvents.pop(),
+    r=>r.booking.financialEvents[0].settlementAllocations.push({status:'RELEASED'}),
+    r=>r.booking.mockPayment=true,r=>r.booking.paymentOrder={state:'OPEN'},
+    r=>r.booking.redemption={id:'already-used'},r=>r.reviewedById='finance',r=>r.booking.events.pop(),
+  ];
+  for(const change of changes){const r=legacy();change(r);expect(inspectHistory(r,config).evidence).toBe('BLOCKED');}
+});
+
+it.each(['SIMULATE','VERIFY_TEST'] as const)('locks and queues the original refund once for %s',async evidence=>{
+  const r=evidence==='VERIFY_TEST'?legacy():fixture();
   const tx:any={ $queryRaw:async()=>[{bookingId:'b'}], refund:{findUniqueOrThrow:async()=>r,update:jest.fn(({data})=>{
     if(data.autoReason) r.autoReason=data.autoReason;
   })},paymentGatewayConfig:{findUnique:async()=>config},agentWalletLedger:{findFirst:jest.fn()},
@@ -73,7 +101,15 @@ it('revalidates after locking, queues the existing refund once and records a syn
   const audit={write:jest.fn()};
   const service=new CancellationService({$transaction:(fn:any)=>fn(tx)} as any,audit as any,{} as any,{} as any);
   const adjust=jest.spyOn(service as any,'recordWeatherAdjustment').mockResolvedValue(undefined);
-  const submit=(expectedVersion=1)=>service.reconcileWeather(admin,r.id,{expectedVersion,evidence:'SIMULATE'});
+  const verification={confirmTest:true,verificationReason:'  Verified QA weather exercise  '};
+  const submit=(expectedVersion=1)=>service.reconcileWeather(admin,r.id,{expectedVersion,evidence,
+    ...(evidence==='VERIFY_TEST' && verification)});
+  if(evidence==='VERIFY_TEST'){
+    for(const fields of [{},{...verification,confirmTest:false},{confirmTest:true,verificationReason:'   short     '}]){
+      await expect(service.reconcileWeather(admin,r.id,{expectedVersion:1,evidence,...fields})).rejects.toThrow('Confirm');
+    }
+    await expect(service.reconcileWeather(admin,r.id,{expectedVersion:1,evidence:'SIMULATE'})).rejects.toThrow('changed');
+  }
   await expect(submit(2)).rejects.toThrow('changed');
   tx.agentWalletLedger.findFirst.mockResolvedValueOnce({id:'credit'});
   await expect(submit()).rejects.toThrow('Wallet');
@@ -83,6 +119,11 @@ it('revalidates after locking, queues the existing refund once and records a syn
   expect(tx.paymentOrder.create).toHaveBeenCalledTimes(1);
   expect(tx.paymentTransaction.create.mock.calls[0][0].data).toMatchObject({state:'CAPTURED',method:'HISTORICAL_SIMULATION'});
   expect(adjust).toHaveBeenCalledTimes(1);
+  expect(tx.booking.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({mockPayment:true})}));
+  if(evidence==='VERIFY_TEST'){
+    expect(audit.write).toHaveBeenCalledWith(tx,expect.objectContaining({reason:'Verified QA weather exercise',
+      metadata:expect.objectContaining({evidence}),afterState:{mockPayment:true,confirmedTest:true}}));
+  }
   expect(r.autoReason).toBe('WEATHER_REFUND_CHOSEN');
   expect(audit.write).toHaveBeenCalledWith(tx,expect.objectContaining({action:'DEMO_WEATHER_REFUND_RECONCILED',actor:admin}));
 });

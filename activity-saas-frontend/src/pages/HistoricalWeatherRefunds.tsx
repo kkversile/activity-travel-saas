@@ -5,12 +5,20 @@ import { money } from '../components/Ui';
 type Case = {
   id:string; version:number; bookingCode:string; refundCode:string; amount:string; currency:string;
   vendorAmount?:string; weatherReason:string; payment:string; reason:string;
-  evidence:'BLOCKED'|'SIMULATE'|'CAPTURED';
+  evidence:'BLOCKED'|'SIMULATE'|'CAPTURED'|'VERIFY_TEST';
 };
 
 export default function HistoricalWeatherRefunds({onQueued}:{onQueued:(id:string)=>void}) {
   const [rows,setRows] = useState<Case[]>();
-  const [selected,select] = useState<Case>();
+  const [selected,setSelected] = useState<Case>();
+  const [confirmed,confirm] = useState(false);
+  const [reason,setReason] = useState('');
+  function select(row?:Case) {
+    setSelected(row);
+    confirm(false);
+    setReason('');
+  }
+  const verified = confirmed && reason.trim().length>=10 && reason.length<=300;
   const [error,fail] = useState('');
   const [busy,setBusy] = useState(false);
   const [revision,refresh] = useState(0);
@@ -22,12 +30,13 @@ export default function HistoricalWeatherRefunds({onQueued}:{onQueued:(id:string
     return ()=>{active=false;};
   },[revision]);
   async function submit(row:Case) {
-    if (busy || row.evidence==='BLOCKED') return;
+    if (busy || row.evidence==='BLOCKED' || (row.evidence==='VERIFY_TEST' && !verified)) return;
     setBusy(true);
     fail('');
     try {
       await api.request('/admin/refunds/'+row.id+'/reconcile-weather',{
-        method:'POST',body:JSON.stringify({expectedVersion:row.version,evidence:row.evidence}),
+        method:'POST',body:JSON.stringify({expectedVersion:row.version,evidence:row.evidence,
+          ...(row.evidence==='VERIFY_TEST' && {confirmTest:true,verificationReason:reason.trim()})}),
       });
       onQueued(row.id);
     } catch(e) {
@@ -46,6 +55,7 @@ export default function HistoricalWeatherRefunds({onQueued}:{onQueued:(id:string
         <span>Pending {rows.length}</span>
         <span>Missing payment {rows.filter(r=>r.payment==='Missing').length}</span>
         <span>Verified capture {rows.filter(r=>r.evidence==='CAPTURED').length}</span>
+        <span>Needs verification {rows.filter(r=>r.evidence==='VERIFY_TEST').length}</span>
         <span>Eligible for simulation {rows.filter(r=>r.evidence==='SIMULATE').length}</span>
       </div>}
     </div>
@@ -54,7 +64,7 @@ export default function HistoricalWeatherRefunds({onQueued}:{onQueued:(id:string
       <tbody>{rows.map(row=><tr key={row.id}>
         <td className="mono">{row.bookingCode}</td><td>{row.refundCode}</td>
         <td>{money(row.amount,row.currency)}</td><td>{row.payment}</td>
-        <td>{row.evidence==='SIMULATE'?'Verified QA fixture':row.evidence==='CAPTURED'?'Captured':'Manual review'}</td>
+        <td>{row.evidence==='SIMULATE'?'Verified QA fixture':row.evidence==='CAPTURED'?'Captured':row.evidence==='VERIFY_TEST'?'Verify test booking':'Manual review'}</td>
         <td><button className="btn small" disabled={busy} onClick={()=>{fail('');select(row);}}>View details</button></td>
       </tr>)}</tbody></table></div>}
     {selected && <div className="booking-pay" aria-label="Historical refund details" role="region">
@@ -65,9 +75,22 @@ export default function HistoricalWeatherRefunds({onQueued}:{onQueued:(id:string
       {selected.evidence!=='BLOCKED' && <>
         <p>Guest chose a full refund of {money(selected.amount,selected.currency)}.
           Vendor adjustment {money(-Number(selected.vendorAmount),selected.currency)}. Final payable {money(0,selected.currency)}.</p>
-        {selected.evidence==='SIMULATE' && <p>This records a synthetic payment now, marks the booking as test data and queues the existing refund. No original charge is implied.</p>}
-        <button type="button" className="btn primary" disabled={busy} onClick={()=>void submit(selected)}>
-          {busy?'Checking payment…':selected.evidence==='SIMULATE'?'Simulate historical payment and auto-refund':'Queue verified test refund'}
+        {selected.evidence==='VERIFY_TEST' && <fieldset className="bp-auto" disabled={busy}>
+          <legend>Verify historical test booking</legend>
+          <p>Weather cancellation and full refund choice verified. No linked payment, wallet entry or settlement found.</p>
+          <label><input type="checkbox" checked={confirmed} onChange={e=>confirm(e.target.checked)}/>
+            I confirm that {selected.bookingCode} is a historical test booking.</label>
+          <div className="bp-row">
+            <label htmlFor="verification-reason">Reason for verification (10–300 characters)</label>
+            <input id="verification-reason" className="input" value={reason} maxLength={300}
+              placeholder="Explain the test evidence for the audit log" onChange={e=>setReason(e.target.value)}/>
+          </div>
+        </fieldset>}
+        {selected.evidence!=='CAPTURED' && <p>This records a synthetic payment now, marks the booking as test data and queues the existing refund. No original charge is implied.</p>}
+        <button type="button" className="btn primary" disabled={busy || (selected.evidence==='VERIFY_TEST' && !verified)} onClick={()=>void submit(selected)}>
+          {busy?'Checking payment…':selected.evidence==='VERIFY_TEST'?
+            'Verify test booking and automatically refund '+money(selected.amount,selected.currency):
+            selected.evidence==='SIMULATE'?'Simulate historical payment and auto-refund':'Queue verified test refund'}
         </button>
       </>}
     </div>}

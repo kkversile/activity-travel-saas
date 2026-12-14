@@ -289,6 +289,13 @@ export class CancellationService {
     await tx.bookingEvent.create({data:{bookingId:booking.id,eventType:'AUTO_REFUND_QUEUED',metadata}});
   }
 
+  private async hasWeatherWalletEntry(db: Prisma.TransactionClient, booking: {id:string; bookingCode:string; agentTenantId:string|null},
+    id:string, bookingCode?:string|null, refundCode?:string|null) {
+    const keys = [booking.id,booking.bookingCode,bookingCode,refundCode,id].filter((key):key is string=>!!key);
+    return !!await db.agentWalletLedger.findFirst({where:{agentTenantId:booking.agentTenantId!,
+      OR:keys.map(key=>({reference:{contains:key}}))},select:{id:true}});
+  }
+
   async historicalWeather(user: AuthUser) {
     requireDemoAdmin(user);
     const [config, rows] = await Promise.all([
@@ -303,11 +310,17 @@ export class CancellationService {
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map(r=>r.bookingId)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map(r=>r.id)),
     ]);
-    return rows.map(row=>({
-      id:row.id, version:row.version, bookingCode:bookings.get(row.bookingId) ?? row.booking.bookingCode,
-      refundCode:refunds.get(row.id), amount:row.amount.toString(), currency:row.currency,
-      payment:row.booking.paymentOrder?.state ?? 'Missing', weatherReason:row.booking.weatherReschedules[0]?.reason,
-      vendorAmount:row.booking.economicsSnapshot?.vendorPayable.toString(), ...inspectHistory(row,config),
+    return Promise.all(rows.map(async row=>{
+      const bookingCode=bookings.get(row.bookingId) ?? row.booking.bookingCode, refundCode=refunds.get(row.id);
+      const check=inspectHistory(row,config);
+      const wallet=(check.evidence==='VERIFY_TEST' || check.evidence==='SIMULATE') &&
+        await this.hasWeatherWalletEntry(this.prisma,row.booking,row.id,bookingCode,refundCode);
+      return {
+        id:row.id, version:row.version, bookingCode, refundCode, amount:row.amount.toString(), currency:row.currency,
+        payment:row.booking.paymentOrder?.state ?? 'Missing', weatherReason:row.booking.weatherReschedules[0]?.reason,
+        vendorAmount:row.booking.economicsSnapshot?.vendorPayable.toString(),
+        ...(wallet ? {evidence:'BLOCKED',reason:'Wallet evidence needs Finance review.'} : check),
+      };
     }));
   }
 
@@ -326,12 +339,14 @@ export class CancellationService {
         throw new ConflictException('Refund changed. Refresh historical refunds.');
       const now = new Date();
       let reference = b.paymentOrder?.events.find(e=>e.state==='CAPTURED')?.reference;
-      if (check.evidence==='SIMULATE') {
+      const verifying=check.evidence==='VERIFY_TEST';
+      const reason=verifying && typeof input.verificationReason==='string' ? input.verificationReason.trim() : '';
+      if (verifying && (input.confirmTest!==true || reason.length<10 || reason.length>300))
+        throw new ConflictException('Confirm the test booking and give a reason of 10 to 300 characters.');
+      if (check.evidence==='SIMULATE' || verifying) {
         const bookingCode = await publicIdentifier(tx,PublicEntity.BOOKING,b.id);
         const refundCode = await publicIdentifier(tx,PublicEntity.REFUND,id);
-        const keys = [b.id,b.bookingCode,bookingCode,refundCode,id].filter((key):key is string=>!!key);
-        if (await tx.agentWalletLedger.findFirst({where:{agentTenantId:b.agentTenantId!,
-          OR:keys.map(key=>({reference:{contains:key}}))},select:{id:true}}))
+        if (await this.hasWeatherWalletEntry(tx,b,id,bookingCode,refundCode))
           throw new ConflictException('Wallet evidence needs Finance review.');
         const order = await tx.paymentOrder.create({data:{
           requestKey:'historical-weather:'+id, source:'QA_WEATHER_RECONCILIATION:'+id, provider:gatewayId,
@@ -356,7 +371,8 @@ export class CancellationService {
       await tx.bookingEvent.create({data:{bookingId:b.id,eventType:'DEMO_WEATHER_REFUND_RECONCILED',
         actorUserId:user.sub,actorRole:user.role,metadata}});
       await this.audit.write(tx,{actor:user,action:'DEMO_WEATHER_REFUND_RECONCILED',tenantId:b.vendorTenantId,
-        entityType:'Refund',entityId:id,metadata});
+        entityType:'Refund',entityId:id,metadata,
+        ...(verifying && {reason, beforeState:{mockPayment:false}, afterState:{mockPayment:true,confirmedTest:true}})});
       return {id, status:'PENDING', evidence:check.evidence};
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:20000});
   }
