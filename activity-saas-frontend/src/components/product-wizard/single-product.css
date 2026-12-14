@@ -56,7 +56,7 @@
 .vendor-editor-v2 .refund-policy-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
 
 /* Each vendor rate plan is one card, with the same width as Details. */
-.vendor-editor-v2 .plan-list, .vendor-editor-v2 .plan-card,
+.vendor-editor-v2 .plan-list, .vendor-editor-v2 .plan-card, .vendor-editor-v2 .plan-body:not([hidden]),
 .vendor-editor-v2 .plan-section, .vendor-editor-v2 .plan-inset {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -84,6 +84,40 @@
   align-items: center;
 }
 .plan-heading { justify-content: space-between; }
+.plan-card .plan-body { border: 0; padding: 0; min-width: 0; }
+.plan-card .plan-body[hidden] { display: none; }
+.plan-card .plan-heading { align-items: flex-start; flex-wrap: nowrap; }
+.plan-card .plan-heading h3 { flex: 1; min-width: 0; margin: 0; }
+.plan-card .plan-heading .plan-toggle {
+  display: flex;
+  gap: .7rem;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--voya-text);
+  text-align: start;
+  font: 600 1rem/1.45 var(--partner-font, system-ui, sans-serif);
+  cursor: pointer;
+  scroll-margin-top: calc(85px + var(--impersonation-banner-height, 0px));
+}
+.plan-card .plan-toggle:focus-visible { outline: 2px solid var(--voya-primary); outline-offset: 5px; }
+.plan-card .plan-toggle svg { flex: none; margin-top: .15rem; color: var(--voya-primary); }
+.plan-card .plan-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.plan-card .plan-overview { display: grid; gap: .15rem; overflow-wrap: anywhere; min-width: 0; }
+.plan-card .plan-name { color: var(--voya-primary); }
+.plan-card .plan-toggle:hover .plan-name { text-decoration: underline; text-underline-offset: 3px; }
+.plan-card .plan-summary { font-size: .875rem; font-weight: 400; color: var(--voya-muted); }
+.plan-card .plan-toggle .field-error { color: var(--voya-error); font-size: .875rem; }
+.plan-card .plan-heading .link-button { flex: none; }
+@media (min-width: 901px) {
+  .vendor-editor-v2 .plan-list .plan-card:has(.plan-body[hidden]) { padding-block: 1rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-card .plan-toggle svg { transition: transform .15s ease; }
+}
 .vendor-editor-v2 .plan-choices:has(h4) { border-top: 1px solid var(--voya-border); padding-top: 1rem; }
 .vendor-editor-v2 .plan-choices h4 { margin: 0; border: 0; padding: 0; }
 .plan-heading small { color: var(--muted); text-transform: uppercase; font-size: .7rem; vertical-align: middle; }

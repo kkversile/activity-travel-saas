@@ -28,7 +28,8 @@
   --voya-error-soft: light-dark(#fdecea, #3a1a15);
   --partner-side: light-dark(#0d3f39, #0a1c19);
   --partner-font: "IBM Plex Sans", system-ui, sans-serif;
-  grid-template-columns: 240px minmax(0, 1fr);
+  --partner-sidebar-width: 240px;
+  grid-template-columns: var(--partner-sidebar-width) minmax(0, 1fr);
   font: 15px/1.5 var(--partner-font);
   background: var(--voya-page);
 }
@@ -92,6 +93,52 @@
   box-shadow: none;
 }
 .vendor-reference-shell .partner-sidebar-help b { display: block; color: #fff; }
+
+@media (min-width: 901px) {
+  .vendor-reference-shell > .partner-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--partner-sidebar-width);
+    height: 100dvh;
+    box-sizing: border-box;
+    z-index: 10;
+  }
+  .vendor-reference-shell > .partner-main { grid-column: 2; }
+  .vendor-reference-shell > .partner-sidebar .partner-nav {
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    padding-inline-end: 4px;
+  }
+}
+
+/* Keep the page as the main scroll container for sticky headers and focus navigation. */
+@media (forced-colors: none) {
+  html:has(.vendor-reference-shell) {
+    --hub-scroll-size: 8px;
+    --hub-thumb: light-dark(#62968d, #609e94);
+    --hub-thumb-hover: light-dark(#0d5e55, #89cabe);
+    --hub-track: light-dark(#eef5f3, #0d1514);
+  }
+  .vendor-reference-shell .partner-sidebar .partner-nav {
+    --hub-scroll-size: 5px;
+    --hub-thumb: #57978e;
+    --hub-thumb-hover: #86c9be;
+    --hub-track: transparent;
+  }
+  :is(html:has(.vendor-reference-shell), .vendor-reference-shell .partner-sidebar .partner-nav) {
+    /* A non-auto theme colour overrides the custom scrollbar in Chromium. */
+    scrollbar-color: auto;
+    &::-webkit-scrollbar { width: var(--hub-scroll-size); }
+    &::-webkit-scrollbar-track { background: var(--hub-track); }
+    &::-webkit-scrollbar-thumb { background: var(--hub-thumb); border-radius: 8px; }
+    &::-webkit-scrollbar-thumb:hover { background: var(--hub-thumb-hover); }
+    @supports not selector(::-webkit-scrollbar) {
+      scrollbar-width: thin;
+      scrollbar-color: var(--hub-thumb) var(--hub-track);
+    }
+  }
+}
 
 .vendor-reference-shell .partner-topbar {
   display: flex;
