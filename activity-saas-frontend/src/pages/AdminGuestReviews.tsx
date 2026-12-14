@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { notifyReviewModeration } from '../useReviewRevision';
 import { api } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
 import { GuestExtras, ReviewLink, type Feedback, type PrivateLink } from './GuestFeedback';
@@ -36,6 +37,7 @@ export default function AdminGuestReviews() {
     setBusy(true); setError(''); setNotice('');
     try {
       await api.request(root + '/' + id, { method: 'PATCH', body: JSON.stringify({ status, reason: reasons[id] }) });
+      notifyReviewModeration();
       setNotice(status === 'PUBLISHED' ? 'Review approved.' : 'Review hidden.');
       setReasons(previous => ({ ...previous, [id]: '' }));
       setReload(value => value + 1);

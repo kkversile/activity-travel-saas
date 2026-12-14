@@ -1,5 +1,5 @@
 import { GuestExtras } from './GuestFeedback';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
 import type { VendorReview } from './PartnerVendorScreens';
@@ -46,7 +46,7 @@ function RatingSummary({ summary }: { summary: Summary }) {
   </section>;
 }
 
-export function PartnerReviewsPage({ readOnly }: { readOnly: boolean }) {
+export function PartnerReviewsPage({ readOnly, reviewRevision = 0 }: { readOnly: boolean; reviewRevision?: number }) {
   const [summary, setSummary] = useState<Summary>();
   const [reviews, setReviews] = useState<VendorReview[]>();
   const [canReply, setCanReply] = useState(false);
@@ -55,29 +55,53 @@ export function PartnerReviewsPage({ readOnly }: { readOnly: boolean }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [refreshError, setRefreshError] = useState('');
   const [retry, setRetry] = useState(0);
+
+  const pages = useRef(1);
+  const loaded = useRef('');
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      api.request<Summary>('/vendor/reviews/summary'),
-      api.request<{ canReply: boolean }>('/vendor/report-capabilities'),
-    ]).then(([stats, access]) => {
-      if (active) { setSummary(stats); setCanReply(access.canReply); }
-    }).catch(cause => { if (active) setError((cause as Error).message); });
+    api.request<{ canReply: boolean }>('/vendor/report-capabilities')
+      .then(access => { if (active) setCanReply(access.canReply); })
+      .catch(cause => { if (active) setError((cause as Error).message); });
     return () => { active = false; };
   }, [retry]);
 
   useEffect(() => {
-    let active = true;
-    api.request<VendorReview[]>('/vendor/reviews?pending=' + pending).then(rows => {
-      if (active) setReviews(rows);
-    }).catch(cause => { if (active) setError((cause as Error).message); });
-    return () => { active = false; };
-  }, [pending, retry]);
+    // Wait for local writes and pagination so a stale read cannot undo them.
+    const key = [pending, retry, reviewRevision].join(':');
+    if (busy || loaded.current === key) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, cache: 'no-store' } as const;
+    async function readPages() {
+      const path = '/vendor/reviews?pending=' + pending;
+      const rows = await api.request<VendorReview[]>(path, options);
+      // A new review shifts every offset. Rebuild the pages already opened.
+      for (let i = 1; i < pages.current; i++) {
+        const next = await api.request<VendorReview[]>(path + '&offset=' + rows.length, options);
+        if (!next.length) break;
+        rows.push(...next);
+      }
+      return rows;
+    }
+    Promise.all([api.request<Summary>('/vendor/reviews/summary', options), readPages()])
+      .then(([stats, rows]) => {
+        if (controller.signal.aborted) return;
+        loaded.current = key;
+        setRefreshError('');
+        setSummary(stats);
+        setReviews(rows);
+      })
+      .catch(cause => { if (!controller.signal.aborted) setRefreshError((cause as Error).message); });
+    return () => controller.abort();
+  }, [pending, retry, reviewRevision, busy]);
 
   function filter(next: boolean) {
     if (next === pending || busy) return;
+    pages.current = 1;
+    loaded.current = '';
     setReviews(undefined);
     setNotice('');
     setError('');
@@ -90,6 +114,7 @@ export function PartnerReviewsPage({ readOnly }: { readOnly: boolean }) {
     setError('');
     try {
       const rows = await api.request<VendorReview[]>('/vendor/reviews?pending=' + pending + '&offset=' + reviews.length);
+      pages.current += 1;
       setReviews([...reviews, ...rows]);
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(''); }
@@ -130,16 +155,17 @@ export function PartnerReviewsPage({ readOnly }: { readOnly: boolean }) {
   return <>
     <header className="partner-page-header"><div><h1>Reviews</h1><p>Reply to every review: guests and agents read your replies.</p></div></header>
     {error && <ErrorBox error={error} />}
-    {error && (!reviews || !summary) && <button className="btn" onClick={() => { setError(''); setRetry(n => n + 1); }}>Try again</button>}
+    {refreshError && <ErrorBox error={refreshError} />}
+    {(refreshError || (error && (!reviews || !summary))) && <button className="btn" onClick={() => { setRefreshError(''); setError(''); setRetry(n => n + 1); }}>Try again</button>}
     {notice && <p className="alert success" role="status">{notice}</p>}
-    {!summary && !error && <Loading text="Loading reviews…" />}
+    {!summary && !error && !refreshError && <Loading text="Loading reviews…" />}
     {summary && <div className="partner-page-grid reviews-grid">
       <section className="panel review-list" aria-label="Guest reviews">
         <div className="partner-reference-tabs" role="group" aria-label="Review filter">
           <button type="button" disabled={!!busy} aria-pressed={pending} onClick={() => filter(true)}>Needs reply <small>{summary.unanswered}</small></button>
           <button type="button" disabled={!!busy} aria-pressed={!pending} onClick={() => filter(false)}>All <small>{summary.total}</small></button>
         </div>
-        {!reviews && !error && <Loading text="Loading reviews…" />}
+        {!reviews && !error && !refreshError && <Loading text="Loading reviews…" />}
         {reviews && !reviews.length && !remaining && <p className="empty">{pending && summary.total ? 'All caught up. No reviews waiting for a reply.' : 'No reviews have been received yet.'}</p>}
         {reviews?.map(review => {
           const stars = Math.max(0, Math.min(5, Math.round(review.rating)));

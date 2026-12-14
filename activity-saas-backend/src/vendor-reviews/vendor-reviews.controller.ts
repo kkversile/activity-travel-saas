@@ -37,6 +37,13 @@ export class VendorReviewsController {
     return this.service.list(user, outletId, pending, Math.max(0, offset));
   }
 
+  @Get('vendor/reviews/revision')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.view')
+  revision(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
+    return this.service.revision(user, outletId);
+  }
+
   @Get('vendor/reviews/summary')
   @Roles(UserRole.VENDOR)
   @Permissions('product.view')

@@ -55,6 +55,17 @@ export class VendorReviewsService {
     return { tenantId, status: 'PUBLISHED', ...(scope?.outletIds ? { product: { outletId: { in: scope.outletIds } } } : {}) };
   }
 
+  // A hide can remove an older row without changing the newest timestamp.
+  // Check both, without loading photos or rescanning the 90-day review text.
+  async revision(user: AuthUser, outletId?: string) {
+    const { _count, _max } = await this.prisma.vendorReview.aggregate({
+      where: await this.reviewScope(user, outletId),
+      _count: { _all: true, vendorReply: true },
+      _max: { updatedAt: true },
+    });
+    return { revision: [_count._all, _count.vendorReply, _max.updatedAt?.getTime()].join(':') };
+  }
+
   async summary(user: AuthUser, outletId?: string) {
     const where = await this.reviewScope(user, outletId);
     const now = new Date();

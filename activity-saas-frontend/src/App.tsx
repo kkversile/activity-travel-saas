@@ -9,6 +9,7 @@ import AdminTopbar from './layouts/AdminTopbar';
 import type { AdminAlertNavigation, QueueSummary } from './layouts/adminAlerts';
 import { adminNavigation, adminNavigationCountLabels, adminNavigationCountsChanged, type AdminNavigationCounts } from './layouts/adminNavigation';
 import VendorShell from './layouts/VendorShell';
+import { useReviewRevision } from './useReviewRevision';
 import { partnerHubCountsFromDashboard, partnerHubNavigation } from './layouts/vendorNavigation';
 import ImpersonationBanner from './components/ImpersonationBanner';
 import ChangePasswordDialog from './components/ChangePasswordDialog';
@@ -72,6 +73,10 @@ export default function App() {
 
 function PartnerApp() {
     const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+  const reviewRevision = useReviewRevision(
+    scopeReady && user?.role === 'VENDOR' && user.organizationRole !== 'FINANCE' && !user.partnerSupportPreview,
+    activeOutletId,
+  );
   const addProductOutlets = page === 'add-product' ? outlets.filter(outlet => outlet.status === 'ACTIVE') : outlets;
   const soleProductOutletId = page === 'add-product' && addProductOutlets.length === 1 ? addProductOutlets[0].id : null;
 
@@ -127,7 +132,7 @@ function PartnerApp() {
     refresh();
     window.addEventListener('voya:review-replied', refresh);
     return () => { active = false; window.removeEventListener('voya:review-replied', refresh); };
-  }, [user?.id, activeOutletId, scopeReady]);
+  }, [user?.id, activeOutletId, scopeReady, reviewRevision]);
 
   useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword || user.partnerSupportPreview) return; if (routePath(window.location.pathname).startsWith('/site/')) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword, user?.partnerSupportPreview]);
   useLayoutEffect(() => {
@@ -220,9 +225,9 @@ function PartnerApp() {
     const canViewCatalogue = user.organizationRole !== 'FINANCE';
     const canEditInventory = ['OWNER', 'CATALOGUE'].includes(user.organizationRole || '');
     const workspace = [user.tenantId, user.id || user.sub || user.email].join(':');
-    if (page === 'dashboard') content = <PartnerDashboard greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} />;
+    if (page === 'dashboard') content = <PartnerDashboard reviewRevision={reviewRevision} greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} />;
     else if (page === 'availability' && canViewCatalogue) content = <PartnerAvailabilityPage readOnly={Boolean(user.isImpersonating)} canEditInventory={canEditInventory} />;
-    else if (page === 'reviews' && canViewCatalogue) content = <PartnerReviewsPage readOnly={Boolean(user.isImpersonating)} />;
+    else if (page === 'reviews' && canViewCatalogue) content = <PartnerReviewsPage reviewRevision={reviewRevision} readOnly={Boolean(user.isImpersonating)} />;
     else if (page === 'website' && canViewCatalogue) content = <PartnerWebsitePage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} name={vendorName} />;
     else if (page === 'social' && canViewCatalogue) content = <PartnerSocialPage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} />;
     else if (page === 'help') content = <PartnerHelpPage canViewAgreement={canViewAgreement} readOnly={Boolean(user.isImpersonating)} />;
