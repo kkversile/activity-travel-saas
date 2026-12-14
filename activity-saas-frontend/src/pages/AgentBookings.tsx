@@ -22,7 +22,9 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
   const [rows, setRows] = useState<AgentBooking[]>([]); const [selected, setSelected] = useState<AgentBooking | null>(null); const [preview, setPreview] = useState<any>(null); const [cancellationKey, setCancellationKey] = useState<string | null>(null);
   const [category, setCategory] = useState(categories[0]); const [reason, setReason] = useState(''); const [acknowledged, setAcknowledged] = useState(false);
   const [status, setStatus] = useState(''); const [from, setFrom] = useState(''); const [to, setTo] = useState(''); const [query, setQuery] = useState(''); const [page, setPage] = useState(1); const [hasNext, setHasNext] = useState(false);
-  const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ bookingId: string; message: string } | null>(null);
+  const notice = feedback && feedback.bookingId === selected?.id ? feedback.message : '';
 
   async function load(nextPage = page) {
     setLoading(true); setError('');
@@ -33,8 +35,14 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); }
   }
   useEffect(() => { void load(1); }, [status, from, to]);
-  function closeModal() { setSelected(null); setPreview(null); setCancellationKey(null); }
-  async function open(booking: AgentBooking) { setSelected(booking); setError(''); setNotice(''); try { const detail = await api.request<AgentBooking>(`/agent/bookings/${booking.id}`); setSelected(detail); } catch (e) { setError((e as Error).message); } }
+  function closeModal() { setSelected(null); setPreview(null); setCancellationKey(null); setFeedback(null); }
+  async function open(booking: AgentBooking) {
+    setSelected(booking); setError(''); setFeedback(null);
+    try {
+      const detail = await api.request<AgentBooking>(`/agent/bookings/${booking.id}`);
+      setSelected(current => current?.id === booking.id ? detail : current);
+    } catch (e) { setError((e as Error).message); }
+  }
   async function openCancellation(booking: AgentBooking) { await open(booking); setPreview(null); setCancellationKey(crypto.randomUUID()); setCategory(categories[0]); setReason(''); setAcknowledged(false); try { setPreview(await api.request(`/agent/bookings/${booking.id}/cancellation/preview`, { method: 'POST' })); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
   async function cancelBooking() {
     if (!selected || !preview?.eligible || !cancellationKey || !acknowledged || !reason.trim()) return;
@@ -43,22 +51,28 @@ export default function AgentBookings({ canBook = false }: { canBook?: boolean }
       const result = await api.request<CancellationResult>(`/agent/bookings/${selected.id}/cancellation`, { method: 'POST', headers: { 'Idempotency-Key': cancellationKey }, body: JSON.stringify({ expectedCancellationFingerprint: preview.cancellationFingerprint, reasonCategory: category, reason, acknowledged }) });
       // Cancellation returns a partial projection, not the complete booking detail.
       const updated = { ...selected, ...result, cancellation: result.cancellation ? { ...result.cancellation, financialState: result.financialState, refund: result.refund } : selected.cancellation };
-      setSelected(updated); setRows((current) => current.map((row) => row.id === selected.id ? updated : row));
-      setPreview(null); setCancellationKey(null); setNotice('Cancellation recorded.');
+      setSelected(current => current?.id === selected.id ? updated : current);
+      setRows((current) => current.map((row) => row.id === selected.id ? updated : row));
+      setPreview(null); setCancellationKey(null);
+      setFeedback({ bookingId: selected.id, message: 'Cancellation recorded.' });
       const detail = await api.request<AgentBooking>(`/agent/bookings/${selected.id}`);
-      setSelected(detail); await load();
+      setSelected(current => current?.id === selected.id ? detail : current);
+      await load();
     }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
 
   return <div className="agent-page-stack"><div className="agent-section-heading"><div><h2>My bookings</h2><p>Search and follow bookings created by your Agent workspace.</p></div><button className="btn" onClick={() => saveCsv(rows)} disabled={!rows.length}>Export current page</button></div>
     <Panel><div className="agent-booking-filters"><Field label="Search booking or customer"><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void load(1)} placeholder="Booking code or customer name" /></Field><Field label="Status"><select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All statuses</option>{['NEW', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW', 'CONFIRMED', 'WEATHER_RESCHEDULING', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'VENDOR_REJECTED', 'MANUAL_REJECTED', 'EXPIRED'].map((item) => <option key={item}>{item}</option>)}</select></Field><Field label="Service date from"><SharedDatePicker ariaLabel="Service date from" placeholder="Service date from" clearable value={from} onChange={nextDate => setFrom(nextDate)} /></Field><Field label="Service date to"><SharedDatePicker ariaLabel="Service date to" placeholder="Service date to" clearable value={to} onChange={nextDate => setTo(nextDate)} /></Field><button className="btn primary" disabled={loading} onClick={() => void load(1)}>Search</button></div></Panel>
-    {error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}
+    {error && !selected && <ErrorBox error={error} />}
     <Panel title={loading ? 'Loading bookings…' : `${rows.length} booking${rows.length === 1 ? '' : 's'} · page ${page}`}><div className="agent-table-wrap"><table className="agent-table"><thead><tr><th>Booking</th><th>Product</th><th>Service date</th><th>Amount</th><th>Mode</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td><span className="agent-mono">{(row.publicCode || row.bookingCode)}</span>{row.snapshot?.productSnapshot?.qaOnlyTestFixture && <small className="qa-fixture-tag">QA only</small>}</td><td>{productTitle(row)}</td><td>{bookingVisitLabel(row)}</td><td>{money(row.amount || 0, row.currency)}</td><td>{row.bookingMode?.replaceAll('_', ' ') || 'Legacy'}</td><td><Badge value={row.status} /></td><td><div className="agent-row-actions"><button className="btn small" onClick={() => void open(row)}>{row.status === 'WEATHER_RESCHEDULING' ? 'Weather options' : 'Details'}</button>{canBook && cancellable.includes(row.status) && !row.cancellation && <button className="btn small" onClick={() => void openCancellation(row)}>Cancel</button>}</div></td></tr>)}</tbody></table></div>{!rows.length && <div className="agent-empty">No bookings match these filters.</div>}<div className="agent-pagination"><button className="btn small" disabled={page <= 1 || loading} onClick={() => void load(page - 1)}>Previous</button><span>Page {page}</span><button className="btn small" disabled={!hasNext || loading} onClick={() => void load(page + 1)}>Next</button></div></Panel>
     {selected && <div className="modal-backdrop" onClick={closeModal}><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}><div className="modal-head"><div><h3>{(selected.publicCode || selected.bookingCode)}</h3><p><Badge value={selected.status} /> · {selected.bookingMode?.replaceAll('_', ' ') || 'Legacy'} · {bookingVisitLabel(selected)}</p></div><button className="btn small" onClick={closeModal}>Close</button></div>{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}<h4>{productTitle(selected)} · {(selected.snapshot?.variantSnapshot as any)?.name || ''}</h4>{selected.snapshot?.productSnapshot?.qaOnlyTestFixture && <div className="qa-fixture-notice" role="status"><strong>QA only · insurance unverified</strong><span>This booking used an explicitly marked demo document and temporary QA override.</span></div>}<p><b>Price:</b> {money(selected.amount || 0, selected.currency)}</p>{selected.weatherReschedule && <WeatherReschedulePanel key={selected.weatherReschedule.id} bookingId={selected.id} offer={selected.weatherReschedule} canBook={canBook} onChanged={async (action) => {
       const updated = await api.request<AgentBooking>(`/agent/bookings/${selected.id}`);
-      setSelected(updated);
-      setNotice(action === 'reschedule' ? 'New date confirmed. Check this booking for the replacement voucher.' : 'Full refund queued.');
+      setSelected(current => current?.id === updated.id ? updated : current);
+      setFeedback({
+        bookingId: updated.id,
+        message: action === 'reschedule' ? 'New date confirmed. Check this booking for the replacement voucher.' : 'Full refund queued.',
+      });
       await load();
     }} />}<AgentBookingReschedule key={selected.id} booking={selected} canBook={canBook}
       onChange={request => setSelected(current => current?.id === selected.id ? { ...current, rescheduleRequest: request } : current)} />

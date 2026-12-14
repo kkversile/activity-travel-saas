@@ -31,6 +31,28 @@ function mockBooking(deadline = row.confirmationDueAt) {
   });
 }
 
+it('clears the unavailable warning when a replacement voucher opens on retry', async () => {
+  const item = { ...row, status: 'CONFIRMED' };
+  let ready = false;
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.endsWith('/voucher'))
+      return (ready ? { currentVoucher: { fileId: 'replacement' } } : { reason: 'VOUCHER_NOT_READY' }) as never;
+    if (path.includes('/page?'))
+      return { items: [item], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } } as never;
+    return item as never;
+  });
+  vi.spyOn(api, 'blob').mockResolvedValue(new Blob(['example'], { type: 'application/pdf' }));
+  render(<Bookings />);
+  fireEvent.click(await screen.findByText('Test guest'));
+  const voucher = await screen.findByRole('button', { name: 'Voucher' });
+  fireEvent.click(voucher);
+  expect(await screen.findByText(/Voucher unavailable/)).toBeVisible();
+  ready = true;
+  fireEvent.click(voucher);
+  fireEvent.click(await screen.findByRole('button', { name: 'Close document preview' }));
+  expect(screen.queryByText(/Voucher unavailable/)).not.toBeInTheDocument();
+});
+
 it('opens a row, confirms it and refreshes the action counter', async () => {
   const spy = mockBooking();
   const onActions = vi.fn();

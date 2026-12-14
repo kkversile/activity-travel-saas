@@ -14,6 +14,34 @@ const cancellation = { id: 'cancel-1', initiator: 'AGENT', reasonCategory: 'CUST
 afterEach(() => vi.restoreAllMocks());
 
 describe('Agent cancellation and refund details', () => {
+  it('keeps the weather confirmation inside the affected booking when searching for another guest', async () => {
+    const offer = { id: 'rain', status: 'PENDING', reason: 'Weather', refundAllowed: true };
+    const other = { ...booking, id: 'booking-2', publicCode: 'AG-26110013' };
+    let moved = false;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/weather/rain/reschedule')) { moved = true; return {} as never; }
+      if (path.endsWith('/weather/rain'))
+        return { sessions: [{ id: 'next', serviceDate: '2026-11-21', timezone: 'Asia/Kolkata' }] } as never;
+      if (path.includes(other.publicCode!) || path.endsWith('/booking-2')) return (path.includes('?') ? [other] : other) as never;
+      if (path.endsWith('/voucher')) return {} as never;
+      const current = moved
+        ? { ...booking, weatherReschedule: { ...offer, status: 'RESCHEDULED' } }
+        : { ...booking, status: 'WEATHER_RESCHEDULING', weatherReschedule: offer };
+      return (path.includes('/bookings?') ? [current] : current) as never;
+    });
+    render(<AgentBookings canBook />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Weather options' }));
+    fireEvent.change(await screen.findByLabelText('Replacement date and time'), { target: { value: 'next' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm new date' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(await dialog.findByText(/New date confirmed/)).toBeVisible();
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    fireEvent.change(screen.getByLabelText('Search booking or customer'), { target: { value: other.publicCode } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText(other.publicCode!)).toBeVisible();
+    expect(screen.queryByText(/New date confirmed/)).not.toBeInTheDocument();
+  });
+
   it.each([
     ['50 percent refund', '1260', '1260', 'REFUND_PENDING'],
     ['no refund', '2520', '0', 'CANCELLED_NO_REFUND'],
