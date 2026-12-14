@@ -5,13 +5,47 @@ import { CommercialCalculatorService } from './commercial-calculator.service';
 
 describe('Admin pricing calculator', () => {
   it('uses the booking calculation with the selected channel and agency', async () => {
-    const evaluateInternal = jest.fn().mockResolvedValue({ finalAmount: '1500.00' });
-    const controller = new CommercialController({ evaluateInternal } as unknown as CommercialService);
+    const service = new CommercialService({} as PrismaService, {} as never, {} as never, {} as never);
+    const evaluateInternal = jest.spyOn(service, 'evaluateInternal').mockResolvedValue({ finalAmount: '1500.00' } as never);
+    const controller = new CommercialController(service);
     const selection = { serviceDate: '2026-12-24T12:00:00Z', ratePlanId: 'rp', units: 1, travellers: [] };
     await controller.pricePreview({ ...selection, channel: 'VOYA_WEB' });
     await controller.pricePreview({ ...selection, channel: 'VOYA_AGENT', agentTenantId: 'agency' });
     expect(evaluateInternal.mock.calls[0][0]).toMatchObject({ channel: 'VOYA_WEB', agentFacingRequired: false, serviceDate: new Date(selection.serviceDate) });
     expect(evaluateInternal.mock.calls[1][0]).toMatchObject({ channel: 'VOYA_AGENT', agentTenantId: 'agency', agentFacingRequired: true });
+  });
+
+  it('applies the approved floor to the exact channel quote after fees, commission and voucher funding', async () => {
+    const findUnique = jest.fn().mockResolvedValue({
+      minimumNetMarginPercent: 5, websiteGatewayFeePercent: 2.5,
+      pendingConfiguration: { minimumNetMarginPercent: 1, websiteGatewayFeePercent: 1 },
+    });
+    const db = { commercialGuardrailConfiguration: { findUnique } } as unknown as PrismaService;
+    const service = new CommercialService(db, {} as never, {} as never, {} as never);
+    const evaluateInternal = jest.spyOn(service, 'evaluateInternal').mockResolvedValue({
+      ready: true, finalAmount: '1000.00', voya: { revenue: '90.00' }, agent: { commission: '15.00' },
+      promotionFundingBreakdown: { VOYA: '10.00' }, quoteFingerprint: 'current-quote',
+    } as never);
+    const controller = new CommercialController(service);
+    const input = { serviceDate: '2026-12-24T12:00:00Z', ratePlanId: 'rp', units: 1, travellers: [] };
+    await expect(controller.pricePreview({ ...input, channel: 'VOYA_WEB' })).resolves.toMatchObject({
+      ready: true, quoteFingerprint: 'current-quote',
+      marginGuardrail: { status: 'FAIL', minimumPercent: 5, websiteGatewayFeePercent: 2.5,
+        feeAmount: 25, netAmount: 40, netPercent: 4 },
+    });
+    await expect(controller.pricePreview({ ...input, channel: 'VOYA_API' })).resolves.toMatchObject({
+      marginGuardrail: { status: 'PASS', feeAmount: 0, netAmount: 65, netPercent: 6.5 },
+    });
+    await expect(controller.pricePreview({ ...input, channel: 'VENDOR_WEBSITE' })).resolves.toMatchObject({
+      marginGuardrail: { status: 'NOT_APPLICABLE', netAmount: null, feeAmount: null },
+    });
+    evaluateInternal.mockResolvedValue({ ready: false, finalAmount: '1000.00', voya: { revenue: '90.00' } } as never);
+    await expect(controller.pricePreview({ ...input, channel: 'VOYA_WEB' })).resolves.toMatchObject({
+      marginGuardrail: { status: 'UNVERIFIED', netAmount: null },
+    });
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: 'default' }, select: { minimumNetMarginPercent: true, websiteGatewayFeePercent: true },
+    });
   });
 
   it('lists valid commission increases and intersects the offer with its commercial version', async () => {

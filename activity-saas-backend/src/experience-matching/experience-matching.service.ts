@@ -25,7 +25,7 @@ import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentif
 import { calculatedAvailable } from "../inventory/inventory.types";
 import { channelPublishedCapacity } from "../distribution/distribution-math";
 import { CommercialService } from "../commercial/commercial.service";
-import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT, platformNetMarginAmount, platformNetMarginPercent } from "../commercial/commercial-margin";
+import { checkPlatformMargin, readPlatformMarginPolicy } from "../commercial/commercial-margin";
 import { ChannelEligibilityService } from "../distribution/channel-eligibility.service";
 import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
 import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from './selection-booking-ties';
@@ -323,9 +323,8 @@ export class ExperienceMatchingService {
       if (agent?.kind !== TenantKind.TRAVEL_AGENT || agent.agentProfile?.verificationStatus !== "APPROVED")
         throw new ConflictException("Preview agent must be an approved travel agent");
     }
-    const marginConfiguration = await this.prisma.commercialGuardrailConfiguration?.findUnique?.({ where: { id: "default" } });
-    const minimumMarginPercent = Number(marginConfiguration?.minimumNetMarginPercent ?? DEFAULT_MIN_PLATFORM_MARGIN_PERCENT);
-    const websiteGatewayFeePercent = Number(marginConfiguration?.websiteGatewayFeePercent ?? DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT);
+    const marginPolicy = await readPlatformMarginPolicy(this.prisma);
+    const minimumMarginPercent = marginPolicy.minimumPercent;
     const master: any = await this.prisma.experienceMaster.findUnique({
       where: { id: masterId },
       include: {
@@ -468,13 +467,11 @@ export class ExperienceMatchingService {
             voyaPromotionFunding: quote.promotionFundingBreakdown?.VOYA,
             channelCode,
           } : null;
-          const netMarginAmount = marginInput ? platformNetMarginAmount(marginInput, websiteGatewayFeePercent) : null;
-          const netMarginPercent = marginInput ? platformNetMarginPercent(marginInput, websiteGatewayFeePercent) : null;
-          const marginFloorStatus = channelCode === "VOYA_AGENT" && !query.agentTenantId
-            ? "UNVERIFIED"
-            : !quoteReady || netMarginPercent == null
-              ? "UNVERIFIED"
-              : netMarginPercent >= minimumMarginPercent ? "PASS" : "FAIL";
+          const margin = marginInput ? checkPlatformMargin(marginInput, marginPolicy) : null;
+          const netMarginAmount = margin?.netAmount ?? null;
+          const netMarginPercent = margin?.netPercent ?? null;
+          const marginFloorStatus = !quoteReady || (channelCode === "VOYA_AGENT" && !query.agentTenantId)
+            ? "UNVERIFIED" : margin?.status ?? "UNVERIFIED";
           const channelGate = this.channelEligibility && availableSession && channelAvailable
             ? await this.channelEligibility.evaluate({
                 channelCode,

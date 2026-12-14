@@ -6,6 +6,42 @@ import AdminCommercial from './AdminCommercial';
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
+  it('shows the approved floor and channel result to regular Admin', async () => {
+    const policy = { minimumPercent: 5, websiteGatewayFeePercent: 2.5 };
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path.startsWith('/admin/commercial/quote-options?')) return {
+        marginPolicy: policy, plans: [{ id: 'rp', code: 'RP-01', name: 'Adult', option: 'Walk', product: 'Sunrise walk',
+          validFrom: '2020-01-01', validTo: '2099-01-01' }], channels: [{ id: 'api', code: 'VOYA_API', name: 'Partner API' }],
+        agents: [], morePlans: false,
+      } as never;
+      if (path === '/admin/commercial/price-preview') {
+        const website = JSON.parse(String(init?.body)).channel === 'VOYA_WEB';
+        return {
+          ready: true, currency: 'INR', ratePlanCommercialVersionId: 'v1',
+          supplier: { model: 'COMMISSIONABLE', vendorPayable: '935.00', commission: '65.00' },
+          voya: { revenue: '65.00' }, agent: { commission: '0.00' }, tax: { amount: '0.00' },
+          finalAmount: '1000.00', reasonCodes: [], appliedRules: [], calculationOutputs: {},
+          marginGuardrail: { ...policy, status: website ? 'FAIL' : 'PASS', feeAmount: website ? 25 : 0,
+            netAmount: website ? 40 : 65, netPercent: website ? 4 : 6.5 },
+        } as never;
+      }
+      return [] as never;
+    });
+    render(<AdminCommercial currentUserId="regular-admin" />);
+    expect(await screen.findByText('Below the 5% net margin floor · Booking blocked')).toBeVisible();
+    expect(screen.getByText('Website payment fee (2.5%)').nextElementSibling).toHaveTextContent('₹25.00');
+    expect(screen.getByText('₹40.00 · 4.0%')).toBeVisible();
+    expect(screen.getByText('Floor guardrail')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'VOYA_API' } });
+    expect(await screen.findByText('Meets the 5% net margin floor')).toBeVisible();
+    expect(screen.getByText('₹65.00 · 6.5%')).toBeVisible();
+    expect(screen.queryByText('Website payment fee (2.5%)')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /New rule/ }));
+    expect(within(screen.getByRole('dialog', { name: 'New pricing rule' }))
+      .getByText('Voya bookings must meet the 5% net margin floor.')).toBeVisible();
+    expect(request).not.toHaveBeenCalledWith('/admin/settings/commercial-guardrails');
+  });
+
   it('requires a specific channel for a markup draft and displays the applied premium in quotes', async () => {
     const channel = { id: 'mmt', code: 'MMT', name: 'MakeMyTrip', type: 'OTA', supportsChannelMarkup: true };
     const direct = { id: 'web', code: 'VOYA_WEB', name: 'Website & app', type: 'DIRECT' };

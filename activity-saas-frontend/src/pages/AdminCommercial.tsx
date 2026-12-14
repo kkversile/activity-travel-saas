@@ -1,4 +1,4 @@
-import AdminPriceCalculator, { formatBoostRevenue, type BoostScenario, type PriceChannel, type SavedBoostEstimate } from "./AdminPriceCalculator";
+import AdminPriceCalculator, { formatBoostRevenue, type BoostScenario, type PriceChannel, type PriceMarginPolicy, type SavedBoostEstimate } from "./AdminPriceCalculator";
 import AdminPricingRules, { ruleKindLabels, ruleModelLabels, ruleScopeLabels, type PricingRule } from "./AdminPricingRules";
 import type { AgentGroup } from "./AdminAgentGroups";
 import { useEffect, useRef, useState } from "react";
@@ -53,6 +53,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [kind, setKind] = useState<RuleKind>("VOYA_REVENUE");
   const [scopeType, setScopeType] = useState<RuleScope>("GLOBAL");
   const [channels, setChannels] = useState<PriceChannel[]>([]);
+  const [marginPolicy, setMarginPolicy] = useState<PriceMarginPolicy>();
   const [ruleChannel, setRuleChannel] = useState("");
   const [scopeId, setScopeId] = useState("");
   const [model, setModel] = useState("MARKUP_PERCENT");
@@ -255,7 +256,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           <button type="button" className="btn primary" onClick={() => { setRuleError(""); ruleDialog.current?.showModal(); }}>+ New rule</button>
         </div>
       </div>
-      <AdminPriceCalculator revision={revision} onChannels={setChannels} />
+      <AdminPriceCalculator revision={revision} onChannels={setChannels} onMarginPolicy={setMarginPolicy} />
       {guardrails && <Panel title="Commercial guardrails">
         <p className="muted">Active values are used by marketplace eligibility, booking quotes, and the multi-supplier preview. Changes require a different Super Admin to approve.</p>
         <div className="form-grid three">
@@ -358,6 +359,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         <p className="muted">
           A different Finance reviewer or Super Admin must approve the draft.
         </p>
+        {marginPolicy && <p className="muted">Voya bookings must meet the {marginPolicy.minimumPercent}% net margin floor.</p>}
       </Panel>
       </dialog>
       <Panel title="Vendor commission boosts" className="commission-boosts"
@@ -395,7 +397,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           }} />}
         </Panel>
       </dialog>
-      <AdminPricingRules rules={rules} canApprove={canApprove} currentUserId={currentUserId}
+      <AdminPricingRules rules={rules} minimumMarginPercent={marginPolicy?.minimumPercent} canApprove={canApprove} currentUserId={currentUserId}
         onActivate={id => void activate(id)} onArchive={id => void archive(id)} />
       {onManageAgentGroups && <button type="button" className="btn small" onClick={onManageAgentGroups}>Manage agent groups in Travel agents</button>}
 
