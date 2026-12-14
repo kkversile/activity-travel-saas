@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
-import { settlementHeldAmount } from "./settlement-hold-amount";
+import { payoutAmountsForReview, settlementHeldAmount } from "./settlement-hold-amount";
 import { csvCell } from '../common/csv';
 import {
   FinancialEventStatus,
@@ -2202,11 +2202,7 @@ export class FinanceService {
       const { outlet, bankAccount, releaseApprovalRequests, ...payout } = row;
       const releaseApproval = releaseApprovalRequests?.[0] ?? null;
       const ready = row.status === PayoutStatus.READY_TO_RELEASE;
-      const activeHeld = row.settlementBatch ? this.heldAmountForBatch(row.settlementBatch, holds) : this.zero();
-      const amount = ready && row.settlementBatch
-        ? Prisma.Decimal.max(this.decimal(row.settlementBatch.netPayable).minus(activeHeld), 0) : row.amount;
-      const retainHeld = row.status === PayoutStatus.RELEASED || row.status === PayoutStatus.RECONCILED ||
-        row.status === PayoutStatus.RECONCILIATION_REQUIRED;
+      const { amount, heldAmount } = payoutAmountsForReview(row, holds);
       const beneficiary = row.beneficiarySnapshot as { bankAccountId?: string } | null;
       const bankVerifiedForRelease = Boolean(outlet?.status === "ACTIVE" && outlet.bankAccountId === row.bankAccountId &&
         beneficiary?.bankAccountId === row.bankAccountId && bankAccount?.active &&
@@ -2214,12 +2210,12 @@ export class FinanceService {
       const authorization = releaseApproval?.authorization as { fingerprint: string } | null;
       const authorizationCurrent = ready && row.settlementBatch && authorization
         ? bankVerifiedForRelease && authorization.fingerprint === this.payoutAuthorization(row, {
-          amount, heldAmount: activeHeld, bankUpdatedAt: bankAccount?.updatedAt,
+          amount, heldAmount, bankUpdatedAt: bankAccount?.updatedAt,
           holdIds: this.holdsAffectingBatch(row.settlementBatch, holds).map(hold => hold.id),
         }).fingerprint
         : null;
       return {
-        ...payout, amount, heldAmount: retainHeld ? row.heldAmount : activeHeld,
+        ...payout, amount, heldAmount,
         publicCode: payoutCodes.get(row.id) || null,
         publicBatchCode: row.settlementBatchId ? batchCodes.get(row.settlementBatchId) || null : null,
         releaseApproval, bankVerifiedForRelease, authorizationCurrent,
