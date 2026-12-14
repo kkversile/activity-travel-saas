@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { productionBookingSql } from '../common/booking-reporting';
 import { Permission, hasPermission } from '../common/permissions';
+import { PublicEntity, type PublicEntityType } from '../common/public-identifiers';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { vendorConfirmationDecisionsSql } from '../experience-matching/reference-selection-metrics';
@@ -22,6 +23,10 @@ type Report = {
 const sql = Prisma.sql;
 const exportRowLimit = 10000;
 const bookingDate = sql`b."createdAt"`;
+const reportReference = (type: PublicEntityType, id: Prisma.Sql, fallback: Prisma.Sql) => sql`COALESCE(
+  (SELECT identifier."publicCode" FROM "PublicIdentifier" identifier
+   WHERE identifier."entityType" = ${type} AND identifier."entityId" = ${id}), ${fallback})`;
+const bookingReference = reportReference(PublicEntity.BOOKING, sql`b.id`, sql`b."bookingCode"`);
 const reports: Report[] = [
   { id: 'revenue', name: 'GMV & revenue', description: 'By UTC booking day, channel, city and category', permissions: ['booking.view.admin', 'commercial.internal.view'],
     columns: ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue'],
@@ -54,11 +59,17 @@ const reports: Report[] = [
       CASE WHEN v.vendor_row=1 THEN round(100.0*v.accepted/NULLIF(v.decisions,0),2) END
     FROM vendor_rows v JOIN "Tenant" t ON t.id=v."vendorId" AND t.kind='VENDOR'
     LEFT JOIN ratings r ON r."tenantId"=t.id ORDER BY 2,1,3` },
-  { id: 'funnel', name: 'Product funnel', description: 'Views, bookings and bookings per 100 views', permissions: ['product.view','booking.view.admin'],
-    columns: ['Product code','Product','Views','Bookings','Bookings per 100 views'],
+  { id: 'funnel', name: 'Product funnel', description: 'Agent portal views and booking rate, with bookings across all channels', permissions: ['product.view','booking.view.admin'],
+    columns: ['Product code','Product','Agent portal views','Bookings (all channels)','Agent portal bookings','Agent portal bookings per 100 views'],
+    // Product view events come from the Agent portal.
     query: period => sql`WITH views AS (SELECT "productId",count(*) n FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1),
-      bookings AS (SELECT "productId",count(*) n FROM "Booking" b WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1)
-      SELECT p."productCode",r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,round(100.0*coalesce(b.n,0)/nullif(v.n,0),2) ratio
+      bookings AS (
+        SELECT b."productId", count(*) n, count(*) FILTER (WHERE COALESCE(ch.code, b.channel) = 'VOYA_AGENT') agent_bookings
+        FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
+        WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1
+      )
+      SELECT ${reportReference(PublicEntity.PRODUCT, sql`p.id`, sql`p."productCode"`)},r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,
+        coalesce(b.agent_bookings,0)::int agent_bookings,round(100.0*coalesce(b.agent_bookings,0)/nullif(v.n,0),2) ratio
       FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
   { id: 'agents', name: 'Agent performance', description: 'GMV, wallet, credit and progress toward the next tier',
@@ -78,16 +89,17 @@ const reports: Report[] = [
     SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
   { id: 'payouts', name: 'Payouts', description: 'Batches, amounts held and release references', permissions: ['payout.view','settlement.view'],
     columns: ['Batch','Payout ID','Vendor','Currency','Amount','Held amount','Status','Release reference'],
-    query: period => sql`SELECT b."batchCode",p.id,t.name,p.currency,p.amount,p."heldAmount",p.status::text,p.reference FROM "Payout" p
+    query: period => sql`SELECT ${reportReference(PublicEntity.SETTLEMENT_BATCH, sql`b.id`, sql`b."batchCode"`)},
+      ${reportReference(PublicEntity.PAYOUT, sql`p.id`, sql`p.id`)},t.name,p.currency,p.amount,p."heldAmount",p.status::text,p.reference FROM "Payout" p
       JOIN "Tenant" t ON t.id=p."tenantId" LEFT JOIN "SettlementBatch" b ON b.id=p."settlementBatchId" WHERE ${period(sql`p."createdAt"`)} ORDER BY p."createdAt",p.id` },
   { id: 'tax', name: 'Tax', description: 'Commission GST, TDS 194-O and GST TCS', permissions: ['reconciliation.view','settlement.view'],
     columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
-    query: period => sql`SELECT b."bookingCode",e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
+    query: period => sql`SELECT ${bookingReference},e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
       FROM "BookingEconomicsSnapshot" e JOIN "Booking" b ON b.id=e."bookingId" WHERE ${period(bookingDate)} AND ${productionBookingSql} ORDER BY b."createdAt",b.id` },
   { id: 'refunds', name: 'Cancellations & refunds', description: 'Reasons, refund funding and vendor recovery', permissions: ['refund.view'],
     columns: ['Booking','Initiator','Reason category','Currency','Cancellation charge','Refund entitlement','Refund amount','Refund status',
       'Refund paid by','Refund reference','Recorded vendor recovery','Recovery settlement status','Vendor recovery reference','Finance review'],
-    query: period => sql`SELECT b."bookingCode",c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text,
+    query: period => sql`SELECT ${bookingReference},c.initiator::text,c."reasonCategory"::text,c.currency,c."cancellationCharge",c."refundEntitlement",r.amount,r.status::text,
       CASE WHEN r.status = 'CONFIRMED' THEN CASE r.funder
         WHEN 'VOYA' THEN 'Voya'
         WHEN 'VENDOR' THEN 'Vendor'
