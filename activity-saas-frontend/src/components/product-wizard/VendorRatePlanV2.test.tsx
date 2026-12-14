@@ -4,13 +4,14 @@ import { api, type ProductVariant } from '../../api';
 import VendorRatePlanV2 from './VendorRatePlanV2';
 import { emptyFulfilmentForm, emptyRevisionForm, type WizardStepProps } from './types';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 const basics = { address: 'North entrance', lat: '9.9797944', lon: '77.06135', meetingPinConfirmed: true };
 const point = { venue: basics.address, latitude: basics.lat, longitude: basics.lon };
 const apply = '/products/p/prices-availability/apply';
 async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[],
-  locationResults = {} as Record<string, unknown>, options = [] as unknown[] } = {}) {
+  locationResults = {} as Record<string, unknown>, options = [] as unknown[],
+  agreement = { model: 'NET_RATE', commissionPercent: null } as WizardStepProps['agreement'] } = {}) {
   let submit: (() => Promise<boolean>) | null = null;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
     if (path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate') {
@@ -27,14 +28,14 @@ async function setup({ confirmed = true, failBlueprint = false, variants = [] as
   const props: WizardStepProps = {
     snapshot: { product: { id: 'p' } as never, revision: { status: 'DRAFT', subType: 'ATTRACTION' } as never, schedules: [], variants },
     revisionForm: { ...emptyRevisionForm, ...basics, subType: 'ATTRACTION', meetingPinConfirmed: confirmed },
-    fulfilment: emptyFulfilmentForm, locked: false, agreement: { model: 'NET_RATE', commissionPercent: null },
+    fulfilment: emptyFulfilmentForm, locked: false, agreement,
     onSaveDraft, onError, onRevisionChange: vi.fn(), onRefresh: vi.fn(), onFulfilmentChange: vi.fn(),
     onRegisterPricingSave: handler => { submit = handler; },
   };
   render(<VendorRatePlanV2 {...props} />);
   await screen.findByText(/Rate plan 1 ·/);
   return {
-    onError, onSaveDraft,
+    onError, onSaveDraft, request,
     locationCalls: () => request.mock.calls.filter(([path]) => path.startsWith('/vendor/locations/') || path === '/activity-ai/location-candidate'),
     bodies: (path: string) => request.mock.calls.filter(([uri]) => uri === path).map(([, init]) => JSON.parse(String(init?.body))),
     save: async () => { let result = false; await act(async () => { result = await submit!(); }); return result; },
@@ -66,6 +67,32 @@ function fill(position = 1) {
   change(scope.getByLabelText('Adult net rate'), String(200 * position));
   change(scope.getByLabelText('Adult MRP'), '500');
 }
+
+it.each([true, false])('switches the demo breakdown between 10% and 15% (net rate %s)', async netRate => {
+  vi.stubEnv('VITE_DEMO_VENDOR_EMAIL', 'vendor@example.test');
+  const agreement = netRate ? { model: 'NET_RATE', commissionPercent: null } as const
+    : { model: 'COMMISSIONABLE', commissionPercent: 10 } as const;
+  const { request } = await setup({ agreement });
+  const breakdown = screen.getByRole('group', { name: '₹1,000 demo breakdown' });
+  expect(breakdown).toHaveTextContent('Vendor receives₹900');
+  expect(breakdown).toHaveTextContent('Voya keeps₹50');
+  expect(breakdown).toHaveTextContent('Travel agent earns₹50');
+  fireEvent.click(screen.getByRole('button', { name: netRate ? 'Offer 15%' : 'Offer higher commission' }));
+  expect(breakdown).toHaveTextContent('Vendor receives₹850');
+  expect(breakdown).toHaveTextContent('Voya keeps₹50');
+  expect(breakdown).toHaveTextContent('Travel agent earns₹100');
+  if (netRate) expect(screen.queryByRole('spinbutton', { name: /offered commission/i })).toBeNull();
+  else expect(screen.getByRole('spinbutton', { name: /offered commission/i })).toHaveValue(15);
+  fireEvent.click(screen.getByRole('button', { name: 'Keep 10%' }));
+  expect(breakdown).toHaveTextContent('Travel agent earns₹50');
+  expect(request.mock.calls.some(([, options]) => ['POST', 'PATCH'].includes(String(options?.method)))).toBe(false);
+});
+
+it('omits the commission example from the standard vendor build', async () => {
+  vi.stubEnv('VITE_DEMO_VENDOR_EMAIL', undefined);
+  await setup();
+  expect(screen.queryByRole('group', { name: '₹1,000 demo breakdown' })).toBeNull();
+});
 
 describe('rate plan venue search', () => {
   const name = 'KDHP Tea Museum';
