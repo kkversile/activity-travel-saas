@@ -55,7 +55,10 @@
   min-width: 0;
 }
 .booking-pay .bp-auto legend { font-weight: 650; padding: 0 6px; }
+.booking-pay .bp-auto .bp-row { align-items: center; }
 .booking-pay .bp-auto label { display: flex; align-items: center; gap: 8px; }
+.booking-pay .bp-auto label:has(select) { flex-wrap: wrap; overflow-wrap: normal; }
+.booking-pay .bp-auto select { width: auto; min-width: 5rem; max-width: 100%; }
 .booking-pay .bp-auto input[type="checkbox"] {
   width: 16px;
   height: 16px;
