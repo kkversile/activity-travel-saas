@@ -25,7 +25,6 @@
   font-weight: 600;
 }
 .partner-reference-tabs button small {
-  margin-left: 4px;
   border-radius: 999px;
   background: var(--voya-raised);
   color: var(--voya-raised-text);
@@ -54,6 +53,7 @@
 }
 .partner-review-entry textarea::placeholder { color: var(--voya-muted); }
 .partner-reviews-shell .partner-content .partner-review-entry .btn.small {
+  min-height: 34px;
   padding: 5px 11px;
   font: 600 13.5px/1.5 var(--partner-font);
   --voya-action-gradient: var(--voya-primary);
