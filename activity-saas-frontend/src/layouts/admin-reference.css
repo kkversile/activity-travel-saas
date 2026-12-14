@@ -461,6 +461,21 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .booking-list-panel .experience-footer-actions { padding: .5rem .75rem; }
 .admin-shell .booking-list-panel td small { display: block; margin-top: .2rem; }
 .admin-shell .booking-list-panel th { text-transform: none; letter-spacing: normal; background: #fff; }
+.admin-shell .booking-list-panel .num { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-booking-row { cursor: pointer; }
+.admin-booking-row:hover, .admin-booking-row:focus-within { background: var(--voya-raised); }
+.admin-booking-reference { color: var(--voya-text); font-weight: 700; white-space: nowrap; }
+.admin-booking-reference:hover { text-decoration: underline; }
+.admin-booking-status {
+  display: inline-block; border-radius: 999px; padding: 2px 9px; font-size: 12px; line-height: 1.45;
+  font-weight: 600; white-space: nowrap; color: var(--voya-muted); background: var(--voya-raised);
+}
+.admin-booking-status.is-attention { color: var(--voya-warning); background: var(--voya-warning-soft); }
+.admin-booking-status.is-confirmed { color: var(--voya-link, #1e4c87); background: var(--voya-info-soft, #e5eef9); }
+.admin-booking-status.is-success { color: var(--voya-success); background: var(--voya-success-soft); }
+.admin-booking-status.is-danger { color: var(--voya-error); background: var(--voya-error-soft); }
+.admin-booking-attention { color: var(--voya-warning); }
+.admin-booking-attention.is-urgent { color: var(--voya-error); }
 .admin-shell .booking-view-tabs button { background: transparent; box-shadow: none; }
 .admin-coupon-table .admin-coupon-budget { font-variant-numeric: tabular-nums; }
 .admin-coupon-table .coupon-limit-status { background: var(--warn-soft); color: var(--warn); }
