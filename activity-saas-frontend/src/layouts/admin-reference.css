@@ -38,9 +38,12 @@ html[data-default-midnight] .admin-shell {
   padding: 24px clamp(16px, 3vw, 44px) 56px;
 }
 .admin-reference-bar {
+  --admin-toolbar-gutter: max(16px, 3vw);
   position: sticky; top: 0; z-index: 12;
   display: flex; align-items: center; gap: 10px;
-  padding: 10px clamp(16px, 3vw, 44px);
+  padding-block: 10px;
+  padding-inline: max(var(--admin-toolbar-gutter), env(safe-area-inset-left, 0px))
+    max(var(--admin-toolbar-gutter), env(safe-area-inset-right, 0px));
   background: var(--voya-surface);
   border-bottom: 1px solid var(--voya-border);
 }
@@ -48,20 +51,56 @@ html[data-default-midnight] .admin-shell {
   font: inherit; font-size: 14px; border: 1px solid var(--voya-border);
   background: var(--voya-surface); color: var(--voya-text); border-radius: 8px; padding: 7px 10px;
 }
-.admin-role-label { font-weight: 600; color: var(--voya-primary); white-space: nowrap; }
-.admin-reference-bar .admin-menu-toggle, .admin-reference-bar .admin-mobile-search-close, .admin-profile-avatar { display: none; }
-.admin-bar-search { flex: 1; min-width: 0; }
+.admin-role-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--voya-primary); white-space: nowrap; }
+.admin-reference-bar .admin-menu-toggle, .admin-reference-bar .admin-mobile-search-close, .admin-toolbar-spacer { display: none; }
+.admin-bar-search { position: relative; min-width: 0; }
 .admin-reference-bar form { display: flex; gap: 4px; min-width: 0; }
-.admin-reference-bar form input { width: min(100%, 370px); min-width: 0; }
-.admin-profile-toggle { max-width: 15em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.admin-alerts-toggle { position: relative; }
+.admin-reference-bar form input { min-width: 0; }
+.admin-reference-bar .admin-alerts-toggle, .admin-reference-bar .admin-profile-toggle {
+  min-height: 40px; border-radius: 999px; border-color: var(--voya-border);
+  background: var(--voya-surface); box-shadow: none;
+}
+.admin-reference-bar .admin-alerts-toggle {
+  position: relative; display: inline-grid; place-items: center; flex: 0 0 40px;
+  width: 40px; padding: 0; margin-inline-start: auto; font-size: 16px;
+}
+.admin-reference-bar .admin-profile-toggle {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 40px; max-width: min(260px, 36%);
+  padding: 4px 12px 4px 4px;
+}
+.admin-profile-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.admin-profile-avatar {
+  display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--voya-warning-soft); color: var(--voya-warning); font-size: 12px; font-weight: 700;
+}
 .admin-alerts-count {
   position: absolute; top: -3px; right: -3px; padding: 0 5px; min-width: 16px; border-radius: 999px;
   background: var(--voya-error); color: var(--voya-surface); font-size: 11px; font-weight: 700; line-height: 16px;
 }
-.admin-bar-popover { position: absolute; right: 16px; top: 100%; z-index: 1; width: min(420px, calc(100% - 32px)); max-height: 55vh; overflow: auto; display: grid; gap: 8px; padding: 14px; background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 10px; box-shadow: 0 8px 24px #13262e25; }
+.admin-bar-popover {
+  position: absolute; inset-inline-end: var(--admin-toolbar-gutter); top: 100%; z-index: 1;
+  width: min(340px, calc(100% - 32px)); max-height: 55vh; overflow: auto; display: grid; gap: 8px;
+  padding: 14px; background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 12px;
+  box-shadow: 0 8px 24px #13262e25;
+}
 .admin-bar-popover button { text-align: left; }
 .admin-bar-popover small { display: block; }
+.admin-bar-search .admin-bar-popover { inset: calc(100% + 6px) 0 auto; width: 100%; }
+@media (width > 900px) {
+  .admin-bar-search { flex: 1; min-width: 128px; max-width: 420px; }
+  .admin-toolbar-spacer { display: block; flex: 1; min-width: 0; }
+  .admin-reference-bar form {
+    align-items: center; gap: 0; height: 39px; border: 1px solid var(--voya-border);
+    border-radius: 8px; background: var(--voya-page);
+  }
+  .admin-reference-bar form input, .admin-reference-bar form button[type="submit"] {
+    background: transparent; border: 0; box-shadow: none;
+  }
+  .admin-reference-bar form input { flex: 1; width: auto; padding: 8px 12px; }
+  .admin-reference-bar form button[type="submit"] { flex: none; padding-inline: 10px; color: var(--voya-primary); }
+  .admin-reference-bar form:has(input:focus-visible) { outline: 2px solid var(--voya-primary); outline-offset: 2px; }
+  .admin-reference-bar form:has(input:focus-visible) input { outline: none; }
+}
 .admin-shell .admin-hero h2 { font-size: clamp(22px, 2.1vw, 32px); margin: 0; }
 .admin-overview .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 14px; }
 .admin-overview .kpi-card, .overview-card { background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 12px; padding: 16px; }
@@ -150,20 +189,12 @@ html[data-default-midnight] .admin-shell {
 }
 @media (max-width: 900px) {
   .admin-reference-bar .admin-menu-toggle,
-  .admin-reference-bar .admin-alerts-toggle,
   .admin-reference-bar .admin-profile-toggle {
     display: inline-grid; place-items: center; flex: 0 0 40px; width: 40px; min-height: 40px;
     padding: 0; background: var(--voya-surface); box-shadow: none;
   }
   .admin-reference-bar .admin-menu-toggle { font-size: 18px; }
-  .admin-reference-bar .admin-alerts-toggle { margin-inline-start: auto; border-radius: 50%; font-size: 16px; }
-  .admin-reference-bar .admin-profile-toggle { border-radius: 50%; }
-  .admin-role-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .admin-profile-name, .admin-bar-search { display: none; }
-  .admin-profile-avatar {
-    display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
-    background: var(--voya-warning-soft); color: var(--voya-warning); font-size: 12px; font-weight: 700;
-  }
   .admin-bar-search.is-open {
     position: absolute; inset: calc(100% + 4px) 16px auto; z-index: 1; display: grid; gap: 8px;
     padding: 8px; border: 1px solid var(--voya-border); border-radius: 10px; background: var(--voya-surface);
