@@ -11,3 +11,7 @@ export function csvCell(value: unknown, alwaysQuote = true): string {
   return alwaysQuote || protectedText !== text || /[",\r\n]/.test(protectedText)
     ? `"${protectedText.replaceAll('"', '""')}"` : protectedText;
 }
+
+export function spreadsheetCsv(rows: readonly (readonly unknown[])[]): string {
+  return '\ufeff' + rows.map(row => row.map(value => csvCell(value)).join(',')).join('\r\n');
+}

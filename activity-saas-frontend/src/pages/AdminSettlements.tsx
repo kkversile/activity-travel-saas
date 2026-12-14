@@ -4,7 +4,8 @@ import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './Admin
 import AdminPayoutProgress from './AdminPayoutProgress';
 import AdminPayoutWeekPreparation from './AdminPayoutWeekPreparation';
 import AdminPayoutWeekReview, { type PayoutWeekMode, type PayoutWeekRow, type PayoutWeekSelection } from './AdminPayoutWeekReview';
-import FinanceTaxReports, { downloadFinanceCsv } from '../components/FinanceTaxReports';
+import FinanceTaxReports from '../components/FinanceTaxReports';
+import { downloadCsv } from '../downloadCsv';
 import AdminBankReviews from '../components/AdminBankReviews';
 import AdminStatementReconciliation from './AdminStatementReconciliation';
 import AdminAgentCreditStatements from './AdminAgentCreditStatements';
@@ -87,12 +88,12 @@ function previewBankFile(rows: Batch[], vendors: Map<string, Vendor>) {
     return [row.publicCode || row.batchCode, vendor?.name || row.vendorTenantId, row.currency, row.netPayable,
       bank?.bankName || vendor?.vendorProfile?.payoutBankName || '', bank?.accountNumberMasked || vendor?.vendorProfile?.payoutAccountMasked || ''];
   });
-  downloadFinanceCsv('voya-bank-file-preview.csv', [header, ...values]);
+  downloadCsv('voya-bank-file-preview.csv', [header, ...values]);
 }
 
 function downloadApprovedHandoff(filename: string, rows: BankHandoffRow[]) {
   const header = ['Payout', 'Vendor', 'Currency', 'Authorized amount', 'Bank', 'Masked account', 'Approval reference'];
-  downloadFinanceCsv(filename, [header, ...rows.map(row =>
+  downloadCsv(filename, [header, ...rows.map(row =>
     [row.payout, row.vendor, row.currency, row.amount, row.bank, row.maskedAccount, row.authorization])]);
 }
 

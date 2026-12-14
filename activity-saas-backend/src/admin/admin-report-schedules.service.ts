@@ -4,7 +4,7 @@ import { AdminReportSchedule, AdminReportScheduleFormat, UserRole } from '@prism
 import ExcelJS from 'exceljs';
 import nodemailer from 'nodemailer';
 import { AuthUser } from '../common/auth.types';
-import { csvCell } from '../common/csv';
+import { spreadsheetCsv } from '../common/csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminReportsService } from './admin-reports.service';
 
@@ -105,7 +105,7 @@ export class AdminReportSchedulesService {
           const rows = [data.columns, ...data.rows];
           let attachment: Buffer;
           if (schedule.format === 'CSV') {
-            attachment = Buffer.from('\ufeff' + rows.map(row => row.map(value => csvCell(value)).join(',')).join('\r\n'), 'utf8');
+            attachment = Buffer.from(spreadsheetCsv(rows), 'utf8');
           } else {
             const workbook = new ExcelJS.Workbook();
             workbook.addWorksheet('Report').addRows(rows);

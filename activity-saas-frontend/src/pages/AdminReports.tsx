@@ -1,6 +1,7 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { downloadCsv } from '../downloadCsv';
 import { ErrorBox, Loading } from '../components/Ui';
 
 type Report = { id: string; name: string; description: string };
@@ -91,14 +92,17 @@ export default function AdminReports() {
     try {
       const params = currentCoverage ? '' : '?' + new URLSearchParams(range);
       const data = await api.request<ExportData>(`/admin/reports/${report.id}${params}`);
-      const XLSX = await import('xlsx');
-      const safeCell = (value: string | number | null) =>
-        format === 'csv' && typeof value === 'string' && /^\s*[=+@-]/.test(value) ? "'" + value : value;
-      const sheet = XLSX.utils.aoa_to_sheet([data.columns, ...data.rows.map(row => row.map(safeCell))]);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, 'Report');
       const suffix = currentCoverage ? data.asOf?.slice(0, 10) || iso(new Date()) : range.from + '_' + range.to;
-      XLSX.writeFile(workbook, `voya-${report.id}-${suffix}.${format}`, { bookType: format });
+      const filename = `voya-${report.id}-${suffix}.${format}`;
+      const rows = [data.columns, ...data.rows];
+      if (format === 'csv') downloadCsv(filename, rows);
+      else {
+        const XLSX = await import('xlsx');
+        const sheet = XLSX.utils.aoa_to_sheet(rows);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, sheet, 'Report');
+        XLSX.writeFile(workbook, filename, { bookType: 'xlsx' });
+      }
       if (currentCoverage && data.gapCount !== undefined) {
         const gap = data.gapCount === 1 ? 'gap' : 'gaps';
         setMessage(`${report.name} downloaded with ${data.gapCount} supply ${gap} across ${data.rows.length} city and category pairs.`);

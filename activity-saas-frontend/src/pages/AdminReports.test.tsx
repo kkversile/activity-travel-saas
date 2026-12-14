@@ -3,13 +3,31 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminReports from './AdminReports';
 
-const { writeFile } = vi.hoisted(() => ({ writeFile: vi.fn() }));
+const { downloadCsv, writeFile } = vi.hoisted(() => ({ downloadCsv: vi.fn(), writeFile: vi.fn() }));
+vi.mock('../downloadCsv', () => ({ downloadCsv }));
 vi.mock('xlsx', () => ({
   writeFile,
   utils: { aoa_to_sheet: vi.fn(), book_new: vi.fn(), book_append_sheet: vi.fn() },
 }));
 
 afterEach(() => vi.restoreAllMocks());
+
+it('passes report values to the shared CSV export with the selected dates', async () => {
+  const rows = [['Coastal Trails', '-25.50'], ['Harbour "Walk"', null]];
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/admin/reports') return [{ id: 'payouts', name: 'Payouts', description: 'Vendor settlement records' }] as never;
+    if (path === '/admin/report-schedules') return { deliveryAvailable: false, items: [] } as never;
+    return { columns: ['Vendor', 'Amount'], rows } as never;
+  });
+  render(<AdminReports />);
+  fireEvent.change(screen.getByLabelText('Download format'), { target: { value: 'csv' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Download Payouts' }));
+  expect(await screen.findByText('Payouts downloaded with 2 data rows.')).toBeVisible();
+  const path = request.mock.calls.find(([value]) => value.startsWith('/admin/reports/payouts?'))?.[0] ?? '';
+  const dates = new URLSearchParams(path.split('?')[1]);
+  expect(downloadCsv).toHaveBeenCalledWith(`voya-payouts-${dates.get('from')}_${dates.get('to')}.csv`,
+    [['Vendor', 'Amount'], ...rows]);
+});
 
 it('schedules weekly delivery, edits the attachment format, and pauses it', async () => {
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
