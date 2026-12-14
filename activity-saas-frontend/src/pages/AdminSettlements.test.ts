@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { sumCompleteBookingComponents, sumLineComponent } from './AdminSettlements';
+import { commissionInvoiceBlockReason, sumCompleteBookingComponents, sumLineComponent } from './AdminSettlements';
 
 describe('settlement line component mapping', () => {
+  it('blocks test settlements even when they have recorded commission and GST', () => {
+    const lines = [{ lineType: 'BOOKING', components: { supplierCommission: '100', gstOnCommissionAmount: '18' } }];
+    expect(commissionInvoiceBlockReason({ lines })).toBeNull();
+    expect(commissionInvoiceBlockReason({ lines, hasTestPayments: true })).toContain('Test payments');
+  });
+
   it('reads supplier commission from persisted line components', () => {
     expect(sumLineComponent([
       { components: { supplierCommission: '12.50' } },

@@ -10,6 +10,7 @@ import {
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
 import { payoutAmountsForReview, settlementHeldAmount } from "./settlement-hold-amount";
+import { batchHasTestPayments, testPaymentSettlement, testPaymentSettlementSelect } from "./test-payment-settlement";
 import { csvCell } from '../common/csv';
 import {
   FinancialEventStatus,
@@ -64,10 +65,6 @@ const settlementTypes = [
   FinancialEventType.BOOKING_CONFIRMED,
   FinancialEventType.VENDOR_ADJUSTMENT,
 ];
-
-function batchHasTestPayments(batch: { payout?: { mockTransfer: boolean } | null; lines: { booking?: { mockPayment: boolean } | null }[] }) {
-  return Boolean(batch.payout?.mockTransfer || batch.lines.some(line => line.booking?.mockPayment));
-}
 
 function indianFinancialYear(date: Date) {
   const indiaTime = new Date(date.getTime() + 330 * 60 * 1000);
@@ -1898,19 +1895,22 @@ export class FinanceService {
     const end = new Date(start);
     end.setUTCMonth(end.getUTCMonth() + 1);
     return this.prisma.commissionInvoice.findMany({
-      where: { status: 'ISSUED', issuedAt: { gte: start, lt: end } }, orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }],
+      where: { status: 'ISSUED', issuedAt: { gte: start, lt: end }, settlementBatch: { NOT: testPaymentSettlement } },
+      orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }],
       select: { invoiceNumber: true, issuedAt: true, vendorLegalName: true, currency: true, commissionSubtotal: true, gstOnCommissionAmount: true, totalAmount: true },
     });
   }
 
   async commissionInvoices() {
     const rows = await this.prisma.commissionInvoice.findMany({
-      include: { vendorTenant: { select: { name: true } } },
+      include: { vendorTenant: { select: { name: true } }, settlementBatch: { select: testPaymentSettlementSelect } },
       orderBy: { createdAt: "desc" },
       take: 200,
     });
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.COMMISSION_INVOICE, rows.map((row) => row.id));
-    return rows.map((row) => ({ ...row, publicCode: codes.get(row.id) || row.invoiceNumber }));
+    return rows.map(({ settlementBatch, ...row }) => ({
+      ...row, testPayment: batchHasTestPayments(settlementBatch), publicCode: codes.get(row.id) || row.invoiceNumber,
+    }));
   }
 
   async createCommissionInvoice(user: AuthUser, settlementBatchId: string) {
@@ -1920,12 +1920,14 @@ export class FinanceService {
         where: { id: settlementBatchId },
         include: {
           vendorTenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true, gstin: true } } } },
-          lines: { select: { id: true, bookingId: true, lineType: true, currency: true, components: true } },
+          payout: testPaymentSettlementSelect.payout,
+          lines: { select: { ...testPaymentSettlementSelect.lines.select, id: true, bookingId: true, lineType: true, currency: true, components: true } },
         },
       });
       if (!batch) throw new NotFoundException("Settlement batch not found");
       if (batch.status !== SettlementBatchStatus.RECONCILED)
         throw new ConflictException("COMMISSION_INVOICE_REQUIRES_RECONCILED_BATCH");
+      if (batchHasTestPayments(batch)) throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
       const existingInvoice = await tx.commissionInvoice.findUnique({ where: { settlementBatchId: batch.id } });
       if (existingInvoice) return { ...existingInvoice, publicCode: existingInvoice.invoiceNumber };
 
@@ -1982,9 +1984,12 @@ export class FinanceService {
   async issueCommissionInvoice(user: AuthUser, invoiceId: string) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRawUnsafe(`SELECT "id" FROM "CommissionInvoice" WHERE "id" = $1 FOR UPDATE`, invoiceId);
-      const existing = await tx.commissionInvoice.findUnique({ where: { id: invoiceId } });
+      const existing = await tx.commissionInvoice.findUnique({
+        where: { id: invoiceId }, include: { settlementBatch: { select: testPaymentSettlementSelect } },
+      });
       if (!existing) throw new NotFoundException("Commission invoice not found");
       if (existing.status !== CommissionInvoiceStatus.DRAFT) throw new ConflictException(`COMMISSION_INVOICE_IS_${existing.status}`);
+      if (batchHasTestPayments(existing.settlementBatch)) throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
       if (existing.createdById === user.sub) throw new ConflictException("A different Admin must issue this commission invoice");
       const issuedAt = new Date();
       const row = await tx.commissionInvoice.update({ where: { id: invoiceId }, data: { status: CommissionInvoiceStatus.ISSUED, issuedById: user.sub, issuedAt } });

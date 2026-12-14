@@ -11,7 +11,7 @@ function invoiceService(batch: any, existingInvoice: any = null) {
     $queryRawUnsafe: jest.fn(),
     settlementBatch: { findUnique: jest.fn().mockResolvedValue(batch) },
     commissionInvoice: {
-      findUnique: jest.fn().mockResolvedValue(existingInvoice),
+      findUnique: jest.fn().mockResolvedValue(existingInvoice && { settlementBatch: batch, ...existingInvoice }),
       create: jest.fn().mockResolvedValue(invoice),
       update: jest.fn().mockResolvedValue({ ...invoice, status: CommissionInvoiceStatus.ISSUED, issuedById: checker.sub }),
     },
@@ -42,6 +42,19 @@ const reconciledBatch = {
 };
 
 describe('commission invoice register', () => {
+  it('rejects new and previously drafted invoices for test settlements', async () => {
+    const testBooking = { ...reconciledBatch.lines[0], booking: { mockPayment: true } };
+    const withTestBooking = invoiceService({ ...reconciledBatch, lines: [testBooking] });
+    await expect(withTestBooking.service.createCommissionInvoice(maker, 'batch-1')).rejects.toThrow('COMMISSION_INVOICE_TEST_PAYMENT');
+    expect(withTestBooking.tx.commissionInvoice.create).not.toHaveBeenCalled();
+
+    const oldDraft = { id: 'invoice-1', status: CommissionInvoiceStatus.DRAFT, createdById: maker.sub };
+    const withMockPayout = invoiceService({ ...reconciledBatch, payout: { mockTransfer: true } }, oldDraft);
+    await expect(withMockPayout.service.issueCommissionInvoice(checker, 'invoice-1')).rejects.toThrow('COMMISSION_INVOICE_TEST_PAYMENT');
+    expect(withMockPayout.tx.commissionInvoice.update).not.toHaveBeenCalled();
+    expect(withMockPayout.audit.write).not.toHaveBeenCalled();
+  });
+
   it('never issues an invoice for adjustment-only or zero commission settlements', async () => {
     const adjustments = invoiceService({ ...reconciledBatch, lines: [reconciledBatch.lines[2]] });
     await expect(adjustments.service.createCommissionInvoice(maker, 'batch-1')).rejects.toThrow('COMMISSION_INVOICE_HAS_NO_BOOKING_LINES');
@@ -110,6 +123,7 @@ describe('issued invoice month report', () => {
     await service.issuedInvoices('2026-12');
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
       status: 'ISSUED', issuedAt: { gte: new Date('2026-12-01T00:00:00Z'), lt: new Date('2027-01-01T00:00:00Z') },
+      settlementBatch: { NOT: { OR: [{ payout: { mockTransfer: true } }, { lines: { some: { booking: { mockPayment: true } } } }] } },
     } }));
     expect(() => service.issuedInvoices('2026-13')).toThrow('valid report month');
   });

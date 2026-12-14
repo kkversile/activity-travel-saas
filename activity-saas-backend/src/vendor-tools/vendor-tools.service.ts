@@ -15,6 +15,7 @@ import { csvCell } from '../common/csv';
 import { activityLocationKey, activityLocationParts, matchesActivityLocality } from '../common/activity-location-matching';
 import { validMeetingPin } from '../common/single-product-qc';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
+import { testPaymentSettlement } from '../finance/test-payment-settlement';
 import type { SaveActivityLocationDto } from './saved-activity-location.dto';
 
 type ReportFormat = 'CSV' | 'XLSX' | 'PDF';
@@ -642,7 +643,13 @@ export class VendorToolsService {
       rows.push(['Payout batch', 'Activity period', 'Booking', 'Product', 'Currency', 'Gross booking value', 'Adjustments', 'Net payout', 'Status']);
       for (const batch of batches) for (const line of batch.lines) rows.push([batch.batchCode, `${batch.periodFrom?.toISOString().slice(0, 10) || ''} – ${batch.periodTo?.toISOString().slice(0, 10) || ''}`, line.booking?.bookingCode || line.lineType, line.booking?.product.currentRevision?.productName || line.booking?.product.productCode || line.lineType, line.currency, String(line.grossBookingValue), String(line.adjustmentAmount), String(line.netVendorPayable), batch.status]);
     } else if (normalized === 'COMMISSION_INVOICES') {
-      const invoices = await this.prisma.commissionInvoice.findMany({ where: { vendorTenantId: tenantId, ...(scope.outletIds ? { settlementBatch: { outletId: { in: scope.outletIds } } } : {}), ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) }, orderBy: { createdAt: 'desc' }, take: 500, include: { settlementBatch: { select: { batchCode: true } } } });
+      const invoices = await this.prisma.commissionInvoice.findMany({
+        where: {
+          vendorTenantId: tenantId, settlementBatch: { ...outletWhere, NOT: testPaymentSettlement },
+          ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
+        },
+        orderBy: { createdAt: 'desc' }, take: 500, include: { settlementBatch: { select: { batchCode: true } } },
+      });
       rows.push(['Invoice number', 'Financial year', 'Settlement batch', 'Period from', 'Period to', 'Currency', 'Commission subtotal', 'GST on commission', 'Invoice total', 'Status', 'Issued at']);
       for (const invoice of invoices) rows.push([invoice.invoiceNumber, invoice.financialYear, invoice.settlementBatch.batchCode, invoice.periodFrom?.toISOString().slice(0, 10) || '', invoice.periodTo?.toISOString().slice(0, 10) || '', invoice.currency, String(invoice.commissionSubtotal), String(invoice.gstOnCommissionAmount), String(invoice.totalAmount), invoice.status, invoice.issuedAt?.toISOString() || '']);
     } else if (normalized === 'TDS_TCS_CERTIFICATES') {
