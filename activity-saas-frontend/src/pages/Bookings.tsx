@@ -168,7 +168,21 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
       el.close?.();
       trigger.current?.focus({ preventScroll: true });
     };
-  }, [selected]);
+  }, [selected?.id]);
+  useEffect(() => {
+    if (!selected || !(selected.status === 'WEATHER_RESCHEDULING' ||
+        (selected.cancellation?.refund?.autoReason && selected.cancellation.refund.status === 'PENDING'))) return;
+    const id = selected.id;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await api.request<VendorBooking>('/vendor/bookings/' + id);
+        if (active) setSelected(current => current?.id === id ? {...next, publicCode:next.publicCode || current.publicCode} : current);
+      } catch { /* Keep the current view if the network is temporarily unavailable. */ }
+    }, 6000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selected?.id, selected?.status, selected?.cancellation?.refund?.status]);
+
   async function openDetails(row: VendorBooking, button: HTMLButtonElement) {
     const seq = ++detailsId.current;
     trigger.current = button;
@@ -239,7 +253,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
         return;
       }
       setSelected(null);
-      setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: 'OTHER', preview });
+      setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: 'OTHER', preview: {...preview, autoWeather:selected?.autoWeather} });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -696,6 +710,8 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                     : actionDialog.preview.weatherPolicy === 'RESCHEDULE_OR_REFUND'
                       ? actionDialog.preview.websitePayment
                         ? 'The guest can choose a new departure or a full Razorpay refund from the website booking confirmation.'
+                        : actionDialog.preview.autoWeather && actionDialog.reasonCategory === 'WEATHER'
+                        ? 'The original voucher will be void. Payouts are paused until the guest chooses a new date or a full automatic refund.'
                         : 'The agent can choose a replacement date at the original price or request a full refund.'
                       : 'Cancelling under the weather policy queues a full refund.'}
                 </p>
@@ -864,6 +880,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 ))}
               </section>
             )}
+            {selected.status === 'WEATHER_RESCHEDULING' && <p role="status">Awaiting guest decision · Original voucher void · Payout on hold</p>}
             <dl className="vb-payout">
               {selected.economics?.supplierGrossBasis != null && (
                 <div>
@@ -881,12 +898,15 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 <dt>
                   {['CANCELLED', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(selected.status)
                     ? 'Original vendor amount:'
+                    : selected.status === 'WEATHER_RESCHEDULING' ? 'Original vendor amount'
                     : selected.status === 'PENDING_VENDOR_CONFIRMATION'
                       ? 'Estimated payout'
                       : 'You receive'}
                 </dt>
                 <dd>{payout(selected)}</dd>
               </div>
+              {selected.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' &&
+                <div><dt>Final vendor payout</dt><dd>{money(0,selected.currency)}</dd></div>}
             </dl>
             {selected.cancellation && (
               <section>

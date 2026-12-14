@@ -24,7 +24,7 @@ export type RefundCompletionRow = {
   funder?: RefundFunder | null;
   reviewState?: RefundReviewState | null;
   booking: { mockPayment?:boolean; publicCode?: string | null; bookingCode: string };
-  cancellation?: { vendorSettlementResolution?: { vendorAdjustmentAmount?: string | number } | null };
+  cancellation?: { vendorSettlementResolution?: { reference?: string; vendorAdjustmentAmount?: string | number } | null };
 };
 
 export type RefundEvidence = { externalReference: string; note: string; funder?: RefundFunder };

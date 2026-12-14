@@ -1,3 +1,4 @@
+import { weatherEnabled } from './automatic-refund';
 import { vendorQueueFilters, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
 import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
@@ -686,6 +687,10 @@ export class BookingsService {
   }
   async vendorDetail(user: AuthUser, id: string, outletId?: string) { const vendorTenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, true); const row = await this.prisma.booking.findFirst({ where: { id, vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: bookingInclude }); if (!row) throw new NotFoundException('Booking not found');
     const detail = this.projection.forVendor(row);
+    if (row.mockPayment && row.status === 'CONFIRMED' && row.paymentOrder?.state === 'CAPTURED' && simulationAvailable()) {
+      const config = await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
+      return {...detail, autoWeather:weatherEnabled(row, config)};
+    }
     if (row.mockPayment && row.bookingMode === 'VENDOR_CONFIRMATION' && row.status === 'PENDING_VENDOR_CONFIRMATION') {
       const config = await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
       return {...detail,autoReject:!!(config?.enabled && config.autoReject && simulationAvailable()),paidAmount:Number(row.amount)};

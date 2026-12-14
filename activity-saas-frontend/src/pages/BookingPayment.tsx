@@ -86,6 +86,7 @@ export function Checkout({
 type Config = {
   autoReject: boolean;
   autoExpiry: boolean;
+  autoWeather: boolean;
   autoRetry: boolean;
   retryLimit: number;
   notifyFinance: boolean;
@@ -167,9 +168,10 @@ export function GatewaySettings() {
       </div>
       <fieldset className="bp-auto">
         <legend>Automatic refunds</legend>
-        <p>Refund the full amount to the original simulated payment if no alternative vendor accepts. Changes apply to future decisions.</p>
+        <p>Refund the original test payment after vendor alternatives are exhausted or the guest confirms a weather refund. Changes apply to future decisions.</p>
         <div className="bp-row">
           {([['autoReject','Vendor rejects a pending booking'],['autoExpiry','Confirmation expires'],
+            ['autoWeather','Guest chooses a full weather refund'],
             ['autoRetry','Retry failed refunds'],['notifyFinance','Alert Finance on final failure']] as const).map(([key,label]) =>
             <label key={key}><input type="checkbox" checked={!!draft[key]} onChange={e=>set({...draft,[key]:e.target.checked})} />{label}</label>)}
           {draft.autoRetry && <label>Maximum retries

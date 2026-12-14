@@ -116,7 +116,7 @@ export class FinanceService {
     const user={sub:actor.id,email:actor.email,role:actor.role,tenantId:actor.tenantId};
     const groups=await this.prisma.financialEvent.groupBy({
       by:['vendorTenantId','outletId'],where:{type:'BOOKING_CONFIRMED',status:'POSTED',currency:'INR',
-        booking:{mockPayment:true,paymentOrder:{provider:gatewayId,state:'CAPTURED'},cancellation:null},
+        booking:{mockPayment:true,status:{not:'WEATHER_RESCHEDULING'},paymentOrder:{provider:gatewayId,state:'CAPTURED'},cancellation:null},
         settlementAllocations:{none:{status:{in:['ALLOCATED','SETTLED']}}}}});
     for(const {vendorTenantId,outletId} of groups) {
       if(!vendorTenantId || !outletId) continue;
@@ -392,7 +392,7 @@ export class FinanceService {
     const open = events.filter((event) => {
       if (mock ? !event.booking?.mockPayment : isTestBooking(event.booking)) return false;
       if(mock && (event.booking?.paymentOrder?.provider!==gatewayId || event.booking.paymentOrder.state!=='CAPTURED' ||
-        event.booking.cancellation || event.booking.outletId!==outletId)) return false;
+        event.booking.cancellation || event.booking.status==='WEATHER_RESCHEDULING' || event.booking.outletId!==outletId)) return false;
       if (
         event.settlementAllocations?.some((a: any) =>
           [
@@ -2028,7 +2028,7 @@ export class FinanceService {
         !await tx.vendorOutlet.findFirst({where:{id:payout.outletId,tenantId:payout.tenantId,status:'ACTIVE'}}))
         throw new ConflictException('Test transfer unavailable');
       const lines=await tx.settlementLine.findMany({where:{batchId:payout.settlementBatchId},include:{booking:{include:{paymentOrder:true,cancellation:true}}}});
-      if(!lines.length || lines.some((line:any)=>!line.booking?.mockPayment || line.booking.cancellation ||
+      if(!lines.length || lines.some((line:any)=>!line.booking?.mockPayment || line.booking.cancellation || line.booking.status==='WEATHER_RESCHEDULING' ||
         line.booking.paymentOrder?.provider!==gatewayId || line.booking.paymentOrder?.state!=='CAPTURED'))
         throw new ConflictException('Test payout needs a new review');
     } else if (payout.outletId) {
@@ -2522,6 +2522,7 @@ export class FinanceService {
         if (!booking.confirmedAt) reasons.push("BOOKING_NOT_CONFIRMED");
         else this.delayReason(reasons, booking.confirmedAt, policy, event);
       }
+      if (booking.status === 'WEATHER_RESCHEDULING') reasons.push('WEATHER_DECISION_PENDING');
       const refundStatus = booking.cancellation?.refund?.status;
       if (
         refundStatus === "PENDING" ||

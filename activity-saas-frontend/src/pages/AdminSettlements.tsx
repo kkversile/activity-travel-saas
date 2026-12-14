@@ -600,7 +600,11 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       {detailRefund?.autoReason && <section className="booking-pay" aria-label="Automatic refund details">
         <div className="bp-row"><strong>{detailRefund.publicCode} · {detailRefund.booking.publicCode || detailRefund.booking.bookingCode}</strong>
         <button className="btn small" onClick={()=>showDetail('')}>Close details</button></div>
-        <p>{detailRefund.autoReason === 'VENDOR_REJECTED' ? 'Vendor rejected' : 'Confirmation expired'} · Full refund to original payment · {money(detailRefund.amount,detailRefund.currency)}</p>
+        <p>{detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' ? 'Guest chose a weather refund' :
+          detailRefund.autoReason === 'VENDOR_REJECTED' ? 'Vendor rejected' : 'Confirmation expired'} · Full refund to original payment · {money(detailRefund.amount,detailRefund.currency)}</p>
+        {detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' && detailRefund.cancellation.vendorSettlementResolution &&
+          <p>Final vendor payable {money(0,detailRefund.currency)} · {detailRefund.cancellation.vendorSettlementResolution.reference?.startsWith('WEATHER_RECOVERY:')
+            ? 'Recovery due on prior payout' : 'Vendor entitlement reversed'}</p>}
         <p>Gateway attempts {detailRefund.autoAttempts} · {detailRefund.externalReference || detailRefund.failureReason || 'Awaiting processing'}</p>
         {detailRefund.nextAttemptAt && <p>Next attempt {new Date(detailRefund.nextAttemptAt).toLocaleString('en-IN')}</p>}
         {detailRefund.status==='FAILED' && <button className="btn small" disabled={busy}
@@ -617,7 +621,9 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
               {refund.booking.mockPayment ? <small>Test payment</small> : refund.testData && <small>QA booking</small>}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
-            <td>{recovery == null ? 'Unrecorded' : money(-Number(recovery), refund.currency)}</td>
+            <td>{refund.autoReason === 'WEATHER_REFUND_CHOSEN' && recovery != null
+              ? (refund.cancellation.vendorSettlementResolution?.reference?.startsWith('WEATHER_RECOVERY:') ? 'Due ' : 'Reversed ') + money(-Number(recovery),refund.currency)
+              : recovery == null ? 'Unrecorded' : money(-Number(recovery), refund.currency)}</td>
             <td className="right">{refund.reviewState && <small>{refundReviewLabel(refund.reviewState)}</small>}
               {refund.autoReason ? <><Badge value={refund.status==='PENDING' ? 'PROCESSING' : refund.status}/>
               <button className="btn small" onClick={()=>showDetail(refund.id)}>View details</button></> :
