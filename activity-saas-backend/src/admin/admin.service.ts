@@ -956,7 +956,7 @@ export class AdminService {
 
   async creditAgentWallet(actor: AuthUser, tenantId: string, amountInput: number, reason: string, reference?: string, paymentMethod?: string) {
     const amount = Number(amountInput);
-    if (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) !== amount * 100 || !reason?.trim()) throw new ConflictException('A positive amount with at most two decimal places and a reason are required for a wallet credit.');
+    if (!Number.isFinite(amount) || amount <= 0 || new Prisma.Decimal(amount).decimalPlaces() > 2 || !reason?.trim()) throw new ConflictException('A positive amount with at most two decimal places and a reason are required for a wallet credit.');
     const normalizedPaymentMethod = String(paymentMethod || 'MANUAL').trim().toUpperCase();
     if (!['MANUAL', 'UPI', 'NEFT', 'IMPS', 'BANK_TRANSFER', 'CHEQUE'].includes(normalizedPaymentMethod)) throw new ConflictException('Unsupported wallet payment method.');
     const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.TRAVEL_AGENT }, select: { id: true } });

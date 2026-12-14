@@ -115,7 +115,7 @@ html[data-theme] :is(.btn.primary, .btn.accent, .partner-button-primary, .partne
   transition:filter .15s ease, box-shadow .15s ease, transform .15s ease;
 }
 html[data-theme] :is(.btn.primary, .btn.accent, .partner-button-primary, .partner-button-accent) * { color:inherit !important; }
-html[data-theme] button:not(.theme-swatch):not(.primary):not(.accent):not(.partner-button-primary):not(.partner-button-accent):not(.shared-date-picker-grid button, .shared-date-picker-months button, .plan-heading button, .slot-chip button, .admin-products-tabs button, .admin-product-name, .admin-work-queue .queue-filters button, .admin-reference-bar button, .admin-nav button, .admin-nav-drawer-close) {
+html[data-theme] button:not(.theme-swatch):not(.primary):not(.accent):not(.partner-button-primary):not(.partner-button-accent):not(.shared-date-picker-grid button, .shared-date-picker-months button, .plan-heading button, .slot-chip button, .admin-products-tabs button, .admin-product-name, .admin-work-queue .queue-filters button, .admin-reference-bar button, .admin-nav button, .admin-nav-drawer-close, .booking-view-tabs button, .admin-underlined-tabs button, .admin-drawer-close, .admin-travel-agents .agent-link) {
   background-image:linear-gradient(180deg, color-mix(in srgb,var(--voya-primary) 12%,transparent), transparent 54%, color-mix(in srgb,var(--voya-primary) 7%,transparent)) !important;
 }
 html[data-theme] :is(.btn.primary, .btn.accent, .partner-button-primary, .partner-button-accent, .register-tabs .active, .login-tabs .active):hover:not(:disabled) {
