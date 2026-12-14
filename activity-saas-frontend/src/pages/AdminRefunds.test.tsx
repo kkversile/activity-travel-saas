@@ -54,6 +54,22 @@ describe('Admin refund queues', () => {
     expect(request).toHaveBeenCalledWith('/admin/refunds/refund-2/review');
   });
 
+  it('retains the historical payment and vendor recovery evidence on a linked failure', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-1&tab=failed');
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.startsWith('/admin/refunds?') ? [{
+      id: 'refund-1', publicCode: 'RF-001', amount: '4800', currency: 'INR', status: 'FAILED',
+      autoReason: 'WEATHER_REFUND_CHOSEN', reviewState: 'AUTOMATIC', historicalSimulation: true,
+      booking: { bookingCode: 'VY-001', customerName: 'Guest', mockPayment: true },
+      cancellation: { vendorSettlementResolution: { reference: 'WEATHER_RECOVERY:fixture', vendorAdjustmentAmount: '-4080' } },
+    }] : []) as never);
+    render(<AdminRefunds />);
+    const row = within(await screen.findByRole('row', { name: /RF-001/ }));
+    expect(row.getByText('Historical simulation')).toBeVisible();
+    expect(row.getByText(/Due.*4,080/)).toBeVisible();
+    expect(row.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(row.queryByRole('button', { name: 'Record refund completion' })).not.toBeInTheDocument();
+  });
+
   it('shows booking case evidence beside the Finance approval action', async () => {
     window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-1&tab=pending&openReview=1');
     const createdAt = '2026-12-05T10:00:00Z';
@@ -178,7 +194,7 @@ describe('Admin refund queues', () => {
     await waitFor(() => expect(screen.getByText('LOCAL-DEMO-REF')).toBeInTheDocument());
     expect(screen.getByText('CONFIRMED')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-    expect(screen.getByText('Unrecorded')).toBeInTheDocument();
+    expect(screen.getAllByText('Unrecorded')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'Record funder' }));
     const funderDialog = within(screen.getByRole('dialog', { name: 'Record refund funder' }));
     expect(funderDialog.getByLabelText('External reference')).toHaveAttribute('readonly');

@@ -1,5 +1,5 @@
 import HistoricalWeatherRefunds from './HistoricalWeatherRefunds';
-import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
+import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, refundPaymentLabel, refundVendorRecoveryLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './AdminPayoutReview';
 import AdminPayoutProgress from './AdminPayoutProgress';
@@ -49,7 +49,7 @@ type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfil
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
 type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number;
   balanceAfter?: string | number; reference?: string | null; createdAt: string; agentTenant: { id: string; name: string } };
-type PrototypeRefund = RefundCompletionRow & { historicalSimulation?: boolean; publicCode?: string | null; failureReason?: string | null; testData?: boolean; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
+type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; booking: { id?: string; bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number } | null } };
 type WalletCreditApproval = { id: string; publicCode?: string | null; title: string; ownerName?: string; amount: number; currency: string; paymentMethod?: string; reference?: string | null; requestReason?: string; requesterName?: string; canDecide?: boolean; updatedAt: string };
 type PayoutAction = 'failure' | 'reconcile' | null;
 type BankHandoffRow = { payout: string; vendor: string; currency: string; amount: string; bank: string; maskedAccount: string; authorization: string };
@@ -201,7 +201,8 @@ function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: {
 function financeLocation() {
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get('tab');
-  const tab: Tab = requestedTab === 'wallets' || requestedTab === 'reconciliation' || requestedTab === 'payouts' || requestedTab === 'holds' ? requestedTab : 'batch';
+  const tab: Tab = requestedTab === 'refunds' || requestedTab === 'wallets' || requestedTab === 'reconciliation' ||
+    requestedTab === 'payouts' || requestedTab === 'holds' ? requestedTab : 'batch';
   const walletEntry = params.get('walletEntry');
   const walletAgency = params.get('walletAgency');
   const walletLedgerSearch = tab === 'wallets' && walletEntry && walletAgency
@@ -478,11 +479,11 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   }
   function selectTab(next: Tab) {
     clearPayoutSelection();
-    if (reviewScope === 'second-approval') {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('section');
-      window.history.replaceState(window.history.state, '', url);
-    }
+    const url = new URL(window.location.href);
+    if (reviewScope === 'second-approval') url.searchParams.delete('section');
+    if (next === 'refunds') url.searchParams.set('tab', 'refunds');
+    else if (url.searchParams.get('tab') === 'refunds') url.searchParams.delete('tab');
+    if (url.search !== window.location.search) window.history.replaceState(window.history.state, '', url);
     setReviewScope(null);
     setTab(next);
   }
@@ -622,17 +623,17 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       <div className="table-wrap"><table><thead><tr><th>Refund reference</th><th>Booking</th><th>Reason</th>
         <th className="right">Refund</th><th>Refund paid by</th><th>Recorded vendor recovery</th><th>Action</th></tr></thead>
         <tbody>{visibleRefunds.map(refund => {
-          const recovery = refund.cancellation.vendorSettlementResolution?.vendorAdjustmentAmount;
           const needsReview = refund.reviewState === 'AWAITING_REVIEW' || refund.reviewState === 'REJECTED';
+          const paymentLabel = refundPaymentLabel(refund);
+          const failedRefundQuery = new URLSearchParams({ refundId: refund.id, tab: 'failed' });
+          if (refund.booking.id) failedRefundQuery.set('bookingId', refund.booking.id);
           return <tr key={refund.id}>
             <td className="mono">{refund.publicCode || refund.id}</td>
             <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode}
-              {refund.historicalSimulation ? <small>Historical simulation</small> : refund.booking.mockPayment ? <small>Test payment</small> : refund.testData && <small>QA booking</small>}</td>
+              {paymentLabel && <small>{paymentLabel}</small>}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
-            <td>{refund.autoReason === 'WEATHER_REFUND_CHOSEN' && recovery != null
-              ? (refund.cancellation.vendorSettlementResolution?.reference?.startsWith('WEATHER_RECOVERY:') ? 'Due ' : 'Reversed ') + money(-Number(recovery),refund.currency)
-              : recovery == null ? 'Unrecorded' : money(-Number(recovery), refund.currency)}</td>
+            <td>{refundVendorRecoveryLabel(refund)}</td>
             <td className="right">{refund.reviewState && <small>{refundReviewLabel(refund.reviewState)}</small>}
               {refund.autoReason ? <><Badge value={refund.status==='PENDING' ? 'PROCESSING' : refund.status}/>
               <button className="btn small" onClick={()=>showDetail(refund.id)}>View details</button></> :
@@ -640,6 +641,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
               refund.status === 'PENDING' ?
               <button className="btn small primary" disabled={busy} onClick={() => openRefundEvidence(refund)}>Record completion</button> :
               <><Badge value={refund.status} />{refund.externalReference && <small>{refund.externalReference}</small>}
+                {refund.status === 'FAILED' && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/refunds?' + failedRefundQuery}>Open failed refund</a>}
                 {canRecordRefundFunder(refund) && <button className="btn small" disabled={busy} onClick={() => openRefundEvidence(refund)}>Record funder</button>}</>}
             </td>
           </tr>;
