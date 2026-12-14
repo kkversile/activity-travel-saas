@@ -70,8 +70,8 @@ function WeekdayPicker({ label, value, onChange, error }: {
 }
 
 function CommissionExample({ boosted, dateLimited = false }: { boosted: boolean; dateLimited?: boolean }) {
-  return <div className="plan-commission-example" role="group" aria-label="₹1,000 demo breakdown" aria-live="polite">
-    <strong>₹1,000 demo ticket · {boosted ? 15 : 10}% commission</strong>
+  return <div className="plan-commission-example" role="group" aria-label="₹1,000 commission breakdown" aria-live="polite">
+    <strong>₹1,000 ticket · {boosted ? 15 : 10}% commission</strong>
     <p className="experience-help">
       {dateLimited ? 'For a booking on an eligible activity date. ' : ''}
       The guest pays ₹1,000 and the agent has a ₹50 base commission.
@@ -495,7 +495,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
         <CommissionExample boosted={offering} dateLimited={offering && boostPeriod === 'DATES'} />}
     </div>}
     {vendorDemo && !demoUsesAgreement && <div className="plan-inset">
-      <Choices label="Voya commission demo" options={['Keep 10%', 'Offer 15%']} value={demoRate} onChange={setDemoRate} />
+      <Choices label="Voya commission" options={['Keep 10%', 'Offer 15%']} value={demoRate} onChange={setDemoRate} />
       <p className="experience-help">Example only. Your vendor agreement still applies to this rate plan.</p>
       <CommissionExample boosted={demoRate === 'Offer 15%'} />
     </div>}

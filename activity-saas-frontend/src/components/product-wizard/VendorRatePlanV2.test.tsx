@@ -73,7 +73,7 @@ it.each([true, false])('switches the demo breakdown between 10% and 15% (net rat
   const agreement = netRate ? { model: 'NET_RATE', commissionPercent: null } as const
     : { model: 'COMMISSIONABLE', commissionPercent: 10 } as const;
   const { request } = await setup({ agreement });
-  const breakdown = screen.getByRole('group', { name: '₹1,000 demo breakdown' });
+  const breakdown = screen.getByRole('group', { name: '₹1,000 commission breakdown' });
   expect(breakdown).toHaveTextContent('Vendor receives₹900');
   expect(breakdown).toHaveTextContent('Voya keeps₹50');
   expect(breakdown).toHaveTextContent('Travel agent earns₹50');
@@ -91,7 +91,7 @@ it.each([true, false])('switches the demo breakdown between 10% and 15% (net rat
 it('omits the commission example from the standard vendor build', async () => {
   vi.stubEnv('VITE_DEMO_VENDOR_EMAIL', undefined);
   await setup();
-  expect(screen.queryByRole('group', { name: '₹1,000 demo breakdown' })).toBeNull();
+  expect(screen.queryByRole('group', { name: '₹1,000 commission breakdown' })).toBeNull();
 });
 
 describe('rate plan venue search', () => {
