@@ -559,9 +559,26 @@ html[data-default-midnight] .admin-shell {
 .admin-booking-status.is-danger { color: var(--voya-error); background: var(--voya-error-soft); }
 .admin-booking-attention { color: var(--voya-warning); }
 .admin-booking-attention.is-urgent { color: var(--voya-error); }
-.admin-coupon-table .admin-coupon-budget { font-variant-numeric: tabular-nums; }
+.admin-promotions .admin-promotion-panel + .admin-promotion-panel { margin-top: 14px; }
+.admin-promotions .admin-promotion-panel .panel-head { padding: 14px 16px 4px; border-bottom: 0; background: var(--voya-surface); }
+.admin-promotions .admin-promotion-panel .panel-body { padding: 0; }
+.admin-promotions .admin-promotion-panel .panel-body > :is(p, .form-grid) { margin: 10px 16px 14px; }
+.admin-promotions .admin-promotion-panel .table-wrap { margin: 0; }
+.admin-promotions .admin-promotion-panel th {
+  padding: 8px 10px;
+  background: var(--voya-surface);
+  font-size: 12.5px;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+.admin-promotions .admin-promotion-panel td { padding: 10px; vertical-align: top; font-size: 14px; }
+.admin-promotions .admin-promotion-panel td small { display: block; }
+.admin-promotions .admin-promotion-panel .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.admin-promotions .admin-promotion-panel .num small { white-space: normal; }
+.admin-promotions .promotion-row-actions { margin-top: 4px; }
+.admin-promotions .coupon-submission-receipt a { display: inline-block; margin-left: 4px; }
 .admin-coupon-table .coupon-limit-status { background: var(--warn-soft); color: var(--warn); }
-.admin-coupon-table td small { display: block; }
 .agent-credit-overdue { color: var(--voya-danger, #b42318); font-weight: 650; }
 .agent-credit-overdue, .queue-review-details dd small, .agent-detail dd small { display: block; }
 .modal-card:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) {
