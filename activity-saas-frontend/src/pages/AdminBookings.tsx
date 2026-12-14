@@ -6,7 +6,7 @@ import AdminBookingVendorContact from './AdminBookingVendorContact';
 import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
 import AdminBookingSummary from './AdminBookingSummary';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { api, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
+import { api, ApiError, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
 import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
@@ -19,6 +19,19 @@ const timelineLabels: Record<string, string> = {
   BOOKING_FAILOVER_SELECTED: 'Reassigned to a backup vendor',
   CONFIRMATION_EXPIRED: 'Booking confirmation expired',
   MOCK_PAYMENT_CAPTURED: 'Test payment captured',
+};
+type CancellationPreview = {
+  eligible: boolean; reasonCodes?: string[]; financialState?: string; bookingVersion?: number;
+  bookingAmount?: string; currency?: string; websitePayment?: boolean;
+  cancellationCharge?: string; refundEntitlement?: string;
+};
+const cancellationBlockers: Record<string, string> = {
+  BOOKING_NOT_CANCELLABLE: 'The booking status does not allow cancellation.',
+  CANCELLATION_ALLOCATION_MISSING: 'The confirmed inventory allocation is missing.',
+  CANCELLATION_ALLOCATION_AMBIGUOUS: 'More than one confirmed inventory allocation was found.',
+  CANCELLATION_HOLD_MISSING: 'The active inventory hold is missing.',
+  CANCELLATION_HOLD_AMBIGUOUS: 'More than one active inventory hold was found.',
+  LEGACY_CANCELLATION_COMPATIBILITY_ONLY: 'This older booking cannot be cancelled from the register.',
 };
 
 function channelLabel(row: AdminBooking) {
@@ -96,7 +109,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   const selected = detail?.id === bookingId ? detail : null;
   const bookingDialog = useRef<HTMLDialogElement>(null);
   const bookingOpen = selected !== null;
-  const [cancelPreview, setCancelPreview] = useState<any | null>(null);
+  const [cancelPreview, setCancelPreview] = useState<CancellationPreview | null>(null);
   const [cancelCategory, setCancelCategory] = useState('OTHER');
   const [cancelReason, setCancelReason] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
@@ -257,9 +270,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     setCancelError('');
     setCancelNotice('');
     try {
-      const result = await api.request<any>(`/admin/bookings/${selected.id}/cancellation/preview`, { method: 'POST' });
+      const result = await api.request<CancellationPreview>(`/admin/bookings/${selected.id}/cancellation/preview`, { method: 'POST' });
       setCancelPreview(result);
-      if (!result.eligible) setCancelError(`Cancellation unavailable: ${(result.reasonCodes || []).join(', ') || 'booking is not cancellable'}.`);
     } catch (e) {
       setCancelError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -275,16 +287,22 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     try {
       await api.request(`/admin/bookings/${selected.id}/cancellation`, {
         method: 'POST',
-        body: JSON.stringify({ reasonCategory: cancelCategory, reason: cancelReason.trim() }),
+        body: JSON.stringify({ reasonCategory: cancelCategory, reason: cancelReason.trim(), expectedBookingVersion: cancelPreview.bookingVersion }),
       });
       refreshAdminNavigationCounts();
       const updated = await api.request<AdminBooking>(`/admin/bookings/${selected.id}`);
       setSelected(current => current?.id === updated.id ? updated : current);
       setCancelPreview(null);
       setCancelReason('');
-      setCancelNotice('Booking cancelled. Finance must resolve the customer charge and refund before recording refund completion.');
+      const outcome = updated.cancellation?.financialState;
+      const message = outcome === 'CANCELLED_PENDING_FINANCIAL' ? 'Finance will determine the cancellation charge and refund.'
+        : outcome === 'REFUNDED' ? 'The refund is recorded.'
+        : outcome === 'REFUND_PENDING' ? 'The refund was requested.'
+        : outcome === 'CANCELLED_NO_REFUND' ? 'No refund is due.' : '';
+      setCancelNotice(['Booking cancelled.', message].filter(Boolean).join(' '));
       await load();
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'BOOKING_CHANGED') setCancelPreview(null);
       setCancelError(e instanceof Error ? e.message : String(e));
     } finally {
       setCancelBusy(false);
@@ -476,6 +494,66 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       && (['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
         || ['MMT', 'MAKEMYTRIP', 'API'].includes(String(selected.channel || '').toUpperCase()))
       && <AdminPartnerVoucher key={selected.id} bookingId={selected.id} />}
-    {cancelError && <ErrorBox error={cancelError} />}{selected.cancellation && <section><h4>Cancellation</h4><p>{selected.cancellation.initiator} · {selected.cancellation.reasonCategory.replaceAll('_', ' ')}</p><p>{selected.cancellation.reason}</p>{selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p> : <p>Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)} · Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)}</p>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p>{selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}<p className="muted">Booking amount and original margin are retained for reference. Cancellation settlement is handled separately in Finance.</p>{selected.economicsSnapshot?.voyaRevenue != null && <p>Original booking margin: {money(Number(selected.economicsSnapshot.voyaRevenue), selected.currency)}</p>}</section>}{canOperate && !selected.cancellation && selected.recordType === 'CANONICAL' && ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'].includes(selected.status) && <section aria-label="Administrator cancellation"><h4>Cancel booking</h4><p className="muted">Admin cancellation releases the booking and voids its voucher. Finance reviews the refund separately; this step does not choose or issue a refund.</p>{cancelPreview ? <><p role="status">{cancelPreview.eligible ? `Eligible · ${cancelPreview.financialState?.replaceAll('_', ' ') || 'financial review required'}` : `Not eligible · ${(cancelPreview.reasonCodes || []).join(', ')}`}</p>{cancelPreview.eligible && <><label className="field"><span>Reason category</span><select value={cancelCategory} onChange={(e) => setCancelCategory(e.target.value)}><option value="CUSTOMER_REQUEST">Customer request</option><option value="VENDOR_OPERATIONAL">Vendor operational</option><option value="WEATHER">Weather</option><option value="SAFETY">Safety</option><option value="FORCE_MAJEURE">Force majeure</option><option value="DUPLICATE">Duplicate booking</option><option value="OTHER">Other</option></select></label><label className="field"><span>Reason</span><textarea required value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} /></label><button className="btn danger" disabled={cancelBusy || manualBusy || !cancelReason.trim()} onClick={() => void cancelAsAdmin()}>{cancelBusy ? 'Cancelling…' : 'Confirm admin cancellation'}</button></>}</> : <button className="btn" disabled={cancelBusy || manualBusy} onClick={() => void previewCancellation()}>{cancelBusy ? 'Checking…' : 'Preview cancellation'}</button>}</section>}</dialog>}
+      {cancelError && <ErrorBox error={cancelError} />}
+      {selected.cancellation && <section>
+        <h4>Cancellation</h4>
+        <p>{selected.cancellation.initiator} · {selected.cancellation.reasonCategory.replaceAll('_', ' ')}</p>
+        <p>{selected.cancellation.reason}</p>
+        {selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL'
+          ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p>
+          : <p>Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)} · Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)}</p>}
+        <p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}
+          {selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}
+        </p>
+        {selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}
+        <p className="muted">Booking amount and original margin are retained for reference. Cancellation settlement is handled separately in Finance.</p>
+        {selected.economicsSnapshot?.voyaRevenue != null && <p>Original booking margin: {money(Number(selected.economicsSnapshot.voyaRevenue), selected.currency)}</p>}
+      </section>}
+      {canOperate && !selected.cancellation && selected.recordType === 'CANONICAL' &&
+        ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'].includes(selected.status) &&
+        <section aria-label="Administrator cancellation">
+          <h4>Cancel booking</h4>
+          {!cancelPreview && <p className="muted">Review the refund outcome before releasing the booking and voiding its voucher.</p>}
+          {cancelPreview?.eligible ? <>
+            <h5>Refund preview</h5>
+            <dl className="booking-facts booking-money">
+              <dt>Booking amount</dt><dd>{money(cancelPreview.bookingAmount ?? selected.amount ?? 0, cancelPreview.currency ?? selected.currency)}</dd>
+              {cancelPreview.websitePayment && <>
+                <dt>Cancellation charge</dt><dd>{money(cancelPreview.cancellationCharge ?? 0, cancelPreview.currency)}</dd>
+                <dt>Refund entitlement</dt><dd>{money(cancelPreview.refundEntitlement ?? 0, cancelPreview.currency)}</dd>
+              </>}
+            </dl>
+            <p role="status">{cancelPreview.websitePayment
+              ? cancelPreview.financialState === 'CANCELLED_NO_REFUND'
+                ? 'No refund is due for this website booking.'
+                : 'Confirming will request this refund to the original payment method.'
+              : 'Finance will determine the cancellation charge and refund after confirmation.'}</p>
+            <label className="field"><span>Reason category</span>
+              <select value={cancelCategory} onChange={e => setCancelCategory(e.target.value)}>
+                <option value="CUSTOMER_REQUEST">Customer request</option>
+                <option value="VENDOR_OPERATIONAL">Vendor operational</option>
+                <option value="WEATHER">Weather</option>
+                <option value="SAFETY">Safety</option>
+                <option value="FORCE_MAJEURE">Force majeure</option>
+                <option value="DUPLICATE">Duplicate booking</option>
+                <option value="OTHER">Other</option>
+              </select>
+            </label>
+            <label className="field"><span>Reason</span>
+              <textarea required value={cancelReason} onChange={e => setCancelReason(e.target.value)} />
+            </label>
+            <button className="btn danger" disabled={cancelBusy || manualBusy || !cancelReason.trim()} onClick={() => void cancelAsAdmin()}>
+              {cancelBusy ? 'Cancelling…' : 'Confirm admin cancellation'}
+            </button>
+          </> : <>
+            {cancelPreview && <p role="status">
+              {(cancelPreview.reasonCodes ?? []).map(code => cancellationBlockers[code]).filter(Boolean).join(' ') || 'This booking is no longer available to cancel.'}
+            </p>}
+            <button className="btn" disabled={cancelBusy || manualBusy} onClick={() => void previewCancellation()}>
+              {cancelBusy ? 'Checking…' : cancelPreview ? 'Refresh preview' : 'Preview cancellation'}
+            </button>
+          </>}
+        </section>}
+    </dialog>}
   </>;
 }

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import AdminBookings, { adminBookingsCsv } from './AdminBookings';
 
 const registerUrl = window.location.href;
@@ -301,7 +301,7 @@ describe('Admin bookings search and channels', () => {
     let current: any = { ...booking, status: 'CONFIRMED' };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path.startsWith('/admin/bookings?')) return { items: [current], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
-      if (path.endsWith('/cancellation/preview')) return { eligible: true, financialState: 'CANCELLED_PENDING_FINANCIAL' } as never;
+      if (path.endsWith('/cancellation/preview')) return { eligible: true, financialState: 'CANCELLED_PENDING_FINANCIAL', bookingVersion: 3, bookingAmount: '1000', currency: 'INR' } as never;
       if (path.endsWith('/cancellation')) { current = cancelled; return {} as never; }
       return current as never;
     });
@@ -309,11 +309,42 @@ describe('Admin bookings search and channels', () => {
     fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByRole('button', { name: 'Preview cancellation' }));
-    expect(await dialog.findByText(/Eligible · CANCELLED PENDING FINANCIAL/)).toBeInTheDocument();
+    expect(await dialog.findByText('Finance will determine the cancellation charge and refund after confirmation.')).toBeInTheDocument();
     fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Local flow verification' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm admin cancellation' }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/cancellation', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reasonCategory: 'OTHER', reason: 'Local flow verification' }) })));
-    expect(await dialog.findByText(/Finance must resolve the customer charge and refund/)).toBeInTheDocument();
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/cancellation', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reasonCategory: 'OTHER', reason: 'Local flow verification', expectedBookingVersion: 3 }) })));
+    expect(await dialog.findByText('Booking cancelled. Finance will determine the cancellation charge and refund.')).toBeInTheDocument();
     expect(dialog.getByText(/Financial status: CANCELLED PENDING FINANCIAL/)).toBeInTheDocument();
+  });
+
+  it('shows the website refund before confirmation and requires a fresh preview after a booking change', async () => {
+    const current = { ...booking, status: 'CONFIRMED', channel: 'VENDOR_WEBSITE' };
+    let previews = 0;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path.startsWith('/admin/bookings?')) return { items: [current], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
+      if (path.endsWith('/cancellation/preview')) return (++previews === 1
+        ? { eligible: true, websitePayment: true, financialState: 'REFUND_PENDING', bookingAmount: '1000', currency: 'INR',
+          cancellationCharge: '0', refundEntitlement: '1000', bookingVersion: 4 }
+        : { eligible: false, reasonCodes: ['CANCELLATION_ALLOCATION_MISSING'] }) as never;
+      if (path.endsWith('/cancellation')) throw new ApiError(409, 'The booking changed. Review the cancellation again.', 'BOOKING_CHANGED');
+      return current as never;
+    });
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog'));
+    const section = within(drawer.getByRole('region', { name: 'Administrator cancellation' }));
+    fireEvent.click(section.getByRole('button', { name: 'Preview cancellation' }));
+    expect(await section.findByRole('heading', { name: 'Refund preview' })).toBeVisible();
+    expect(section.getByText('Refund entitlement').nextElementSibling).toHaveTextContent('₹1,000.00');
+    expect(section.getByText('Cancellation charge').nextElementSibling).toHaveTextContent('₹0.00');
+    fireEvent.change(section.getByLabelText('Reason'), { target: { value: 'Activity cancelled' } });
+    fireEvent.click(section.getByRole('button', { name: 'Confirm admin cancellation' }));
+    expect(await drawer.findByText('The booking changed. Review the cancellation again.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/cancellation', expect.objectContaining({
+      body: JSON.stringify({ reasonCategory: 'OTHER', reason: 'Activity cancelled', expectedBookingVersion: 4 }),
+    }));
+    expect(section.queryByRole('button', { name: 'Confirm admin cancellation' })).not.toBeInTheDocument();
+    fireEvent.click(section.getByRole('button', { name: 'Preview cancellation' }));
+    expect(await section.findByText('The confirmed inventory allocation is missing.')).toBeVisible();
   });
 });
