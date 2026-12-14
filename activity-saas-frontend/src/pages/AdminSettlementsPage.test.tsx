@@ -549,3 +549,22 @@ describe('Finance overview', () => {
     expect(screen.queryByRole('button', { name: 'Bank verification' })).not.toBeInTheDocument();
   });
 });
+
+it('keeps automated refunds read-only and filters them separately from manual review', async () => {
+  vi.spyOn(api,'request').mockImplementation(async(path:string) => {
+    if(path==='/admin/finance/configuration') return {paymentCollectionMode:'UNCONFIGURED',baseCurrency:'INR'} as never;
+    if(path!=='/admin/refunds') return [] as never;
+    const row={amount:'935',currency:'INR',booking:{bookingCode:'AG-1',mockPayment:true},cancellation:{reason:'Expired'},status:'PENDING'};
+    return [{...row,id:'RF-1',autoReason:'CONFIRMATION_EXPIRED',reviewState:'AUTOMATIC'},
+      {...row,id:'RF-2',reviewState:'AWAITING_REVIEW'}] as never;
+  });
+  render(<AdminSettlements />);
+  fireEvent.click(await screen.findByRole('button',{name:/^Refunds 2/}));
+  fireEvent.click(screen.getByRole('button',{name:'Automatic'}));
+  expect(screen.queryByText('Review refund')).toBeNull();
+  expect(screen.queryByText('Record completion')).toBeNull();
+  fireEvent.click(screen.getByText('View details'));
+  expect(screen.getByText(/Full refund to original payment/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Manual review'}));
+  expect(screen.getByText('Review refund')).toBeTruthy();
+});

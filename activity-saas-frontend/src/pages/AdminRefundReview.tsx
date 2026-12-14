@@ -26,7 +26,7 @@ type Review = {
 };
 
 export const refundReviewLabel = (state: RefundReviewState | null | undefined) =>
-  state === 'AWAITING_REVIEW' ? 'Awaiting Finance approval' : state === 'APPROVED' ? 'Approved' :
+  state === 'AUTOMATIC' ? 'Automatic' : state === 'AWAITING_REVIEW' ? 'Awaiting Finance approval' : state === 'APPROVED' ? 'Approved' :
     state === 'REJECTED' ? 'Review rejected' : state === 'CHANNEL_MANAGED' ? 'Vendor website' : '';
 
 function EvidenceDate({ value }: { value: string }) {

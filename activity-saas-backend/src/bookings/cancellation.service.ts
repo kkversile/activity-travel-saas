@@ -1,7 +1,10 @@
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { postGatewayResult, gatewayId } from './payment-flow';
+import { Cron } from '@nestjs/schedule';
+import { Logger } from '@nestjs/common';
+import { automaticReason, validAutomaticRefund, afterFailure } from './automatic-refund';
+import { postGatewayResult, gatewayId, simulationAvailable } from './payment-flow';
 import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundFunder, RefundReviewDecision, RefundStatus, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -204,7 +207,7 @@ export class CancellationService {
   }
 
   // Rejection and expiry already released the inventory hold. Only create financial evidence here.
-  async terminalRefund(tx:Prisma.TransactionClient,booking:any,actor:AuthUser|null|undefined,reason:string,now:Date) {
+  async terminalRefund(tx:Prisma.TransactionClient,booking:any,actor:AuthUser|null|undefined,reason:string,now:Date,allowAutomatic=true) {
     const payment=await tx.paymentOrder.findUnique({where:{bookingId:booking.id}});
     if(payment?.provider!==gatewayId || payment.state!=='CAPTURED' || !payment.amount.eq(booking.amount))
       throw new ConflictException('Captured payment missing');
@@ -216,7 +219,18 @@ export class CancellationService {
       bookingAmount:booking.amount,currency:booking.currency,cancellationCharge:0,refundEntitlement:booking.amount,
       financialState:CancellationFinancialState.REFUND_PENDING,calculationSnapshot:{...provenance,terminal:booking.status}
     }});
-    await this.createRefund(tx,cancellation,booking.amount,booking.currency,actor?.sub,now);
+    const refund = await this.createRefund(tx,cancellation,booking.amount,booking.currency,actor?.sub,now);
+    if (!allowAutomatic) return;
+    const config = await tx.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
+    const autoReason = automaticReason(booking,config);
+    if (!autoReason || !config || !simulationAvailable()) return;
+    const autoRetryLimit = config.autoRetry ? config.retryLimit : 0;
+    await tx.refund.update({where:{id:refund.id},data:{
+      autoReason, autoRetryLimit, autoNotify:config.notifyFinance, nextAttemptAt:now,
+    }});
+    const metadata = {refundId:refund.id, autoReason, autoRetryLimit};
+    await this.audit.write(tx,{action:'AUTO_REFUND_QUEUED',tenantId:booking.vendorTenantId,entityType:'Refund',entityId:refund.id,metadata});
+    await tx.bookingEvent.create({data:{bookingId:booking.id,eventType:'AUTO_REFUND_QUEUED',metadata}});
   }
 
   async refunds(bookingId?: string) {
@@ -272,6 +286,7 @@ export class CancellationService {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Refund" WHERE id = ${id} FOR UPDATE`;
       if (!locked.length) throw new NotFoundException('Refund not found');
       const refund = await tx.refund.findUniqueOrThrow({ where: { id }, include: { booking: true, cancellation: true } });
+      if (refund.autoReason) throw new ConflictException('Automatic refunds cannot be approved or rejected manually.');
       if (refund.booking.channel === 'VENDOR_WEBSITE') throw new ConflictException('The vendor website handles this refund.');
       const requesterId = refund.createdById ?? refund.cancellation.initiatedByUserId;
       if (requesterId === user.sub) throw new ForbiddenException('A different Finance reviewer must decide this refund.');
@@ -372,12 +387,64 @@ export class CancellationService {
     return this.refundTransition(null, id, failed ? 'FAIL' : 'CONFIRM', reference, 'Vendor Razorpay refund', failed ? undefined : RefundFunder.VENDOR);
   }
 
-  private async refundTransition(user: AuthUser | null, id: string, action: 'CONFIRM' | 'FAIL' | 'RETRY', value: string, note?: string, funder?: RefundFunder) {
+  // The refund row doubles as a durable job. This pass never scans old manual refunds.
+  @Cron('*/5 * * * * *')
+  async runAutomaticRefunds() {
+    if (!simulationAvailable() || process.env.DISABLE_SCHEDULED_WORKERS === 'true' || process.env.NODE_ENV === 'test') return;
+    const due = await this.prisma.refund.findMany({
+      where: { autoReason: { not: null }, status: 'PENDING', nextAttemptAt: { lte: new Date() } },
+      select: { id: true, version: true }, orderBy: { nextAttemptAt: 'asc' }, take: 25,
+    });
+    for (const item of due) {
+      try {
+        await this.refundTransition(null, item.id, 'CONFIRM', 'MOCK_AUTO', 'Automatic full refund', undefined, item.version);
+      } catch (error) {
+        // The gateway receipt and payment update roll back together in the demo provider.
+        Logger.warn('Automatic refund deferred ' + item.id + ' (' + (error instanceof Error ? error.name : 'error') + ')', 'Refunds');
+        await this.deferAutomaticRefund(item.id, item.version);
+      }
+    }
+  }
+
+  private async deferAutomaticRefund(id: string, version: number) {
+    await this.prisma.$transaction(async tx => {
+      const refund = await tx.refund.findUniqueOrThrow({where:{id},include:{booking:true}});
+      if (!refund.autoReason || refund.version !== version || refund.status !== 'PENDING') return;
+      const now = new Date();
+      const next = afterFailure(refund.autoAttempts, refund.autoRetryLimit, now);
+      const exhausted = !next.nextAttemptAt;
+      const reason = exhausted ? 'Automatic refund failed. Finance must check the original payment before retrying.' : 'Automatic refund retry scheduled.';
+      const claimed = await tx.refund.updateMany({where:{id,version,status:'PENDING'},data:{
+        ...next, version:{increment:1}, failureReason: reason,
+        ...(exhausted ? {status:'FAILED' as const,failedAt:now} : {}),
+      }});
+      if (!claimed.count) return;
+      const action = exhausted ? 'REFUND_FAILED' : 'AUTO_REFUND_RETRY_SCHEDULED';
+      const tenantId = refund.booking.vendorTenantId;
+      const metadata = {attempt:next.autoAttempts, nextAttemptAt:next.nextAttemptAt?.toISOString() ?? null};
+      await this.audit.write(tx,{tenantId,action,entityType:'Refund',entityId:id,reason,metadata});
+      await tx.bookingEvent.create({data:{bookingId:refund.bookingId,eventType:action,reason,metadata:{...metadata,refundId:id}}});
+      if (!exhausted) return;
+      await tx.bookingCancellation.update({where:{id:refund.cancellationId},data:{financialState:'REFUND_FAILED'}});
+      await this.addFinancialEvent(tx,{eventKey:'refund:'+id+':failed:'+(version+1),bookingId:refund.bookingId,
+        cancellationId:refund.cancellationId,refundId:id,type:FinancialEventType.REFUND_FAILED,status:FinancialEventStatus.FAILED,
+        currency:refund.currency,amount:refund.amount,components:{refundId:id,...metadata},reason,occurredAt:now});
+      await this.outbox.enqueue(tx,{tenantId,eventType:'REFUND_FAILED',aggregateType:'Refund',aggregateId:id,
+        payload:{bookingId:refund.bookingId,cancellationId:refund.cancellationId,amount:refund.amount.toString(),reason}});
+    });
+  }
+
+  private async refundTransition(user: AuthUser | null, id: string, action: 'CONFIRM' | 'FAIL' | 'RETRY', value: string, note?: string, funder?: RefundFunder, jobVersion?: number) {
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Refund" WHERE "id" = $1 FOR UPDATE`, id);
       if (!locked[0]) throw new NotFoundException('Refund not found');
       const refund = await tx.refund.findUniqueOrThrow({ where: { id }, include: { cancellation: true, booking: true } });
-      if (!user && (refund.booking.channel !== 'VENDOR_WEBSITE' || !refund.websiteAttemptedAt))
+      const automatic = jobVersion !== undefined;
+      if (automatic && (!refund.autoReason || refund.version !== jobVersion || refund.status !== 'PENDING' ||
+          !refund.nextAttemptAt || refund.nextAttemptAt > new Date())) return refund;
+      if (refund.autoReason && !automatic && !(user && action === 'RETRY' && refund.status === 'FAILED'))
+        throw new ConflictException('Automatic refunds are processed by the gateway worker.');
+      if (!automatic && !user && (refund.booking.channel !== 'VENDOR_WEBSITE' || !refund.websiteAttemptedAt))
         throw new NotFoundException('Website refund not found');
       if (user && refund.booking.channel === 'VENDOR_WEBSITE' && refund.status === RefundStatus.PENDING && refund.websiteAttemptedAt)
         throw new ConflictException('Razorpay refund reconciliation is in progress.');
@@ -402,7 +469,7 @@ export class CancellationService {
         throw new ConflictException('Finance must approve this refund before payment evidence can be recorded.');
       const now = new Date();
       if (action === 'RETRY') {
-        const updated = await tx.refund.update({ where: { id }, data: { status: RefundStatus.PENDING, failureReason: null, failedAt: null, version: { increment: 1 } } });
+        const updated = await tx.refund.update({ where: { id }, data: { status: RefundStatus.PENDING, failureReason: null, failedAt: null, ...(refund.autoReason ? {nextAttemptAt:now,autoAttempts:0} : {}), version: { increment: 1 } } });
         const restored = await tx.bookingCancellation.updateMany({ where: { id: refund.cancellationId, financialState: CancellationFinancialState.REFUND_FAILED }, data: { financialState: CancellationFinancialState.REFUND_PENDING } });
         if (restored.count !== 1) throw new ConflictException('REFUND_RETRY_STATE_MISMATCH');
         await this.audit.write(tx, { actor: user ?? undefined, tenantId: refund.booking.vendorTenantId, action: 'REFUND_RETRIED', entityType: 'Refund', entityId: id, reason: note });
@@ -410,14 +477,18 @@ export class CancellationService {
         return updated;
       }
       const confirmed = action === 'CONFIRM';
+      if (automatic && (!refund.booking.mockPayment || !refund.cancellation.cancellationCharge?.eq(0)
+          || !refund.cancellation.refundEntitlement?.eq(refund.amount) || refund.cancellation.financialState !== 'REFUND_PENDING'
+          || refund.reviewDecision || refund.externalReference)) throw new ConflictException('Refund eligibility changed');
       if(refund.booking.mockPayment) {
-        if(!user || (confirmed && value!=='MOCK_AUTO')) throw new ConflictException('Use the mock gateway to process this refund');
+        if((!user && !automatic) || (confirmed && value!=='MOCK_AUTO')) throw new ConflictException('Use the mock gateway to process this refund');
         const order=await tx.paymentOrder.findUnique({where:{bookingId:refund.bookingId}});
         if(!order?.method || order.amount.lt(refund.amount) || refund.currency!=='INR') throw new ConflictException('Refund exceeds captured payment');
-        const result=await postGatewayResult(tx,order,confirmed?'REFUND':'FAIL_REFUND',user.sub,order.method);
+        if (automatic && !validAutomaticRefund(refund, refund.booking, order)) throw new ConflictException('Payment linkage changed');
+        const result=await postGatewayResult(tx,order,confirmed?'REFUND':'FAIL_REFUND',user?.sub ?? 'SYSTEM_AUTO_REFUND',order.method);
         if(confirmed){value=result.reference;funder=RefundFunder.VOYA}
       }
-      const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user?.sub, funder, version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });
+      const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user?.sub, funder, ...(automatic ? {nextAttemptAt:null, failureReason:null, autoAttempts:{increment:1}} : {}), version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });
       await tx.bookingCancellation.update({ where: { id: refund.cancellationId }, data: { financialState: confirmed ? CancellationFinancialState.REFUNDED : CancellationFinancialState.REFUND_FAILED } });
       const eventType = confirmed ? FinancialEventType.REFUND_CONFIRMED : FinancialEventType.REFUND_FAILED;
       await this.addFinancialEvent(tx, { eventKey: `refund:${id}:${confirmed ? 'confirmed' : 'failed'}:${refund.version + 1}`, bookingId: refund.bookingId, cancellationId: refund.cancellationId, refundId: id, type: eventType, status: confirmed ? FinancialEventStatus.POSTED : FinancialEventStatus.FAILED, currency: refund.currency, amount: refund.amount, components: { refundId: id, status: confirmed ? 'CONFIRMED' : 'FAILED', ...(funder ? { funder } : {}) }, reason: confirmed ? note : value, reference: confirmed ? value : undefined, actorUserId: user?.sub, occurredAt: now });

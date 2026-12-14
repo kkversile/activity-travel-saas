@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { IsBoolean, IsIn, IsInt, Max, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -26,6 +26,11 @@ import { gatewayId, PaidBookingDto, simulationAvailable } from './payment-flow';
 import { publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
 
 class Settings {
+  @IsOptional() @IsBoolean() autoReject?: boolean;
+  @IsOptional() @IsBoolean() autoExpiry?: boolean;
+  @IsOptional() @IsBoolean() autoRetry?: boolean;
+  @IsOptional() @IsInt() @Min(1) @Max(5) retryLimit?: number;
+  @IsOptional() @IsBoolean() notifyFinance?: boolean;
   @IsBoolean() enabled!: boolean;
   @IsIn(['CONFIRMED', 'REDEEMED', 'COMPLETED']) trigger!: string;
   @IsInt() @Min(0) @Max(6) weekday!: number;
@@ -49,8 +54,8 @@ export class PaymentGatewayController {
     return (
       (await this.db.paymentGatewayConfig.findUnique({
         where: { id: gatewayId },
-        select: { enabled: true, trigger: true, weekday: true, cycle: true },
-      })) ?? { enabled: false, trigger: 'COMPLETED', weekday: 2, cycle: 'WEEKLY' }
+        select: { enabled: true, trigger: true, weekday: true, cycle: true, autoReject:true, autoExpiry:true, autoRetry:true, retryLimit:true, notifyFinance:true },
+      })) ?? { enabled: false, trigger: 'COMPLETED', weekday: 2, cycle: 'WEEKLY', autoReject:true, autoExpiry:true, autoRetry:true, retryLimit:3, notifyFinance:true }
     );
   }
 

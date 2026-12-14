@@ -1261,9 +1261,9 @@ export class AdminService {
         },
       }),
       normalized && normalized !== 'REFUND' ? [] : this.prisma.refund.findMany({
-        where: { status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
+        where: { AND: [{ OR:[{autoReason:null},{status:RefundStatus.FAILED}] }], status: { in: [RefundStatus.PENDING, RefundStatus.FAILED] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
         select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true, failedAt: true, updatedAt: true,
-          reviewDecision: true, reviewedAt: true, createdById: true, cancellation: { select: { initiatedByUserId: true } },
+          autoReason:true, reviewDecision: true, reviewedAt: true, createdById: true, cancellation: { select: { initiatedByUserId: true } },
           booking: { select: { bookingCode: true, channel: true } } },
         orderBy: { requestedAt: 'asc' }, take: limit ?? undefined,
       }),

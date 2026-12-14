@@ -3405,6 +3405,12 @@ model BookingCancellation {
 }
 
 model Refund {
+  autoReason        String?
+  autoAttempts      Int @default(0)
+  autoRetryLimit    Int @default(0)
+  autoNotify        Boolean @default(true)
+  nextAttemptAt     DateTime?
+  @@index([status, nextAttemptAt])
   id                String              @id @default(uuid())
   bookingId         String
   booking           Booking             @relation(fields: [bookingId], references: [id], onDelete: Restrict)
@@ -4488,6 +4494,11 @@ model AdminReportSchedule {
 
 // Standalone Phase 11 records stay unlinked. New orders attach to a booking at capture.
 model PaymentGatewayConfig {
+  autoReject        Boolean @default(true)
+  autoExpiry        Boolean @default(true)
+  autoRetry         Boolean @default(true)
+  retryLimit        Int @default(3)
+  notifyFinance     Boolean @default(true)
   id          String @id
   enabled     Boolean @default(false)
   trigger     String @default("COMPLETED")

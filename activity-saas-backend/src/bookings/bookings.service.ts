@@ -411,10 +411,10 @@ export class BookingsService {
     return this.prisma.$transaction(tx=>postGatewayResult(tx,order!,dto.outcome,user.sub,dto.method));
   }
 
-  private async refundTerminal(tx:Prisma.TransactionClient,booking:any,actor:AuthUser|null|undefined,reason:string,now:Date) {
+  private async refundTerminal(tx:Prisma.TransactionClient,booking:any,actor:AuthUser|null|undefined,reason:string,now:Date, allowAutomatic = true) {
     if(!booking.mockPayment) return;
     if(!this.paidCancellations) throw new ConflictException('Refund service unavailable');
-    await this.paidCancellations.terminalRefund(tx,booking,actor,reason,now);
+    await this.paidCancellations.terminalRefund(tx,booking,actor,reason,now,allowAutomatic);
   }
 
   async create(user: AuthUser, dto: BookingCreateDto, idempotencyKey: string, orderId?:string) {
@@ -684,7 +684,14 @@ export class BookingsService {
     const lines = [['Booking', 'Product', 'Service date', 'Agent', 'Status', 'Pax', 'Amount', 'Currency'], ...rows.map((row: any) => [row.bookingCode, row.snapshot?.productSnapshot?.productName || '', row.serviceDate, row.agent?.name || '', row.status, row.travellers?.reduce((sum: number, item: any) => sum + Number(item.quantity || 1), 0) || '', row.amount ?? '', row.currency || 'INR'])];
     return `${lines.map((line) => line.map((value) => csvCell(value, false)).join(',')).join('\r\n')}\r\n`;
   }
-  async vendorDetail(user: AuthUser, id: string, outletId?: string) { const vendorTenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, true); const row = await this.prisma.booking.findFirst({ where: { id, vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: bookingInclude }); if (!row) throw new NotFoundException('Booking not found'); return this.projection.forVendor(row); }
+  async vendorDetail(user: AuthUser, id: string, outletId?: string) { const vendorTenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, true); const row = await this.prisma.booking.findFirst({ where: { id, vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: bookingInclude }); if (!row) throw new NotFoundException('Booking not found');
+    const detail = this.projection.forVendor(row);
+    if (row.mockPayment && row.bookingMode === 'VENDOR_CONFIRMATION' && row.status === 'PENDING_VENDOR_CONFIRMATION') {
+      const config = await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
+      return {...detail,autoReject:!!(config?.enabled && config.autoReject && simulationAvailable()),paidAmount:Number(row.amount)};
+    }
+    return detail;
+  }
 
   private async lockBookingContext(tx: Prisma.TransactionClient, productId: string, variantId: string, ratePlanId: string, sessionId: string | null, scheduleId?: string) { for (const [table, id] of [['Product', productId], ['ProductVariant', variantId], ['RatePlan', ratePlanId], sessionId ? ['ServiceSession', sessionId] : ['ScheduleTemplate', scheduleId]]) { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."${table}" WHERE "id" = $1 FOR UPDATE`, id); if (!rows[0]) throw new ConflictException('BOOKING_CONTEXT_CHANGED'); } }
   private async lockBooking(tx: Prisma.TransactionClient, id: string) { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT * FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, id); if (!rows[0]) throw new NotFoundException('Booking not found'); return tx.booking.findUniqueOrThrow({ where: { id }, include: bookingInclude }); }
@@ -739,7 +746,7 @@ export class BookingsService {
       if (!hold && !booking.openValidFrom) throw new ConflictException('BOOKING_HOLD_MISSING');
       if (hold) await this.inventory.releaseHoldInTransaction(tx, hold.id, dto.reason.trim(), user);
       const updated = await tx.booking.update({ where: { id: booking.id }, data: { status: BookingStatus.VENDOR_REJECTED, rejectedAt: now, version: { increment: 1 } } });
-      await this.refundTerminal(tx,updated,user,dto.reason.trim(),now);
+      await this.refundTerminal(tx,updated,user,dto.reason.trim(),now,failureType === 'VENDOR_REJECTED');
       await this.fulfilment?.voidForTerminalOutcomeInTransaction(tx, id, user, dto.reason.trim(), 'VENDOR_REJECTED');
       await this.addEvent(tx, updated, failureType, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.VENDOR_REJECTED, user, dto.reason.trim(), { failureType });
       await this.audit.write(tx, { actor: user, tenantId: vendorTenantId, action: failureType === 'VENDOR_API_FAILURE' ? 'BOOKING_VENDOR_API_FAILURE' : 'BOOKING_VENDOR_REJECTED', entityType: 'Booking', entityId: id, reason: dto.reason });

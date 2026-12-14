@@ -9,9 +9,13 @@ const refundFunders = {
   OTHER: 'Other',
 };
 type RefundFunder = keyof typeof refundFunders;
-export type RefundReviewState = 'AWAITING_REVIEW' | 'APPROVED' | 'REJECTED' | 'CHANNEL_MANAGED';
+export type RefundReviewState = 'AWAITING_REVIEW' | 'APPROVED' | 'REJECTED' | 'CHANNEL_MANAGED' | 'AUTOMATIC';
 
 export type RefundCompletionRow = {
+  autoReason?: string | null;
+  autoAttempts?: number;
+  autoRetryLimit?: number;
+  nextAttemptAt?: string | null;
   id: string;
   status: string;
   amount: string | number;

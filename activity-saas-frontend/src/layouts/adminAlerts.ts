@@ -16,7 +16,7 @@ export type OperationalAlert = {
   count: number;
   singular: string;
   plural: string;
-  page: 'bookings' | 'distribution' | 'vendors';
+  page: 'bookings' | 'distribution' | 'vendors' | 'refunds';
   vendorId?: string;
   bookingId?: string;
   section?: 'confirmation-due' | 'sync-errors';
