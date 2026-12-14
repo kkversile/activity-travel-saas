@@ -20,6 +20,7 @@ import { allocatePublicCode, ensurePublicIdentifier, PublicEntity, publicIdentif
 import { WeatherReschedulingService } from './weather-rescheduling.service';
 import { refundReviewState } from './refund-review';
 import { readRefundBookingEvidence } from './refund-booking-evidence';
+import { isTestBooking, testBookingSelect } from '../common/booking-reporting';
 
 const bookingInclude: any = { operationalSnapshot: true, economicsSnapshot: true, travellers: { orderBy: { sequence: 'asc' } }, events: { orderBy: { createdAt: 'asc' } }, inventoryHolds: true, inventoryAllocations: true, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } }, cancellation: { include: { refund: true, financialEvents: true } } };
 
@@ -235,12 +236,19 @@ export class CancellationService {
 
   async refunds(bookingId?: string) {
     const rows = await this.prisma.refund.findMany({ ...(bookingId ? { where: { bookingId } } : {}),
-      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, mockPayment:true } } }, orderBy: { createdAt: 'asc' } });
+      include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, ...testBookingSelect } } }, orderBy: { createdAt: 'asc' } });
     const [bookingCodes, refundCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.booking.id)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map((row) => row.id)),
     ]);
-    return rows.map((row) => ({ ...row, reviewState: refundReviewState(row), ...(refundCodes.get(row.id) ? { publicCode: refundCodes.get(row.id) } : {}), booking: { ...row.booking, publicCode: bookingCodes.get(row.booking.id) ?? null } }));
+    return rows.map(row => {
+      const { product, operationalSnapshot, ...booking } = row.booking;
+      return {
+        ...row, testData: isTestBooking(row.booking), reviewState: refundReviewState(row),
+        ...(refundCodes.get(row.id) ? { publicCode: refundCodes.get(row.id) } : {}),
+        booking: { ...booking, publicCode: bookingCodes.get(booking.id) ?? null },
+      };
+    });
   }
 
   async refundReview(user: AuthUser, id: string) {

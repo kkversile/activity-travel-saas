@@ -80,6 +80,8 @@ describe('Finance payout bank verification mapping', () => {
     const test = { ...real, id: 'test-payout', publicCode: 'PO-1002', amount: '3400', dueDate: '2031-03-18', mockTransfer: true,
       beneficiarySnapshot: { bankName: 'Test gateway', accountNumberMasked: 'TEST' },
       releaseApproval: { ...real.releaseApproval, id: 'test-approval' } };
+    const qa = { ...real, id: 'qa-payout', publicCode: 'PO-1003', amount: '1800', dueDate: '2031-03-18',
+      hasTestPayments: true, releaseApproval: { ...real.releaseApproval, id: 'qa-approval' } };
     const batch = (payout: typeof real, heldAmount: string) => ({
       id: payout.id+'-batch', batchCode: payout.id+'-batch', vendorTenantId: payout.tenantId, outletId: 'outlet-1',
       netPayable: payout.amount, currency: payout.currency, status: 'READY_FOR_PAYOUT', lineCount: 0, payout, heldAmount,
@@ -88,11 +90,14 @@ describe('Finance payout bank verification mapping', () => {
       booking: { bookingCode: 'VY-1001' }, cancellation: { reason: 'Activity cancelled' } };
     vi.spyOn(api, 'request').mockImplementation(async path => ({
       '/admin/settlements': [
-        batch(real, '100'), batch(test, '600'),
+        batch(real, '100'), batch(test, '600'), batch(qa, '300'),
         { ...batch(test, '400'), id: 'blocked-test', payout: null, hasTestPayments: true, status: 'PAYOUT_BLOCKED', createdAt: '2031-03-19' },
       ],
-      '/admin/payouts': [real, test],
-      '/admin/refunds': [refund, { ...refund, id: 'test-refund', publicCode: 'RF-1002', amount: '2400', booking: { bookingCode: 'VY-1002', mockPayment: true } }],
+      '/admin/payouts': [real, test, qa],
+      '/admin/refunds': [refund,
+        { ...refund, id: 'test-refund', publicCode: 'RF-1002', amount: '2400', booking: { bookingCode: 'VY-1002', mockPayment: true } },
+        { ...refund, id: 'qa-refund', publicCode: 'RF-1003', amount: '1600', testData: true, booking: { bookingCode: 'VY-1003' } },
+      ],
       '/admin/finance/vendors': [{ id: 'vendor-1', name: 'River Trails' }],
     }[path] ?? []) as never);
     render(<AdminSettlements financeStaff />);
@@ -106,9 +111,15 @@ describe('Finance payout bank verification mapping', () => {
     fireEvent.change(week, { target: { value: '2031-03-17' } });
     expect(screen.getByRole('button', { name: 'Preview bank file' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Review as second approver (0)' })).toBeDisabled();
-    expect(screen.getAllByText('Test payment batch')).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Refunds 2' }));
+    expect(screen.getAllByText('Test data batch')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: 'Review payout PO-1003' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Review payout PO-1003' }));
+    expect(drawer.getByText('QA booking · Bank handoff blocked.')).toBeVisible();
+    expect(drawer.getByRole('button', { name: 'Approve bank handoff' })).toBeDisabled();
+    fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refunds 3' }));
     expect(screen.getByText('Test payment')).toBeVisible();
+    expect(screen.getByText('QA booking')).toBeVisible();
   });
 
   it('shows recorded payout progress for the selected week and opens the exact review from the register', async () => {

@@ -1,5 +1,6 @@
 import { PayoutRecordType, PayoutStatus, Prisma, SettlementBatchStatus, SettlementHoldScope } from '@prisma/client';
 import { readPayoutReport } from './admin-payout-report';
+import { testPaymentSettlement } from '../finance/test-payment-settlement';
 
 describe('Payout report', () => {
   it('recomputes open hold amounts and includes blocked batches while keeping transfer evidence', async () => {
@@ -39,10 +40,11 @@ describe('Payout report', () => {
       ['BATCH-002', 'reconciled', vendor.name, 'INR', 3500, 1300, 'RECONCILED', 'UTR-083'],
     ]);
     expect(tx.payout.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { createdAt: { gte: createdAt, lt: end }, mockTransfer: false }, take: 10001,
+      where: { createdAt: { gte: createdAt, lt: end }, mockTransfer: false,
+        OR: [{ settlementBatchId: null }, { settlementBatch: { NOT: testPaymentSettlement } }] }, take: 10001,
     }));
     expect(tx.settlementBatch.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { payout: null, createdAt: { gte: createdAt, lt: end }, lines: { none: { booking: { mockPayment: true } } } },
+      where: { payout: null, createdAt: { gte: createdAt, lt: end }, NOT: testPaymentSettlement },
       take: 9999,
     }));
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'RepeatableRead' }));
