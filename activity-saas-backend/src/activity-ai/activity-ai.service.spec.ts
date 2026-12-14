@@ -552,7 +552,7 @@ describe('ActivityAiService', () => {
 
   it.each([
     ['highlights', 'garden walk\nlake view\nwoodland paths', 'Guided garden walk\nLake views\nWoodland paths', 'Garden walk\nViews of the lake\nWoodland paths'],
-    ['inclusion', 'park entry\n1 meal', 'Park admission\n1 buffet lunch', 'Admission to the park\n1 meal'],
+    ['inclusion', 'park entry\n1 meal', 'VIP park admission\n1 meal', 'Admission to the park\n1 meal'],
     ['exclusion', 'hotel transfers\npaid games', 'Hotel transfers\nPaid arcade games', 'Hotel transfers\nGames available separately for a fee'],
   ] as const)('reviews both %s edits from the original after failed research', async (field, text, unsafe, revised) => {
     const { provider, service } = generateHarness();
@@ -600,6 +600,9 @@ describe('ActivityAiService', () => {
 
   it.each([
     ['Meals and drinks\nRound-trip transportation', 'Meals and beverages\nOne-way transportation'],
+    ['Meals and drinks\nRound-trip transportation', 'Food and beverages\nRound-trip transportation'],
+    ['Meals and drinks', 'Meals and soft drinks'],
+    ['Food and drinks', 'Lunch and beverages'],
     ['Hotel transfers', 'Transfers from hotels'],
     ['Airport pickup', 'Airport pickup and drop-off'],
     ['Pickup\nDinner', 'Pickup\nDinner included'],
@@ -616,15 +619,15 @@ describe('ActivityAiService', () => {
 
   it('accepts a faithful edit after rejecting a changed direction and a narrower sourced exclusion', async () => {
     const { provider, service } = generateHarness();
-    const text = 'Meals and drinks\nRound-trip transportation';
+    const text = 'Equipment rental\nMeals and drinks\nRound-trip transportation';
     const sources = [{ title: 'Park', url: 'https://example.org' }];
-    const narrowed = 'Lunch and drinks\nRound-trip transportation';
-    const revised = 'Meals and beverages\nRound-trip transportation';
+    const narrowed = 'Bicycle rental\nMeals and drinks\nRound-trip transportation';
+    const revised = 'Equipment rental\nMeals and beverages\nRound-trip transportation';
     provider.generate
       .mockResolvedValueOnce({ content: { text: narrowed }, webSources: sources })
       .mockResolvedValueOnce({ content: { faithful: false } })
       .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
-      .mockResolvedValueOnce({ content: { text: 'Meals and beverages\nTransportation' } })
+      .mockResolvedValueOnce({ content: { text: 'Equipment rental\nMeals and beverages\nTransportation' } })
       .mockResolvedValueOnce({ content: { text: revised } })
       .mockResolvedValueOnce({ content: { faithful: true } });
     await expect(service.rewrite(actor, { field: 'exclusion', text })).resolves.toEqual({
