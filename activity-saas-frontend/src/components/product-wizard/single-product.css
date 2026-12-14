@@ -612,3 +612,28 @@
     animation: none;
   }
 }
+
+/* Visitor rates and booking terms share the existing wizard controls. */
+.vendor-editor-v2 :is(.visitor-tools, .policy-target, .amendment-editor) {
+  display: grid; min-width: 0; gap: .75rem;
+}
+.vendor-editor-v2 .visitor-select {
+  display: flex; flex-wrap: wrap; gap: .6rem 1.4rem; border: 0; padding: 0; margin: 0; min-width: 0;
+}
+.vendor-editor-v2 .visitor-select legend { font-weight: 650; margin-bottom: .65rem; padding: 0; }
+.vendor-editor-v2 .visitor-select .wizard-check { margin: 0; font-size: .9rem; }
+.vendor-editor-v2 .visitor-copy { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.vendor-editor-v2 .visitor-copy .field { margin: 0; min-width: min(16rem, 100%); }
+.vendor-editor-v2 .visitor-copy button { align-self: end; margin-bottom: .2rem; }
+.vendor-editor-v2 .visitor-table {
+  min-width: 0; border: 1px solid var(--voya-border, #b6ceca); border-radius: .6rem; overflow: hidden;
+}
+.vendor-editor-v2 .visitor-table summary {
+  padding: .8rem 1rem; font-weight: 650; cursor: pointer; background: color-mix(in srgb, var(--voya-primary, #0f766e) 7%, transparent);
+}
+.vendor-editor-v2 .visitor-table .table-wrap { margin: 0; border: 0; border-radius: 0; overflow-x: auto; }
+.vendor-editor-v2 .policy-target { padding: .85rem; border-radius: .55rem; background: color-mix(in srgb, var(--voya-primary, #0f766e) 6%, transparent); }
+.vendor-editor-v2 .policy-target select { max-width: 100%; }
+.vendor-editor-v2 .amendment-fields { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); align-items: end; }
+.vendor-editor-v2 .amendment-editor p { overflow-wrap: anywhere; white-space: pre-line; }
+.vendor-editor-v2 .amendment-editor textarea { min-height: 5rem; }

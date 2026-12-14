@@ -62,7 +62,7 @@ export default function ActivityRefundEditor({ policy, preset, validation, secti
     {policy.rules.length < 5 && <button type="button" className="btn small" onClick={() => revise({rules: [...policy.rules, {value: NaN, unit: 'hours', refundPct: policy.finalRefundPct}]})}>Add refund rule</button>}
     {feedbackField('If you cancel because of weather', 'weather', props =>
       <select {...props} value={policy.weather || ''} onChange={event => onChange({ ...policy, weather: (event.target.value || undefined) as ActivityRefundPolicy['weather'] }, preset)}>
-        <option value="">No weather rule</option><option value="FULL_REFUND">Full refund</option><option value="RESCHEDULE_OR_REFUND">Reschedule or full refund</option><option value="RESCHEDULE_ONLY">Reschedule only</option>
+        <option value="">No weather rule</option><option value="FULL_REFUND">Full refund</option><option value="RESCHEDULE_OR_REFUND">Guest chooses reschedule or full refund</option><option value="RESCHEDULE_ONLY">Reschedule only</option>
       </select>)}
     {validation.valid ? <p className="experience-help"><b>Guests see</b> {refundPolicySummary(validation.policy)}</p> :
       Object.keys(validation.fields).length === 0 && <p role="alert" className="field-error">{validation.message}</p>}

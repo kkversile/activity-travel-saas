@@ -313,7 +313,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       {refundReview && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
       {canOperate && selected.channel === 'VOYA_AGENT' && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
         && !selected.openValidFrom && !selected.cancellation && selected.rescheduleRequest?.status !== 'PENDING'
-        && selected.snapshot?.productSnapshot?.amendmentPolicy === 'DATE_CHANGE_24H' && !selected.snapshot.productSnapshot.qaOnlyTestFixture
+        && (selected.snapshot?.productSnapshot?.amendmentPolicy === 'DATE_CHANGE_24H' || selected.snapshot?.productSnapshot?.amendmentPolicy === 'CUSTOM') && !selected.snapshot.productSnapshot.qaOnlyTestFixture
         && <AdminBookingAmendment key={selected.id} bookingId={selected.id} amount={selected.amount} currency={selected.currency}
           onAmended={request => {
             const id = selected.id;

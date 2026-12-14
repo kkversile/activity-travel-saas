@@ -3,6 +3,8 @@ import { focusInvalid } from './inline-validation';
 import { normalizeVendorGuestQuestions, vendorGuestQuestions } from '../../../../activity-saas-backend/src/common/guest-question-presets';
 import { vendorConfirmationMinutes } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 import { assertActivitySlots, defaultSlotPattern, generateActivitySlots, slotTime, type SlotPattern } from "../../../../activity-saas-backend/src/common/activity-slots";
+import AmendmentEditor from './AmendmentEditor';
+import { amendmentIssue, type AmendmentTerms } from '../../../../activity-saas-backend/src/common/amendment-terms';
 import ActivityRefundEditor, { refundPreset, type RefundPreset } from './ActivityRefundEditor';
 import { AgreementPricing } from './AgreementPricing';
 import OptionSpecialTerms from './OptionSpecialTerms';
@@ -315,6 +317,10 @@ export default function ActivityPricesAvailability({
   const refundEditor = singleProduct && section === "operations";
   const initialPreset = (revisionForm.cancellationPreset || "MODERATE") as RefundPreset;
   const [refund, setRefund] = useState<ActivityRefundPolicy>(() => refundPreset(initialPreset));
+  const defaultTerms: AmendmentTerms = { mode: revisionForm.amendmentPolicy || 'DATE_CHANGE_24H' };
+  const [terms, setTerms] = useState<AmendmentTerms>(defaultTerms);
+  const [policyTarget, setPolicyTarget] = useState('');
+  const customPolicies = editorV2 && refundEditor;
   const refundValidation = validateRefundPolicy(refund);
   const refundSectionRef = useRef<HTMLElement>(null);
   const refundFor = (variantId: string) => savedPriceData.current.options?.find(o => o.variantId === variantId)?.ratePlans?.find(plan => plan.editable)?.versions?.find(version => version.status === "DRAFT" || version.status === "ACTIVE")?.sourcePayload?.bookingRules?.refundPolicy as ActivityRefundPolicy | undefined;
@@ -747,6 +753,10 @@ export default function ActivityPricesAvailability({
     if (includeAvailability && !timed && !dateLevelCutoffTime) errors.push("Choose a local cutoff reference time.");
     if (singleProduct && isPricing && (!agreement || (agreement.model === "COMMISSIONABLE" && agreement.commissionPercent == null)))
       errors.push("Ask your account manager to configure your pricing agreement.");
+    if (customPolicies && sharedChanges.current.has('amendmentTerms')) {
+      const problem = amendmentIssue(terms);
+      if (problem) errors.push(problem);
+    }
     if (!selectedVariantIds.length)
       errors.push("Select at least one option to update.");
     const missingVisitorPrices = isPricing
@@ -948,11 +958,13 @@ export default function ActivityPricesAvailability({
           .map(version => JSON.stringify([
             version.bookingMode, version.confirmationSlaMinutes,
             version.sourcePayload?.bookingRules?.refundPolicy,
+            version.sourcePayload?.bookingRules?.amendmentTerms,
             (version.sourcePayload?.bookingRules?.cancellationRules ?? plan.cancellationRules ?? [])
               .map((rule: any) => [rule.minDaysBefore, rule.maxDaysBefore ?? null, text(rule.chargeValue), rule.chargeType]),
           ])))).size > 1);
         const firstPlan = displayedPlans[0];
         const firstVersion = latestVersion(firstPlan);
+        if (!sharedChanges.current.has('amendmentTerms')) setTerms(firstVersion?.sourcePayload?.bookingRules?.amendmentTerms ?? defaultTerms);
         const savedRefund = firstVersion?.sourcePayload?.bookingRules?.refundPolicy;
         if (savedRefund && !sharedChanges.current.has("refundPolicy")) setRefund(savedRefund);
         setDateLevelCutoffTime(firstPlan?.dateLevelCutoffTime || "23:59");
@@ -1105,6 +1117,21 @@ export default function ActivityPricesAvailability({
       };
     }));
   }
+  function policyVersion(id: string) {
+    return latestVersion(savedPriceData.current.options?.find(item => item.variantId === id)?.ratePlans?.find(plan => plan.editable));
+  }
+
+  function selectPolicyTarget(id: string) {
+    const ids = variants.filter(v => canEditStandard(v.id) && (!id || v.id === id)).map(v => v.id);
+    setSelectedVariantIds(ids);
+    setPolicyTarget(id);
+    const version = policyVersion(ids[0]);
+    const rules = version?.sourcePayload?.bookingRules;
+    if (!sharedChanges.current.has('amendmentTerms')) setTerms(rules?.amendmentTerms ?? defaultTerms);
+    if (!sharedChanges.current.has('refundPolicy')) setRefund(rules?.refundPolicy ?? refundPreset(initialPreset));
+    if (!sharedChanges.current.has('bookingMode')) setBookingMode(version?.bookingMode === 'INSTANT' ? 'INSTANT' : 'VENDOR_CONFIRMATION');
+  }
+
   function rowPayload(row: PriceRow, proofOverride = mrpProof) {
     const travellerPrices =
       row.pricingUnit === "PER_PERSON"
@@ -1183,6 +1210,7 @@ export default function ActivityPricesAvailability({
       variantId: row.variantId,
       ...(singleProduct && isPricing ? { agreementPricing: true } : {}),
       ...(refundEditor ? { refundPolicy: normaliseRefundPolicy(refund) } : {}),
+      ...(customPolicies && sharedChanges.current.has('amendmentTerms') ? { amendmentTerms: terms } : {}),
       pricingUnit: row.pricingUnit,
       ...(row.currency ? { currency: row.currency } : {}),
       ...bookingRules,
@@ -1229,7 +1257,8 @@ export default function ActivityPricesAvailability({
       updateMode: "PATCH", variantId: row.variantId, expectedVersion: row.expectedVersion,
       ...(singleProduct && isPricing ? { agreementPricing: true } : {}),
       ...(refundEditor && (sharedChanges.current.has("refundPolicy") || !refundFor(row.variantId)) ? { refundPolicy: normaliseRefundPolicy(refund) } : {}),
-      effectiveFrom: dateFrom, effectiveTo: dateTo,
+      effectiveFrom: (customPolicies && text(policyVersion(row.variantId)?.effectiveFrom).slice(0, 10)) || dateFrom,
+      effectiveTo: (customPolicies && text(policyVersion(row.variantId)?.effectiveTo).slice(0, 10)) || dateTo,
       ...bookingRules, ...(availability ? { availability } : {}),
     };
     for (const [key, field] of Object.entries({ pricingUnit: "pricingUnit", currency: "currency", base: "supplierBaseAmount", mrp: "mrpAmount", maxPassengers: "maxPassengersPerResource", minPax: "minPax", maxPax: "maxPax", cutOffMinutes: "cutOffMinutes" })) {
@@ -1413,6 +1442,15 @@ export default function ActivityPricesAvailability({
           <b>{isPolicies ? "Booking policies" : "Booking rules"}</b>
           <span>Confirmation, traveller limits and cancellation policy</span>
         </summary>
+        {customPolicies && <div className="policy-target">
+          <Field label="Apply policy edits to">
+            <select value={policyTarget} onChange={e => selectPolicyTarget(e.target.value)} disabled={locked}>
+              <option value="">All editable rate plans</option>
+              {variants.filter(v => canEditStandard(v.id)).map(v => <option key={v.id} value={v.id}>{v.variantCode} · {v.name}</option>)}
+            </select>
+          </Field>
+          <small>Changes apply to the selected plans for their current selling periods. Existing bookings keep their original terms.</small>
+        </div>}
         {!viewOnly && <p className="experience-help">
           Only the controls you edit apply to the selected options. Untouched
           confirmation and cancellation settings keep each option's saved terms.
@@ -1546,7 +1584,7 @@ export default function ActivityPricesAvailability({
                   {editorV2 ? 'Pickup address, landmark and contact phone are required only for bookings on plans with transfers.' : 'Ferries may need ID for every traveller.'}
                 </small>
               </div>
-              <Field label="Amendments">
+              {!customPolicies && <Field label="Amendments">
                 <select
                   value={revisionForm.amendmentPolicy}
                   onChange={(e) => {
@@ -1566,8 +1604,11 @@ export default function ActivityPricesAvailability({
                     Treat as cancel + rebook
                   </option>
                 </select>
-              </Field>
+              </Field>}
             </div>
+            {customPolicies && <fieldset disabled={locked} className="refund-policy-fields">
+              <AmendmentEditor value={terms} onChange={value => { setTerms(value); dirty('amendmentTerms'); }} />
+            </fieldset>}
           </>
         )}
         {!refundEditor && cancellationEnabled && (

@@ -13,6 +13,7 @@ import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { fingerprint } from './booking-fingerprint';
+import { amendmentIssue, type AmendmentTerms } from '../common/amendment-terms';
 import { bookingSessionSnapshot } from './booking-snapshot.service';
 import { CancellationPolicyService } from './cancellation-policy.service';
 
@@ -22,6 +23,7 @@ export const bookingRescheduleSummary = {
 } satisfies Prisma.BookingRescheduleRequestSelect;
 
 const include = {
+  _count: { select: { rescheduleRequests: { where: { status: 'APPROVED' } } } },
   operationalSnapshot: true, economicsSnapshot: true, travellers: true,
   cancellation: { select: { id: true } }, redemption: { select: { id: true } },
   fulfilment: { select: { id: true } },
@@ -32,7 +34,7 @@ type Booking = Prisma.BookingGetPayload<{ include: typeof include }>;
 type Session = Prisma.ServiceSessionGetPayload<{ include: typeof targetInclude }>;
 type Decision = 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
 type RescheduleInput = { sessionId: string; requestKey: string; reason: string };
-type AmendmentInput = RescheduleInput & { bookingVersion: number; departureFingerprint: string; vendorConfirmed: boolean };
+type AmendmentInput = RescheduleInput & { bookingVersion: number; departureFingerprint: string; vendorConfirmed: boolean; settledLateFee?: number };
 
 const amounts = [
   'supplierGrossBasis', 'supplierCommission', 'vendorPayable', 'voyaRevenue',
@@ -63,9 +65,10 @@ export class BookingRescheduleService {
     const serviceDate = this.departureDate(date);
     const booking = await this.load(this.prisma, bookingId);
     await this.assertNoPending(this.prisma, booking.id);
-    const choices = await this.availableDepartures(booking, serviceDate);
+    const choices = await this.availableDepartures(booking, serviceDate, true);
+    const lateFee = this.assertAmendable(booking, new Date(), true);
     return {
-      bookingVersion: booking.version,
+      bookingVersion: booking.version, ...(lateFee ? { lateFee } : {}),
       vendorConfirmationRequired: booking.bookingMode !== BookingMode.INSTANT,
       departures: choices.map(choice => ({ ...choice, departureFingerprint: fingerprint(choice) })),
     };
@@ -78,9 +81,9 @@ export class BookingRescheduleService {
     return serviceDate;
   }
 
-  private async availableDepartures(booking: Booking, serviceDate: Date) {
+  private async availableDepartures(booking: Booking, serviceDate: Date, staff = false) {
     const now = new Date();
-    this.assertAmendable(booking, now);
+    this.assertAmendable(booking, now, staff);
     const sessions = await this.prisma.serviceSession.findMany({
       where: { ...this.sessionFilter(booking), serviceDate }, include: targetInclude,
       orderBy: [{ localStartTime: 'asc' }, { id: 'asc' }], take: 60,
@@ -143,7 +146,8 @@ export class BookingRescheduleService {
       if (booking.version !== input.bookingVersion) throw new ConflictException('The booking changed. Search for departures again.');
       await this.assertNoPending(tx, bookingId);
       const now = new Date();
-      this.assertAmendable(booking, now);
+      const fee = this.assertAmendable(booking, now, true);
+      if (fee !== (input.settledLateFee ?? 0)) throw new ConflictException('Review the current late fee and confirm settlement before amending.');
       this.assertVendorConfirmation(booking, input.vendorConfirmed);
       const target = await this.target(tx, booking, input.sessionId, now);
       const departure = bookingSessionSnapshot(target);
@@ -157,8 +161,8 @@ export class BookingRescheduleService {
           reason, requestedById: user.sub, status: 'APPROVED', decidedById: user.sub, decidedAt: now,
         },
       });
-      await this.moveDeparture(tx, booking, request, user, reason);
-      await this.recordDecision(tx, booking, request, user, 'APPROVED', reason, input.vendorConfirmed, true);
+      await this.moveDeparture(tx, booking, request, user, reason, fee);
+      await this.recordDecision(tx, booking, request, user, 'APPROVED', reason, input.vendorConfirmed, true, fee);
       return this.summary(tx, request.id);
     }, { timeout: 30_000 });
   }
@@ -189,13 +193,14 @@ export class BookingRescheduleService {
   }
 
   private async moveDeparture(tx: Prisma.TransactionClient, booking: Booking,
-    request: Pick<BookingRescheduleRequest, 'id' | 'requestedSessionId' | 'requestedSession'>, actor: AuthUser, reason: string) {
+    request: Pick<BookingRescheduleRequest, 'id' | 'requestedSessionId' | 'requestedSession'>, actor: AuthUser, reason: string, settledLateFee = 0) {
     const bookingId = booking.id;
     const sessionIds = [booking.sessionId!, request.requestedSessionId].sort();
     await tx.$queryRaw`SELECT "id" FROM "ServiceSession" WHERE "id" IN (${Prisma.join(sessionIds)}) ORDER BY "id" FOR UPDATE`;
     for (const id of sessionIds) await this.inventory.lockStateForBooking(tx, id);
     const now = new Date();
-    this.assertAmendable(booking, now);
+    if (this.assertAmendable(booking, now, settledLateFee > 0) !== settledLateFee)
+      throw new ConflictException('The amendment fee changed. Refresh and retry.');
     const target = await this.target(tx, booking, request.requestedSessionId, now);
     const snapshot = bookingSessionSnapshot(target);
     if (fingerprint(snapshot) !== fingerprint(request.requestedSession))
@@ -238,11 +243,11 @@ export class BookingRescheduleService {
   }
 
   private async recordDecision(tx: Prisma.TransactionClient, booking: Booking, request: BookingRescheduleRequest,
-    actor: AuthUser, decision: Decision, reason: string, vendorConfirmed: boolean, staffAmendment = false) {
+    actor: AuthUser, decision: Decision, reason: string, vendorConfirmed: boolean, staffAmendment = false, settledLateFee = 0) {
     await this.record(tx, booking, actor, 'BOOKING_RESCHEDULE_' + decision, reason, {
       requestId: request.id, originalSessionId: booking.sessionId, requestedSessionId: request.requestedSessionId,
       ...(decision === 'APPROVED' ? { vendorConfirmed, serviceDate: (request.requestedSession as { serviceDate: string }).serviceDate } : {}),
-      ...(staffAmendment && { staffAmendment: true }),
+      ...(staffAmendment && { staffAmendment: true }), ...(settledLateFee ? { settledLateFee, currency: booking.currency } : {}),
     });
     if (decision !== 'WITHDRAWN') await this.outbox.enqueue(tx, {
       tenantId: booking.agentTenantId, eventType: 'BOOKING_RESCHEDULE_AGENT_EMAIL_REQUESTED',
@@ -260,7 +265,7 @@ export class BookingRescheduleService {
     return booking;
   }
 
-  private assertAmendable(booking: Booking, now: Date) {
+  private assertAmendable(booking: Booking, now: Date, staff = false) {
     const snapshot = booking.operationalSnapshot;
     if (booking.status !== BookingStatus.CONFIRMED || !booking.session || !booking.ratePlanId || !booking.bookingMode
       || !booking.variantId || !booking.productRevisionId
@@ -268,15 +273,26 @@ export class BookingRescheduleService {
       || !booking.fulfilment || booking.cancellation || booking.redemption || booking.openValidFrom) {
       throw new ConflictException('Only confirmed agent bookings with a current departure can be rescheduled.');
     }
-    const terms = snapshot.productSnapshot as { amendmentPolicy?: string; qaOnlyTestFixture?: boolean };
-    if (terms.qaOnlyTestFixture || terms.amendmentPolicy !== 'DATE_CHANGE_24H')
+    const terms = snapshot.productSnapshot as { amendmentPolicy?: string; amendmentTerms?: AmendmentTerms; qaOnlyTestFixture?: boolean };
+    const custom = terms.amendmentPolicy === 'CUSTOM' ? terms.amendmentTerms : undefined;
+    if (terms.qaOnlyTestFixture || (terms.amendmentPolicy !== 'DATE_CHANGE_24H' && (custom?.mode !== 'CUSTOM' || amendmentIssue(custom))))
       throw new ConflictException('The booked amendment policy does not allow this date change.');
+    if (custom && booking._count.rescheduleRequests >= custom.maxChanges!)
+      throw new ConflictException('The maximum number of date changes for this booking has been reached.');
     const bookedSession = snapshot.sessionSnapshot as { startsAt?: string | null; timezone?: string };
     const cutoffTime = (snapshot.ratePlanSnapshot as { dateLevelCutoffTime?: string }).dateLevelCutoffTime ?? '00:00';
     const starts = bookedSession.startsAt ? new Date(bookedSession.startsAt)
       : zonedTimeToUtc(booking.serviceDate, cutoffTime, bookedSession.timezone ?? booking.session.scheduleTemplate.timezone);
-    if (!Number.isFinite(starts.getTime()) || starts.getTime() - now.getTime() < 24 * 60 * 60_000)
-      throw new ConflictException('Date changes require at least 24 hours before the original departure.');
+    const remaining = starts.getTime() - now.getTime();
+    if (!Number.isFinite(remaining) || remaining <= 0)
+      throw new ConflictException('Date changes require a future departure.');
+    const hours = custom?.freeHours ?? 24;
+    if (remaining >= hours * 3_600_000) return 0;
+    if (custom?.lateFee && booking.currency === 'INR') {
+      if (staff) return custom.lateFee;
+      throw new ConflictException('Late changes require a fee of ₹' + custom.lateFee + '. Contact support to arrange this change.');
+    }
+    throw new ConflictException('Date changes require at least ' + hours + ' hours before the original departure.');
   }
 
   private sessionFilter(booking: Booking): Prisma.ServiceSessionWhereInput {

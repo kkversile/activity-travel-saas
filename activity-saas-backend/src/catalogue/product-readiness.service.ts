@@ -1,5 +1,7 @@
 import { titleIssue, summaryIssue, validMeetingPin } from '../common/single-product-qc';
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
+import { bulkRateHistory } from './bulk-rate-update';
+import { visitorRateIssue } from '../common/visitor-rates';
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ProductRevisionStatus, ProductType, ScheduleStatus, SessionStatus, UserRole, VariantStatus } from '@prisma/client';
 import { CommercialService } from '../commercial/commercial.service';
@@ -62,7 +64,7 @@ export class ProductReadinessService {
                 commercialVersions: {
                   where: { status: { in: ['ACTIVE', 'DRAFT'] } },
                   orderBy: { versionNumber: 'desc' },
-                  take: 1,
+                  include: { travellerPrices: true },
                 },
               },
             },
@@ -153,6 +155,11 @@ export class ProductReadinessService {
     const activePlans = variants.flatMap((variant) => variant.ratePlans || []);
     if (!activePlans.length) ratesReasons.push('RATE_PLAN_MISSING');
     const visitorPricingEnabled = Boolean((revision?.sourcePayload as any)?.hasDifferentialVisitorPricing);
+    if (editorV2 && visitorPricingEnabled && activePlans.some((plan: any) =>
+      bulkRateHistory(plan.commercialVersions || []).some(({ value: version, effectiveTo }) =>
+        version.pricingUnit === 'PER_PERSON' && (!effectiveTo || effectiveTo > startOfToday()) &&
+        visitorRateIssue(version.sourcePayload?.visitorPrices, version.travellerPrices || [], version.sourcePayload?.ticketMrp))))
+      ratesReasons.push('VISITOR_PRICES_MISSING');
     if (!editorV2 && visitorPricingEnabled && activePlans.some((plan: any) => {
       const version = plan.commercialVersions?.[0];
       const visitorPrices = (version?.sourcePayload as any)?.visitorPrices;

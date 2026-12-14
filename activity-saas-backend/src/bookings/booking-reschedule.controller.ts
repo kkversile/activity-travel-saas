@@ -27,6 +27,7 @@ class RescheduleDecisionDto {
 }
 
 class AmendBookingDto extends RescheduleRequestDto {
+  @IsOptional() @IsInt() @Min(0) settledLateFee?: number;
   @IsInt() @Min(1) bookingVersion!: number;
   @Matches(/^[a-f0-9]{64}$/) departureFingerprint!: string;
   @IsBoolean() vendorConfirmed!: boolean;

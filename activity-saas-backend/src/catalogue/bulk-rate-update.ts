@@ -1,3 +1,4 @@
+import { selectedBands } from '../common/visitor-rates';
 import type { ActivityPriceOptionDto, VendorBulkRateUpdateRowDto } from './catalogue.dto';
 import type { ActivityPriceHistoryRange } from './activity-pricing-history';
 
@@ -30,12 +31,11 @@ export function bulkRateOption(row: VendorBulkRateUpdateRowDto, version: BulkRat
     if (amount !== undefined) amounts.set(type, amount);
   }
   const prices = [...amounts].map(([travellerType, amount]) => ({travellerType, amount}));
-  // The ordinary per-person amount is the Indian price in the editor. Foreign
-  // amounts and untouched categories keep their existing segment-specific terms.
+  // Legacy versions use Indian pricing as the base. New plans use the first enabled category.
   const visitorPrices = source.visitorPrices?.map((price: any) => {
     const replacement = replacements[price.travellerType];
     return unit === 'PER_PERSON' && replacement !== undefined
-      ? {...price, indian: replacement}
+      ? {...price, [selectedBands(price)[0] ?? 'indian']: replacement}
       : {...price};
   });
   return {
@@ -55,9 +55,11 @@ export function bulkRateOption(row: VendorBulkRateUpdateRowDto, version: BulkRat
     ...(unit === 'PER_PERSON' ? {travellerPrices:prices as any} : {}),
     mrpMode:row.mrpInr ? 'YES' : source.mrpMode || (source.mrpAmount ? 'YES' : 'NO'),
     mrpAmount:row.mrpInr ?? source.mrpAmount, mrpProof:source.mrpProof,
+    ...(visitorPrices?.some((row: any) => row.categoryMrp) ? { ticketMrp: source.ticketMrp } : {}),
     visitorPrices, visitorEligibilityBasis:source.visitorEligibilityBasis, visitorVerificationMode:source.visitorVerificationMode,
     cancellationRules:rules.cancellationRules ?? plan.cancellationRules,
     refundPolicy:rules.refundPolicy,
+    amendmentTerms:rules.amendmentTerms,
   };
 }
 

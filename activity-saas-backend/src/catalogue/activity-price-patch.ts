@@ -17,6 +17,7 @@ export function activityPricePatchSegments(versions: BulkRateVersion[], plan: Bu
       ...inherited,
       ratePeriods: source.ratePeriods,
       refundPolicy: source.bookingRules?.refundPolicy,
+      amendmentTerms: source.bookingRules?.amendmentTerms,
       availabilityBookingType: source.availabilityBookingType,
       openDatedValidityDays: source.openDatedValidityDays,
       availabilityBlackouts: source.availabilityBlackouts,

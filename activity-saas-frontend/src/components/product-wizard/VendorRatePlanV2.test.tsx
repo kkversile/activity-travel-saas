@@ -343,17 +343,41 @@ describe('single form per vendor rate plan', () => {
     expect(test.bodies(apply)[0].options[0]).toMatchObject({ pricingUnit: 'PER_BOOKING', maxPax: 6,
       availability: { capacityUnit: 'BOOKING', slots: [{ startTime: '09:00', endTime: '10:30' }, { startTime: '09:30', endTime: '11:00' }] } });
   });
+  it('copies selected categories, validates individual MRPs and leaves the original prices independent', async () => {
+    const test = await setup();
+    fill();
+    fireEvent.click(screen.getByText('+ Add rate plan'));
+    fill(2);
+    fireEvent.click(screen.getByLabelText(/Different prices for Indian/));
+    fireEvent.click(card(1).getByLabelText(/SAARC visitors \(excluding India\)/, { selector: 'input' }));
+    change(card(1).getByLabelText('Adult net rate · Foreign'), '800');
+    change(card(1).getByLabelText('Adult MRP · Foreign'), '750');
+    expect(await test.save()).toBe(false);
+    change(card(1).getByLabelText('Adult MRP · Foreign'), '950');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    change(card(2).getByLabelText('Copy prices from'), 'RP-01');
+    fireEvent.click(card(2).getByText('Copy prices'));
+    expect(card(2).queryByLabelText('Adult MRP · SAARC')).toBeNull();
+    change(card(2).getByLabelText('Adult MRP · Foreign'), '1000');
+    expect(await test.save()).toBe(true);
+    const plans = test.bodies(apply)[0].options;
+    expect(plans.map((plan: any) => plan.visitorPrices[0].categoryMrp)).toEqual([
+      { indian: '500', foreign: '950' }, { indian: '500', foreign: '1000' }]);
+  });
+
   it('applies visitor pricing across per-person plans and checks all ticket prices before saving', async () => {
     const test = await setup();
     fill();
     fireEvent.click(screen.getByText('+ Add rate plan'));
     fill(2);
     fireEvent.click(screen.getByLabelText(/Different prices for Indian/));
-    expect(screen.getAllByLabelText('Adult · Foreign')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Adult net rate · Foreign')).toHaveLength(2);
     expect(await test.save()).toBe(false);
     for (const position of [1, 2]) {
-      change(card(position).getByLabelText('Adult · Foreign'), '500');
-      change(card(position).getByLabelText('Adult · SAARC'), '450');
+      change(card(position).getByLabelText('Adult net rate · Foreign'), '500');
+      change(card(position).getByLabelText('Adult net rate · SAARC'), '450');
+      change(card(position).getByLabelText('Adult MRP · Foreign'), '650');
+      change(card(position).getByLabelText('Adult MRP · SAARC'), '550');
     }
     expect(await test.save()).toBe(true);
     expect(test.bodies(apply)[0]).toMatchObject({ hasDifferentialVisitorPricing: true, options: [

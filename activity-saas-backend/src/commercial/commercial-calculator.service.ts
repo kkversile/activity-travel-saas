@@ -54,7 +54,7 @@ export class CommercialCalculatorService {
 
     const unit = version?.pricingUnit;
     const travellers = input.travellers || [];
-    const visitorPayload = (version?.sourcePayload || {}) as { visitorPrices?: Array<{ travellerType: string; indian: string; foreign: string; saarc?: string }>; visitorEligibilityBasis?: string; visitorVerificationMode?: string };
+    const visitorPayload = (version?.sourcePayload || {}) as { visitorPrices?: import('../common/visitor-rates').VisitorRow[]; visitorEligibilityBasis?: string; visitorVerificationMode?: string };
     const maxPassengersPerResource = Number((version?.sourcePayload as any)?.maxPassengersPerResource);
     if (unit === 'PER_UNIT' && Number.isFinite(maxPassengersPerResource) && maxPassengersPerResource > 0) {
       const requestedPassengers = travellers.reduce((total, traveller) => total + Number(traveller.quantity || 0), 0);
@@ -64,6 +64,10 @@ export class CommercialCalculatorService {
     const visitorPrices = Array.isArray(visitorPayload.visitorPrices) ? visitorPayload.visitorPrices : [];
     if (input.visitorCategory && !visitorPrices.length) add('VISITOR_CATEGORY_NOT_CONFIGURED');
     if (input.visitorCategory && visitorPrices.length && visitorPayload.visitorVerificationMode && visitorPayload.visitorVerificationMode !== 'NONE' && input.visitorEligibilityVerified !== true) add('VISITOR_ELIGIBILITY_VERIFICATION_REQUIRED');
+    const category = input.visitorCategory?.toLowerCase() as import('../common/visitor-rates').VisitorBand | undefined;
+    const categoryRates = category && visitorPrices.some(row => row.categoryMrp);
+    if (categoryRates && travellers.some(t => visitorPrices.find(row => row.travellerType === t.travellerType)?.categoryMrp?.[category] == null))
+      add('VISITOR_CATEGORY_NOT_CONFIGURED');
     const priceFor = (type: string) => {
       const ordinary = version?.travellerPrices?.find((p: any) => p.travellerType === type)?.amount;
       if (!input.visitorCategory || !visitorPrices.length) return ordinary;
@@ -171,7 +175,9 @@ export class CommercialCalculatorService {
     }
 
     const editorV2 = version?.sourcePayload?.editorV2 === true;
-    const ticketMrp = version?.sourcePayload?.ticketMrp;
+    const ticketMrp = categoryRates
+      ? Object.fromEntries(visitorPrices.map(row => [row.travellerType, row.categoryMrp?.[category]]))
+      : version?.sourcePayload?.ticketMrp;
     if (editorV2 && version.supplierModel === 'NET_RATE') {
       const items = unit === 'PER_PERSON' ? travellers : [{ travellerType: 'GROUP', quantity: input.units }];
       if (items.some(item => ticketMrp?.[item.travellerType] == null)) add('TICKET_MRP_REQUIRED');
