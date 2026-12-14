@@ -1,5 +1,7 @@
 /* Authenticated Partner Hub follows the vendor reference palette and layout. */
-.vendor-reference-shell.partner-app-shell {
+/* Promotions inherits the platform palette, including custom colours. */
+.vendor-reference-shell.partner-app-shell:where(:not(.partner-promotions-shell)) {
+  --partner-side: light-dark(#0d3f39, #0a1c19);
   --voya-page: light-dark(#eef5f3, #0d1514);
   --voya-surface: light-dark(#fff, #15211f);
   --voya-raised: light-dark(#d9eee9, #1c3531);
@@ -26,7 +28,14 @@
   --voya-warning-soft: light-dark(#fff1d9, #3a2c12);
   --voya-error: light-dark(#b8371f, #ff8f7a);
   --voya-error-soft: light-dark(#fdecea, #3a1a15);
-  --partner-side: light-dark(#0d3f39, #0a1c19);
+}
+.vendor-reference-shell.partner-promotions-shell {
+  --partner-side: var(--voya-surface);
+  --voya-border: color-mix(in srgb, var(--voya-text) 16%, var(--voya-surface));
+  --voya-control: color-mix(in srgb, var(--voya-text) 55%, var(--voya-surface));
+  --voya-primary-soft: var(--voya-raised);
+}
+.vendor-reference-shell.partner-app-shell {
   --partner-font: "IBM Plex Sans", system-ui, sans-serif;
   --partner-sidebar-width: 240px;
   grid-template-columns: var(--partner-sidebar-width) minmax(0, 1fr);
@@ -93,6 +102,31 @@
   box-shadow: none;
 }
 .vendor-reference-shell .partner-sidebar-help b { display: block; color: #fff; }
+
+/* Keep shell chrome on the same configured surfaces as the promotions table. */
+.partner-promotions-shell :is(.partner-sidebar, .partner-drawer-body) {
+  color: var(--voya-text);
+  box-shadow: inset -1px 0 var(--voya-border);
+}
+.partner-promotions-shell :is(.partner-brand b, .partner-sidebar-help b, .partner-sidebar-help, .partner-nav button) {
+  color: var(--voya-text);
+}
+.partner-promotions-shell :is(.partner-brand small, .partner-nav-label) { color: var(--voya-muted); }
+.partner-promotions-shell .partner-brand .partner-logo,
+.partner-promotions-shell :is(.partner-sidebar, .partner-drawer-body) .partner-nav button.active {
+  background: var(--voya-primary);
+  color: var(--voya-primary-text);
+}
+.partner-promotions-shell .partner-topbar-profile .partner-avatar,
+.partner-promotions-shell .partner-nav .partner-nav-count {
+  background: var(--voya-warning-soft);
+  color: var(--voya-warning);
+}
+.partner-promotions-shell .partner-nav button:hover,
+.partner-promotions-shell .partner-sidebar-help {
+  background: var(--voya-raised);
+  color: var(--voya-raised-text);
+}
 
 @media (min-width: 901px) {
   .vendor-reference-shell > .partner-sidebar {

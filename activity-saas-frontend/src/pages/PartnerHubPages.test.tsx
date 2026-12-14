@@ -113,8 +113,51 @@ describe('Partner Hub promotions prototype parity', () => {
     expect(screen.getByRole('button', { name: '+ New promotion' })).toBeInTheDocument();
     expect(table.compareDocumentPosition(createHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(table).getByText('Sunrise Trek to Top Station')).toBeInTheDocument();
+    const types = within(screen.getByRole('group', { name: 'Promotion type' }));
+    expect(types.getByRole('button', { name: 'Percentage off' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(types.getByRole('button', { name: 'Early bird' }));
+    expect(types.getByRole('button', { name: 'Early bird' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Book at least this many days ahead')).toBeVisible();
     expect(screen.getByRole('columnheader', { name: 'Bookings' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Sales' })).toBeInTheDocument();
+  });
+
+  it('shows compact promotion terms and respects expiry, draft and admin pause states', async () => {
+    const base = { productId: 'p1', productName: 'Trek', active: true, promotionType: 'EARLY_BIRD',
+      discountPercent: 10, conditionValue: 15, bookings: 6, sales: 21780, impactTrackingAvailable: true };
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/products/listing?limit=100') return { items: [] } as never;
+      if (path === '/vendor/promotions') return [
+        { ...base, id: '1', name: 'New year', startsAt: '2099-12-28', endsAt: '2100-01-02' },
+        { ...base, id: '2', name: 'Late offer', promotionType: 'LAST_MINUTE', conditionValue: 48, active: false, sales: 0 },
+        { ...base, id: '3', name: 'Summer', promotionType: 'PERCENTAGE_OFF', validWeekdays: ['MON','TUE','WED','THU','FRI'],
+          startsAt: '2020-06-01T00:00:00Z', endsAt: '2020-09-30T23:59:59.999Z' },
+        { ...base, id: '4', name: 'Draft offer', draft: true, endsAt: '2020-09-30' },
+        { ...base, id: '5', name: 'Blocked', adminPauseReason: 'Under review', active: false },
+      ] as never;
+      throw new Error('Unexpected request');
+    });
+    render(<PartnerPromotionsPage />);
+    const region = await screen.findByRole('region', { name: 'Promotions' });
+    expect(region).toHaveAttribute('tabindex', '0');
+    const [header, live, paused, ended, draft, blocked] = within(region).getAllByRole('row');
+    expect(within(header).getAllByRole('columnheader').map(th => th.textContent))
+      .toEqual(['Promotion', 'Discount', 'Product', 'When', 'Bookings', 'Sales', 'Status']);
+    expect(live).toHaveTextContent('Early bird');
+    expect(live).toHaveTextContent('10% off · booked 15+ days ahead');
+    expect(live).toHaveTextContent('28 Dec 2099 – 2 Jan 2100');
+    expect(live).toHaveTextContent('₹21,780');
+    expect(within(live).getByRole('button', { name: 'Pause' })).toBeEnabled();
+    expect(paused).toHaveTextContent('within 48 h');
+    expect(within(paused).getByRole('button', { name: 'Resume' })).toBeEnabled();
+    expect(ended).toHaveTextContent('10% off · weekdays');
+    expect(ended).toHaveTextContent('1 Jun – 30 Sept 2020');
+    expect(ended).toHaveTextContent('Ended');
+    expect(within(ended).queryByRole('button')).toBeNull();
+    expect(within(draft).getByRole('button', { name: 'Edit draft' })).toBeEnabled();
+    expect(blocked).toHaveTextContent('Paused by Voya');
+    expect(blocked).toHaveTextContent('Under review');
+    expect(within(blocked).queryByRole('button')).toBeNull();
   });
 
   it('keeps the prototype field order and sends booking/activity windows to their separate API fields', async () => {

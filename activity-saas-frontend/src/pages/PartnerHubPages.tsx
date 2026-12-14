@@ -115,6 +115,45 @@ export function PartnerBulkUploadPage({onEditRoute}: {onEditRoute?: (id:string)=
 type PromotionRate = { planId: string; travellerType: string; price: number; commission: number; from: string; to?: string | null; boost?: { percent: number; from?: string; to?: string; weekdays?: string[] } };
 type PromotionQuote = { standardPrice: string; discountedPrice: string; commission: string; vendorPayable: string; standardVendorPayable: string; currency: string; startTime?: string; promotionApplied: boolean };
 type Promotion = { id: string; name: string; productId: string; productName: string; promotionType: string; discountPercent: number; discountAmount?: number | null; conditionValue?: number | null; startsAt: string | null; endsAt: string | null; bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number | null; sales: number | null; active: boolean; draft?: boolean; impactTrackingAvailable?: boolean; fundingOwner?: string; validWeekdays?: string[]; stackWithPlatform?: boolean; maxDiscountedBookings?: number | null; adminPauseReason?: string | null };
+const promotionTypes = [
+  ['PERCENTAGE_OFF','Percentage off','Save a percentage on selected dates.'],
+  ['FLAT_OFF','Flat amount off','Take a fixed amount off each booking.'],
+  ['EARLY_BIRD','Early bird','Reward bookings made ahead of the activity.'],
+  ['LAST_MINUTE','Last minute','Discount near the activity date.'],
+  ['GROUP_DISCOUNT','Group discount','Discount bookings above a guest threshold.'],
+];
+const promotionMoney = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const activityDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+function promotionDates({ startsAt, endsAt }: Promotion) {
+  if (!startsAt || !endsAt) return 'Dates not set';
+  const start = new Date(startsAt);
+  const end = new Date(endsAt);
+  const startYear = start.getUTCFullYear() === end.getUTCFullYear() ? '' : ' ' + start.getUTCFullYear();
+  return `${activityDay.format(start)}${startYear} – ${activityDay.format(end)} ${end.getUTCFullYear()}`;
+}
+
+function promotionDiscount(row: Promotion) {
+  const discount = row.promotionType === 'FLAT_OFF' ? promotionMoney.format(row.discountAmount ?? 0) : `${row.discountPercent}%`;
+  const n = row.conditionValue;
+  const terms: string[] = [];
+  if (n && row.promotionType === 'EARLY_BIRD') terms.push(`booked ${n}+ days ahead`);
+  if (n && row.promotionType === 'LAST_MINUTE') terms.push(`within ${n} h`);
+  if (n && row.promotionType === 'GROUP_DISCOUNT') terms.push(`${n}+ guests`);
+  const days = row.validWeekdays ?? [];
+  if (days.length === 5 && ['MON','TUE','WED','THU','FRI'].every(day => days.includes(day))) terms.push('weekdays');
+  else if (days.length === 2 && days.includes('SAT') && days.includes('SUN')) terms.push('weekends');
+  else if (days.length && days.length < 7) terms.push(days.join(', '));
+  return [discount + ' off', ...terms].join(' · ');
+}
+
+function promotionStatus(row: Promotion) {
+  if (row.adminPauseReason) return 'Paused by Voya';
+  if (row.draft) return 'Draft';
+  if (row.endsAt && row.endsAt.slice(0, 10) < new Date().toISOString().slice(0, 10)) return 'Ended';
+  return row.active ? 'Live' : 'Paused';
+}
+
 export function PartnerPromotionsPage() {
   const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<ProductListingResponse['items']>([]); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const formRef = useRef<HTMLDivElement>(null);
@@ -124,7 +163,6 @@ export function PartnerPromotionsPage() {
   useEffect(() => { void load(); }, []);
   const needsCondition = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(form.promotionType);
   const weekdaysValid = weekdayPreset !== 'CUSTOM' || form.validWeekdays.length > 0;
-  const typeOptions = [['PERCENTAGE_OFF','Percentage off','Save a percentage on selected dates.'],['FLAT_OFF','Flat amount off','Take a fixed amount off each booking.'],['EARLY_BIRD','Early bird','Reward bookings made ahead of the activity.'],['LAST_MINUTE','Last minute','Discount near the activity date.'],['GROUP_DISCOUNT','Group discount','Discount bookings above a guest threshold.']];
   const selectedPreview = products.find((product) => form.productIds.includes(product.id));
   const [promotionRates, setPromotionRates] = useState<PromotionRate[]>([]);
   useEffect(() => {
@@ -191,28 +229,42 @@ export function PartnerPromotionsPage() {
   async function toggle(row: Promotion) { setError(''); try { await api.request(`/vendor/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active: !row.active }) }); await load(); } catch (e) { setError(errorText(e)); } }
   if (loading) return <Loading />;
   return <>
-    <PageHeader title="Promotions" description="Discounts you fund to fill slots. Customers see them as a saving on the listing." action={<button className="btn primary" type="button" onClick={() => { formRef.current?.scrollIntoView({ behavior: 'smooth' }); formRef.current?.querySelector('input')?.focus({ preventScroll: true }); }}>+ New promotion</button>} />
+    <PageHeader title="Promotions" description="Discounts you fund to fill slots. Agents and guests see the saving on your listing." action={<button className="btn primary" type="button" onClick={() => { formRef.current?.scrollIntoView({ behavior: 'smooth' }); formRef.current?.querySelector('input')?.focus({ preventScroll: true }); }}>+ New promotion</button>} />
     {error && <ErrorBox error={error} />}
-    <div className="table-wrap partner-promotion-list"><table><thead><tr><th>Promotion</th><th>Discount</th><th>Products</th><th>When</th><th className="r">Bookings</th><th className="r">Sales</th><th>Status</th></tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}>
-        <td>{row.name}</td>
-        <td>{row.promotionType === 'FLAT_OFF' ? money(row.discountAmount || 0) : `${row.discountPercent}%`}{row.conditionValue ? ` · condition ${row.conditionValue}` : ''}</td>
-        <td>{row.productName}</td>
-        <td>{row.startsAt && row.endsAt ? `${shortDate(row.startsAt)} – ${shortDate(row.endsAt)}` : 'Dates not set'}</td>
-        <td className="r">{row.impactTrackingAvailable ? row.bookings : '—'}</td>
-        <td className="r">{row.impactTrackingAvailable ? money(row.sales || 0) : '—'}</td>
-        <td>
-          <Badge value={row.adminPauseReason ? 'Paused by Voya' : row.draft ? 'DRAFT' : row.active ? 'LIVE' : 'PAUSED'} />
-          {row.adminPauseReason
-            ? <small>{row.adminPauseReason}</small>
-            : row.draft
-              ? <button className="btn small" onClick={() => editDraft(row)}>Edit draft</button>
-              : <button className="btn small" onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}
-        </td>
-      </tr>)}</tbody></table>{!rows.length && <div className="empty">No promotions configured.</div>}
+    <div className="partner-promotion-list" role="region" aria-label="Promotions" tabIndex={0}>
+      <table>
+        <thead><tr>
+          <th>Promotion</th><th>Discount</th><th>Product</th><th>When</th>
+          <th className="r">Bookings</th><th className="r">Sales</th><th>Status</th>
+        </tr></thead>
+        <tbody>{rows.map(row => {
+          const status = promotionStatus(row);
+          return <tr key={row.id}>
+            <td><b>{row.name}</b><small>{promotionTypes.find(([type]) => type === row.promotionType)?.[1] ?? row.promotionType}</small></td>
+            <td>{promotionDiscount(row)}</td>
+            <td>{row.productName}</td>
+            <td>{promotionDates(row)}</td>
+            <td className="r">{row.impactTrackingAvailable ? row.bookings ?? '—' : '—'}</td>
+            <td className="r">{row.impactTrackingAvailable && row.sales ? promotionMoney.format(row.sales) : '—'}</td>
+            <td>
+              <Badge value={status} />
+              {row.adminPauseReason
+                ? <small>{row.adminPauseReason}</small>
+                : row.draft
+                  ? <button type="button" onClick={() => editDraft(row)}>Edit draft</button>
+                  : status !== 'Ended' && <button type="button" onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}
+            </td>
+          </tr>;
+        })}</tbody>
+      </table>
+      {!rows.length && <div className="empty">No promotions configured.</div>}
     </div>
     <div ref={formRef} className="partner-promotion-form-anchor"><Panel title={editingDraftId ? 'Edit promotion draft' : 'Create a promotion'}><p className="muted">Pick a type, set the discount, choose products and dates.</p><form className="partner-form-grid" onSubmit={(event) => void savePromotion(event)}>
-      <div className="partner-promotion-types" role="group" aria-label="Promotion type">{typeOptions.map(([value,title,description]) => <button key={value} type="button" className={form.promotionType === value ? 'active' : ''} onClick={() => setForm({ ...form, promotionType: value })}><b>{title}</b><span>{description}</span></button>)}</div>
+      <div className="partner-promotion-types" role="group" aria-label="Promotion type">
+        {promotionTypes.map(([value, title, description]) =>
+          <button key={value} type="button" title={description} aria-pressed={form.promotionType === value}
+            onClick={() => setForm({ ...form, promotionType: value })}>{title}</button>)}
+      </div>
       <label><span>Promotion name</span><input required maxLength={120} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /><small>Only you see this.</small></label>
       {form.promotionType === 'FLAT_OFF' ? <label><span>Discount amount (INR)</span><input type="number" min="1" required value={form.discountAmount} onChange={(e) => setForm({ ...form, discountAmount: e.target.value })} /></label> : <label><span>Discount (%)</span><input type="number" min="1" max="100" required value={form.discountPercent} onChange={(e) => setForm({ ...form, discountPercent: e.target.value })} /></label>}
       {needsCondition && <label><span>{form.promotionType === 'EARLY_BIRD' ? 'Book at least this many days ahead' : form.promotionType === 'LAST_MINUTE' ? 'Book within this many hours' : 'Minimum group size'}</span><input type="number" min="1" step="1" required value={form.conditionValue} onChange={(e) => setForm({ ...form, conditionValue: e.target.value })} /></label>}
