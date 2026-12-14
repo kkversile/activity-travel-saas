@@ -1,3 +1,10 @@
+import { indiaDay } from '../vendor-tools/report-delivery';
+function checkInScope(user: AuthUser) {
+  return user.organizationRole === 'CHECK_IN' ? {
+    serviceDate: new Date(indiaDay(new Date())),
+    outlet: { status: 'ACTIVE' as const, userAccess: { some: { userId: user.sub, active: true } } }
+  } : {};
+}
 import { issueInvite } from '../vendor-reviews/review-invite';
 import { localPurchaseDate } from "../bookings/open-dated";
 import { bookingSessionSnapshot } from "../bookings/booking-snapshot.service";
@@ -42,13 +49,28 @@ export class FulfilmentService {
     return { bookingCode: booking.bookingCode, readiness, reason, travellerEvidence, currentVoucher: current ? { id: current.id, version: current.versionNumber, voucherCode: current.voucherCode, generatedAt: current.generatedAt, fileId: current.fileAssetId, contentFingerprint: current.contentFingerprint } : null };
   }
 
+  async todayGuests(user: AuthUser) {
+    const tenantId = this.vendor(user);
+    if(user.organizationRole!=='CHECK_IN') throw new ForbiddenException('Use the regular vendor guest list.');
+    const serviceDate = indiaDay(new Date());
+    const bookings = await this.prisma.booking.findMany({
+      where: { vendorTenantId: tenantId, recordType: 'CANONICAL', serviceDate: new Date(serviceDate),
+        outlet: { status: 'ACTIVE', userAccess:{ some:{tenantId,userId:user.sub,active:true} } },
+        status: { in: ['CONFIRMED','REDEEMED','COMPLETED'] } },
+      select: { bookingCode: true, customerName: true, status: true, pax: true, session: { select: { localStartTime: true } },
+        product: { select: { currentRevision: { select: { productName: true } } } }, outlet: { select: { name: true } } },
+      orderBy: { session: { localStartTime: 'asc' } }
+    });
+    return { serviceDate, bookings };
+  }
+
   async lookupVendorVoucher(user: AuthUser, voucherCode: string) {
     const code = voucherCode.trim();
     if (!code) throw new NotFoundException('Voucher not found');
     const voucher: any = await this.prisma.voucherVersion.findFirst({
       where: {
         voucherCode: code,
-        booking: { vendorTenantId: this.vendor(user), recordType: 'CANONICAL' },
+        booking: { vendorTenantId: this.vendor(user), recordType: 'CANONICAL', ...checkInScope(user) },
       },
       select: {
         status: true,
@@ -186,7 +208,7 @@ export class FulfilmentService {
     } });
   }
 
-  async checkIn(user: AuthUser, bookingId: string, notes?: string) { const tenantId = this.vendor(user); return this.prisma.$transaction(async (tx) => { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, bookingId); if (!rows[0]) throw new NotFoundException('Booking not found'); const booking: any = await tx.booking.findFirst({ where: { id: bookingId, vendorTenantId: tenantId, recordType: 'CANONICAL' }, include: { fulfilment: { include: { evidence: { where: { status: FulfilmentEvidenceStatus.CURRENT } }, vouchers: { where: { status: VoucherVersionStatus.CURRENT } } } }, operationalSnapshot: true, redemption: true } }); if (!booking) throw new NotFoundException('Booking not found'); if (this.outletAccess) await this.outletAccess.resolve(user, booking.outletId, { mutation: true, existingObligation: true }); if (booking.redemption) return booking.redemption; if (booking.status !== BookingStatus.CONFIRMED) throw new ConflictException(booking.status === BookingStatus.CANCELLED ? 'BOOKING_CANCELLED' : 'CHECKIN_REQUIRES_CONFIRMED'); const readiness = this.readiness.evaluate({ booking, fulfilment: booking.fulfilment, evidence: booking.fulfilment?.evidence ?? [] }); if (!readiness.ready) throw new ConflictException('FULFILMENT_NOT_READY_FOR_CHECKIN'); if (booking.openValidFrom && !booking.sessionId) await this.admitOpenTicket(tx, booking, user); const redemption = await tx.bookingRedemption.create({ data: { bookingId, fulfilmentId: booking.fulfilment.id, voucherVersionId: booking.fulfilment.vouchers?.[0]?.id ?? null, method: RedemptionMethod.MANUAL, actorUserId: user.sub, notes: notes?.trim() || null } }); await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.REDEEMED, version: { increment: 1 } } }); await tx.bookingEvent.create({ data: { bookingId, eventType: 'BOOKING_REDEEMED', fromStatus: BookingStatus.CONFIRMED, toStatus: BookingStatus.REDEEMED, actorUserId: user.sub, actorRole: user.role, metadata: { redemptionId: redemption.id } } }); await this.audit.write(tx, { actor: user, tenantId, action: 'BOOKING_REDEEMED', entityType: 'BookingRedemption', entityId: redemption.id }); await this.outbox.enqueue(tx, { tenantId, eventType: 'BOOKING_REDEEMED', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode } }); return redemption; }, { timeout: 30000, maxWait: 30000 }); }
+  async checkIn(user: AuthUser, bookingId: string, notes?: string) { const tenantId = this.vendor(user); return this.prisma.$transaction(async (tx) => { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, bookingId); if (!rows[0]) throw new NotFoundException('Booking not found'); const booking: any = await tx.booking.findFirst({ where: { id: bookingId, vendorTenantId: tenantId, recordType: 'CANONICAL', ...checkInScope(user) }, include: { fulfilment: { include: { evidence: { where: { status: FulfilmentEvidenceStatus.CURRENT } }, vouchers: { where: { status: VoucherVersionStatus.CURRENT } } } }, operationalSnapshot: true, redemption: true } }); if (!booking) throw new NotFoundException('Booking not found'); if (this.outletAccess) await this.outletAccess.resolve(user, booking.outletId, { mutation: true, existingObligation: true }); if (booking.redemption) return booking.redemption; if (booking.status !== BookingStatus.CONFIRMED) throw new ConflictException(booking.status === BookingStatus.CANCELLED ? 'BOOKING_CANCELLED' : 'CHECKIN_REQUIRES_CONFIRMED'); const readiness = this.readiness.evaluate({ booking, fulfilment: booking.fulfilment, evidence: booking.fulfilment?.evidence ?? [] }); if (!readiness.ready) throw new ConflictException('FULFILMENT_NOT_READY_FOR_CHECKIN'); if (booking.openValidFrom && !booking.sessionId) await this.admitOpenTicket(tx, booking, user); const redemption = await tx.bookingRedemption.create({ data: { bookingId, fulfilmentId: booking.fulfilment.id, voucherVersionId: booking.fulfilment.vouchers?.[0]?.id ?? null, method: RedemptionMethod.MANUAL, actorUserId: user.sub, notes: notes?.trim() || null } }); await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.REDEEMED, version: { increment: 1 } } }); await tx.bookingEvent.create({ data: { bookingId, eventType: 'BOOKING_REDEEMED', fromStatus: BookingStatus.CONFIRMED, toStatus: BookingStatus.REDEEMED, actorUserId: user.sub, actorRole: user.role, metadata: { redemptionId: redemption.id } } }); await this.audit.write(tx, { actor: user, tenantId, action: 'BOOKING_REDEEMED', entityType: 'BookingRedemption', entityId: redemption.id }); await this.outbox.enqueue(tx, { tenantId, eventType: 'BOOKING_REDEEMED', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode } }); return redemption; }, { timeout: 30000, maxWait: 30000 }); }
   async complete(user: AuthUser, bookingId: string, dto: CompleteBookingDto) { const tenantId = this.vendor(user); return this.prisma.$transaction(async (tx) => { const rows = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Booking" WHERE "id" = $1 FOR UPDATE`, bookingId); if (!rows[0]) throw new NotFoundException('Booking not found'); const booking: any = await tx.booking.findFirst({ where: { id: bookingId, vendorTenantId: tenantId, recordType: 'CANONICAL' }, include: { operationalSnapshot: true } }); if (!booking) throw new NotFoundException('Booking not found'); if (this.outletAccess) await this.outletAccess.resolve(user, booking.outletId, { mutation: true, existingObligation: true }); if (booking.status === BookingStatus.COMPLETED) return booking; if (booking.status !== BookingStatus.REDEEMED) throw new ConflictException('COMPLETION_REQUIRES_REDEEMED'); const session: any = booking.operationalSnapshot?.sessionSnapshot; const end = session?.endsAt ? new Date(session.endsAt) : null; if (end && new Date() < end) throw new ConflictException('SERVICE_NOT_ENDED'); if (!end && !dto.reason?.trim()) throw new ConflictException('COMPLETION_REASON_REQUIRED_WITHOUT_END_TIME'); const updated = await tx.booking.update({ where: { id: bookingId }, data: { status: BookingStatus.COMPLETED, version: { increment: 1 } } });
       await issueInvite(tx, bookingId, true);
       await tx.bookingEvent.create({ data: { bookingId, eventType: 'BOOKING_COMPLETED', fromStatus: BookingStatus.REDEEMED, toStatus: BookingStatus.COMPLETED, actorUserId: user.sub, actorRole: user.role, reason: dto.reason?.trim() || null } }); await this.audit.write(tx, { actor: user, tenantId, action: 'BOOKING_COMPLETED', entityType: 'Booking', entityId: bookingId, reason: dto.reason }); await this.outbox.enqueue(tx, { tenantId, eventType: 'BOOKING_COMPLETED', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode } }); return updated; }, { timeout: 30000, maxWait: 30000 }); }

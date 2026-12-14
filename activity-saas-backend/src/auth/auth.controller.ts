@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { SetMetadata, Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -81,6 +81,7 @@ export class AuthController {
     return this.auth.setVendorPassword(dto);
   }
 
+  @SetMetadata('voya.checkIn', true)
   @Get('me')
   @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)
@@ -88,6 +89,7 @@ export class AuthController {
     return user;
   }
 
+  @SetMetadata('voya.checkIn', true)
   @Patch('password')
   @UseGuards(JwtAuthGuard)
   changePassword(@CurrentUser() user: AuthUser, @Body() dto: ChangePasswordDto) {
@@ -115,6 +117,7 @@ export class AuthController {
     return this.impersonation.partnerOverview(user);
   }
 
+  @SetMetadata('voya.checkIn', true)
   @Post('impersonation/end')
   @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)

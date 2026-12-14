@@ -24,6 +24,10 @@ export class JwtAuthGuard implements CanActivate {
       if (!current?.active || current.role !== payload.role || current.tenantId !== payload.tenantId) {
         throw new UnauthorizedException('Session is no longer valid');
       }
+      // Restrict the entire surface, including vendor routes without permission decorators.
+      if (current.organizationRole === 'CHECK_IN' && !Reflect.getMetadata('voya.checkIn', context.getHandler())) {
+        throw new ForbiddenException('This account is limited to today’s guest list and voucher check-in.');
+      }
       if (isPlatformStaff(current.role)) {
         const factor = payload.staffFactorVersion && await this.prisma.staffAuthenticator.findUnique({ where: { userId: current.id }, select: { enabledAt: true } });
         const validFactor = factor && factor.enabledAt.getTime() === payload.staffFactorVersion;

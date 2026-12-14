@@ -68,7 +68,7 @@ describe('Review delivery', () => {
     const row: any = { id: '1', channel, kind, inviteId: 'invite-id', attempts: 1, state: 'QUEUED',
       invite: { booking: { ...customer }, expiresAt: new Date(Date.now() + DAY) } };
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
-    const db: any = { reviewDelivery: { findMany: jest.fn().mockResolvedValue([{ id: '1', dueAt: new Date() }]),
+    const db: any = { globalSetting:{findFirst:jest.fn().mockResolvedValue(null)}, reviewDelivery: { findMany: jest.fn().mockResolvedValue([{ id: '1', dueAt: new Date() }]),
       findUnique: jest.fn().mockResolvedValue(row), updateMany, findFirst: jest.fn().mockResolvedValue({ state: 'SENT', sentAt: new Date(Date.now() - 4 * DAY) }) } };
     return { worker: new ReviewDeliveryWorker(db), row, updateMany, db };
   }

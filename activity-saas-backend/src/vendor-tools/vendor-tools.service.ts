@@ -44,7 +44,8 @@ function reportNameFor(type: string) {
   if (type === 'TDS_TCS_CERTIFICATES') return 'TDS & TCS report';
   return type[0] + type.slice(1).toLowerCase().replaceAll('_', ' ') + ' report';
 }
-const VENDOR_NOTIFICATION_PREFERENCE_KEYS = ['bookingEmail', 'bookingWhatsapp', 'bookingSms', 'cancellationEmail', 'cancellationWhatsapp', 'cancellationSms', 'payoutEmail', 'payoutWhatsapp', 'payoutSms', 'documentExpiryEmail', 'documentExpiryWhatsapp', 'documentExpirySms', 'reviewEmail', 'reviewWhatsapp', 'reviewSms'] as const;
+import { bookingDefaults, staffEmailReady, preference, preferenceKeys as VENDOR_NOTIFICATION_PREFERENCE_KEYS, settingsKey, syncGuestLists, validateDefaults } from './team-settings';
+import { messagingReady } from '../outbox/staff-messaging';
 
 const DEFAULT_TAXONOMY = [
   ['DAY_TOURS_SIGHTSEEING', 'Day tours & sightseeing', ['CITY_TOURS', 'SIGHTSEEING']],
@@ -83,8 +84,7 @@ export class VendorToolsService {
   }
 
   private reportDeliveryAvailable() {
-    return String(process.env.VENDOR_REPORT_SCHEDULER_ENABLED || '').toLowerCase() === 'true'
-      && Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD);
+    return staffEmailReady();
   }
 
   async listActivityCategories() {
@@ -221,7 +221,9 @@ export class VendorToolsService {
   async listTeam(user: AuthUser) {
     const tenantId = requireTenant(user);
     const [members, invitations] = await Promise.all([this.prisma.user.findMany({ where: { tenantId, role: 'VENDOR' }, select: { id: true, email: true, fullName: true, organizationRole: true, active: true, lastLoginAt: true, createdAt: true, outletAccess: { where: { active: true }, select: { outletId: true, active: true, outlet: { select: { outletCode: true, name: true, status: true } } } } } }), this.prisma.vendorTeamInvitation.findMany({ where: { tenantId }, orderBy: { createdAt: 'desc' }, include: { outletAssignments: { include: { outlet: { select: { id: true, outletCode: true, name: true } } } } } })]);
-    return { members, invitations };
+    return { members, invitations: invitations.filter(i => i.status !== 'ACCEPTED').map(({tokenHash, ...i}) => ({
+      ...i, status: i.status === 'INVITED' && i.expiresAt <= new Date() ? 'EXPIRED' : i.status
+    })) };
   }
 
   async updateTeamMember(user: AuthUser, id: string, input: Record<string, unknown>) {
@@ -230,16 +232,18 @@ export class VendorToolsService {
     if (typeof input.active === 'boolean') updates.active = input.active;
     if (input.organizationRole !== undefined) {
       const role = String(input.organizationRole).toUpperCase();
-      if (!['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER'].includes(role)) throw new BadRequestException('Invalid workspace role.');
+      if (!['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER', 'CHECK_IN'].includes(role)) throw new BadRequestException('Invalid workspace role.');
+      if (role === 'OWNER') throw new BadRequestException('Use a separate owner invitation.');
       if (id === user.sub) throw new BadRequestException('You cannot change your own workspace role.');
       updates.organizationRole = role;
     }
     const outletIds = Array.isArray(input.outletIds) ? [...new Set(input.outletIds.map((value) => String(value)))] : undefined;
     if (updates.active === undefined && updates.organizationRole === undefined && outletIds === undefined) throw new BadRequestException('Provide active, organizationRole, or outletIds.');
     if (id === user.sub && updates.active === false) throw new BadRequestException('You cannot deactivate your own account.');
-    const member = await this.prisma.user.findFirst({ where: { id, tenantId, role: 'VENDOR' }, select: { id: true } });
+    const member = await this.prisma.user.findFirst({ where: { id, tenantId, role: 'VENDOR' }, select: { id: true, organizationRole: true } });
+    if (member?.organizationRole === 'OWNER') throw new ForbiddenException('Owners cannot be edited here.');
     if (!member) throw new NotFoundException('Team member not found in this vendor workspace.');
-    if (outletIds && updates.organizationRole === 'OWNER') throw new BadRequestException('Owner access is automatic and cannot be represented as outlet assignments.');
+    if (updates.organizationRole === 'CHECK_IN' && !outletIds?.length) throw new BadRequestException('Assign at least one outlet to check-in staff.');
     if (outletIds) {
       const valid = await this.prisma.vendorOutlet.findMany({ where: { tenantId, id: { in: outletIds }, status: 'ACTIVE' }, select: { id: true } });
       if (valid.length !== outletIds.length || !outletIds.length) throw new BadRequestException('Choose one or more active outlets in this vendor workspace.');
@@ -251,10 +255,9 @@ export class VendorToolsService {
       if (outletIds) {
         await tx.userOutletAccess.deleteMany({ where: { tenantId, userId: id } });
         await tx.userOutletAccess.createMany({ data: outletIds.map((outletId) => ({ tenantId, userId: id, outletId, active: true })) });
-      } else if (updates.organizationRole === 'OWNER') {
-        await tx.userOutletAccess.updateMany({ where: { tenantId, userId: id }, data: { active: false } });
       }
       await tx.auditLog.create({ data: { tenantId, actorId: user.sub, actorRole: user.role, action: 'VENDOR_TEAM_MEMBER_UPDATED', entityType: 'User', entityId: id, afterState: { ...updates, ...(outletIds ? { outletIds } : {}) } } });
+      if(member.organizationRole==='CHECK_IN' || updates.organizationRole==='CHECK_IN') await syncGuestLists(tx,tenantId,this.reportDeliveryAvailable());
       return updated;
     });
     return result;
@@ -262,9 +265,16 @@ export class VendorToolsService {
 
   async inviteTeamMember(user: AuthUser, input: Record<string, unknown>) {
     const tenantId = this.requireVendorOwner(user);
-    const email = String(input.email || '').trim().toLowerCase();
+    const fullName = String(input.fullName || '').trim() || null;
+    if (fullName && (fullName.length < 2 || fullName.length > 100)) throw new BadRequestException('Enter a name of 2 to 100 characters.');
+    const contact = String(input.mobile || input.email || '').trim().toLowerCase();
+    const mobile = contact.includes('@') ? null : contact.replace(/[ ()-]/g, '').replace(/^([6-9]\d{9})$/, '+91$1');
+    if (mobile !== null && !/^\+[1-9]\d{7,14}$/.test(mobile)) throw new BadRequestException('Enter an email or a mobile number with country code.');
+    // The existing tenant/contact unique key also prevents duplicate mobile invites.
+    const email = mobile || contact;
     const role = String(input.role || 'VIEWER').toUpperCase();
-    if (!/^\S+@\S+\.\S+$/.test(email) || !['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER'].includes(role)) throw new BadRequestException('Provide a valid email and organization role.');
+    if ((!mobile && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) || !['OWNER', 'CATALOGUE', 'OPERATIONS', 'FINANCE', 'VIEWER', 'CHECK_IN'].includes(role)) throw new BadRequestException('Provide a valid email and organization role.');
+    if (role === 'OWNER' && (mobile || input.confirmOwner !== true)) throw new BadRequestException('Confirm owner access using an email address.');
     const inviteToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(inviteToken).digest('hex');
     return this.prisma.$transaction(async (tx) => {
@@ -277,19 +287,39 @@ export class VendorToolsService {
         if (!outletIds.length && outlets.length === 1) outletIds = [outlets[0].id];
         if (!outletIds.length || outletIds.some((id) => !outlets.some((outlet) => outlet.id === id))) throw new BadRequestException('Choose one or more active outlets in this vendor workspace.');
       }
-      const invitation = await tx.vendorTeamInvitation.upsert({ where: { tenantId_email: { tenantId, email } }, update: { role: role as any, status: 'INVITED', tokenHash, acceptedAt: null, expiresAt: new Date(Date.now() + 7 * 86400000) }, create: { tenantId, email, role: role as any, tokenHash, expiresAt: new Date(Date.now() + 7 * 86400000) } });
+      const invitation = await tx.vendorTeamInvitation.upsert({ where: { tenantId_email: { tenantId, email } }, update: { fullName, mobile, role: role as any, status: 'INVITED', tokenHash, acceptedAt: null, expiresAt: new Date(Date.now() + 7 * 86400000) }, create: { tenantId, email, fullName, mobile, role: role as any, tokenHash, expiresAt: new Date(Date.now() + 7 * 86400000) } });
       await tx.vendorTeamInvitationOutlet.deleteMany({ where: { tenantId, invitationId: invitation.id } });
       if (outletIds.length) await tx.vendorTeamInvitationOutlet.createMany({ data: outletIds.map((outletId) => ({ tenantId, invitationId: invitation.id, outletId })) });
       await tx.auditLog.create({ data: { tenantId, actorId: user.sub, actorRole: user.role, action: 'VENDOR_TEAM_INVITED', entityType: 'VendorTeamInvitation', entityId: invitation.id, afterState: { email, role, outletIds } } });
-      return { ...invitation, outletAssignments: outletIds.map((id) => ({ id })), inviteToken };
+      return { id: invitation.id, email, role, expiresAt: invitation.expiresAt, outletAssignments: outletIds.map((id) => ({ id })), inviteToken };
     });
   }
 
   async updateTeamInvitation(user: AuthUser, id: string, input: Record<string, unknown>) {
     const tenantId = this.requireVendorOwner(user); const invitation = await this.prisma.vendorTeamInvitation.findFirst({ where: { id, tenantId } });
     if (!invitation) throw new NotFoundException('Invitation not found.');
-    const status = String(input.status || '').toUpperCase(); if (!['INVITED', 'ACTIVE', 'DISABLED', 'EXPIRED'].includes(status)) throw new BadRequestException('Invalid invitation status.');
-    return this.prisma.vendorTeamInvitation.update({ where: { id }, data: { status } });
+    if (input.status !== 'DISABLED' || invitation.status !== 'INVITED') throw new BadRequestException('Only pending invites can be revoked.');
+    const changed = await this.prisma.vendorTeamInvitation.updateMany({ where: { id, tenantId, status: 'INVITED', tokenHash: invitation.tokenHash }, data: { status: 'DISABLED', tokenHash: null } });
+    if (!changed.count) throw new ConflictException('Invitation has changed. Reload and try again.');
+    return { id, status: 'DISABLED' };
+  }
+
+  async bookingSettings(user: AuthUser) {
+    const tenantId = requireTenant(user);
+    const saved = await this.prisma.globalSetting.findFirst({ where: { tenantId, key:settingsKey } });
+    return { ...bookingDefaults, ...(saved?.value as object), configured: !!saved, deliveryAvailable:this.reportDeliveryAvailable() };
+  }
+
+  async saveBookingSettings(user: AuthUser, input: Record<string,unknown>) {
+    const tenantId = this.requireVendorOwner(user);
+    const value = validateDefaults(input);
+    const deliveryAvailable = this.reportDeliveryAvailable();
+    return this.prisma.$transaction(async tx => {
+      await tx.globalSetting.upsert({where:{tenantId_key:{tenantId,key:settingsKey}},create:{tenantId,key:settingsKey,value},update:{value}});
+      const schedules = await syncGuestLists(tx,tenantId,deliveryAvailable,value);
+      await tx.auditLog.create({data:{ tenantId,actorId:user.sub,actorRole:user.role,action:'VENDOR_BOOKING_DEFAULTS',entityType:'Tenant',entityId:tenantId,afterState:value }});
+      return {...value,configured:true,deliveryAvailable,schedules};
+    });
   }
 
   async getNotificationPreferences(user: AuthUser) {
@@ -298,8 +328,8 @@ export class VendorToolsService {
     const value = setting?.value && typeof setting.value === 'object' ? setting.value as Record<string, unknown> : {};
     const smtpConfigured = Boolean(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD);
     return {
-      ...Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, value[key] !== false])),
-      delivery: Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, smtpConfigured && ['bookingEmail', 'cancellationEmail', 'payoutEmail', 'documentExpiryEmail', 'reviewEmail'].includes(key)])),
+      ...Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, preference(value,key)])),
+      delivery: Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, key.endsWith('Email') ? smtpConfigured : messagingReady(key.endsWith('Sms')?'Sms':'Whatsapp')])),
     };
   }
 
@@ -307,7 +337,7 @@ export class VendorToolsService {
     const tenantId = this.requireVendorOwner(user);
     const existing = await this.prisma.globalSetting.findFirst({ where: { tenantId, key: 'vendor_notification_preferences' }, select: { id: true, value: true } });
     const previous = existing?.value && typeof existing.value === 'object' ? existing.value as Record<string, unknown> : {};
-    const value = Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, typeof input[key] === 'boolean' ? input[key] : previous[key] !== false]));
+    const value = Object.fromEntries(VENDOR_NOTIFICATION_PREFERENCE_KEYS.map((key) => [key, typeof input[key] === 'boolean' ? input[key] : preference(previous,key)]));
     if (existing) await this.prisma.globalSetting.update({ where: { id: existing.id }, data: { value } });
     else await this.prisma.globalSetting.create({ data: { tenantId, key: 'vendor_notification_preferences', value } });
     return value;
@@ -410,6 +440,7 @@ export class VendorToolsService {
 
   async removeSchedule(user: AuthUser, id: string, outletId?: string) {
     const schedule = await this.scheduleById(user, id, outletId);
+    if (schedule.teamKey) throw new BadRequestException('Manage staff lists in Team & settings.');
     await this.prisma.reportSchedule.delete({ where: { id: schedule.id } });
     return { removed: true };
   }
@@ -458,6 +489,13 @@ export class VendorToolsService {
       status: available && input.paused !== true ? 'ACTIVE' : 'PAUSED' } });
   }
 
+  @Cron('0 55 5,19 * * *', { timeZone:'Asia/Kolkata' })
+  async refreshGuestLists() {
+    if (!this.reportDeliveryAvailable()) return;
+    const settings = await this.prisma.globalSetting.findMany({where:{key:settingsKey},select:{tenantId:true}});
+    for (const {tenantId} of settings) if (tenantId) await this.prisma.$transaction(tx=>syncGuestLists(tx,tenantId,true));
+  }
+
   @Cron(CronExpression.EVERY_MINUTE)
   async dispatchScheduledReports() {
     if (!this.reportDeliveryAvailable() && !whatsappReady()) return;
@@ -483,6 +521,13 @@ export class VendorToolsService {
             const lastRunParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(schedule.lastRunAt);
             const lastRunDate = `${lastRunParts.find((item) => item.type === 'year')?.value}-${lastRunParts.find((item) => item.type === 'month')?.value}-${lastRunParts.find((item) => item.type === 'day')?.value}`;
             if (lastRunDate === localDate) return;
+          }
+          if (schedule.teamKey) {
+            const allowed = schedule.staffId && schedule.outletId && await tx.userOutletAccess.findFirst({
+              where: { tenantId:schedule.tenantId, outletId:schedule.outletId, userId:schedule.staffId, active:true,
+                outlet:{status:'ACTIVE'},user:{active:true,role:'VENDOR',organizationRole:'CHECK_IN',email:schedule.recipient,tenantId:schedule.tenantId} }
+            });
+            if (!allowed) return;
           }
           const whatsapp = schedule.channel === 'WHATSAPP';
           if (whatsapp ? !whatsappReady() : !this.reportDeliveryAvailable()) return;
@@ -519,6 +564,7 @@ export class VendorToolsService {
 
   async updateReportSchedule(user: AuthUser, id: string, input: Record<string, unknown>, outletId?: string) {
     const schedule = await this.scheduleById(user, id, outletId);
+    if (schedule.teamKey) throw new BadRequestException('Manage staff lists in Team & settings.');
     const status = String(input.status || '').toUpperCase();
     if (!['ACTIVE', 'PAUSED'].includes(status)) throw new BadRequestException('Invalid report schedule status.');
     if (status === 'ACTIVE') {

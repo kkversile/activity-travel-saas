@@ -7,7 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { reviewUrl } from './review-invite';
 
 const bookingSelect = {
-  status: true, customerEmail: true, agentTenantId: true,
+  vendorTenantId:true, status: true, customerEmail: true, agentTenantId: true,
   product: { select: { isTestData: true, currentRevision: { select: { productName: true } } } },
   travellers: { where: { isLead: true }, take: 1, select: { email: true, phone: true, reviewWhatsApp: true } },
   guestReview: { select: { status: true, vendorReply: true } },
@@ -81,7 +81,13 @@ export class ReviewDeliveryWorker {
     const product = job.invite.booking.product.currentRevision?.productName || 'your activity';
     const url = reviewUrl(job.inviteId);
     const reply = job.kind === 'REPLY';
-    const subject = reply ? 'Your host replied to your review' : job.kind === 'REQUEST' ? 'How was your experience?' : 'A reminder to review your experience';
+    const saved = job.invite.booking.vendorTenantId && await this.db.globalSetting.findFirst({
+      where:{tenantId:job.invite.booking.vendorTenantId,key:'vendor_booking_defaults'},select:{value:true}
+    });
+    const language = (saved && (saved.value as {language?:string})?.language) || 'en';
+    const copy = language==='hi' ? ['आपके होस्ट ने आपकी समीक्षा का जवाब दिया','आपका अनुभव कैसा रहा?','अपनी समीक्षा लिखना न भूलें','आपके होस्ट का जवाब','अपना अनुभव साझा करें','निजी लिंक या QR कोड का उपयोग करें। लिंक की समाप्ति तिथि'] :
+      language==='ml' ? ['നിങ്ങളുടെ അവലോകനത്തിന് മറുപടി ലഭിച്ചു','നിങ്ങളുടെ അനുഭവം എങ്ങനെയായിരുന്നു?','അവലോകനം എഴുതാൻ ഓർമ്മപ്പെടുത്തൽ','നിങ്ങളുടെ ആതിഥേയന്റെ മറുപടി','നിങ്ങളുടെ അനുഭവം പങ്കുവെക്കൂ','സ്വകാര്യ ലിങ്കോ QR കോഡോ ഉപയോഗിക്കുക. ലിങ്കിന്റെ കാലാവധി അവസാനിക്കുന്ന തീയതി'] : null;
+    const subject = copy ? copy[reply?0:job.kind==='REQUEST'?1:2] : reply ? 'Your host replied to your review' : job.kind === 'REQUEST' ? 'How was your experience?' : 'A reminder to review your experience';
     if (job.channel === 'WHATSAPP') {
       const endpoint = new URL(env.REVIEW_WHATSAPP_MESSAGES_URL!);
       const name = env['REVIEW_WHATSAPP_' + job.kind + '_TEMPLATE'];
@@ -90,7 +96,7 @@ export class ReviewDeliveryWorker {
       const res = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
         headers: { Authorization: 'Bearer ' + env.REVIEW_WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
         body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: {
-          name, language: { code: env.REVIEW_WHATSAPP_LANGUAGE || 'en' },
+          name, language: { code: language === 'en' ? env.REVIEW_WHATSAPP_LANGUAGE || 'en' : language },
           components: [{ type: 'body', parameters: params.map(text => ({ type: 'text', text: text.replace(/\s+/g, ' ').slice(0, 800) })) }],
         } }) });
       if (!res.ok) throw new Error('Provider declined delivery');
@@ -99,7 +105,8 @@ export class ReviewDeliveryWorker {
     const port = Number(env.SMTP_PORT || 587);
     const transport = nodemailer.createTransport({ host: env.SMTP_HOST, port, secure: port === 465 || env.SMTP_SECURE === 'true',
       requireTLS: true, auth: { user: env.SMTP_USER, pass: env.SMTP_PASSWORD }, connectionTimeout: 15000, socketTimeout: 30000 });
-    const text = reply ? 'Your host replied about ' + product + '\n\n' + job.invite.booking.guestReview!.vendorReply :
+    const text = copy ? (reply ? copy[3]+' · '+product+'\n\n'+job.invite.booking.guestReview!.vendorReply :
+      copy[4]+' · '+product+'\n\n'+url+'\n\n'+copy[5]+' '+job.invite.expiresAt.toISOString().slice(0,10)) : reply ? 'Your host replied about ' + product + '\n\n' + job.invite.booking.guestReview!.vendorReply :
       'Tell us about ' + product + '. Use the private link or scan the attached QR code.\n\n' + url +
       '\n\nThis link expires on ' + job.invite.expiresAt.toISOString().slice(0, 10) + '. Please keep it private.';
     await transport.sendMail({ from: env.SMTP_FROM_EMAIL || env.SMTP_USER, to, subject, text,

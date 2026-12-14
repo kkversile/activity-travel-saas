@@ -7,7 +7,7 @@ export type User = {
   fullName?: string;
   role: string;
   tenantId: string | null;
-  organizationRole?: 'OWNER' | 'CATALOGUE' | 'OPERATIONS' | 'FINANCE' | 'VIEWER' | null;
+  organizationRole?: 'OWNER' | 'CATALOGUE' | 'OPERATIONS' | 'FINANCE' | 'CHECK_IN' | 'VIEWER' | null;
   active?: boolean;
   mustChangePassword?: boolean;
   isImpersonating?: boolean;

@@ -190,6 +190,7 @@ enum DistributionEventType {
 }
 
 enum OrganizationRole {
+  CHECK_IN
   OWNER
   CATALOGUE
   OPERATIONS
@@ -2028,6 +2029,8 @@ model OpenActivityLocation {
 }
 
 model VendorTeamInvitation {
+  fullName          String?
+  mobile            String?
   id                String                       @id @default(uuid())
   tenantId          String
   tenant            Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2047,6 +2050,7 @@ model VendorTeamInvitation {
 }
 
 model ReportSchedule {
+  teamKey    String?       @unique
   channel    String        @default("EMAIL")
   format     String        @default("CSV")
   weekday    String        @default("Mon")

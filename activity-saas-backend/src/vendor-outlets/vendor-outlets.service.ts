@@ -1,3 +1,4 @@
+import { staffEmailReady, syncGuestLists } from '../vendor-tools/team-settings';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { BankAccountVerificationStatus, VendorOutletStatus } from '@prisma/client';
 import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
@@ -181,6 +182,7 @@ export class VendorOutletsService {
     if (!outlet || !member) throw new NotFoundException('Outlet or non-owner team member not found in this vendor workspace.');
     const result = await this.prisma.userOutletAccess.upsert({ where: { userId_outletId: { userId: memberId, outletId } }, create: { tenantId, userId: memberId, outletId, active }, update: { active } });
     await this.audit(user, tenantId, active ? 'VENDOR_OUTLET_ACCESS_GRANTED' : 'VENDOR_OUTLET_ACCESS_REVOKED', 'UserOutletAccess', result.id, null, { userId: memberId, outletId, active });
+    if(member.organizationRole==='CHECK_IN') await this.prisma.$transaction(tx=>syncGuestLists(tx,tenantId,staffEmailReady()));
     return { userId: memberId, outletId, active: result.active };
   }
 

@@ -173,15 +173,15 @@ export function PartnerReportsPage({ readOnly = false }: { readOnly?:boolean }) 
           <tbody>{delivery.items.map(s => <tr key={s.id}>
             <td><b>{s.reportName}</b><small>{reportTitle(s.reportType)} · {formatLabel(s.format)}{s.slot && ' · ' + s.slot}</small></td>
             <td>{titleCase(s.frequency)}{s.frequency === 'WEEKLY' ? ', ' + weekdays.find(d => d.startsWith(s.weekday)) : s.frequency === 'MONTHLY' ? ', day 1' : ''} · {s.runTime}
-              <small>{s.coverage === 'NEXT_DAY' ? 'Next day' : s.reportType === 'PRODUCTS' ? 'Full catalogue' : s.frequency === 'DAILY' ? 'Previous day' : s.frequency === 'WEEKLY' ? 'Previous 7 days' : 'Previous month'}
+              <small>{s.coverage === 'NEXT_DAY' ? 'Next day' : s.coverage === 'TODAY' ? 'Same day' : s.reportType === 'PRODUCTS' ? 'Full catalogue' : s.frequency === 'DAILY' ? 'Previous day' : s.frequency === 'WEEKLY' ? 'Previous 7 days' : 'Previous month'}
                 {s.nextRun && (s.status === 'ACTIVE' ? ' · Next ' : ' · Preview for run on ') + prettyRun(s.nextRun)}</small></td>
             <td>{s.recipient}<small>{s.channel === 'WHATSAPP' ? 'WhatsApp' : 'Email'}</small></td>
             <td><Badge value={s.status} />{!s.available && <small>Delivery unavailable</small>}</td>
             <td><div className="rp-actions">
               {canSchedule && <>
                 <button type="button" className="btn" disabled={!!busy} onClick={() => void generate(s.reportType,s)}>{busy === 'preview-' + s.id ? 'Preparing…' : 'Preview'}</button>
-                <button type="button" className="btn" disabled={!!busy || (s.status !== 'ACTIVE' && !s.available)} onClick={() => void manage(s)}>{s.status === 'ACTIVE' ? 'Pause' : 'Resume'}</button>
-                <button type="button" className="btn" disabled={!!busy} onClick={() => setRemoving(s)}>Remove</button>
+                {s.teamKey ? <small>Managed in Team &amp; settings</small> : <><button type="button" className="btn" disabled={!!busy || (s.status !== 'ACTIVE' && !s.available)} onClick={() => void manage(s)}>{s.status === 'ACTIVE' ? 'Pause' : 'Resume'}</button>
+                <button type="button" className="btn" disabled={!!busy} onClick={() => setRemoving(s)}>Remove</button></>}
               </>}
             </div></td>
           </tr>)}</tbody></table></div> : <p>No scheduled reports yet. Choose Schedule on a report to get started.</p>}

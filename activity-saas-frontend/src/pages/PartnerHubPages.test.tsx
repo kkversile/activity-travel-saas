@@ -376,6 +376,16 @@ describe('Partner Hub reports and persistence parity', () => {
 });
 
 describe('Partner Hub notification preferences', () => {
+  it('keeps owner-only data out of the staff view and renders 24 disabled preferences',async()=>{
+    const request=vi.spyOn(api,'request').mockImplementation(async p=>p==='/vendor/booking-settings'?
+      {guestList:'OFF',cutoff:12,language:'en'} as never : {delivery:{}} as never);
+    render(<PartnerSettingsPage canManageTeam={false}/>);
+    expect(await screen.findAllByRole('checkbox')).toHaveLength(24);
+    expect(screen.getByLabelText('New review via WhatsApp')).toBeDisabled();
+    expect(screen.getByLabelText('Default booking cutoff')).toBeDisabled();
+    expect(request).not.toHaveBeenCalledWith('/vendor/team');
+    expect(screen.queryByRole('button',{name:'+ Invite member'})).toBeNull();
+  });
   it('shows product-review email as connected while its unsupported channels remain labelled', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path === '/vendor/team') return { members: [], invitations: [] } as never;
@@ -384,11 +394,11 @@ describe('Partner Hub notification preferences', () => {
       throw new Error(`Unexpected request: ${path}`);
     });
     render(<PartnerSettingsPage />);
-    const email = await screen.findByRole('checkbox', { name: 'Product review via Email' });
+    const email = await screen.findByRole('checkbox', { name: 'Product approved / needs changes via Email' });
     await waitFor(() => expect(email.closest('td')).not.toHaveTextContent('Not connected'));
     expect(email).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Product review via Whatsapp' }).closest('td')).toHaveTextContent('Not connected');
-    expect(screen.getByRole('checkbox', { name: 'Product review via Sms' }).closest('td')).toHaveTextContent('Not connected');
+    expect(screen.getByRole('checkbox', { name: 'Product approved / needs changes via WhatsApp' })).toHaveAttribute('title','Not connected');
+    expect(screen.getByRole('checkbox', { name: 'Product approved / needs changes via SMS' })).toHaveAttribute('title','Not connected');
   });
   it('shows document expiry email as connected while unavailable channels stay labelled', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path) => {
@@ -398,15 +408,16 @@ describe('Partner Hub notification preferences', () => {
       throw new Error(`Unexpected request: ${path}`);
     });
     render(<PartnerSettingsPage />);
-    const email = await screen.findByRole('checkbox', { name: 'Document expiry via Email' });
+    const email = await screen.findByRole('checkbox', { name: 'Document expiring via Email' });
     await waitFor(() => expect(email.closest('td')).not.toHaveTextContent('Not connected'));
     expect(email).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Document expiry via Whatsapp' }).closest('td')).toHaveTextContent('Not connected');
-    expect(screen.getByRole('checkbox', { name: 'Document expiry via Sms' }).closest('td')).toHaveTextContent('Not connected');
+    expect(screen.getByRole('checkbox', { name: 'Document expiring via WhatsApp' })).toHaveAttribute('title','Not connected');
+    expect(screen.getByRole('checkbox', { name: 'Document expiring via SMS' })).toHaveAttribute('title','Not connected');
   });
   it('shows the one-time join link returned by the invitation API', async () => {
     const inviteToken = 'A'.repeat(43);
     const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/vendor/outlets') return {outlets:[{id:'main',name:'Main',status:'ACTIVE'}]} as never;
       if (path === '/vendor/team' || path === '/vendor/team/invitations' && options?.method !== 'POST') return { members: [], invitations: [] } as never;
       if (path === '/vendor/team/invitations' && options?.method === 'POST') return { inviteToken } as never;
       if (path === '/vendor/notification-preferences') return { bookingEmail: true, bookingWhatsapp: true, bookingSms: true, cancellationEmail: true, cancellationWhatsapp: true, cancellationSms: true, payoutEmail: true, payoutWhatsapp: true, payoutSms: true, documentExpiryEmail: true, documentExpiryWhatsapp: true, documentExpirySms: true, reviewEmail: true, reviewWhatsapp: true, reviewSms: true, delivery: {} } as never;
@@ -414,15 +425,16 @@ describe('Partner Hub notification preferences', () => {
     });
 
     render(<PartnerSettingsPage />);
-    expect(screen.queryByLabelText('Team member email')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '+ Invite team member' }));
-    fireEvent.change(await screen.findByLabelText('Team member email'), { target: { value: 'ops@example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+    expect(screen.queryByLabelText('Mobile or email')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '+ Invite member' }));
+    fireEvent.change(await screen.findByLabelText('Name'),{target:{value:'Test Staff'}});
+    fireEvent.change(await screen.findByLabelText('Mobile or email'), { target: { value: 'ops@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create invite link' }));
 
     const inviteLink = await screen.findByRole('textbox', { name: 'Team invitation link' });
     expect((inviteLink as HTMLInputElement).value).toContain(`/register?teamInvite=${inviteToken}`);
-    expect(screen.queryByLabelText('Team member email')).not.toBeInTheDocument();
-    expect(request).toHaveBeenCalledWith('/vendor/team/invitations', expect.objectContaining({ method: 'POST', body: JSON.stringify({ email: 'ops@example.com', role: 'VIEWER', outletIds: [] }) }));
+    expect(screen.queryByLabelText('Mobile or email')).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/vendor/team/invitations', expect.objectContaining({ method: 'POST', body: JSON.stringify({ fullName:'Test Staff',email: 'ops@example.com', role: 'VIEWER', outletIds: ['main'] }) }));
   });
 
   it('lets an owner save delivery preferences while showing disconnected provider status', async () => {
@@ -440,9 +452,9 @@ describe('Partner Hub notification preferences', () => {
 
     render(<PartnerSettingsPage />);
 
-    const bookingEmail = await screen.findByRole('checkbox', { name: 'Booking updates via Email' });
+    const bookingEmail = await screen.findByRole('checkbox', { name: 'New booking via Email' });
     expect(bookingEmail).toBeEnabled();
-    expect(screen.getAllByText('Not connected').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Not connected/).length).toBeGreaterThan(0);
     fireEvent.click(bookingEmail);
 
     await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/notification-preferences', expect.objectContaining({ method: 'PATCH' })));

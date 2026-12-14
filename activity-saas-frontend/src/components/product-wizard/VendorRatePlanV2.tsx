@@ -1,3 +1,4 @@
+import { useBookingCutoff } from './useBookingCutoff';
 import { SharedDatePicker } from '../SharedDatePicker';
 import { TimePicker } from '../TimePicker';
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
@@ -146,6 +147,10 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     const location = venue || { venue: '', latitude: '', longitude: '' };
     return { ...baseline, sourcePayload: { ...baseline.sourcePayload, editorLogistics: { ...old, ...location, useBasics: !!venue } } };
   });
+  const cutoff = useBookingCutoff(!variant && !setupLocked);
+  useEffect(()=>{
+    if (cutoff && !variant) updateForm(old=>old.cutOffMinutes===baseline.cutOffMinutes ? {...old,cutOffMinutes:cutoff} : old);
+  },[cutoff,variant]);
   const savedVariant = useRef(variant);
   const persistedForm = useRef<VariantForm | undefined>(undefined);
   const detailsChanged = !setupLocked && (!variant || form !== baseline);
