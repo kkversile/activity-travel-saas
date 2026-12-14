@@ -58,6 +58,22 @@ const productInclude = {
   },
 } as const;
 
+const matchProductInclude = {
+  ...productInclude,
+  currentRevision: { select: {
+    productName: true, type: true, subType: true, cityName: true, stateName: true, countryName: true,
+    category: true, durationValue: true, durationUnit: true, lat: true, lon: true,
+  } },
+  experienceMaster: { select: { canonicalName: true } },
+} as const;
+
+type MatchProductState = { id: string; currentRevisionId: string | null; experienceMasterId: string | null };
+
+function matchVersion(source: MatchProductState, candidate: MatchProductState) {
+  const state = [source, candidate].map(row => [row.id, row.currentRevisionId, row.experienceMasterId]);
+  return createHash('sha256').update(JSON.stringify(state)).digest('hex');
+}
+
 const defaultSelectionConfiguration = {
   objective: 'MARGIN', priceWeight: 40, ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 10,
   factorBasis: 'OPERATIONAL_QUALITY',
@@ -858,26 +874,40 @@ export class ExperienceMatchingService {
 
   async suggestions() {
     await this.refreshSuggestions();
-    const eligible = { isTestData: false, deletedAt: null, status: { not: ProductStatus.ARCHIVED } };
+    return (await this.pendingSuggestions()).slice(0, 100);
+  }
+
+  async pendingSuggestions() {
+    const eligible = { isTestData: false, deletedAt: null, status: { not: ProductStatus.ARCHIVED }, tenant: { kind: TenantKind.VENDOR } };
     const rows = await this.prisma.productMatchSuggestion.findMany({
       where: { status: ProductMatchSuggestionStatus.PENDING, sourceProduct: eligible, candidateProduct: eligible,
         OR: [{ sourceProduct: { experienceMasterId: null } }, { candidateProduct: { experienceMasterId: null } }] },
       include: {
-        sourceProduct: { include: { ...productInclude, experienceMaster: { select: { canonicalName: true } } } },
-        candidateProduct: { include: { ...productInclude, experienceMaster: { select: { canonicalName: true } } } },
+        sourceProduct: { include: matchProductInclude },
+        candidateProduct: { include: matchProductInclude },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
+    const masterIds = [...new Set(rows.flatMap(row => [
+      row.sourceProduct.experienceMasterId, row.candidateProduct.experienceMasterId,
+    ].filter((id): id is string => id != null)))];
+    const existingOffers = masterIds.length ? await this.prisma.product.findMany({
+      where: { experienceMasterId: { in: masterIds }, deletedAt: null },
+      select: { experienceMasterId: true, tenantId: true },
+    }) : [];
+    const masterVendors = new Set(existingOffers.map(offer => offer.experienceMasterId + ':' + offer.tenantId));
     return rows.flatMap(row => {
       const { sourceProduct, candidateProduct } = row;
-      if (!sourceProduct.currentRevision || !candidateProduct.currentRevision) return [];
+      if (sourceProduct.tenantId === candidateProduct.tenantId || !sourceProduct.currentRevision || !candidateProduct.currentRevision) return [];
       const confidence = productMatchConfidence(sourceProduct.currentRevision, candidateProduct.currentRevision);
       if (confidence < minimumMatchConfidence) return [];
       const master = sourceProduct.experienceMaster ?? candidateProduct.experienceMaster;
       const [source, candidate] = sourceProduct.experienceMaster ? [candidateProduct, sourceProduct] : [sourceProduct, candidateProduct];
-      return [{ id: row.id, confidence, fingerprint: row.fingerprint,
+      if (candidate.experienceMasterId && masterVendors.has(candidate.experienceMasterId + ':' + source.tenantId)) return [];
+      return [{ id: row.id, confidence, fingerprint: row.fingerprint, createdAt: row.createdAt,
+        matchVersion: matchVersion(sourceProduct, candidateProduct),
         source: this.productSummary(source), candidate: this.productSummary(candidate), existingMasterName: master?.canonicalName ?? null }];
-    }).sort((left, right) => right.confidence - left.confidence).slice(0, 100);
+    }).sort((left, right) => right.confidence - left.confidence);
   }
 
   async masters() {
@@ -1217,9 +1247,25 @@ export class ExperienceMatchingService {
     return updated;
   }
 
-  async rejectSuggestion(actor: AuthUser, id: string, reason?: string) {
+  private async reviewableSuggestion(tx: Prisma.TransactionClient, id: string, expectedMatchVersion?: string) {
+    await tx.$queryRaw`SELECT "id" FROM "ProductMatchSuggestion" WHERE "id" = ${id} FOR UPDATE`;
+    const suggestion = await tx.productMatchSuggestion.findUnique({
+      where: { id },
+      include: { sourceProduct: { include: productInclude }, candidateProduct: { include: productInclude } },
+    });
+    if (!suggestion || suggestion.status !== ProductMatchSuggestionStatus.PENDING) {
+      throw new ConflictException('Mapping suggestion is no longer pending');
+    }
+    if (expectedMatchVersion && expectedMatchVersion !== matchVersion(suggestion.sourceProduct, suggestion.candidateProduct)) {
+      throw new ConflictException('The products or possible master changed. Refresh the suggested match before deciding.');
+    }
+    return suggestion;
+  }
+
+  async rejectSuggestion(actor: AuthUser, id: string, reason?: string, expectedMatchVersion?: string) {
     requireApprovalReviewer(actor, 'PRODUCT_MATCH');
     return this.prisma.$transaction(async tx => {
+      if (expectedMatchVersion) await this.reviewableSuggestion(tx, id, expectedMatchVersion);
       const changed = await tx.productMatchSuggestion.updateMany({ where: { id, status: ProductMatchSuggestionStatus.PENDING },
         data: { status: ProductMatchSuggestionStatus.REJECTED } });
       if (!changed.count) throw new ConflictException('Mapping suggestion is no longer pending');
@@ -1230,14 +1276,9 @@ export class ExperienceMatchingService {
 
   async decideSuggestion(actor: AuthUser, id: string, dto: DecideExperienceSuggestionDto) {
     requireApprovalReviewer(actor, 'PRODUCT_MATCH');
-    if (dto.decision === 'REJECT') return this.rejectSuggestion(actor, id, dto.reason);
-    const masterId = await this.prisma.$transaction(async (tx: any) => {
-      await tx.$queryRawUnsafe('SELECT "id" FROM "public"."ProductMatchSuggestion" WHERE "id" = $1 FOR UPDATE', id);
-      const suggestion = await tx.productMatchSuggestion.findUnique({
-        where: { id },
-        include: { sourceProduct: { include: productInclude }, candidateProduct: { include: productInclude } },
-      });
-      if (!suggestion || suggestion.status !== ProductMatchSuggestionStatus.PENDING) throw new ConflictException('Mapping suggestion is no longer pending');
+    if (dto.decision === 'REJECT') return this.rejectSuggestion(actor, id, dto.reason, dto.matchVersion);
+    const masterId = await this.prisma.$transaction(async tx => {
+      const suggestion = await this.reviewableSuggestion(tx, id, dto.matchVersion);
       const source = suggestion.sourceProduct;
       const candidate = suggestion.candidateProduct;
       if (source.tenantId === candidate.tenantId) throw new ConflictException('A multi-supplier master requires products from different vendors');
@@ -1253,7 +1294,8 @@ export class ExperienceMatchingService {
         const existingMasterId = existing.experienceMasterId!;
         await tx.$queryRaw`SELECT "id" FROM "ExperienceMaster" WHERE "id" = ${existingMasterId} FOR UPDATE`;
         const current = await tx.product.findFirst({ where: {
-          id: existing.id, experienceMasterId: existingMasterId, currentRevisionId: existing.currentRevisionId, deletedAt: null, isTestData: false,
+          id: existing.id, experienceMasterId: existingMasterId, currentRevisionId: existing.currentRevisionId,
+          status: { not: ProductStatus.ARCHIVED }, deletedAt: null, isTestData: false,
         } });
         if (!current) throw new ConflictException('The possible master changed. Refresh the suggested matches.');
         const duplicate = await tx.product.findFirst({ where: { experienceMasterId: existingMasterId, tenantId: linkedProduct.tenantId, deletedAt: null }, select: { id: true } });

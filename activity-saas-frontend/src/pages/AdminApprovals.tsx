@@ -26,6 +26,7 @@ type Approval = {
   ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
   tierReview?: AgentTierReview | null;
+  matchReview?: { version: string; existingMasterName: string | null };
   reviewState?: RefundReviewState | null;
   assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean; inMyQueue?: boolean;
   commissionBoost?: {
@@ -208,8 +209,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const vendorCommercialId = decisionRow?.type === 'VENDOR_COMMERCIAL' ? decisionRow.id : undefined;
   const tierReviewId = decisionRow?.type === 'AGENT_TIER_DEFAULTS' ? decisionRow.id : undefined;
   const pricingReviewId = decisionRow?.type === 'PRICING_RULE' ? decisionRow.id : undefined;
+  const matchingReviewId = decisionRow?.type === 'PRODUCT_MATCH' || decisionRow?.type === 'SELECTION_RULE' ? decisionRow.id : undefined;
   const drawerId = agentReviewId ?? vendorCommercialId ?? tierReviewId ?? pricingReviewId
-    ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
+    ?? matchingReviewId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
   useEffect(() => {
     setAgentReview(undefined);
     if (!agentReviewId) return;
@@ -510,7 +512,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     try {
       let scheduled = false;
       if (routedApproval(row.type)) {
-        const result = await api.request<{ scheduled?: boolean }>('/admin/work-queue/' + row.type + '/' + row.id + '/decision', { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) });
+        const result = await api.request<{ scheduled?: boolean }>('/admin/work-queue/' + row.type + '/' + row.id + '/decision', {
+          method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined, matchVersion: row.matchReview?.version }),
+        });
         scheduled = result?.scheduled === true;
       } else if (row.type === 'AGENT_WALLET_CREDIT') {
         await api.request(`/admin/agent-wallet-credit-requests/${row.id}/${decision}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) });
@@ -529,6 +533,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       if (row.type === 'AGENT_TIER_DEFAULTS') setQueueNotice(decision === 'approve' ? 'Agent tier defaults approved.' : 'Agent tier defaults rejected.');
       if (row.type === 'PRICING_RULE') setQueueNotice(decision === 'approve' ? 'Pricing rule approved.' : 'Pricing rule rejected.');
       if (row.type === 'SELECTION_RULE') setQueueNotice(decision === 'approve' ? 'Selection weights approved.' : 'Selection weights rejected.');
+      if (row.type === 'PRODUCT_MATCH') {
+        setQueueNotice(decision === 'reject' ? 'Marked as different products.' : row.matchReview?.existingMasterName
+          ? `Linked to ${row.matchReview.existingMasterName}.` : 'Master product created.');
+      }
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
@@ -544,7 +552,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const decisionContent = decisionRow && <>
     <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
     {vendorCommercialId ? <p className="muted">{[decisionRow.ownerName, decisionRow.publicCode, decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
-      : agentReviewId || tierReviewId || pricingReviewId || decisionRow.type === 'SELECTION_RULE' ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : agentReviewId || tierReviewId || pricingReviewId || matchingReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
       : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
     {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
     {!vendorCommercialId && decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
@@ -568,7 +576,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
         {decisionRow.type === 'COMMISSION_BOOST' && <button type="button" className="btn"
           disabled={Boolean(busyId) || !decisionRow.commissionBoost?.recipient || decisionRow.handoffSent}
           onClick={() => void flagBoost(decisionRow)}>Flag to supply manager</button>}</>
-      : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
+      : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? decisionRow.matchReview?.existingMasterName ? 'Link to master' : 'Create master' : 'Approve'}</button>
         <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId || tierReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button></>}
     </div>
   </>;

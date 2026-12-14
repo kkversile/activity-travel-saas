@@ -268,8 +268,6 @@ export class WorkQueueService {
   private async routedItems(user: AuthUser, type: string | undefined, summaryOnly: boolean) {
     const show = (key: RoutedApprovalType) => (!type || type === key) && allowed(user, key);
     const staff = { select: { fullName: true, email: true } };
-    const product = { select: { productCode: true, tenant: { select: { name: true } },
-      currentRevision: { select: { productName: true, cityName: true, category: true } } } };
     const [vendors, rules, coupons, matches, selectionRules] = await Promise.all([
       show('VENDOR_COMMERCIAL') ? this.db.vendorCommercialChangeRequest.findMany({ where: { status: 'PENDING' },
         include: { createdBy: staff, tenant: { select: {
@@ -282,10 +280,7 @@ export class WorkQueueService {
           categoryCity: true, agentTier: true, ...scopeRelations } } },
         orderBy: { createdAt: 'asc' } }) : [],
       show('PLATFORM_COUPON') ? this.db.platformCoupon.findMany({ where: { status: 'PENDING_APPROVAL' }, orderBy: { createdAt: 'asc' } }) : [],
-      show('PRODUCT_MATCH') ? this.db.productMatchSuggestion.findMany({
-        where: { status: 'PENDING', sourceProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } },
-          candidateProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } } },
-        include: { sourceProduct: product, candidateProduct: product }, orderBy: { createdAt: 'asc' } }) : [],
+      show('PRODUCT_MATCH') ? this.matching.pendingSuggestions() : [],
       show(selectionRuleReviewType) ? this.db.experienceSelectionRuleSet.findMany({
         where: { pendingConfiguration: { not: Prisma.AnyNull } }, orderBy: { pendingUpdatedAt: 'asc' },
       }) : [],
@@ -302,9 +297,7 @@ export class WorkQueueService {
     const date = (value: Date | null) => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(value) : 'Open-ended';
     const pricingTime = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
     const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 });
-    const productLabel = (value: typeof matches[number]['sourceProduct']) => [
-      value.currentRevision?.productName || value.productCode, value.tenant.name, value.currentRevision?.cityName, value.currentRevision?.category,
-    ].filter(Boolean).join(' · ');
+    const productLabel = (row: typeof matches[number]['source']) => [row.name, row.vendor.name, row.destination].filter(Boolean).join(' · ');
     const make = (type: RoutedApprovalType, row: { id: string; createdAt: Date }, title: string,
       details: Record<string, string>, options: { maker?: string; requesterName?: string | null; ownerName?: string; requestReason?: string; superOnly?: boolean } = {}) => ({
       type, id: row.id, title, details, status: 'PENDING', updatedAt: row.createdAt, publicCode: null as string | null,
@@ -346,8 +339,16 @@ export class WorkQueueService {
         Eligibility: row.firstBookingOnly ? 'First booking only' : 'All bookings',
         'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited' },
         { maker: row.createdById, requesterName: creators.get(row.createdById) })),
-      ...matches.map(row => make('PRODUCT_MATCH', row, 'Product match', { 'Vendor product': productLabel(row.sourceProduct),
-        'Candidate': productLabel(row.candidateProduct), Similarity: row.confidence + '%' })),
+      ...matches.map(row => ({
+        ...make('PRODUCT_MATCH', row, row.source.name, {
+          'Vendor product': productLabel(row.source),
+          ...(row.existingMasterName ? {
+            'Possible master': row.existingMasterName, 'Existing vendor offer': productLabel(row.candidate),
+          } : { 'Matching vendor product': productLabel(row.candidate) }),
+          Similarity: row.confidence + '%',
+        }),
+        matchReview: { version: row.matchVersion, existingMasterName: row.existingMasterName },
+      })),
       ...selectionRules.map(row => {
         const title = `Selection weights · ${selectionScopeName[row.scope] ?? row.scope}`;
         const maker = row.pendingUpdatedById ?? undefined;
@@ -372,7 +373,7 @@ export class WorkQueueService {
     return rows;
   }
 
-  async decideRoutedApproval(user: AuthUser, type: string, id: string, decision: 'approve' | 'reject', note?: string) {
+  async decideRoutedApproval(user: AuthUser, type: string, id: string, decision: 'approve' | 'reject', note?: string, matchVersion?: string) {
     if (!routed(type)) throw new NotFoundException('Unknown approval type.');
     requireApprovalReviewer(user, type);
     const reason = note?.trim() ?? '';
@@ -390,7 +391,7 @@ export class WorkQueueService {
     } else if (type === selectionRuleReviewType) {
       await this.matching.decideSelectionRuleReview(user, id, decision, reason);
     } else {
-      await this.matching.decideSuggestion(user, id, { decision: decision === 'approve' ? 'ACCEPT' : 'REJECT', reason });
+      await this.matching.decideSuggestion(user, id, { decision: decision === 'approve' ? 'ACCEPT' : 'REJECT', reason, matchVersion });
     }
     return { decided: true };
   }
