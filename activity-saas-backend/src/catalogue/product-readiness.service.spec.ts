@@ -10,6 +10,24 @@ function fixture() {
 }
 
 describe('ProductReadinessService', () => {
+  it('identifies the precise saved plan, visitor, ticket and field and protects an unreviewed draft', async () => {
+    const s = fixture();
+    const sourcePayload = { editorVersion: 2, hasDifferentialVisitorPricing: true, listingReview: { fields: ['description'] } };
+    const version = { status: 'DRAFT', versionNumber: 1, pricingUnit: 'PER_PERSON', effectiveFrom: new Date('2026-01-01'),
+      travellerPrices: [{ travellerType: 'CHILD', amount: 400 }], sourcePayload: { ticketMrp: { CHILD: '500' },
+        visitorPrices: [{ travellerType: 'CHILD', indian: '400', saarc: '800', categoryMrp: { indian: '500', saarc: '' } }] } };
+    s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1',
+      revisions: [{ id: 'r1', status: 'DRAFT', sourcePayload, media: [] }],
+      variants: [{ id: 'v2', revisionId: 'r1', variantCode: 'RP-02', name: 'Noon', schedules: [],
+        ratePlans: [{ id: 'rp', commercialVersions: [version], cancellationRules: [] }] }] });
+    s.commercial.readiness.mockResolvedValue({ ready: true, reasonCodes: [] });
+    const review = await s.service.evaluate(vendor, 'p1');
+    expect(review.ready).toBe(false);
+    expect(review.reasonCodes).toEqual(expect.arrayContaining(['AI_REVIEW_REQUIRED','VISITOR_PRICES_MISSING']));
+    expect(review.sections.rates.details?.visitorIssues).toEqual([expect.objectContaining({
+      variantId: 'v2', code: 'RP-02', band: 'saarc', ticket: 'CHILD', field: 'mrp',
+    })]);
+  });
   it('returns actionable reasons for an incomplete draft', async () => {
     const s = fixture();
     s.prisma.product.findFirst.mockResolvedValue({

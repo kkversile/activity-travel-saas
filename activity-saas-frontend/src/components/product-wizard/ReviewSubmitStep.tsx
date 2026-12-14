@@ -1,3 +1,6 @@
+import type { VisitorIssue } from '../../../../activity-saas-backend/src/common/visitor-rates';
+import { listingKeys } from '../../../../activity-saas-backend/src/common/listing-draft';
+import './vendor-review.css';
 import { showAgreement } from './AgreementPricing';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ProductReadiness } from '../../api';
@@ -29,7 +32,8 @@ const reasonLabels: Record<string, string> = {
   DESTINATION_INVALID: 'Choose a supported city belonging to the selected state and country',
   CATEGORY_MISSING: 'Category is missing', DESTINATION_MISSING: 'Complete city, state and country', MEETING_MODEL_MISSING: 'Meeting model is missing',
   EXPERIENCE_DESCRIPTION_MISSING: 'Full description is missing', MEETING_POINT_MISSING: 'Meeting point is missing for this model', OPTIONS_MISSING: 'No option has been created',
-  RATE_PLAN_MISSING: 'No active rate plan exists', CANCELLATION_RULES_MISSING: 'Cancellation policy is missing', VISITOR_PRICES_MISSING: 'Indian and foreign visitor prices are incomplete',
+  RATE_PLAN_MISSING: 'No active rate plan exists', CANCELLATION_RULES_MISSING: 'Cancellation policy is missing', VISITOR_PRICES_MISSING: 'Check the rates and MRPs for every selected visitor category, including SAARC where applicable.',
+  AI_REVIEW_REQUIRED: 'Verify the AI-assisted fields in Details & photos.',
   NO_ACTIVE_COMMERCIAL_VERSION: readinessReasonLabel('NO_ACTIVE_COMMERCIAL_VERSION'), LEGACY_COMMERCIAL_REVIEW_REQUIRED: readinessReasonLabel('LEGACY_COMMERCIAL_REVIEW_REQUIRED'),
   COMMERCIAL_VERSION_MISSING: 'Commercial terms need configuration', SUPPLIER_MODEL_MISSING: 'Supplier model is missing', PRICING_UNIT_MISSING: 'Pricing unit is missing',
   BOOKING_MODE_MISSING: 'Booking mode is missing', SUPPLIER_BASE_AMOUNT_MISSING: 'Supplier base amount is missing', TRAVELLER_PRICE_MISSING: 'Traveller prices are missing',
@@ -80,7 +84,8 @@ export function submissionHints(check: ReviewCheck, dirty: boolean, fulfilment: 
   return hints.length ? [...new Set(hints)] : ['Check the items in Review & submit and select Refresh readiness.'];
 }
 
-export default function ReviewSubmitStep({ snapshot, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReviewCheck, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { onNavigate: (step: WizardStep, needsFix?: boolean) => void; onReviewCheck?: (check: ReviewCheck) => void; savedRevisionTick?: number }) {
+export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, dirty, onConfirm, onPriceFix, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReviewCheck, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { confirmed?: boolean; dirty?: boolean; onConfirm?: (checked: boolean) => void;
+  onPriceFix?: (issue: VisitorIssue) => void; onNavigate: (step: WizardStep, needsFix?: boolean) => void; onReviewCheck?: (check: ReviewCheck) => void; savedRevisionTick?: number }) {
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -124,6 +129,20 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
     {label: editorV2 ? 'Rate plans & pricing' : 'Options & pricing', step: 4, keys: ['options','rates']},
     ...(editorV2 ? [{ label: 'Calendar', step: 6 as const, keys: ['availability'] as Array<keyof ProductReadiness['sections']> }, { label: 'Policies & submit', step: 7 as const, keys: ['policies','voucher'] as Array<keyof ProductReadiness['sections']> }] : [{ label: 'Availability & policies', step: 6 as const, keys: ['availability','policies','voucher'] as Array<keyof ProductReadiness['sections']> }]),
   ];
+  const issues = (data?.sections.rates.details?.visitorIssues ?? []) as VisitorIssue[];
+  const plans = snapshot.variants.filter(item => item.status === 'ACTIVE');
+  const photos = snapshot.revision?.media?.filter(item => item.kind === 'IMAGE') || [];
+  const ai = photos.filter(item => item.sourceType === 'AI_GENERATED').length;
+  const details = data?.sections.availability.details;
+  const progress = data ? groups.filter(group => group.keys.every(key => data.sections[key].ready)).length : 0;
+  const summaries: Partial<Record<WizardStep, string>> = {
+    1: [revisionForm?.productName, revisionForm?.cityName, revisionForm?.stateName].filter(Boolean).join(' · '),
+    2: [listingKeys.filter(key => revisionForm?.[key]?.trim()).length + ' of 6 fields filled', (photos.length - ai) + (photos.length - ai === 1 ? ' original photo' : ' original photos'), ai + (ai === 1 ? ' AI illustration' : ' AI illustrations'),
+      revisionForm?.listingReview?.fields.length ? (revisionForm.listingReview.verifiedAt ? 'AI content verified' : 'AI review pending') : ''].filter(Boolean).join(' · '),
+    4: plans.map(v => v.variantCode + ' ' + v.name).join(' · '),
+    6: details?.slotCount != null ? details.slotCount + ' scheduled slots · ' + details.blackoutCount + ' blackout dates' : '',
+    7: [revisionForm?.cancellationPreset, revisionForm?.amendmentPolicy].filter(Boolean).map(text => text!.replaceAll('_',' ').toLowerCase()).join(' · '),
+  };
   const focusFulfilment = () => {
     const details = fulfilmentDetails.current;
     if (!details) return;
@@ -162,15 +181,29 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
                   <b>{data.ready ? 'Ready for submission.' : 'Items need attention before submission.'}</b><br />
                   Our team will also check spelling, image rights and rate parity.
                 </div>}
+                {editorV2 && <div className="vendor-review-progress">
+                  <b>{progress} of {groups.length} sections complete</b>
+                  <progress value={progress} max={groups.length} aria-label="Product readiness" />
+                  <span>{Math.round(progress / groups.length * 100)}%</span>
+                </div>}
                 <div className="review-checklist">
                   {singleProduct ? groups.map(group => {
                     const codes = distinctReasons(group.keys.flatMap(key => data.sections[key].reasonCodes).filter(code => !code.startsWith('FULFILMENT_')));
                     return <div className={'review-checklist-row ' + (codes.length ? 'attention' : 'ready')} key={group.label}>
                       <span className="review-check-icon" aria-hidden="true">{codes.length ? '!' : '✓'}</span>
                       <div className="review-check-content"><b>{group.label}</b>
-                        {codes.length > 0 && <ul>{codes.map(code => <li key={code}>{reasonLabel(code)}</li>)}</ul>}
+                        {editorV2 && summaries[group.step] && <small className="review-facts">{summaries[group.step]}</small>}
+                        {group.step === 4 && issues.map((issue, index) => {
+                          const label = [issue.code, issue.name, issue.from.slice(2).split('-').reverse().join('-'),
+                            issue.band === 'saarc' ? 'SAARC' : issue.band === 'foreign' ? 'Foreign' : issue.band === 'indian' ? 'Indian' : '',
+                            issue.ticket?.toLowerCase(), issue.field === 'mrp' ? 'MRP' : issue.field === 'amount' ? 'rate' : ''].filter(Boolean).join(' · ');
+                          return <div className="review-correction" key={index}><span><b>{label}</b> {issue.message}</span>
+                            {!locked && onPriceFix && <button type="button" className="link-button" aria-label={'Fix ' + label} onClick={() => onPriceFix(issue)}>Fix price</button>}
+                          </div>;
+                        })}
+                        {codes.length > 0 && <ul>{codes.filter(code => code !== 'VISITOR_PRICES_MISSING' || !issues.length).map(code => <li key={code}>{reasonLabel(code)}</li>)}</ul>}
                       </div>
-                      <button type="button" className="link-button" aria-label={(codes.length && !locked ? 'Fix ' : 'Review ') + group.label} onClick={() => onNavigate(group.step, !locked && codes.length > 0)}>{codes.length && !locked ? 'Fix' : 'Review'}</button>
+                      <button type="button" className="link-button" aria-label={(codes.length && !locked ? 'Fix ' : 'Review ') + group.label} onClick={() => group.step === 4 && issues.length && onPriceFix && !locked ? onPriceFix(issues[0]) : onNavigate(group.step, !locked && codes.length > 0)}>{codes.length && !locked ? 'Fix' : 'Review'}</button>
                     </div>;
                   }) : sectionLabels.map(([key, label, step]) => {
                     const item = data.sections[key];
@@ -199,6 +232,12 @@ export default function ReviewSubmitStep({ snapshot, locked, singleProduct, edit
                 {!locked && <div className="review-prototype-note">{data.ready ? 'All required sections are complete. You can submit this draft for review.' : `${missingCount === 1 ? '1 item needs' : missingCount + ' items need'} attention before you can submit for review.`}</div>}
               </>
             )}
+            {data && editorV2 && !locked && !adminContext && onConfirm && <div className="vendor-confirm">
+              <label className="wizard-check"><input type="checkbox" checked={!!confirmed}
+                disabled={!data.ready || dirty || loading || !!loadError} onChange={event => onConfirm(event.target.checked)} />
+                I confirm that the listing information, prices and availability are accurate.</label>
+              {dirty && <small>Save your changes before confirming.</small>}
+            </div>}
             <button type="button" className="btn" onClick={() => void load()} disabled={loading}>Refresh readiness</button>
             {locked && !adminContext && <div className="experience-notice"><b>This revision is read-only.</b> Create a new working revision to change a published product.</div>}
           </>

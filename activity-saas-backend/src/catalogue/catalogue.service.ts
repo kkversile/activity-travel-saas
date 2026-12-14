@@ -100,6 +100,8 @@ import {
   type ActivityPriceHistoryRange,
 } from "./activity-pricing-history";
 
+import { clonedReviewPayload, reviewPayload, verificationPending } from './listing-verification';
+
 export function sourcePayloadForRole(
   role: UserRole,
   sourcePayload?: Record<string, unknown> | null,
@@ -1133,6 +1135,49 @@ export class CatalogueService {
     };
   }
 
+  async guestPreview(user: AuthUser, productId: string, revisionId: string, choice?: string) {
+    await this.product(user, productId);
+    const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, productId },
+      select: { sourcePayload: true } });
+    if (!revision) throw new NotFoundException('Product revision not found');
+    const variants = await this.prisma.productVariant.findMany({
+      where: { productId, revisionId, status: 'ACTIVE', archivedAt: null }, orderBy: { variantCode: 'asc' },
+      include: {
+        ratePlans: { where: { status: 'ACTIVE' }, include: { commercialVersions: {
+          where: { status: { in: ['DRAFT','ACTIVE'] } }, orderBy: { versionNumber: 'desc' }, include: { travellerPrices: true },
+        } } },
+        schedules: { where: { status: 'ACTIVE', archivedAt: null }, include: {
+          ratePlanMappings: { where: { active: true } },
+          sessions: { where: { archivedAt: null, status: 'OPEN', serviceDate: { gte: startOfToday() },
+            OR: [{ startsAt: null }, { startsAt: { gt: new Date() } }] },
+            orderBy: [{ serviceDate: 'asc' }, { localStartTime: 'asc' }], take: 120,
+            include: { inventoryState: true, slotTemplate: { select: { slotCode: true } } } },
+        } },
+      },
+    });
+    // One upcoming example per departure. The client can only select a session in this revision.
+    const options = variants.flatMap(variant => variant.ratePlans.flatMap(plan =>
+      variant.schedules.filter(schedule => schedule.ratePlanMappings.some(link => link.ratePlanId === plan.id)).flatMap(schedule => {
+        const seen = new Set<string>();
+        return schedule.sessions.flatMap(session => {
+          const stock = session.inventoryState;
+          const slotCode = session.slotTemplate?.slotCode;
+          const slot = slotCode || session.localStartTime || 'day';
+          if (seen.has(slot) || !stock || stock.totalCapacity <= stock.blockedCapacity + stock.heldCapacity + stock.confirmedCapacity) return [];
+          seen.add(slot);
+          return [{ choice: plan.id + '.' + session.id, name: variant.name, duration: variant.durationMinutes,
+            date: session.serviceDate.toISOString().slice(0,10), start: session.localStartTime, end: session.localEndTime,
+            plan, input: { ratePlanId: plan.id, serviceDate: session.serviceDate, scheduleTemplateId: schedule.id, slotCode } }];
+        });
+      })));
+    const selected = choice ? options.find(item => item.choice === choice) : options[0];
+    const sessions = options.map(({ choice, name, duration, date, start, end }) => ({ choice, name, duration, date, start, end }));
+    if (!selected || !this.commercial) return { sessions, prices: [] };
+    const preview = await this.commercial.guestListingPrices(selected.input, selected.plan.commercialVersions,
+      guestEligibilityOf(revision.sourcePayload)?.minAge);
+    return { sessions, selected: selected.choice, ...preview };
+  }
+
   async listingPreviewPrice(user: AuthUser, productId: string, revisionId: string) {
     await this.product(user, productId);
     const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, productId }, select: { sourcePayload: true } });
@@ -1538,7 +1583,7 @@ export class CatalogueService {
       throw new BadRequestException("initialRevision is required");
     const initialRevision = {
       ...await this.normalizeEntry(dto.initialRevision),
-      sourcePayload: sourcePayloadForRole(user.role, dto.initialRevision.sourcePayload) || undefined,
+      sourcePayload: dto.initialRevision.sourcePayload ? reviewPayload(sourcePayloadForRole(user.role, dto.initialRevision.sourcePayload), dto.initialRevision, user.role === UserRole.VENDOR ? user.sub : undefined) : undefined,
     };
     const created = await this.prisma
       .$transaction(async (tx) => {
@@ -1707,7 +1752,8 @@ export class CatalogueService {
       draftIdentity = { sourceImportKey, importFingerprint };
     }
     const productCode = `PRD-${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`;
-    const draftSourcePayload = sourcePayloadForRole(user.role, dto.sourcePayload);
+    const suppliedDraft = sourcePayloadForRole(user.role, dto.sourcePayload);
+    const draftSourcePayload = suppliedDraft && reviewPayload(suppliedDraft, dto, user.role === UserRole.VENDOR ? user.sub : undefined);
     const created = await this.prisma.$transaction(async (tx) => {
       await this.protectCatalogueSelection(tx, { ...dto, sourcePayload: draftSourcePayload });
       const product = await tx.product.create({
@@ -3024,7 +3070,7 @@ export class CatalogueService {
           ...content,
           faqs: (source.faqs ?? []) as Prisma.InputJsonValue,
           ...(source.sourcePayload
-            ? { sourcePayload: source.sourcePayload as Prisma.InputJsonValue }
+            ? { sourcePayload: clonedReviewPayload(source.sourcePayload) as Prisma.InputJsonValue }
             : {}),
           productId,
           versionNumber: (maxVersion._max.versionNumber ?? 0) + 1,
@@ -3598,6 +3644,11 @@ export class CatalogueService {
         const prototype = (payload.prototype ?? {}) as Record<string, unknown>;
         updateData.sourcePayload = { ...payload, prototype: { ...prototype, followItinerary: itineraryStops.length > 0 } } as Prisma.InputJsonObject;
       }
+      if (updateData.sourcePayload !== undefined || (current.sourcePayload as any)?.listingReview) {
+        const content = { ...current, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) };
+        updateData.sourcePayload = reviewPayload(updateData.sourcePayload ?? current.sourcePayload, content,
+          user.role === UserRole.VENDOR ? user.sub : undefined, current) as Prisma.InputJsonObject;
+      }
       const adminActor = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
       const changedFields = Object.keys(dto).filter((field) => field !== "sourcePayload").filter((field) => {
         const before = (current as any)[field] ?? null;
@@ -3717,7 +3768,7 @@ export class CatalogueService {
     return revisionForReader(user.role, changed.updated);
   }
 
-  async submitRevision(user: AuthUser, id: string) {
+  async submitRevision(user: AuthUser, id: string, confirmed = false) {
     const tenantId = await this.tenantForRevision(user, id);
     let publishedDirectly = false;
     const submitted = await this.prisma.$transaction(async (tx) => {
@@ -3730,6 +3781,9 @@ export class CatalogueService {
         throw new ConflictException(
           `Only DRAFT revisions can be submitted; current status is ${existing.status}`,
         );
+      const vendorSubmission = user.role === UserRole.VENDOR && (existing.sourcePayload as any)?.editorVersion === 2;
+      if (verificationPending(existing)) throw new ConflictException('Verify AI-assisted content in Details & photos before submitting.');
+      if (vendorSubmission && confirmed !== true) throw new ConflictException('Confirm the listing, prices and availability before submitting.');
       if (this.readinessService) {
         const result = await this.readinessService.evaluate(
           user,
@@ -3796,7 +3850,7 @@ export class CatalogueService {
         return tx.productRevision.findUniqueOrThrow({ where: { id } });
       }
       const changed = await tx.productRevision.updateMany({
-        where: { id, status: ProductRevisionStatus.DRAFT },
+        where: { id, status: ProductRevisionStatus.DRAFT, ...(vendorSubmission ? { updatedAt: existing.updatedAt } : {}) },
         data: {
           status: ProductRevisionStatus.UNDER_REVIEW,
           submittedAt: new Date(),
@@ -3812,7 +3866,10 @@ export class CatalogueService {
         entityType: "ProductRevision",
         entityId: id,
         beforeState: { status: existing.status },
-        afterState: { status: ProductRevisionStatus.UNDER_REVIEW },
+        afterState: { status: ProductRevisionStatus.UNDER_REVIEW, ...(vendorSubmission ? {
+          listingConfirmed: true, confirmedBy: user.sub, confirmedAt: new Date().toISOString(),
+          revisionUpdatedAt: existing.updatedAt, listingReview: (existing.sourcePayload as any)?.listingReview ?? null,
+        } : {}) },
       });
       await this.outbox.enqueue(tx, {
         tenantId,
