@@ -1,7 +1,7 @@
 import { SharedDatePicker } from '../SharedDatePicker';
 import { TimePicker } from '../TimePicker';
 import { refundPreset, type RefundPreset } from './ActivityRefundEditor';
-import { useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, FieldFeedback, Loading } from '../Ui';
 import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
@@ -95,12 +95,24 @@ type PlanHandle = {
 type Props = WizardStepProps & {
   focusVariantId?: string;
   row: PlanRow; offer?: Offer; position: number; different: boolean; visitorChanged: boolean;
+  expanded: boolean; setExpanded: (open: boolean) => void;
   register: (handle: PlanHandle | null) => void; remove?: () => void;
 };
 
 function RatePlanForm({ row, position, snapshot, agreement, offer, locked, adminContext, onError, onPricingDirty, onReviewCalendarConflict,
-  revisionForm, different, visitorChanged, register, remove, focusVariantId }: Props) {
+  revisionForm, different, visitorChanged, register, remove, focusVariantId, expanded, setExpanded }: Props) {
   const { variant, code } = row;
+  const bodyId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const wasExpanded = useRef(expanded && (Boolean(variant) || position === 1));
+  useLayoutEffect(() => {
+    // Closing a long preceding form can move this header above the viewport.
+    if (expanded && !wasExpanded.current) {
+      if (!variant) toggleRef.current?.focus({ preventScroll: true });
+      toggleRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }
+    wasExpanded.current = expanded;
+  }, [expanded, variant]);
   const revisionId = (variant as ProductVariant & { revisionId?: string } | undefined)?.revisionId;
   const setupLocked = locked || snapshot.revision?.status !== 'DRAFT' || !!(revisionId && revisionId !== snapshot.revision.id);
   const version = currentVersion(offer);
@@ -306,7 +318,9 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     const fields = !needsRate || blackoutsOnly
       ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
       : Object.keys(errors).filter(key => !excluded.includes(key));
-    return validation.check(fields);
+    const valid = validation.check(fields);
+    if (!valid) setExpanded(true);
+    return valid;
   }
 
   async function prepare() {
@@ -375,6 +389,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     if (!offer || focus?.planId !== offer.id || !focus.date) return false;
     const ticket = focus.ticket ?? error.message.match(/the ([a-z]+) override/i)?.[1]?.toUpperCase();
     setConflict({ planId: offer.id, date: focus.date, ticket: ticket || '', message: error.message });
+    setExpanded(true);
     if (!ticket || !keys.includes(ticket)) return false;
     focusInvalid(formRef);
     return true;
@@ -391,11 +406,34 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
   const person = basis === 'PER_PERSON';
   const perGroup = 'Per group / vehicle / boat';
   const keepRate = 'Keep ' + agreement?.commissionPercent + '%';
-  return <fieldset ref={formRef} className="experience-step-card vendor-rate-form plan-card" disabled={locked} aria-label={'Rate plan ' + position}>
+  const prices = keys.map(key => Number(mrps[key])).filter(price => Number.isFinite(price) && price > 0);
+  const summary = [
+    form.durationMinutes && form.durationMinutes + (Number(form.durationMinutes) === 1 ? ' min' : ' mins'),
+    form.privateShared,
+    timed ? slots.length + (slots.length === 1 ? ' slot' : ' slots') : 'Daily capacity',
+    prices.length ? 'MRP ' + (new Set(prices).size > 1 ? 'from ' : '') +
+      '₹' + Math.min(...prices).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '',
+  ].filter(Boolean).join(' · ');
+  const issue = conflict?.message || Object.keys(errors).map(validation.error).find(Boolean);
+  return <div role="group" className="experience-step-card vendor-rate-form plan-card" aria-label={'Rate plan ' + position}>
     <div className="plan-heading">
-      <h3>Rate plan {position} · {code} {!variant && <small>Auto</small>}</h3>
+      <h3>
+        <button type="button" className="plan-toggle" ref={toggleRef} aria-expanded={expanded}
+          aria-controls={bodyId} onClick={() => setExpanded(!expanded)}>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="m7 4 6 6-6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="plan-overview">
+            <span>Rate plan {position} · {code} {!variant && <small>Auto</small>}</span>
+            {form.name.trim() && <span className="plan-name">{form.name}</span>}
+            <span className="plan-summary">{summary}</span>
+            {!expanded && issue && <span className="field-error">{issue}</span>}
+          </span>
+        </button>
+      </h3>
       {remove && !setupLocked && <button type="button" className="link-button" onClick={remove}>Remove</button>}
     </div>
+    <fieldset id={bodyId} ref={formRef} className="plan-body" hidden={!expanded} disabled={locked}>
     <fieldset disabled={setupLocked} className="plan-section">
       <PlanSetup {...fields} revisionForm={revisionForm} />
     </fieldset>
@@ -530,7 +568,8 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price. Discount and commission use the Indian rate when visitor prices differ. Use Promotions for limited-time discounts.'}</p>
     <small>This is the normal price. Adjust prices for specific dates and slots in the next step.</small>
     {conflict && onReviewCalendarConflict && <button type="button" className="btn" onClick={() => onReviewCalendarConflict(conflict)}>Discard rate edits and review calendar</button>}
-  </fieldset>;
+    </fieldset>
+  </div>;
 }
 
 function nextCode(used: Set<string>, variantCount = 0) {
@@ -562,6 +601,11 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
     .filter(variant => variant.status === 'ACTIVE' && !removed.some(item => item.id === variant.id))
     .map(variant => ({ code: variant.variantCode, variant }));
   for (const code of added) if (!rows.some(row => row.code === code)) rows.push({ code });
+  const focusedCode = rows.find(row => props.focusVariantId && row.variant?.id === props.focusVariantId)?.code;
+  const [openCode, setOpenCode] = useState(focusedCode ?? (rows.length === 1 ? rows[0].code : undefined));
+  useLayoutEffect(() => {
+    if (focusedCode) setOpenCode(focusedCode);
+  }, [focusedCode]);
   const different = visitorChoice ?? (props.revisionForm.hasDifferentialVisitorPricing ||
     !!offers?.some(option => option.ratePlans.some(plan => plan.editable && plan.versions?.some(version =>
       ['DRAFT', 'ACTIVE'].includes(version.status) && !!version.sourcePayload?.visitorPrices?.length))));
@@ -582,6 +626,7 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
     const existing = handles.current.get(row.variant?.id || row.code)?.savedVariant();
     if (existing && !window.confirm('Archive ' + existing.name + ' when you save? Existing bookings will be kept.')) return;
     if (existing) setRemoved(items => [...items, existing]);
+    if (openCode === row.code) setOpenCode(rows.find(item => item.code !== row.code)?.code);
     setAdded(items => items.filter(code => code !== row.code));
     onPricingDirty?.();
   }
@@ -663,12 +708,15 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
       const plans = offers.find(option => option.variantId === row.variant?.id)?.ratePlans;
       const offer = plans?.find(plan => plan.editable) ?? (props.viewOnly ? plans?.find(currentVersion) : undefined);
       return <RatePlanForm key={[row.variant?.id || row.code, row.variant?.version, offer?.versions?.[0]?.versionNumber, offer?.schedules?.[0]?.version].join(':')}
+        expanded={openCode === row.code} setExpanded={open => setOpenCode(open ? row.code : undefined)}
         {...props} agreement={props.viewOnly ? savedAgreement(offer) : agreement} locked={disabled} row={row} offer={offer} position={index + 1} different={different} visitorChanged={visitorChoice !== undefined}
         register={handle => { if (handle) handles.current.set(row.variant?.id || row.code, handle); else handles.current.delete(row.variant?.id || row.code); }}
         remove={rows.length > 1 ? () => remove(row) : undefined} />;
     })}
     {draft && <button type="button" className="btn plan-add" disabled={disabled} onClick={() => {
-      setAdded(items => [...items, nextCode(reserved, variantCount)]);
+      const code = nextCode(reserved, variantCount);
+      setAdded(items => [...items, code]);
+      setOpenCode(code);
       onPricingDirty?.();
     }}>+ Add rate plan</button>}
     <label className="wizard-check"><input type="checkbox" checked={different} disabled={disabled} onChange={event => {

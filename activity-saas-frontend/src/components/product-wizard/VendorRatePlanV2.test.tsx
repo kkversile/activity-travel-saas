@@ -157,6 +157,48 @@ describe('rate plan venue search', () => {
 });
 
 describe('single form per vendor rate plan', () => {
+  it('starts multiple saved plans collapsed and keeps edits when switching or closing a plan', async () => {
+    const variants = ['Morning', 'Midday'].map((name, i) => ({
+      id: 'v' + i, name, variantCode: 'RP-0' + (i + 1), durationMinutes: 90, status: 'ACTIVE', version: 1,
+    } as ProductVariant));
+    await setup({ variants });
+    const morning = card().getByRole('button', { name: /RP-01.*Morning.*90 mins/ });
+    const midday = card(2).getByRole('button', { name: /RP-02.*Midday/ });
+    expect(morning).toHaveAttribute('aria-expanded', 'false');
+    expect(midday).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(midday);
+    const name = card(2).getByLabelText(/Rate plan name/);
+    expect(name).toBeVisible();
+    change(name, 'Noon');
+    change(card(2).getByLabelText('Adult MRP'), '1250');
+    fireEvent.click(morning);
+    expect(name).not.toBeVisible();
+    expect(midday).toHaveAccessibleName(/Noon.*MRP ₹1,250/);
+    fireEvent.click(midday);
+    expect(morning).toHaveAttribute('aria-expanded', 'false');
+    expect(name).toHaveValue('Noon');
+    fireEvent.click(midday);
+    expect(name).not.toBeVisible();
+  });
+
+  it('opens a new plan, reveals a failed field on save and keeps the error on its closed header', async () => {
+    const test = await setup();
+    fill();
+    change(card().getByLabelText('Adult MRP'), '100');
+    fireEvent.click(screen.getByText('+ Add rate plan'));
+    const second = card(2).getByRole('button', { name: /RP-02/ });
+    expect(second).toHaveAttribute('aria-expanded', 'true');
+    expect(card().getByLabelText('Adult MRP')).not.toBeVisible();
+    fill(2);
+    expect(await test.save()).toBe(false);
+    expect(card().getByLabelText('Adult MRP')).toBeVisible();
+    expect(second).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(second);
+    expect(card().getByRole('button', { name: /Enter an MRP at least/ })).toBeVisible();
+    fireEvent.click(card(2).getByRole('button', { name: 'Remove' }));
+    expect(card().getByLabelText('Adult MRP')).toBeVisible();
+  });
+
   it('keeps saved traveller limits visible and preserves booking policies and selling dates on a price edit', async () => {
     const variant: ProductVariant = {
       id: 'v', productId: 'p', status: 'ACTIVE', version: 1, variantCode: 'RP-01', name: 'Entry', durationMinutes: 60,
