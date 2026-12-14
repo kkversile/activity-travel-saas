@@ -4,8 +4,8 @@ import { editorCategories, type Taxonomy } from './editorChoices';
 import ActivityLocationFields from './ActivityLocationFields';
 import DestinationPicker, { type useDestinationCatalogue } from './DestinationPicker';
 import { STANDARD_GUIDE_LANGUAGES } from '../../../../activity-saas-backend/src/common/guide-languages';
-import { PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
-import { useEffect, useState } from 'react';
+import { locationToken, PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../../api';
 import { Badge, Field, FieldFeedback } from '../Ui';
 import type { WizardStepProps } from './types';
@@ -29,6 +29,9 @@ function productTypeSelected(cardKey: string, type: string, subType: string) {
 export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, onSaveMeetingPoint, locked, snapshot, vendorNameOverride, singleProduct, editorV2, fieldErrors, adminContext = false, viewOnly = false, vendorPicker, canPublishDirectly, canManageMargins, catalogue }: WizardStepProps & { vendorNameOverride?: string; vendorPicker?: ReactNode; canPublishDirectly?: boolean; canManageMargins?: boolean; catalogue: ReturnType<typeof useDestinationCatalogue> }) {
   const [taxonomy, setTaxonomy] = useState<Taxonomy[]>([]);
   const [vendorName, setVendorName] = useState(vendorNameOverride || 'Current vendor account');
+  const [otherLanguage, setOtherLanguage] = useState('');
+  const otherLanguageInput = useRef<HTMLInputElement>(null);
+  const otherLanguageFeedbackId = useId();
   useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); if (vendorNameOverride || viewOnly || adminContext) { setVendorName(vendorNameOverride || 'Vendor'); return; } void api.request<{ displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then((profile) => setVendorName(profile.displayName || profile.legalBusinessName || profile.tenant?.name || 'Current vendor account')).catch(() => undefined); }, [vendorNameOverride, viewOnly, adminContext]);
   const subtypeOptions = subTypeOptions[form.type] || [];
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
@@ -37,6 +40,19 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   const languageChoices = [...new Set([...catalogue.guideLanguages, ...guideLanguages])];
   const primaryGuideLanguages = languageChoices.filter(language => STANDARD_GUIDE_LANGUAGES.includes(language));
   const moreGuideLanguages = languageChoices.filter(language => !STANDARD_GUIDE_LANGUAGES.includes(language));
+  const typedLanguage = otherLanguage.normalize('NFC').trim().replace(/\s+/g, ' ');
+  const typedKey = locationToken(typedLanguage);
+  const otherLanguageFeedback = !typedKey ? '' : /[,|\x00-\x1f]/.test(otherLanguage)
+    ? 'Enter one language at a time.' : catalogue.retiredGuideLanguages.includes(typedKey)
+      ? 'This language is retired.' : guideLanguages.some(language => locationToken(language) === typedKey)
+        ? 'This language is already selected.' : '';
+  function addOtherLanguage() {
+    if (!typedKey || otherLanguageFeedback || locked || viewOnly) return;
+    const existing = languageChoices.find(language => locationToken(language) === typedKey);
+    set('guideLanguages', [...guideLanguages, existing ?? typedLanguage].join(', '));
+    setOtherLanguage('');
+    otherLanguageInput.current?.focus();
+  }
   function selectProductType(subType: string, type: typeof form.type) {
     set('type', type);
     set('subType', subType);
@@ -51,6 +67,19 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
     return <button key={language} type="button" className={`product-tag ${selected ? 'selected' : ''}`}
       aria-pressed={selected} disabled={locked} onClick={() => toggleGuideLanguage(language)}>{language}</button>;
   }
+  const otherLanguageField = !locked && !viewOnly && <div className="guide-language-other">
+    <div className="inline-fields">
+      <input ref={otherLanguageInput} aria-label="Other language" placeholder="Other language" maxLength={64}
+        value={otherLanguage} aria-describedby={otherLanguageFeedback ? otherLanguageFeedbackId : undefined}
+        onChange={event => setOtherLanguage(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          addOtherLanguage();
+        }} />
+      <button type="button" className="btn small" disabled={!typedKey || Boolean(otherLanguageFeedback)} onClick={addOtherLanguage}>Add language</button>
+    </div>
+    {otherLanguageFeedback && <small id={otherLanguageFeedbackId} role="status">{otherLanguageFeedback}</small>}
+  </div>;
   return <div className="experience-step-card">
     {!editorV2 && <div className="experience-card-heading"><div><h3>Basics</h3><p>Identity of the product. Product type controls which later steps appear.</p></div><Badge value={snapshot.revision?.status || 'DRAFT'} /></div>}
     {!viewOnly && <><p className="experience-help">Fields marked * are required for review. You can save an incomplete draft and return later.</p>
@@ -100,6 +129,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           {form.guideIncluded !== 'WITHOUT_GUIDE' && <div className="guide-language-picker">
             <span className="experience-help">Guide languages (select all that apply)</span>
             <div className="product-tags">{languageChoices.map(languageButton)}</div>
+            {otherLanguageField}
           </div>}
         </Field> : <fieldset className="field vendor-languages">
           <legend>Languages your staff or guide speak</legend>
@@ -107,6 +137,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           <details className="advanced-details">
             <summary>More languages</summary>
             <div className="product-tags">{moreGuideLanguages.map(languageButton)}</div>
+            {otherLanguageField}
           </details>
         </fieldset>}
       </div>

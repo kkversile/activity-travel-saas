@@ -1,6 +1,7 @@
 import type { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { indexActivityLabels } from '../common/activity-taxonomy-labels';
-import { indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../common/product-entry-contract';
+import { currentGuideLanguageTokens } from '../common/guide-languages';
+import { indexProductDestinations, productDestinationKey, type ProductDestination } from '../common/product-entry-contract';
 import { liveFeedProduct } from '../distribution/mmt-category-mappings';
 import type { PrismaService } from '../prisma/prisma.service';
 
@@ -56,7 +57,7 @@ export async function readCatalogueUsage(prisma: PrismaService, destinations: Pr
 
   for (const { currentRevision: rev, tenantId } of products) {
     if (!rev) continue;
-    const prototype = (rev.sourcePayload as { prototype?: { guideLanguages?: unknown; subCategories?: unknown } } | null)?.prototype;
+    const prototype = (rev.sourcePayload as { prototype?: { subCategories?: unknown } } | null)?.prototype;
     const category = lookupCategory(rev.category);
     const categoryCode = category?.code ?? rev.category?.trim();
     if (categoryCode) increment(categoryCounts, categoryCode);
@@ -66,8 +67,7 @@ export async function readCatalogueUsage(prisma: PrismaService, destinations: Pr
       const matched = new Set(listValues(tags).map(tag => lookupTag?.(tag)?.id));
       for (const id of matched) if (id) increment(subcategoryCounts, id);
     }
-    const languages = rev.guideLanguages.length ? rev.guideLanguages : listValues(prototype?.guideLanguages);
-    for (const language of new Set(languages.map(locationToken).filter(Boolean))) increment(languageCounts, language);
+    for (const language of new Set(currentGuideLanguageTokens(rev))) increment(languageCounts, language);
     const row = destinationRow({ country: rev.countryName, state: rev.stateName, city: rev.cityName });
     row.products++;
     row.vendors.add(tenantId);

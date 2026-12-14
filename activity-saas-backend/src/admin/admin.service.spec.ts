@@ -547,11 +547,12 @@ describe('AdminService governance', () => {
 describe('Admin catalogue usage', () => {
   it('counts live catalogue usage and includes a verified vendor with no listings', async () => {
     const revision = { countryName: 'IN', stateName: ' Kerala ', cityName: 'Cochin', category: 'Adventure',
-      subCategory: 'KAYAKING, River Kayaking', guideLanguages: ['English', ' ENGLISH '], sourcePayload: null };
+      subCategory: 'KAYAKING, River Kayaking', guideLanguages: ['English | Kannada', ' ENGLISH '],
+      sourcePayload: { prototype: { guideLanguages: ['French'] } } };
     const findMany = jest.fn().mockResolvedValue([
       { tenantId: 'v1', currentRevision: revision },
       { tenantId: 'v1', currentRevision: { ...revision, cityName: 'kochi', guideLanguages: [],
-        sourcePayload: { prototype: { subCategories: ['KAYAKING'], guideLanguages: 'Hindi, English' } } } },
+        sourcePayload: { prototype: { subCategories: ['KAYAKING'], guideLanguages: 'Hindi | English | hindi' } } } },
       { tenantId: 'v2', currentRevision: null },
     ]);
     const vendorFindMany = jest.fn().mockResolvedValue([
@@ -575,7 +576,7 @@ describe('Admin catalogue usage', () => {
     await expect(service.catalogueUsage()).resolves.toEqual({
       categories: { ADVENTURE: 2 },
       subcategories: { kayak: 2 },
-      languages: { english: 2, hindi: 1 },
+      languages: { english: 2, kannada: 1, hindi: 1 },
       destinations: [
         { country: 'India', state: 'Kerala', city: 'Kochi', products: 2, vendors: 1 },
         { country: 'India', state: 'Kerala', city: 'Munnar', products: 0, vendors: 1 },

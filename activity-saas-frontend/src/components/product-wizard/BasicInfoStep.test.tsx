@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api';
 import BasicInfoStep from './BasicInfoStep';
@@ -95,6 +95,29 @@ describe('Dependent product destinations', () => {
     const city=screen.getByRole('combobox',{name:'Destination city *'});
     fireEvent.focus(city);fireEvent.change(city,{target:{value:'Kochi'}});fireEvent.keyDown(city,{key:'Enter'});
     expect(change).toHaveBeenCalledWith('cityName','Kochi');
+  });
+});
+
+describe('Catalogue guide languages', () => {
+  it('offers the four extra languages in reference order and accepts a product-specific language', () => {
+    const change = renderStep(false, false, [], { guideLanguages: 'English' });
+    const more = screen.getByText('More languages');
+    fireEvent.click(more);
+    const options = within(more.closest('details')!);
+    expect(options.getAllByRole('button').map(button => button.textContent)).toEqual(['French', 'German', 'Spanish', 'Russian', 'Add language']);
+    const other = options.getByRole('textbox', { name: 'Other language' });
+    fireEvent.change(other, { target: { value: 'Hindi, Japanese' } });
+    expect(options.getByRole('button', { name: 'Add language' })).toBeDisabled();
+    fireEvent.change(other, { target: { value: '  Indonesian  ' } });
+    fireEvent.keyDown(other, { key: 'Enter' });
+    expect(change).toHaveBeenCalledWith('guideLanguages', 'English, Indonesian');
+    expect(other).toHaveValue('');
+  });
+
+  it('keeps a product’s saved Japanese selection visible when it is absent from the defaults', () => {
+    renderStep(false, false, [], { guideLanguages: 'Japanese' });
+    fireEvent.click(screen.getByText('More languages'));
+    expect(screen.getByRole('button', { name: 'Japanese', pressed: true })).toBeVisible();
   });
 });
 
