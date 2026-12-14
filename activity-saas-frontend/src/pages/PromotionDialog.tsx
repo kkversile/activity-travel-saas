@@ -85,6 +85,7 @@ function PayoutPreview({ product, start, end, valid, fixed, value, partySize, st
   }, [input]);
   const quote = result?.input === input ? result.quote : undefined;
   const price = (value: string) => amount(Number(value), quote?.currency);
+  const shortfall = quote ? Number(quote.vendorPayable) - Number(quote.discountedPrice) : 0;
   return <section className="promo-price" aria-live="polite">
     <b>{product.experienceName}</b>
     {sample && <small>{sample.plan.name} · {shortDate(sample.date)} {quote?.startTime} · {partySize || 1} × {sample.travellerType.toLowerCase()}</small>}
@@ -95,9 +96,10 @@ function PayoutPreview({ product, start, end, valid, fixed, value, partySize, st
       : <>
         <div><span>Standard price</span><span>{price(quote.standardPrice)}</span></div>
         <div><span>Guests pay with promotion</span><span>{price(quote.discountedPrice)}</span></div>
-        <div><span>Voya commission</span><span>− {price(quote.commission)}</span></div>
+        <div><span>Voya commission</span><span>{Number(quote.commission) > 0 && '− '}{price(quote.commission)}</span></div>
         <div className="promo-net"><b>You receive</b><b>{price(quote.vendorPayable)}</b></div>
-        <small>Without this promotion you receive {price(quote.standardVendorPayable)}. You fund the discount. Eligible travel-agent quotes also reflect it.</small>
+        <small>Without this promotion you receive {price(quote.standardVendorPayable)}. Eligible travel-agent quotes also reflect the discount.</small>
+        {shortfall > 0 && <p role="alert">The guest price is {amount(shortfall, quote.currency)} below the quoted payout. Review the discount before publishing.</p>}
         {!quote.promotionApplied && <p role="status">A platform offer applies instead. Enable stacking to include this promotion.</p>}
       </>}
   </section>;
