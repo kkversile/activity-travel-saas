@@ -5,7 +5,7 @@ import { Loading } from './components/Ui';
 import { api, type User, type VendorOutlet, type VendorOutletList, type VendorProfile } from './api';
 import AdminPermissionMatrix from './components/AdminPermissionMatrix';
 import AdminTopbar from './layouts/AdminTopbar';
-import { adminNavigation } from './layouts/adminNavigation';
+import { adminNavigation, adminNavigationCountLabels, adminNavigationCountsChanged, type AdminNavigationCounts } from './layouts/adminNavigation';
 import VendorShell from './layouts/VendorShell';
 import { partnerHubCountsFromDashboard, partnerHubNavigation } from './layouts/vendorNavigation';
 import ImpersonationBanner from './components/ImpersonationBanner';
@@ -264,6 +264,8 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
   const [dashboardVendorId, setDashboardVendorId] = useState(() => new URLSearchParams(window.location.search).get('vendorId'));
   const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [approvalCount, setApprovalCount] = useState<number | null>(null);
+  const [navigationCounts, setNavigationCounts] = useState<{ scope: string; counts: AdminNavigationCounts }>();
+  const navigationScope = `${user.id || user.sub}:${user.role}:${user.staffRole || ''}`;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const mobileDrawer = useRef<HTMLDialogElement>(null);
@@ -290,6 +292,27 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   }, [user.role, user.staffRole]);
   const dashboardOpen = page === 'dashboard';
   useEffect(() => { if (dashboardOpen) return; let active = true; const refreshApprovals = () => { api.request<{ total: number }>('/admin/work-queue/summary').then((summary) => { if (active) setApprovalCount(summary.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, user.staffRole, dashboardOpen]);
+  useEffect(() => {
+    let pending: AbortController | undefined;
+    function refreshCounts() {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      api.request<AdminNavigationCounts>('/admin/navigation-counts', { signal: controller.signal })
+        .then(counts => { if (!controller.signal.aborted) setNavigationCounts({ scope: navigationScope, counts }); })
+        .catch(() => {});
+    }
+    refreshCounts();
+    const timer = window.setInterval(() => { if (!document.hidden) refreshCounts(); }, 60000);
+    window.addEventListener('focus', refreshCounts);
+    window.addEventListener(adminNavigationCountsChanged, refreshCounts);
+    return () => {
+      pending?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshCounts);
+      window.removeEventListener(adminNavigationCountsChanged, refreshCounts);
+    };
+  }, [page, navigationScope]);
   useLayoutEffect(() => {
     const drawer = mobileDrawer.current;
     if (mobileMenuOpen && drawer && !drawer.open) drawer.showModal();
@@ -388,14 +411,18 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
       {visibleSections.map(section => (
         <div className="admin-nav-section" key={section.label}>
           <div className="admin-nav-label">{section.label}</div>
-          {section.items.map(([key, label, icon]) => (
-            <button type="button" key={key} className={activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'active' : ''}
-              aria-current={page === key ? 'page' : activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'location' : undefined} onClick={() => navigate(key)}>
+          {section.items.map(([key, label, icon]) => {
+            const count = key === 'approvals' ? approvalCount ?? 0
+              : navigationCounts?.scope === navigationScope ? navigationCounts.counts[key] ?? 0 : 0;
+            const description = adminNavigationCountLabels[key]?.[count === 1 ? 0 : 1];
+            const active = activeNavigation === key || (page === 'locations' && key === 'catalogue');
+            return <button type="button" key={key} className={active ? 'active' : ''}
+              aria-description={count > 0 && description ? `${count} ${description}` : undefined}
+              aria-current={page === key ? 'page' : active ? 'location' : undefined} onClick={() => navigate(key)}>
               <span aria-hidden="true">{icon}</span>{label}
-              {key === 'approvals' && approvalCount != null && approvalCount > 0 &&
-                <span className="admin-nav-count">{approvalCount}</span>}
-            </button>
-          ))}
+              {count > 0 && <span className="admin-nav-count" aria-hidden={Boolean(description)}>{count}</span>}
+            </button>;
+          })}
         </div>
       ))}
     </nav>

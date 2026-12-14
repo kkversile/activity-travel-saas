@@ -40,6 +40,7 @@ import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './ad
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
 import { readAdminDashboard } from './admin-dashboard';
+import { readAdminNavigationCounts } from './admin-navigation-counts';
 import { readVendorDirectory } from './vendor-directory';
 import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
 import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
@@ -1158,6 +1159,9 @@ export class AdminService {
 
   dashboard(actor: AuthUser, period = '30d') {
     return readAdminDashboard(this.prisma, actor, period);
+  }
+  navigationCounts(actor: AuthUser) {
+    return readAdminNavigationCounts(this.prisma, actor);
   }
   async approvals(type?: string, currentUserId?: string, forEscalation = false) {
     const normalized = type?.trim().toUpperCase();

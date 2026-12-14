@@ -363,6 +363,10 @@ export class AdminController {
     const [overview, queue] = await Promise.all([this.service.dashboard(user, period), this.workQueue.summary(user)]);
     return { ...overview, queue, approvals: { total: queue.total } };
   }
+  @Get("navigation-counts") @Permissions("admin.dashboard.view") @Header("Cache-Control", "private, no-store")
+  navigationCounts(@CurrentUser() user: AuthUser) {
+    return this.service.navigationCounts(user);
+  }
   @Get("approvals") @Permissions("workQueue.view") approvals(
     @Query("type") type?: string,
     @CurrentUser() user?: AuthUser,

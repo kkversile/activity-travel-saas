@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 
@@ -70,6 +71,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     try {
       const path = sourceEventId ? '/admin/distribution/feed-errors/' + encodeURIComponent(sourceEventId) + '/retry' : '/admin/distribution/projector/run';
       const result = await api.request<{ inspected: number; projected: number; busy?: boolean; alreadyResolved?: boolean }>(path, { method: 'POST', body: '{}' });
+      refreshAdminNavigationCounts();
       setFeedback(result.busy ? 'Another feed update is running.' : result.alreadyResolved ? 'The selected error has cleared.'
         : sourceEventId ? `Retried the selected event and published ${result.projected} channel updates.`
         : `Checked ${result.inspected} events and published ${result.projected} channel updates.`);
@@ -84,6 +86,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
       method: 'POST', body: JSON.stringify({ message }),
     });
     setFeedback('Vendor request ' + result.code + ' is in their Voya Support inbox.');
+    refreshAdminNavigationCounts();
   });
   const newPartner = () => {
     setChannelForm({ code: '', name: '', type: 'PARTNER_API', description: '' });

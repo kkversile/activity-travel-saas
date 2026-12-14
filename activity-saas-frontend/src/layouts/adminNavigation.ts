@@ -1,5 +1,17 @@
 import type { AdminPage } from '../App';
 
+export const adminNavigationCountsChanged = 'voya:admin-navigation-counts-changed';
+export const adminNavigationCountLabels: Partial<Record<AdminPage, [singular: string, plural: string]>> = {
+  distribution: ['feed sync error', 'feed sync errors'],
+  bookings: ['booking needing attention', 'bookings needing attention'],
+  support: ['unresolved support request', 'unresolved support requests'],
+};
+export type AdminNavigationCounts = Partial<Record<AdminPage, number>>;
+
+export function refreshAdminNavigationCounts() {
+  window.dispatchEvent(new Event(adminNavigationCountsChanged));
+}
+
 type AdminNavSection = {
   label: string;
   items: Array<[page: AdminPage, label: string, icon: string]>;
