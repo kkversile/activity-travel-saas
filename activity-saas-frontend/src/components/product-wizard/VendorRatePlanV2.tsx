@@ -6,13 +6,15 @@ import { api, ApiError, type ProductVariant } from '../../api';
 import { Field, FieldFeedback, Loading } from '../Ui';
 import { focusInvalid, useInlineValidation, type FieldErrors } from './inline-validation';
 import type { VendorAgreement, WizardStepProps } from './types';
-import { sellingAnniversary, vendorSlotLengths } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
+import SlotGrid from './SlotGrid';
+import { dateLabel } from './vendorCalendar';
+import { breakIssue, slotIssue, type SlotGeneration, type SessionSlot as Slot } from '../../../../activity-saas-backend/src/common/vendor-slot-grid';
+import { sellingAnniversary } from '../../../../activity-saas-backend/src/common/vendor-editor-rules';
 
 import { emptyVariantForm, toVariantForm, type VariantForm } from './types';
 import { confirmedVenue, validateVariant, variantPayload, type PlanLogistics } from './variantFields';
 import { Choices, PlanSetup, TicketFields, UnitFields } from './PlanSetup';
 export const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
-type Slot = { slotCode: string; startTime: string; endTime: string; defaultCapacity?: number };
 type Prices = { travellerType: string; amount: string };
 type VisitorPrices = { travellerType: string; indian: string; foreign: string; saarc?: string };
 type Version = {
@@ -31,7 +33,7 @@ type Schedule = {
   id: string; effectiveFrom: string; effectiveTo?: string; status?: string; operatingModel: string; operatingDays: string[];
   version?: number; defaultCapacity?: number; slotTemplates?: Slot[];
   exceptions?: { serviceDate: string; reason: string }[];
-  sourcePayload?: { operatingStart?: string; operatingEnd?: string };
+  sourcePayload?: { operatingStart?: string; operatingEnd?: string; slotGeneration?: SlotGeneration };
 };
 export type Offer = { id: string; editable: boolean; versions?: Version[]; schedules?: Schedule[] };
 export type PriceOptions = { options: Array<{ variantId: string; name: string; ratePlans: Offer[] }> };
@@ -153,7 +155,8 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
   const [timed, setTimed] = useState(schedule ? schedule.operatingModel !== 'DATE_CAPACITY' : !ticketOnly);
   const [days, setDays] = useState(schedule?.operatingDays?.length ? schedule.operatingDays : weekdays);
   const [capacity, setCapacity] = useState(String(schedule?.defaultCapacity ?? (initialBasis === 'PER_PERSON' ? 10 : primaryUnit?.unitsPerSlot ?? 10)));
-  const [slotLength, setSlotLength] = useState(30);
+  const [generation, setGeneration] = useState<SlotGeneration>(schedule?.sourcePayload?.slotGeneration ?? { interval: 30, breaks: [] });
+  const [editingSlot, setEditingSlot] = useState(false);
   const [slots, setSlots] = useState<Slot[]>(schedule?.slotTemplates?.map(slot => ({
     ...slot, endTime: slot.endTime || clock(Math.min(1439, minutes(slot.startTime) + (variant?.durationMinutes || 60))),
   })) || []);
@@ -219,20 +222,17 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
   if (!blackoutReason.trim()) errors.blackoutReason = 'Enter the blackout reason.';
   if (Object.keys(blackouts).some(date => date < from)) errors.from = 'The start date must include existing blackouts.';
   if (Object.keys(blackouts).some(date => date > to)) errors.to = 'The end date must include existing blackouts.';
-  if (timed && !slots.length) errors.slots = 'Generate slots or add at least one slot.';
-  if (timed && !errors.start && !errors.end) {
-    if (minutes(start) + slotLength > minutes(end)) errors.slotLength = 'Choose a slot length that fits inside operating hours.';
-    else if (Math.floor((minutes(end) - minutes(start)) / slotLength) > 60) errors.slotLength = 'Use a longer slot length to generate no more than 60 slots.';
-  }
   if (timed) {
-    if (slots.length > 60) errors.slots = 'Use no more than 60 slots.';
-    const seen = new Set<string>();
-    slots.forEach((slot, index) => {
-      if (!slot.startTime || slot.startTime < start || seen.has(slot.startTime)) errors['slot-' + index + '-start'] = 'Enter a distinct start time inside operating hours.';
-      if (!slot.endTime || slot.endTime > end || slot.endTime <= slot.startTime) errors['slot-' + index + '-end'] = 'Enter an end time after the slot start and no later than closing.';
-      if (slot.defaultCapacity != null && (!Number.isInteger(slot.defaultCapacity) || slot.defaultCapacity < 0)) errors['slot-' + index + '-capacity'] = 'Enter a whole number of 0 or more.';
-      seen.add(slot.startTime);
-    });
+    const issue = breakIssue(start, end, generation.breaks);
+    if (editingSlot) errors.slots = 'Finish editing the slot or cancel before saving.';
+    else if (issue) errors.slots = issue;
+    else if (!slots.length) errors.slots = 'Generate slots or add at least one slot.';
+    else if (slots.length > 60) errors.slots = 'Use no more than 60 slots.';
+    else if (new Set(slots.map(s => s.startTime)).size !== slots.length) errors.slots = 'Each slot needs a distinct start time.';
+    else {
+      const invalid = slots.find(s => slotIssue(s, start, end, generation.breaks));
+      if (invalid) errors.slots = invalid.startTime + ' · ' + slotIssue(invalid, start, end, generation.breaks);
+    }
   }
   for (const key of keys) {
     const differential = different && basis === 'PER_PERSON';
@@ -286,15 +286,6 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     if (!schedule) setCapacity(value === 'PER_UNIT' ? '1' : '10');
     changeSchedule(setBasis, value);
   }
-  function generate() {
-    if (!validation.check(['start', 'end', 'slotLength'])) return;
-    if (slots.length && !window.confirm('Replace the current slot rows?')) return;
-    const generated: Slot[] = [];
-    for (let cursor = minutes(start); cursor + slotLength <= minutes(end); cursor += slotLength) {
-      generated.push({ slotCode: clock(cursor), startTime: clock(cursor), endTime: clock(cursor + slotLength) });
-    }
-    changeSchedule(setSlots, generated);
-  }
   function addBlackouts() {
     if (!validation.check(['blackoutStart', 'blackoutEnd', 'blackoutReason'])) return;
     const last = blackoutEnd || blackoutStart;
@@ -313,8 +304,12 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
   const blackoutsOnly = patchBlackouts && !commercialChanged;
   const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
   function validate() {
+    if (editingSlot) {
+      setExpanded(true);
+      return validation.check(['slots']);
+    }
     if (!needsRate && !detailsChanged) return true;
-    const excluded = ['blackoutStart', 'blackoutEnd', 'blackoutReason', 'slotLength'];
+    const excluded = ['blackoutStart', 'blackoutEnd', 'blackoutReason'];
     const fields = !needsRate || blackoutsOnly
       ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
       : Object.keys(errors).filter(key => !excluded.includes(key));
@@ -379,7 +374,8 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
         defaultCapacity: Number(capacity), updateCapacity: true,
         capacityUnit: basis === 'PER_UNIT' ? 'UNIT' : basis === 'PER_PERSON' ? 'PERSON' : 'BOOKING',
         ...(!timed ? { dateLevelCutoffTime: end } : {}),
-        slots: timed ? slots.map(slot => ({ slotCode: slot.startTime, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
+        ...(timed ? { slotGeneration: generation } : {}),
+        slots: timed ? slots.map(slot => ({ slotCode: slot.slotCode || slot.startTime, label: slot.label, startTime: slot.startTime, endTime: slot.endTime, defaultCapacity: slot.defaultCapacity ?? null })) : [],
       } } : {}),
     };
   }
@@ -402,7 +398,6 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     ? Number(boost) : Number(agreement?.commissionPercent ?? 0);
   const rupees = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(value);
   const fields = { form, setForm, validation };
-  const total = slots.reduce((sum, slot) => sum + (slot.defaultCapacity ?? Number(capacity)), 0);
   const person = basis === 'PER_PERSON';
   const perGroup = 'Per group / vehicle / boat';
   const keepRate = 'Keep ' + agreement?.commissionPercent + '%';
@@ -452,43 +447,23 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       <TimePicker label="Closes at" error={validation.error("end")} value={end} onChange={value => changeSchedule(setEnd, value)} />
     </div>
     <Choices label="Does it run in time slots?" value={timed ? 'Yes' : 'No'} options={['Yes','No']}
-      onChange={choice => changeSchedule(setTimed, choice === 'Yes')} />
+      onChange={choice => { setEditingSlot(false); changeSchedule(setTimed, choice === 'Yes'); }} />
     <p className="experience-help">{timed ? 'Guests book a specific start time. Each slot has its own capacity.' : 'Guests can come any time during operating hours.'}</p>
     <div className="plan-slot-controls">
-      {timed && <Field label="Create slots of" error={validation.error("slotLength")}><select aria-label="Slot length in minutes" value={slotLength} onChange={event => setSlotLength(Number(event.target.value))}>
-        {vendorSlotLengths.map(length => <option key={length} value={length}>{length} min</option>)}
-      </select></Field>}
       <Field error={validation.error("capacity")} label={timed ? `Default ${inventoryLabel} per slot` : `${ticketName(inventoryLabel.toUpperCase())} per day`}><input type="number" min="0" value={capacity} onChange={event => changeSchedule(setCapacity, event.target.value)} /></Field>
-      {timed && <FieldFeedback error={validation.error("slots")}><button type="button" className="btn" onClick={generate}>Generate slots</button></FieldFeedback>}
     </div>
-    {timed && <>
-      {!!slots.length && <div className="table-wrap plan-slot-table"><table>
-        <thead><tr><th>Start</th><th>End</th><th>{ticketName(inventoryLabel.toUpperCase())}</th><th /></tr></thead>
-        <tbody>{slots.map((slot, index) => <tr key={index}>
-      <td><TimePicker label={`Slot ${index + 1} starts`} hideLabel error={validation.error("slot-" + index + "-start")} value={slot.startTime} onChange={value => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, startTime: value } : row))} /></td>
-      <td><TimePicker label={`Slot ${index + 1} ends`} hideLabel error={validation.error("slot-" + index + "-end")} value={slot.endTime} onChange={value => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, endTime: value } : row))} /></td>
-      <td><FieldFeedback error={validation.error("slot-" + index + "-capacity")}><input aria-label={`Slot ${index + 1} ${inventoryLabel}`} type="number" min="0" placeholder={capacity} value={slot.defaultCapacity ?? ''} onChange={event => changeSchedule(setSlots, slots.map((row, i) => i === index ? { ...row, defaultCapacity: event.target.value === '' ? undefined : Number(event.target.value) } : row))} /></FieldFeedback></td>
-        <td><button type="button" className="link-button" aria-label={'Remove slot ' + (index + 1)} onClick={() => changeSchedule(setSlots, slots.filter((_, i) => i !== index))}>Remove</button></td>
-        </tr>)}</tbody>
-      </table></div>}
-      <div className="inline-fields">
-      <button type="button" className="btn" disabled={slots.length >= 60} onClick={() => {
-        const lastEnd = slots.at(-1)?.endTime || start;
-        if (!validation.check(['start', 'end', 'slotLength'])) return;
-        if (minutes(lastEnd) + slotLength > minutes(end)) return onError('No full slot fits before closing.');
-        changeSchedule(setSlots, [...slots, { slotCode: '', startTime: lastEnd, endTime: clock(minutes(lastEnd) + slotLength) }]);
-      }}>+ Add slot</button>
-        <span>{slots.length} {slots.length === 1 ? 'slot' : 'slots'} · {total} {inventoryLabel} a day</span>
-      </div>
-    </>}
+    {timed && <SlotGrid start={start} end={end} duration={Number(form.durationMinutes)} capacity={capacity}
+      unit={inventoryLabel} slots={slots} settings={generation} editing={editingSlot} onEditing={setEditingSlot}
+      error={validation.error('slots')} onSettings={next => changeSchedule(setGeneration, next)}
+      onSlots={next => changeSchedule(setSlots, next)} />}
     <WeekdayPicker label="Valid on" value={days} onChange={value => changeSchedule(setDays, value)} error={validation.error("days")} />
     <div className="plan-inset"><strong>Blackout dates</strong>
       <div className="experience-form-grid four">
-      <Field label="Blackout starts" error={validation.error("blackoutStart")}><SharedDatePicker ariaLabel="Blackout starts" placeholder="Blackout starts" clearable value={blackoutStart} onChange={nextDate => setBlackoutStart(nextDate)} /></Field>
-      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><SharedDatePicker ariaLabel="Blackout ends" placeholder="Blackout ends" clearable value={blackoutEnd} onChange={nextDate => setBlackoutEnd(nextDate)} /></Field>
+      <Field label="Blackout starts" error={validation.error("blackoutStart")}><SharedDatePicker shortYear ariaLabel="Blackout starts" placeholder="Blackout starts" clearable value={blackoutStart} onChange={nextDate => setBlackoutStart(nextDate)} /></Field>
+      <Field label="Blackout ends" error={validation.error("blackoutEnd")}><SharedDatePicker shortYear ariaLabel="Blackout ends" placeholder="Blackout ends" clearable value={blackoutEnd} onChange={nextDate => setBlackoutEnd(nextDate)} /></Field>
       <Field label="Blackout reason" error={validation.error("blackoutReason")}><input value={blackoutReason} onChange={event => setBlackoutReason(event.target.value)} /></Field>
       <button type="button" className="btn" onClick={addBlackouts}>Add blackout</button>
-    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{date} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))}>Remove {date}</button></div>)}
+    </div>{Object.entries(blackouts).sort().map(([date, reason]) => <div className="inline-fields" key={date}><span>{dateLabel(date)} · {reason}</span><button type="button" className="btn small" onClick={() => changeBlackouts(Object.fromEntries(Object.entries(blackouts).filter(([key]) => key !== date)))} aria-label={'Remove blackout ' + dateLabel(date)}>Remove</button></div>)}
       <small>Leave the end date empty for a single day. Use the calendar in the next step for one-off changes.</small>
     </div>
     <h4>3 · Base price</h4>
@@ -517,7 +492,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       <Field label="Offered commission %" error={validation.error("boost")} hint="Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
           <Choices label="Applies" options={['Always','Only between dates']} value={boostPeriod === 'DATES' ? 'Only between dates' : 'Always'}
             onChange={choice => change(setBoostPeriod, choice === 'Always' ? 'ALWAYS' : 'DATES')} />
-      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><SharedDatePicker ariaLabel="Boost starts" placeholder="Boost starts" clearable value={boostFrom} onChange={nextDate => change(setBoostFrom, nextDate)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><SharedDatePicker ariaLabel="Boost ends" placeholder="Boost ends" clearable value={boostTo} onChange={nextDate => change(setBoostTo, nextDate)} /></Field></>}
+      {boostPeriod === 'DATES' && <><Field label="Boost starts" error={validation.error("boostFrom")}><SharedDatePicker shortYear ariaLabel="Boost starts" placeholder="Boost starts" clearable value={boostFrom} onChange={nextDate => change(setBoostFrom, nextDate)} /></Field><Field label="Boost ends" error={validation.error("boostTo")}><SharedDatePicker shortYear ariaLabel="Boost ends" placeholder="Boost ends" clearable value={boostTo} onChange={nextDate => change(setBoostTo, nextDate)} /></Field></>}
         </div>
         {boostPeriod === 'DATES' && <>
           <div className="product-tags">

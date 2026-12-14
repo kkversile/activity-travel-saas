@@ -282,9 +282,9 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
     {calendar && <>
       <div className="calendar-period">
         {canEditPeriod ? <>
-          <Field label="Selling from" error={validation.error('from')}><SharedDatePicker ariaLabel="Selling from" placeholder="Selling from" clearable value={from} disabled={locked || saving || !!edits.length}
+          <Field label="Selling from" error={validation.error('from')}><SharedDatePicker shortYear ariaLabel="Selling from" placeholder="Selling from" clearable value={from} disabled={locked || saving || !!edits.length}
             onChange={nextDate => updateSelling(nextDate, through)} /></Field>
-          <Field label="Selling until" error={validation.error('through')}><SharedDatePicker ariaLabel="Selling until" placeholder="Selling until" clearable value={through} min={from || undefined}
+          <Field label="Selling until" error={validation.error('through')}><SharedDatePicker shortYear ariaLabel="Selling until" placeholder="Selling until" clearable value={through} min={from || undefined}
             max={from ? sellingAnniversary(from) : undefined} disabled={locked || saving || !!edits.length}
             onChange={nextDate => updateSelling(from, nextDate)} /></Field>
         </> : <>

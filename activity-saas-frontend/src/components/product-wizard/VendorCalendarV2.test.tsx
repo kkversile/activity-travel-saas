@@ -70,7 +70,7 @@ it('shows the schedule, range of blackouts, calendar legend, accessible pricing 
   await loaded();
   expect(screen.queryByRole('group', { name: 'Calendar rate plans' })).toBeNull();
   expect(screen.getByText('Valid on every day')).toBeVisible();
-  expect(screen.getByText(/Blackouts · 9 Jan 2027 – 10 Jan 2027/)).toBeVisible();
+  expect(screen.getByText(/Blackouts · 09-01-27 – 10-01-27/)).toBeVisible();
   expect(button('Previous month')).toBeDisabled();
   expect(button(/Fri, 1 Jan, 2027/)).toBeDisabled();
   expect(button(sat)).toHaveAttribute('data-rate', 'peak');
@@ -114,7 +114,7 @@ it('keeps individual dates across months, applies only the edited capacity and c
   click(sat); click('Next month');
   await screen.findByText('February 2027');
   click(/Mon, 1 Feb, 2027/);
-  expect(screen.getByText('2 Jan 2027 – 1 Feb 2027')).toBeInTheDocument();
+  expect(screen.getByText('02-01-27 – 01-02-27')).toBeInTheDocument();
   change('Spots · Day', '14');
   click('Apply to selected dates');
   await screen.findByText('Calendar changes saved.');
@@ -176,7 +176,7 @@ it('previews the selling window, restores the calendar on cancel and ignores out
   const { writes } = setup({ effectiveTo: '2027-01-04', exclusiveEnd: true });
   render(<VendorCalendarV2 productId="qa" locked={false} />);
   await loaded();
-  expect(button('Selling until')).toHaveTextContent('03-01-2027');
+  expect(button('Selling until')).toHaveTextContent('03-01-27');
   expect(button(/^Mon, 4 Jan, 2027/)).toBeDisabled();
   expect(button(/^Mon, 4 Jan, 2027/)).toHaveTextContent('Closed');
   click('Selling until');
@@ -226,7 +226,7 @@ it('saves the validated selling dates with Save draft and persists a slot edit o
   fireEvent.click(await screen.findByRole('button', { name: /4. Rates & availability/ }));
   await loaded();
   expect(screen.getByText(/No date changes yet/)).toBeVisible();
-  expect(button('Selling until')).toHaveTextContent('30-06-2027');
+  expect(button('Selling until')).toHaveTextContent('30-06-27');
   click('Selling until');
   const picker = within(screen.getByRole('dialog', { name: 'Selling until calendar' }));
   expect(within(picker.getByRole('combobox', { name: 'Selling until year' })).queryByRole('option', { name: '2026' })).toBeNull();

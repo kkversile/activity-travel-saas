@@ -3,6 +3,7 @@ import { Transform, Type } from 'class-transformer';
 import { canonicalDuration, DURATION_UNITS, MONEY_AMOUNT_PATTERN, MONEY_AMOUNT_GUIDANCE } from '../common/product-import-contract';
 import { OmitType, PartialType } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsDefined, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUrl, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { vendorSlotLengths } from '../common/vendor-editor-rules';
 import { productQcChecks } from './product-qc-checklist';
 
 export class ProductFulfilmentPolicyDto {
@@ -321,7 +322,16 @@ export class ActivitySlotPatternDto {
   @IsString() to!: string;
   @IsInt() @Min(5) @Max(240) interval!: number;
 }
+class ScheduleBreakDto {
+  @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) from!: string;
+  @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) to!: string;
+}
+class SlotGenerationDto {
+  @IsIn(vendorSlotLengths) interval!: number;
+  @IsArray() @ArrayMaxSize(60) @ValidateNested({ each: true }) @Type(() => ScheduleBreakDto) breaks!: ScheduleBreakDto[];
+}
 export class ActivityAvailabilityDto {
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => SlotGenerationDto) slotGeneration?: SlotGenerationDto;
   @IsOptional() @ValidateNested() @Type(() => ActivitySlotPatternDto) slotPattern?: ActivitySlotPatternDto;
   @IsOptional() @IsBoolean() durationFromOption?: boolean;
   @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) operatingStart?: string;

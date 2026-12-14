@@ -145,8 +145,75 @@
 .plan-quantity > * { width: 100%; min-width: 0; }
 .plan-card .advanced-details > summary { cursor: pointer; }
 .plan-card .advanced-details[open] > * + * { margin-top: .8rem; }
-.plan-card .plan-slot-controls { align-items: end; }
-.plan-slot-controls .field { flex: 1 1 10rem; }
+.plan-card .plan-slot-controls .field { flex: 0 1 18rem; }
+.slot-grid-editor, .product-photo-failures { min-width: 0; display: grid; gap: 12px; }
+.slot-tools, .slot-actions, .slot-chips, .photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.slot-tools { align-items: end; gap: 12px 18px; }
+.slot-tools > :is(.field, .voya-time-picker) { flex: 0 1 14rem; min-width: 0; }
+.slot-tools .slot-hint { flex: 1 1 10rem; align-self: center; }
+.slot-grid-editor .slot-hint { color: var(--voya-muted); font-size: .875rem; }
+.slot-grid-editor .slot-actions { justify-content: space-between; }
+.slot-chips { gap: 8px; }
+.slot-chips:empty { display: none; }
+.slot-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 8px;
+  border: 1px solid var(--voya-border);
+  background: var(--voya-surface);
+}
+.slot-chip:is(:hover,:focus-within,[data-selected=true]) { border-color: var(--voya-primary); background: var(--voya-raised); }
+.slot-chip[data-error=true] { border-color: var(--voya-error); background: var(--voya-error-soft); }
+.slot-chip button {
+  min-height: 36px;
+  min-width: 32px;
+  background: transparent;
+  color: var(--voya-text);
+  border: none;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font: 600 .875rem/1.3 var(--partner-font, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.slot-chip button + button { font-size: 1.1rem; color: var(--voya-muted); padding: 0 8px; }
+.slot-chip button + button:enabled:hover { color: var(--voya-error); background: var(--voya-error-soft); }
+.slot-grid-editor .slot-edit { gap: 12px; scroll-margin-top: 90px; }
+.slot-edit .slot-tools { align-items: start; }
+.slot-grid-editor .slot-edit .slot-actions { justify-content: end; }
+.product-extra-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(9rem, 1fr) auto;
+  align-items: end;
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+.product-extra-row .link-button { min-height: 40px; }
+.photo-adjust, .photo-failure {
+  border: 1px solid var(--voya-border);
+  border-radius: 10px;
+  padding: 14px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.photo-adjust { display: grid; grid-template-columns: minmax(160px, 32%) minmax(0, 1fr); gap: 18px; align-items: center; }
+.photo-adjust legend { max-width: 100%; padding: 0 6px; font-weight: 600; }
+.photo-adjust img { width: 100%; border-radius: 6px; background: var(--voya-page); }
+.photo-adjust input[type=range] { display: block; width: 100%; accent-color: var(--voya-primary); }
+.photo-adjust .photo-actions { margin-top: 12px; }
+.photo-failure > div { flex: 1 1 220px; }
+.photo-failure small { display: block; }
+.photo-actions .replace-photo { position: relative; overflow: hidden; }
+.photo-actions .replace-photo:focus-within { outline: 2px solid var(--voya-primary); }
+.photo-actions .replace-photo input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.photo-review-choice { margin-bottom: 12px; }
+@media (max-width: 640px) {
+  .product-extra-row, .photo-adjust { grid-template-columns: minmax(0, 1fr); }
+  .product-extra-row .link-button { justify-self: end; }
+  .slot-tools > :is(.field, .voya-time-picker) { flex-basis: 100%; }
+  .slot-chip button { min-height: 42px; padding-inline: 7px; }
+}
 .plan-card .table-wrap { min-width: 0; overflow-x: auto; }
 .plan-card .plan-days { border: 0; padding: 0; min-width: 0; }
 .plan-days legend { padding: 0 0 .5rem; font-weight: 600; font-size: .92rem; }
