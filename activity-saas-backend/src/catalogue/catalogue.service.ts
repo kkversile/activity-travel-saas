@@ -11,6 +11,7 @@ import { listingCandidates, listingRevisionSelect, listingRevisions, productCont
 import { productQcChecks } from './product-qc-checklist';
 import { productQcVendorSite } from './product-qc-vendor-site';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
+import { breakIssue, slotIssue } from "../common/vendor-slot-grid";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
 import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from "../common/product-photo";
@@ -4933,6 +4934,21 @@ export class CatalogueService {
       const availability = option.availability;
       if (!availability) continue;
       try {
+        if (availability.slotGeneration) {
+          const { operatingStart, operatingEnd, slots = [], slotGeneration } = availability;
+          if (availability.slotPattern || availability.durationFromOption || availability.operatingModel !== 'MULTIPLE_SLOTS'
+              || !operatingStart || !operatingEnd || operatingStart >= operatingEnd)
+            throw new Error('Provide operating hours and explicit timed slots.');
+          assertActivitySlots(slots);
+          const codes = new Set(slots.map(slot => slot.slotCode.trim()));
+          if (codes.has('') || codes.size !== slots.length) throw new Error('Each slot needs a unique code.');
+          const issue = breakIssue(operatingStart, operatingEnd, slotGeneration.breaks);
+          if (issue) throw new Error(issue);
+          for (const slot of slots) {
+            const problem = slotIssue({ ...slot, endTime: slot.endTime || '' }, operatingStart, operatingEnd, slotGeneration.breaks);
+            if (problem) throw new Error(problem);
+          }
+        }
         if (availability.slotPattern) {
           if (availability.operatingModel !== 'MULTIPLE_SLOTS') throw new Error('Interval generation requires timed slots.');
           availability.slots = generateActivitySlots(availability.slotPattern);
@@ -6144,6 +6160,7 @@ export class CatalogueService {
               ...(availability.operatingStart && availability.operatingEnd ? { operatingStart: availability.operatingStart, operatingEnd: availability.operatingEnd } : {}),
               capacityScope,
               ...(availability.durationFromOption ? { slotPattern: availability.slotPattern ?? null } : {}),
+              ...(availability.slotGeneration ? { slotGeneration: availability.slotGeneration, slotPattern: null } : {}),
               capacitySemantics:
                 capacityScope === "RESOURCE_POOL"
                   ? "Capacity is a resource/vehicle pool; passenger limits are enforced per resource."
@@ -6227,7 +6244,7 @@ export class CatalogueService {
                 where: { id: schedule.id },
                 data: { ...scheduleData, version: { increment: 1 } },
               });
-              if (availability.durationFromOption && availability.slots?.length) {
+              if ((availability.durationFromOption || availability.slotGeneration) && availability.slots?.length) {
                 await tx.scheduleSlotTemplate.updateMany({ where: { scheduleTemplateId: schedule.id,
                   slotCode: { notIn: availability.slots.map((slot: any) => slot.slotCode.trim()) }, archivedAt: null },
                   data: { active: false, archivedAt: new Date() } });

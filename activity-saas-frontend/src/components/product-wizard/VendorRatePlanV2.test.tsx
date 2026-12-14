@@ -277,6 +277,45 @@ describe('single form per vendor rate plan', () => {
     expect(test.bodies(apply)).toHaveLength(1);
   });
 
+  it('reopens the saved interval, break, manual end time and capacity', async () => {
+    const variant = { id: 'v', status: 'ACTIVE', version: 1, variantCode: 'RP-01', name: 'Entry', durationMinutes: 60 } as ProductVariant;
+    await setup({ variants: [variant], options: [{ variantId: 'v', ratePlans: [{
+      id: 'plan', editable: true, versions: [],
+      schedules: [{
+        id: 'schedule', status: 'DRAFT', operatingModel: 'MULTIPLE_SLOTS', defaultCapacity: 10,
+        sourcePayload: { operatingStart: '08:00', operatingEnd: '18:00', slotGeneration: { interval: 45, breaks: [{ from: '11:00', to: '11:45' }] } },
+        slotTemplates: [{ slotCode: 'early', startTime: '08:00', endTime: '09:15', defaultCapacity: 7 }],
+      }],
+    }] }] });
+    expect(screen.getByLabelText('Start interval')).toHaveValue('45');
+    expect(screen.getByLabelText('Break 1 to, 11:45 AM')).toBeVisible();
+    expect(screen.getByLabelText('Edit 08:00 AM – 09:15 AM · 7 spots')).toBeVisible();
+    expect(screen.getByText('1 slot · 7 spots a day')).toBeVisible();
+  });
+
+  it('persists breaks, independent interval, per-slot edits and manual exceptions', async () => {
+    const test = await setup();
+    fill();
+    fireEvent.click(within(screen.getByRole('group', { name: 'Does it run in time slots?' })).getByText('Yes'));
+    change(screen.getByLabelText('Start interval'), '60');
+    fireEvent.click(screen.getByLabelText('Exclude break times'));
+    fireEvent.click(screen.getByText('Generate slots'));
+    expect(screen.queryByLabelText(/Edit 11:00 AM/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Edit 09:00 AM/));
+    change(screen.getByLabelText('Slot spots'), '6');
+    fireEvent.click(screen.getByText('Update slot'));
+    fireEvent.click(screen.getByLabelText('Remove slot 10:00 AM'));
+    fireEvent.click(screen.getByText('+ Add slot'));
+    expect(await test.save()).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Add slot' }));
+    expect(await test.save()).toBe(true);
+    expect(test.bodies(apply)[0].options[0].availability).toMatchObject({
+      slotGeneration: { interval: 60, breaks: [{ from: '12:00', to: '13:00' }] },
+      slots: expect.arrayContaining([expect.objectContaining({ startTime: '09:00', endTime: '10:30', defaultCapacity: 6 }),
+        expect.objectContaining({ startTime: '10:00', endTime: '11:30' })]),
+    });
+  });
+
   it('keeps transfer PIN validation, creates timed inventory, and validates group capacity', async () => {
     const test = await setup();
     fill();
@@ -288,7 +327,7 @@ describe('single form per vendor rate plan', () => {
     yes('Does it run in time slots?');
     fireEvent.click(screen.getByRole('button', { name: /^Closes at,/ }));
     const time = within(screen.getByRole('dialog', { name: 'Closes at' }));
-    change(time.getByRole('textbox', { name: 'Hour' }), '10');
+    change(time.getByRole('textbox', { name: 'Hour' }), '11');
     fireEvent.click(time.getByRole('button', { name: 'AM or PM, currently PM' }));
     fireEvent.click(time.getByRole('button', { name: 'Update time' }));
     fireEvent.click(screen.getByText('Generate slots'));
@@ -301,7 +340,7 @@ describe('single form per vendor rate plan', () => {
     change(screen.getByLabelText('Guests per group / vehicle / boat'), '6');
     expect(await test.save()).toBe(true);
     expect(test.bodies(apply)[0].options[0]).toMatchObject({ pricingUnit: 'PER_BOOKING', maxPax: 6,
-      availability: { capacityUnit: 'BOOKING', slots: [{ startTime: '09:00' }, { startTime: '09:30' }] } });
+      availability: { capacityUnit: 'BOOKING', slots: [{ startTime: '09:00', endTime: '10:30' }, { startTime: '09:30', endTime: '11:00' }] } });
   });
   it('applies visitor pricing across per-person plans and checks all ticket prices before saving', async () => {
     const test = await setup();
