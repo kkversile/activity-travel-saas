@@ -513,6 +513,25 @@ describe('ActivityAiService', () => {
 
   const conciseDescription = 'Admission includes access to the park. Meals and transport are not included. The ticket is valid for one day.';
 
+  it.each(['summary', 'description'] as const)('rejects a cited venue guess and missing ticket exclusions in a %s', async field => {
+    const { provider, service } = generateHarness();
+    const text = field === 'summary' ? 'Admission includes access to the park. Meals and transport are not included.' : conciseDescription;
+    const revised = text.replace('Admission includes access to the park.', 'Your ticket gives you access to the park.');
+    const webSources = [{ title: 'Fun World Bengaluru', url: 'https://example.org/park' }];
+    const guessed = text.replace('the park', 'Fun World Bengaluru');
+    provider.generate
+      .mockResolvedValueOnce({ content: { text: 'Admission to Fun World Bengaluru covers park entry, family rides and a large play area for younger visitors.' }, webSources })
+      .mockResolvedValueOnce({ content: { text: guessed }, webSources })
+      .mockResolvedValueOnce({ content: { faithful: false } })
+      .mockResolvedValueOnce({ content: { text } })
+      .mockResolvedValueOnce({ content: { text: revised } })
+      .mockResolvedValueOnce({ content: { faithful: true } });
+    await expect(service.rewrite(actor, { field, text })).resolves.toEqual({ text: revised, sourceBasis: 'draft', draftAttempts: 2 });
+    expect(provider.generate).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      user: JSON.stringify({ original: text, proposed: guessed }), allowWebSearch: false,
+    }));
+  });
+
   it('retries a concise description from the unmodified original and reviews the full text', async () => {
     const { provider, service } = generateHarness();
     const revised = conciseDescription.replace('Admission includes', 'Your admission gives you');
