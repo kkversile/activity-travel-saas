@@ -159,30 +159,39 @@ function FinanceReasonDialog({ action, busy, error, onClose, onSubmit }: { actio
   </form></div>;
 }
 
-function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: { liability: Liability; busy: boolean; error: string; onClose: () => void; onSubmit: (body: Record<string, string>) => void }) {
+function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: {
+  liability: Liability; busy: boolean; error: string; onClose: () => void;
+  onSubmit?: (body: Record<string, string>) => void;
+}) {
   const [finalVendorPayable, setFinalVendorPayable] = useState(String(liability.finalVendorPayable ?? liability.vendorPayable ?? '')); const [reason, setReason] = useState(''); const [reference, setReference] = useState('');
   const errorRef = useRef<HTMLDivElement>(null);
   const amountError = error.includes('FINAL_VENDOR_PAYABLE_EXCEEDS_ORIGINAL');
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
-  return <div className="modal-backdrop" role="presentation"><div className="panel modal" role="dialog" aria-modal="true" aria-label="Resolve vendor liability">
-    <div className="panel-head"><h3>Resolve Vendor liability</h3><button className="btn small" disabled={busy} onClick={onClose}>Close</button></div>
+  const title = onSubmit ? 'Resolve vendor liability' : 'Review vendor settlement';
+  return <div className="modal-backdrop" role="presentation"><div className="panel modal" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="panel-head"><h3>{title}</h3><button className="btn small" disabled={busy} onClick={onClose}>Close</button></div>
     <div className="panel-body">
       <p><b>Booking:</b> {liability.publicCode || liability.bookingCode}</p>
+      {liability.vendor?.name && <p><b>Vendor:</b> {liability.vendor.name}</p>}
       <p><b>Original Vendor payable:</b> {liability.vendorPayable == null ? 'Unavailable' : money(liability.vendorPayable, liability.currency)}</p>
-      <p className="muted">The server computes the signed adjustment from the immutable booking economics.</p>
+      <p><b>Refund entitlement:</b> {money(liability.refundEntitlement, liability.currency)}</p>
+      {onSubmit && <><p className="muted">The adjustment uses the original and final vendor payables.</p>
       {error && <div ref={errorRef} id="vendor-liability-error" className="alert error" role="alert" tabIndex={-1}>{amountError ? <>Final Vendor payable cannot exceed the original amount. <a href="#vendor-liability-payable">Enter an amount from 0 to {money(liability.vendorPayable!, liability.currency)}.</a></> : error}</div>}
       <div className="form-grid three">
         <Field label="Final Vendor payable"><input id="vendor-liability-payable" inputMode="decimal" aria-invalid={amountError || undefined} aria-describedby={amountError ? 'vendor-liability-error' : undefined} value={finalVendorPayable} onChange={(e) => setFinalVendorPayable(e.target.value)} /></Field>
         <Field label="Reason"><input value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
         <Field label="Reference"><input value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
       </div>
-      <button className="btn primary" disabled={busy || liability.vendorPayable == null || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(finalVendorPayable) || !reason.trim() || !reference.trim()} onClick={() => onSubmit({ finalVendorPayable: finalVendorPayable.trim(), reason: reason.trim(), reference: reference.trim() })}>{busy ? 'Saving…' : 'Resolve Vendor liability'}</button>
+      <button className="btn primary" disabled={busy || liability.vendorPayable == null || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(finalVendorPayable) || !reason.trim() || !reference.trim()} onClick={() => onSubmit({ finalVendorPayable: finalVendorPayable.trim(), reason: reason.trim(), reference: reference.trim() })}>{busy ? 'Saving…' : 'Resolve Vendor liability'}</button></>}
     </div>
   </div></div>;
 }
 
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
   const [payoutId, setPayoutId] = useState(() => new URLSearchParams(window.location.search).get('payoutId'));
+  const [linkedCancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
+  const openedLiability = useRef(false);
+  const [liabilityNotice, setLiabilityNotice] = useState('');
   const [weekReview, setWeekReview] = useState<{ mode: PayoutWeekMode; week: string }>();
   const [preparingWeek, setPreparingWeek] = useState(false);
   const [weekNotice, setWeekNotice] = useState('');
@@ -225,6 +234,13 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   }
   useEffect(() => { void load(); }, []); useEffect(() => { const selected = policies.find((p) => p.vendorTenantId === vendorId); if (selected) setPolicy({ cycleMode: selected.cycleMode, eligibilityTrigger: selected.eligibilityTrigger, settlementDelayDays: String(selected.settlementDelayDays), weeklyDay: selected.weeklyDay == null ? '' : String(selected.weeklyDay), active: selected.active, reviewRequired: selected.reviewRequired }); }, [vendorId, policies]);
   useEffect(() => {
+    if (loading || tab !== 'reconciliation' || !linkedCancellationId || openedLiability.current) return;
+    const target = liabilities.find(row => row.cancellationId === linkedCancellationId);
+    if (!target) return;
+    openedLiability.current = true;
+    setActiveLiability(target);
+  }, [loading, tab, linkedCancellationId, liabilities]);
+  useEffect(() => {
     const choices = vendors.find(vendor => vendor.id === vendorId)?.outlets ?? [];
     setOutlets(choices); setOutletId(id => choices.some(row => row.id === id) ? id : choices.length === 1 ? choices[0].id : ''); setPreview(null);
   }, [vendors, vendorId]);
@@ -245,6 +261,14 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     } finally {
       setBusy(false);
     }
+  }
+  function resolveLiability(body: Record<string, string>) {
+    if (!activeLiability || financeStaff || busy) return;
+    void run(async () => {
+      await post(`/admin/cancellations/${activeLiability.cancellationId}/vendor-settlement-resolution`, body);
+      setActiveLiability(null);
+      setLiabilityNotice('Vendor settlement adjustment recorded.');
+    });
   }
   async function runPreview() { setBusy(true); setError(''); try { const result: any = await post('/admin/settlements/preview', { vendorTenantId: vendorId, outletId: outletId || undefined, currency }); setPreview(result); setSelectedSourceEventIds(new Set(result.eligibleLines.flatMap((line: any) => line.sourceEventIds))); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
   async function createBatch() { if (!preview) return; await run(async () => { await post('/admin/settlements', { vendorTenantId: vendorId, outletId: outletId || undefined, currency, expectedPreviewFingerprint: preview.previewFingerprint, selectedSourceEventIds: [...selectedSourceEventIds] }); setPreview(null); }); }
@@ -342,6 +366,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     setPayoutId(null);
   }
   function selectTab(next: Tab) { clearPayoutSelection(); setReviewOnly(false); setTab(next); }
+  const visibleLiabilities = linkedCancellationId ? liabilities.filter(row => row.cancellationId === linkedCancellationId) : liabilities;
   const invoiceCandidates = rows.filter((row) => row.status === 'RECONCILED' && !row.commissionInvoice && !invoices.some((invoice) => invoice.settlementBatchId === row.id));
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
   return <div className="admin-finance">
@@ -470,7 +495,28 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     {tab === 'adjustments' && <Panel title="Adjustment outlet scope"><Field label="Adjustment outlet"><select value={adjustmentOutletId} onChange={(e) => setAdjustmentOutletId(e.target.value)}><option value="">Vendor-wide (default outlet settlement)</option>{adjustmentOutlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}</select></Field></Panel>}
     {tab === 'reconciliation' && <AdminStatementReconciliation />}
     {tab === 'reconciliation' && <Panel title="Settlement outlet"><div className="form-grid two"><Field label="Vendor"><select aria-label="Settlement vendor" value={vendorId} onChange={(e) => setVendorId(e.target.value)}><option value="">Select vendor</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}</select></Field><Field label="Outlet"><select aria-label="Settlement outlet" value={outletId} onChange={(e) => { setOutletId(e.target.value); setPreview(null); }}><option value="">Select outlet</option>{outlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}{outlet.status === 'INACTIVE' ? ' (inactive)' : ''}</option>)}</select></Field></div></Panel>}
-    {tab === 'reconciliation' && <Panel title="Reconciliation workspace"><p className="muted">Select a vendor and currency to preview eligible bookings, adjustments and holds before preparing a batch.</p><div className="form-grid three"><Field label="Vendor"><select value={vendorId} onChange={(e) => { setVendorId(e.target.value); setAdjustment((a) => ({ ...a, vendorTenantId: e.target.value })); }}><option value="">Select vendor</option>{vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Field><Field label="Currency"><input value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} /></Field><button className="btn primary" disabled={!vendorId || currency.length !== 3 || busy} onClick={() => void runPreview()}>Preview settlement</button></div>{preview && <><div className="rate-card"><b>Eligible lines · {money(preview.totals.netPayable, preview.currency)}</b><p className="muted">Fingerprint: <span className="mono">{preview.previewFingerprint}</span>. Select complete lines to include in the batch.</p><div className="table-wrap"><table><thead><tr><th>Select</th><th>Booking / line</th><th>Base</th><th>Adjustments</th><th>Net</th></tr></thead><tbody>{preview.eligibleLines.map((line: any) => { const checked = line.sourceEventIds.every((id: string) => selectedSourceEventIds.has(id)); return <tr key={line.sourceEventIds.join('-')}><td><input type="checkbox" aria-label={`Include ${line.bookingPublicCode || line.bookingId || 'standalone adjustment'}`} checked={checked} onChange={() => setSelectedSourceEventIds((current) => { const next = new Set(current); line.sourceEventIds.forEach((id: string) => checked ? next.delete(id) : next.add(id)); return next; })} /></td><td>{line.bookingPublicCode || line.bookingId || 'Standalone adjustment'}<br /><small>{line.lineType} · {line.sourceEventIds.length} source event(s)</small></td><td>{money(line.vendorPayableBase, preview.currency)}</td><td>{money(line.adjustmentAmount, preview.currency)}</td><td>{money(line.netVendorPayable, preview.currency)}</td></tr>; })}</tbody></table></div><button className="btn accent" disabled={busy || !preview.eligible || !selectedSourceEventIds.size} onClick={() => void createBatch()}>Create selected settlement batch</button></div><div className="rate-card"><b>Blocked and excluded</b>{preview.blocked.length ? <ul>{preview.blocked.map((b: any) => <li key={b.eventId}>{b.bookingPublicCode || b.bookingId || b.eventId}: {b.reasonCodes.map(humanReason).join('; ')}</li>)}</ul> : <p className="muted">No blocked rows.</p>}</div>{preview.alreadyAllocated?.length > 0 && <div className="rate-card"><b>Already included in a settlement</b><p className="muted">These source events cannot be settled again.</p><ul>{preview.alreadyAllocated.map((line: any) => <li key={line.eventId}>{line.bookingPublicCode || line.bookingId || line.eventId}</li>)}</ul></div>}</>}{!financeStaff && liabilities.length > 0 && <div className="rate-card"><b>Financial Exceptions · unresolved cancellation vendor liability</b>{liabilities.map((l) => <div className="rate-meta" key={l.cancellationId}><span><b>{l.publicCode || l.bookingCode}</b> · original Vendor payable {l.vendorPayable == null ? 'Unavailable' : money(l.vendorPayable, l.currency)} · final Vendor payable pending · computed signed adjustment is server-controlled</span><button className="btn small" onClick={() => { setError(''); setActiveLiability(l); }}>Resolve Vendor liability</button></div>)}</div>}</Panel>}
+    {tab === 'reconciliation' && <Panel title="Reconciliation workspace"><p className="muted">Select a vendor and currency to preview eligible bookings, adjustments and holds before preparing a batch.</p><div className="form-grid three"><Field label="Vendor"><select value={vendorId} onChange={(e) => { setVendorId(e.target.value); setAdjustment((a) => ({ ...a, vendorTenantId: e.target.value })); }}><option value="">Select vendor</option>{vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Field><Field label="Currency"><input value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} /></Field><button className="btn primary" disabled={!vendorId || currency.length !== 3 || busy} onClick={() => void runPreview()}>Preview settlement</button></div>{preview && <><div className="rate-card"><b>Eligible lines · {money(preview.totals.netPayable, preview.currency)}</b><p className="muted">Fingerprint: <span className="mono">{preview.previewFingerprint}</span>. Select complete lines to include in the batch.</p><div className="table-wrap"><table><thead><tr><th>Select</th><th>Booking / line</th><th>Base</th><th>Adjustments</th><th>Net</th></tr></thead><tbody>{preview.eligibleLines.map((line: any) => { const checked = line.sourceEventIds.every((id: string) => selectedSourceEventIds.has(id)); return <tr key={line.sourceEventIds.join('-')}><td><input type="checkbox" aria-label={`Include ${line.bookingPublicCode || line.bookingId || 'standalone adjustment'}`} checked={checked} onChange={() => setSelectedSourceEventIds((current) => { const next = new Set(current); line.sourceEventIds.forEach((id: string) => checked ? next.delete(id) : next.add(id)); return next; })} /></td><td>{line.bookingPublicCode || line.bookingId || 'Standalone adjustment'}<br /><small>{line.lineType} · {line.sourceEventIds.length} source event(s)</small></td><td>{money(line.vendorPayableBase, preview.currency)}</td><td>{money(line.adjustmentAmount, preview.currency)}</td><td>{money(line.netVendorPayable, preview.currency)}</td></tr>; })}</tbody></table></div><button className="btn accent" disabled={busy || !preview.eligible || !selectedSourceEventIds.size} onClick={() => void createBatch()}>Create selected settlement batch</button></div><div className="rate-card"><b>Blocked and excluded</b>{preview.blocked.length ? <ul>{preview.blocked.map((b: any) => <li key={b.eventId}>{b.bookingPublicCode || b.bookingId || b.eventId}: {b.reasonCodes.map(humanReason).join('; ')}</li>)}</ul> : <p className="muted">No blocked rows.</p>}</div>{preview.alreadyAllocated?.length > 0 && <div className="rate-card"><b>Already included in a settlement</b><p className="muted">These source events cannot be settled again.</p><ul>{preview.alreadyAllocated.map((line: any) => <li key={line.eventId}>{line.bookingPublicCode || line.bookingId || line.eventId}</li>)}</ul></div>}</>}</Panel>}
+    {tab === 'reconciliation' && <Panel title="Cancellation vendor settlements">
+      {liabilityNotice && <p role="status" className="alert success">{liabilityNotice}</p>}
+      {linkedCancellationId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements?tab=reconciliation'}>Show all vendor settlements</a>}
+      {visibleLiabilities.length ? <div className="table-wrap"><table aria-label="Vendor settlement adjustments">
+        <thead><tr><th scope="col">Booking</th><th scope="col">Vendor</th><th scope="col">Original payable</th><th scope="col">Action</th></tr></thead>
+        <tbody>{visibleLiabilities.map(liability => {
+          const booking = liability.publicCode || liability.bookingCode;
+          return <tr key={liability.cancellationId}>
+            <td>{booking}</td>
+            <td>{liability.vendor?.name || '—'}</td>
+            <td>{liability.vendorPayable == null ? 'Unavailable' : money(liability.vendorPayable, liability.currency)}</td>
+            <td><button type="button" className="btn small" aria-label={financeStaff ? `Review vendor settlement for ${booking}` : undefined}
+              onClick={() => { setError(''); setLiabilityNotice(''); setActiveLiability(liability); }}>
+              {financeStaff ? 'Review' : 'Resolve Vendor liability'}
+            </button></td>
+          </tr>;
+        })}</tbody>
+      </table></div> : !liabilityNotice && <p className="muted">{linkedCancellationId
+        ? 'This cancellation has no open vendor settlement adjustment.'
+        : 'No vendor settlement adjustments are pending.'}</p>}
+    </Panel>}
     {tab === 'batches' && <Panel title="Settlement batches"><div className="table-wrap"><table><thead><tr><th>Batch</th><th>Vendor</th><th>Net payable</th><th>Lines</th><th>Status</th><th>Action</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td className="mono">{r.publicCode || r.batchCode}<small>{r.publicCode ? r.batchCode : ''}</small></td><td>{vendors.find((v) => v.id === r.vendorTenantId)?.name || r.vendorTenantId.slice(0, 8)}</td><td>{money(r.netPayable, r.currency)}</td><td>{r.lineCount}</td><td><Badge value={r.status} /></td><td>{r.status === 'PAYOUT_BLOCKED' && <button className="btn small" disabled={busy} onClick={() => void run(() => post(`/admin/settlements/${r.id}/re-evaluate-payout-readiness`, {}))}>Re-evaluate payout readiness</button>}</td></tr>)}</tbody></table></div></Panel>}
     {tab === 'payouts' && <Panel title={reviewOnly ? 'Waiting for your approval' : 'Payouts'}>
       <div className="table-wrap"><table>
@@ -527,5 +573,5 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       onClose={() => { setActiveRefund(null); setError(''); }} onSubmit={evidence => void submitRefundEvidence(evidence)} />}
     {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
       onDecision={() => { setRefundReviewId(undefined); void load(); }} />}
-    {payoutAction && activePayout && <EvidenceDialog action={payoutAction} payout={activePayout} busy={busy} error={error} onClose={() => { setError(''); setPayoutAction(null); setActivePayout(null); }} onSubmit={(body) => void submitEvidence(body)} />}{activeLiability && <LiabilityDialog liability={activeLiability} busy={busy} error={error} onClose={() => { setError(''); setActiveLiability(null); }} onSubmit={(body) => void run(async () => { await post(`/admin/cancellations/${activeLiability.cancellationId}/vendor-settlement-resolution`, body); setActiveLiability(null); })} />}</div>;
+    {payoutAction && activePayout && <EvidenceDialog action={payoutAction} payout={activePayout} busy={busy} error={error} onClose={() => { setError(''); setPayoutAction(null); setActivePayout(null); }} onSubmit={(body) => void submitEvidence(body)} />}{activeLiability && <LiabilityDialog liability={activeLiability} busy={busy} error={error} onClose={() => { setError(''); setActiveLiability(null); }} onSubmit={financeStaff ? undefined : resolveLiability} />}</div>;
 }

@@ -250,7 +250,7 @@ function PartnerApp() {
 
 type AdminNavigationOptions = Omit<AdminAlertNavigation, 'section'> & {
   action?: 'create'; section?: AdminAlertNavigation['section'] | 'groups' | 'selection-weights';
-  payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed';
+  payoutId?: string; refundId?: string; cancellationId?: string; tab?: 'payouts' | 'pending' | 'failed' | 'review' | 'reconciliation';
 };
 
 function AdminApp({ user, logout }: { user: User; logout: () => void }) {
@@ -372,6 +372,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     if (options?.bookingId) params.set('bookingId', options.bookingId);
     if (options?.payoutId) params.set('payoutId', options.payoutId);
     if (options?.refundId) params.set('refundId', options.refundId);
+    if (options?.cancellationId) params.set('cancellationId', options.cancellationId);
     if (options?.tab) params.set('tab', options.tab);
     const query = params.size ? `?${params.toString()}` : '';
     return `${appPath(adminPaths[page])}${query}`;

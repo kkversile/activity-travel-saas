@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
@@ -16,6 +16,8 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
   canResolve?: boolean; canManageRefunds?: boolean;
 } = {}) {
   const [bookingId] = useState(() => new URLSearchParams(window.location.search).get('bookingId'));
+  const [cancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
+  const openedCancellation = useRef(false);
   const [refundReviewId, setRefundReviewId] = useState<string>();
   const [refundId] = useState(() => new URLSearchParams(window.location.search).get('refundId'));
 
@@ -38,7 +40,14 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
         api.request<CancellationRow[]>('/admin/cancellations?' + cancellationQuery),
         api.request<RefundRow[]>('/admin/refunds' + (refundQuery.size ? '?' + refundQuery : '')),
       ]);
-      setReviews(reviewRows);
+      setReviews(cancellationId ? reviewRows.filter(row => row.cancellationId === cancellationId) : reviewRows);
+      if (cancellationId && !openedCancellation.current) {
+        const target = reviewRows.find(row => row.cancellationId === cancellationId);
+        if (target) {
+          openedCancellation.current = true;
+          openResolution(target);
+        }
+      }
       const selectedRefunds = refundId ? refundRows.filter(row => row.id === refundId) : refundRows;
       setRefunds(selectedRefunds);
       if ((refundId || bookingId && !reviewRows.length) && selectedRefunds.length === 1) {
@@ -110,7 +119,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
           </td>
         </tr>;
       })}</tbody></table></div>{!visibleRefunds.length && <div className="empty">No refunds in this queue.</div>}
-    </Panel>}{resolution && <div className="modal-backdrop"><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>Resolve financial outcome</h3><button className="btn small" disabled={busy} onClick={() => setResolution(null)}>Close</button></div>{error && <ErrorBox error={error} />}<p><b>{resolution.publicCode || resolution.bookingCode}</b> · Booking amount {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}</p><label className="field"><span>Cancellation charge</span><input inputMode="decimal" value={charge} onChange={(e) => setCharge(e.target.value)} /></label><label className="field"><span>Refund entitlement</span><input inputMode="decimal" value={entitlement} onChange={(e) => setEntitlement(e.target.value)} /></label><p className="muted">Charge + refund must equal {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}.</p><label className="field"><span>Resolution reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label><button className="btn accent" disabled={busy || !decimalPattern.test(charge) || !decimalPattern.test(entitlement) || !reason.trim()} onClick={() => void resolve()}>{busy ? 'Saving…' : 'Save financial resolution'}</button></div></div>}
+    </Panel>}{resolution && <div className="modal-backdrop"><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" aria-label="Resolve financial outcome" onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>Resolve financial outcome</h3><button className="btn small" disabled={busy} onClick={() => setResolution(null)}>Close</button></div>{error && <ErrorBox error={error} />}<p><b>{resolution.publicCode || resolution.bookingCode}</b> · Booking amount {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}</p><label className="field"><span>Cancellation charge</span><input inputMode="decimal" value={charge} onChange={(e) => setCharge(e.target.value)} /></label><label className="field"><span>Refund entitlement</span><input inputMode="decimal" value={entitlement} onChange={(e) => setEntitlement(e.target.value)} /></label><p className="muted">Charge + refund must equal {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}.</p><label className="field"><span>Resolution reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label><button className="btn accent" disabled={busy || !decimalPattern.test(charge) || !decimalPattern.test(entitlement) || !reason.trim()} onClick={() => void resolve()}>{busy ? 'Saving…' : 'Save financial resolution'}</button></div></div>}
     {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId}
       onClose={() => setRefundReviewId(undefined)} onDecision={decision => {
         setRefundReviewId(undefined);

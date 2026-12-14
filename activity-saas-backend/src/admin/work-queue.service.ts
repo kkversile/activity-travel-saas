@@ -25,6 +25,7 @@ import { productQcVendorSite } from '../catalogue/product-qc-vendor-site';
 import { readCommissionBoostHistory } from './admin-commission-boost-history';
 import { readVendorCommercialImpact } from './admin-vendor-commercial-impact';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
+import { cancellationFinanceType, readCancellationFinanceWork } from './admin-cancellation-finance-work';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
@@ -42,7 +43,7 @@ const boostVersionSelect = {
     } } } } },
   } } } } } },
 } satisfies Prisma.RatePlanCommercialVersionSelect;
-const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, agentCreditStatementType, couponRedemptionReviewType, ...routedApprovalTypes] as const;
+const queueTypes = ['VENDOR', 'PRODUCT', 'AGENT', 'REFUND', 'PAYOUT', 'AGENT_WALLET_CREDIT', 'AGENT_COMMERCIAL', 'AGENT_TIER_DEFAULTS', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST', statementDifferenceType, cancellationFinanceType, agentCreditStatementType, couponRedemptionReviewType, ...routedApprovalTypes] as const;
 const slaHours: Record<string, number> = { AGENT: 48, REFUND: 24, PAYOUT: 24, AGENT_WALLET_CREDIT: 24, AGENT_COMMERCIAL: 48, AGENT_TIER_DEFAULTS: 48, COMMISSION_BOOST: 72, VENDOR_CHANNEL_REQUEST: 72, VENDOR_COMMERCIAL: 24, PRICING_RULE: 24, PLATFORM_COUPON: 24, [couponRedemptionReviewType]: 24, PRODUCT_MATCH: 72 };
 const roleQueues: Record<string, string[]> = {
   SUPPLY: ['VENDOR', 'COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'], QC: ['PRODUCT'], OPERATIONS: ['REFUND'],
@@ -64,6 +65,7 @@ export class StaffRoleDto {
 
 function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   if (type === statementDifferenceType) return hasPermission(actor, 'reconciliation.view');
+  if (type === cancellationFinanceType) return hasPermission(actor, 'refund.view') && hasPermission(actor, 'reconciliation.view');
   if (type === agentCreditStatementType) return hasPermission(actor, 'agent.credit.statement.manage');
   if (type === couponRedemptionReviewType) return canProposePlatformCoupon(actor);
   if (type === 'AGENT_TIER_DEFAULTS') return hasPermission(actor, 'agent.tiers.review');
@@ -82,6 +84,7 @@ function allowedItem(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: 
 function canOwnWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: string; status: string; creditOnly?: boolean }) {
   if (!allowedItem(actor, item)) return false;
   if (item.type === 'REFUND') return hasPermission(actor, 'refund.manage');
+  if (item.type === cancellationFinanceType) return hasPermission(actor, 'financial.cancellation.resolve');
   if (item.type === 'AGENT_WALLET_CREDIT') return hasPermission(actor, 'agent.governance.edit');
   if (item.type === 'PAYOUT' && item.status === 'RELEASE_FAILED') return hasPermission(actor, 'payout.release');
   if (item.type === 'PAYOUT' && item.status === 'RECONCILIATION_REQUIRED') return hasPermission(actor, 'payout.reconcile');
@@ -97,6 +100,7 @@ type AssignmentReviewer = Pick<AuthUser, 'role' | 'staffRole'> & { id: string };
 
 function canAssignWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: WorkAssignmentTarget) {
   if (item.type === 'REFUND') return allowed(actor, item.type) && hasPermission(actor, 'refund.manage');
+  if (item.type === cancellationFinanceType) return canOwnWork(actor, item);
   const group = reviewerGroup(item.type);
   return allowed(actor, item.type) && (!group || canReviewApproval(actor, group, item.superOnly));
 }
@@ -132,7 +136,7 @@ export class WorkQueueService {
 
   async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === agentCreditStatementType || type === couponRedemptionReviewType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
+    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === cancellationFinanceType || type === agentCreditStatementType || type === couponRedemptionReviewType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
     const boostVersions = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: commissionBoostVersionWhere,
       select: boostVersionSelect,
@@ -151,6 +155,8 @@ export class WorkQueueService {
     const routedItems = await this.routedItems(user, type, forEscalation);
     const statements = (!type || type === statementDifferenceType) && allowed(user, statementDifferenceType)
       ? await latestStatementExceptions(this.db, forEscalation ? undefined : 100) : [];
+    const cancellationFinance = (!type || type === cancellationFinanceType) && allowed(user, cancellationFinanceType)
+      ? await readCancellationFinanceWork(this.db, hasPermission(user, 'financial.cancellation.resolve'), forEscalation ? undefined : 100) : [];
     const creditStatements = (!type || type === agentCreditStatementType) && allowed(user, agentCreditStatementType)
       ? await this.db.agentCreditStatement.findMany({
         where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100,
@@ -178,7 +184,7 @@ export class WorkQueueService {
     });
     const recipients = boosts.flatMap(row => row.commissionBoost.recipient
       ? [{ referenceId: row.id, recipientId: row.commissionBoost.recipient.id }] : []);
-    const items = [...ordinary, ...routedItems, ...requests, ...couponRedemptions.map(row => ({
+    const items = [...ordinary, ...routedItems, ...requests, ...cancellationFinance, ...couponRedemptions.map(row => ({
       id: row.id, type: couponRedemptionReviewType, title: row.coupon.code + ' · ' + row.bookingReference,
       ownerId: row.couponId, ownerName: row.coupon.code, requesterId: row.reportedById, requesterName: row.reportedBy.fullName,
       updatedAt: row.createdAt, status: 'PENDING', publicCode: null,
