@@ -5,6 +5,7 @@ describe('ActivityAiService', () => {
 
   const actor = { sub: 'u1', tenantId: 't1' } as any;
   it('respects provider switches and the daily quota for web photo searches', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json([]));
     const provider = { searchImages: jest.fn().mockResolvedValue({ images: [], phrase: '' }) };
     const values: Record<string, string> = { OPENAI_API_KEY: 'test', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1' };
     const config = { get: (key: string, fallback?: string) => values[key] ?? fallback };

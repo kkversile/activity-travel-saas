@@ -186,6 +186,23 @@ describe('Phase 2.2 revision and media immutability', () => {
     expect(s.tx.productMedia.update).toHaveBeenCalledWith({ where: { id: 'new' }, data: { rank: 1 } });
     expect(s.tx.productMedia.update).toHaveBeenCalledWith({ where: { id: 'old' }, data: { rank: 2 } });
   });
+  it('attributes licensed web photos and records consent with the original and page in the media transaction', async () => {
+    const s = make();
+    s.prisma.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.productRevision.findFirst.mockResolvedValue(baseRevision);
+    s.tx.productMedia.findMany = jest.fn().mockResolvedValue([]);
+    s.tx.fileAsset.create.mockResolvedValue({id:'asset'});
+    s.tx.productMedia.create.mockImplementation(({data}: any) => ({ ...data, id:'added' }));
+    const photo = { ...photoFixture(), id:'web:one', title:'Walk', credit:'Photographer',
+      sourceUrl:'https://media.example/walk.jpg', webSource:'https://venue.example/gallery' };
+    await s.service.importSuggestedPhotos(vendor, 'r1', {ids:[photo.id], confirmed:true, coverId:photo.id}, [photo] as any);
+    expect(s.tx.productMedia.create.mock.calls[0][0].data).toMatchObject({
+      sourceType:'AI_WEB_SEARCH', rightsStatus:'VENDOR_CONFIRMED', description:'Walk · Photo credit Photographer', rank:1,
+    });
+    expect(s.audit.write.mock.calls[0][1].afterState).toMatchObject({ confirmed:true, confirmedBy:'u1',
+      confirmedAt:expect.any(String), declaration:expect.stringContaining('commercially'), cover:'added',
+      webPhotos:[{mediaId:'added', page:photo.webSource, original:photo.sourceUrl, credit:photo.credit, id:photo.id}] });
+  });
   it('prevents attaching an illustration without an original cover or promoting one later', async () => {
     const s = make();
     const revision = { ...baseRevision, sourcePayload: {editorVersion:2} };
