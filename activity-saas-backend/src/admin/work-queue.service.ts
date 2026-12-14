@@ -561,17 +561,23 @@ export class WorkQueueService {
     });
   }
 
-  async acknowledgeChannelRequest(user: AuthUser, id: string) {
+  async acknowledgeChannelRequest(user: AuthUser, id: string, result?: { outcome: 'CHANGED' | 'DECLINED'; reply: string }) {
     if (!allowed(user, 'VENDOR_CHANNEL_REQUEST')) throw new ForbiddenException('Only Supply can review a channel request.');
+    const reply = result?.reply.trim();
+    if (result && !reply) throw new BadRequestException('Add a reply for the vendor.');
     return this.db.$transaction(async tx => {
+      const event = await tx.auditLog.findFirst({ where: { id, action: 'VENDOR_CHANNEL_CHANGE_REQUESTED' }, select: { tenantId: true } });
+      if (!event) throw new NotFoundException('Channel request not found.');
       const updated = await tx.adminWorkItem.updateMany({ where: { type: 'VENDOR_CHANNEL_REQUEST', referenceId: id, decidedAt: null },
-        data: { decision: 'ACKNOWLEDGED', decidedAt: new Date(), decidedById: user.sub } });
+        data: { decision: result?.outcome ?? 'ACKNOWLEDGED', decidedAt: new Date(), decidedById: user.sub,
+          ...(reply ? { checklist: { reply } } : {}) } });
       if (!updated.count) throw new NotFoundException('The request is no longer in the queue.');
-      const event = await tx.auditLog.findUnique({ where: { id }, select: { tenantId: true } });
-      await this.audit.write(tx, { actor: user, tenantId: event?.tenantId, action: 'VENDOR_CHANNEL_CHANGE_REVIEWED', entityType: 'VendorAgreement', entityId: id });
+      await this.audit.write(tx, { actor: user, tenantId: event.tenantId, action: 'VENDOR_CHANNEL_CHANGE_REVIEWED',
+        entityType: 'VendorAgreement', entityId: id, reason: reply, afterState: { outcome: result?.outcome ?? 'ACKNOWLEDGED' } });
       return { acknowledged: true };
     });
   }
+
 
   async acknowledgeBoost(user: AuthUser, id: string) {
     const notice = (await this.list(user, 'COMMISSION_BOOST')).find(row => row.id === id);

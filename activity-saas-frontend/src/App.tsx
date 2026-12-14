@@ -427,6 +427,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     setDashboardVendorId(null);
   }
   const vendorActions = {
+    canManageAgreement: canManageUsers || user.staffRole === 'SUPPLY',
     canManageNotes: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY' || user.staffRole === 'OPERATIONS',
     canResetPassword: canManageUsers,
     onOpenPricingRules: user.staffRole === 'SUPPLY' ? () => navigate('commercial') : undefined,

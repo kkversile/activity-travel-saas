@@ -1156,10 +1156,26 @@ model VendorProfile {
   payoutAccountType                String?
   payoutCurrency                   String?
   documentStatus                   Json                     @default("{}")
+  agreement                        VendorAgreementRecord?
   createdAt                        DateTime                 @default(now())
   updatedAt                        DateTime                 @updatedAt
 
   @@index([accountManagerId])
+}
+
+model VendorAgreementRecord {
+  tenantId           String        @id
+  vendor             VendorProfile @relation(fields: [tenantId], references: [tenantId], onDelete: Cascade)
+  effectiveFrom      DateTime?     @db.Date
+  renewalDate        DateTime?     @db.Date
+  autoRenews         Boolean?
+  rateParity         String?
+  vendorCancellation String?
+  fileAssetId        String?
+  fileAsset          FileAsset?    @relation(fields: [fileAssetId], references: [id], onDelete: SetNull)
+  updatedAt          DateTime      @updatedAt
+
+  @@index([fileAssetId])
 }
 
 model VendorCommercialChangeRequest {
@@ -1386,6 +1402,7 @@ model FileAsset {
   archivedAt         DateTime?
   createdAt          DateTime                @default(now())
   documentVersions   VendorDocumentVersion[]
+  vendorAgreements   VendorAgreementRecord[]
   productMedia       ProductMedia[]
   fulfilmentEvidence FulfilmentEvidence[]
   voucherVersions    VoucherVersion[]
