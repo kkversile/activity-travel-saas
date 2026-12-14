@@ -58,6 +58,8 @@ enum CommercialScopeType {
   RATE_PLAN
   AGENT_GROUP
   AGENT
+  CATEGORY_CITY
+  AGENT_TIER
 }
 
 enum CommercialStackingMode {
@@ -2492,6 +2494,8 @@ model CommercialRule {
   agentGroup            AgentGroup?             @relation(fields: [agentGroupId], references: [id], onDelete: Cascade)
   agentTenantId         String?
   agentTenant           Tenant?                 @relation("CommercialRuleAgent", fields: [agentTenantId], references: [id], onDelete: Cascade)
+  categoryCity          Json?
+  agentTier             String?
   distributionChannelId String?
   distributionChannel   DistributionChannel?    @relation("CommercialRuleChannel", fields: [distributionChannelId], references: [id], onDelete: Cascade)
   createdById           String

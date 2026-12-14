@@ -1,6 +1,6 @@
 import AdminPriceCalculator, { formatBoostRevenue, type BoostScenario, type PriceChannel, type PriceMarginPolicy, type SavedBoostEstimate } from "./AdminPriceCalculator";
 import AdminPricingRules, { ruleKindLabels, ruleModelLabels, ruleScopeLabels, type PricingRule } from "./AdminPricingRules";
-import type { AgentGroup } from "./AdminAgentGroups";
+import AdminPricingScopePicker, { type PricingScopeOption } from "./AdminPricingScopePicker";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Badge, ErrorBox, Field, Loading, Panel } from "../components/Ui";
@@ -23,7 +23,8 @@ const modelsByKind = {
 };
 const labelsByModel = { ...ruleModelLabels, ALLOW: 'Allow bookings', DENY: 'Block bookings' };
 type RuleKind = keyof typeof ruleKindLabels;
-type RuleScope = keyof typeof ruleScopeLabels;
+const ruleScopeOptions = { ...ruleScopeLabels, CHANNEL: 'Channel' };
+type RuleScope = keyof typeof ruleScopeOptions;
 const boostDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
 
 export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, onManageAgentGroups, onOpenSelectionWeights, onOpenVendorVerification, currentUserId = "" }: {
@@ -40,7 +41,6 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [rankWeight, setRankWeight] = useState<number | null>();
   const [selectedBoost, setSelectedBoost] = useState<Boost>();
   const [boostEstimates, setBoostEstimates] = useState<Record<string, SavedBoostEstimate>>({});
-  const [groups, setGroups] = useState<AgentGroup[]>([]);
   const [guardrails, setGuardrails] = useState<Guardrails | null>(null);
   const [marginFloorDraft, setMarginFloorDraft] = useState("4");
   const [websiteFeeDraft, setWebsiteFeeDraft] = useState("1.8");
@@ -52,16 +52,17 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [proposalReason, setProposalReason] = useState("");
   const [kind, setKind] = useState<RuleKind>("VOYA_REVENUE");
   const [scopeType, setScopeType] = useState<RuleScope>("GLOBAL");
+  const [scopeTarget, setScopeTarget] = useState<PricingScopeOption>();
   const [channels, setChannels] = useState<PriceChannel[]>([]);
   const [marginPolicy, setMarginPolicy] = useState<PriceMarginPolicy>();
   const [ruleChannel, setRuleChannel] = useState("");
-  const [scopeId, setScopeId] = useState("");
   const [model, setModel] = useState("MARKUP_PERCENT");
   const [value, setValue] = useState("10");
   const [effectiveFrom, setEffectiveFrom] = useState(now());
   const [effectiveTo, setEffectiveTo] = useState("");
   const [priority, setPriority] = useState("0");
   const ruleDialog = useRef<HTMLDialogElement>(null);
+  const [ruleDialogOpen, setRuleDialogOpen] = useState(false);
   const boostDialog = useRef<HTMLDialogElement>(null);
   const [savingRule, setSavingRule] = useState(false);
   const [ruleError, setRuleError] = useState("");
@@ -74,23 +75,26 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const toInstant = effectiveTo ? new Date(effectiveTo + '+05:30') : null;
   const validDates = Number.isFinite(fromInstant.valueOf()) && (!toInstant || toInstant > fromInstant);
   const validAmount = !hasAmount || (/^\d+(\.\d{1,4})?$/.test(value) && (!percentModel || Number(value) <= 100));
-  const canSubmitRule = Boolean(code.trim() && name.trim() && proposalReason.trim() && (scopeType === 'GLOBAL' || scopeId.trim()) &&
-    (kind !== 'CHANNEL_MARKUP' || ruleChannels.some(channel => channel.id === ruleChannel)) && validDates && validAmount && Number.isInteger(Number(priority)));
+  const targetScope = scopeType === 'GLOBAL' || scopeType === 'CHANNEL' ? undefined : scopeType;
+  const channelRequired = scopeType === 'CHANNEL' || kind === 'CHANNEL_MARKUP';
+  const canSubmitRule = Boolean(code.trim() && name.trim() && proposalReason.trim() && (!targetScope || scopeTarget) &&
+    ((!channelRequired && !ruleChannel) || ruleChannels.some(channel => channel.id === ruleChannel)) &&
+    validDates && validAmount && Number.isInteger(Number(priority)));
 
   function selectRuleKind(next: RuleKind) {
     setKind(next);
+    if (next === 'CHANNEL_MARKUP' && !channels.some(channel => channel.id === ruleChannel && channel.supportsChannelMarkup)) setRuleChannel('');
     setModel(modelsByKind[next as keyof typeof modelsByKind]?.[0] ?? '');
   }
 
   async function load() {
     try {
-      const [r, g, b] = await Promise.all([
+      const [r, b] = await Promise.all([
         api.request<PricingRule[]>("/admin/commercial-rules"),
-        onManageAgentGroups ? api.request<AgentGroup[]>("/admin/agent-groups") : Promise.resolve([]),
         api.request<Boost[]>("/admin/commercial/commission-boosts"),
       ]);
       setRules(r);
-      setGroups(g); setBoosts(b); setBoostEstimates({}); setRevision(value => value + 1);
+      setBoosts(b); setBoostEstimates({}); setRevision(value => value + 1);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -161,17 +165,6 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
       };
     return { decision: model };
   }
-  function scopeBody() {
-    const field: Record<string, string> = {
-      VENDOR: "vendorTenantId",
-      PRODUCT: "productId",
-      VARIANT: "variantId",
-      RATE_PLAN: "ratePlanId",
-      AGENT_GROUP: "agentGroupId",
-      AGENT: "agentTenantId",
-    };
-    return scopeType === "GLOBAL" ? {} : { [field[scopeType]]: scopeId.trim() };
-  }
   async function createRule() {
     if (savingRule || !canSubmitRule) return;
     setSavingRule(true); setRuleError("");
@@ -180,7 +173,8 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
       await api.request("/admin/commercial-rules/with-initial-version", {
         method: "POST",
         body: JSON.stringify({
-          rule: { code: code.trim(), name: name.trim(), kind, scopeType, ...scopeBody(), distributionChannelId: ruleChannel || undefined },
+          rule: { code: code.trim(), name: name.trim(), kind, scopeType: targetScope ?? 'GLOBAL',
+            ...scopeTarget?.target, distributionChannelId: ruleChannel || undefined },
           version: { effectiveFrom: fromInstant.toISOString(), effectiveTo: toInstant?.toISOString(),
             config: config(), priority: Number(priority), stackingMode: "EXCLUSIVE", proposalReason: proposalReason.trim() },
         }),
@@ -190,7 +184,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
       setCode("");
       setName("");
       setProposalReason("");
-      setScopeId(""); setRuleChannel("");
+      setScopeType('GLOBAL'); setScopeTarget(undefined); setRuleChannel("");
       await load();
     } catch (e) {
       setRuleError((e as Error).message);
@@ -253,7 +247,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         </div>
         <div className="admin-toolbar">
           {onOpenVendorVerification && <button type="button" className="btn" onClick={onOpenVendorVerification}>Vendor verification</button>}
-          <button type="button" className="btn primary" onClick={() => { setRuleError(""); ruleDialog.current?.showModal(); }}>+ New rule</button>
+          <button type="button" className="btn primary" onClick={() => { setRuleError(""); setRuleDialogOpen(true); ruleDialog.current?.showModal(); }}>+ New rule</button>
         </div>
       </div>
       <AdminPriceCalculator revision={revision} onChannels={setChannels} onMarginPolicy={setMarginPolicy} />
@@ -271,7 +265,8 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         </div>}
         <button className="btn primary" disabled={Boolean(guardrails.pendingConfiguration) || !Number.isFinite(Number(marginFloorDraft)) || !Number.isFinite(Number(websiteFeeDraft))} onClick={() => void submitGuardrails()}>Submit guardrails for approval</button>
       </Panel>}
-      <dialog className="admin-pricing-dialog" ref={ruleDialog} aria-label="New pricing rule" onCancel={e => { if (savingRule) e.preventDefault(); }}>
+      <dialog className="admin-pricing-dialog" ref={ruleDialog} aria-label="New pricing rule" onClose={() => setRuleDialogOpen(false)}
+        onCancel={e => { if (savingRule) e.preventDefault(); }}>
       <Panel title="New pricing rule" action={<button type="button" className="btn small" disabled={savingRule} onClick={() => ruleDialog.current?.close()}>Close</button>}>
         {ruleError && <ErrorBox error={ruleError} />}
         <div className="form-grid four">
@@ -287,20 +282,14 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
             </select>
           </Field>
           <Field label="Applies to">
-            <select value={scopeType} onChange={(e) => { setScopeType(e.target.value as RuleScope); setScopeId(''); }}>
-              {Object.entries(ruleScopeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            <select value={scopeType} onChange={(e) => { setScopeType(e.target.value as RuleScope); setScopeTarget(undefined); }}>
+              {Object.entries(ruleScopeOptions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </Field>
-          {scopeType === "AGENT_GROUP" && onManageAgentGroups
-            ? <Field label="Agent group"><select aria-label="Agent group" value={scopeId} onChange={(e) => setScopeId(e.target.value)}>
-              <option value="">Choose a group</option>{groups.filter(group => group.active !== false).map(group =>
-                <option key={group.id} value={group.id}>{group.name}</option>)}
-            </select></Field>
-            : scopeType !== "GLOBAL" && <Field label={ruleScopeLabels[scopeType] + ' ID'}>
-              <input value={scopeId} onChange={(e) => setScopeId(e.target.value)} />
-            </Field>}
+          {ruleDialogOpen && targetScope && <AdminPricingScopePicker key={targetScope} scope={targetScope}
+            selected={scopeTarget} onSelect={setScopeTarget} />}
           <Field label="Sales channel"><select aria-label="Sales channel" value={ruleChannel} onChange={e => setRuleChannel(e.target.value)}>
-            <option value="">{kind === "CHANNEL_MARKUP" ? "Choose a partner sales channel" : "All channels"}</option>
+            <option value="">{kind === "CHANNEL_MARKUP" ? "Choose a partner sales channel" : channelRequired ? "Choose a sales channel" : "All channels"}</option>
             {ruleChannels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select></Field>
           {models.length > 0 && <Field label="Calculation">

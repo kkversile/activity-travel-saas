@@ -9,7 +9,27 @@ export class CreateCommercialVersionDto {
   @IsDateString() effectiveFrom!: string; @IsOptional() @IsDateString() effectiveTo?: string; @IsOptional() @IsEnum(SupplierCommercialModel) supplierModel?: SupplierCommercialModel; @IsOptional() @IsString() currency?: string; @IsOptional() @IsEnum(PricingUnit) pricingUnit?: PricingUnit; @IsOptional() @IsString() @Matches(DECIMAL) supplierBaseAmount?: string; @IsOptional() @IsString() @Matches(DECIMAL) supplierCommissionPercent?: string; @IsOptional() @IsEnum(BookingMode) bookingMode?: BookingMode; @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(525600) confirmationSlaMinutes?: number; @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => TravellerPriceDto) travellerPrices?: TravellerPriceDto[]; @IsOptional() @IsObject() sourcePayload?: Record<string, unknown>;
 }
 export class UpdateCommercialVersionDto extends PartialType(CreateCommercialVersionDto) {}
-export class CreateCommercialRuleDto { @IsString() code!: string; @IsString() name!: string; @IsEnum(CommercialRuleKind) kind!: CommercialRuleKind; @IsEnum(CommercialScopeType) scopeType!: CommercialScopeType; @IsOptional() @IsString() vendorTenantId?: string; @IsOptional() @IsString() productId?: string; @IsOptional() @IsString() variantId?: string; @IsOptional() @IsString() ratePlanId?: string; @IsOptional() @IsString() agentGroupId?: string; @IsOptional() @IsString() agentTenantId?: string; @IsOptional() @IsString() distributionChannelId?: string; }
+export class CommercialCategoryCityDto {
+  @IsString() @Matches(/\S/) @MaxLength(120) category!: string;
+  @IsString() @Matches(/\S/) @MaxLength(120) cityName!: string;
+  @IsString() @Matches(/\S/) @MaxLength(120) stateName!: string;
+  @IsString() @Matches(/\S/) @MaxLength(120) countryName!: string;
+}
+export class CreateCommercialRuleDto {
+  @IsString() code!: string;
+  @IsString() name!: string;
+  @IsEnum(CommercialRuleKind) kind!: CommercialRuleKind;
+  @IsEnum(CommercialScopeType) scopeType!: CommercialScopeType;
+  @IsOptional() @IsString() vendorTenantId?: string;
+  @IsOptional() @IsString() productId?: string;
+  @IsOptional() @IsString() variantId?: string;
+  @IsOptional() @IsString() ratePlanId?: string;
+  @IsOptional() @IsString() agentGroupId?: string;
+  @IsOptional() @IsString() agentTenantId?: string;
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => CommercialCategoryCityDto) categoryCity?: CommercialCategoryCityDto;
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(120) agentTier?: string;
+  @IsOptional() @IsString() distributionChannelId?: string;
+}
 export class CreateCommercialRuleVersionDto {
   @IsDateString() effectiveFrom!: string;
   @IsOptional() @IsDateString() effectiveTo?: string;
@@ -23,6 +43,9 @@ export class CreateAgentGroupDto { @IsString() code!: string; @IsString() name!:
 export class AgentGroupMemberDto { @IsString() agentTenantId!: string; }
 export class QuoteTravellerDto { @IsEnum(TravellerType) travellerType!: TravellerType; @Type(() => Number) @IsInt() @Min(0) quantity!: number; }
 export class CalculatorOptionsDto { @IsOptional() @IsString() @MaxLength(200) q?: string; }
+export class CommercialRuleScopeOptionsDto extends CalculatorOptionsDto {
+  @IsEnum(CommercialScopeType) scope!: CommercialScopeType;
+}
 export class QuoteDto { @IsString() ratePlanId!: string; @IsDateString() serviceDate!: string; @Type(() => Number) @IsInt() @Min(1) units = 1; @IsArray() @ValidateNested({ each: true }) @Type(() => QuoteTravellerDto) travellers!: QuoteTravellerDto[]; @IsOptional() @IsString() slotCode?: string; @IsOptional() @IsIn(['INDIAN', 'FOREIGN', 'SAARC']) visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; @IsOptional() @IsBoolean() visitorEligibilityVerified?: boolean; @IsOptional() @IsString() agentTenantId?: string; @IsOptional() @IsString() channel?: string; }
 export class AdminPricePreviewDto extends QuoteDto {
   @IsOptional() @IsString() @MaxLength(100) commissionBoostVersionId?: string;

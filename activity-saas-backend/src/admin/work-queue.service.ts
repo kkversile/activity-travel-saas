@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AdminService } from './admin.service';
 
 import { CommercialService } from '../commercial/commercial.service';
+import { pricingScopeLabel, scopeRelations } from '../commercial/commercial-rule-targets';
 import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
 import { canProposePlatformCoupon, canProposeVendorCommercial, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
@@ -275,8 +276,7 @@ export class WorkQueueService {
         orderBy: { createdAt: 'asc' } }) : [],
       show('PRICING_RULE') ? this.db.commercialRuleVersion.findMany({ where: { status: 'DRAFT', rule: { archivedAt: null } },
         include: { createdBy: staff, rule: { select: { name: true, code: true, kind: true, scopeType: true,
-          product: { select: { currentRevision: { select: { productName: true } } } },
-          vendorTenant: { select: { name: true } }, agentTenant: { select: { name: true } }, distributionChannel: { select: { name: true } } } } },
+          categoryCity: true, agentTier: true, ...scopeRelations } } },
         orderBy: { createdAt: 'asc' } }) : [],
       show('PLATFORM_COUPON') ? this.db.platformCoupon.findMany({ where: { status: 'PENDING_APPROVAL' }, orderBy: { createdAt: 'asc' } }) : [],
       show('PRODUCT_MATCH') ? this.db.productMatchSuggestion.findMany({
@@ -321,7 +321,7 @@ export class WorkQueueService {
           .filter(([, value]) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
           .map(([key, value]) => [key[0].toUpperCase() + key.slice(1).replace(/[A-Z]/g, c => ' ' + c.toLowerCase()), String(value).replaceAll('_', ' ')]));
         return make('PRICING_RULE', row, row.rule.name, { Rule: row.rule.code + ' · ' + name, Version: String(row.versionNumber),
-          Scope: row.rule.product?.currentRevision?.productName || row.rule.vendorTenant?.name || row.rule.agentTenant?.name || row.rule.distributionChannel?.name || row.rule.scopeType.replaceAll('_', ' '),
+          Scope: pricingScopeLabel(row.rule),
           Starts: pricingTime.format(row.effectiveFrom) + ' IST',
           Ends: row.effectiveTo ? pricingTime.format(row.effectiveTo) + ' IST' : 'Open-ended',
           ...configDetails,
