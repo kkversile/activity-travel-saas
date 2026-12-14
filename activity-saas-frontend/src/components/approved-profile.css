@@ -75,6 +75,7 @@
 .kyc-renew:is(:hover, :focus-visible) .kyc-status { text-decoration: underline; }
 .kyc-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .kyc-status { display: inline-block; border-radius: 999px; font-size: 12px; font-weight: 600; padding: 2px 9px; white-space: nowrap; }
+.kyc-card dd .kyc-status { white-space: normal; }
 .kyc-status.green { background: var(--voya-success-soft); color: var(--voya-success); }
 .kyc-status.amber { background: var(--voya-warning-soft); color: var(--voya-warning); }
 .kyc-status.red { background: var(--voya-error-soft); color: var(--voya-error); }

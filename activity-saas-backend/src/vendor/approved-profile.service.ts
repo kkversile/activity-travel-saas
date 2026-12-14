@@ -95,16 +95,22 @@ export class ApprovedProfileService {
     const selected = outletId ? outlets.find(outlet => outlet.id === outletId) : outlets.find(outlet => outlet.isDefault);
     if (outletId && !selected) throw new NotFoundException('Outlet unavailable.');
     const assigned = banks.find(account => account.id === selected?.bankAccountId);
-    const bank = assigned || (selected?.bankAccountId || !selected?.isDefault ? null : {
+    // A verified document alone never makes a beneficiary ready for payouts.
+    const unassigned = banks.find(account => account.verificationStatus === 'VERIFIED') ?? banks[0];
+    const bank = assigned || (selected?.bankAccountId || !selected?.isDefault ? null : unassigned || {
       bankName: profile.payoutBankName || application.bankName,
       accountNumberMasked: profile.payoutAccountMasked || application.bankAccountMasked,
       accountHolder: profile.payoutAccountHolder || application.accountHolderName,
       ifsc: profile.payoutIfsc || application.ifscCode,
-      verificationStatus: application.bankVerificationStatus === 'VERIFIED' ? 'UNASSIGNED' : application.bankVerificationStatus,
+      verificationStatus: 'MISSING',
     });
     return {
       canEdit, canUpload: hasPermission(user, 'document.upload'), outlets, banks,
       bank: canEdit ? bank : null,
+      payoutStatus: !canEdit ? null : selected?.status === 'INACTIVE' ? 'INACTIVE'
+        : assigned?.verificationStatus === 'VERIFIED' ? 'ASSIGNED'
+        : bank?.verificationStatus === 'VERIFIED' || (!bank && banks.some(item => item.verificationStatus === 'VERIFIED'))
+          ? 'UNASSIGNED' : bank?.verificationStatus ?? 'MISSING',
       business: {
         legalBusinessName: profile.legalBusinessName || application.legalBusinessName || '',
         displayName: profile.displayName || application.businessDisplayName || '',
