@@ -1,6 +1,25 @@
 import { CommercialService } from './commercial.service';
 
 describe('CommercialService transaction client seam', () => {
+  it('uses date overrides and vendor promotions without reserving promotion inventory', async () => {
+    const db = {
+      ratePlanCalendarPrice: { findMany: async () => [{slotKey:'noon',prices:{ADULT:'800'}}] },
+      promotion: { findFirst: async () => ({id:'promo', discountPercent:10,maxDiscountedBookings:10}) },
+      $queryRaw: jest.fn().mockResolvedValue([{count:1}]),
+    };
+    const calculator = { calculate: jest.fn((input,version,rules) => ({
+      ready:true,finalAmount:String(Number(version.travellerPrices[0].amount)*(rules.length ? 0.9 : 1)*input.travellers[0].quantity),
+      calculationOutputs:{},promotionAmount:'160' })) };
+    const service = Object.assign(Object.create(CommercialService.prototype), { calculator, prisma:db, resolveRules: async () => [] });
+    const version = { pricingUnit:'PER_PERSON', supplierModel:'NET_RATE', currency:'INR', travellerPrices:[{ travellerType:'ADULT',amount:'600' }] };
+    const result = await service.guestListingPrices({ratePlanId:'plan',serviceDate:new Date('2027-01-01'),slotCode:'noon',scheduleTemplateId:'s'},
+      [version],0,{productId:'p',limits:{min:1,max:4,available:3,unit:'PERSON',adults:1,ages:[],rules:[]},extras:[],
+      basket:JSON.stringify({counts:{ADULT:2},addOns:[]})});
+    expect(result.estimate).toMatchObject({total:'1440',savings:'160'});
+    expect(result.prices[0]).not.toHaveProperty('net');
+    expect(JSON.stringify(db.$queryRaw.mock.calls)).not.toContain('FOR UPDATE');
+  });
+
   it('returns only public prices and MRPs, with no net fallback for incomplete quotes', async () => {
     const calculator = { calculate: jest.fn(({visitorCategory}) => ({
       ready: visitorCategory === 'INDIAN', finalAmount: '880', supplier: { vendorPayable: '600' },
