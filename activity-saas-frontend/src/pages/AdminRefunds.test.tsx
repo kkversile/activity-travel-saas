@@ -28,6 +28,36 @@ describe('Admin refund queues', () => {
     expect(request).toHaveBeenCalledWith('/admin/refunds/refund-2/review');
   });
 
+  it('shows booking case evidence beside the Finance approval action', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-1&tab=pending&openReview=1');
+    const createdAt = '2026-12-05T10:00:00Z';
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/refund-1/review')) return {
+        bookingId: 'booking-1', bookingCode: 'VY-001', refundCode: 'RF-001', canDecide: true,
+        amount: '4800', currency: 'INR', bookingAmount: '4800', cancellationCharge: '0', reasonCategory: 'OTHER',
+        reviewState: 'AWAITING_REVIEW', reason: 'Vendor no-show', vendor: 'Sea Breeze Water Sports',
+        evidence: {
+          disputes: [{ code: 'T-001', subject: 'Missed pickup', status: 'INVESTIGATING', createdAt,
+            report: { body: 'The operator did not arrive.', createdAt },
+            staffNotes: [{ id: 'case-note', authorName: 'Kunal Shah', body: 'Responded to the guest.', createdAt }] }],
+          bookingNotes: [{ id: 'booking-note', body: 'Vendor call · No answer', createdAt }],
+        },
+      } as never;
+      return (path.startsWith('/admin/refunds?') ? [{
+        id: 'refund-1', amount: '4800', currency: 'INR', status: 'PENDING', reviewState: 'AWAITING_REVIEW',
+        booking: { bookingCode: 'VY-001', customerName: 'Sample guest' }, cancellation: { id: 'cancel-1' },
+      }] : []) as never;
+    });
+    render(<AdminRefunds canManageRefunds />);
+    const drawer = within(await screen.findByRole('dialog', { name: 'Review refund' }));
+    const evidence = within(await drawer.findByRole('region', { name: 'Booking evidence' }));
+    expect(evidence.getByText('The operator did not arrive.')).toBeVisible();
+    expect(evidence.getByText('Responded to the guest.')).toBeVisible();
+    expect(evidence.getByText('Vendor call · No answer')).toBeVisible();
+    expect(evidence.getByRole('link', { name: 'Open booking' })).toHaveAttribute('href', '/admin/bookings?bookingId=booking-1');
+    expect(drawer.getByRole('button', { name: 'Approve refund' })).toBeEnabled();
+  });
+
   it('shows exactly the linked refund and opens its current status', async () => {
     window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending');
     const shared = { amount: '4800', currency: 'INR', status: 'FAILED',
