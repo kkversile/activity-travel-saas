@@ -9,12 +9,13 @@ const actor = (staffRole?: AuthUser['staffRole']): AuthUser => ({
   role: 'ADMIN', sub: 'staff-1', email: 'staff@example.test', tenantId: null, staffRole,
 });
 
-function prisma(rows: unknown[]) {
+function prisma(rows: unknown[], documents: unknown[] = []) {
   const db = {
     booking: { findMany: jest.fn().mockResolvedValue([{ id: 'booking-1' }, { id: 'booking-2' }]) },
     refund: { count: jest.fn().mockResolvedValue(0), findFirst: jest.fn().mockResolvedValue(null) },
     distributionProjectionFailure: { count: jest.fn().mockResolvedValue(3) },
     activityCategory: { findMany: jest.fn().mockResolvedValue([]) },
+    vendorDocument: { findMany: jest.fn().mockResolvedValue(documents) },
     $queryRaw: jest.fn().mockResolvedValue(rows),
   };
   return { db, client: db as unknown as PrismaService };
@@ -22,17 +23,25 @@ function prisma(rows: unknown[]) {
 
 describe('Admin operational alerts', () => {
   it('uses the production booking deadline window and directs Supply to the affected vendor record', async () => {
-    const { db, client } = prisma([{ vendorId: 'vendor-1', name: 'Harbour Trails', count: 1 }]);
+    const { db, client } = prisma([], [{
+      tenantId: 'vendor-1', tenant: { name: 'Harbour Trails' }, type: 'TRADE_LICENSE',
+      versions: [{ status: 'PENDING', expiresAt: new Date('2027-12-14T06:00:00Z') },
+        { status: 'VERIFIED', expiresAt: new Date('2026-12-20T06:00:00Z') }],
+    }]);
     const alerts = await readAdminOperationalAlerts(client, actor('SUPPLY'), now);
-    expect(alerts.map(({ count, page, section, vendorId }) => ({ count, page, section, vendorId }))).toEqual([
-      { count: 2, page: 'bookings', section: 'confirmation-due' },
-      { count: 1, page: 'vendors', vendorId: 'vendor-1' },
+    expect(alerts).toEqual([
+      expect.objectContaining({ count: 2, page: 'bookings', section: 'confirmation-due' }),
+      expect.objectContaining({ count: 1, page: 'vendors', vendorId: 'vendor-1', section: 'expiring-documents' }),
     ]);
     expect(alerts[0].bookingId).toBeUndefined();
     expect(db.booking.findMany).toHaveBeenCalledWith({ where: { ...productionBookingWhere,
       status: 'PENDING_VENDOR_CONFIRMATION', confirmationDueAt: { gte: now, lte: new Date('2026-12-14T08:00:00Z') },
     }, select: { id: true } });
     expect(db.distributionProjectionFailure.count).not.toHaveBeenCalled();
+    expect(db.vendorDocument.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenant: { kind: 'VENDOR' },
+        versions: { some: { status: 'VERIFIED', expiresAt: { gte: now, lte: new Date('2027-01-13T06:00:00Z') } } } },
+    }));
   });
 
   it('shows only channel-level errors to Revenue and directs them to the overview', async () => {
@@ -52,6 +61,7 @@ describe('Admin operational alerts', () => {
     expect(db.booking.findMany).not.toHaveBeenCalled();
     expect(db.distributionProjectionFailure.count).not.toHaveBeenCalled();
     expect(db.refund.count).not.toHaveBeenCalled();
+    expect(db.vendorDocument.findMany).not.toHaveBeenCalled();
     expect(db.$queryRaw).not.toHaveBeenCalled();
   });
 

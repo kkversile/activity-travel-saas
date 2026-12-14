@@ -16,7 +16,7 @@ type VendorDetailAction = 'manage' | 'commercial';
 
 export default function AdminVendors({ canImpersonate = false, canResetPassword = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, canManageNotes = false, canManageAgreement = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules, dashboardDrawer }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; canManageNotes?: boolean; canManageAgreement?: boolean; currentUserId?: string;
-  dashboardDrawer?: { vendorId: string; onClose: () => void };
+  dashboardDrawer?: { vendorId: string; showExpiringDocuments?: boolean; onClose: () => void };
   onViewProducts?: (vendorId: string) => void; onCreateActivity?: (vendorId: string) => void; onOpenPricingRules?: () => void;
 }) {
   const [vendors, setVendors] = useState<VendorDirectoryRow[]>([]);
@@ -25,6 +25,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const [overviewError, setOverviewError] = useState('');
   const vendorSelection = useRef(0);
   const linkedVendor = useRef<string | null>(null);
+  const [showExpiringDocuments, setShowExpiringDocuments] = useState(false);
   const [selected, setSelected] = useState<any>(null);
   const [onboarding, setOnboarding] = useState<VendorOnboardingApplication | null>(null);
   const [viewing, setViewing] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
@@ -67,10 +68,13 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       const params = new URLSearchParams(location.search);
       const query = params.get('q');
       const vendorId = params.get('vendorId');
+      const documentAlert = params.get('section') === 'expiring-documents';
+      const target = vendorId && JSON.stringify([vendorId, documentAlert]);
       if (query != null) { setQ(query); setStatusFilter('ALL'); }
-      if (linkedVendor.current === vendorId) return;
-      linkedVendor.current = vendorId;
+      if (linkedVendor.current === target) return;
+      linkedVendor.current = target;
       if (vendorId) {
+        setShowExpiringDocuments(documentAlert);
         setSelected(null);
         setOverview(null);
         void openOverview(vendorId);
@@ -103,9 +107,11 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       return;
     }
     linkedVendor.current = null;
+    setShowExpiringDocuments(false);
     const url = new URL(location.href);
     if (url.searchParams.has('vendorId')) {
       url.searchParams.delete('vendorId');
+      if (url.searchParams.get('section') === 'expiring-documents') url.searchParams.delete('section');
       window.history.replaceState(window.history.state, '', url);
     }
     setOverview(null);
@@ -126,7 +132,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       setSelected(vendor);
       setOnboarding(application.vendorOnboarding);
       if (action) {
-        if (!dashboardDrawer) setOverview(null);
+        if (!dashboardDrawer && !showExpiringDocuments) setOverview(null);
         setCommercialEdit(false);
         if (action === 'commercial') startCommercialEdit(vendor);
       }
@@ -288,7 +294,8 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     {!dashboardDrawer && <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
       onOpen={id => void openOverview(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
       onCreate={() => { setError(''); setInvitation({}); }} />}
-    {(dashboardDrawer ? !selected : Boolean(overview)) && <VendorOverviewDrawer vendor={overview} onClose={closeOverview}
+    {!selected && (dashboardDrawer || overview || showExpiringDocuments) && <VendorOverviewDrawer vendor={overview} onClose={closeOverview}
+      showExpiringDocuments={dashboardDrawer?.showExpiringDocuments ?? showExpiringDocuments}
       pendingAction={overviewAction} detailError={overview ? overviewError : error}
       onCreateActivity={canReviewVendor ? onCreateActivity : undefined}
       onManageVendor={canReviewVendor && overview ? () => void open(overview.id, 'manage') : undefined}
