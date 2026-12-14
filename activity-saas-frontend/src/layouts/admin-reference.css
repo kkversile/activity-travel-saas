@@ -412,6 +412,13 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .price-margin-result[data-status="FAIL"] { color: var(--voya-error); font-weight: 600; }
 .admin-pricing-dialog { width: min(780px, calc(100vw - 32px)); max-height: 85vh; padding: 0; background: var(--voya-surface); color: var(--voya-text); border: 1px solid var(--voya-border); border-radius: 12px; }
 .admin-pricing-dialog::backdrop { background: rgb(12 31 35 / 56%); }
+.admin-pricing-scope-picker { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: 12px; }
+.admin-pricing-selected-scope { display: none; }
+.admin-pricing-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 640px) {
+  .admin-pricing-scope-picker { grid-template-columns: minmax(0, 1fr); }
+  .admin-pricing-selected-scope { display: block; color: var(--voya-muted); margin-top: 4px; overflow-wrap: anywhere; }
+}
 .admin-shell .commission-boosts .panel-head { flex-wrap: wrap; gap: 6px 12px; }
 .admin-shell .commission-boosts td small { display: block; margin-top: 3px; color: var(--voya-muted); }
 .admin-shell .commission-boosts td small + .btn { margin-top: 6px; }
