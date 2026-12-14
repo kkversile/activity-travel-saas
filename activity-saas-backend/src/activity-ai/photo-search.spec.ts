@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import { photoMatches } from '../common/suggested-photos';
 import { prepareSelection, searchPhotos, webPhotoResults } from './photo-search';
 
 const page = (sha1: string, license = 'CC0') => ({
@@ -25,6 +26,20 @@ describe('suggested photos', () => {
     expect(result.matched).toBe('munnar tea');
     expect(result.photos).toEqual([expect.objectContaining({ title: 'Tea garden', license: 'CC0' })]);
     expect(result.photos[0]).not.toHaveProperty('original');
+  });
+  it('retrieves the local subject and ranks before the eight-photo cutoff', async () => {
+    const canals = Array.from({ length: 9 }, (_, i) => ({ ...page(String(i).repeat(40)), title:'File:Alleppey canals.jpg' }));
+    const boat = { ...page('a'.repeat(40), 'Public domain'), title: 'File:House_boat_1.JPG' };
+    Object.assign(boat.imageinfo[0].extmetadata, { ImageDescription:{ value:'<span>Houseboat near Alleppey, Kerala</span>' } });
+    const lookup = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(reply(...canals, boat));
+    const { photos, matched } = await searchPhotos('Alleppey Houseboat Cruise', 'Alappuzha');
+    expect(matched).toBe('alappuzha alleppey houseboat');
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(photos).toHaveLength(8);
+    expect(photos[0]).toMatchObject({ title:'House boat 1', description:'Houseboat near Alleppey, Kerala' });
+    const other = { ...photos[0], description:'Houseboat in Amsterdam' };
+    const ranking = photoMatches([other, ...photos], 'Houseboats on the backwaters', 'Alleppey');
+    expect(ranking.filter(r => r.cover).map(r => r.photo)).toEqual([photos[0]]);
   });
   it('resolves exact OpenAI image matches through Commons and keeps unverified hits reference-only', async () => {
     const good = page('d'.repeat(40));

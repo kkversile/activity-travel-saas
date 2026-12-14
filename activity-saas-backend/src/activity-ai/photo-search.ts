@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_MIN_HEIGHT } from '../common/product-photo';
 import { prepareWebPhoto, verifyWebPhoto, webCandidate, webUrl, type PhotoActor } from './web-photo';
 import type { WebImage } from './providers/openai.provider';
-import { MAX_SUGGESTED_PHOTOS, PhotoSelection, SuggestedPhoto, WebPhotoResults } from '../common/suggested-photos';
+import { photoSearchTerms, rankPhotos, MAX_SUGGESTED_PHOTOS, PhotoSelection, SuggestedPhoto, WebPhotoResults } from '../common/suggested-photos';
 
 const headers = { 'User-Agent': 'VoyaPhotoSearch/1.0 (https://demo.dhisoft.in/voya/)' };
 const maxBytes = 20 * 1024 * 1024;
@@ -36,14 +36,16 @@ function candidate(page: Page): Candidate[] {
       file.width / file.height > 2.56 || file.height / file.width > 1.7) return [];
   const title = page.title.replace(/^File:/, '').replace(/\.[^.]+$/, '').replace(/_/g, ' ').slice(0, 140);
   if (/logo|locator map|diagram|flag of|coat of arms|collage/i.test(title)) return [];
-  return [{ id: page.pageid + ':' + file.sha1, title, license, sourceUrl: file.descriptionurl,
+  const description = file.extmetadata?.ImageDescription?.value?.slice(0, 1500)
+    .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 380);
+  return [{ description, id: page.pageid + ':' + file.sha1, title, license, sourceUrl: file.descriptionurl,
     original: file.url, previewUrl: file.thumburl, width: file.width, height: file.height }];
 }
 
 async function commons(params: Record<string, string>) {
   const query = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2',
     prop: 'imageinfo', iiprop: 'url|size|mime|sha1|extmetadata', iiurlwidth: '500',
-    iiextmetadatafilter: 'LicenseShortName|AttributionRequired', ...params });
+    iiextmetadatafilter: 'LicenseShortName|AttributionRequired|ImageDescription', ...params });
   const result = await fetch('https://commons.wikimedia.org/w/api.php?' + query, {
     headers, redirect: 'error', signal: AbortSignal.timeout(9500),
   });
@@ -57,9 +59,15 @@ export async function searchPhotos(text: string, city = '', attempts = 3) {
   const clean = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, ' ').toLowerCase().trim().split(/\s+/).filter(Boolean);
   const terms = clean(text);
   if (!terms.length) throw new BadRequestException('Enter an activity or place to search.');
-  const place = clean(city);
-  const keywords = terms.filter(t => !place.includes(t) && !/^(guided|tour|tours|walk|walking|the|and|with|a|in|visit|experience|day|trip|of|tickets?)$/.test(t));
-  const phrases = [...new Set([[...place, ...keywords].join(' ').trim(), [...place, ...keywords.slice(0, 1)].join(' ').trim(), terms.slice(0, 2).join(' ')].filter(Boolean))];
+  const { place, locations, subject, focus } = photoSearchTerms(text, city);
+  // Try the subject with the local name and its alternate spelling before
+  // broadening. Keep the subject in the fallback instead of searching two city names.
+  const phrases = [...new Set([
+    [...locations, ...focus].join(' '),
+    [...place, ...subject.slice(0, 1)].join(' '),
+    [...locations].slice(-1).concat(focus.slice(0, 1)).join(' '),
+    terms.slice(0, 2).join(' '),
+  ].filter(Boolean))];
   let succeeded = false;
   for (const phrase of phrases.slice(0, attempts)) {
     try {
@@ -67,7 +75,8 @@ export async function searchPhotos(text: string, city = '', attempts = 3) {
         gsrsearch: phrase + ' filetype:bitmap incategory:CC-Zero|PD-self' });
       succeeded = true;
       const unique = new Map(matches.map(photo => [photo.id.split(':')[1], photo]));
-      const photos = Array.from(unique.values()).slice(0, 8).map(({ original, ...photo }) => photo);
+      const eligible = [...unique.values()].map(({ original, ...photo }) => photo);
+      const photos = rankPhotos(eligible, text, city).slice(0, 8);
       if (photos.length) return { photos, matched: phrase };
     } catch { /* Try a simpler query if the provider is busy. */ }
   }

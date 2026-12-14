@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { WEB_RIGHTS, MAX_SUGGESTED_PHOTOS, hasOpenLicense, rankPhotos, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
+import { WEB_RIGHTS, MAX_SUGGESTED_PHOTOS, hasOpenLicense, photoMatches, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
 import { photoLookup } from './photo-search-request';
 import './suggested-photos.css';
 
@@ -130,11 +130,11 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
 
   const webIds = new Set(web?.photos.map(fingerprint));
   const chosenByFile = new Map(chosen.map(p => [fingerprint(p), p]));
-  const ranked = rankPhotos(matches, searched, city, title);
+  const ranked = photoMatches(matches, searched, city, title);
   const photos = [...chosen.filter(p => !matches.some(item => fingerprint(item) === fingerprint(p))),
-    ...ranked.map(p => chosenByFile.get(fingerprint(p)) || p)];
-  const recommended = rankPhotos([...(web?.photos || []), ...matches.filter(p => !webIds.has(fingerprint(p)))], searched, city, title)
-    .find(p => hasOpenLicense(p) && p.width >= p.height && p.width <= p.height * 2 && !manual?.sources.includes(p.web?.imageUrl || p.sourceUrl));
+    ...ranked.map(({ photo: p }) => chosenByFile.get(fingerprint(p)) || p)];
+  const recommended = ranked.find(({ photo, cover }) =>
+    cover && !manual?.sources.includes(photo.web?.imageUrl || photo.sourceUrl))?.photo;
   const references = web?.references || [];
   const searching = loading || webBusy;
   if (!open) return <div className="suggested-photos">
