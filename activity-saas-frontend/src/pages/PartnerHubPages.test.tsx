@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
+import { period } from './reportModel';
 import { PartnerBulkUploadPage, PartnerDashboard, PartnerPromotionsPage, PartnerReportsPage, PartnerSettingsPage } from './PartnerHubPages';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -258,11 +259,11 @@ describe('Partner Hub reports and persistence parity', () => {
       throw new Error(`Unexpected request: ${path}`);
     });
     render(<PartnerReportsPage />);
-    expect(await screen.findByRole('button',{name:/Guest manifest.*Generate report/})).toBeEnabled();
-    expect(screen.queryByRole('button',{name:/Payout statement.*Generate report/})).not.toBeInTheDocument();
+    expect(await screen.findByRole('button',{name:/Download Guest list/})).toBeEnabled();
+    expect(screen.queryByRole('button',{name:/Download Payouts/})).not.toBeInTheDocument();
     expect(screen.queryByText('Private finance report')).not.toBeInTheDocument();
     expect(screen.queryByRole('button',{name:'Schedule report'})).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Reply to Maya')).toBeDisabled();
+    expect(screen.queryByLabelText('Reply to Maya')).not.toBeInTheDocument();
     expect(request).not.toHaveBeenCalledWith('/vendor/report-schedules');
   });
   it('allows finance reports without requesting catalogue reviews or owner-only schedules',async()=>{
@@ -272,8 +273,8 @@ describe('Partner Hub reports and persistence parity', () => {
       throw new Error(`Unexpected request: ${path}`);
     });
     render(<PartnerReportsPage />);
-    expect(await screen.findByRole('button',{name:/Payout statement.*Generate report/})).toBeEnabled();
-    expect(screen.queryByRole('button',{name:/Product report.*Generate report/})).not.toBeInTheDocument();
+    expect(await screen.findByRole('button',{name:/Download Payouts/})).toBeEnabled();
+    expect(screen.queryByRole('button',{name:/Download Product report/})).not.toBeInTheDocument();
     expect(screen.queryByRole('heading',{name:'Reviews to reply to'})).not.toBeInTheDocument();
     expect(request).not.toHaveBeenCalledWith('/vendor/reviews');
     expect(request).not.toHaveBeenCalledWith('/vendor/report-schedules');
@@ -282,7 +283,7 @@ describe('Partner Hub reports and persistence parity', () => {
     vi.spyOn(api,'request').mockRejectedValue(new Error('Permissions unavailable'));
     render(<PartnerReportsPage />);
     expect(await screen.findByText('Permissions unavailable')).toBeInTheDocument();
-    expect(screen.queryByRole('button',{name:/Generate report/})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button',{name:/Download /})).not.toBeInTheDocument();
     expect(screen.queryByRole('button',{name:'Schedule report'})).not.toBeInTheDocument();
   });
   it('keeps Admin support report generation read-only and explains existing download access', async () => {
@@ -293,63 +294,69 @@ describe('Partner Hub reports and persistence parity', () => {
     });
     render(<PartnerReportsPage readOnly />);
     expect(await screen.findByText(/Admin support sessions are read-only/)).toHaveAttribute('role', 'status');
-    expect(await screen.findByRole('button', { name: /Payout statement.*Generate report/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Commission invoices.*Generate report/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Schedule report' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: /Payout statement.*Generate report/ }));
+    expect(await screen.findByRole('button', { name: /Download Payouts/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Download Commission invoices/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Schedule / })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Download Payouts/ }));
     expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
   });
 
-  it('queues a report first and downloads only after it is ready', async () => {
-    const report = { id: 'report-1', name: 'Products report', type: 'PRODUCTS', format: 'CSV', createdAt: '2026-11-04T10:00:00.000Z', status: 'READY', downloadUrl: '/api/vendor/reports/report-1/download' };
-    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
-      if (path === '/vendor/reports' && options?.method === 'POST') return report as never;
-      if (path === '/vendor/reports') return [report] as never;
-      if (path === '/vendor/report-capabilities') return { allowedTypes: ['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS'], canSchedule: true, canReply: true } as never;
-      if (path === '/vendor/report-schedules') return { items: [], deliveryAvailable: false } as never;
-      if (path === '/vendor/reviews') return [] as never;
-      throw new Error(`Unexpected request: ${path}`);
+  it('downloads only the requested file automatically when ready and keeps its history available', async () => {
+    const report = { id:'report-1', name:'Bookings', type:'BOOKINGS', format:'CSV', createdAt:'2026-11-04T10:00:00.000Z', status:'READY', downloadUrl:'/api/vendor/reports/report-1/download' };
+    let submitted = false;
+    const request = vi.spyOn(api,'request').mockImplementation(async (path,options) => {
+      if (path === '/vendor/report-capabilities') return { allowedTypes:['BOOKINGS'], canSchedule:false } as never;
+      if (path === '/vendor/reports' && options?.method === 'POST') { submitted = true; return { ...report, status:'PENDING' } as never; }
+      if (path === '/vendor/reports') return (submitted ? [report] : []) as never;
+      throw new Error('Unexpected request');
     });
-    const download = vi.spyOn(api, 'blob').mockResolvedValue(new Blob(['csv data'], { type: 'text/csv' }));
-    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:report'), revokeObjectURL: vi.fn() });
-    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-
-    render(<PartnerReportsPage />);
-    expect(await screen.findByLabelText('Date range')).toHaveValue('THIS_MONTH');
-    expect(screen.queryByLabelText('Report date from')).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: /Product report/ }));
-
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/reports', expect.objectContaining({ method: 'POST' })));
-    expect(request).toHaveBeenCalledWith('/vendor/reports', expect.objectContaining({ method: 'POST', body: expect.stringMatching(/"from":"\d{4}-\d{2}-01".*"to":"\d{4}-\d{2}-\d{2}"/) }));
+    const download = vi.spyOn(api,'blob').mockResolvedValue(new Blob(['csv data'], { type:'text/csv' }));
+    vi.stubGlobal('URL', { createObjectURL:vi.fn(() => 'blob:report'), revokeObjectURL:vi.fn() });
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(() => undefined);
+    expect(await renderReports()).toHaveValue('THIS_MONTH');
+    fireEvent.change(screen.getByLabelText('Report format'), { target:{ value:'CSV' } });
+    fireEvent.click(await screen.findByRole('button',{ name:'Download Bookings' }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/reports', expect.objectContaining({ method:'POST', body:expect.stringContaining('"format":"CSV"') })));
     expect(download).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('button', { name: 'Download' }));
-    await waitFor(() => expect(download).toHaveBeenCalledWith('/vendor/reports/report-1/download'));
-    expect(anchorClick).toHaveBeenCalled();
+    await waitFor(() => expect(download).toHaveBeenCalledWith('/vendor/reports/report-1/download'), { timeout:4000 });
+    expect(anchorClick).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText(/Download history/));
+    fireEvent.click(screen.getByRole('button',{ name:'Download' }));
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(2));
   });
-
-  it('offers prototype report types and loads persisted review rows for replies', async () => {
-    const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
-      if (path === '/vendor/reports') return [] as never;
-      if (path === '/vendor/report-capabilities') return { allowedTypes: ['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS'], canSchedule: true, canReply: true } as never;
-      if (path === '/vendor/report-schedules') return { items: [], deliveryAvailable: false } as never;
-      if (path === '/vendor/reviews') return [{ id: 'review-1', reviewerName: 'Maya', rating: 5, comment: 'Wonderful guide', reviewedAt: '2026-11-03T10:00:00Z', productName: 'Sunrise Trek', source: 'MARKETPLACE', vendorReply: null }] as never;
-      if (path === '/vendor/reviews/review-1/reply') return {} as never;
-      throw new Error(`Unexpected request: ${path}`);
-    });
-
+  async function renderReports() {
     render(<PartnerReportsPage />);
-    const reportSelect = await screen.findByLabelText('Report');
-    expect(within(reportSelect).getByRole('option', { name: 'Commission invoices' })).toBeInTheDocument();
-    expect(within(reportSelect).getByRole('option', { name: 'TDS & TCS certificates' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Reviews.*Generate report/ })).toBeEnabled();
-    expect(await screen.findByText(/New schedules will be saved paused/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Schedule report' })).toBeEnabled();
-    expect(await screen.findByText('Wonderful guide')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Reply' })).toBeDisabled();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reply to Maya' }), { target: { value: 'Thank you for joining us!' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Reply' }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/reviews/review-1/reply', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ vendorReply: 'Thank you for joining us!' }) })));
-    expect(screen.getByText(/Conversion is bookings divided by views/)).toBeInTheDocument();
+    return screen.findByLabelText('Date range');
+  }
+  it('offers eight main reports and secondary exports, with review replies managed separately', async () => {
+    const request = vi.spyOn(api,'request').mockImplementation(async path => {
+      if (path === '/vendor/report-capabilities') return { allowedTypes:['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS','PROMOTIONS'], canSchedule:true } as never;
+      if (path === '/vendor/report-schedules') return { items:[], deliveryAvailable:false, staff:[] } as never;
+      return [] as never;
+    });
+    await renderReports();
+    const cards = within(screen.getByRole('region',{ name:'Reports' }));
+    expect(cards.getAllByRole('button',{ name:/^Download / })).toHaveLength(8);
+    expect(cards.getAllByRole('button',{ name:/^Schedule / })).toHaveLength(8);
+    expect(cards.getByRole('button',{ name:'Download Promotions' })).toBeEnabled();
+    expect(request).not.toHaveBeenCalledWith('/vendor/reviews');
+    fireEvent.click(screen.getByText('More reports'));
+    expect(screen.getByRole('button',{ name:'Download Reviews' })).toBeEnabled();
+    fireEvent.click(cards.getByRole('button',{ name:/Schedule Guest list/ }));
+    expect(screen.getByLabelText('Activity dates')).toHaveValue('NEXT_DAY');
+    expect(screen.getByLabelText('Frequency')).toHaveValue('DAILY');
+    expect(screen.getByRole('button',{ name:'Save paused' })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Delivery'),{ target:{ value:'WHATSAPP' } });
+    expect(screen.getByLabelText('Check-in team member')).toBeRequired();
+    expect(screen.getByLabelText('File format')).toHaveValue('PDF');
+    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(cards.getByRole('button',{ name:'Schedule Payouts' }));
+    fireEvent.change(screen.getByLabelText('Weekday'),{ target:{ value:'Tue' } });
+    expect(screen.getByLabelText('Weekday')).toHaveValue('Tue');
+  });
+  it('uses complete last-month ranges including rollover and leap years', () => {
+    expect(period('LAST_MONTH',new Date('2026-12-31T20:00Z'))).toEqual({ from:'2026-12-01',to:'2026-12-31' });
+    expect(period('LAST_MONTH',new Date('2028-03-03T01:00Z'))).toEqual({ from:'2028-02-01',to:'2028-02-29' });
   });
 });
 

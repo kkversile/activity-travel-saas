@@ -2047,6 +2047,13 @@ model VendorTeamInvitation {
 }
 
 model ReportSchedule {
+  channel    String        @default("EMAIL")
+  format     String        @default("CSV")
+  weekday    String        @default("Mon")
+  coverage   String        @default("PREVIOUS")
+  slot       String?
+  includeCancelled Boolean @default(false)
+  staffId    String?
   id         String        @id @default(uuid())
   tenantId   String
   tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2067,6 +2074,9 @@ model ReportSchedule {
 }
 
 model VendorReportExport {
+  slot       String?
+  includeCancelled Boolean @default(false)
+  rowCount   Int?
   id          String        @id @default(uuid())
   tenantId    String
   tenant      Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)

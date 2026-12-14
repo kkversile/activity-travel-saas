@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { Response } from 'express';
@@ -59,6 +59,18 @@ export class VendorToolsController {
   @Patch('promotions/:id') @Permissions('product.edit') updatePromotion(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.updatePromotion(user, id, body, outletId); }
   @Get('report-capabilities') @Permissions('vendor.outlet.view') reportCapabilities(@CurrentUser() user: AuthUser) { return this.service.reportCapabilities(user); }
   @Get('reports') @Permissions('vendor.outlet.view') listReports(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) { return this.service.listReports(user, outletId); }
+  @Get('report-slots') @Permissions('manifest.view')
+  reportSlots(@CurrentUser() user: AuthUser, @Query('outletId') outlet?: string) {
+    return this.service.reportSlots(user, outlet);
+  }
+  @Post('report-schedules/:id/preview') @Permissions('vendor.team.manage')
+  previewSchedule(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('outletId') outlet?: string) {
+    return this.service.previewSchedule(user, id, outlet);
+  }
+  @Delete('report-schedules/:id') @Permissions('vendor.team.manage')
+  removeSchedule(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('outletId') outlet?: string) {
+    return this.service.removeSchedule(user, id, outlet);
+  }
   @Get('report-schedules') @Permissions('vendor.outlet.view') listReportSchedules(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) { return this.service.listReportSchedules(user, outletId); }
   @Post('report-schedules') @Permissions('vendor.team.manage') createReportSchedule(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.createReportSchedule(user, { ...body, outletId: outletId || body.outletId }); }
   @Patch('report-schedules/:id') @Permissions('vendor.team.manage') updateReportSchedule(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.updateReportSchedule(user, id, body, outletId); }
