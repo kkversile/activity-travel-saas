@@ -534,8 +534,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       if (row.type === 'PRICING_RULE') setQueueNotice(decision === 'approve' ? 'Pricing rule approved.' : 'Pricing rule rejected.');
       if (row.type === 'SELECTION_RULE') setQueueNotice(decision === 'approve' ? 'Selection weights approved.' : 'Selection weights rejected.');
       if (row.type === 'PRODUCT_MATCH') {
-        setQueueNotice(decision === 'reject' ? 'Marked as different products.' : row.matchReview?.existingMasterName
-          ? `Linked to ${row.matchReview.existingMasterName}.` : 'Master product created.');
+        const masterName = row.matchReview?.existingMasterName;
+        if (decision === 'reject') setQueueNotice(masterName ? `Marked as different from ${masterName}.` : 'Marked as different products.');
+        else setQueueNotice(masterName ? `Linked to ${masterName}.` : 'Master product created.');
       }
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();

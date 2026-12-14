@@ -74,6 +74,27 @@ function matchVersion(source: MatchProductState, candidate: MatchProductState) {
   return createHash('sha256').update(JSON.stringify(state)).digest('hex');
 }
 
+function suggestedMasterLink(source: Pick<MatchProductState, 'id' | 'experienceMasterId'>, candidate: typeof source) {
+  if (!source.experienceMasterId && candidate.experienceMasterId) {
+    return { productId: source.id, experienceMasterId: candidate.experienceMasterId };
+  }
+  if (!candidate.experienceMasterId && source.experienceMasterId) {
+    return { productId: candidate.id, experienceMasterId: source.experienceMasterId };
+  }
+  return null;
+}
+
+function masterMatchKey(link: { productId: string; experienceMasterId: string }) {
+  return link.productId + ':' + link.experienceMasterId;
+}
+
+async function rejectedMasterLinks(db: Pick<Prisma.TransactionClient, 'productMasterMatchRejection'>, masterIds: string[]) {
+  const rows = masterIds.length ? await db.productMasterMatchRejection.findMany({
+    where: { experienceMasterId: { in: masterIds } }, select: { productId: true, experienceMasterId: true },
+  }) : [];
+  return new Set(rows.map(masterMatchKey));
+}
+
 const defaultSelectionConfiguration = {
   objective: 'MARGIN', priceWeight: 40, ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 10,
   factorBasis: 'OPERATIONAL_QUALITY',
@@ -753,11 +774,15 @@ export class ExperienceMatchingService {
         group.push(item);
         groups.set(key, group);
       }
+      const masterIds = [...new Set(products.map(product => product.experienceMasterId).filter((id): id is string => id != null))];
+      const rejected = await rejectedMasterLinks(tx, masterIds);
       const pending: Prisma.ProductMatchSuggestionCreateManyInput[] = [];
       for (const group of groups.values()) {
         for (const [index, source] of group.entries()) {
           for (const candidate of group.slice(index + 1)) {
             if (source.tenantId === candidate.tenantId || (source.experienceMasterId && candidate.experienceMasterId)) continue;
+            const link = suggestedMasterLink(source, candidate);
+            if (link && rejected.has(masterMatchKey(link))) continue;
             const confidence = productMatchConfidence(source.currentRevision!, candidate.currentRevision!);
             if (confidence >= minimumMatchConfidence) pending.push({
               sourceProductId: source.id, candidateProductId: candidate.id, confidence,
@@ -891,12 +916,15 @@ export class ExperienceMatchingService {
     const masterIds = [...new Set(rows.flatMap(row => [
       row.sourceProduct.experienceMasterId, row.candidateProduct.experienceMasterId,
     ].filter((id): id is string => id != null)))];
-    const existingOffers = masterIds.length ? await this.prisma.product.findMany({
-      where: { experienceMasterId: { in: masterIds }, deletedAt: null },
-      select: { experienceMasterId: true, tenantId: true },
-    }) : [];
+    const [existingOffers, rejected] = await Promise.all([
+      masterIds.length ? this.prisma.product.findMany({
+        where: { experienceMasterId: { in: masterIds }, deletedAt: null },
+        select: { experienceMasterId: true, tenantId: true },
+      }) : [],
+      rejectedMasterLinks(this.prisma, masterIds),
+    ]);
     const masterVendors = new Set(existingOffers.map(offer => offer.experienceMasterId + ':' + offer.tenantId));
-    return rows.flatMap(row => {
+    const visible = rows.flatMap(row => {
       const { sourceProduct, candidateProduct } = row;
       if (sourceProduct.tenantId === candidateProduct.tenantId || !sourceProduct.currentRevision || !candidateProduct.currentRevision) return [];
       const confidence = productMatchConfidence(sourceProduct.currentRevision, candidateProduct.currentRevision);
@@ -904,10 +932,22 @@ export class ExperienceMatchingService {
       const master = sourceProduct.experienceMaster ?? candidateProduct.experienceMaster;
       const [source, candidate] = sourceProduct.experienceMaster ? [candidateProduct, sourceProduct] : [sourceProduct, candidateProduct];
       if (candidate.experienceMasterId && masterVendors.has(candidate.experienceMasterId + ':' + source.tenantId)) return [];
+      const link = suggestedMasterLink(source, candidate);
+      if (link && rejected.has(masterMatchKey(link))) return [];
       return [{ id: row.id, confidence, fingerprint: row.fingerprint, createdAt: row.createdAt,
         matchVersion: matchVersion(sourceProduct, candidateProduct),
         source: this.productSummary(source), candidate: this.productSummary(candidate), existingMasterName: master?.canonicalName ?? null }];
-    }).sort((left, right) => right.confidence - left.confidence);
+    }).sort((left, right) => right.confidence - left.confidence ||
+      left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
+    const shownMasterLinks = new Set<string>();
+    return visible.filter(row => {
+      const target = row.candidate.experienceMasterId;
+      if (!target) return true;
+      const key = masterMatchKey({ productId: row.source.id, experienceMasterId: target });
+      if (shownMasterLinks.has(key)) return false;
+      shownMasterLinks.add(key);
+      return true;
+    });
   }
 
   async masters() {
@@ -1038,6 +1078,7 @@ export class ExperienceMatchingService {
 
   async createMaster(actor: AuthUser, dto: CreateExperienceMasterDto) {
     const source: any = await this.product(dto.productId);
+    if (source.experienceMasterId) throw new ConflictException('Product is already linked to an experience master');
     const master: any = await this.prisma.$transaction(async (tx) => {
       const created = await tx.experienceMaster.create({
         data: {
@@ -1055,10 +1096,11 @@ export class ExperienceMatchingService {
         },
       });
       await ensurePublicIdentifier(tx, PublicEntity.MASTER_PRODUCT, created.id, await allocatePublicCode(tx, PublicEntity.MASTER_PRODUCT, "MP-", 4));
-      await tx.product.update({
-        where: { id: source.id },
+      const linked = await tx.product.updateMany({
+        where: { id: source.id, experienceMasterId: null, currentRevisionId: source.currentRevisionId },
         data: { experienceMasterId: created.id },
       });
+      if (!linked.count) throw new ConflictException('The vendor product changed before the master could be created.');
       await tx.experienceOfferPlacement.create({
         data: {
           experienceMasterId: created.id,
@@ -1124,10 +1166,11 @@ export class ExperienceMatchingService {
       );
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRawUnsafe('SELECT "id" FROM "public"."ExperienceMaster" WHERE "id" = $1 FOR UPDATE', masterId);
-      await tx.product.update({
-        where: { id: source.id },
+      const assigned = await tx.product.updateMany({
+        where: { id: source.id, OR: [{ experienceMasterId: null }, { experienceMasterId: masterId }] },
         data: { experienceMasterId: masterId },
       });
+      if (!assigned.count) throw new ConflictException('Product is already linked to another experience master');
       await tx.experienceOfferPlacement.upsert({
         where: {
           experienceMasterId_productId: {
@@ -1248,6 +1291,20 @@ export class ExperienceMatchingService {
   }
 
   private async reviewableSuggestion(tx: Prisma.TransactionClient, id: string, expectedMatchVersion?: string) {
+    const product = { select: { id: true, experienceMasterId: true } };
+    const initial = await tx.productMatchSuggestion.findUnique({
+      where: { id }, select: { status: true, sourceProduct: product, candidateProduct: product },
+    });
+    if (initial?.status !== ProductMatchSuggestionStatus.PENDING) {
+      throw new ConflictException('Mapping suggestion is no longer pending');
+    }
+    const masterIds = [...new Set([initial.sourceProduct.experienceMasterId, initial.candidateProduct.experienceMasterId]
+      .filter((masterId): masterId is string => masterId != null))];
+    // Follow the manual linking order so reviewers cannot deadlock with an editor.
+    if (masterIds.length) {
+      await tx.$queryRaw`SELECT "id" FROM "ExperienceMaster" WHERE "id" IN (${Prisma.join(masterIds)}) ORDER BY "id" FOR UPDATE`;
+    }
+    await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" IN (${initial.sourceProduct.id}, ${initial.candidateProduct.id}) ORDER BY "id" FOR NO KEY UPDATE`;
     await tx.$queryRaw`SELECT "id" FROM "ProductMatchSuggestion" WHERE "id" = ${id} FOR UPDATE`;
     const suggestion = await tx.productMatchSuggestion.findUnique({
       where: { id },
@@ -1256,7 +1313,9 @@ export class ExperienceMatchingService {
     if (!suggestion || suggestion.status !== ProductMatchSuggestionStatus.PENDING) {
       throw new ConflictException('Mapping suggestion is no longer pending');
     }
-    if (expectedMatchVersion && expectedMatchVersion !== matchVersion(suggestion.sourceProduct, suggestion.candidateProduct)) {
+    if (initial.sourceProduct.experienceMasterId !== suggestion.sourceProduct.experienceMasterId ||
+        initial.candidateProduct.experienceMasterId !== suggestion.candidateProduct.experienceMasterId ||
+        (expectedMatchVersion && expectedMatchVersion !== matchVersion(suggestion.sourceProduct, suggestion.candidateProduct))) {
       throw new ConflictException('The products or possible master changed. Refresh the suggested match before deciding.');
     }
     return suggestion;
@@ -1265,12 +1324,16 @@ export class ExperienceMatchingService {
   async rejectSuggestion(actor: AuthUser, id: string, reason?: string, expectedMatchVersion?: string) {
     requireApprovalReviewer(actor, 'PRODUCT_MATCH');
     return this.prisma.$transaction(async tx => {
-      if (expectedMatchVersion) await this.reviewableSuggestion(tx, id, expectedMatchVersion);
-      const changed = await tx.productMatchSuggestion.updateMany({ where: { id, status: ProductMatchSuggestionStatus.PENDING },
+      const suggestion = await this.reviewableSuggestion(tx, id, expectedMatchVersion);
+      const link = suggestedMasterLink(suggestion.sourceProduct, suggestion.candidateProduct);
+      if (link) {
+        const saved = await tx.productMasterMatchRejection.createMany({ data: [link], skipDuplicates: true });
+        if (!saved.count) throw new ConflictException('This vendor product was already marked as different from the master.');
+      }
+      const changed = await tx.productMatchSuggestion.update({ where: { id },
         data: { status: ProductMatchSuggestionStatus.REJECTED } });
-      if (!changed.count) throw new ConflictException('Mapping suggestion is no longer pending');
-      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_REJECTED', entityType: 'ProductMatchSuggestion', entityId: id, reason });
-      return tx.productMatchSuggestion.findUniqueOrThrow({ where: { id } });
+      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_REJECTED', entityType: 'ProductMatchSuggestion', entityId: id, reason, afterState: link ?? undefined });
+      return changed;
     });
   }
 
@@ -1292,12 +1355,10 @@ export class ExperienceMatchingService {
       if (existing) {
         const linkedProduct = existing.id === source.id ? candidate : source;
         const existingMasterId = existing.experienceMasterId!;
-        await tx.$queryRaw`SELECT "id" FROM "ExperienceMaster" WHERE "id" = ${existingMasterId} FOR UPDATE`;
-        const current = await tx.product.findFirst({ where: {
-          id: existing.id, experienceMasterId: existingMasterId, currentRevisionId: existing.currentRevisionId,
-          status: { not: ProductStatus.ARCHIVED }, deletedAt: null, isTestData: false,
-        } });
-        if (!current) throw new ConflictException('The possible master changed. Refresh the suggested matches.');
+        const different = await tx.productMasterMatchRejection.findUnique({
+          where: { productId_experienceMasterId: { productId: linkedProduct.id, experienceMasterId: existingMasterId } },
+        });
+        if (different) throw new ConflictException('This vendor product was already marked as different from the master.');
         const duplicate = await tx.product.findFirst({ where: { experienceMasterId: existingMasterId, tenantId: linkedProduct.tenantId, deletedAt: null }, select: { id: true } });
         if (duplicate) throw new ConflictException('This vendor already has an offer for the master product.');
         const linked = await tx.product.updateMany({ where: {

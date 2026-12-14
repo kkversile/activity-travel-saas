@@ -167,6 +167,41 @@ describe('ExperienceMatchingService selection-rule governance', () => {
   });
 });
 
+describe('ExperienceMatchingService pending master suggestions', () => {
+  it('shows the strongest offer for each product and master and retains other possible masters', async () => {
+    const product = (id: string, name: string, master: string | null) => ({
+      id, productCode: id, currentRevisionId: id + '-revision', tenantId: id + '-vendor',
+      tenant: { id: id + '-vendor', name: id }, experienceMasterId: master,
+      experienceMaster: master ? { canonicalName: master } : null,
+      currentRevision: { productName: name, type: 'ACTIVITY', cityName: 'Panjim', stateName: 'Goa',
+        countryName: 'India', category: 'WATER_SPORTS', durationValue: '1', durationUnit: 'HOURS', lat: 15.45, lon: 73.81 },
+    });
+    const pending = (id: string, sourceProduct: ReturnType<typeof product>, candidateProduct: ReturnType<typeof product>) => ({
+      id, createdAt: new Date('2026-12-14T01:00:00Z'), sourceProduct, candidateProduct,
+    });
+    const incoming = product('incoming', 'Dona Paula sunset kayak trip', null);
+    const weak = product('weaker', 'Dona Paula guided sunset kayak trip', 'original-master');
+    const strong = product('stronger', 'Sunset kayak trip at Dona Paula', 'original-master');
+    const other = product('other', 'Dona Paula sunset kayak trip', 'other-master');
+    const db = {
+      productMatchSuggestion: { findMany: jest.fn().mockResolvedValue([
+        pending('weak', incoming, weak), pending('strong', strong, incoming), pending('other', incoming, other),
+      ]) },
+      product: { findMany: jest.fn().mockResolvedValue([]) },
+      productMasterMatchRejection: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = new ExperienceMatchingService(db as any, {} as any);
+    await expect(service.pendingSuggestions()).resolves.toEqual([
+      expect.objectContaining({ id: 'other', existingMasterName: 'other-master', confidence: 100 }),
+      expect.objectContaining({ id: 'strong', existingMasterName: 'original-master', confidence: 100 }),
+    ]);
+    db.productMasterMatchRejection.findMany.mockResolvedValue([{ productId: incoming.id, experienceMasterId: 'original-master' }]);
+    await expect(service.pendingSuggestions()).resolves.toEqual([
+      expect.objectContaining({ id: 'other', existingMasterName: 'other-master' }),
+    ]);
+  });
+});
+
 describe('ExperienceMatchingService offer unlink integrity', () => {
   function makeUnlink(linkedMasterId: string | null, count: number) {
     const tx: any = {
