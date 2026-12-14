@@ -644,7 +644,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                       </td>
                       <td className="vb-num">
                         <span className="vb-mobile">You receive </span>
-                        {amountHidden ? '—' : payout(row)}
+                        {row.status === 'WEATHER_RESCHEDULING' ? 'On hold' :
+                          row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' ? money(0,row.currency) :
+                          amountHidden ? '—' : payout(row)}
                       </td>
                       <td>
                         <BookingStatus row={row} />
