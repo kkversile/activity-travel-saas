@@ -101,6 +101,26 @@ describe('CancellationService authorization and invariants', () => {
     expect((service as any).requirePendingHold([{ id: 'h1' }])).toEqual({ id: 'h1' });
   });
 
+  it.each([['1000', 'REFUND_PENDING'], ['0', 'CANCELLED_NO_REFUND']])('previews the website cancellation refund for a booking worth %s', async (amount, financialState) => {
+    const saved = { ...booking(), status: BookingStatus.CONFIRMED, channel: 'VENDOR_WEBSITE', amount: new Prisma.Decimal(amount),
+      inventoryAllocations: [{ status: 'CONFIRMED' }], version: 5 };
+    const prisma = { booking: { findUnique: jest.fn().mockResolvedValue(saved) } };
+    const service = new CancellationService(prisma as never, {} as never, {} as never, {} as never);
+    await expect(service.adminPreview(saved.id)).resolves.toMatchObject({
+      eligible: true, websitePayment: true, financialState, bookingVersion: 5,
+      bookingAmount: amount, refundEntitlement: amount, cancellationCharge: '0', currency: 'INR',
+    });
+  });
+
+  it('flags a missing allocation on a confirmed dated booking during the Admin preview', async () => {
+    const saved = { ...booking(), status: BookingStatus.CONFIRMED, channel: 'VENDOR_WEBSITE', inventoryAllocations: [] };
+    const prisma = { booking: { findUnique: jest.fn().mockResolvedValue(saved) } };
+    const service = new CancellationService(prisma as never, {} as never, {} as never, {} as never);
+    await expect(service.adminPreview(saved.id)).resolves.toMatchObject({
+      eligible: false, reasonCodes: ['CANCELLATION_ALLOCATION_MISSING'],
+    });
+  });
+
   it.each(['', '-100', '1e3', 'Infinity', '1.234'])('rejects invalid financial input %s', (value) => {
     const service = new CancellationService({} as any, {} as any, {} as any, {} as any);
     expect(() => (service as any).financialMoney(value, 'charge')).toThrow();

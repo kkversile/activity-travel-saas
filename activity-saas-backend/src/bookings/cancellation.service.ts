@@ -150,6 +150,9 @@ export class CancellationService {
         const offer = await tx.bookingWeatherReschedule.findFirstOrThrow({ where: { bookingId, status: 'PENDING' } });
         return { weatherResult: { id: bookingId, bookingCode: booking.bookingCode, status: booking.status, weatherReschedule: offer } };
       }
+      if (initiator === CancellationInitiator.ADMIN && dto.expectedBookingVersion != null && dto.expectedBookingVersion !== booking.version) {
+        throw new ConflictException({ code: 'BOOKING_CHANGED', message: 'The booking changed. Review the cancellation again.' });
+      }
       if (!weatherOffer && ![BookingStatus.CONFIRMED, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW].includes(booking.status as any)) throw new ConflictException('BOOKING_NOT_CANCELLABLE');
       const policy = this.thresholdPolicy(booking.operationalSnapshot);
       const weather = weatherCancellation && booking.status === BookingStatus.CONFIRMED ? policy?.weather : undefined;
@@ -170,11 +173,12 @@ export class CancellationService {
       if (guestCalculation && (!guestCalculation.eligible || guestCalculation.cancellationFingerprint !== guestFingerprint)) {
         throw new ConflictException(guestCalculation.reasonCodes[0] || 'Cancellation terms changed. Review them again.');
       }
+      const unassignedOpenTicket = booking.openValidFrom && !booking.sessionId;
       const allocations = booking.status === BookingStatus.CONFIRMED ? await tx.inventoryAllocation.findMany({ where: { bookingId, status: 'CONFIRMED' } }) : [];
       if (allocations.length > 1) throw new ConflictException('CANCELLATION_ALLOCATION_AMBIGUOUS');
-      if (booking.status === BookingStatus.CONFIRMED && !booking.openValidFrom && !allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
+      if (booking.status === BookingStatus.CONFIRMED && !unassignedOpenTicket && !allocations.length) throw new ConflictException('CANCELLATION_ALLOCATION_MISSING');
       if (allocations.length) await this.inventory.releaseAllocationInTransaction(tx, allocations[0].id, `${initiator.toLowerCase()} cancellation`, user);
-      else if (!weatherOffer) { const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } }); const hold = this.requirePendingHold(holds); await this.inventory.releaseHoldInTransaction(tx, hold.id, `${initiator.toLowerCase()} cancellation`, user); }
+      else if (!weatherOffer && !unassignedOpenTicket) { const holds = await tx.inventoryHold.findMany({ where: { bookingId, status: 'ACTIVE' } }); const hold = this.requirePendingHold(holds); await this.inventory.releaseHoldInTransaction(tx, hold.id, `${initiator.toLowerCase()} cancellation`, user); }
       const provenance = this.operationalProvenance(booking, now);
       const refundPct = dto.noShow ? policy!.finalRefundPct : weatherOffer || weather === 'FULL_REFUND' || (directWebsite && !guest) ? 100 : null;
       const bookingAmount = this.money(booking.amount);
@@ -466,7 +470,37 @@ export class CancellationService {
 
   private operationalProvenance(booking: any, now: Date) { const snapshot = booking.operationalSnapshot as any; const session = snapshot?.sessionSnapshot as any; const serviceTimezone = snapshot?.serviceTimezone ?? session?.timezone ?? booking.serviceTimezone ?? 'UTC'; const serviceDateLocal = dateOnly(session?.serviceDate ?? booking.serviceDate, serviceTimezone); const cancellationDateLocal = localDate(now, serviceTimezone); return { serviceTimezone, serviceDateLocal, cancellationDateLocal, daysBeforeService: dateDifference(serviceDateLocal, cancellationDateLocal) }; }
   private pendingCalculation(booking: any, now: Date) { const provenance = this.operationalProvenance(booking, now); const base = { eligible: true, reasonCodes: [], ...provenance, policyFingerprint: null, matchedPolicyRule: null, bookingAmount: this.money(booking.amount), currency: booking.currency, cancellationCharge: this.money(0), refundEntitlement: this.money(0), financialState: CancellationFinancialState.CANCELLED_PENDING_FINANCIAL }; return { ...base, cancellationFingerprint: this.hash({ bookingId: booking.id, status: booking.status, version: booking.version, pendingWithdrawal: true, serviceTimezone: provenance.serviceTimezone }) }; }
+  private adminCancellationInventoryBlocker(booking: {
+    status: BookingStatus; openValidFrom: Date | null; sessionId: string | null;
+    inventoryAllocations: { status: string }[]; inventoryHolds: { status: string }[];
+  }) {
+    const unassignedOpenTicket = booking.openValidFrom && !booking.sessionId;
+    if (booking.status === BookingStatus.CONFIRMED) {
+      const count = booking.inventoryAllocations.filter(allocation => allocation.status === 'CONFIRMED').length;
+      if (count > 1) return 'CANCELLATION_ALLOCATION_AMBIGUOUS';
+      if (!count && !unassignedOpenTicket) return 'CANCELLATION_ALLOCATION_MISSING';
+    } else if (!unassignedOpenTicket) {
+      const count = booking.inventoryHolds.filter(hold => hold.status === 'ACTIVE').length;
+      if (count > 1) return 'CANCELLATION_HOLD_AMBIGUOUS';
+      if (!count) return 'CANCELLATION_HOLD_MISSING';
+    }
+    return null;
+  }
+
   private previewProjection(booking: any, initiator: CancellationInitiator) { if (booking.recordType !== BookingRecordType.CANONICAL) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: ['LEGACY_CANCELLATION_COMPATIBILITY_ONLY'] }; if (booking.cancellation) return this.roleProjection(booking, booking.cancellation, initiator); if (![BookingStatus.CONFIRMED, BookingStatus.PENDING_VENDOR_CONFIRMATION, BookingStatus.PENDING_MANUAL_REVIEW].includes(booking.status as any)) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: ['BOOKING_NOT_CANCELLABLE'], status: booking.status }; if (initiator !== CancellationInitiator.AGENT) {
+      if (initiator === CancellationInitiator.ADMIN) {
+        const blocker = this.adminCancellationInventoryBlocker(booking);
+        if (blocker) return { eligible: false, bookingCode: booking.bookingCode, reasonCodes: [blocker], status: booking.status };
+        const websitePayment = booking.channel === 'VENDOR_WEBSITE';
+        const amount = this.money(booking.amount);
+        const financialState = !websitePayment ? CancellationFinancialState.CANCELLED_PENDING_FINANCIAL
+          : amount.gt(0) ? CancellationFinancialState.REFUND_PENDING : CancellationFinancialState.CANCELLED_NO_REFUND;
+        return {
+          eligible: true, bookingCode: booking.bookingCode, status: booking.status, initiator, financialState,
+          bookingAmount: amount.toString(), currency: booking.currency, bookingVersion: booking.version,
+          ...(websitePayment && { websitePayment, cancellationCharge: '0', refundEntitlement: amount.toString() }),
+        };
+      }
       const policy = initiator === CancellationInitiator.VENDOR && booking.status === BookingStatus.CONFIRMED ? this.thresholdPolicy(booking.operationalSnapshot) : undefined;
       const serviceStart = policy ? this.refundServiceStart(booking.operationalSnapshot) : null;
       return {
