@@ -18,6 +18,7 @@ function DestinationSelect({ label, value, values, disabled, onChange, error }: 
 
 export function useDestinationCatalogue(revision = 0) {
   const [guideLanguages, setGuideLanguages] = useState([...STANDARD_GUIDE_LANGUAGES, ...ADDITIONAL_GUIDE_LANGUAGES]);
+  const [retiredGuideLanguages, setRetiredGuideLanguages] = useState<string[]>([]);
   const [destinations, setDestinations] = useState<ProductDestination[]>(DEFAULT_PRODUCT_DESTINATIONS);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -25,12 +26,13 @@ export function useDestinationCatalogue(revision = 0) {
     let current = true;
     setLoading(true);
     setError('');
-    void api.request<{ destinations: ProductDestination[]; guideLanguages?: string[] }>('/product-entry/reference')
+    void api.request<{ destinations: ProductDestination[]; guideLanguages?: string[]; retiredGuideLanguages?: string[] }>('/product-entry/reference')
       .then(result => {
         if (!Array.isArray(result?.destinations)) throw new Error('Missing destination reference');
         if (current) {
           setDestinations(result.destinations);
           if (Array.isArray(result.guideLanguages)) setGuideLanguages(result.guideLanguages);
+          setRetiredGuideLanguages(result.retiredGuideLanguages ?? []);
         }
       })
       .catch(() => {
@@ -39,7 +41,7 @@ export function useDestinationCatalogue(revision = 0) {
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [revision]);
-  return { destinations, guideLanguages, error, loading };
+  return { destinations, guideLanguages, retiredGuideLanguages, error, loading };
 }
 
 export default function DestinationPicker({ form, locked, onChange, fieldErrors, catalogue, fallback }: {

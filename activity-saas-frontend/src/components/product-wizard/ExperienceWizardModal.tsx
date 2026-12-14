@@ -10,6 +10,9 @@ import { api, type Product, type ProductReadiness, type ProductRevision } from '
 import { ConfirmDialog, ErrorBox, Loading } from '../Ui';
 import ActivityPricesAvailability from './ActivityPricesAvailability';
 import BasicInfoStep from './BasicInfoStep';
+import { useDestinationCatalogue } from './DestinationPicker';
+import { guideLanguageTokens } from '../../../../activity-saas-backend/src/common/guide-languages';
+import { locationToken } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import { productEntryErrors } from './productEntryErrors';
 import ExperienceStep from './ExperienceStep';
 import PhotosStep from './PhotosStep';
@@ -93,6 +96,10 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     ...(!product
       ? { travellerDetails: defaultVendorGuestQuestions } : {}),
   }));
+  const catalogue = useDestinationCatalogue();
+  const savedGuideLanguages = new Set(guideLanguageTokens(snapshot.revision ?? undefined));
+  const guideLanguages = splitList(form.guideLanguages).filter(name =>
+    savedGuideLanguages.has(locationToken(name)) || !catalogue.retiredGuideLanguages.includes(locationToken(name)));
   const [fulfilment, setFulfilment] = useState<FulfilmentForm>({ ...emptyFulfilmentForm });
   const [contentSettings, setContentSettings] = useState<ActivityContentSettings>({ terms: [], howToRedeem: [], bookingQuestions: [] });
   const splitContentList = splitListingLines;
@@ -270,7 +277,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       overnight: form.overnight ? { ...form.overnight, nights: Number(form.overnight.nights) } : null,
       meetingPinConfirmed: hasPin && form.meetingPinConfirmed, sameEnd: form.sameEnd, guestEligibility: normaliseGuestEligibility(form.guestEligibility),
       hasDifferentialVisitorPricing: form.hasDifferentialVisitorPricing,
-      prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded || undefined, guideLanguages: form.guideLanguages, included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: preserveQuestions ? previousPrototype?.travellerDetails : normalizeVendorGuestQuestions(form.travellerDetails), amendmentPolicy: form.amendmentPolicy },
+      prototype: { durationValue: form.durationValue, durationUnit: form.durationUnit, guideIncluded: form.guideIncluded || undefined, guideLanguages: guideLanguages.join(', '), included: form.included, notIncluded: form.notIncluded, endPoint: form.endPoint, thingsToKnow: form.thingsToKnow, accessibility: form.accessibility, followItinerary: form.followItinerary, subCategories: form.subCategories, voucherCodeSource: form.voucherCodeSource, voucherAcceptedAs: form.voucherAcceptedAs, voucherInstructions: form.voucherInstructions, cancellationPreset: form.cancellationPreset, travellerDetails: preserveQuestions ? previousPrototype?.travellerDetails : normalizeVendorGuestQuestions(form.travellerDetails), amendmentPolicy: form.amendmentPolicy },
     };
     if (adminContext) {
       const priorAdmin = sourcePayload.admin && typeof sourcePayload.admin === 'object' ? sourcePayload.admin as Record<string, unknown> : {};
@@ -285,7 +292,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       lat: hasPin ? Number(form.lat) : null,
       lon: hasPin ? Number(form.lon) : null,
     };
-    return { productName: form.productName.trim(), type: form.type, subType: form.subType.trim(), category: form.category.trim() || undefined, subCategory: form.subCategories.join(', ') || form.subCategory.trim() || undefined, shortDescription: form.shortDescription.trim() || undefined, metaname: form.metaname.trim() || undefined, description: form.description, highlights: splitContentList(form.highlights), channels: form.channels, terms: splitList(form.terms), importantInfo: splitList(form.importantInfo), thingsToCarry: splitList(form.thingsToCarry), safetyMeasures: splitList(form.safetyMeasures), additionalInfo: splitList(form.additionalInfo), howToRedeem: splitList(form.howToRedeem), labels: splitList(form.labels), cityName: form.cityName.trim(), stateName: form.stateName.trim(), countryName: form.countryName.trim(), ...location, meetingModel: form.meetingModel || undefined, meetingPoint: form.meetingPoint.trim() || undefined, durationValue: form.durationValue || undefined, durationUnit: form.durationUnit || undefined, guideIncluded: form.guideIncluded || undefined, guideLanguages: splitList(form.guideLanguages), included: splitContentList(form.included), notIncluded: splitContentList(form.notIncluded), endPoint: (form.sameEnd ? form.meetingPoint : form.endPoint) || undefined, thingsToKnow: form.thingsToKnow || undefined, accessibility: splitList(form.accessibility), followItinerary: form.followItinerary, voucherCodeSource: form.voucherCodeSource || undefined, voucherAcceptedAs: form.voucherAcceptedAs || undefined, voucherInstructions: form.voucherInstructions || undefined, cancellationPreset: form.cancellationPreset || undefined, travellerDetails: preserveQuestions ? undefined : normalizeVendorGuestQuestions(form.travellerDetails), amendmentPolicy: form.amendmentPolicy || undefined, sourcePayload, fulfilmentPolicy: mode ? { ...fulfilment, reviewRequired: fulfilment.reviewRequired, requiredEvidenceKinds: evidence, evidenceMatchMode: mode === 'PNR_ONLY' ? 'ALL' : mode === 'TICKET_QR' ? 'ANY' : fulfilment.evidenceMatchMode, voucherNotes: splitList(fulfilment.voucherNotes) } : undefined };
+    return { productName: form.productName.trim(), type: form.type, subType: form.subType.trim(), category: form.category.trim() || undefined, subCategory: form.subCategories.join(', ') || form.subCategory.trim() || undefined, shortDescription: form.shortDescription.trim() || undefined, metaname: form.metaname.trim() || undefined, description: form.description, highlights: splitContentList(form.highlights), channels: form.channels, terms: splitList(form.terms), importantInfo: splitList(form.importantInfo), thingsToCarry: splitList(form.thingsToCarry), safetyMeasures: splitList(form.safetyMeasures), additionalInfo: splitList(form.additionalInfo), howToRedeem: splitList(form.howToRedeem), labels: splitList(form.labels), cityName: form.cityName.trim(), stateName: form.stateName.trim(), countryName: form.countryName.trim(), ...location, meetingModel: form.meetingModel || undefined, meetingPoint: form.meetingPoint.trim() || undefined, durationValue: form.durationValue || undefined, durationUnit: form.durationUnit || undefined, guideIncluded: form.guideIncluded || undefined, guideLanguages, included: splitContentList(form.included), notIncluded: splitContentList(form.notIncluded), endPoint: (form.sameEnd ? form.meetingPoint : form.endPoint) || undefined, thingsToKnow: form.thingsToKnow || undefined, accessibility: splitList(form.accessibility), followItinerary: form.followItinerary, voucherCodeSource: form.voucherCodeSource || undefined, voucherAcceptedAs: form.voucherAcceptedAs || undefined, voucherInstructions: form.voucherInstructions || undefined, cancellationPreset: form.cancellationPreset || undefined, travellerDetails: preserveQuestions ? undefined : normalizeVendorGuestQuestions(form.travellerDetails), amendmentPolicy: form.amendmentPolicy || undefined, sourcePayload, fulfilmentPolicy: mode ? { ...fulfilment, reviewRequired: fulfilment.reviewRequired, requiredEvidenceKinds: evidence, evidenceMatchMode: mode === 'PNR_ONLY' ? 'ALL' : mode === 'TICKET_QR' ? 'ANY' : fulfilment.evidenceMatchMode, voucherNotes: splitList(fulfilment.voucherNotes) } : undefined };
   }
   async function saveDraft(meetingPoint?: MeetingPointPin): Promise<boolean | string> {
     if (saveInFlightRef.current) return saveInFlightRef.current;
@@ -544,7 +551,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
             ? <h2 className="experience-step-title">{stepGuidance[activeStep - 1][0]}</h2>
             : <b>{stepGuidance[activeStep - 1][0]}</b>}{!viewOnly && <p>{stepGuidance[activeStep - 1][1]}</p>}{!viewOnly && <span className="experience-draft-state" role="status">{locked ? 'Read-only revision. Your saved content is shown below.' : busy || pricingBusy ? 'Saving your changes…' : dirty ? 'Unsaved changes · save this section to keep your progress.' : snapshot.product ? 'Working draft loaded. Save this section after making changes.' : 'Your first save creates a working draft.'}</span>}</div><>
           {shows(1) && (needsVendor ? <div className="experience-step-card">{adminVendor.picker}</div>
-            : <BasicInfoStep key={toolVendorId} {...stepProps} locked={stepProps.locked || busy}
+            : <BasicInfoStep key={toolVendorId} {...stepProps} locked={stepProps.locked || busy} catalogue={catalogue}
+              revisionForm={{ ...form, guideLanguages: guideLanguages.join(', ') }}
               vendorPicker={creatingForVendor && !busy ? adminVendor.picker : undefined}
               canPublishDirectly={canPublishDirectly} canManageMargins={canManageMargins}
               onSaveMeetingPoint={viewOnly ? undefined : saveMeetingPoint} />)}

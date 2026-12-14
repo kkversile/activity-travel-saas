@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { AdminProductSettings } from './AdminProductSettings';
 import { editorCategories, type Taxonomy } from './editorChoices';
 import ActivityLocationFields from './ActivityLocationFields';
-import DestinationPicker, { useDestinationCatalogue } from './DestinationPicker';
+import DestinationPicker, { type useDestinationCatalogue } from './DestinationPicker';
 import { STANDARD_GUIDE_LANGUAGES } from '../../../../activity-saas-backend/src/common/guide-languages';
 import { PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import { useEffect, useState } from 'react';
@@ -26,8 +26,7 @@ function productTypeSelected(cardKey: string, type: string, subType: string) {
   return false;
 }
 
-export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, onSaveMeetingPoint, locked, snapshot, vendorNameOverride, singleProduct, editorV2, fieldErrors, adminContext = false, viewOnly = false, vendorPicker, canPublishDirectly, canManageMargins }: WizardStepProps & { vendorNameOverride?: string; vendorPicker?: ReactNode; canPublishDirectly?: boolean; canManageMargins?: boolean }) {
-  const catalogue = useDestinationCatalogue();
+export default function BasicInfoStep({ revisionForm: form, onRevisionChange: set, onSaveMeetingPoint, locked, snapshot, vendorNameOverride, singleProduct, editorV2, fieldErrors, adminContext = false, viewOnly = false, vendorPicker, canPublishDirectly, canManageMargins, catalogue }: WizardStepProps & { vendorNameOverride?: string; vendorPicker?: ReactNode; canPublishDirectly?: boolean; canManageMargins?: boolean; catalogue: ReturnType<typeof useDestinationCatalogue> }) {
   const [taxonomy, setTaxonomy] = useState<Taxonomy[]>([]);
   const [vendorName, setVendorName] = useState(vendorNameOverride || 'Current vendor account');
   useEffect(() => { void api.request<Taxonomy[]>('/vendor/activity-categories').then(setTaxonomy).catch(() => undefined); if (vendorNameOverride || viewOnly || adminContext) { setVendorName(vendorNameOverride || 'Vendor'); return; } void api.request<{ displayName?: string | null; legalBusinessName?: string; tenant?: { name?: string }}>('/vendor/profile').then((profile) => setVendorName(profile.displayName || profile.legalBusinessName || profile.tenant?.name || 'Current vendor account')).catch(() => undefined); }, [vendorNameOverride, viewOnly, adminContext]);
@@ -35,7 +34,9 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
   const selectedCategory = taxonomy.find((item) => item.code === form.category);
   const guideLanguages = form.guideLanguages.split(',').map((value) => value.trim()).filter(Boolean);
-  const moreGuideLanguages = [...new Set([...catalogue.guideLanguages, ...guideLanguages])].filter(language => !STANDARD_GUIDE_LANGUAGES.includes(language));
+  const languageChoices = [...new Set([...catalogue.guideLanguages, ...guideLanguages])];
+  const primaryGuideLanguages = languageChoices.filter(language => STANDARD_GUIDE_LANGUAGES.includes(language));
+  const moreGuideLanguages = languageChoices.filter(language => !STANDARD_GUIDE_LANGUAGES.includes(language));
   function selectProductType(subType: string, type: typeof form.type) {
     set('type', type);
     set('subType', subType);
@@ -98,11 +99,11 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           </div>
           {form.guideIncluded !== 'WITHOUT_GUIDE' && <div className="guide-language-picker">
             <span className="experience-help">Guide languages (select all that apply)</span>
-            <div className="product-tags">{[...STANDARD_GUIDE_LANGUAGES, ...moreGuideLanguages].map(languageButton)}</div>
+            <div className="product-tags">{languageChoices.map(languageButton)}</div>
           </div>}
         </Field> : <fieldset className="field vendor-languages">
           <legend>Languages your staff or guide speak</legend>
-          <div className="product-tags">{STANDARD_GUIDE_LANGUAGES.map(languageButton)}</div>
+          <div className="product-tags">{primaryGuideLanguages.map(languageButton)}</div>
           <details className="advanced-details">
             <summary>More languages</summary>
             <div className="product-tags">{moreGuideLanguages.map(languageButton)}</div>

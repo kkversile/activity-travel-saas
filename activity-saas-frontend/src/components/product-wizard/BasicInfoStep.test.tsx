@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api';
 import BasicInfoStep from './BasicInfoStep';
 import { emptyFulfilmentForm, emptyRevisionForm, type RevisionForm } from './types';
+import { DEFAULT_PRODUCT_DESTINATIONS } from '../../../../activity-saas-backend/src/common/product-entry-contract';
+import { ADDITIONAL_GUIDE_LANGUAGES, STANDARD_GUIDE_LANGUAGES } from '../../../../activity-saas-backend/src/common/guide-languages';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -17,6 +19,8 @@ function renderStep(adminContext: boolean, viewOnly = false, channels: string[] 
     revisionForm={{ ...emptyRevisionForm, channels, ...formOverrides }}
     snapshot={{ product: null, revision: null, variants: [], schedules: [] }}
     locked={false}
+    catalogue={{ destinations: DEFAULT_PRODUCT_DESTINATIONS, guideLanguages: [...STANDARD_GUIDE_LANGUAGES, ...ADDITIONAL_GUIDE_LANGUAGES],
+      retiredGuideLanguages: [], error: '', loading: false }}
     fulfilment={{ ...emptyFulfilmentForm }}
     onRevisionChange={onRevisionChange}
     onSaveDraft={async () => true}

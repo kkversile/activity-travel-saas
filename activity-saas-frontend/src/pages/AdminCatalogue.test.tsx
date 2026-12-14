@@ -5,6 +5,36 @@ import AdminCatalogue from './AdminCatalogue';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it('shows a retired guide language in the review and restores the shared choice', async () => {
+  let active = false;
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+    if (path === '/vendor/activity-categories' || path === '/admin/catalogue/taxonomy') return [] as never;
+    if (path === '/product-entry/reference') return { destinations: [], guideLanguages: active ? ['Spanish'] : [] } as never;
+    if (path === '/product-entry/availability/language') return [{ key: 'spanish', name: 'Spanish', active }] as never;
+    if (path.endsWith('/usage?key=spanish')) return { name: 'Spanish', active, used: false,
+      counts: { drafts: 0, published: 0, historical: 0, vendors: 0 } } as never;
+    if (path.endsWith('/language/status') && options?.method === 'PATCH') {
+      active = true;
+      return { active } as never;
+    }
+    return { categories: {}, destinations: [] } as never;
+  });
+  render(<AdminCatalogue canManageDestinations canManageSignup={false} canEditMapping={false} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Languages' }));
+  expect(screen.queryByText('Spanish')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Include retired entries' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check usage of Spanish' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Spanish usage' }));
+  expect(await dialog.findByText('This entry is retired.')).toBeVisible();
+  expect(dialog.queryByText('Vendor profiles')).not.toBeInTheDocument();
+  fireEvent.change(dialog.getByLabelText('Reason for restoration'), { target: { value: 'Tour guides requested it' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Restore entry' }));
+  expect(await screen.findByText('Spanish restored.')).toBeVisible();
+  expect(request).toHaveBeenCalledWith('/product-entry/availability/language/status', {
+    method: 'PATCH', body: JSON.stringify({ active: true, key: 'spanish', reason: 'Tour guides requested it' }),
+  });
+});
+
 it('shows historical blockers and retires an unused sub-category through the review', async () => {
   const unused = { id: 'unused', code: 'CAMPING', name: 'Camping', active: true };
   const used = { id: 'used', code: 'TREKKING', name: 'Trekking', active: true };
@@ -60,10 +90,10 @@ it('shows live usage and searches a canonical destination using its legacy spell
   const category = await screen.findByRole('row', { name: /Water sports/ });
   expect(await within(category).findByText('1 live product')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Destinations' }));
-  const munnar = await screen.findByRole('row', { name: /Munnar Kerala India 0 1/ });
+  const munnar = await screen.findByRole('row', { name: /Munnar.*Kerala India 0 1/ });
   expect(munnar).toBeVisible();
   fireEvent.change(screen.getByRole('textbox', { name: 'Search city' }), { target: { value: 'Cochin' } });
-  expect(screen.getAllByRole('row', { name: /Kochi Kerala India 2 1/ })).toHaveLength(1);
+  expect(screen.getAllByRole('row', { name: /Kochi.*Kerala India 2 1/ })).toHaveLength(1);
   expect(munnar).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Languages' }));
   expect(await screen.findByText('2 live products')).toBeVisible();
