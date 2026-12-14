@@ -455,8 +455,24 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .distribution-settings { margin: 14px 0; }
 .admin-shell .distribution-settings summary { cursor: pointer; }
 .admin-shell .distribution-controls { margin: 0; padding: 0; border: 0; min-width: 0; }
+.admin-shell .distribution-setup {
+  display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px;
+  margin: 14px 0; padding: 12px 16px; border: 1px solid var(--voya-border); border-radius: 10px; background: var(--voya-raised);
+}
+.admin-shell .distribution-setup h3 { margin: 0; overflow-wrap: anywhere; }
+.admin-shell .distribution-setup p, .admin-shell .distribution-key p { margin: 5px 0 0; }
+.admin-shell .distribution-key input { font-family: ui-monospace, monospace; }
+.admin-shell .distribution-key .status-actions { margin-top: 12px; }
+.admin-shell .distribution-onboarding-form { grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; }
+.admin-shell .distribution-onboarding-form .field { min-width: 0; margin: 0; }
 @media (max-width: 1100px) {
   .admin-shell .channel-health-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .admin-shell .distribution-onboarding-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .admin-shell .distribution-onboarding-form { grid-template-columns: minmax(0, 1fr); }
 }
 
 .admin-shell .channel-health [data-health*="error"] .badge { background: #fbe5df; color: #7e2b16; }
