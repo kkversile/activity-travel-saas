@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
-import AdminNotificationTemplates from './AdminNotificationTemplates';
 
 type Sla = { qcHours: number; vendorKycHours: number; supportFirstResponseHours: number };
 type Company = { legalName: string; gstin: string };
@@ -31,13 +30,12 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-export default function AdminPlatformControls() {
+export default function AdminPlatformControls({ onEditTemplates }: { onEditTemplates: () => void }) {
   const [data, setData] = useState<Snapshot>();
   const [editing, setEditing] = useState<'company' | 'tax' | 'sla'>();
   const [company, setCompany] = useState<Company>({ legalName: '', gstin: '' });
   const [sla, setSla] = useState<Sla>({ qcHours: 48, vendorKycHours: 72, supportFirstResponseHours: 4 });
   const [tax, setTax] = useState({ gstOnCommissionPercent: '', tds194OPercent: '', gstTcsPercent: '' });
-  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -132,7 +130,7 @@ export default function AdminPlatformControls() {
           <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h by default<small>
             Reminder halfway through the window. If the deadline passes, Voya reassigns to an eligible backup with the same booked terms or expires the booking and releases the hold.
           </small></Fact>
-          <Fact label="Expiry of required vendor documents">Affected products pause automatically</Fact>
+          <Fact label="Pause products when licence expires"><span className="badge platform-setting-on">On</span><small>Affected products pause automatically</small></Fact>
         </dl>
         <button type="button" className="btn small" disabled={busy} onClick={() => begin('sla')}>Edit review SLAs</button>
         {editing === 'sla' && <form className="platform-setting-form" onSubmit={save}>
@@ -151,23 +149,22 @@ export default function AdminPlatformControls() {
         </dl>
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements'}>Open payouts &amp; finance</a>
       </Panel>
-      <Panel title="Notifications & templates">
+      <Panel title="Notifications & templates" id="notification-templates">
         <dl className="platform-settings-facts">
           <Fact label="Email delivery">{data.emailConfigured ? 'SMTP configured' : 'SMTP unconfigured'}</Fact>
           <Fact label="WhatsApp provider">Unconfigured</Fact>
           <Fact label="Email templates">{data.notificationTemplateCount}</Fact>
         </dl>
-        <button type="button" className="btn small" onClick={() => setTemplatesOpen(true)}>Edit templates</button>
+        <button type="button" className="btn small" onClick={onEditTemplates}>Edit templates</button>
       </Panel>
       <Panel title="Data">
         <dl className="platform-settings-facts">
           <Fact label="Test products">{data.testProducts} flagged</Fact>
-          <Fact label="Reports and live channel feeds">Test products excluded</Fact>
+          <Fact label="Hide test / QA data from reports and channels"><span className="badge platform-setting-on">On</span><small>Test products excluded</small></Fact>
         </dl>
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/products?qa=include'}>Review test products</a>
       </Panel>
     </div>
-    {templatesOpen && <AdminNotificationTemplates onClose={() => setTemplatesOpen(false)} />}
   </div>;
 }
 

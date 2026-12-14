@@ -246,17 +246,17 @@ export class AdminService {
     const cities = new Set(products.map((row) => row.cityName).filter(Boolean)).size;
     const pois = new Set(variants.flatMap((row) => row.pointsOfInterest || []).filter(Boolean)).size;
     return [
-      { key: 'categories', title: 'Categories & tags', detail: `${categories} categories · ${subcategories} active subcategories`, route: '/admin/products' },
-      { key: 'cities', title: 'Cities & POIs', detail: `${cities} cities · ${pois} linked points of interest`, route: '/admin/products' },
-      { key: 'cancellation', title: 'Cancellation templates', detail: `${cancellationRules} persisted cancellation rules`, route: '/admin/settings' },
+      { key: 'categories', title: 'Categories & tags', detail: `${categories} categories · ${subcategories} active subcategories`, route: '/admin/catalogue' },
+      { key: 'cities', title: 'Cities & POIs', detail: `${cities} cities · ${pois} linked points of interest`, route: '/admin/locations' },
+      { key: 'cancellation', title: 'Cancellation rules', detail: `${cancellationRules} persisted cancellation rules`, route: null },
       { key: 'rejection', title: 'Rejection reasons', detail: 'Recorded through approval and audit decisions', route: '/admin/approvals' },
       { key: 'documents', title: 'Document rules', detail: 'Vendor KYC and licence requirements are managed in onboarding', route: '/admin/vendors' },
       { key: 'agents', title: 'Agent tiers', detail: 'Tier thresholds, commission and credit defaults', route: '/admin/agents' },
       { key: 'tax', title: 'Tax settings', detail: `${taxRules} active tax pricing rules`, route: '/admin/commercial' },
       { key: 'gateway', title: 'Payment gateway', detail: 'Collection mode and base currency', route: '/admin/settlements' },
-      { key: 'notifications', title: 'Notification templates', detail: 'Operational notifications are recorded by workflow services', route: '/admin/developer-notes' },
-      { key: 'api', title: 'API partners', detail: `${channels} active distribution channels`, route: '/admin/developer-notes' },
-      { key: 'content', title: 'Content guidelines', detail: `${content.terms.length} default terms · ${content.howToRedeem.length} redemption instructions`, route: '/admin/settings' },
+      { key: 'notifications', title: 'Notification templates', detail: 'Edit and preview operational email templates', route: '/admin/settings#notification-templates' },
+      { key: 'api', title: 'API partners', detail: `${channels} active distribution channels`, route: '/admin/distribution' },
+      { key: 'content', title: 'Content guidelines', detail: `${content.terms.length} default terms · ${content.howToRedeem.length} redemption instructions`, route: '/admin/settings#activity-content' },
       { key: 'blackouts', title: 'Holidays & blackouts', detail: `${scheduleExceptions} persisted schedule exceptions`, route: '/admin/products' },
     ];
   }
