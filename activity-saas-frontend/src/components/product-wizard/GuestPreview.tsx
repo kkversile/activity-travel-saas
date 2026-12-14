@@ -104,7 +104,7 @@ export default function GuestPreview({ form, snapshot, close }: {
             <div className="gp-choices">{departures.map(item =>
               <button type="button" key={item.choice} disabled={!!item.status && item.status !== 'Available'} aria-pressed={active === item.choice} onClick={() => select(item.choice)}>
                 {item.name}<br/>{dateLabel(item.date)} {time(item.start)}{item.end && ' – ' + time(item.end)}
-                {item.status && <><br/>{item.status === 'Available' ? item.available + ' available' : item.status}</>}
+                {item.status && <><br/>{item.status === 'Available' ? item.available + (item.unit === 'UNIT' ? ' units' : item.unit === 'BOOKING' ? ' groups' : ' spots') + ' available' : item.status}</>}
               </button>)}</div>
           </>}
           <div aria-live="polite">

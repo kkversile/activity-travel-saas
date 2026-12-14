@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { dateLabel } from './vendorCalendar';
 
@@ -50,6 +50,8 @@ export function GuestBasket({endpoint, session, band, data, price, names}: {
   endpoint: string; session: Session; band?: string; data: GuestData;
   price: (value: string,currency: string) => string; names: Record<string,string>;
 }) {
+  const summary = useRef<HTMLDivElement>(null);
+  const [height,setHeight] = useState(0);
   const [counts,setCounts] = useState<Counts>({});
   const [extras,setExtras] = useState<Counts>({});
   const [result,setResult] = useState<(Estimate & {key:string})>();
@@ -74,6 +76,8 @@ export function GuestBasket({endpoint, session, band, data, price, names}: {
   function stepper(id:string, label:string, limit:number, extra=false) {
     const value = (extra ? extras : counts)[id] || 0;
     function change(next:number) {
+      // Keep the controls still while the previous estimate is replaced.
+      setHeight(summary.current?.offsetHeight ?? 0);
       setResult(undefined);
       (extra ? setExtras : setCounts)(previous => {
         const copy = {...previous};
@@ -105,7 +109,8 @@ export function GuestBasket({endpoint, session, band, data, price, names}: {
         <span>{item.name}<br/><b>{price(item.price,currency)}</b></span>
         {stepper(item.id,item.name,25,true)}
       </div>)}</>}
-    <div className="gp-summary" aria-live="polite">
+    <div className="gp-summary" ref={summary} aria-live="polite"
+      style={{ minHeight: total && !issue && !estimate ? height : undefined }}>
       <strong>Booking summary</strong>
       {!total ? <p>Choose tickets to see an estimate.</p> : issue ? <p>{issue}</p> : !estimate ? <p>Calculating…</p> : <>
         <div className="gp-line"><span>{group ? 'Groups / units' : 'Tickets'} × {total}</span><b>{price(estimate.subtotal,estimate.currency)}</b></div>
