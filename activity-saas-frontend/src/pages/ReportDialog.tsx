@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { ErrorBox } from '../components/Ui';
 import { TimePicker } from '../components/TimePicker';
@@ -26,9 +26,14 @@ export function Formats({ format, setFormat }: { format:string; setFormat:(v:str
 }
 
 export function ReportDates({ from, to, change }: { from:string; to:string; change:(from:string,to:string)=>void }) {
+  const prefix = useId();
   return <>
-    <label>From<SharedDatePicker clearable aria-label="Report date from" placeholder="From" value={from} onChange={v => change(v,to)} /></label>
-    <label>To<SharedDatePicker clearable aria-label="Report date to" placeholder="To" value={to} onChange={v => change(from,v)} /></label>
+    <div className="rp-date"><label htmlFor={prefix + '-from'}>From</label>
+      <SharedDatePicker id={prefix + '-from'} clearable aria-label="Report date from" placeholder="From" value={from} onChange={v => change(v,to)} />
+    </div>
+    <div className="rp-date"><label htmlFor={prefix + '-to'}>To</label>
+      <SharedDatePicker id={prefix + '-to'} clearable aria-label="Report date to" placeholder="To" value={to} onChange={v => change(from,v)} />
+    </div>
   </>;
 }
 

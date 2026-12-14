@@ -328,6 +328,21 @@ describe('Partner Hub reports and persistence parity', () => {
     render(<PartnerReportsPage />);
     return screen.findByLabelText('Date range');
   }
+  it('closes the guest list calendar on date selection without retriggering the label', async () => {
+    vi.spyOn(api,'request').mockImplementation(async path => path === '/vendor/report-capabilities'
+      ? { allowedTypes:['GUEST_MANIFEST'], canSchedule:false } as never : [] as never);
+    await renderReports();
+    fireEvent.click(screen.getByRole('button',{ name:/Download Guest list/ }));
+    for (const field of ['to','from']) {
+      const dialog = within(screen.getByRole('dialog',{ name:'Download guest list' }));
+      const toggle = dialog.getByRole('button',{ name:'Report date ' + field });
+      expect(toggle.closest('label')).toBeNull();
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole('button',{ name:'17' }));
+      expect(toggle).toHaveAttribute('aria-expanded','false');
+      expect(toggle).toHaveTextContent('17-');
+    }
+  });
   it('offers eight main reports and secondary exports, with review replies managed separately', async () => {
     const request = vi.spyOn(api,'request').mockImplementation(async path => {
       if (path === '/vendor/report-capabilities') return { allowedTypes:['BOOKINGS','GUEST_MANIFEST','PAYOUTS','COMMISSION_INVOICES','TDS_TCS_CERTIFICATES','PRODUCTS','PRODUCT_PERFORMANCE','REVIEWS','CANCELLATIONS','PROMOTIONS'], canSchedule:true } as never;
