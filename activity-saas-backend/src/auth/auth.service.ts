@@ -270,7 +270,13 @@ export class AuthService {
         }
         if (role===UserRole.VENDOR && invitation.role==='CHECK_IN') await syncGuestLists(tx,invitation.tenantId,staffEmailReady());
         await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
-        await tx.vendorTeamInvitation.update({ where: { id: invitation.id }, data: { status: 'ACCEPTED', acceptedAt: new Date(), tokenHash: null } });
+        const acceptedAt = new Date();
+        await tx.vendorTeamInvitation.update({ where: { id: invitation.id }, data: { status: 'ACCEPTED', acceptedAt, tokenHash: null } });
+        if (role === UserRole.TRAVEL_AGENT && invitation.role === OrganizationRole.OWNER) {
+          await tx.agentProfile.updateMany({
+            where: { tenantId: invitation.tenantId, verificationStatus: 'PENDING' }, data: { updatedAt: acceptedAt },
+          });
+        }
         return user;
       });
       return this.issueToken(created);

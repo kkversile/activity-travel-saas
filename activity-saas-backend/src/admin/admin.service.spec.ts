@@ -141,12 +141,14 @@ describe('AdminService governance', () => {
     const actor = { sub: 'admin', role: 'ADMIN' } as any;
     const input = { agencyName: 'Coastal Travel', email: 'OWNER@example.test' };
     const initial = await service.inviteAgency(actor, input);
+    expect(initial.tenantId).toBe('agency');
     const saved = tx.tenant.create.mock.calls[0][0].data;
     expect(saved.kind).toBe('TRAVEL_AGENT');
     expect(saved.vendorTeamInvitations.create).toMatchObject({ email: 'owner@example.test', role: 'OWNER', tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(JSON.stringify(saved)).not.toContain(initial.inviteToken);
     tx.vendorTeamInvitation.findFirst.mockResolvedValue({ id: 'i', tenantId: 'agency', tenant: { name: input.agencyName, _count: { users: 0 } } });
     const renewed = await service.inviteAgency(actor, input);
+    expect(renewed.tenantId).toBe(initial.tenantId);
     expect(renewed.inviteToken).not.toBe(initial.inviteToken);
     expect(tx.tenant.create).toHaveBeenCalledTimes(1);
     expect(tx.vendorTeamInvitation.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'i', status: 'INVITED' } }));
@@ -169,6 +171,26 @@ describe('AdminService governance', () => {
       where: expect.objectContaining({ agentTenantId: 'agency', product: { isTestData: false } }), take: 5,
     }));
     expect(db.agentWalletLedger.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { agentTenantId: 'agency' }, take: 5 }));
+  });
+
+  it('blocks an application decision until the invited agency owner joins', async () => {
+    const updatedAt = new Date('2026-12-01T00:00:00.000Z');
+    const tx = {
+      $queryRaw: jest.fn(),
+      agentProfile: {
+        findFirst: jest.fn().mockResolvedValue({ verificationStatus: 'PENDING', updatedAt,
+          tenant: { _count: { vendorTeamInvitations: 1, users: 0 } } }),
+        update: jest.fn(),
+      },
+    };
+    const db = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
+    const service = new AdminService(db as any, {} as any, {} as any);
+
+    await expect(service.decideAgentApplication(actor, 'agency', 'REQUEST_DOCUMENTS', {
+      expectedUpdatedAt: updatedAt.toISOString(), reason: 'Provide the agency registration.',
+      gstinVerified: false, panMatches: false, membershipVerified: false, directorKycVerified: false, evidenceReference: '',
+    })).rejects.toThrow('The agency owner must accept the invitation before review.');
+    expect(tx.agentProfile.update).not.toHaveBeenCalled();
   });
 
   it('restricts agency KYC evidence and payment references to staff with governance access', async () => {

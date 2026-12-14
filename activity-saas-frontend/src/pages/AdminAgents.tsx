@@ -153,7 +153,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const wallet = agents.reduce((sum, agent) => sum + Number(agent.agentCommercialProfile?.walletBalance ?? 0), 0);
   const credit = creditAgingTotals(agents);
   const filteredAgents = agents.filter(agent => (tab === 'All' || agentStatus(agent) === tab
-    || tab === 'Application' && agentStatus(agent) === 'Documents requested')
+    || tab === 'Application' && ['Invited', 'Documents requested'].includes(agentStatus(agent)))
     && [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode,
       ...(agent.users ?? []).map(user => user.email)].some(value => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
   function selectAgent(id: string | null) {
@@ -172,7 +172,14 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     {!selected && notice && <div className="alert success" role="status">{notice}</div>}
     <div className="admin-hero"><div><h2>Travel agents</h2><p className="muted">B2B partners who book on the agent portal, paying from wallet or credit.</p></div>
       <div>{canManage && <button className="btn primary" onClick={() => setInviting(true)}>+ Invite agent</button>}</div></div>
-    {inviting && <AgentInvitation onClose={created => { setInviting(false); if (created) { setTab('Application'); void load(); } }} />}
+    {inviting && <AgentInvitation onClose={tenantId => {
+      setInviting(false);
+      if (tenantId) {
+        setTab('Application');
+        selectAgent(tenantId);
+        void load();
+      }
+    }} />}
     <div className="agent-metrics">
       <div className="kpi-card"><span>Active agents</span><strong>{activeCount}</strong>{(!hasUndatedApproval || approvedThisMonth > 0) && <small>{hasUndatedApproval ? 'At least ' : ''}{approvedThisMonth} approved this month</small>}</div>
       <div className="kpi-card"><span>Agent GMV · 30 d</span><strong>{salesTotal(agents)}</strong></div>
@@ -226,7 +233,8 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     </Panel>
     {selected && <AgentDetails key={selected.id} agent={selected} busy={drawerBusy} onClose={() => selectAgent(null)}>
       {error && <ErrorBox error={error} />}{notice && <p role="status">{notice}</p>}
-      {canManage && selected.agentProfile?.verificationStatus && <button type="button" className="btn small"
+      {selected.awaitingOwner && <p>The application enters Work queue when the agency owner accepts the invitation.</p>}
+      {canManage && !selected.awaitingOwner && selected.agentProfile?.verificationStatus && <button type="button" className="btn small"
         onClick={() => setApplicationTenantId(selected.id)}>
         {['PENDING', 'CHANGES_REQUESTED'].includes(selected.agentProfile.verificationStatus) ? 'Review application' : 'View application review'}
       </button>}

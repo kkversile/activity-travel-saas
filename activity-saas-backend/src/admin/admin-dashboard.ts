@@ -5,6 +5,7 @@ import { productionBookingWhere } from '../common/booking-reporting';
 import { referenceVendorAcceptance, referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import type { PrismaService } from '../prisma/prisma.service';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
+import { agencyApplicationReady } from './agent-application-readiness';
 
 const msPerDay = 24 * 60 * 60 * 1000;
 const indiaOffset = 330 * 60 * 1000;
@@ -131,7 +132,7 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
     seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'VERIFIED' } }) : undefined,
     seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'PENDING' } }) : undefined,
     seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED' } }) : undefined,
-    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'PENDING' } }) : undefined,
+    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'PENDING', tenant: agencyApplicationReady } }) : undefined,
     seeQc ? prisma.$queryRaw<Array<{ average: number | null }>>`
       SELECT (AVG(EXTRACT(EPOCH FROM (r."reviewedAt" - r."submittedAt"))) / 3600)::float AS average
       FROM "ProductRevision" r JOIN "Product" p ON p.id=r."productId" JOIN "Tenant" t ON t.id=p."tenantId"
