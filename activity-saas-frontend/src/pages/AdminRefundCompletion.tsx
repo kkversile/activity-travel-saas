@@ -45,7 +45,7 @@ export function refundVendorRecoveryLabel(row: RefundCompletionRow) {
   const resolution = row.cancellation?.vendorSettlementResolution;
   if (resolution?.vendorAdjustmentAmount == null) return 'Unrecorded';
   const amount = money(-Number(resolution.vendorAdjustmentAmount), row.currency);
-  if (row.autoReason !== 'WEATHER_REFUND_CHOSEN') return amount;
+  if (!['WEATHER_REFUND_CHOSEN','QA_WEATHER_FULL','QA_CUSTOMER_PARTIAL'].includes(row.autoReason ?? '')) return amount;
   return (resolution.reference?.startsWith('WEATHER_RECOVERY:') ? 'Due ' : 'Reversed ') + amount;
 }
 

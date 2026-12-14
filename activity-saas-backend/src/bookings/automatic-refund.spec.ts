@@ -125,7 +125,7 @@ describe('Weather refunds', () => {
     tx.settlementEventAllocation={findFirst:async()=>paid?{id:'paid'}:null};
     tx.financialEvent.create=jest.fn().mockResolvedValue({id:'adjustment'});
     tx.cancellationVendorSettlementResolution={create:jest.fn()};
-    await (service as any).recordWeatherAdjustment(tx,{...booking,economicsSnapshot:{id:'e',vendorPayable:850}},'cancel','offer',new Date());
+    await (service as any).recordRefundAdjustment(tx,{...booking,economicsSnapshot:{id:'e',vendorPayable:850}},'cancel','offer',new Date());
     const row=tx.cancellationVendorSettlementResolution.create.mock.calls[0][0].data;
     expect(row.reference).toBe(paid?'WEATHER_RECOVERY:offer':'WEATHER_REVERSAL:offer');
     expect(row.vendorAdjustmentAmount.toString()).toBe('-850');
@@ -147,7 +147,7 @@ it.each([
   tx.bookingCancellation={findUnique:async()=>existing,create:async({data}:any)=>(existing={id:'cancel',...data})};
   tx.paymentGatewayConfig={findUnique:async()=>({...config,autoWeather,autoRetry:true,retryLimit:3})};
   const create=jest.spyOn(service as any,'createRefund').mockResolvedValue(refund);
-  const adjust=jest.spyOn(service as any,'recordWeatherAdjustment').mockResolvedValue(undefined);
+  const adjust=jest.spyOn(service as any,'recordRefundAdjustment').mockResolvedValue(undefined);
   const choose=()=>service.weatherRefund({role:'TRAVEL_AGENT',tenantId:'a',sub:'agent'} as any,'b','rain');
   await choose();await choose();
   expect(offer.status).toBe('REFUND_REQUESTED');

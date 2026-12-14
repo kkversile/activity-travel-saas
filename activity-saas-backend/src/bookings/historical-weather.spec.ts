@@ -100,7 +100,7 @@ it.each(['SIMULATE','VERIFY_TEST'] as const)('locks and queues the original refu
     bookingEvent:{create:jest.fn()}};
   const audit={write:jest.fn()};
   const service=new CancellationService({$transaction:(fn:any)=>fn(tx)} as any,audit as any,{} as any,{} as any);
-  const adjust=jest.spyOn(service as any,'recordWeatherAdjustment').mockResolvedValue(undefined);
+  const adjust=jest.spyOn(service as any,'recordRefundAdjustment').mockResolvedValue(undefined);
   const verification={confirmTest:true,verificationReason:'  Verified QA weather exercise  '};
   const submit=(expectedVersion=1)=>service.reconcileWeather(admin,r.id,{expectedVersion,evidence,
     ...(evidence==='VERIFY_TEST' && verification)});
@@ -126,4 +126,76 @@ it.each(['SIMULATE','VERIFY_TEST'] as const)('locks and queues the original refu
   }
   expect(r.autoReason).toBe('WEATHER_REFUND_CHOSEN');
   expect(audit.write).toHaveBeenCalledWith(tx,expect.objectContaining({action:'DEMO_WEATHER_REFUND_RECONCILED',actor:admin}));
+});
+
+function scripted(partial:boolean) {
+  const r=legacy(), b=r.booking, c=r.cancellation, kind=partial?'partial':'weather';
+  const charge=partial?amount.div(2):new Prisma.Decimal(0);
+  r.amount=amount.sub(charge);
+  r.createdById=partial?'agent':'vendor';
+  Object.assign(b,{productId:'product',customerName:'QA guest',customerEmail:'qa@example.invalid',
+    idempotencyKey:'voya-new-qa-product-'+kind,weatherReschedules:[]});
+  Object.assign(b.operationalSnapshot,{cancellationPolicyFingerprint:'policy',cancellationPolicySnapshot:[
+    {weather:'FULL_REFUND',rules:[{unit:'days',value:1,refundPct:50}]}]});
+  Object.assign(c,{reason:'Voya New synthetic '+kind+' refund',reasonCategory:partial?'CUSTOMER_REQUEST':'WEATHER',
+    initiator:partial?'AGENT':'VENDOR',initiatedByTenantId:partial?'a':'v',initiatedByUserId:r.createdById,
+    policyFingerprint:'policy',daysBeforeService:1,idempotencyKey:partial?'voya-new-refund-b':null,
+    cancellationCharge:charge,refundEntitlement:r.amount,calculationSnapshot:partial?{policyFingerprint:'policy'}:{policy:'FULL_REFUND'},
+    matchedPolicyRule:partial?{chargeType:'PERCENTAGE',chargeValue:50,refundPct:50}:{refundPct:100}});
+  b.events=[{eventType:partial?'AGENT_CANCELLED':'VENDOR_CANCELLED',actorRole:partial?'TRAVEL_AGENT':'VENDOR',
+    actorUserId:r.createdById,reason:c.reason}];
+  b.financialEvents=[
+    {type:'BOOKING_CONFIRMED',amount,status:'POSTED',settlementAllocations:[]},
+    {type:'BOOKING_CANCELLED',amount:charge,status:'POSTED',settlementAllocations:[]},
+    {type:'REFUND_CREATED',refundId:r.id,amount:r.amount,status:'PENDING',settlementAllocations:[]},
+  ];
+  return r;
+}
+
+it.each([true,false])('validates the original scripted policy and ledger for partial=%s',partial=>{
+  expect(inspectHistory(scripted(partial),config)).toMatchObject({evidence:'VERIFY_TEST',script:{
+    autoReason:partial?'QA_CUSTOMER_PARTIAL':'QA_WEATHER_FULL',finalVendor:new Prisma.Decimal(partial?425:0),
+    retained:new Prisma.Decimal(partial?42.5:0)}});
+  const changes:Array<(r:any)=>void>=[
+    r=>r.booking.idempotencyKey='unrelated',r=>r.booking.customerEmail='qa@company.org',
+    r=>r.booking.events[0].actorRole='ADMIN',r=>r.cancellation.policyFingerprint='wrong',
+    r=>r.cancellation.matchedPolicyRule.refundPct=40,r=>r.booking.financialEvents[2].amount=amount.sub(100),
+    r=>r.booking.financialEvents[1].settlementAllocations.push({status:'SETTLED'}),
+    r=>r.booking.paymentOrder={state:'OPEN'},r=>r.booking.refunds.push({id:'second'}),
+    r=>r.cancellation.cancellationCharge=amount,r=>r.booking.redemption={id:'used'},
+  ];
+  for (const change of changes){const r=scripted(partial);change(r);expect(inspectHistory(r,config).evidence).toBe('BLOCKED');}
+});
+
+it.each([true,false])('captures the original amount and refunds exactly the entitlement once for partial=%s',async partial=>{
+  const r=scripted(partial), b=r.booking, c=r.cancellation;
+  let order:any;
+  const tx:any={
+    $queryRaw:async()=>[{bookingId:b.id}],$queryRawUnsafe:async()=>[{id:r.id}],
+    refund:{findUniqueOrThrow:async()=>r,update:({data}:any)=>Object.assign(r,data,{version:r.version+1})},
+    paymentGatewayConfig:{findUnique:async()=>config},agentWalletLedger:{findFirst:async()=>null},
+    paymentOrder:{create:({data}:any)=>b.paymentOrder=order={...data,id:'order',version:0,events:[]},
+      updateMany:({data}:any)=>{Object.assign(order,data);return {count:1}},findUnique:()=>order},
+    paymentTransaction:{create:({data}:any)=>order.events.push({...data,receipt:data.receipt.create})},
+    booking:{findUnique:async()=>b,update:()=>{b.mockPayment=true}},bookingEvent:{create:jest.fn()},bookingCancellation:{update:jest.fn()},
+    settlementEventAllocation:{findFirst:async()=>null},financialEvent:{create:({data}:any)=>({...data,id:'event'}),upsert:jest.fn()},
+    cancellationVendorSettlementResolution:{create:({data}:any)=>c.vendorSettlementResolution={...data,
+      finalVendorPayable:new Prisma.Decimal(data.finalVendorPayable)}},
+    bookingWeatherReschedule:{updateMany:jest.fn()},
+  };
+  const service=new CancellationService({$transaction:(fn:any)=>fn(tx)} as any,{write:jest.fn()} as any,{enqueue:jest.fn()} as any,{} as any);
+  const submit=()=>service.reconcileWeather(admin,r.id,{evidence:'VERIFY_TEST',expectedVersion:1,confirmTest:true,verificationReason:'Verified exact QA exercise'});
+  await submit();
+  await expect(submit()).rejects.toThrow();
+  expect(c.vendorSettlementResolution.vendorAdjustmentAmount.toNumber()).toEqual(partial?-425:-850);
+  expect(order.amount.toNumber()).toBe(935);
+  const version=r.version;
+  const run=()=>(service as any).refundTransition(null,r.id,'CONFIRM','MOCK_AUTO','test',undefined,version);
+  order.events[0].amount=amount.sub(1);
+  await expect(run()).rejects.toThrow('evidence changed');
+  order.events[0].amount=amount;
+  await run();await run();
+  expect(order.events.map((e:any)=>[e.state,e.amount.toNumber()])).toEqual([
+    ['CAPTURED',935],[partial?'PARTIALLY_REFUNDED':'REFUNDED',partial?467.5:935]]);
+  expect(r.status).toBe('CONFIRMED');
 });

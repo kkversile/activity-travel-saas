@@ -55,8 +55,14 @@ export async function postGatewayResult(
   actor: string,
   method: string,
   bookingId?: string,
+  amount: Prisma.Decimal = order.amount,
 ) {
-  const { state, reference } = new MockGateway().result(order, action);
+  const result = new MockGateway().result(order, action);
+  const refund = action === 'REFUND' || action === 'FAIL_REFUND';
+  if (!amount.gt(0) || amount.gt(order.amount) || (!refund && !amount.eq(order.amount)))
+    throw new ConflictException('Invalid transaction amount');
+  const state = action==='REFUND' && amount.lt(order.amount) ? 'PARTIALLY_REFUNDED' : result.state;
+  const reference = result.reference;
   if ((action === 'CAPTURE') !== Boolean(bookingId)) throw new ConflictException('Missing payment linkage');
   const version = order.version + 1;
   const changed = await tx.paymentOrder.updateMany({
@@ -67,6 +73,7 @@ export async function postGatewayResult(
   await tx.paymentTransaction.create({
     data: {
       orderId: order.id,
+      amount,
       version,
       state,
       reference,

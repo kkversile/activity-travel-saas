@@ -49,7 +49,7 @@ type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfil
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
 type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number;
   balanceAfter?: string | number; reference?: string | null; createdAt: string; agentTenant: { id: string; name: string } };
-type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; booking: { id?: string; bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number } | null } };
+type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; booking: { id?: string; bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; cancellationCharge?:string|number; vendorSettlementResolution?: { finalVendorPayable?: string | number } | null } };
 type WalletCreditApproval = { id: string; publicCode?: string | null; title: string; ownerName?: string; amount: number; currency: string; paymentMethod?: string; reference?: string | null; requestReason?: string; requesterName?: string; canDecide?: boolean; updatedAt: string };
 type PayoutAction = 'failure' | 'reconcile' | null;
 type BankHandoffRow = { payout: string; vendor: string; currency: string; amount: string; bank: string; maskedAccount: string; authorization: string };
@@ -609,10 +609,14 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       {detailRefund?.autoReason && <section className="booking-pay" aria-label="Automatic refund details">
         <div className="bp-row"><strong>{detailRefund.publicCode} · {detailRefund.booking.publicCode || detailRefund.booking.bookingCode}</strong>
         <button className="btn small" onClick={()=>showDetail('')}>Close details</button></div>
-        <p>{detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' ? 'Guest chose a weather refund' :
-          detailRefund.autoReason === 'VENDOR_REJECTED' ? 'Vendor rejected' : 'Confirmation expired'} · Full refund to original payment · {money(detailRefund.amount,detailRefund.currency)}</p>
-        {detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' && detailRefund.cancellation.vendorSettlementResolution &&
-          <p>Final vendor payable {money(0,detailRefund.currency)} · {detailRefund.cancellation.vendorSettlementResolution.reference?.startsWith('WEATHER_RECOVERY:')
+        {detailRefund.autoReason==='QA_CUSTOMER_PARTIAL' ?
+          <p>Customer cancellation · Partial refund {money(detailRefund.amount,detailRefund.currency)} · Charge retained {money(detailRefund.cancellation.cancellationCharge ?? 0,detailRefund.currency)}</p> :
+        <p>{detailRefund.autoReason==='QA_WEATHER_FULL' ? 'Vendor weather cancellation' :
+          detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' ? 'Guest chose a weather refund' :
+          detailRefund.autoReason === 'VENDOR_REJECTED' ? 'Vendor rejected' : 'Confirmation expired'} · Full refund to original payment · {money(detailRefund.amount,detailRefund.currency)}</p>}
+        {detailRefund.cancellation.vendorSettlementResolution &&
+          <p>Final vendor payable {money(detailRefund.cancellation.vendorSettlementResolution.finalVendorPayable ?? 0,detailRefund.currency)} · {detailRefund.autoReason==='QA_CUSTOMER_PARTIAL'
+            ? 'Proportional vendor share' : detailRefund.cancellation.vendorSettlementResolution.reference?.startsWith('WEATHER_RECOVERY:')
             ? 'Recovery due on prior payout' : 'Vendor entitlement reversed'}</p>}
         {detailRefund.historicalSimulation && <p>Historical simulation · Synthetic capture and refund only. No real money moved.</p>}
         <p>Gateway attempts {detailRefund.autoAttempts} · {detailRefund.externalReference || detailRefund.failureReason || 'Awaiting processing'}</p>

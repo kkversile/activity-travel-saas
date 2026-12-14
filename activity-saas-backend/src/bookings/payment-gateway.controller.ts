@@ -109,7 +109,7 @@ export class PaymentGatewayController {
           select: { cancellation: { select: { refund: { select: { amount: true, status: true } } } } },
         },
         events: {
-          select: { reference: true, state: true, createdAt: true, method: true },
+          select: { reference: true, state: true, createdAt: true, method: true, amount: true },
           orderBy: { version: 'desc' },
         },
       },

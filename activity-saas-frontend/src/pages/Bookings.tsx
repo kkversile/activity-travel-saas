@@ -645,6 +645,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                       <td className="vb-num">
                         <span className="vb-mobile">You receive </span>
                         {row.status === 'WEATHER_RESCHEDULING' ? 'On hold' :
+                          row.finalVendorPayable!=null ? money(row.finalVendorPayable,row.currency) :
                           row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' ? money(0,row.currency) :
                           amountHidden ? '—' : payout(row)}
                       </td>
@@ -907,8 +908,8 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 </dt>
                 <dd>{payout(selected)}</dd>
               </div>
-              {selected.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' &&
-                <div><dt>Final vendor payout</dt><dd>{money(0,selected.currency)}</dd></div>}
+              {(selected.finalVendorPayable!=null || selected.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN') &&
+                <div><dt>Final vendor payout</dt><dd>{money(selected.finalVendorPayable ?? 0,selected.currency)}</dd></div>}
             </dl>
             {selected.cancellation && (
               <section>
@@ -926,10 +927,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                   Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}
                   {selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}
                 </p>
-                <p className="muted">
-                  The original vendor amount is retained for reference. Cancellation settlement is handled separately in
-                  Finance.
-                </p>
+                <p className="muted">{selected.cancellation.refund?.autoReason==='QA_CUSTOMER_PARTIAL'
+                  ? 'Your final payable is the proportional vendor share of the cancellation charge.'
+                  : 'The original vendor amount is retained for reference. Cancellation settlement is handled separately in Finance.'}</p>
               </section>
             )}
             <h3>What happened</h3>
