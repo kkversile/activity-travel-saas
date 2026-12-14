@@ -39,7 +39,8 @@ export type Payout = {
 type Tab = 'batch' | 'wallets' | 'refunds' | 'invoices' | 'banks' | 'reconciliation' | 'batches' | 'payouts' | 'holds' | 'adjustments' | 'policies' | 'configuration';
 type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfile?: { legalBusinessName?: string; verificationStatus: string } | null; agentCommercialProfile?: { walletBalance?: string | number; creditOutstanding?: string | number; creditLimit?: string | number } | null };
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
-type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number; reference?: string | null; createdAt: string; agentTenant: { id: string; name: string } };
+type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number;
+  balanceAfter?: string | number; reference?: string | null; createdAt: string; agentTenant: { id: string; name: string } };
 type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
 type WalletCreditApproval = { id: string; publicCode?: string | null; title: string; ownerName?: string; amount: number; currency: string; paymentMethod?: string; reference?: string | null; requestReason?: string; requesterName?: string; canDecide?: boolean; updatedAt: string };
 type PayoutAction = 'failure' | 'reconcile' | null;
@@ -191,17 +192,40 @@ function financeLocation() {
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get('tab');
   const tab: Tab = requestedTab === 'wallets' || requestedTab === 'reconciliation' || requestedTab === 'payouts' ? requestedTab : 'batch';
+  const walletEntry = params.get('walletEntry');
+  const walletAgency = params.get('walletAgency');
+  const walletLedgerSearch = tab === 'wallets' && walletEntry && walletAgency
+    ? '?' + new URLSearchParams({ agentTenantId: walletAgency, entryId: walletEntry }) : '';
   return {
-    tab,
+    tab, walletLedgerSearch,
     payoutId: params.get('payoutId'),
     reviewScope: params.get('section') === 'second-approval' ? 'second-approval' as const : null,
   };
+}
+
+function WalletEntries({ rows, focused }: { rows: AgentWalletLedgerRow[]; focused: boolean }) {
+  return <Panel title={focused ? 'Wallet entry' : 'Recent wallet entries'}
+    action={focused && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements?tab=wallets'}>Show recent entries</a>}>
+    {rows.length ? <div className="table-wrap"><table>
+      <thead><tr><th>Agency</th><th>Date</th><th>Entry</th><th>Payment reference</th><th className="right">Amount</th><th className="right">Balance after</th></tr></thead>
+      <tbody>{rows.map(entry => <tr key={entry.id}>
+        <td>{entry.agentTenant?.name}</td>
+        <td>{new Date(entry.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
+        <td>{entry.entryType.toLowerCase().replaceAll('_', ' ')}{entry.publicCode && <small>{entry.publicCode}</small>}</td>
+        <td>{entry.reference || '—'}{entry.paymentMethod && <small>{entry.paymentMethod.replaceAll('_', ' ')}</small>}</td>
+        <td className="right">{money(entry.amount)}</td>
+        <td className="right">{entry.balanceAfter == null ? '—' : money(entry.balanceAfter)}</td>
+      </tr>)}</tbody>
+    </table></div> : <p className="empty">{focused ? 'Wallet entry unavailable.' : 'No wallet entries recorded.'}</p>}
+  </Panel>;
 }
 
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
   const [payoutId, setPayoutId] = useState(() => financeLocation().payoutId);
   const [reviewScope, setReviewScope] = useState<'second-approval' | 'existing-evidence' | null>(() => financeLocation().reviewScope);
   const [linkedCancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
+  const [walletLedgerSearch, setWalletLedgerSearch] = useState(() => financeLocation().walletLedgerSearch);
+  const loadSequence = useRef(0);
   const openedLiability = useRef(false);
   const [liabilityNotice, setLiabilityNotice] = useState('');
   const [weekReview, setWeekReview] = useState<{ mode: PayoutWeekMode; week: string }>();
@@ -217,11 +241,13 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       setTab(location.tab);
       setPayoutId(location.payoutId);
       setReviewScope(location.reviewScope);
+      setWalletLedgerSearch(location.walletLedgerSearch);
     }
     window.addEventListener('popstate', followFinanceLink);
     return () => window.removeEventListener('popstate', followFinanceLink);
   }, []);
   async function load() {
+    const request = ++loadSequence.current;
     setError('');
     try {
       const [batches, directory, activeHolds, financialEvents, cancellations, payoutRecords, vendorPolicies,
@@ -234,12 +260,13 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         api.request<Payout[]>('/admin/payouts'),
         financeStaff ? Promise.resolve([]) : api.request<any[]>('/admin/vendor-settlement-policies'),
         api.request<any>('/admin/finance/configuration'),
-        api.request<AgentWalletLedgerRow[]>('/admin/agent-wallet-ledger'),
+        api.request<AgentWalletLedgerRow[]>('/admin/agent-wallet-ledger' + walletLedgerSearch),
         api.request<FinanceAgent[]>('/admin/agents'),
         api.request<PrototypeRefund[]>('/admin/refunds'),
         api.request<WalletCreditApproval[]>('/admin/approvals?type=AGENT_WALLET_CREDIT'),
         api.request<CommissionInvoice[]>('/admin/commission-invoices'),
       ]);
+      if (request !== loadSequence.current) return;
       setRows(batches);
       setVendors(directory.map(vendor => ({ ...vendor, bankVerificationStatus: vendor.vendorDocuments?.[0]?.currentStatus })));
       setHolds(activeHolds);
@@ -248,10 +275,15 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       setPayouts(payoutRecords); setPolicies(vendorPolicies); setConfig(configuration);
       setWalletLedger(ledger); setAgentBalances(agents); setRefundRows(refunds);
       setWalletCreditApprovals(approvals); setInvoices(invoiceRecords); setReadError('');
-    } catch (cause) { setReadError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setLoading(false); }
+    } catch (cause) { if (request === loadSequence.current) setReadError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (request === loadSequence.current) setLoading(false); }
   }
-  useEffect(() => { void load(); }, []); useEffect(() => { const selected = policies.find((p) => p.vendorTenantId === vendorId); if (selected) setPolicy({ cycleMode: selected.cycleMode, eligibilityTrigger: selected.eligibilityTrigger, settlementDelayDays: String(selected.settlementDelayDays), weeklyDay: selected.weeklyDay == null ? '' : String(selected.weeklyDay), active: selected.active, reviewRequired: selected.reviewRequired }); }, [vendorId, policies]);
+  useEffect(() => {
+    setLoading(true);
+    void load();
+    return () => { loadSequence.current++; };
+  }, [walletLedgerSearch]);
+  useEffect(() => { const selected = policies.find((p) => p.vendorTenantId === vendorId); if (selected) setPolicy({ cycleMode: selected.cycleMode, eligibilityTrigger: selected.eligibilityTrigger, settlementDelayDays: String(selected.settlementDelayDays), weeklyDay: selected.weeklyDay == null ? '' : String(selected.weeklyDay), active: selected.active, reviewRequired: selected.reviewRequired }); }, [vendorId, policies]);
   useEffect(() => {
     if (loading || tab !== 'reconciliation' || !linkedCancellationId || openedLiability.current) return;
     const target = liabilities.find(row => row.cancellationId === linkedCancellationId);
@@ -485,7 +517,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       rowsForWeek={value => weekRows(listed.filter(batch => payoutWeek(batch) === value), weekReview.mode)}
       busy={busy} error={reasonCopy[error] || error}
       onClose={() => { setWeekReview(undefined); if (error) void load(); }} onSubmit={submitWeekReview} />}
-    {tab === 'wallets' && <><Panel title="Agent wallets"><div className="table-wrap"><table><thead><tr><th>Agent</th><th>Wallet</th><th>Credit used / limit</th><th>Overdue</th></tr></thead><tbody>
+    {tab === 'wallets' && (walletLedgerSearch ? <WalletEntries rows={walletLedger} focused /> : <><Panel title="Agent wallets"><div className="table-wrap"><table><thead><tr><th>Agent</th><th>Wallet</th><th>Credit used / limit</th><th>Overdue</th></tr></thead><tbody>
       {activeAgents.map(agent => { const profile = agent.agentCommercialProfile; const used = Number(profile?.creditOutstanding ?? 0); return <tr key={agent.id}>
         <td>{agent.agentProfile?.legalBusinessName || agent.name}</td><td>{money(profile?.walletBalance ?? 0)}</td>
         <td>{Number(profile?.creditLimit) || used ? `${money(used)} / ${money(profile?.creditLimit ?? 0)}` : 'Wallet only'}</td>
@@ -495,7 +527,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       initialAgencyId={new URLSearchParams(window.location.search).get('creditAgency') ?? ''}
       refreshAccounts={async () => setAgentBalances(await api.request<FinanceAgent[]>('/admin/agents'))} />
     <Panel title="Wallet credits awaiting approval"><p className="muted">Credits are requested by an Admin and post to the agent wallet only after a different Admin approves them. Decisions are recorded in the audit log.</p><div className="table-wrap"><table><thead><tr><th>Agent</th><th>Request ID</th><th>Requested by</th><th>Method</th><th>Reference</th><th>Reason</th><th className="right">Amount</th><th>Requested</th><th></th></tr></thead><tbody>{walletCreditApprovals.map((approval) => <tr key={approval.id}><td>{approval.ownerName || '—'}</td><td className="mono">{approval.publicCode || approval.id}</td><td>{approval.requesterName || '—'}</td><td>{(approval.paymentMethod || 'MANUAL').replaceAll('_', ' ')}</td><td className="mono">{approval.reference || '—'}</td><td>{approval.requestReason || '—'}</td><td className="right">{money(approval.amount, approval.currency || 'INR')}</td><td>{new Date(approval.updatedAt).toLocaleString()}</td><td className="right"><button className="btn small primary" disabled={busy || financeStaff || approval.canDecide === false} title={approval.canDecide === false ? 'The requester cannot approve their own credit.' : undefined} onClick={() => void decideWalletCredit(approval, 'approve')}>Verify &amp; credit</button> <button className="btn small" disabled={busy || financeStaff || approval.canDecide === false} onClick={() => void decideWalletCredit(approval, 'reject')}>Reject</button></td></tr>)}</tbody></table>{!walletCreditApprovals.length && <div className="empty">No wallet credits waiting for approval.</div>}</div></Panel>
-    <Panel title="Recent wallet entries"><div className="table-wrap"><table><thead><tr><th>Agency</th><th>Date</th><th>Entry</th><th>Amount</th></tr></thead><tbody>{walletLedger.map(entry => <tr key={entry.id}><td>{entry.agentTenant?.name}</td><td>{new Date(entry.createdAt).toLocaleDateString()}</td><td>{entry.entryType.replaceAll('_', ' ')}</td><td>{money(entry.amount)}</td></tr>)}</tbody></table>{!walletLedger.length && <p className="empty">No wallet entries recorded.</p>}</div></Panel></>}
+    <WalletEntries rows={walletLedger} focused={false} /></>)}
     {tab === 'refunds' && <Panel title="Refunds"
       action={onOpenRefunds && <button className="btn small" onClick={onOpenRefunds}>Customer cancellation review</button>}>
       <div className="table-wrap"><table><thead><tr><th>Refund reference</th><th>Booking</th><th>Reason</th>

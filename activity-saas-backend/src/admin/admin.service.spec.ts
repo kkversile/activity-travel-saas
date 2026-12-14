@@ -153,15 +153,42 @@ describe('AdminService governance', () => {
 
   it('limits agency activity to one agency and omits booking details for finance', async () => {
     const db = { tenant: { findFirst: jest.fn().mockResolvedValue({ id: 'agency' }) },
-      agentWalletLedger: { findMany: jest.fn().mockResolvedValue([]) }, booking: { findMany: jest.fn().mockResolvedValue([]) } };
+      agentWalletLedger: { findMany: jest.fn().mockResolvedValue([]) }, booking: { findMany: jest.fn().mockResolvedValue([]) },
+      agentProfile: { findUnique: jest.fn().mockResolvedValue(null) } };
     const service = new AdminService(db as any, {} as any, {} as any);
-    await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'FINANCE' } as any, 'agency')).resolves.toEqual({ ledger: [], bookings: null });
+    await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'FINANCE' } as any, 'agency')).resolves.toEqual({
+      ledger: [], bookings: null, canOpenWalletLedger: true, verification: null,
+    });
     expect(db.booking.findMany).not.toHaveBeenCalled();
     await service.agentActivity({ role: 'ADMIN' } as any, 'agency');
     expect(db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ agentTenantId: 'agency', product: { isTestData: false } }), take: 5,
     }));
     expect(db.agentWalletLedger.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { agentTenantId: 'agency' }, take: 5 }));
+  });
+
+  it('restricts agency KYC evidence and payment references to staff with governance access', async () => {
+    const db = {
+      tenant: { findFirst: jest.fn().mockResolvedValue({ id: 'agency' }) },
+      agentProfile: { findUnique: jest.fn().mockResolvedValue({
+        reviewedBy: { fullName: 'Reviewer' }, applicationEvidence: {
+          gstinVerified: true, membershipVerified: false, reference: 'CASE-42', archivedDocument: 'private-document',
+        },
+      }) },
+      agentWalletLedger: { findMany: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'entry-1', reference: 'UTR-42' }]) },
+      booking: { findMany: jest.fn().mockResolvedValue([]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityId: 'entry-1', publicCode: 'WLT-42' }]) },
+    };
+    const service = new AdminService(db as any, {} as any, {} as any);
+    await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'OPERATIONS' } as any, 'agency')).resolves.toEqual({ ledger: [], bookings: [] });
+    expect(db.agentProfile.findUnique).not.toHaveBeenCalled();
+    expect(db.agentWalletLedger.findMany.mock.calls[0][0].select).not.toHaveProperty('reference');
+    await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'FINANCE' } as any, 'agency')).resolves.toEqual({
+      ledger: [{ id: 'entry-1', reference: 'UTR-42', publicCode: 'WLT-42' }], bookings: null, canOpenWalletLedger: true,
+      verification: { reviewerName: 'Reviewer', checks: {
+        gstinVerified: true, membershipVerified: false, panMatches: null, directorKycVerified: null, reference: 'CASE-42',
+      } },
+    });
   });
 
   it('includes stable public agent IDs in the Admin agent list', async () => {

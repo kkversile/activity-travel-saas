@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading } from '../components/Ui';
-import { agentStatus, money, type TravelAgent } from './admin-agent-data';
+import { agentKycChecks, agentStatus, money, type TravelAgent } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
 import { bookingStatus } from './admin-booking-presentation';
 
 type Activity = {
-  ledger: { id: string; createdAt: string; entryType: string; amount: string; balanceAfter: string; paymentMethod: string }[];
+  ledger: { id: string; createdAt: string; entryType: string; amount: string; balanceAfter: string; paymentMethod: string;
+    publicCode?: string | null; reference?: string | null }[];
   bookings: { id: string; publicCode: string | null; bookingCode: string; serviceDate: string; currency: string; amount: string; status: string }[] | null;
+  canOpenWalletLedger?: boolean;
+  verification?: { reviewerName: string | null;
+    checks: (Record<typeof agentKycChecks[number][0], boolean | null> & { reference: string | null }) | null } | null;
 };
 const date = (value: string) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(value));
 const words = (value: string) => value.toLowerCase().replaceAll('_', ' ');
@@ -31,6 +35,8 @@ export default function AgentDetails({ agent, busy, onClose, children }: {
     return () => { request.abort(); dialog?.close(); };
   }, [agent.id]);
   const profile = agent.agentCommercialProfile;
+  const verification = activity?.verification;
+  const checks = verification?.checks;
   return <dialog ref={ref} className="agent-detail" aria-labelledby="agent-detail-name" onCancel={event => {
     event.preventDefault();
     if (!busy) onClose();
@@ -47,7 +53,13 @@ export default function AgentDetails({ agent, busy, onClose, children }: {
       <dt>Commission</dt><dd>{profile ? `${Number(profile.commissionPercent)}%` : 'No agency terms recorded'}</dd></dl>
     {error ? <ErrorBox error={error} /> : !activity ? <Loading /> : <>
       <h4>Last wallet entries</h4>{activity.ledger.length ? activity.ledger.map(row => <div className="agent-entry" key={row.id}>
-        <span>{date(row.createdAt)} · {words(row.entryType)}<small>{row.paymentMethod} · Balance {money(row.balanceAfter)}</small></span><b>{ledgerAmount.format(Number(row.amount))}</b></div>) : <p>No wallet entries recorded.</p>}
+        <span>{date(row.createdAt)} · {words(row.entryType)}
+          <small>{row.paymentMethod} · Balance {money(row.balanceAfter)}</small>
+          {row.reference && <small>Payment reference {row.reference}</small>}
+          {activity.canOpenWalletLedger ? <a className="agent-wallet-entry-link"
+            href={import.meta.env.BASE_URL + 'admin/settlements?' + new URLSearchParams({ tab: 'wallets', walletAgency: agent.id, walletEntry: row.id })}>
+            {row.publicCode || 'Open wallet entry'}</a> : row.publicCode && <small>{row.publicCode}</small>}
+        </span><b>{ledgerAmount.format(Number(row.amount))}</b></div>) : <p>No wallet entries recorded.</p>}
       {activity.bookings && <><h4>Recent bookings</h4>{activity.bookings.length ? activity.bookings.map(row => <div className="agent-entry" key={row.id}>
         <span><a href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: row.id })}>{row.publicCode || row.bookingCode}</a>
           <small>{date(row.serviceDate)} · {bookingStatus(row.status).label}</small></span><b>{money(row.amount, row.currency)}</b></div>) : <p>No bookings recorded.</p>}</>}
@@ -56,8 +68,18 @@ export default function AgentDetails({ agent, busy, onClose, children }: {
       ? 'Last login ' + date(agent.userSummary.lastLoginAt) : 'No login recorded'}</p> : agent.users?.length ? agent.users.map(user => <div className="agent-entry" key={user.id}><span>{user.fullName || user.email}
       <small>{user.organizationRole && words(user.organizationRole)} · {user.active ? 'Active' : 'Inactive'}</small></span>
       {user.lastLoginAt && <small>Last login {date(user.lastLoginAt)}</small>}</div>) : <p>No users recorded.</p>}
-    <h4>Verification</h4><p>{agent.agentProfile?.verificationStatus || 'Pending'}{agent.agentProfile?.reviewedAt && ` · ${date(agent.agentProfile.reviewedAt)}`}</p>
+    <h4>Verification</h4>
+    <p>{agentStatus(agent)}{agent.agentProfile?.reviewedAt && ` · ${date(agent.agentProfile.reviewedAt)}`}
+      {verification?.reviewerName && ` · ${verification.reviewerName}`}</p>
     {agent.agentProfile?.reviewReason && <p>{agent.agentProfile.reviewReason}</p>}
+    {checks && <dl className="booking-facts agent-money">
+      {agentKycChecks.map(([key, label]) => {
+        const value = checks[key];
+        return <Fragment key={key}><dt>{label}</dt><dd>{value == null ? 'Not recorded' : value ? 'Verified' : 'Unverified'}</dd></Fragment>;
+      })}
+      {checks.reference && <><dt>Evidence reference</dt><dd>{checks.reference}</dd></>}
+    </dl>}
+    {verification && !checks && <p className="muted">No KYC checks recorded.</p>}
     {children}
   </dialog>;
 }
