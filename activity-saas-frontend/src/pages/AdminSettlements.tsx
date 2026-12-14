@@ -1,6 +1,7 @@
 import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import AdminPayoutReview, { payoutStage, type PayoutReviewAction } from './AdminPayoutReview';
+import AdminPayoutProgress from './AdminPayoutProgress';
 import AdminPayoutWeekPreparation from './AdminPayoutWeekPreparation';
 import AdminPayoutWeekReview, { type PayoutWeekMode, type PayoutWeekRow, type PayoutWeekSelection } from './AdminPayoutWeekReview';
 import FinanceTaxReports, { downloadFinanceCsv } from '../components/FinanceTaxReports';
@@ -16,7 +17,11 @@ import { Badge, ErrorBox, Field, Loading, Panel, money } from '../components/Ui'
 
 type Beneficiary = { bankName?: string; accountNumberMasked?: string };
 type Outlet = { id: string; name: string; status: string };
-type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; status: string; lineCount: number; lines?: Array<{ lineType: string; components?: { supplierCommission?: string | number | null; gstOnCommissionAmount?: string | number | null } }>; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
+type SettlementLine = {
+  lineType: string; bookingId?: string | null; grossBookingValue?: string | number; adjustmentAmount?: string | number;
+  components?: { supplierCommission?: string | number | null; gstOnCommissionAmount?: string | number | null };
+};
+type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: Pick<Outlet, 'name'> | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; status: string; lineCount: number; lines?: SettlementLine[]; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
 type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
 type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationStatus?: string | null; vendorProfile?: { payoutBankName?: string | null; payoutAccountMasked?: string | null } | null };
 type Hold = { id: string; scope: string; vendorTenantId: string; bookingId?: string | null; financialEventId?: string | null; reason: string; status?: string };
@@ -289,6 +294,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const listed = week ? rows.filter(row => payoutWeek(row) === week) : rows;
   const listedPayouts = new Set(listed.map(row => row.payout?.id));
   const payoutsById = new Map(payouts.map(payout => [payout.id, payout]));
+  const visiblePayouts = payouts.filter(payout => listedPayouts.has(payout.id));
   const weekRows = (batches: Batch[], mode: PayoutWeekMode) => batches.map(batch =>
     weeklyReviewRow(batch, payoutsById.get(batch.payout?.id ?? ''), vendorDirectory.get(batch.vendorTenantId), mode));
   const approvalRows = weekRows(listed, 'approve').filter(row => !row.exclusion);
@@ -317,7 +323,9 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     });
   }
   const ready = listed.filter(batch => batch.status === 'READY_FOR_PAYOUT' && batch.payout?.status === 'READY_TO_RELEASE' &&
+    payoutsById.get(batch.payout.id)?.bankVerifiedForRelease !== false &&
     Number(batch.netPayable) > 0 && hasBankEvidence(batch, vendorDirectory.get(batch.vendorTenantId)));
+  const dueVendors = new Set(ready.map(row => row.vendorTenantId)).size;
   const openBatches = listed.filter(batch => ['READY_FOR_PAYOUT', 'PAYOUT_BLOCKED'].includes(batch.status));
   const refundsPending = refundRows.filter(row => row.status === 'PENDING');
   const credit = creditAgingTotals(agentBalances);
@@ -340,7 +348,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     {error && !activeLiability && !payoutAction && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
     {week && tab !== 'batch' && <p className="muted">Payout and hold totals for the week of {week}. <button className="btn small" onClick={() => setWeek('')}>Show all weeks</button></p>}
     <div className="kpi-row four" aria-label="Finance overview">
-      <div className="kpi-card"><span>Payout batch due</span><strong>{currencyTotals(ready, row => Number(row.netPayable), baseCurrency)}</strong><small>{new Set(ready.map(row => row.vendorTenantId)).size} vendors ready to pay in listed batches</small></div>
+      <div className="kpi-card"><span>Payout batch due</span><strong>{currencyTotals(ready, row => Number(row.netPayable), baseCurrency)}</strong><small>{dueVendors} {dueVendors === 1 ? 'vendor' : 'vendors'} with payouts due</small></div>
       <div className="kpi-card"><span>Held</span><strong>{currencyTotals(openBatches, row => Number(row.heldAmount ?? 0), baseCurrency)}</strong><small>{holds.length} active holds · amounts on open batches</small></div>
       <div className="kpi-card"><span>Refunds pending</span><strong>{refundsPending.length}</strong><small>{currencyTotals(refundsPending, row => Number(row.amount), baseCurrency)}</small></div>
       <div className="kpi-card"><span>Agent credit overdue</span><strong>{credit.undatedAccounts && !credit.overdue ? 'Unknown' : money(credit.overdue)}</strong>
@@ -350,7 +358,55 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     <div className="queue-filters" role="group" aria-label="Finance sections">{financeTabs.map(([value, label]) =>
       <button key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}{value === 'refunds' ? ' ' : ''}{value === 'refunds' && <span className="admin-tab-count">{refundsPending.length}</span>}</button>)}</div>
     {tab === 'batch' && <><div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
-      <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div><ol className="finance-flow" aria-label="Payout workflow"><li>Prepare batch</li><li>Second approval</li><li>Prepare approved bank handoff</li><li>Record bank reference</li></ol><Panel title="Vendor payouts"><div className="table-wrap"><table><thead><tr><th>Payout ID</th><th>Vendor</th><th className="right">Bookings</th><th className="right">Gross</th><th className="right">Commission + GST</th><th className="right">TDS + TCS</th><th className="right">Adjustments</th><th className="right">Held</th><th className="right">Net payout</th><th>Bank</th></tr></thead><tbody>{listed.map((row: any) => { const lines = row.lines || []; const gross = lines.reduce((sum: number, line: any) => sum + Number(line.grossBookingValue || 0), 0); const commissionAndGst = sumCompleteBookingComponents(lines, ['supplierCommission', 'gstOnCommissionAmount']); const tdsAndTcs = sumCompleteBookingComponents(lines, ['tds194OAmount', 'gstTcsAmount']); const adjustments = lines.reduce((sum: number, line: any) => sum + Number(line.adjustmentAmount || 0), 0); const bookings = new Set(lines.map((line: any) => line.bookingId).filter(Boolean)).size; const vendor = vendors.find((item) => item.id === row.vendorTenantId); const bankSnapshot = row.payout?.beneficiarySnapshot; const bankStatus = bankSnapshot?.accountNumberMasked ? 'Snapshot recorded' : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification'; const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ') : row.outletId ? 'Outlet bank details pending' : vendor?.vendorProfile?.payoutBankName || vendor?.vendorProfile?.payoutAccountMasked || 'Bank details pending'; return <tr key={row.id}><td className="mono">{row.payout?.publicCode || row.publicCode || row.payout?.id || 'Payout not created'}<small>{row.status.replaceAll('_', ' ').toLowerCase()}</small></td><td><b>{vendor?.name || row.vendorTenantId}</b><small>{row.outlet?.name || outlets.find((outlet) => outlet.id === row.outletId)?.name || (row.outletId ? 'Outlet settlement' : 'Legacy vendor scope')}</small></td><td className="right">{bookings}</td><td className="right">{money(gross, row.currency)}</td><td className="right" title="Uses recorded supplier commission and GST-on-commission amounts; no rate-based estimate.">{commissionAndGst === null ? '—' : `−${money(commissionAndGst, row.currency)}`}</td><td className="right" title="Uses recorded TDS 194-O and GST TCS amounts; no rate-based estimate.">{tdsAndTcs === null ? '—' : `−${money(tdsAndTcs, row.currency)}`}</td><td className="right">{money(adjustments, row.currency)}</td><td className="right">{money(row.heldAmount || 0, row.currency)}</td><td className="right"><b>{money(row.netPayable, row.currency)}</b></td><td><Badge value={bankStatus} /><small>{bankDetails}</small></td></tr>; })}</tbody></table>{!listed.length && <div className="empty">No vendor payouts prepared.</div>}</div></Panel>
+      <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div>
+      <AdminPayoutProgress payouts={visiblePayouts} />
+      <Panel title="Vendor payouts" className="finance-batch-register">
+        <div className="table-wrap"><table>
+          <thead><tr>
+            <th scope="col">Payout ID</th><th scope="col">Vendor</th><th scope="col" className="right">Bookings</th>
+            <th scope="col" className="right">Gross</th><th scope="col" className="right">Commission + GST</th>
+            <th scope="col" className="right">TDS + TCS</th><th scope="col" className="right">Adjustments</th>
+            <th scope="col" className="right">Held</th><th scope="col" className="right">Net payout</th><th scope="col">Bank</th>
+          </tr></thead>
+          <tbody>{listed.map(row => {
+            const lines = row.lines || [];
+            const gross = lines.reduce((sum, line) => sum + Number(line.grossBookingValue || 0), 0);
+            const commissionAndGst = sumCompleteBookingComponents(lines, ['supplierCommission', 'gstOnCommissionAmount']);
+            const tdsAndTcs = sumCompleteBookingComponents(lines, ['tds194OAmount', 'gstTcsAmount']);
+            const adjustments = lines.reduce((sum, line) => sum + Number(line.adjustmentAmount || 0), 0);
+            const bookings = new Set(lines.map(line => line.bookingId).filter(Boolean)).size;
+            const vendor = vendorDirectory.get(row.vendorTenantId);
+            const payout = payoutsById.get(row.payout?.id ?? '');
+            const payoutReference = payout?.publicCode || row.payout?.publicCode || row.publicCode || row.payout?.id;
+            const inactiveBank = payout?.status === 'READY_TO_RELEASE' && payout.bankVerifiedForRelease === false;
+            const bankSnapshot = row.payout?.beneficiarySnapshot;
+            const bankStatus = inactiveBank ? 'Pending verification' : bankSnapshot?.accountNumberMasked ? 'Snapshot recorded'
+              : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification';
+            const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ')
+              : row.outletId ? 'Outlet bank details pending'
+              : vendor?.vendorProfile?.payoutBankName || vendor?.vendorProfile?.payoutAccountMasked || 'Bank details pending';
+            return <tr key={row.id}>
+              <td className="mono">
+                {payout && payoutReference ? <button type="button" className="link-button" aria-label={`Review payout ${payoutReference}`}
+                  onClick={() => reviewPayout(payout)}>{payoutReference}</button> : payoutReference || 'Payout not created'}
+                <small>{payout ? payoutStage(payout).replaceAll('_', ' ') : row.status.replaceAll('_', ' ').toLowerCase()}</small>
+              </td>
+              <td><b>{vendor?.name || row.vendorTenantId}</b>
+                <small>{row.outlet?.name || outlets.find(outlet => outlet.id === row.outletId)?.name || (row.outletId ? 'Outlet settlement' : 'Legacy vendor scope')}</small></td>
+              <td className="right">{bookings}</td><td className="right">{money(gross, row.currency)}</td>
+              <td className="right" title="Uses recorded supplier commission and GST-on-commission amounts; no rate-based estimate.">
+                {commissionAndGst === null ? '—' : `−${money(commissionAndGst, row.currency)}`}</td>
+              <td className="right" title="Uses recorded TDS 194-O and GST TCS amounts; no rate-based estimate.">
+                {tdsAndTcs === null ? '—' : `−${money(tdsAndTcs, row.currency)}`}</td>
+              <td className="right">{money(adjustments, row.currency)}</td>
+              <td className="right">{money(row.heldAmount || 0, row.currency)}</td>
+              <td className="right"><b>{money(row.netPayable, row.currency)}</b></td>
+              <td><Badge value={bankStatus} /><small>{bankDetails}</small>
+                {inactiveBank && <small>Excluded until verified</small>}</td>
+            </tr>;
+          })}</tbody>
+        </table>{!listed.length && <div className="empty">No vendor payouts prepared.</div>}</div>
+      </Panel>
       {weekNotice && <p role="status" className="alert success">{weekNotice}</p>}
       <div className="row-actions">
         <button className="btn primary" type="button" onClick={() => { setWeekNotice(''); setPreparingWeek(true); }}>Prepare weekly payouts</button>
@@ -443,7 +499,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       {!payoutRows.length && <p className="empty">No payouts in this view.</p>}
       {payoutId && !selectedPayout && <p className="empty">This payout is unavailable. <button className="btn small" onClick={clearPayoutSelection}>Dismiss</button></p>}
     </Panel>}
-    {tab === 'payouts' && selectedPayout && <AdminPayoutReview key={selectedPayout.id} payout={selectedPayout}
+    {(tab === 'payouts' || tab === 'batch') && selectedPayout && <AdminPayoutReview key={selectedPayout.id} payout={selectedPayout}
       vendorName={vendorDirectory.get(selectedPayout.tenantId)?.name} busy={busy} error={reasonCopy[error] || error}
       onClose={() => { clearPayoutSelection(); setError(''); }}
       onAction={(action, body) => void payoutReviewAction(selectedPayout, action, body)} />}

@@ -8,6 +8,7 @@ export function payoutStage(payout: Payout) {
   if (payout.status !== 'READY_TO_RELEASE') return payout.status;
   if (Number(payout.amount) <= 0 && Number(payout.heldAmount ?? 0) > 0) return 'On hold';
   const approval = payout.releaseApproval;
+  if (approval && approval.status !== 'REJECTED' && payout.authorizationCurrent === false) return 'Approval needs a fresh review';
   if (approval?.status === 'PENDING') return 'Awaiting second approval';
   if (approval?.status === 'APPROVED' && approval.authorization)
     return approval.handoffAt ? 'Bank reference needed' : 'Handoff approved';
@@ -29,6 +30,7 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
   }, []);
   const approval = payout.releaseApproval;
   const ready = payout.status === 'READY_TO_RELEASE';
+  const stale = payout.authorizationCurrent === false && approval?.status !== 'REJECTED';
   const canRequest = ready && (!approval || approval.status === 'REJECTED');
   const canReview = ready && approval?.status === 'PENDING' && payout.canApproveRelease;
   const handoff = ready && approval?.status === 'APPROVED' && Boolean(approval.authorization);
@@ -48,12 +50,14 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       <div><dt>Held</dt><dd>{money(payout.heldAmount || 0, payout.currency)}</dd></div>
       <div><dt>{approval ? 'Amount submitted' : 'Amount to release'}</dt>
         <dd><strong>{money(approval?.requestedAmount ?? payout.amount, payout.currency)}</strong></dd></div>
+      {ready && stale && <div><dt>Current payable</dt><dd>{money(payout.amount, payout.currency)}</dd></div>}
       {approval?.requestedBy?.fullName && <div><dt>Prepared by</dt><dd>{approval.requestedBy.fullName}</dd></div>}
       {approval?.reviewedBy?.fullName && <div><dt>Checked by</dt><dd>{approval.reviewedBy.fullName}</dd></div>}
       {approval?.externalReference && <div><dt>Bank reference</dt><dd>{approval.externalReference}</dd></div>}
     </dl>
     {error && <ErrorBox error={error} />}
     {payout.failureReason && <p>{payout.failureReason}</p>}
+    {ready && stale && <p role="status">Payout details changed after submission. Review the current amount, holds and bank details.</p>}
     {approval?.reviewReason && <p>{approval.reviewReason}</p>}
     {approval?.note && <p>{approval.note}</p>}
     {['RECONCILIATION_REQUIRED', 'RELEASE_FAILED'].includes(payout.status) &&
@@ -69,20 +73,20 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       <p>{approval?.authorization ? 'Approval enables the bank handoff.' : 'Review the bank evidence already submitted for this payout.'}</p>
       <label className="field"><span>Reason to reject</span><textarea value={reason} onChange={event => setReason(event.target.value)} /></label>
       <div className="row-actions">
-        <button className="btn primary" disabled={busy} onClick={() => onAction('approve', {})}>
+        <button className="btn primary" disabled={busy || stale} onClick={() => onAction('approve', {})}>
           {approval?.authorization ? 'Approve bank handoff' : 'Approve recorded payment'}
         </button>
         <button className="btn" disabled={busy || !reason.trim()} onClick={() => onAction('reject', { reason: reason.trim() })}>Reject request</button>
       </div>
     </>}
     {handoff && <>
-      <p>Use the authorized amount and verified beneficiary in your bank portal.</p>
-      <button className="btn" disabled={busy} onClick={() => onAction('handoff', {})}>
+      {!stale && <p>Use the authorized amount and verified beneficiary in your bank portal.</p>}
+      <button className="btn" disabled={busy || stale} onClick={() => onAction('handoff', {})}>
         {approval?.handoffAt ? 'Download handoff again' : 'Download approved handoff'}
       </button>
       {approval?.handoffAt ? <>
-        <label className="field"><span>Bank reference or UTR</span><input value={reference} onChange={event => setReference(event.target.value)} /></label>
-        <button className="btn primary" disabled={busy || !reference.trim()}
+        <label className="field"><span>Bank reference or UTR</span><input value={reference} disabled={busy || stale} onChange={event => setReference(event.target.value)} /></label>
+        <button className="btn primary" disabled={busy || stale || !reference.trim()}
           onClick={() => onAction('record-release', { externalReference: reference.trim() })}>Record bank reference</button>
       </> : <>
         <label className="field"><span>Reason to withdraw</span><textarea value={reason} onChange={event => setReason(event.target.value)} /></label>
