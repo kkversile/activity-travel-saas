@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminCatalogue from './AdminCatalogue';
@@ -21,6 +21,7 @@ it('shows a retired guide language in the review and restores the shared choice'
   });
   render(<AdminCatalogue canManageDestinations canManageSignup={false} canEditMapping={false} />);
   fireEvent.click(screen.getByRole('button', { name: 'Languages' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add language' })).toBeEnabled());
   expect(screen.queryByText('Spanish')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Include retired entries' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Check usage of Spanish' }));
@@ -30,6 +31,8 @@ it('shows a retired guide language in the review and restores the shared choice'
   fireEvent.change(dialog.getByLabelText('Reason for restoration'), { target: { value: 'Tour guides requested it' } });
   fireEvent.click(dialog.getByRole('button', { name: 'Restore entry' }));
   expect(await screen.findByText('Spanish restored.')).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Include retired entries' }));
+  expect(await screen.findByRole('button', { name: 'Check usage of Spanish' })).toBeVisible();
   expect(request).toHaveBeenCalledWith('/product-entry/availability/language/status', {
     method: 'PATCH', body: JSON.stringify({ active: true, key: 'spanish', reason: 'Tour guides requested it' }),
   });
