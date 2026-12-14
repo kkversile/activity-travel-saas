@@ -4,6 +4,13 @@ import { IsIn, IsInt, Min } from 'class-validator';
 import { BookingCreateDto } from './booking.dto';
 
 export const demoHost = 'https://demo.dhisoft.in/voya';
+// Match the SQL DATE used for due dates to the gateway's India business calendar.
+export function gatewayBusinessDate(instant: Date): Date {
+  const day = new Date(instant.getTime() + 330 * 60_000);
+  day.setUTCHours(0, 0, 0, 0);
+  return day;
+}
+
 export const gatewayId = 'BOOKING_MOCK';
 export function simulationAvailable(env = process.env) {
   return env.VOYA_NEW_PUBLIC_URL === demoHost && env.VENDOR_PORTAL_URL?.replace(/\/$/, '') === demoHost;

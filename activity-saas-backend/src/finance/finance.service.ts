@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { simulationAvailable, gatewayId } from '../bookings/payment-flow';
+import { simulationAvailable, gatewayId, gatewayBusinessDate } from '../bookings/payment-flow';
 import {
   BadRequestException,
   ConflictException,
@@ -119,7 +119,7 @@ export class FinanceService {
         if(!preview.eligible || !this.decimal(preview.totals.netPayable).gt(0)) continue;
         const policy=preview.policy;
         if(policy.cycleMode==='MANUAL') continue;
-        if(policy.cycleMode==='WEEKLY' && new Date(+now+330*60000).getUTCDay()!==policy.weeklyDay) continue;
+        if(policy.cycleMode==='WEEKLY' && gatewayBusinessDate(now).getUTCDay()!==policy.weeklyDay) continue;
         await this.createSettlementBatch(user,{...dto,expectedPreviewFingerprint:preview.previewFingerprint},undefined,true);
       } catch(e) {
         Logger.warn('Demo settlement deferred for outlet '+outletId+' · '+(e instanceof ConflictException?e.message:'Settlement error'),'FinanceService');
@@ -882,7 +882,7 @@ export class FinanceService {
                 settlementBatchId: batch.id,
                 amount: net,
                 status: PayoutStatus.READY_TO_RELEASE,
-                dueDate: payoutCreatedAt,
+                dueDate: mock ? gatewayBusinessDate(payoutCreatedAt) : payoutCreatedAt,
                 currency,
                 createdAt: payoutCreatedAt,
               },
