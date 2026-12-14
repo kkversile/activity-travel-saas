@@ -3,7 +3,8 @@ import { BadRequestException, ConflictException, HttpException, HttpStatus, Inje
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
 import { createHash, randomBytes, randomInt } from 'crypto';
-import { EmailAuthChallengePurpose, OrganizationRole, TenantKind, UserRole } from '@prisma/client';
+import { EmailAuthChallengePurpose, OrganizationRole, Prisma, TenantKind, UserRole } from '@prisma/client';
+import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 import nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashOtp } from '../common/secret-crypto';
@@ -24,9 +25,15 @@ export class AuthService {
 
   appearance() { return readPlatformTheme(this.prisma); }
 
-  async registrationOfferTypes() {
-    const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
-    return { items: (await catalogueRegistrationOptions(this.prisma, setting?.value)).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
+  async registrationOfferTypes(db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
+    const setting = await db.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
+    return { items: (await catalogueRegistrationOptions(db, setting?.value)).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
+  }
+
+  private async checkOfferType(category: string, db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
+    const { items } = await this.registrationOfferTypes(db);
+    if (!items.some(item => item.label.toLocaleLowerCase() === category.trim().toLocaleLowerCase()))
+      throw new BadRequestException('This offer type is no longer available. Choose an active offer type.');
   }
 
   async login(dto: LoginDto, request?: StaffRequest) {
@@ -233,9 +240,7 @@ export class AuthService {
     const email = dto.email.toLowerCase();
     if (!dto.teamInviteToken) {
       if (!dto.category?.trim()) throw new BadRequestException('Select an active offer type before creating your account.');
-      const { items } = await this.registrationOfferTypes();
-      const allowedLabels = items.map(item => item.label.toLocaleLowerCase());
-      if (!allowedLabels.includes(dto.category.trim().toLocaleLowerCase())) throw new BadRequestException('This offer type is no longer available. Choose an active offer type.');
+      await this.checkOfferType(dto.category);
     }
     if (await this.prisma.user.findUnique({ where: { email } })) throw new ConflictException('An account with this email already exists');
     const passwordHash = await hash(dto.password, 10);
@@ -269,6 +274,8 @@ export class AuthService {
     const slugBase = email.split('@')[0].replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vendor';
     const slug = `${slugBase}-${Date.now().toString().slice(-6)}`;
     const created = await this.prisma.$transaction(async (tx) => {
+      await lockActivityTaxonomy(tx);
+      await this.checkOfferType(dto.category!, tx);
       const tenant = await tx.tenant.create({ data: { name: `${dto.fullName} Vendor`, slug, kind: 'VENDOR' } });
       const user = await tx.user.create({ data: { tenantId: tenant.id, email, passwordHash, fullName: dto.fullName, role: 'VENDOR', organizationRole: 'OWNER' } });
       await tx.vendorOutlet.create({ data: { tenantId: tenant.id, outletCode: 'MAIN', name: dto.businessName?.trim() || `${dto.fullName} Vendor`, isDefault: true } });

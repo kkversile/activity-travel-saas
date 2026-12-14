@@ -19,6 +19,12 @@ export class CategoryMappingDto {
   @ValidateIf((_object, value) => value !== null) @IsString() @MaxLength(64) previousCode!: string | null;
 }
 
+export class TaxonomyStatusDto {
+  @IsOptional() @IsUUID() subcategoryId?: string;
+  @IsBoolean() active!: boolean;
+  @IsString() @MinLength(5) @MaxLength(500) reason!: string;
+}
+
 export class VendorVerificationDto {
   @IsEnum(VendorVerificationStatus) status!: VendorVerificationStatus;
   @IsOptional() @IsEnum(VendorVerificationStatus) expectedStatus?: VendorVerificationStatus;

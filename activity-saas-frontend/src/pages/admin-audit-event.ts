@@ -26,6 +26,8 @@ const labels: Record<string, string> = {
   PRODUCT_REVISION_APPROVED: 'Approved product revision',
   PRODUCT_REVISION_REJECTED: 'Rejected product revision',
   PRODUCT_PUBLISHED: 'Published product',
+  CATALOGUE_ENTRY_RETIRED: 'Retired catalogue entry',
+  CATALOGUE_ENTRY_RESTORED: 'Restored catalogue entry',
   PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY: 'Paused product after document expiry',
   RATEPLAN_UPDATED: 'Updated rates',
   RATE_PLAN_CALENDAR_UPDATED: 'Updated rates calendar',

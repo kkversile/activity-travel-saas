@@ -25,6 +25,12 @@ describe('sensitive controller permission metadata', () => {
     expect(permissionsOf(AdminController, 'decideRefundReview')).toEqual(['refund.manage']);
   });
 
+  it('lets product staff check category references and reserves retirement for platform settings managers', () => {
+    expect(permissionsOf(AdminController, 'catalogueTaxonomy')).toEqual(['product.view']);
+    expect(permissionsOf(AdminController, 'taxonomyRetirementUsage')).toEqual(['product.view']);
+    expect(permissionsOf(AdminController, 'updateTaxonomyStatus')).toEqual(['platform.settings.manage']);
+  });
+
   it('protects all product revision and variant mutations with product.edit', () => {
     for (const method of ['create', 'revision', 'updateRevision', 'submit', 'addMedia', 'uploadMedia', 'archiveMedia', 'createVariant', 'updateVariant', 'archiveVariant']) expect(permissionsOf(CatalogueController, method)).toContain('product.edit');
   });

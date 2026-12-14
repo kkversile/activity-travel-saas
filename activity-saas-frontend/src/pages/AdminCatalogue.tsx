@@ -5,8 +5,12 @@ import ProductDestinationSettings from '../components/ProductDestinationSettings
 import { useDestinationCatalogue } from '../components/product-wizard/DestinationPicker';
 import { editorCategories, type Taxonomy } from '../components/product-wizard/editorChoices';
 import { destinationCityToken, indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../../../activity-saas-backend/src/common/product-entry-contract';
+import AdminTaxonomyReview, { type TaxonomyTarget } from './AdminTaxonomyReview';
 
-type CatalogueCategory = Taxonomy & { mmtCategoryCode: string | null };
+type CatalogueCategory = Omit<Taxonomy, 'subcategories'> & {
+  mmtCategoryCode: string | null; active?: boolean;
+  subcategories: Array<Taxonomy['subcategories'][number] & { active?: boolean }>;
+};
 type Usage = {
   categories: Record<string, number>;
   subcategories?: Record<string, number>;
@@ -112,14 +116,19 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
   const [loading, setLoading] = useState(true);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState('');
+  const [includeRetired, setIncludeRetired] = useState(false);
+  const [taxonomyRevision, setTaxonomyRevision] = useState(0);
+  const [taxonomyTarget, setTaxonomyTarget] = useState<TaxonomyTarget>();
   useEffect(() => {
     let active = true;
-    api.request<CatalogueCategory[]>('/vendor/activity-categories').then(data => {
+    setLoading(true);
+    setError('');
+    api.request<CatalogueCategory[]>(includeRetired ? '/admin/catalogue/taxonomy' : '/vendor/activity-categories').then(data => {
       if (active) setCategories(data.filter(row => editorCategories.has(row.code) || row.id === mapCategory));
     }).catch(() => { if (active) setError('Categories could not be loaded.'); }).finally(() => { if (active) setLoading(false); });
     api.request<Usage>('/admin/catalogue/usage').then(data => { if (active) setUsage(data); }).catch(() => { if (active) setError('Catalogue usage could not be loaded.'); });
     return () => { active = false; };
-  }, [mapCategory]);
+  }, [mapCategory, includeRetired, taxonomyRevision]);
   const [options, setOptions] = useState<OfferType[]>([]);
   const [signupBusy, setSignupBusy] = useState(false);
   const [signupError, setSignupError] = useState('');
@@ -131,7 +140,7 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
       .then(data => { if (active) setOptions(data.items); })
       .catch(() => { if (active) setSignupError('Vendor sign-up options could not be loaded.'); });
     return () => { active = false; };
-  }, [canManageSignup, tab]);
+  }, [canManageSignup, tab, taxonomyRevision]);
   async function changeSignup(option: OfferType) {
     setSignupBusy(true);
     setSignupError('');
@@ -159,14 +168,23 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
       <details><summary>Manage registration options and display order</summary><AdminRegistrationOfferTypes /></details></div> : <div className="overview-card">
       {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} openLocations={openLocations} /> :
         tab === 'Languages' ? <LanguageList canAdd={canManageDestinations} usage={usage?.languages} /> :
-        loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No active product categories.</p> : <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
+        <><label className="wizard-check"><input type="checkbox" checked={includeRetired}
+          onChange={event => setIncludeRetired(event.target.checked)} /> Include retired entries</label>
+        {loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No product categories to display.</p> :
+        <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
           {categories.map(category => {
             const option = options.find(item => item.categoryId === category.id);
-            return <tr key={category.id}><td>{category.name}</td><td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}
-              {usage?.subcategories && <small>{liveProductCount(usage.subcategories[sub.id] ?? 0)}</small>}
-            </li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td>
-              {canManageSignup && <td><input type="checkbox" role="switch" aria-label={`Show ${category.name} at sign-up`} checked={option?.status ?? false} disabled={!option || signupBusy} onChange={() => { if (option) void changeSignup(option); }} /></td>}
-              <CategoryMapping category={category} canEdit={canEditMapping} openMapping={category.id === mapCategory} onSaved={(code, refreshedListings) => {
+            return <tr key={category.id}><td>{category.name}{category.active === false && <small>Retired</small>}
+              <button type="button" className="link-button catalogue-usage-link" aria-label={`Check usage of ${category.name}`}
+                onClick={() => setTaxonomyTarget({ categoryId: category.id, name: category.name })}>Check usage</button></td>
+              <td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}
+                {sub.active === false && <small>Retired</small>}
+                {usage?.subcategories && <small>{liveProductCount(usage.subcategories[sub.id] ?? 0)}</small>}
+                <button type="button" className="link-button catalogue-usage-link" aria-label={`Check usage of ${sub.name}`}
+                  onClick={() => setTaxonomyTarget({ categoryId: category.id, subcategoryId: sub.id, name: sub.name })}>Check usage</button>
+              </li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td>
+              {canManageSignup && <td><input type="checkbox" role="switch" aria-label={`Show ${category.name} at sign-up`} checked={option?.status ?? false} disabled={!option || signupBusy || category.active === false} onChange={() => { if (option) void changeSignup(option); }} /></td>}
+              <CategoryMapping category={category} canEdit={canEditMapping && category.active !== false} openMapping={category.id === mapCategory} onSaved={(code, refreshedListings) => {
                 setCategories(current => current.map(row => row.id === category.id ? { ...row, mmtCategoryCode: code } : row));
                 setMappingNotice(refreshedListings
                   ? `Mapping saved. Refreshed ${refreshedListings} MakeMyTrip ${refreshedListings === 1 ? 'listing' : 'listings'}.`
@@ -174,7 +192,14 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
               }} />
             </tr>;
           })}
-        </tbody></table></div>}
+        </tbody></table></div>}</>}
     </div>}
+    {taxonomyTarget && <AdminTaxonomyReview target={taxonomyTarget} canManage={canManageDestinations}
+      onClose={() => setTaxonomyTarget(undefined)} onSaved={active => {
+        setMappingNotice(`${taxonomyTarget.name} ${active ? 'restored' : 'retired'}.`);
+        setTaxonomyTarget(undefined);
+        setIncludeRetired(true);
+        setTaxonomyRevision(value => value + 1);
+      }} />}
   </section>;
 }
