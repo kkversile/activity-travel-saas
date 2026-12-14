@@ -72,7 +72,7 @@ export default function SlotGrid({ start, end, duration, capacity, unit, slots, 
         {vendorSlotLengths.map(n => <option key={n} value={n}>{n} min</option>)}
       </select></Field>
       <span className="slot-hint">{duration > 0 ? duration + ' min per session' : 'Set the activity duration above'}
-        {duration > interval && ' · Sessions overlap'}</span>
+        {duration > interval && ' · Generated sessions may overlap'}</span>
       <button type="button" className="btn" onClick={generate} disabled={editing}>Generate slots</button>
     </div>
     <label className="wizard-check"><input type="checkbox" checked={!!breaks.length} disabled={editing}
