@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { FieldFeedback } from '../Ui';
+import ListingAssistant from './ListingAssistant';
 import ListingRewrite from './ListingRewrite';
 import type { WizardStepProps } from './types';
 
@@ -17,6 +18,7 @@ type Props = Pick<WizardStepProps, 'revisionForm' | 'onRevisionChange' | 'locked
 export default function VendorListingFields({ revisionForm: form, onRevisionChange: set, locked, fieldErrors }: Props) {
   const prefix = useId();
   return <div className="experience-form-grid vendor-details-v2">
+    {!locked && <ListingAssistant form={form} apply={set} />}
     {listingFields.map(({ key, rewrite, label, rows, hint }) => {
       const id = prefix + key;
       const props = {

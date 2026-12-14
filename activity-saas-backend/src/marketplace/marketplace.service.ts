@@ -62,7 +62,8 @@ export class MarketplaceService {
   private safeMedia(media: any) {
     if (!media || (media.fileAssetId && (!media.fileAsset || media.fileAsset.archivedAt || media.fileAsset.visibility !== FileVisibility.PUBLIC || media.fileAsset.purpose !== FilePurpose.PRODUCT_MEDIA))) return null;
     const url = media.externalUrl ?? (media.fileAssetId ? `/api/files/public/${media.fileAssetId}/content` : null);
-    return url ? { id: media.id, kind: media.kind, description: media.description, rank: media.rank, url } : null;
+    return url ? { id: media.id, kind: media.kind, description: media.description, rank: media.rank, url,
+      ...(media.sourceType === 'AI_GENERATED' ? { aiGenerated: true } : {}) } : null;
   }
 
   private searchable(plan: any, query?: string) {
@@ -147,7 +148,7 @@ export class MarketplaceService {
         if ('bookingMode' in s && s.bookingMode && result.bookingMode !== s.bookingMode) continue;
         if ('minRating' in s && s.minRating != null && Number(revision.starRating ?? 0) < s.minRating) continue;
         const coverMedia = revision.media
-          .filter((item: any) => item.kind === 'IMAGE')
+          .filter((item: any) => item.kind === 'IMAGE' && item.sourceType !== 'AI_GENERATED')
           .map((item: any) => this.safeMedia(item))
           .find(Boolean) ?? null;
         const adminMetadata = revision.sourcePayload && typeof revision.sourcePayload === 'object' ? (revision.sourcePayload as any).admin : null;

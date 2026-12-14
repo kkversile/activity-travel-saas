@@ -214,7 +214,7 @@ export class ProductReadinessService {
     }
 
     const mediaReasons: string[] = [];
-    if (!revision?.media?.some((media: any) => media.kind === 'IMAGE')) mediaReasons.push('COVER_IMAGE_MISSING');
+    if (!revision?.media?.some((media: any) => media.kind === 'IMAGE' && media.sourceType !== 'AI_GENERATED')) mediaReasons.push('COVER_IMAGE_MISSING');
     if (revision?.media?.some((media: any) => media.kind === 'IMAGE' && (media.externalUrl || media.sourceUrl))) mediaReasons.push('EXTERNAL_IMAGE_QUALITY_UNVERIFIED');
     if (!revision?.fulfilmentPolicy?.mode) mediaReasons.push('FULFILMENT_POLICY_MISSING');
     if (strict && revision.fulfilmentPolicy?.mode) {

@@ -4,6 +4,8 @@ import { AuthUser } from '../common/auth.types';
 import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiLocationCandidateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiRewriteDto, ActivityAiSaveDraftDto, ActivityAiValidateDto, listingRewriteLimits } from './activity-ai.dto';
 import { prepareImport, sanitizeDraft, validateDraft } from './activity-ai.mapper';
 import { normalizeTaxonomy, suggestProductType } from './activity-ai.schema';
+import { ListingAssistant } from './listing-assistant';
+import type { ListingDraftDto, IllustrationDto, AcceptIllustrationDto } from './listing-assistant.dto';
 import { AiProvider } from './providers/ai-provider.interface';
 import { OpenAiProvider } from './providers/openai.provider';
 import { stripOuterQuotes } from './providers/groq.provider';
@@ -415,6 +417,36 @@ export class ActivityAiService {
 
     await this.consume(user);
     return findPublishedLocation(this.openAi, query);
+  }
+
+  private readonly assistant = new ListingAssistant();
+
+  private checkListingAccess(user: AuthUser) {
+    requireTenant(user);
+    if (this.config.get<string>('AI_LISTING_REWRITE_ENABLED', String(this.enabled())).toLowerCase() !== 'true')
+      throw new ServiceUnavailableException('AI activity editing is disabled by the administrator.');
+  }
+
+  async listingDraft(user: AuthUser, dto: ListingDraftDto, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
+    this.checkListingAccess(user);
+    return this.assistant.draft(user, dto, this.provider, this.config, () => this.consume(user));
+  }
+
+  async illustrations(user: AuthUser, dto: IllustrationDto) {
+    this.checkListingAccess(user);
+    await this.catalogue.assertIllustrationDraft(user, dto.revisionId);
+    return this.assistant.images(user, dto, this.config, () => this.consume(user));
+  }
+
+  async acceptIllustration(user: AuthUser, dto: AcceptIllustrationDto) {
+    this.checkListingAccess(user);
+    const image = this.assistant.preview(user, dto.revisionId, dto.previewId);
+    if (!image || dto.confirmed !== true) throw new BadRequestException('Preview unavailable. Generate and review the illustration again.');
+    const buffer = Buffer.from(image.jpeg, 'base64');
+    return this.catalogue.uploadMedia(user, dto.revisionId, {
+      buffer, size: buffer.length, mimetype: 'image/jpeg', originalname: 'ai-illustration.jpg',
+    }, { uploadId: image.id, kind: 'IMAGE', description: 'AI-generated illustration' }, true);
   }
 
   async rewrite(user: AuthUser, dto: ActivityAiRewriteDto, vendorId?: string) {

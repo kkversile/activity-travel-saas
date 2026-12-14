@@ -6965,7 +6965,16 @@ export class CatalogueService {
     if (existing.revisionId) await this.notifyAdminRevisionEdited(existing.revisionId, user);
     return archivedResult;
   }
+  async assertIllustrationDraft(user: AuthUser, revisionId: string) {
+    const tenantId = await this.tenantForRevision(user, revisionId);
+    const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, product: { tenantId } } });
+    if (!revision || (revision.sourcePayload as any)?.editorVersion !== 2)
+      throw new NotFoundException('Choose a saved activity draft.');
+    this.assertMutableRevision(revision);
+  }
+
   async addMedia(user: AuthUser, revisionId: string, dto: ProductMediaDto) {
+    if (dto.rank != null && dto.rank >= ILLUSTRATION_RANK) throw new ConflictException('Choose an earlier media position.');
     const tenantId = await this.tenantForRevision(user, revisionId);
     const revision = await this.prisma.productRevision.findFirst({
       where: { id: revisionId, product: { tenantId } },
@@ -6993,6 +7002,8 @@ export class CatalogueService {
         },
       });
       if (!asset) throw new NotFoundException("Product media file not found");
+      if (await this.prisma.productMedia.findFirst({ where: { fileAssetId: asset.id, sourceType: 'AI_GENERATED' } }))
+        throw new ConflictException('Generated illustrations must be added through the review step.');
     }
     const media = await this.prisma.$transaction(async (tx) => {
       const current = await tx.productRevision.findFirst({
@@ -7035,6 +7046,7 @@ export class CatalogueService {
     revisionId: string,
     file: any,
     dto: ProductMediaUploadDto,
+    illustration = false,
   ) {
     const tenantId = await this.tenantForRevision(user, revisionId);
     const heic = isHeic(file?.buffer);
@@ -7085,6 +7097,10 @@ export class CatalogueService {
         });
         if (!current) throw new NotFoundException("Product revision not found");
         this.assertMutableRevision(current);
+        if (illustration && !(await tx.productMedia.findFirst({
+          where: { revisionId, archivedAt: null, kind: 'IMAGE', fileAssetId: { not: null }, rank: { lt: ILLUSTRATION_RANK },
+            OR: [{ sourceType: null }, { sourceType: { not: 'AI_GENERATED' } }] },
+        }))) throw new ConflictException('Upload an original cover photo first.');
         const asset = await tx.fileAsset.create({
           data: {
             tenantId,
@@ -7100,20 +7116,21 @@ export class CatalogueService {
             createdById: user.sub,
           },
         });
-        const nextRank =
-          dto.rank ??
-          ((
-            await tx.productMedia.aggregate({
-              where: { revisionId, archivedAt: null },
-              _max: { rank: true },
-            })
-          )._max.rank || 0) + 1;
+        // Reserve the end of the gallery for illustrations, including after a later photo upload.
+        const maxRank = (await tx.productMedia.aggregate({
+          where: { revisionId, archivedAt: null, rank: illustration ? { gte: ILLUSTRATION_RANK } : { lt: ILLUSTRATION_RANK } },
+          _max: { rank: true },
+        }))._max.rank;
+        const nextRank = illustration ? (maxRank ?? ILLUSTRATION_RANK) + 1 : dto.rank ?? (maxRank || 0) + 1;
+        if (!illustration && nextRank >= ILLUSTRATION_RANK) throw new ConflictException('Choose an earlier photo position.');
         const media = await tx.productMedia.create({
           data: {
             revisionId,
             kind: dto.kind,
             fileAssetId: asset.id,
             ...(uploadId ? { id: uploadId } : {}),
+            ...(illustration ? { sourceType: 'AI_GENERATED', rightsStatus: 'VENDOR_REVIEWED',
+              rightsNote: 'Supplementary illustration. Vendor confirmed accuracy.' } : {}),
             description: dto.description,
             seoTitle: dto.seoTitle,
             seoDescription: dto.seoDescription,
@@ -7131,6 +7148,7 @@ export class CatalogueService {
             revisionId,
             mediaId: media.id,
             kind: media.kind,
+            ...(illustration ? { sourceType: 'AI_GENERATED', confirmed: true } : {}),
           },
         });
         await this.tagAdminRevisionEdit(tx, revisionId, user, [`photos.${media.id}`]);
@@ -7212,6 +7230,7 @@ export class CatalogueService {
     if (!revision) throw new NotFoundException("Product revision not found");
     this.assertMutableRevision(revision);
     const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${revisionId} FOR UPDATE`;
       const current = await tx.productRevision.findFirst({
         where: { id: revisionId, productId: revision.productId },
       });
@@ -7221,6 +7240,11 @@ export class CatalogueService {
         where: { id: mediaId, revisionId },
       });
       if (!media) throw new NotFoundException("Media not found");
+      if (media.kind === 'IMAGE' && media.sourceType !== 'AI_GENERATED') {
+        const others = await tx.productMedia.findMany({ where: { revisionId, archivedAt: null, kind: 'IMAGE', id: { not: mediaId } } });
+        if (others.some(row => row.sourceType === 'AI_GENERATED') && !others.some(row => row.sourceType !== 'AI_GENERATED' && row.fileAssetId))
+          throw new ConflictException('Upload a replacement cover or remove the AI illustrations first.');
+      }
       const updated = await tx.productMedia.update({
         where: { id: mediaId },
         data: { archivedAt: new Date() },
@@ -7268,6 +7292,8 @@ export class CatalogueService {
         where: { id: mediaId, revisionId, archivedAt: null },
       });
       if (!media) throw new NotFoundException("Media not found");
+      if (media.sourceType === 'AI_GENERATED' || dto.rank >= ILLUSTRATION_RANK)
+        throw new ConflictException('Illustrations must stay after the original photos.');
       const updated = await tx.productMedia.update({
         where: { id: mediaId },
         data: { rank: dto.rank },
@@ -7288,3 +7314,5 @@ export class CatalogueService {
     return updated;
   }
 }
+
+const ILLUSTRATION_RANK = 1000000;
