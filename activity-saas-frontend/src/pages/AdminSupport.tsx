@@ -35,17 +35,19 @@ const formatDuration = (minutes: number) => {
 const statusFor = (status: SupportStatus, source: SupportSource) => status === 'WAITING_VENDOR'
   ? `Waiting on ${source === 'AGENT' ? 'agent' : source === 'DISPUTE' ? 'guest' : 'vendor'}` : supportStatusLabels[status];
 
-function SupportMetrics({ data }: { data: Summary }) {
-  return <div className="kpi-row three support-kpis">
+function SupportMetrics({ data, paymentOnly }: { data: Summary; paymentOnly: boolean }) {
+  return <div className={`kpi-row ${paymentOnly ? 'two' : 'three'} support-kpis`}>
     <div className="kpi-card"><span>First response · 7 d</span><strong>{data.firstResponseMinutes == null ? '—' : formatDuration(data.firstResponseMinutes)}</strong>
       <small>Target {formatDuration(data.firstResponseTargetMinutes)}</small></div>
     <div className="kpi-card"><span>Resolved · 7 d</span><strong>{data.resolved}</strong></div>
-    <div className="kpi-card"><span>Open disputes</span><strong>{data.openDisputes}</strong>
-      {data.disputedBookingValue.length > 0 && <small>{data.disputedBookingValue.map(sale => money(sale.amount, sale.currency)).join(' · ')} in linked bookings</small>}</div>
+    {!paymentOnly && <div className="kpi-card"><span>Open disputes</span><strong>{data.openDisputes}</strong>
+      {data.disputedBookingValue.length > 0 && <small>{data.disputedBookingValue.map(sale => money(sale.amount, sale.currency)).join(' · ')} in linked bookings</small>}</div>}
   </div>;
 }
 
-export default function AdminSupport({ canLogDispute, currentUserId }: { canLogDispute: boolean; currentUserId?: string }) {
+export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly = false }: {
+  canLogDispute: boolean; currentUserId?: string; paymentOnly?: boolean;
+}) {
   const drawer = useRef<HTMLDialogElement>(null);
   const requests = useRef(0);
   const [bookingId, setBookingId] = useState(() => new URLSearchParams(window.location.search).get('bookingId') || '');
@@ -170,7 +172,8 @@ export default function AdminSupport({ canLogDispute, currentUserId }: { canLogD
   const changed = ticket && (reply.trim() || status !== ticket.status || priority !== ticket.priority || assigneeId !== (ticket.assignee?.id || ''));
   const target = summary?.firstResponseTargetMinutes;
   return <div className="admin-support">
-    <header className="admin-hero"><div><h2>Support &amp; disputes</h2><p className="muted">Requests from vendors and agents, and guest disputes.</p></div>
+    <header className="admin-hero"><div><h2>{paymentOnly ? 'Payment support' : 'Support & disputes'}</h2>
+      <p className="muted">{paymentOnly ? 'Payment requests from vendors and agents.' : 'Requests from vendors and agents, and guest disputes.'}</p></div>
       {canLogDispute && <button type="button" className="btn primary" disabled={busy} onClick={() => { setReport(initialForm); setLogging(true); }}>Log guest dispute</button>}
     </header>
     <div className="admin-support-filters"><label className="field"><span>Status</span><select aria-label="Filter by status" value={filter} disabled={busy} onChange={event => setFilter(event.target.value)}>
@@ -205,7 +208,7 @@ export default function AdminSupport({ canLogDispute, currentUserId }: { canLogD
       {more && <button type="button" className="btn small" disabled={busy} onClick={() => void run(() => load(filter, tickets?.at(-1)), setError)}>Older requests</button>}
     </section>
     {summaryError && <ErrorBox error={summaryError} />}
-    {summary && <SupportMetrics data={summary} />}
+    {summary && <SupportMetrics data={summary} paymentOnly={paymentOnly} />}
     {open && <dialog ref={drawer} className="admin-support-drawer" aria-label={ticket?.subject || 'Log guest dispute'}
       onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => {
