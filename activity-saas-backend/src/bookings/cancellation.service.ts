@@ -329,7 +329,15 @@ export class CancellationService {
       const updated = await tx.bookingCancellation.update({ where: { id: cancellation.id }, data: { cancellationCharge: roundedCharge, refundEntitlement: roundedRefund, financialState: state, calculationSnapshot: { ...((cancellation.calculationSnapshot as any) ?? {}), financeResolution: { charge: roundedCharge.toString(), refund: roundedRefund.toString(), reason: dto.reason.trim() } } } });
       await this.addFinancialEvent(tx, { eventKey: `cancellation:${cancellationId}:financial-resolved`, bookingId: cancellation.bookingId, cancellationId, type: FinancialEventType.CANCELLATION_FINANCIAL_RESOLVED, status: FinancialEventStatus.POSTED, currency: cancellation.currency, amount: roundedCharge, components: { originalBookingAmount: bookingAmount.toString(), resolvedCancellationCharge: roundedCharge.toString(), resolvedRefundEntitlement: roundedRefund.toString(), initiator: cancellation.initiator, resolutionReason: dto.reason.trim(), previousFinancialState, newFinancialState: state, economicsSnapshotId: cancellation.booking.economicsSnapshot?.id ?? null }, reason: dto.reason.trim(), actorUserId: user.sub, occurredAt: now });
       if (!roundedRefund.eq(0)) await this.createRefund(tx, updated, roundedRefund, cancellation.currency, user.sub, now);
-      await this.audit.write(tx, { actor: user, tenantId: cancellation.booking.vendorTenantId, action: 'CANCELLATION_FINANCIAL_RESOLVED', entityType: 'BookingCancellation', entityId: cancellation.id, reason: dto.reason });
+      await this.audit.write(tx, {
+        actor: user, tenantId: cancellation.booking.vendorTenantId, action: 'CANCELLATION_FINANCIAL_RESOLVED',
+        entityType: 'BookingCancellation', entityId: cancellation.id, reason: dto.reason,
+        beforeState: { financialState: previousFinancialState },
+        afterState: {
+          financialState: state, currency: cancellation.currency,
+          cancellationCharge: roundedCharge.toString(), refundEntitlement: roundedRefund.toString(),
+        },
+      });
       await this.outbox.enqueue(tx, { tenantId: cancellation.booking.vendorTenantId, eventType: 'CANCELLATION_FINANCIAL_RESOLVED', aggregateType: 'BookingCancellation', aggregateId: cancellation.id, payload: { bookingId: cancellation.bookingId, cancellationCharge: roundedCharge.toString(), refundEntitlement: roundedRefund.toString(), financialState: state } });
       return updated;
     }, { timeout: 30000, maxWait: 30000 });
