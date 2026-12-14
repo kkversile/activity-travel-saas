@@ -172,7 +172,7 @@ export class DistributionService {
       canSeeSales ? this.prisma.booking.groupBy({ by: ['distributionChannelId', 'channel', 'currency'],
         where: { ...productionBookingWhere, createdAt: { gte: new Date(+now - 30 * 86400000), lte: now } }, _sum: { amount: true } }) : Promise.resolve([]),
     ]);
-    const mmtCategoryIssues = canSeeEvents && channels.some(channel => channel.active && isMakeMyTripChannel(channel.code))
+    const mmtCategoryIssues = channels.some(channel => channel.active && isMakeMyTripChannel(channel.code))
       ? await listMissingMmtMappings(this.prisma, now) : [];
     const mmtIssuesByChannel = new Map<string, number>();
     for (const issue of mmtCategoryIssues) mmtIssuesByChannel.set(issue.channelId, (mmtIssuesByChannel.get(issue.channelId) ?? 0) + 1);

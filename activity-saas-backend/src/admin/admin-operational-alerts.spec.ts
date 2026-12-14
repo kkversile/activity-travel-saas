@@ -12,6 +12,7 @@ function prisma(rows: unknown[]) {
   const db = {
     booking: { findMany: jest.fn().mockResolvedValue([{ id: 'booking-1' }, { id: 'booking-2' }]) },
     distributionProjectionFailure: { count: jest.fn().mockResolvedValue(3) },
+    activityCategory: { findMany: jest.fn().mockResolvedValue([]) },
     $queryRaw: jest.fn().mockResolvedValue(rows),
   };
   return { db, client: db as unknown as PrismaService };

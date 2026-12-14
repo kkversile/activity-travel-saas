@@ -2,7 +2,7 @@ import type { AdminPage } from '../App';
 
 export const adminNavigationCountsChanged = 'voya:admin-navigation-counts-changed';
 export const adminNavigationCountLabels: Partial<Record<AdminPage, [singular: string, plural: string]>> = {
-  distribution: ['feed sync error', 'feed sync errors'],
+  distribution: ['channel issue', 'channel issues'],
   bookings: ['booking needing attention', 'bookings needing attention'],
   support: ['unresolved support request', 'unresolved support requests'],
 };
