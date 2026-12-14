@@ -285,7 +285,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   const dashboardOpen = page === 'dashboard';
   useEffect(() => { if (dashboardOpen) return; let active = true; const refreshApprovals = () => { api.request<{ total: number }>('/admin/work-queue/summary').then((summary) => { if (active) setApprovalCount(summary.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, user.staffRole, dashboardOpen]);
   useEffect(() => { if (!mobileMenuOpen) return; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false); }; window.addEventListener('keydown', closeOnEscape); return () => window.removeEventListener('keydown', closeOnEscape); }, [mobileMenuOpen]);
-  function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string; section?: 'groups' | 'selection-weights' | 'sync-errors'; queueType?: string; queueView?: 'mine'; bookingId?: string; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
+  function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string; section?: 'groups' | 'selection-weights' | 'sync-errors'; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; bookingId?: string; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
     const safe = safePage(next);
     setPage(safe);
     setMobileMenuOpen(false);
