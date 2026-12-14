@@ -26,6 +26,7 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const request = useRef(0);
+  const alertRequest = useRef(0);
   const header = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const alertsButton = useRef<HTMLButtonElement>(null);
@@ -40,9 +41,9 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
   }
   useEffect(() => {
     let active = true;
-    const id = request.current;
+    const id = ++alertRequest.current;
     api.request<AlertResponse>('/admin/work-queue/alerts')
-      .then(result => { if (active && id === request.current) setUnread(result.unread ?? 0); })
+      .then(result => { if (active && id === alertRequest.current) setUnread(result.unread ?? 0); })
       .catch(() => {});
     return () => { active = false; };
   }, []);
@@ -83,11 +84,10 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
     setBusy(true);
     try {
       if (kind === 'alerts') {
+        const unreadId = ++alertRequest.current;
         const result = await api.request<AlertResponse>('/admin/work-queue/alerts');
-        if (id === request.current) {
-          setAlerts(result.items);
-          setUnread(result.unread ?? 0);
-        }
+        if (id === request.current) setAlerts(result.items);
+        if (unreadId === alertRequest.current) setUnread(result.unread ?? 0);
       } else {
         const result = await api.request<{ items: LookupRow[] }>('/admin/lookup?q=' + encodeURIComponent(query.trim()));
         if (id === request.current) setRows(result.items.filter(row => canOpen(row.page)));
