@@ -3,6 +3,8 @@ import { defaultVendorGuestQuestions, normalizeVendorGuestQuestions } from '../.
 import { normaliseGuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
 import { titleIssue, summaryIssue, validMeetingPin } from '../../../../activity-saas-backend/src/common/single-product-qc';
 import './single-product.css';
+import type { VisitorIssue } from '../../../../activity-saas-backend/src/common/visitor-rates';
+import GuestPreview from './GuestPreview';
 import ProductListingPreview from './ProductListingPreview';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -122,6 +124,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const unifiedInitialStep = vendorStepForField(initialStep);
   const [calendarFocus, setCalendarFocus] = useState<{ planId: string; date: string }>();
   const [calendarPlanId, setCalendarPlanId] = useState<string>();
+  const [priceIssue, setPriceIssue] = useState<VisitorIssue>();
+  const [confirmed, setConfirmed] = useState(false);
   const [ratePlanFocus, setRatePlanFocus] = useState<string>();
 
   const [activeStep, setActiveStep] = useState<WizardStep>(unifiedInitialStep);
@@ -265,7 +269,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const onRevisionChange = <K extends keyof RevisionForm>(key: K, value: RevisionForm[K]) => {
     if (viewOnly) return;
     if (key === 'durationValue' || key === 'durationUnit') setDurationErrors({});
-    setForm(old => ({ ...old, [key]: value, ...((key === 'lat' || key === 'lon') && old[key] !== value ? { meetingPinConfirmed: false } : {}) }));
+    setForm(old => ({ ...old, [key]: value,
+      ...(old.listingReview?.fields.some(field => field === key) && old[key] !== value
+        ? { listingReview: { fields: old.listingReview.fields, reset: true } } : {}), ...((key === 'lat' || key === 'lon') && old[key] !== value ? { meetingPinConfirmed: false } : {}) }));
     setDirty(true);
     setNotice('');
   };
@@ -279,6 +285,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     const mode = fulfilment.mode; const evidence = mode === 'AUTO' ? [] : mode === 'PNR_ONLY' ? ['PNR_REFERENCE'] : mode === 'TICKET_QR' ? (fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)).length ? fulfilment.requiredEvidenceKinds.filter((kind) => ['TICKET_FILE', 'QR_TOKEN'].includes(kind)) : ['TICKET_FILE']) : fulfilment.requiredEvidenceKinds;
     const sourcePayload: Record<string, unknown> = {
       ...(snapshot.revision?.sourcePayload || {}),
+      ...(form.listingReview?.fields.length ? { listingReviewRequest: {
+        fields: form.listingReview.fields, confirm: form.listingReview.confirm, reset: form.listingReview.reset,
+      } } : {}),
       editorVersion: 2, singleProductSpec: true, addOns: form.addOns || [],
       overnight: form.overnight ? { ...form.overnight, nights: Number(form.overnight.nights) } : null,
       meetingPinConfirmed: hasPin && form.meetingPinConfirmed, sameEnd: form.sameEnd, guestEligibility: normaliseGuestEligibility(form.guestEligibility),
@@ -298,7 +307,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       lat: hasPin ? Number(form.lat) : null,
       lon: hasPin ? Number(form.lon) : null,
     };
-    return { productName: form.productName.trim(), type: form.type, subType: form.subType.trim(), category: form.category.trim() || undefined, subCategory: form.subCategories.join(', ') || form.subCategory.trim() || undefined, shortDescription: form.shortDescription.trim() || undefined, metaname: form.metaname.trim() || undefined, description: form.description, highlights: splitContentList(form.highlights), channels: form.channels, terms: splitList(form.terms), importantInfo: splitList(form.importantInfo), thingsToCarry: splitList(form.thingsToCarry), safetyMeasures: splitList(form.safetyMeasures), additionalInfo: splitList(form.additionalInfo), howToRedeem: splitList(form.howToRedeem), labels: splitList(form.labels), cityName: form.cityName.trim(), stateName: form.stateName.trim(), countryName: form.countryName.trim(), ...location, meetingModel: form.meetingModel || undefined, meetingPoint: form.meetingPoint.trim() || undefined, durationValue: form.durationValue || undefined, durationUnit: form.durationUnit || undefined, guideIncluded: form.guideIncluded || undefined, guideLanguages, included: splitContentList(form.included), notIncluded: splitContentList(form.notIncluded), endPoint: (form.sameEnd ? form.meetingPoint : form.endPoint) || undefined, thingsToKnow: form.thingsToKnow || undefined, accessibility: splitList(form.accessibility), followItinerary: form.followItinerary, voucherCodeSource: form.voucherCodeSource || undefined, voucherAcceptedAs: form.voucherAcceptedAs || undefined, voucherInstructions: form.voucherInstructions || undefined, cancellationPreset: form.cancellationPreset || undefined, travellerDetails: preserveQuestions ? undefined : normalizeVendorGuestQuestions(form.travellerDetails), amendmentPolicy: form.amendmentPolicy || undefined, sourcePayload, fulfilmentPolicy: mode ? { ...fulfilment, reviewRequired: fulfilment.reviewRequired, requiredEvidenceKinds: evidence, evidenceMatchMode: mode === 'PNR_ONLY' ? 'ALL' : mode === 'TICKET_QR' ? 'ANY' : fulfilment.evidenceMatchMode, voucherNotes: splitList(fulfilment.voucherNotes) } : undefined };
+    return { productName: form.productName.trim(), type: form.type, subType: form.subType.trim(), category: form.category.trim() || undefined, subCategory: form.subCategories.join(', ') || form.subCategory.trim() || undefined, shortDescription: form.shortDescription.trim() || undefined, metaname: form.metaname.trim() || undefined, description: form.description, highlights: splitContentList(form.highlights), channels: form.channels, terms: splitList(form.terms), importantInfo: splitList(form.importantInfo), thingsToCarry: splitList(form.thingsToCarry), safetyMeasures: splitList(form.safetyMeasures), additionalInfo: splitList(form.additionalInfo), howToRedeem: splitList(form.howToRedeem), labels: splitList(form.labels), cityName: form.cityName.trim(), stateName: form.stateName.trim(), countryName: form.countryName.trim(), ...location, meetingModel: form.meetingModel || undefined, meetingPoint: form.meetingPoint.trim() || undefined, durationValue: form.durationValue || undefined, durationUnit: form.durationUnit || undefined, guideIncluded: form.guideIncluded || undefined, guideLanguages, included: splitContentList(form.included), notIncluded: splitContentList(form.notIncluded), endPoint: (form.sameEnd ? form.meetingPoint : form.endPoint) || undefined, thingsToKnow: form.thingsToKnow || (form.listingReview?.fields.includes('thingsToKnow') ? '' : undefined), accessibility: splitList(form.accessibility), followItinerary: form.followItinerary, voucherCodeSource: form.voucherCodeSource || undefined, voucherAcceptedAs: form.voucherAcceptedAs || undefined, voucherInstructions: form.voucherInstructions || undefined, cancellationPreset: form.cancellationPreset || undefined, travellerDetails: preserveQuestions ? undefined : normalizeVendorGuestQuestions(form.travellerDetails), amendmentPolicy: form.amendmentPolicy || undefined, sourcePayload, fulfilmentPolicy: mode ? { ...fulfilment, reviewRequired: fulfilment.reviewRequired, requiredEvidenceKinds: evidence, evidenceMatchMode: mode === 'PNR_ONLY' ? 'ALL' : mode === 'TICKET_QR' ? 'ANY' : fulfilment.evidenceMatchMode, voucherNotes: splitList(fulfilment.voucherNotes) } : undefined };
   }
   async function saveDraft(meetingPoint?: MeetingPointPin): Promise<boolean | string> {
     if (saveInFlightRef.current) return saveInFlightRef.current;
@@ -369,7 +378,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
             await api.request(locationPath, { method: adminContext ? 'PUT' : 'POST', body: JSON.stringify(locationBody) });
           }
           if (draftForm.currency !== snapshot.product.currency) await api.request(`/products/${snapshot.product.id}/currency`, { method: 'PATCH', body: JSON.stringify({ currency: draftForm.currency }) });
-          if (needsVendorEditorUpdate && updated?.sourcePayload) {
+          if (updated?.sourcePayload && (needsVendorEditorUpdate || draftForm.listingReview)) {
+            setForm(current => current.listingReview === draftForm.listingReview
+              ? { ...current, listingReview: updated.sourcePayload?.listingReview as RevisionForm['listingReview'] } : current);
             setSnapshot(current => current.revision?.id === revision.id
               ? { ...current, revision: { ...current.revision, sourcePayload: updated.sourcePayload } }
               : current);
@@ -502,12 +513,13 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
     validation.clear();
     setReviewCheck('checking');
     if (step !== 4) setCalendarFocus(undefined);
-    if (step !== 3) setRatePlanFocus(undefined);
+    if (step !== 3) { setRatePlanFocus(undefined); setPriceIssue(undefined); }
     setActiveStep(step);
     return true;
   }
   async function startRevision(sourceRevisionId?: string) { if (viewOnly || !snapshot.product) return; setBusy(true); setError(''); try { await api.request(`/products/${snapshot.product.id}/revisions`, { method: 'POST', body: JSON.stringify(sourceRevisionId ? { sourceRevisionId } : {}) }); await reload(snapshot.product.id); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); } }
-  async function submit() { if (!snapshot.product || !revision || revision.status !== 'DRAFT') return; const saved = await saveDraft(); if (!saved) return; setBusy(true); try { const result = await api.request<ProductReadiness>(`/products/${snapshot.product.id}/readiness`); if (!result.ready) { setReviewCheck(result); setSavedRevisionTick(value => value + 1); setError('This experience still needs attention before it can be submitted.'); setActiveStep(5); return; } const submitted = await api.request<{ status?: string }>(`/product-revisions/${revision.id}/submit`, { method: 'POST' }); await reload(snapshot.product.id); onChanged(); setNotice(submitted.status === 'PUBLISHED' ? 'Published directly and is now live.' : 'Submitted for review. Platform review can now publish this revision.'); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); } }
+  useEffect(() => { setConfirmed(false); }, [reviewCheck, dirty, activeStep, savedRevisionTick, revision?.id]);
+  async function submit() { if ((!adminContext && !confirmed) || !snapshot.product || !revision || revision.status !== 'DRAFT') return; const saved = await saveDraft(); if (!saved) return; setBusy(true); try { const result = await api.request<ProductReadiness>(`/products/${snapshot.product.id}/readiness`); if (!result.ready) { setReviewCheck(result); setSavedRevisionTick(value => value + 1); setError('This experience still needs attention before it can be submitted.'); setActiveStep(5); return; } const submitted = await api.request<{ status?: string }>(`/product-revisions/${revision.id}/submit`, { method: 'POST', body: JSON.stringify({ confirmed }) }); await reload(snapshot.product.id); onChanged(); setNotice(submitted.status === 'PUBLISHED' ? 'Published directly and is now live.' : 'Submitted for review. Platform review can now publish this revision.'); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); } }
   async function close() { if (busyRef.current) return; if (dirtyRef.current && !window.confirm('You have unsaved changes. Close without saving? Your persisted draft will remain available.')) return; onDone(); }
   const completed = new Set<number>(completedSteps);
   if (pricingSaved || snapshot.variants.some((variant) => (variant.ratePlans || []).length)) completed.add(5);
@@ -519,6 +531,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   const submitHints = shows(9) && !locked
     ? !snapshot.product ? ['Save a draft before submitting for review.'] : submissionHints(reviewCheck, dirty, fulfilment)
     : [];
+  if (!adminContext && shows(9) && !locked && !confirmed && !submitHints.length)
+    submitHints.push('Confirm the listing in Review & submit to continue.');
   const footer = <WizardFooter step={activeStep} busy={busy || pricingBusy} locked={locked} totalSteps={unifiedLabels.length}
     submitHints={submitHints} submitLabel={publishDirectly ? 'Publish directly' : undefined}
     saveDisabled={needsVendor || marginInvalid} nextDisabled={needsVendor || marginInvalid}
@@ -549,7 +563,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   ];
   const photosStep = shows(3) && <PhotosStep {...stepProps} locked={locked || busy}
     onRefresh={() => refresh(true)} onUploadBusyChange={value => onPricingBusyChange(value, true)} />;
-  const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${adminContext ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit product') : 'Add a product'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Build your listing, set prices and availability, then submit it for review.'}</p></div>{!fullPage && previewInHeader && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{adminVendor.error}{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${adminEditTime(adminEdit.lastEditedAt)}` : ''}. Please review the latest activity details.</div>}{rejected && (!revision || revision.id === rejected.id) && <div className="alert error"><b>QC requested changes.</b> {rejected.rejectionReason || 'No reason supplied.'} {!viewOnly && <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button>}</div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && revision.status !== 'REJECTED' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={['experience-wizard', 'single-product-wizard vendor-editor-v2', previewOpen && 'has-listing-preview'].filter(Boolean).join(' ')}>
+  const frame = <div ref={dialogRef} className={fullPage ? 'partner-editor-card voya-experience-ux' : `voya-experience-ux experience-modal${adminEditorClass}${adminContext ? ' partner-editor-frame partner-editor-card admin-product-view' : ''}`} {...(fullPage ? { 'aria-labelledby': 'experience-modal-title' } : { role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'experience-modal-title' })}>{pendingOutletChange && <ConfirmDialog title="Discard unsaved product changes?" message="Changing outlet will discard your unsaved edits. Your saved draft stays in its current outlet. Cancel to keep editing and save your work first." confirmLabel="Discard and change outlet" busy={busy || pricingBusy} onCancel={() => setPendingOutletChange(null)} onConfirm={() => { const change = pendingOutletChange; setPendingOutletChange(null); change.proceed(); }} />}<header className="experience-modal-header"><div><h2 id="experience-modal-title">{snapshot.product ? (viewOnly ? (form.productName || 'View marketplace experience') : 'Edit product') : 'Add a product'}</h2><p>{viewOnly ? [vendorNameOverride, snapshot.product?.publicCode || snapshot.product?.productCode, 'Read-only product details'].filter(Boolean).join(' · ') : 'Build your listing, set prices and availability, then submit it for review.'}</p></div>{!fullPage && previewInHeader && previewControl}<button ref={closeRef} type="button" className="experience-modal-close" aria-label="Close experience wizard" disabled={busy || pricingBusy} onClick={() => void close()}>×</button></header>{loading ? <Loading text="Loading experience…" /> : <><div className="experience-modal-body">{adminVendor.error}{error && <ErrorBox error={error} />}{notice && <div className="alert success">{notice}</div>}{!adminContext && adminEdit?.editedByAdmin && <div className="alert info" role="status">Updated by {adminEdit.lastEditedByName || 'Voya Admin'}{adminEdit.lastEditedAt ? ` · ${adminEditTime(adminEdit.lastEditedAt)}` : ''}. Please review the latest activity details.</div>}{rejected && (!revision || revision.id === rejected.id) && <div className="alert error"><b>QC requested changes.</b> {rejected.rejectionReason || 'No reason supplied.'} {!viewOnly && <button type="button" className="link-button" onClick={() => void startRevision(rejected.id)}>Create corrected draft</button>}</div>}{snapshot.product && revision && revision.status !== 'DRAFT' && <div className="experience-readonly-banner"><b>{revision.status === 'UNDER_REVIEW' ? 'Under review' : revision.status === 'PUBLISHED' ? 'Published revision' : revision.status}</b><span>This revision is read-only. {revision.status === 'PUBLISHED' && 'Create a working revision to make changes.'}</span>{revision.status !== 'UNDER_REVIEW' && revision.status !== 'REJECTED' && !viewOnly && <button type="button" className="btn small" onClick={() => void startRevision()}>Create working revision</button>}</div>}<div className={['experience-wizard', 'single-product-wizard vendor-editor-v2', previewOpen && adminContext && 'has-listing-preview'].filter(Boolean).join(' ')}>
       <WizardNavigation activeStep={activeStep} completed={new Set(vendorSections.flatMap((section, index) => section.fields.every(field => completed.has(field)) ? [index + 1] : []))} onSelect={selectStep} busy={busy || pricingBusy || needsVendor || marginInvalid} labels={unifiedLabels} />
       <main className="experience-wizard-content">
         <div className="experience-step-context" role="note">
@@ -563,7 +577,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
               canPublishDirectly={canPublishDirectly} canManageMargins={canManageMargins}
               onSaveMeetingPoint={viewOnly ? undefined : saveMeetingPoint} />)}
           {shows(2) && <ExperienceStep {...stepProps} locked={stepProps.locked || busy}>{photosStep}</ExperienceStep>}
-          {shows(5) && <VendorRatePlanV2 key={revision?.id} {...stepProps} focusVariantId={ratePlanFocus} onRefresh={() => refresh(true)} onReviewCalendarConflict={focus => { setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={locked && (adminContext || snapshot.product?.status !== "LIVE")} />}
+          {shows(5) && <VendorRatePlanV2 key={revision?.id} {...stepProps} focusVariantId={ratePlanFocus} priceIssue={priceIssue} onRefresh={() => refresh(true)} onReviewCalendarConflict={focus => { setDirty(false); setError(''); setCalendarFocus(focus); setActiveStep(4); }} locked={locked && (adminContext || snapshot.product?.status !== "LIVE")} />}
           {shows(5) && <ProductAddOnsEditor fieldErrors={fieldErrors} value={form.addOns || []} currency={form.currency} onChange={value => onRevisionChange('addOns', value)} locked={locked || pricingBusy} />}
           {!viewOnly && !(adminContext && locked) && shows(6) && <div className="vendor-calendar-skip calendar-skip">
             <div><b>Same price and capacity every day?</b><p>{dirty ? 'Save or discard your calendar edits before skipping.' : 'You can skip this step. Normal prices apply on unchanged dates. You can change dates later from Availability.'}</p></div>
@@ -579,14 +593,20 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
           {!previewInHeader && !viewOnly && shows(9) && <div className="experience-step-card vendor-calendar-skip">
             <div><b>Guest listing preview</b><p>Review what guests will see before you submit.</p></div>{previewControl}
           </div>}
-          {shows(9) && <ReviewSubmitStep {...stepProps} savedRevisionTick={savedRevisionTick} onReviewCheck={setReviewCheck} onNavigate={async (field, needsFix) => {
+          {shows(9) && <ReviewSubmitStep {...stepProps} confirmed={confirmed} onConfirm={setConfirmed} dirty={dirty}
+            onPriceFix={async issue => {
+              if (await selectStep(3)) { setRatePlanFocus(issue.variantId); setPriceIssue(issue); }
+            }} savedRevisionTick={savedRevisionTick} onReviewCheck={setReviewCheck} onNavigate={async (field, needsFix) => {
             const step = vendorStepForField(field);
             if ((step === activeStep || await selectStep(step)) && needsFix) validateSection(step);
           }} />}
         </>
         {fullPage && footer}
       </main>
-      {previewOpen && (
+      {previewOpen && !adminContext && <GuestPreview form={form} snapshot={snapshot} close={() => setPreviewOpen(false)}>
+        <WizardProgress score={contentScore} fulfilmentReady={fulfilmentReady} />
+      </GuestPreview>}
+      {previewOpen && adminContext && (
         <div className="single-product-preview">
           <ProductListingPreview form={form} snapshot={snapshot} editorV2 />
           <WizardProgress score={contentScore} fulfilmentReady={fulfilmentReady} />

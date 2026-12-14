@@ -58,6 +58,20 @@ describe('Details & photos', () => {
     expect(screen.getByLabelText(/^Short summary/)).toHaveValue('Explore the permanent collection.');
     expect(screen.getByLabelText('Know before you go')).toHaveValue('Check the gallery map.');
   });
+  it('tracks applied fields, allows draft saves and clears confirmation on an edit', async () => {
+    const request = await openDetails();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate all content with AI' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply selected fields' }));
+    fireEvent.click(screen.getByLabelText(/I verified the accuracy/));
+    expect(screen.getByText(/Verified locally/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Know before you go'), { target: { value: 'Arrive ten minutes early.' } });
+    expect(screen.getByLabelText(/I verified the accuracy/)).not.toBeChecked();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+    await waitFor(() => {
+      const patch = request.mock.calls.find(([path, init]) => path.endsWith('/details-revision') && init?.method === 'PATCH');
+      expect(JSON.parse(String(patch?.[1]?.body)).sourcePayload.listingReviewRequest).toEqual({ fields: ['thingsToKnow'], reset: true });
+    });
+  });
   it('requires a fresh confirmation after regenerating an illustration', async () => {
     const request = await openDetails();
     fireEvent.click(screen.getByRole('button',{name:'Generate images with AI'}));

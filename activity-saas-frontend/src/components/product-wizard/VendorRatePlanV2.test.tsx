@@ -10,6 +10,7 @@ const basics = { address: 'North entrance', lat: '9.9797944', lon: '77.06135', m
 const point = { venue: basics.address, latitude: basics.lat, longitude: basics.lon };
 const apply = '/products/p/prices-availability/apply';
 async function setup({ confirmed = true, failBlueprint = false, variants = [] as ProductVariant[],
+  target = undefined as import('../../../../activity-saas-backend/src/common/visitor-rates').VisitorIssue | undefined,
   locationResults = {} as Record<string, unknown>, options = [] as unknown[],
   agreement = { model: 'NET_RATE', commissionPercent: null } as WizardStepProps['agreement'] } = {}) {
   let submit: (() => Promise<boolean>) | null = null;
@@ -32,7 +33,7 @@ async function setup({ confirmed = true, failBlueprint = false, variants = [] as
     onSaveDraft, onError, onRevisionChange: vi.fn(), onRefresh: vi.fn(), onFulfilmentChange: vi.fn(),
     onRegisterPricingSave: handler => { submit = handler; },
   };
-  render(<VendorRatePlanV2 {...props} />);
+  render(<VendorRatePlanV2 {...props} priceIssue={target} focusVariantId={target?.variantId} />);
   await screen.findByText(/Rate plan 1 ·/);
   return {
     onError, onSaveDraft, request,
@@ -157,6 +158,24 @@ describe('rate plan venue search', () => {
 });
 
 describe('single form per vendor rate plan', () => {
+  it('opens and focuses the SAARC MRP on the exact plan named by final review', async () => {
+    const variants = ['Morning', 'Midday'].map((name, i) => ({
+      id: 'v' + i, name, variantCode: 'RP-0' + (i + 1), durationMinutes: 90, status: 'ACTIVE', version: 1,
+    } as ProductVariant));
+    await setup({ variants, target: { variantId: 'v1', planId: 'p2', code: 'RP-02', name: 'Midday', ticket: 'ADULT',
+      from: '2026-12-15', band: 'saarc', field: 'mrp', message: 'Check MRP' },
+      options: [{ variantId: 'v1', ratePlans: [{ id:'p2', editable:true, versions:[{
+        status:'DRAFT', pricingUnit:'PER_PERSON', travellerPrices:[{travellerType:'ADULT',amount:'500'}],
+        sourcePayload:{visitorPrices:[{travellerType:'ADULT',indian:'500',saarc:'650',categoryMrp:{indian:'700',saarc:''}}]},
+      }]}]}] });
+    expect(card(1).getByRole('button',{name:/RP-01/})).toHaveAttribute('aria-expanded','false');
+    const target = card(2).getByLabelText('Adult MRP · SAARC');
+    expect(target).toHaveFocus();
+    expect(target).toHaveAttribute('aria-invalid','true');
+    change(target, '900');
+    expect(target).not.toHaveAttribute('aria-invalid','true');
+  });
+
   it('starts multiple saved plans collapsed and keeps edits when switching or closing a plan', async () => {
     const variants = ['Morning', 'Midday'].map((name, i) => ({
       id: 'v' + i, name, variantCode: 'RP-0' + (i + 1), durationMinutes: 90, status: 'ACTIVE', version: 1,

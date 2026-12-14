@@ -48,7 +48,7 @@ export default function ExperienceStep({ snapshot, locked, singleProduct, editor
   const additionalContent = <section className="experience-subcard"><h4>Additional content</h4><div className="experience-form-grid two">{!editorV2 && listField(form.description, (v) => set('description', v), 'Full description *', locked, 'Required for marketplace readiness.', fieldErrors?.description)}{listField(form.importantInfo, (v) => set('importantInfo', v), 'Important information', locked)}{listField(form.thingsToCarry, (v) => set('thingsToCarry', v), 'Things to carry', locked)}{listField(form.safetyMeasures, (v) => set('safetyMeasures', v), 'Safety measures', locked)}{listField(form.terms, (v) => set('terms', v), 'Terms and conditions', locked)}{listField(form.howToRedeem, (v) => set('howToRedeem', v), 'How to redeem', locked)}{listField(form.additionalInfo, (v) => set('additionalInfo', v), 'Additional information', locked)}{listField(form.labels, (v) => set('labels', v), 'Internal labels', locked)}</div></section>;
   const questions = revision && <BookingQuestionsSection revision={revision} locked={locked} defaults={contentSettings?.bookingQuestions || []} onRefresh={async () => { await onRefresh(); }} onError={onError} />;
   if (editorV2) return <div className="experience-step-stack vendor-listing-details">
-    <VendorListingFields revisionForm={form} onRevisionChange={set} locked={locked} fieldErrors={fieldErrors} />
+    <VendorListingFields adminContext={adminContext} revisionForm={form} onRevisionChange={set} locked={locked} fieldErrors={fieldErrors} />
     {children}
     <details className="advanced-details vendor-listing-advanced" open={advancedOpen}
       onToggle={event => setAdvancedOpen(event.currentTarget.open)}>

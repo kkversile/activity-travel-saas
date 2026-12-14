@@ -1,6 +1,20 @@
 import { CommercialService } from './commercial.service';
 
 describe('CommercialService transaction client seam', () => {
+  it('returns only public prices and MRPs, with no net fallback for incomplete quotes', async () => {
+    const calculator = { calculate: jest.fn(({visitorCategory}) => ({
+      ready: visitorCategory === 'INDIAN', finalAmount: '880', supplier: { vendorPayable: '600' },
+    })) };
+    const service = Object.assign(Object.create(CommercialService.prototype), { calculator, resolveRules: async () => [] });
+    const version = { pricingUnit: 'PER_PERSON', currency: 'INR', travellerPrices: [{ travellerType: 'ADULT', amount: '600' }],
+      sourcePayload: { visitorPrices: [{ travellerType: 'ADULT', categoryMrp: { indian: '900', saarc: '990' } }] } };
+    const result = await service.guestListingPrices({ ratePlanId: 'plan', serviceDate: new Date('2027-04-01') }, [version]);
+    expect(result.prices).toEqual([
+      { ticket: 'ADULT', band: 'indian', amount: '880', currency: 'INR', mrp: '900' },
+      { ticket: 'ADULT', band: 'saarc', amount: null, currency: 'INR', mrp: '990' },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('600');
+  });
   it('persists imported MRP proof metadata on the commercial version', async () => {
     const version = { id: 'cv-import', versionNumber: 1, status: 'DRAFT' };
     const tx: any = { $queryRaw: jest.fn(), ratePlanCommercialVersion: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockResolvedValue(version) } };

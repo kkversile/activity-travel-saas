@@ -132,6 +132,10 @@ describe('Vendor review footer', () => {
     fail = false;
     readiness = readinessFixture();
     fireEvent.click(refresh);
+    const confirmation = await screen.findByLabelText(/I confirm that the listing/);
+    await waitFor(() => expect(confirmation).toBeEnabled());
+    expect(submit).toBeDisabled();
+    fireEvent.click(confirmation);
     await waitFor(() => expect(submit).toBeEnabled());
     expect(submit).not.toHaveAttribute('aria-describedby');
     expect(footer.queryByRole('status')).toBeNull();

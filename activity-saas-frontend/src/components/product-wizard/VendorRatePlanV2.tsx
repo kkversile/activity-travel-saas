@@ -97,13 +97,14 @@ function CommissionExample({ boosted, dateLimited = false }: { boosted: boolean;
 type PlanRow = { code: string; variant?: ProductVariant };
 type PlanHandle = {
   prices: () => PriceCopy | undefined;
-  validate: () => boolean;
+  validate: (focus?: boolean) => boolean;
   prepare: () => Promise<Record<string, unknown> | undefined>;
   savedVariant: () => ProductVariant | undefined;
   showConflict: (error: ApiError) => boolean;
 };
 type Props = WizardStepProps & {
   focusVariantId?: string;
+  priceIssue?: import('../../../../activity-saas-backend/src/common/visitor-rates').VisitorIssue;
   copyFrom: Array<{ code: string; prices: () => PriceCopy | undefined }>;
   row: PlanRow; offer?: Offer; position: number; different: boolean; visitorChanged: boolean;
   expanded: boolean; setExpanded: (open: boolean) => void;
@@ -111,7 +112,7 @@ type Props = WizardStepProps & {
 };
 
 function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, locked, adminContext, onError, onPricingDirty, onReviewCalendarConflict,
-  revisionForm, different, visitorChanged, register, remove, focusVariantId, expanded, setExpanded }: Props) {
+  revisionForm, different, visitorChanged, register, remove, focusVariantId, priceIssue, expanded, setExpanded }: Props) {
   const { variant, code } = row;
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -227,7 +228,7 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     (version.minPax !== groupMin || version.maxPax !== groupMax));
   const formRef = useRef<HTMLFieldSetElement>(null);
   useEffect(() => {
-    if (!focusVariantId || focusVariantId !== variant?.id) return;
+    if (priceIssue || !focusVariantId || focusVariantId !== variant?.id) return;
     const schedule = formRef.current?.querySelector<HTMLElement>('.plan-days');
     schedule?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
     schedule?.scrollIntoView?.({ block: 'center' });
@@ -289,6 +290,18 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     }
   }
   const validation = useInlineValidation(errors, formRef);
+  const correction = priceIssue && priceIssue.variantId === variant?.id ? priceIssue : undefined;
+  useEffect(() => {
+    if (!correction || !expanded) return;
+    const { ticket, band, field } = correction;
+    const target = ticket && band ? ticket + (band === 'indian' ? '' : '-' + band) + '-' + field : 'bands';
+    const control = Array.from(formRef.current?.querySelectorAll<HTMLInputElement>('[data-price-field]') || [])
+      .find(input => input.dataset.priceField === target) ?? formRef.current?.querySelector<HTMLInputElement>('.visitor-select input');
+    if (!control) return;
+    validation.check([target]);
+    control.focus({ preventScroll: true });
+    control.scrollIntoView?.({ block: 'center' });
+  }, [correction, expanded]);
   function change<T>(setter: (value: T) => void, value: T) { setter(value); setConflict(undefined); setDirty(true); onPricingDirty?.(); }
   function changeSchedule<T>(setter: (value: T) => void, value: T) {
     setScheduleDirty(true);
@@ -332,18 +345,18 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
   const patchBlackouts = blackoutsDirty && !scheduleDirty && schedule?.status === 'ACTIVE' && schedule.version != null && Boolean(version);
   const blackoutsOnly = patchBlackouts && !commercialChanged;
   const writeSchedule = !schedule || scheduleDirty || (blackoutsDirty && !patchBlackouts);
-  function validate() {
+  function validate(focus = true) {
     if (editingSlot) {
-      setExpanded(true);
-      return validation.check(['slots']);
+      if (focus) setExpanded(true);
+      return validation.check(['slots'], focus);
     }
     if (!needsRate && !detailsChanged && !byVisitor) return true;
     const excluded = ['blackoutStart', 'blackoutEnd', 'blackoutReason'];
     const fields = (!needsRate || blackoutsOnly) && !byVisitor
       ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
       : Object.keys(errors).filter(key => !excluded.includes(key));
-    const valid = validation.check(fields);
-    if (!valid) setExpanded(true);
+    const valid = validation.check(fields, focus);
+    if (!valid && focus) setExpanded(true);
     return valid;
   }
 
@@ -441,6 +454,7 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
     prices.length ? 'MRP ' + (new Set(prices).size > 1 ? 'from ' : '') +
       '₹' + Math.min(...prices).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '',
   ].filter(Boolean).join(' · ');
+  const priceErrors = Object.keys(errors).filter(field => /-(mrp|amount)$/.test(field) && validation.error(field));
   const issue = conflict?.message || Object.keys(errors).map(validation.error).find(Boolean);
   return <div role="group" className="experience-step-card vendor-rate-form plan-card" aria-label={'Rate plan ' + position}>
     <div className="plan-heading">
@@ -455,6 +469,7 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
             {form.name.trim() && <span className="plan-name">{form.name}</span>}
             <span className="plan-summary">{summary}</span>
             {!expanded && issue && <span className="field-error">{issue}</span>}
+            {!!priceErrors.length && <span className="field-error">{priceErrors.length} ticket {priceErrors.length === 1 ? 'price needs' : 'prices need'} attention</span>}
           </span>
         </button>
       </h3>
@@ -600,13 +615,13 @@ function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, loc
           }
           const suffix = label ? ' · ' + label : '';
           const mrpCell = <td><FieldFeedback error={validation.error(field + '-mrp') || (conflict?.ticket === key ? conflict.message : undefined)}>
-            <input aria-label={name + ' MRP' + suffix} aria-required={net || byVisitor} inputMode="decimal"
+            <input data-price-field={field + '-mrp'} aria-label={name + ' MRP' + suffix} aria-required={net || byVisitor} inputMode="decimal"
               value={bandMrp(key, band)} onChange={e => update(e.target.value, true)} /></FieldFeedback></td>;
           return <tr key={key}>
             <th scope="row">{name}</th>
             {!net && mrpCell}
             <td><FieldFeedback error={validation.error(field + '-amount')}>
-              <input aria-label={name + (net ? ' net rate' : ' selling price') + suffix} aria-required="true" inputMode="numeric"
+              <input data-price-field={field + '-amount'} aria-label={name + (net ? ' net rate' : ' selling price') + suffix} aria-required="true" inputMode="numeric"
                 value={bandPrice(key, band)} onChange={e => update(e.target.value)} /></FieldFeedback></td>
             {net && mrpCell}
             {!net && <><td>{price > 0 && mrp > price ? <><del>{rupees(mrp)}</del> · {Math.round((1 - price / mrp) * 100)}% off</> : '—'}</td>
@@ -634,7 +649,7 @@ function nextCode(used: Set<string>, variantCount = 0) {
   return 'RP-' + String(number).padStart(2, '0');
 }
 
-export default function VendorRatePlanV2(props: WizardStepProps & { focusVariantId?: string }) {
+export default function VendorRatePlanV2(props: WizardStepProps & Pick<Props, 'focusVariantId' | 'priceIssue'>) {
   const { snapshot, agreement, locked, onError, onPricingBusyChange, onSaveDraft, onPricingSaved, onPricingDirty, onRegisterPricingSave } = props;
   const productId = snapshot.product?.id;
   const draft = !props.viewOnly && snapshot.revision?.status === 'DRAFT';
@@ -693,12 +708,14 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
       return false;
     }
     const plans: PlanHandle[] = [];
+    let valid = true;
     for (const row of rows) {
       const handle = handles.current.get(row.variant?.id || row.code);
-      if (!handle || !handle.validate()) return false;
+      if (!handle) return false;
+      if (!handle.validate(valid)) valid = false;
       plans.push(handle);
     }
-    if (!plans.length) return false;
+    if (!plans.length || !valid) return false;
     saving.current = true;
     setSavingForm(true);
     onPricingBusyChange?.(true);

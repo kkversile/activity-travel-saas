@@ -4,6 +4,9 @@ import { vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
 import type { BookingAddOn } from '../common/add-on-selections.dto';
+import { selectedBands, type VisitorRow } from '../common/visitor-rates';
+import { refundPolicySummary, validateRefundPolicy } from '../common/activity-refund-policy';
+import { amendmentIssue, amendmentSummary } from '../common/amendment-terms';
 import { applyDateRateTerms } from './rate-plan-calendar-pricing';
 import { commissionBoostVersionWhere, currentCommissionBoost } from './current-commission-boost';
 import { openDatedValidity } from "../bookings/open-dated";
@@ -242,6 +245,47 @@ export class CommercialService {
       selected.push(...top.map((x) => ({ rule: { ...x.r, versions: [x.v] }, config: x.v.config })));
     }
     return selected;
+  }
+
+  async guestListingPrices(input: { ratePlanId: string; serviceDate: Date; slotCode?: string; scheduleTemplateId: string },
+    versions: any[], minimumAge = 0) {
+    const day = input.serviceDate;
+    const applicable = versions.filter(version => {
+      const source = version.sourcePayload || {};
+      return (!version.effectiveFrom || version.effectiveFrom <= day) && (!version.effectiveTo || version.effectiveTo > day)
+        && (!source.pricingDays?.length || source.pricingDays.includes(localDayCode(day, source.pricingTimezone)))
+        && (!source.pricingSlotCodes?.length || source.pricingSlotCodes.includes(input.slotCode));
+    });
+    const priority = (v: any) => (v.sourcePayload?.pricingSlotCodes?.length ? 2 : 0) +
+      (v.sourcePayload?.pricingDays?.length && v.sourcePayload.pricingDays.length < 7 ? 1 : 0);
+    const chosen = applicable.sort((a,b) => priority(b) - priority(a) ||
+      Number(b.status === 'DRAFT') - Number(a.status === 'DRAFT') || b.versionNumber - a.versionNumber)[0];
+    if (!chosen) return { prices: [] };
+    const version = (await applyDateRateTerms(this.prisma, input.ratePlanId, chosen, input)).version;
+    const payload = version.sourcePayload || {};
+    const booking = payload.bookingRules || {};
+    const refund = validateRefundPolicy(booking.refundPolicy);
+    const cancellation = refund.valid ? refundPolicySummary(refund.policy) : undefined;
+    const amendments = !amendmentIssue(booking.amendmentTerms) ? amendmentSummary(booking.amendmentTerms) : undefined;
+    const rows: VisitorRow[] = payload.visitorPrices || [];
+    const categories = rows.length ? (rows[0]?.categoryMrp ? selectedBands(rows[0]) :
+      (rows[0]?.saarc != null ? ['indian','foreign','saarc'] as const : ['indian','foreign'] as const)) : [undefined];
+    const perPerson = version.pricingUnit === 'PER_PERSON';
+    const tickets: string[] = perPerson ? version.travellerPrices.map((row: any) => row.travellerType)
+      .filter((key: string) => key !== 'INFANT' || minimumAge < 3) : ['GROUP'];
+    const rules = await this.resolveRules({ ratePlanId: input.ratePlanId, serviceDate: day.toISOString(), channel: 'VOYA_AGENT' } as QuoteDto);
+    const prices = Array.from(categories).flatMap(band => tickets.map(ticket => {
+      const row = rows.find(item => item.travellerType === ticket);
+      const mrp = band && row?.categoryMrp ? row.categoryMrp[band] : payload.ticketMrp?.[ticket];
+      const result = this.calculator.calculate({ ...input, channel: 'VOYA_AGENT', units: 1, agentFacingRequired: false,
+        travellers: perPerson ? [{ travellerType: ticket, quantity: 1 }] : [],
+        visitorCategory: band?.toUpperCase() as 'INDIAN' | 'FOREIGN' | 'SAARC' | undefined, visitorEligibilityVerified: true,
+      }, version, rules);
+      // Project public amounts only. Never fall back to supplier costs on an incomplete quote.
+      return { ticket, band, currency: version.currency, amount: result.ready ? result.finalAmount : null,
+        mrp: mrp != null && Number.isFinite(Number(mrp)) ? String(mrp) : undefined };
+    }));
+    return { prices, cancellation, amendments };
   }
 
   async listingPrices(variants: Array<{ id: string; ratePlans?: any[] }>, minimumAge = 0) {

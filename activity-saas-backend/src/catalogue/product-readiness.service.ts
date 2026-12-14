@@ -1,7 +1,8 @@
 import { titleIssue, summaryIssue, validMeetingPin } from '../common/single-product-qc';
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
 import { bulkRateHistory } from './bulk-rate-update';
-import { visitorRateIssue } from '../common/visitor-rates';
+import { verificationPending } from './listing-verification';
+import { visitorCorrections, type VisitorIssue } from '../common/visitor-rates';
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ProductRevisionStatus, ProductType, ScheduleStatus, SessionStatus, UserRole, VariantStatus } from '@prisma/client';
 import { CommercialService } from '../commercial/commercial.service';
@@ -72,6 +73,8 @@ export class ProductReadinessService {
               where: { status: ScheduleStatus.ACTIVE, archivedAt: null },
               include: {
                 ratePlanMappings: { where: { active: true } },
+                slotTemplates: { where: { active: true, archivedAt: null }, select: { id: true } },
+                exceptions: { where: { archivedAt: null, type: 'BLACKOUT' }, select: { serviceDate: true } },
                 sessions: {
                   where: { serviceDate: { gte: startOfToday() }, archivedAt: null, status: SessionStatus.OPEN },
                   include: { inventoryState: true },
@@ -119,6 +122,7 @@ export class ProductReadinessService {
     }
 
     const experienceReasons: string[] = [];
+    if (revision && verificationPending(revision)) experienceReasons.push('AI_REVIEW_REQUIRED');
     if (strict && summaryIssue(revision.shortDescription || '')) experienceReasons.push('SHORT_SUMMARY_LENGTH');
     if (strict && (revision.description || '').trim().length < 100) experienceReasons.push('DESCRIPTION_LENGTH');
     if (strict && !editorV2 && ((revision.sourcePayload as any)?.meetingPinConfirmed !== true || !validMeetingPin(revision.lat, revision.lon)))
@@ -155,11 +159,20 @@ export class ProductReadinessService {
     const activePlans = variants.flatMap((variant) => variant.ratePlans || []);
     if (!activePlans.length) ratesReasons.push('RATE_PLAN_MISSING');
     const visitorPricingEnabled = Boolean((revision?.sourcePayload as any)?.hasDifferentialVisitorPricing);
-    if (editorV2 && visitorPricingEnabled && activePlans.some((plan: any) =>
-      bulkRateHistory(plan.commercialVersions || []).some(({ value: version, effectiveTo }) =>
-        version.pricingUnit === 'PER_PERSON' && (!effectiveTo || effectiveTo > startOfToday()) &&
-        visitorRateIssue(version.sourcePayload?.visitorPrices, version.travellerPrices || [], version.sourcePayload?.ticketMrp))))
-      ratesReasons.push('VISITOR_PRICES_MISSING');
+    const visitorIssues: VisitorIssue[] = [];
+    if (editorV2 && visitorPricingEnabled) {
+      for (const variant of variants) for (const plan of variant.ratePlans || []) {
+        for (const { value: version, effectiveFrom, effectiveTo } of bulkRateHistory(plan.commercialVersions || [])) {
+          if (version.pricingUnit !== 'PER_PERSON' || (effectiveTo && effectiveTo <= startOfToday())) continue;
+          const source = version.sourcePayload;
+          for (const issue of visitorCorrections(source?.visitorPrices, version.travellerPrices || [], source?.ticketMrp)) {
+            visitorIssues.push({ variantId: variant.id, name: variant.name, code: variant.variantCode, planId: plan.id,
+              from: effectiveFrom.toISOString().slice(0, 10), ...issue });
+          }
+        }
+      }
+      if (visitorIssues.length) ratesReasons.push('VISITOR_PRICES_MISSING');
+    }
     if (!editorV2 && visitorPricingEnabled && activePlans.some((plan: any) => {
       const version = plan.commercialVersions?.[0];
       const visitorPrices = (version?.sourcePayload as any)?.visitorPrices;
@@ -242,8 +255,10 @@ export class ProductReadinessService {
       policies: section([...new Set(policiesReasons)]),
       voucher: section([...new Set(voucherReasons)]),
       options: section(optionsReasons, { activeVariantCount: variants.length }),
-      rates: section([...new Set(ratesReasons)], { activeRatePlanCount: activePlans.length, readyRatePlanCount: readyOffers.length }),
-      availability: section([...new Set(availabilityReasons)], { activeScheduleCount: activeSchedules.length }),
+      rates: section([...new Set(ratesReasons)], { activeRatePlanCount: activePlans.length, readyRatePlanCount: readyOffers.length, ...(visitorIssues.length ? { visitorIssues } : {}) }),
+      availability: section([...new Set(availabilityReasons)], { activeScheduleCount: activeSchedules.length,
+        slotCount: activeSchedules.reduce((sum, schedule) => sum + (schedule.slotTemplates?.length || 0), 0),
+        blackoutCount: new Set(activeSchedules.flatMap(schedule => (schedule.exceptions || []).map((e: any) => String(e.serviceDate)))).size }),
       mediaFulfilment: section(mediaReasons),
       distribution: section(distribution.reasonCodes, distribution.details),
     };

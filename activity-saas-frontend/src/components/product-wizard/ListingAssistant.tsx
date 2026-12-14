@@ -82,7 +82,10 @@ export default function ListingAssistant({ form, apply }: { form: RevisionForm; 
         {valid.length && valid.every(k => selected.includes(k)) ? 'Clear selection' : 'Select all valid fields'}</button>
       <span role="status">{selected.length} of 6 selected</span>
       <button type="button" className="btn primary" disabled={!!busy || !selected.length || selected.some(k => !valid.includes(k))}
-        onClick={() => { selected.forEach(k => apply(k, review.fields[k].trim())); cancel(); }}>Apply selected fields</button>
+        onClick={() => { selected.forEach(k => apply(k, review.fields[k].trim()));
+          const ai = selected.filter(k => !ticketTerm(k));
+          if (ai.length) apply('listingReview', { fields: [...new Set([...(form.listingReview?.fields || []), ...ai])], reset: true });
+          cancel(); }}>Apply selected fields</button>
     </>}>
       <p>{review.reused && 'Reused recent results. '}Check accuracy before replacing any text. Existing fields start unchecked.</p>
       {review.sources.length > 0 ? <details className="lr-sources"><summary>Research sources ({review.sources.length})</summary>

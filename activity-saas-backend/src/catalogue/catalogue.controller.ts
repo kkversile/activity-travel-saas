@@ -76,6 +76,12 @@ export class CatalogueController {
   @Permissions('product.edit')
   importRateBatch(@CurrentUser() user: AuthUser, @Body() dto: VendorBulkRateUpdateDto) { return this.service.importRateBatch(user, dto); }
   @Post('products/:productId/prices-availability/preview') @ApiBody({ description: 'Validates the simplified prices and availability editor without writing catalogue records.', schema: { type: 'object', example: { options: [{ variantId: 'OPTION_ID', pricingUnit: 'PER_PERSON', effectiveFrom: '2026-10-26', effectiveTo: '2027-10-26', travellerPrices: [{ travellerType: 'ADULT', amount: '1200' }], availability: { operatingModel: 'MULTIPLE_SLOTS', timezone: 'Asia/Kolkata', operatingDays: ['MON', 'TUE', 'WED', 'THU', 'FRI'], capacityUnit: 'PERSON', defaultCapacity: 12, slots: [{ slotCode: '10:00', startTime: '10:00', endTime: '12:00' }] } }] } } }) @Permissions('product.view') previewActivityPricesAvailability(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: ActivityPricesAvailabilityDto) { return this.service.previewActivityPricesAvailability(user, id, dto); }
+  @Get('products/:productId/revisions/:revisionId/guest-preview') @Permissions('product.view')
+  guestPreview(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string,
+    @Query('choice') choice?: string) {
+    return this.service.guestPreview(user, productId, revisionId, choice);
+  }
+
   @Get('products/:productId/revisions/:revisionId/listing-prices') @Permissions('product.view')
   listingPrices(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string) {
     return this.service.listingPreviewPrice(user, productId, revisionId);
@@ -85,7 +91,7 @@ export class CatalogueController {
   @Get('products/:productId/readiness') @Permissions('product.view') readiness(@CurrentUser() user: AuthUser, @Param('productId') id: string) { return this.service.readiness(user, id); }
   @Post('products/:productId/revisions') @ApiBody({ description: 'Clone a published, rejected, or superseded revision. Replace the source ID with a revision ID from GET /api/products/:id.', schema: { type: 'object', example: swaggerExamples.catalogue.createRevision } }) @Permissions('product.edit') revision(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: CreateProductRevisionDto) { return this.service.createRevision(user, id, dto); }
   @Patch('product-revisions/:id') @ApiBody({ schema: { type: 'object', example: swaggerExamples.catalogue.updateRevision } }) @Permissions('product.edit') updateRevision(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: UpdateProductRevisionDto) { return this.service.updateRevision(user, id, dto); }
-  @Post('product-revisions/:id/submit') @Permissions('product.edit') submit(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.submitRevision(user, id); }
+  @Post('product-revisions/:id/submit') @Permissions('product.edit') submit(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body('confirmed') confirmed?: unknown) { return this.service.submitRevision(user, id, confirmed === true); }
   @Post('product-revisions/:id/withdraw') @Permissions('product.edit') withdraw(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.withdrawRevision(user, id); }
   @Get('product-revisions/:revisionId/booking-questions') @Permissions('product.view') bookingQuestions(@CurrentUser() user: AuthUser, @Param('revisionId') id: string) { return this.service.listBookingQuestions(user, id); }
   @Post('product-revisions/:revisionId/booking-questions/defaults') @Permissions('product.edit') seedBookingQuestionDefaults(@CurrentUser() user: AuthUser, @Param('revisionId') id: string) { return this.service.seedBookingQuestionDefaults(user, id); }
