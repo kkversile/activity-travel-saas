@@ -15,6 +15,7 @@ import { ChannelMappingService } from './channel-mapping.service';
 import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distribution.dto';
 import { feedVendorContext, requestFeedVendorFix } from './feed-vendor-follow-up';
 import { isMakeMyTripChannel, listMissingMmtMappings, liveFeedProduct } from './mmt-category-mappings';
+import { readProductFeedStatuses } from './product-feed-status';
 
 // Older bookings stored the retail source name, and the first agent channel used the
 // database default PARTNER_API. Resolve known Voya sources for reporting only.
@@ -32,6 +33,29 @@ export class DistributionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly eligibility: ChannelEligibilityService) {}
   askVendorAboutFeed(actor: AuthUser, sourceEventId: string, message: string) {
     return requestFeedVendorFix(this.prisma, this.audit, actor, sourceEventId, message);
+  }
+
+  async productFeed(productId: string, channelId: string) {
+    const [product, channel] = await Promise.all([
+      this.prisma.product.findFirst({
+        where: { id: productId, deletedAt: null, tenant: { kind: 'VENDOR' } },
+        select: { id: true, status: true, isTestData: true, productCode: true,
+          currentRevision: { select: { id: true, status: true, productName: true } },
+          revisions: { select: { productName: true }, orderBy: { versionNumber: 'desc' }, take: 1 },
+          outlet: { select: { status: true } }, tenant: { select: { vendorProfile: { select: { verificationStatus: true } } } },
+        },
+      }),
+      this.prisma.distributionChannel.findUnique({ where: { id: channelId }, select: { id: true, code: true, name: true } }),
+    ]);
+    if (!product) throw new NotFoundException('Product not found.');
+    if (!channel) throw new NotFoundException('Distribution channel not found.');
+    const [feed] = await readProductFeedStatuses(this.prisma, [product], channelId);
+    return {
+      product: { id: product.id, name: product.currentRevision?.productName || product.revisions[0]?.productName || product.productCode,
+        code: product.productCode, isTestData: product.isTestData },
+      channel,
+      mapping: feed ? { externalCode: feed.externalProductCode, state: feed.state, error: feed.error } : null,
+    };
   }
   async pushProducts(actor: AuthUser, input: PushProductsDto) {
     const ids = [...input.productIds].sort();
@@ -137,7 +161,8 @@ export class DistributionService {
     const [channels, mapped, feed, traffic, failures, sales] = await Promise.all([
       this.prisma.distributionChannel.findMany({
         select: { id: true, code: true, name: true, type: true, active: true,
-          contracts: { where: { status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] }, select: { id: true }, take: 1 } },
+          contracts: { where: { status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] },
+            orderBy: { versionNumber: 'desc' }, select: { capabilities: true }, take: 1 } },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
       }),
       this.prisma.productChannelMapping.groupBy({ by: ['channelId'], where: { status: 'ACTIVE', product: liveFeedProduct }, _count: true }),
@@ -180,7 +205,7 @@ export class DistributionService {
     return {
       channels: channels.map(channel => ({
         id: channel.id, code: channel.code, name: reportingSource(channel.code)?.name ?? channel.name, type: reportingSource(channel.code)?.type ?? channel.type, active: channel.active,
-        contracted: channel.contracts.length > 0, products: mappedById.get(channel.id) ?? 0,
+        contracted: channel.contracts.length > 0, capabilities: channel.contracts[0]?.capabilities ?? [], products: mappedById.get(channel.id) ?? 0,
         lastFeedAt: feedById.get(channel.id) ?? null, calls: trafficById.get(channel.id)?.calls ?? 0,
         requestErrors: trafficById.get(channel.id)?.errors ?? 0,
         syncErrors: errorCounts.get(channel.id) ?? 0, categoryIssues: mmtIssuesByChannel.get(channel.id) ?? 0, gmv: gmv(channel.id),

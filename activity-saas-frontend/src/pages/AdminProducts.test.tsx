@@ -98,8 +98,9 @@ it('retries a bulk publication with the same receipt and shows the outcome for e
     }
     return {} as never;
   });
-  render(<AdminProducts canManageChannels />);
-  expect(await screen.findByText('MakeMyTrip · Live')).toBeVisible();
+  render(<AdminProducts canManageChannels canOpenDistribution />);
+  const channel = await screen.findByRole('link', { name: 'MakeMyTrip · Live for one' });
+  expect(channel).toHaveAttribute('href', import.meta.env.BASE_URL + 'admin/distribution?productId=one&channelId=c');
   expect(screen.getByRole('checkbox', { name: 'Select draft for channel push' })).toBeDisabled();
   fireEvent.click(screen.getByLabelText('Select all live products on this page'));
   fireEvent.click(screen.getByRole('button', { name: 'Push to channels (2)' }));

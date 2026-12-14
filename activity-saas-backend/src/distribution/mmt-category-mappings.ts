@@ -25,7 +25,7 @@ function mmtProducts(categories: string[], now: Date, requireEventFeed: boolean)
   };
 }
 
-export async function listMissingMmtMappings(db: Prisma.TransactionClient, now: Date) {
+export async function listMissingMmtMappings(db: Prisma.TransactionClient, now: Date, productIds?: string[]) {
   const categories = await db.activityCategory.findMany({
     where: { active: true, OR: [{ mmtCategoryCode: null }, { mmtCategoryCode: '' }] },
     select: { id: true, code: true, name: true },
@@ -33,7 +33,7 @@ export async function listMissingMmtMappings(db: Prisma.TransactionClient, now: 
   if (!categories.length) return [];
   const byCode = new Map(categories.map(category => [category.code, category]));
   const listings = await db.productChannelMapping.findMany({
-    where: mmtProducts(categories.map(category => category.code), now, false),
+    where: { ...mmtProducts(categories.map(category => category.code), now, false), productId: productIds && { in: productIds } },
     select: { productId: true, channelId: true, product: { select: {
       productCode: true, currentRevision: { select: { productName: true, category: true } },
       tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } },

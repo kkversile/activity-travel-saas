@@ -62,8 +62,8 @@ const statusLabel = (product: AdminProduct) =>
 
 const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
-export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false }: {
-  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean;
+export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false }: {
+  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean;
 }) {
   const [data, setData] = useState<ProductResponse | null>(null);
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
@@ -293,7 +293,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                     onChange={event => setSelected(event.target.checked ? selectable.map(product => product.id) : [])} /></th>}
                   <th>Product</th>
                   <th>Vendor</th>
-                  <th>Channels</th>
+                  <th>Live on</th>
                   <th>Sell price</th>
                   <th>Net margin</th>
                   <th>Bookings 30 d</th>
@@ -328,9 +328,14 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                       </td>
                       <td>
                         <div className="admin-product-chips">
-                          {product.feeds?.map(feed => <span key={feed.id} className={feed.error ? "feed-error" : feed.state === "Live" ? "feed-live" : feed.state === "Off" ? "feed-off" : ""}>
-                            {feed.name} · {feed.state}{feed.error && ` · ${feed.error.replaceAll("_", " ").toLowerCase()}`}
-                          </span>)}
+                          {product.feeds?.map(feed => {
+                            const label = `${feed.name} · ${feed.state}${feed.error ? ` · ${feed.error.replaceAll("_", " ").toLowerCase()}` : ""}`;
+                            const className = feed.error ? "feed-error" : feed.state === "Live" ? "feed-live" : feed.state === "Off" ? "feed-off" : "";
+                            return canOpenDistribution
+                              ? <a key={feed.id} className={className} href={import.meta.env.BASE_URL + 'admin/distribution?' +
+                                new URLSearchParams({ productId: product.id, channelId: feed.id })} aria-label={`${label} for ${product.name}`}>{label}</a>
+                              : <span key={feed.id} className={className}>{label}</span>;
+                          })}
                           {product.channels?.filter(channel => !product.feeds?.some(feed => feed.code === (feedCode[channel] || channel)))
                             .map(channel => <span key={channel}>{channelLabel(channel)}{product.feeds && " · Requested"}</span>)}
                           {!product.feeds?.length && !product.channels?.length && <span className="muted">No channels selected</span>}

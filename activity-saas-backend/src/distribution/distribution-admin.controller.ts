@@ -35,6 +35,10 @@ export class DistributionAdminController {
   @Post('contracts/:id/activate') @Permissions('distribution.contract.manage') activateContract(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.activateContract(user, id); }
   @Post('contracts/:id/retire') @Permissions('distribution.contract.manage') retireContract(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.service.retireContract(user, id); }
   @Get('mappings') @Permissions('distribution.view') mappingList(@Query('channelId') channelId?: string) { return this.service.mappingWorkspace(channelId); }
+  @Get('products/:productId/channels/:channelId') @Permissions('distribution.view', 'product.view')
+  productFeed(@Param('productId', ParseUUIDPipe) productId: string, @Param('channelId', ParseUUIDPipe) channelId: string) {
+    return this.service.productFeed(productId, channelId);
+  }
   @Post('products/push') @Permissions('distribution.mapping.manage')
   pushProducts(@CurrentUser() actor: AuthUser, @Body() dto: PushProductsDto) { return this.service.pushProducts(actor, dto); }
   @Post('mappings/products') @Permissions('distribution.mapping.manage') productMapping(@CurrentUser() user: AuthUser, @Body() dto: MappingDto) { return this.service.productMapping(user, dto); }

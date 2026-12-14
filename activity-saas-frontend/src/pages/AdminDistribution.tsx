@@ -3,20 +3,49 @@ import { api } from '../api';
 import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 
-import AdminChannelHealth, { type ChannelHealth } from './AdminChannelHealth';
+import AdminChannelHealth, { type ChannelHealth, type ChannelProductScope } from './AdminChannelHealth';
 
 const tabs = ['Overview', 'Channels', 'Contracts', 'Mappings', 'Inventory Rules', 'API Credentials', 'Event Feed', 'Readiness Inspector'] as const;
 type Tab = typeof tabs[number];
 const capabilities = ['CATALOG_READ', 'AVAILABILITY_READ', 'PRICING_READ', 'EVENT_READ'] as const;
 const mappingStatuses = ['DRAFT', 'ACTIVE', 'DISABLED', 'RETIRED'] as const;
+const distributionPath = import.meta.env.BASE_URL + 'admin/distribution';
+type ProductFeed = {
+  product: { id: string; name: string; code: string; isTestData: boolean };
+  channel: { id: string; name: string };
+  mapping: { externalCode: string; state: string; error: string | null } | null;
+};
 
 export default function AdminDistribution({ managing = true }: { managing?: boolean }) {
+  const [scope] = useState<ChannelProductScope | undefined>(() => {
+    const query = new URLSearchParams(window.location.search);
+    const productId = query.get('productId');
+    const channelId = query.get('channelId');
+    if (productId && channelId) return { productId, channelId };
+  });
+  const [productFeed, setProductFeed] = useState<ProductFeed>();
+  const [productFeedError, setProductFeedError] = useState('');
   const [health, setHealth] = useState<ChannelHealth>();
   const [feedback, setFeedback] = useState('');
   const [tab, setTab] = useState<Tab>('Overview'); const [overview, setOverview] = useState<any>(); const [channels, setChannels] = useState<any[]>([]); const [contracts, setContracts] = useState<any[]>([]); const [workspace, setWorkspace] = useState<any>({ products: [], variants: [], rates: [] }); const [rules, setRules] = useState<any[]>([]); const [credentials, setCredentials] = useState<any[]>([]); const [events, setEvents] = useState<any[]>([]); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [channelForm, setChannelForm] = useState({ code: '', name: '', type: 'PARTNER_API', description: '' }); const [contractForm, setContractForm] = useState({ channelId: '', name: '', effectiveFrom: new Date().toISOString().slice(0, 16), effectiveTo: '', capabilities: ['CATALOG_READ', 'AVAILABILITY_READ', 'PRICING_READ', 'EVENT_READ'], allowedCurrencies: 'INR', availabilityHorizonDays: '30', editingId: '', expectedLockVersion: 1 }); const [credentialForm, setCredentialForm] = useState({ channelId: '', name: '', scopes: ['CATALOG_READ'], expiresAt: '' }); const [newKey, setNewKey] = useState(''); const [mappingForm, setMappingForm] = useState({ kind: 'product', channelId: '', entityId: '', externalCode: '', status: 'DRAFT' }); const [ruleForm, setRuleForm] = useState({ mappingId: '', exposureMode: 'AVAILABLE_ONLY', capacityBuffer: '0', maxPublishedCapacity: '', maxUnitsPerQuote: '', expectedVersion: 1 }); const [readiness, setReadiness] = useState<any>(); const [readinessForm, setReadinessForm] = useState({ channelId: '', productId: '', variantId: '', ratePlanId: '', currency: '', units: '1' }); const [eventFilter, setEventFilter] = useState({ channelId: '', type: '', resourceType: '' });
   const activeContract = useMemo(() => channels.find((item) => item.id === credentialForm.channelId)?.contracts?.[0], [channels, credentialForm.channelId]);
-  const load = async () => { const [o, c, ct, m, r, k, h] = await Promise.all([api.request<any>('/admin/distribution/overview'), api.request<any[]>('/admin/distribution/channels'), api.request<any[]>('/admin/distribution/contracts'), api.request<any>('/admin/distribution/mappings'), api.request<any[]>('/admin/distribution/inventory-rules'), api.request<any[]>('/admin/distribution/credentials'), api.request<ChannelHealth>('/admin/distribution/health')]); setHealth(h); setOverview(o); setChannels(c); setContracts(ct); setWorkspace(m); setRules(r); setCredentials(k); if (!contractForm.channelId && c[0]) setContractForm((old) => ({ ...old, channelId: c[0].id })); if (!credentialForm.channelId && c[0]) setCredentialForm((old) => ({ ...old, channelId: c[0].id })); };
+  const load = async () => {
+    if (scope) {
+      const path = `/admin/distribution/products/${encodeURIComponent(scope.productId)}/channels/${encodeURIComponent(scope.channelId)}`;
+      await Promise.all([
+        api.request<ChannelHealth>('/admin/distribution/health').then(setHealth),
+        api.request<any[]>('/admin/distribution/credentials?' + new URLSearchParams({ channelId: scope.channelId })).then(setCredentials),
+        api.request<ProductFeed>(path).then(data => { setProductFeed(data); setProductFeedError(''); })
+          .catch(cause => { setProductFeed(undefined); setProductFeedError((cause as Error).message); }),
+      ]);
+      return;
+    }
+    const [o, c, ct, m, r, k, h] = await Promise.all([api.request<any>('/admin/distribution/overview'), api.request<any[]>('/admin/distribution/channels'), api.request<any[]>('/admin/distribution/contracts'), api.request<any>('/admin/distribution/mappings'), api.request<any[]>('/admin/distribution/inventory-rules'), api.request<any[]>('/admin/distribution/credentials'), api.request<ChannelHealth>('/admin/distribution/health')]);
+    setHealth(h); setOverview(o); setChannels(c); setContracts(ct); setWorkspace(m); setRules(r); setCredentials(k);
+    if (!contractForm.channelId && c[0]) setContractForm(old => ({ ...old, channelId: c[0].id }));
+    if (!credentialForm.channelId && c[0]) setCredentialForm(old => ({ ...old, channelId: c[0].id }));
+  };
   useEffect(() => { load().catch((e) => setError((e as Error).message)); }, []);
   useEffect(() => {
     if (health && tab === 'Overview' && new URLSearchParams(window.location.search).get('section') === 'sync-errors') {
@@ -61,6 +90,24 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     setTab('Channels');
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Channel code"]')?.focus());
   };
+  if (scope) return <>
+    <div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Product channel details</p></div>
+      <a className="btn" href={distributionPath}>View all channels</a></div>
+    {error && <ErrorBox error={error} />}
+    {productFeedError && <ErrorBox error={productFeedError} />}
+    {productFeed ? <Panel title={`${productFeed.product.name} · ${productFeed.channel.name}`} action={<a className="btn small"
+      href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ q: productFeed.product.code,
+        ...(productFeed.product.isTestData ? { qa: 'include' } : {}) })}>Back to product</a>}>
+      <dl className="platform-settings-facts">
+        <div><dt>Product code</dt><dd>{productFeed.product.code}{productFeed.product.isTestData ? ' · Test data' : ''}</dd></div>
+        <div><dt>Partner product code</dt><dd>{productFeed.mapping?.externalCode || '—'}</dd></div>
+        <div><dt>Product channel status</dt><dd><Badge value={productFeed.mapping?.state || 'No product mapping'} /></dd></div>
+        {productFeed.mapping?.error && <div><dt>Issue</dt><dd>{productFeed.mapping.error.replaceAll('_', ' ').toLowerCase()}</dd></div>}
+      </dl>
+    </Panel> : !productFeedError && !error && <Loading text="Loading product channel details…" />}
+    {health && productFeed && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy}
+      feedback={feedback} onProject={project} onPartner={newPartner} onAskVendor={askVendor} scope={scope} />}
+  </>;
   if (error && !overview) return <ErrorBox error={error} />; if (!overview) return <Loading text="Loading distribution control tower..." />;
   const products = workspace.products || []; const variants = workspace.variants || []; const rates = workspace.rates || [];
   return <><div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Where products are sold, their health, and partner API access.</p></div></div>{error && <ErrorBox error={error} />}<div className="actions">{tabs.filter(item => managing || !['Event Feed','Readiness Inspector'].includes(item)).map((item) => <button key={item} className={tab === item ? 'btn primary' : 'btn'} onClick={() => setTab(item)}>{item}</button>)}</div>

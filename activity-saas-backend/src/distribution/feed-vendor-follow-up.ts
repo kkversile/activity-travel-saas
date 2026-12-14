@@ -49,7 +49,7 @@ export async function feedVendorContext(db: Prisma.TransactionClient, error: Dis
   const product = await affectedProduct(db, error);
   if (!product) return { product: null, vendorRequest: null };
   return {
-    product: { title: product.title, code: product.code, vendor: product.vendor },
+    product: { id: product.id, title: product.title, code: product.code, vendor: product.vendor },
     vendorRequest: await existingRequest(db, error.sourceEventId, product.tenantId),
   };
 }
