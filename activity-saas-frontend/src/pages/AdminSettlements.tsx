@@ -33,7 +33,7 @@ type Hold = {
 };
 type Event = { id: string; vendorTenantId: string; bookingId?: string | null; type: string; currency: string; amount?: string | null; vendorAmount?: string | null; reason?: string | null; reference?: string | null };
 type Liability = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendorSettlementResolved?: boolean; vendor?: { id: string; name: string }; bookingAmount: string; currency: string; financialState: string; refundEntitlement: string; vendorPayable?: string | number; finalVendorPayable?: string | number };
-export type Payout = { mockTransfer?:boolean; reference?:string|null;
+export type Payout = { mockTransfer?:boolean; hasTestPayments?: boolean; reference?:string|null;
   beneficiarySnapshot?: Beneficiary | null; failureReason?: string | null; attempts?: PayoutAttempt[];
   id: string; publicCode?: string | null; tenantId: string; amount: string; heldAmount?: string | number;
   currency: string; status: string; publicBatchCode?: string | null; settlementBatch?: { batchCode: string } | null;
@@ -47,7 +47,7 @@ type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfil
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
 type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number;
   balanceAfter?: string | number; reference?: string | null; createdAt: string; agentTenant: { id: string; name: string } };
-type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
+type PrototypeRefund = RefundCompletionRow & { publicCode?: string | null; failureReason?: string | null; testData?: boolean; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { reason: string; vendorSettlementResolution?: { finalVendorPayable?: string | number; vendorAdjustmentAmount?: string | number } | null } };
 type WalletCreditApproval = { id: string; publicCode?: string | null; title: string; ownerName?: string; amount: number; currency: string; paymentMethod?: string; reference?: string | null; requestReason?: string; requesterName?: string; canDecide?: boolean; updatedAt: string };
 type PayoutAction = 'failure' | 'reconcile' | null;
 type BankHandoffRow = { payout: string; vendor: string; currency: string; amount: string; bank: string; maskedAccount: string; authorization: string };
@@ -55,7 +55,7 @@ type BankHandoffRow = { payout: string; vendor: string; currency: string; amount
 const tabs: Array<[Tab, string]> = [['batches', 'Batches'], ['payouts', 'Payouts'], ['banks', 'Bank verification'], ['adjustments', 'Adjustments'], ['policies', 'Policies'], ['configuration', 'Finance Configuration']];
 const post = <T,>(path: string, body: unknown) => api.request<T>(path, { method: 'POST', body: JSON.stringify(body) });
 const testPaymentInvoiceMessage = 'Test payments are ineligible for commission invoices.';
-const reasonCopy: Record<string, string> = { COMMISSION_INVOICE_TEST_PAYMENT: testPaymentInvoiceMessage, COMMISSION_INVOICE_HAS_NO_BOOKING_LINES: 'This settlement contains adjustments only. No commission invoice applies; use the Vendor settlement statement.', COMMISSION_INVOICE_REQUIRES_RECORDED_COMMISSION_AND_GST: 'The booking lines are missing recorded commission or GST amounts. Review the source evidence before creating an invoice.', COMMISSION_INVOICE_AMOUNT_MUST_BE_POSITIVE: 'No positive booking commission was recorded for this batch. No commission invoice is due.', COMMISSION_INVOICE_REQUIRES_RECONCILED_BATCH: 'Reconcile the settlement batch before creating a commission invoice.', PAYOUT_AMOUNT_FULLY_HELD: 'This payout is fully held. Release the hold before requesting approval.', PAYOUT_RELEASE_AMOUNT_CHANGED: 'The payable amount changed. Reject the request and submit the current amount.', PAYOUT_AUTHORIZATION_CHANGED: 'The payout or bank details changed. Withdraw the approval before preparing a new handoff.', PAYOUT_HANDOFF_APPROVAL_REQUIRED: 'A second staff member must approve this payout first.', PAYOUT_HANDOFF_REQUIRED: 'Prepare the approved bank handoff before recording the bank reference.', PAYOUT_WEEK_TEST_TRANSFER: 'Review test payouts individually in the register.', PAYOUT_WEEK_SELECTION_CHANGED: 'The selected payouts changed. Reopen the week and review the current rows.', PAYOUT_LEGACY_EVIDENCE_REQUIRES_INDIVIDUAL_REVIEW: 'Open existing bank evidence individually.', PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS: 'Select Voya collects in Finance Configuration before authorizing payouts.', SETTLEMENT_VENDOR_HOLD: 'Vendor settlement is on hold', SETTLEMENT_BOOKING_HOLD: 'Booking settlement is on hold', SETTLEMENT_EVENT_HOLD: 'Financial event is on hold', CANCELLATION_VENDOR_LIABILITY_UNRESOLVED: 'Cancellation vendor liability needs Finance resolution', REFUND_PENDING: 'Customer refund is pending', REFUND_FAILED: 'Customer refund failed and needs review', SETTLEMENT_DELAY_NOT_REACHED: 'Settlement delay period has not elapsed', SETTLEMENT_POLICY_REVIEW_REQUIRED: 'Settlement policy requires review', SETTLEMENT_POLICY_INACTIVE: 'Settlement policy is inactive', SETTLEMENT_POLICY_MISSING: 'Settlement policy is missing', ECONOMICS_SNAPSHOT_MISSING: 'Immutable booking economics are missing', SERVICE_NOT_COMPLETED: 'Service is not completed', SERVICE_NOT_REDEEMED: 'Service is not redeemed', BOOKING_NOT_CONFIRMED: 'Booking is not confirmed' };
+const reasonCopy: Record<string, string> = { PAYOUT_TEST_BOOKING: 'QA bookings are ineligible for bank payouts.', COMMISSION_INVOICE_TEST_PAYMENT: testPaymentInvoiceMessage, COMMISSION_INVOICE_HAS_NO_BOOKING_LINES: 'This settlement contains adjustments only. No commission invoice applies; use the Vendor settlement statement.', COMMISSION_INVOICE_REQUIRES_RECORDED_COMMISSION_AND_GST: 'The booking lines are missing recorded commission or GST amounts. Review the source evidence before creating an invoice.', COMMISSION_INVOICE_AMOUNT_MUST_BE_POSITIVE: 'No positive booking commission was recorded for this batch. No commission invoice is due.', COMMISSION_INVOICE_REQUIRES_RECONCILED_BATCH: 'Reconcile the settlement batch before creating a commission invoice.', PAYOUT_AMOUNT_FULLY_HELD: 'This payout is fully held. Release the hold before requesting approval.', PAYOUT_RELEASE_AMOUNT_CHANGED: 'The payable amount changed. Reject the request and submit the current amount.', PAYOUT_AUTHORIZATION_CHANGED: 'The payout or bank details changed. Withdraw the approval before preparing a new handoff.', PAYOUT_HANDOFF_APPROVAL_REQUIRED: 'A second staff member must approve this payout first.', PAYOUT_HANDOFF_REQUIRED: 'Prepare the approved bank handoff before recording the bank reference.', PAYOUT_WEEK_TEST_TRANSFER: 'Review test payouts individually in the register.', PAYOUT_WEEK_SELECTION_CHANGED: 'The selected payouts changed. Reopen the week and review the current rows.', PAYOUT_LEGACY_EVIDENCE_REQUIRES_INDIVIDUAL_REVIEW: 'Open existing bank evidence individually.', PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS: 'Select Voya collects in Finance Configuration before authorizing payouts.', SETTLEMENT_VENDOR_HOLD: 'Vendor settlement is on hold', SETTLEMENT_BOOKING_HOLD: 'Booking settlement is on hold', SETTLEMENT_EVENT_HOLD: 'Financial event is on hold', CANCELLATION_VENDOR_LIABILITY_UNRESOLVED: 'Cancellation vendor liability needs Finance resolution', REFUND_PENDING: 'Customer refund is pending', REFUND_FAILED: 'Customer refund failed and needs review', SETTLEMENT_DELAY_NOT_REACHED: 'Settlement delay period has not elapsed', SETTLEMENT_POLICY_REVIEW_REQUIRED: 'Settlement policy requires review', SETTLEMENT_POLICY_INACTIVE: 'Settlement policy is inactive', SETTLEMENT_POLICY_MISSING: 'Settlement policy is missing', ECONOMICS_SNAPSHOT_MISSING: 'Immutable booking economics are missing', SERVICE_NOT_COMPLETED: 'Service is not completed', SERVICE_NOT_REDEEMED: 'Service is not redeemed', BOOKING_NOT_CONFIRMED: 'Booking is not confirmed' };
 const humanReason = (code: string) => reasonCopy[code] || code.replaceAll('_', ' ').toLowerCase();
 const collectionCopy: Record<string, string> = { UNCONFIGURED: 'Reconciliation works; payout release is blocked.', VOYA_COLLECTS: 'Voya authorizes payouts before bank handoff and records the bank reference afterward.', AGENT_COLLECTS: 'The agent collects; no Voya payout assumption is made.', VENDOR_COLLECTS: 'The vendor collects; no Voya payout assumption is made.', EXTERNAL: 'External collection arrangement; payout behavior remains blocked until explicitly defined.' };
 const cycleLabels: Record<string, string> = { MANUAL: 'Manual', DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'Post service' };
@@ -418,7 +418,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const listedPayouts = new Set(listed.map(row => row.payout?.id));
   const payoutsById = new Map(payouts.map(payout => [payout.id, payout]));
   const isTestBatch = (batch: Batch) => batch.hasTestPayments || batch.payout?.mockTransfer ||
-    payoutsById.get(batch.payout?.id ?? '')?.mockTransfer;
+    payoutsById.get(batch.payout?.id ?? '')?.hasTestPayments || payoutsById.get(batch.payout?.id ?? '')?.mockTransfer;
   const operatingBatches = listed.filter(batch => !isTestBatch(batch));
   const operatingWeeks = [...new Set(operatingBatches.map(payoutWeek).filter(Boolean))].sort().reverse();
   const operatingPayoutIds = new Set(operatingBatches.map(batch => batch.payout?.id));
@@ -457,13 +457,13 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const openBatches = operatingBatches.filter(batch => ['READY_FOR_PAYOUT', 'PAYOUT_BLOCKED'].includes(batch.status));
   const activeHolds = holds.filter(hold => !hold.testPayment).length;
   const refundsPending = refundRows.filter(row => row.status === 'PENDING');
-  const operatingRefunds = refundsPending.filter(row => !row.booking.mockPayment);
+  const operatingRefunds = refundsPending.filter(row => !row.testData && !row.booking.mockPayment);
   const credit = creditAgingTotals(agentBalances);
   const activeAgents = agentBalances.filter(agent => agent.agentProfile?.verificationStatus === 'APPROVED');
   const awaitingApproval = payouts.filter(payout => payout.status === 'READY_TO_RELEASE' &&
     payout.canApproveRelease && payout.releaseApproval?.status === 'PENDING');
   const reviewable = awaitingApproval.filter(payout => (!week || listedPayouts.has(payout.id)) &&
-    !payout.mockTransfer && !payout.releaseApproval?.authorization);
+    !payout.hasTestPayments && !payout.mockTransfer && !payout.releaseApproval?.authorization);
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
   const payoutRows = reviewScope === 'second-approval' ? awaitingApproval : reviewScope === 'existing-evidence' ? reviewable : payouts;
   function clearPayoutSelection() {
@@ -523,7 +523,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             const payoutReference = payout?.publicCode || row.payout?.publicCode || row.publicCode || row.payout?.id;
             const inactiveBank = payout?.status === 'READY_TO_RELEASE' && payout.bankVerifiedForRelease === false;
             const bankSnapshot = row.payout?.beneficiarySnapshot;
-            const bankStatus = isTestBatch(row) ? 'Test payment batch' : inactiveBank ? 'Pending verification' : bankSnapshot?.accountNumberMasked ? 'Snapshot recorded'
+            const bankStatus = isTestBatch(row) ? 'Test data batch' : inactiveBank ? 'Pending verification' : bankSnapshot?.accountNumberMasked ? 'Snapshot recorded'
               : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification';
             const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ')
               : row.outletId ? 'Outlet bank details pending'
@@ -613,7 +613,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           const needsReview = refund.reviewState === 'AWAITING_REVIEW' || refund.reviewState === 'REJECTED';
           return <tr key={refund.id}>
             <td className="mono">{refund.publicCode || refund.id}</td>
-            <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode} {refund.booking.mockPayment && <small>Test payment</small>}</td>
+            <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode}
+              {refund.booking.mockPayment ? <small>Test payment</small> : refund.testData && <small>QA booking</small>}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
             <td>{recovery == null ? 'Unrecorded' : money(-Number(recovery), refund.currency)}</td>
@@ -656,7 +657,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         ? 'This cancellation has no open vendor settlement adjustment.'
         : 'No vendor settlement adjustments are pending.'}</p>}
     </Panel>}
-    {tab === 'batches' && <Panel title="Settlement batches"><div className="table-wrap"><table><thead><tr><th>Batch</th><th>Vendor</th><th>Net payable</th><th>Lines</th><th>Status</th><th>Action</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td className="mono">{r.publicCode || r.batchCode}<small>{r.publicCode ? r.batchCode : ''}</small></td><td>{vendors.find((v) => v.id === r.vendorTenantId)?.name || r.vendorTenantId.slice(0, 8)}</td><td>{money(r.netPayable, r.currency)}</td><td>{r.lineCount}</td><td><Badge value={r.status} /></td><td>{r.status === 'PAYOUT_BLOCKED' && <button className="btn small" disabled={busy} onClick={() => void run(() => post(`/admin/settlements/${r.id}/re-evaluate-payout-readiness`, {}))}>Re-evaluate payout readiness</button>}</td></tr>)}</tbody></table></div></Panel>}
+    {tab === 'batches' && <Panel title="Settlement batches"><div className="table-wrap"><table><thead><tr><th>Batch</th><th>Vendor</th><th>Net payable</th><th>Lines</th><th>Status</th><th>Action</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td className="mono">{r.publicCode || r.batchCode}<small>{r.publicCode ? r.batchCode : ''}</small></td><td>{vendors.find((v) => v.id === r.vendorTenantId)?.name || r.vendorTenantId.slice(0, 8)}</td><td>{money(r.netPayable, r.currency)}</td><td>{r.lineCount}</td><td><Badge value={r.status} /></td><td>{r.status === 'PAYOUT_BLOCKED' && !r.hasTestPayments && <button className="btn small" disabled={busy} onClick={() => void run(() => post(`/admin/settlements/${r.id}/re-evaluate-payout-readiness`, {}))}>Re-evaluate payout readiness</button>}</td></tr>)}</tbody></table></div></Panel>}
     {tab === 'payouts' && <Panel title={reviewScope ? 'Waiting for your approval' : 'Payouts'}
       action={reviewScope && <button type="button" className="btn small" onClick={() => selectTab('payouts')}>Show all payouts</button>}>
       <div className="table-wrap"><table>
@@ -716,7 +717,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           <tbody>{holds.map(hold => <tr key={hold.id}>
             <td><b>{hold.vendorName}</b>
               {hold.booking && <small><a href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: hold.booking.id })}>{hold.booking.reference}</a></small>}
-              {hold.testPayment && <small>Test payment</small>}
+              {hold.testPayment && <small>Test data</small>}
               {hold.scope === 'VENDOR' && <small>Vendor hold</small>}
               {hold.scope === 'FINANCIAL_EVENT' && <small>{hold.eventLabel || 'Financial event'}</small>}
             </td>

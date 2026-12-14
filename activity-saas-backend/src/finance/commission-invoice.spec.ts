@@ -1,6 +1,7 @@
 import { CommissionInvoiceStatus, SettlementBatchStatus, UserRole } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { FinanceService } from './finance.service';
+import { testPaymentSettlement } from './test-payment-settlement';
 
 const maker = { sub: 'admin-maker', email: 'maker@test', role: UserRole.ADMIN, tenantId: null } as any;
 const checker = { sub: 'admin-checker', email: 'checker@test', role: UserRole.ADMIN, tenantId: null } as any;
@@ -123,7 +124,7 @@ describe('issued invoice month report', () => {
     await service.issuedInvoices('2026-12');
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
       status: 'ISSUED', issuedAt: { gte: new Date('2026-12-01T00:00:00Z'), lt: new Date('2027-01-01T00:00:00Z') },
-      settlementBatch: { NOT: { OR: [{ payout: { mockTransfer: true } }, { lines: { some: { booking: { mockPayment: true } } } }] } },
+      settlementBatch: { NOT: testPaymentSettlement },
     } }));
     expect(() => service.issuedInvoices('2026-13')).toThrow('valid report month');
   });

@@ -10,7 +10,8 @@ import {
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
 import { payoutAmountsForReview, settlementHeldAmount } from "./settlement-hold-amount";
-import { batchHasTestPayments, testPaymentSettlement, testPaymentSettlementSelect } from "./test-payment-settlement";
+import { batchHasTestPayments, operatingPayoutWhere, testPaymentSettlement, testPaymentSettlementSelect } from "./test-payment-settlement";
+import { isTestBooking, productionBookingWhere, testBookingSelect } from '../common/booking-reporting';
 import { csvCell } from '../common/csv';
 import {
   FinancialEventStatus,
@@ -65,6 +66,16 @@ const settlementTypes = [
   FinancialEventType.BOOKING_CONFIRMED,
   FinancialEventType.VENDOR_ADJUSTMENT,
 ];
+
+const weeklyPayoutWhere = {
+  recordType: PayoutRecordType.CANONICAL,
+  mockTransfer: false,
+  OR: [
+    ...operatingPayoutWhere.OR,
+    { status: { in: [PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED] } },
+    { releaseApprovalRequests: { some: { handoffAt: { not: null } } } },
+  ],
+} satisfies Prisma.PayoutWhereInput;
 
 function indianFinancialYear(date: Date) {
   const indiaTime = new Date(date.getTime() + 330 * 60 * 1000);
@@ -358,6 +369,8 @@ export class FinanceService {
         booking: {
           include: {
             economicsSnapshot:true,
+            product: testBookingSelect.product,
+            operationalSnapshot: testBookingSelect.operationalSnapshot,
             ...(mock?{paymentOrder:{select:{provider:true,state:true}}}:{}),
             cancellation: {
               include: { refund: true, vendorSettlementResolution: true },
@@ -377,7 +390,7 @@ export class FinanceService {
     const blocked: any[] = [];
     const alreadyAllocated: any[] = [];
     const open = events.filter((event) => {
-      if(Boolean(event.booking?.mockPayment)!==mock) return false;
+      if (mock ? !event.booking?.mockPayment : isTestBooking(event.booking)) return false;
       if(mock && (event.booking?.paymentOrder?.provider!==gatewayId || event.booking.paymentOrder.state!=='CAPTURED' ||
         event.booking.cancellation || event.booking.outletId!==outletId)) return false;
       if (
@@ -572,6 +585,7 @@ export class FinanceService {
           vendorTenant: { kind: 'VENDOR', settlementPolicies: { some: weeklyPolicy } },
           settlementAllocations: { none: { status: { in: ['ALLOCATED', 'SETTLED'] } } },
           OR: [{ outletId: { not: null } }, { outletId: null, bookingId: null, type: 'VENDOR_ADJUSTMENT' }],
+          AND: [{ OR: [{ bookingId: null }, { booking: productionBookingWhere }] }],
         },
         orderBy: [{ vendorTenantId: 'asc' }, { outletId: 'asc' }, { currency: 'asc' }],
       }),
@@ -585,7 +599,7 @@ export class FinanceService {
         orderBy: { id: 'asc' },
       }),
       this.prisma.payout.findMany({
-        where: { recordType: 'CANONICAL', createdAt: { gte: week.start, lt: week.end } },
+        where: { ...weeklyPayoutWhere, createdAt: { gte: week.start, lt: week.end } },
         select: { outletId: true },
       }),
     ]);
@@ -955,7 +969,7 @@ export class FinanceService {
       where: {
         tenantId: vendorTenantId,
         outletId,
-        recordType: PayoutRecordType.CANONICAL,
+        ...weeklyPayoutWhere,
         createdAt: { gte: week.start, lt: week.end },
       },
       select: { id: true },
@@ -1266,17 +1280,19 @@ export class FinanceService {
           `SELECT "id" FROM "SettlementBatch" WHERE "id" = $1 FOR UPDATE`,
           id,
         );
-        const batch: any = await tx.settlementBatch.findUnique({
+        const record = await tx.settlementBatch.findUnique({
           where: { id },
-          include: { payout: true },
+          include: { payout: true, lines: testPaymentSettlementSelect.lines },
         });
-        if (!batch) throw new NotFoundException("Settlement batch not found");
+        if (!record) throw new NotFoundException("Settlement batch not found");
+        const { lines, ...batch } = record;
         if (
           batch.status !== SettlementBatchStatus.PAYOUT_BLOCKED ||
           !this.decimal(batch.netPayable).gt(0)
         )
           throw new ConflictException("SETTLEMENT_BATCH_NOT_REEVALUABLE");
         if (batch.payout) return batch;
+        if (batchHasTestPayments(record)) throw new ConflictException("PAYOUT_TEST_BOOKING");
         const config = await tx.financeConfiguration.findUniqueOrThrow({
           where: { id: "default" },
         });
@@ -1838,7 +1854,7 @@ export class FinanceService {
       include: {
         lines: {
           include: {
-            booking: { select: { mockPayment: true } },
+            booking: { select: testBookingSelect },
             allocations: {
               select: {
                 financialEventId: true,
@@ -2029,8 +2045,12 @@ export class FinanceService {
     if (!payout.settlementBatchId) return { amount: this.decimal(payout.amount), heldAmount: this.zero(), holdIds: [] as string[], bankUpdatedAt };
     const batch = await tx.settlementBatch.findUnique({
       where: { id: payout.settlementBatchId },
-      include: { lines: { include: { allocations: { include: { financialEvent: { select: { amount: true, vendorAmount: true } } } } } } },
+      include: { lines: { include: {
+        booking: { select: testBookingSelect },
+        allocations: { include: { financialEvent: { select: { amount: true, vendorAmount: true } } } },
+      } } },
     });
+    if (batch && !payout.mockTransfer && batchHasTestPayments(batch)) throw new ConflictException("PAYOUT_TEST_BOOKING");
     const holds = await tx.settlementHold.findMany({
       where: { vendorTenantId: payout.tenantId, status: SettlementHoldStatus.ACTIVE },
       select: { id: true, scope: true, vendorTenantId: true, bookingId: true, financialEventId: true },
@@ -2174,7 +2194,7 @@ export class FinanceService {
     }
   }
   async holds() {
-    const bookingSelect = { id: true, bookingCode: true, mockPayment: true } as const;
+    const bookingSelect = { id: true, bookingCode: true, ...testBookingSelect } as const;
     const holds = await this.prisma.settlementHold.findMany({
       where: { status: SettlementHoldStatus.ACTIVE },
       include: {
@@ -2207,7 +2227,7 @@ export class FinanceService {
           lines: {
             select: {
               bookingId: true,
-              booking: { select: { mockPayment: true } },
+              booking: { select: testBookingSelect },
               netVendorPayable: true,
               allocations: { select: { financialEventId: true, financialEvent: { select: { amount: true, vendorAmount: true } } } },
             },
@@ -2224,7 +2244,7 @@ export class FinanceService {
     }
     return holds.map(({ vendorTenant, booking, financialEvent, ...hold }) => {
       const target = booking ?? financialEvent?.booking;
-      const testPayment = Boolean(target?.mockPayment || financialEvent?.payout?.mockTransfer);
+      const testPayment = isTestBooking(target) || Boolean(financialEvent?.payout?.mockTransfer);
       const amounts = new Map<string, Prisma.Decimal>();
       for (const batch of batchesByVendor.get(hold.vendorTenantId) ?? []) {
         if (batchHasTestPayments(batch) !== testPayment) continue;
@@ -2273,6 +2293,7 @@ export class FinanceService {
           include: {
             lines: {
               include: {
+                booking: { select: testBookingSelect },
                 allocations: { include: { financialEvent: { select: { amount: true, vendorAmount: true } } } },
               },
             },
@@ -2299,7 +2320,8 @@ export class FinanceService {
       select: { id: true, scope: true, vendorTenantId: true, bookingId: true, financialEventId: true },
     }) : [];
     return rows.map(row => {
-      const { outlet, bankAccount, releaseApprovalRequests, ...payout } = row;
+      const { outlet, bankAccount, releaseApprovalRequests, settlementBatch, ...payout } = row;
+      const hasTestPayments = row.mockTransfer || Boolean(settlementBatch && batchHasTestPayments(settlementBatch));
       const releaseApproval = releaseApprovalRequests?.[0] ?? null;
       const ready = row.status === PayoutStatus.READY_TO_RELEASE;
       const { amount, heldAmount } = payoutAmountsForReview(row, holds);
@@ -2316,6 +2338,8 @@ export class FinanceService {
         : null;
       return {
         ...payout, amount, heldAmount,
+        hasTestPayments,
+        settlementBatch: settlementBatch && { ...settlementBatch, lines: settlementBatch.lines.map(({ booking, ...line }) => line) },
         publicCode: payoutCodes.get(row.id) || null,
         publicBatchCode: row.settlementBatchId ? batchCodes.get(row.settlementBatchId) || null : null,
         releaseApproval, bankVerifiedForRelease, authorizationCurrent,

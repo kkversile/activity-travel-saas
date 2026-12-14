@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { VendorToolsService } from './vendor-tools.service';
+import { testPaymentSettlement } from '../finance/test-payment-settlement';
 
 describe('VendorToolsService persistence and ownership', () => {
   it('stores only a hashed team invitation token and returns the one-time join token', async () => {
@@ -327,7 +328,7 @@ describe('VendorToolsService persistence and ownership', () => {
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         vendorTenantId: 'vendor-1',
-        settlementBatch: { NOT: { OR: [{ payout: { mockTransfer: true } }, { lines: { some: { booking: { mockPayment: true } } } }] } },
+        settlementBatch: { NOT: testPaymentSettlement },
       },
       include: { settlementBatch: { select: { batchCode: true } } },
     }));

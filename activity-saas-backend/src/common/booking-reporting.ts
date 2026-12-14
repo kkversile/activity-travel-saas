@@ -1,5 +1,31 @@
 import { Prisma } from '@prisma/client';
 
+const qaSnapshotPath = ['qaOnlyTestFixture'];
+
+export const testBookingWhere: Prisma.BookingWhereInput = {
+  OR: [
+    { mockPayment: true },
+    { product: { isTestData: true } },
+    { operationalSnapshot: { is: { productSnapshot: { path: qaSnapshotPath, equals: true } } } },
+  ],
+};
+
+export const testBookingSelect = {
+  mockPayment: true,
+  product: { select: { isTestData: true } },
+  operationalSnapshot: { select: { productSnapshot: true } },
+} satisfies Prisma.BookingSelect;
+
+export function isTestBooking(booking?: {
+  mockPayment?: boolean;
+  product?: { isTestData?: boolean } | null;
+  operationalSnapshot?: { productSnapshot: Prisma.JsonValue } | null;
+} | null) {
+  if (booking?.mockPayment || booking?.product?.isTestData) return true;
+  const snapshot = booking?.operationalSnapshot?.productSnapshot;
+  return Boolean(snapshot && typeof snapshot === 'object' && 'qaOnlyTestFixture' in snapshot && snapshot.qaOnlyTestFixture === true);
+}
+
 export const productionBookingWhere = {
   mockPayment: false,
   vendorTenant: { kind: 'VENDOR' },
@@ -11,8 +37,8 @@ export const productionBookingWhere = {
       operationalSnapshot: {
         is: {
           OR: [
-            { productSnapshot: { path: ['qaOnlyTestFixture'], equals: Prisma.AnyNull } },
-            { productSnapshot: { path: ['qaOnlyTestFixture'], not: true } },
+            { productSnapshot: { path: qaSnapshotPath, equals: Prisma.AnyNull } },
+            { productSnapshot: { path: qaSnapshotPath, not: true } },
           ],
         },
       },

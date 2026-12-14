@@ -1,6 +1,7 @@
 import { Prisma, SettlementBatchStatus, SettlementHoldStatus } from '@prisma/client';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { payoutAmountsForReview, settlementHeldAmount } from '../finance/settlement-hold-amount';
+import { operatingPayoutWhere, testPaymentSettlement } from '../finance/test-payment-settlement';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const payoutReportColumns = ['Batch', 'Payout ID', 'Vendor', 'Currency', 'Amount', 'Held amount', 'Status', 'Release reference'];
@@ -24,7 +25,7 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
     const createdAt = { gte: start, lt: end };
     const orderBy = [{ createdAt: 'asc' }, { id: 'asc' }] as const;
     const payouts = await tx.payout.findMany({
-      where: { createdAt, mockTransfer: false },
+      where: { createdAt, ...operatingPayoutWhere },
       select: {
         id: true, createdAt: true, recordType: true, status: true, reference: true, currency: true,
         amount: true, heldAmount: true, tenant: { select: { name: true } },
@@ -34,7 +35,7 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
       take: limit,
     });
     const unissued = payouts.length < limit ? await tx.settlementBatch.findMany({
-      where: { createdAt, payout: null, lines: { none: { booking: { mockPayment: true } } } },
+      where: { createdAt, payout: null, NOT: testPaymentSettlement },
       select: {
         ...batchEvidence, createdAt: true, currency: true, status: true, vendorTenant: { select: { name: true } },
       },
