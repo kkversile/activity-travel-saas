@@ -4,6 +4,18 @@ import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
 import ProductQcReview from "../components/ProductQcReview";
 
+type ProductPriceQuote = {
+  currency: string;
+  amount: number;
+  marginPercent: number | null;
+  ratePlanName: string;
+  channel: { code: string; name: string };
+  serviceDate: string;
+  openDated: boolean;
+  preview: boolean;
+  travellers: Array<{ travellerType: string; quantity: number }>;
+};
+
 type AdminProduct = {
   id: string;
   productCode: string;
@@ -21,6 +33,7 @@ type AdminProduct = {
   destination: string;
   channels?: string[];
   feeds?: Array<{ id: string; code: string; name: string; state: string; error: string | null }>;
+  priceQuotes?: ProductPriceQuote[];
   sellPrice?: number | null;
   sellCurrency?: string | null;
   netMargin?: number | null;
@@ -53,6 +66,18 @@ const productTabs = [["ALL", "All"], ["LIVE", "Live"], ["IN_QC", "In QC"],
   ["NEEDS_CHANGES", "Needs changes"], ["PAUSED", "Paused"]] as const;
 type ProductTab = typeof productTabs[number][0];
 const productPageSize = 25;
+
+function formatSellPrice(amount: number, currency: string) {
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency, minimumFractionDigits: Number.isInteger(amount) ? 0 : undefined }).format(amount);
+}
+
+function quoteDescription(quote: ProductPriceQuote) {
+  const guests = quote.travellers.map(({ travellerType, quantity }) =>
+    quantity + " × " + travellerType.toLowerCase().replaceAll("_", " "));
+  return [quote.ratePlanName, quote.channel.name,
+    quote.openDated ? "Open dated" : quote.serviceDate, ...guests,
+    quote.channel.code === "VOYA_AGENT" ? "Before agent-specific terms" : null].filter(Boolean).join(" · ");
+}
 
 function statusLabel(product: AdminProduct) {
   if (product.productStatus === "SUSPENDED") return "Paused";
@@ -348,18 +373,20 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                         </div>
                       </td>
                       <td className="product-number">
-                        {product.sellPrice != null
-                          ? new Intl.NumberFormat("en-IN", {
-                              style: "currency",
-                              currency: product.sellCurrency || "INR",
-                              maximumFractionDigits: 0,
-                            }).format(product.sellPrice)
-                          : "—"}
+                        {product.priceQuotes?.length ? product.priceQuotes.map(quote => (
+                          <div className="admin-product-quote" key={quote.currency} title={quoteDescription(quote)}>
+                            <span>{formatSellPrice(quote.amount, quote.currency)}</span>
+                            <small>{quote.preview ? "Rate preview" : quote.channel.name}</small>
+                          </div>
+                        )) : product.sellPrice != null ? formatSellPrice(product.sellPrice, product.sellCurrency || "INR") : "—"}
                       </td>
                       <td className="product-number">
-                        {product.netMargin != null
-                          ? `${product.netMargin.toFixed(1)}%`
-                          : "—"}
+                        {product.priceQuotes?.some(quote => quote.marginPercent != null) ? product.priceQuotes.map(quote => (
+                          <div className="admin-product-quote" key={quote.currency} title={quoteDescription(quote)}>
+                            <span>{quote.marginPercent != null ? `${quote.marginPercent.toFixed(1)}%` : "—"}</span>
+                            <small>{quote.currency}</small>
+                          </div>
+                        )) : product.netMargin != null ? `${product.netMargin.toFixed(1)}%` : "—"}
                       </td>
                       <td className="product-number">
                         {product.bookings30d ?? "—"}
