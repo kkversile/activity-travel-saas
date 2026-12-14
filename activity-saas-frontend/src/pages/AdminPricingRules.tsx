@@ -24,6 +24,7 @@ export type PricingRule = {
   name: string;
   kind: string;
   scopeType: string;
+  scopeLabel?: string;
   versions: Version[];
   vendorTenant?: NamedScope | null;
   product?: { productCode: string; currentRevision?: { productName: string } | null } | null;
@@ -44,11 +45,13 @@ export const ruleKindLabels = {
   ELIGIBILITY: 'Agent eligibility',
 };
 export const ruleScopeLabels = {
-  GLOBAL: 'All applicable bookings',
+  GLOBAL: 'All products',
   VENDOR: 'Vendor',
+  CATEGORY_CITY: 'Category in a city',
   PRODUCT: 'Product',
   VARIANT: 'Option',
   RATE_PLAN: 'Rate plan',
+  AGENT_TIER: 'Agent tier',
   AGENT_GROUP: 'Agent group',
   AGENT: 'Travel agent',
 };
@@ -166,7 +169,7 @@ export default function AdminPricingRules({ rules, minimumMarginPercent, canAppr
           const draft = version.status === 'DRAFT';
           const maker = version.createdById === currentUserId;
           const scope = ruleScopeLabels[rule.scopeType as keyof typeof ruleScopeLabels] || 'Selected scope';
-          const subject = scopeName(rule);
+          const subject = rule.scopeType === 'GLOBAL' && !rule.distributionChannel ? '' : rule.scopeLabel || scopeName(rule);
           return <article key={version.id} className={draft ? 'pricing-rule-card pending' : 'pricing-rule-card'}>
             <div className="pricing-rule-card-heading"><b>{rule.name}</b><Badge value={status.replaceAll(' ', '_')} /></div>
             <p>{[scope, subject].filter(Boolean).join(' · ')} · {describeRule(rule.kind, version.config)}</p>

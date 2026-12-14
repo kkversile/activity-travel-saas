@@ -6,6 +6,44 @@ import AdminCommercial from './AdminCommercial';
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
+  it('submits the named category and clears a selected target when the scope changes', async () => {
+    const categoryCity = { category: 'ADVENTURE', cityName: 'Munnar', stateName: 'Kerala', countryName: 'India' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.startsWith('/admin/commercial/quote-options?')) return { plans: [], channels: [], agents: [] } as never;
+      if (path.startsWith('/admin/commercial-rules/scope-options?')) {
+        const query = new URLSearchParams(path.split('?')[1]);
+        const options = query.get('scope') === 'CATEGORY_CITY' && query.get('q') === 'Munnar'
+          ? [{ key: 'category-city-1', name: 'Adventure · Munnar, Kerala, India', target: { categoryCity } }]
+          : query.get('scope') === 'AGENT_TIER' ? [{ key: 'Gold', name: 'Gold', target: { agentTier: 'Gold' } }] : [];
+        return { options, more: false } as never;
+      }
+      return [] as never;
+    });
+    render(<AdminCommercial currentUserId="maker" />);
+    fireEvent.click(await screen.findByRole('button', { name: /New rule/ }));
+    const form = within(screen.getByRole('dialog', { name: 'New pricing rule' }));
+    const applies = form.getByRole('combobox', { name: 'Applies to' });
+    const submit = form.getByRole('button', { name: 'Create draft version' });
+    fireEvent.change(form.getByLabelText('Code'), { target: { value: 'MUNNAR-ADVENTURE' } });
+    fireEvent.change(form.getByLabelText('Name'), { target: { value: 'Munnar adventure pricing' } });
+    fireEvent.change(form.getByLabelText('Reason'), { target: { value: 'Match regional rates.' } });
+    fireEvent.change(applies, { target: { value: 'AGENT_TIER' } });
+    expect(await form.findByRole('option', { name: 'Gold' })).toBeVisible();
+    fireEvent.change(form.getByRole('combobox', { name: 'Agent tier' }), { target: { value: 'Gold' } });
+    expect(submit).toBeEnabled();
+    fireEvent.change(applies, { target: { value: 'CATEGORY_CITY' } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(form.getByRole('searchbox', { name: 'Search category in a city' }), { target: { value: 'Munnar' } });
+    expect(await form.findByRole('option', { name: 'Adventure · Munnar, Kerala, India' })).toBeVisible();
+    fireEvent.change(form.getByRole('combobox', { name: 'Category in a city' }), { target: { value: 'category-city-1' } });
+    fireEvent.click(submit);
+    const [path, init] = request.mock.calls.find(([path]) => path === '/admin/commercial-rules/with-initial-version')!;
+    expect(path).toBe('/admin/commercial-rules/with-initial-version');
+    expect(JSON.parse(String(init?.body)).rule).toEqual({
+      code: 'MUNNAR-ADVENTURE', name: 'Munnar adventure pricing', kind: 'VOYA_REVENUE', scopeType: 'CATEGORY_CITY', categoryCity,
+    });
+  });
+
   it('shows the approved floor and channel result to regular Admin', async () => {
     const policy = { minimumPercent: 5, websiteGatewayFeePercent: 2.5 };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {

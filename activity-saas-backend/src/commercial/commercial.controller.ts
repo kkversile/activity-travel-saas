@@ -27,6 +27,7 @@ import {
   CreateCommercialRuleDto,
   CreateCommercialRuleVersionDto,
   CreateCommercialRuleWithVersionDto,
+  CommercialRuleScopeOptionsDto,
   CreateCommercialVersionDto,
   QuoteDto,
   UpdateCommercialVersionDto,
@@ -97,6 +98,13 @@ export class CommercialController {
   @Header("Cache-Control", "private, no-store")
   rules() {
     return this.service.listRules();
+  }
+  @Get("admin/commercial-rules/scope-options")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.internal.edit")
+  @Header("Cache-Control", "private, no-store")
+  ruleScopeOptions(@Query() query: CommercialRuleScopeOptionsDto) {
+    return this.service.ruleScopeOptions(query.scope, query.q);
   }
   @Post("admin/commercial-rules")
   @ApiBody({

@@ -29,6 +29,8 @@ import { validateRuleConfig } from './commercial-validation';
 import { selectEffectiveVersion } from './commercial-resolution';
 import { fingerprint } from '../bookings/booking-fingerprint';
 import { OptionSpecialTermsService } from './option-special-terms.service';
+import { categoryCityKey, categoryCitySelect, categoryCityTarget, commercialAgentTiers, commercialRuleScopeOptions,
+  pricingScopeLabel, publishedCategoryCity, scopeRelations, scopeTargetFields } from './commercial-rule-targets';
 
 // `include` automatically returns scalar columns such as sourcePayload. Only
 // relation fields belong in the include object; listing sourcePayload there
@@ -238,18 +240,42 @@ export class CommercialService {
     }));
     if (!plan) throw new NotFoundException('Rate plan not found');
     const groupIds = input.agentTenantId ? (await client.agentGroupMember.findMany({ where: { agentTenantId: input.agentTenantId, agentGroup: { active: true } }, select: { agentGroupId: true } })).map((g) => g.agentGroupId) : [];
-    const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId, VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: input.agentTenantId };
-    const specificity: Record<string, number> = { GLOBAL: 0, VENDOR: 1, PRODUCT: 2, VARIANT: 3, RATE_PLAN: 4, AGENT_GROUP: 5, AGENT: 6 };
-    const scopeField: Record<string, string> = { VENDOR: 'vendorTenantId', PRODUCT: 'productId', VARIANT: 'variantId', RATE_PLAN: 'ratePlanId' };
-    const matching = candidates.filter((r) => (r.kind === CommercialRuleKind.CHANNEL_MARKUP
-      ? Boolean(markupChannelId && r.distributionChannelId === markupChannelId)
-      : r.distributionChannelId == null || r.distributionChannelId === channelId) && (r.scopeType === 'GLOBAL' || (r.scopeType === 'AGENT_GROUP' ? groupIds.includes(r.agentGroupId) : r.scopeType === 'AGENT' ? r.agentTenantId === input.agentTenantId : r[scopeField[r.scopeType]] === ids[r.scopeType])));
+    const revisionId = plan.variant.product.currentRevisionId;
+    const categoryCity = revisionId && candidates.some(rule => rule.scopeType === 'CATEGORY_CITY')
+      ? await read('commercial-scope-listing:' + revisionId, () => client.productRevision.findFirst({
+          where: { id: revisionId, status: 'PUBLISHED' }, select: categoryCitySelect,
+        })) : null;
+    const locationKey = categoryCityKey(categoryCity);
+    const agentTenantId = input.agentTenantId;
+    const agent = agentTenantId && candidates.some(rule => rule.scopeType === 'AGENT_TIER')
+      ? await read('commercial-scope-tier:' + agentTenantId, () => client.agentCommercialProfile.findUnique({
+          where: { tenantId: agentTenantId }, select: { tier: true },
+        })) : null;
+    const tier = agent?.tier.trim().toLowerCase();
+    const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId,
+      VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: agentTenantId };
+    const specificity: Record<CommercialScopeType, number> = {
+      GLOBAL: 0, VENDOR: 1, CATEGORY_CITY: 2, PRODUCT: 3, VARIANT: 4, RATE_PLAN: 5, AGENT_TIER: 6, AGENT_GROUP: 7, AGENT: 8,
+    };
+    const matching = candidates.filter(rule => {
+      const channelMatches = rule.kind === CommercialRuleKind.CHANNEL_MARKUP
+        ? markupChannelId && rule.distributionChannelId === markupChannelId
+        : rule.distributionChannelId == null || rule.distributionChannelId === channelId;
+      if (!channelMatches) return false;
+      switch (rule.scopeType) {
+        case 'GLOBAL': return true;
+        case 'CATEGORY_CITY': return locationKey != null && categoryCityKey(rule.categoryCity) === locationKey;
+        case 'AGENT_TIER': return !!tier && rule.agentTier?.trim().toLowerCase() === tier;
+        case 'AGENT_GROUP': return groupIds.includes(rule.agentGroupId);
+        default: return Boolean(ids[rule.scopeType] && rule[scopeTargetFields[rule.scopeType as keyof typeof scopeTargetFields]] === ids[rule.scopeType]);
+      }
+    });
     const selected: any[] = [];
     for (const kind of Object.values(CommercialRuleKind)) {
       const sameKind = matching.filter((r) => r.kind === kind).map((r) => ({ r, v: r.versions[0] })).filter((x) => x.v);
       if (!sameKind.length) continue;
-      const maxSpecificity = Math.max(...sameKind.map((x) => specificity[x.r.scopeType]));
-      const scopedByBusinessScope = sameKind.filter((x) => specificity[x.r.scopeType] === maxSpecificity);
+      const maxSpecificity = Math.max(...sameKind.map((x) => specificity[x.r.scopeType as CommercialScopeType]));
+      const scopedByBusinessScope = sameKind.filter((x) => specificity[x.r.scopeType as CommercialScopeType] === maxSpecificity);
       const channelQualified = scopedByBusinessScope.some((x) => channelId && x.r.distributionChannelId === channelId);
       const scoped = scopedByBusinessScope.filter((x) => channelQualified ? x.r.distributionChannelId === channelId : x.r.distributionChannelId == null);
       const maxPriority = Math.max(...scoped.map((x) => x.v.priority));
@@ -706,13 +732,7 @@ export class CommercialService {
     const rows = await this.prisma.commercialRule.findMany({
       where: { archivedAt: null },
       include: {
-        vendorTenant: { select: { name: true } },
-        product: { select: { productCode: true, currentRevision: { select: { productName: true } } } },
-        variant: { select: { name: true } },
-        ratePlan: { select: { name: true } },
-        agentGroup: { select: { name: true } },
-        agentTenant: { select: { name: true } },
-        distributionChannel: { select: { name: true } },
+        ...scopeRelations,
         versions: {
           orderBy: { versionNumber: 'desc' },
           include: { createdBy: { select: { fullName: true } }, activatedBy: { select: { fullName: true } } },
@@ -721,7 +741,10 @@ export class CommercialService {
       orderBy: { createdAt: 'desc' },
     });
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.COMMERCIAL_RULE, rows.map(row => row.id));
-    return rows.map(row => ({ ...row, publicCode: publicCodes.get(row.id) || null }));
+    return rows.map(row => ({ ...row, publicCode: publicCodes.get(row.id) || null, scopeLabel: pricingScopeLabel(row) }));
+  }
+  ruleScopeOptions(scope: CommercialScopeType, q = '') {
+    return commercialRuleScopeOptions(this.prisma, scope, q);
   }
   private async validateScope(dto: CreateCommercialRuleDto) {
     if (dto.kind === CommercialRuleKind.CHANNEL_MARKUP) {
@@ -731,8 +754,7 @@ export class CommercialService {
       });
       if (!channel || !supportsChannelMarkup(channel)) throw new NotFoundException('Active partner sales channel not found.');
     }
-    const ids: Record<string, string | undefined> = { VENDOR: dto.vendorTenantId, PRODUCT: dto.productId, VARIANT: dto.variantId, RATE_PLAN: dto.ratePlanId, AGENT_GROUP: dto.agentGroupId, AGENT: dto.agentTenantId };
-    const fields = Object.entries(ids).filter(([, value]) => Boolean(value));
+    const fields = Object.entries(scopeTargetFields).filter(([, field]) => dto[field] != null);
     if (dto.scopeType === 'GLOBAL' && fields.length) throw new ConflictException('GLOBAL rules cannot contain scope ids');
     if (dto.scopeType !== 'GLOBAL' && (fields.length !== 1 || fields[0][0] !== dto.scopeType)) throw new ConflictException(`Exactly one ${dto.scopeType} scope id is required`);
     if (dto.scopeType === 'VENDOR') { const tenant = await this.prisma.tenant.findUnique({ where: { id: dto.vendorTenantId }, select: { kind: true } }); if (tenant?.kind !== TenantKind.VENDOR) throw new ConflictException('vendorTenantId must identify a vendor tenant'); }
@@ -741,16 +763,26 @@ export class CommercialService {
     if (dto.scopeType === 'PRODUCT' && !(await this.prisma.product.findUnique({ where: { id: dto.productId }, select: { id: true } }))) throw new NotFoundException('Product not found');
     if (dto.scopeType === 'VARIANT' && !(await this.prisma.productVariant.findUnique({ where: { id: dto.variantId }, select: { id: true } }))) throw new NotFoundException('Variant not found');
     if (dto.scopeType === 'RATE_PLAN' && !(await this.prisma.ratePlan.findUnique({ where: { id: dto.ratePlanId }, select: { id: true } }))) throw new NotFoundException('Rate plan not found');
+    const categoryCity = categoryCityTarget(dto.categoryCity);
+    if (dto.scopeType === 'CATEGORY_CITY' && (!categoryCity || !(await publishedCategoryCity(this.prisma, categoryCity)))) {
+      throw new NotFoundException('Published category in this city not found.');
+    }
+    const agentTier = dto.agentTier?.trim();
+    if (dto.scopeType === 'AGENT_TIER' && (!agentTier || !(await commercialAgentTiers(this.prisma)).includes(agentTier))) {
+      throw new NotFoundException('Approved agent tier not found.');
+    }
+    return { vendorTenantId: dto.vendorTenantId, productId: dto.productId, variantId: dto.variantId, ratePlanId: dto.ratePlanId,
+      agentGroupId: dto.agentGroupId, agentTenantId: dto.agentTenantId, agentTier,
+      categoryCity: categoryCity ? { ...categoryCity } : undefined, distributionChannelId: dto.distributionChannelId };
   }
 
   async createRule(user: AuthUser, dto: CreateCommercialRuleDto) {
     if (!user.sub) throw new ForbiddenException();
-    await this.validateScope(dto);
-    const scopeFields: any = { vendorTenantId: dto.vendorTenantId, productId: dto.productId, variantId: dto.variantId, ratePlanId: dto.ratePlanId, agentGroupId: dto.agentGroupId, agentTenantId: dto.agentTenantId };
+    const scopeFields = await this.validateScope(dto);
     return this.prisma.$transaction(async (tx) => {
-      const rule = await tx.commercialRule.create({ data: { code: dto.code, name: dto.name, kind: dto.kind, scopeType: dto.scopeType, ...scopeFields, distributionChannelId: dto.distributionChannelId, createdById: user.sub } });
+      const rule = await tx.commercialRule.create({ data: { code: dto.code, name: dto.name, kind: dto.kind, scopeType: dto.scopeType, ...scopeFields, createdById: user.sub } });
       await ensurePublicIdentifier(tx, PublicEntity.COMMERCIAL_RULE, rule.id, await allocatePublicCode(tx, PublicEntity.COMMERCIAL_RULE, 'RULE-', 4));
-      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_CREATED', entityType: 'CommercialRule', entityId: rule.id, afterState: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType } });
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_CREATED', entityType: 'CommercialRule', entityId: rule.id, afterState: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType, ...scopeFields } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_CREATED', aggregateType: 'CommercialRule', aggregateId: rule.id, payload: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType } });
       return rule;
     }).catch((error) => {
@@ -760,23 +792,22 @@ export class CommercialService {
   }
   async createRuleWithInitialVersion(user: AuthUser, dto: CreateCommercialRuleWithVersionDto) {
     if (!user.sub) throw new ForbiddenException();
-    await this.validateScope(dto.rule);
+    const scopeFields = await this.validateScope(dto.rule);
     validateRuleConfig(dto.rule.kind, dto.version.config as any);
     if (dto.version.stackingMode === CommercialStackingMode.STACKABLE && dto.rule.kind !== CommercialRuleKind.PROMOTION) throw new ConflictException({ code: 'STACKING_NOT_SUPPORTED_FOR_RULE_KIND', message: 'STACKABLE is supported only for PROMOTION rules' });
     const effectiveFrom = new Date(dto.version.effectiveFrom);
     const effectiveTo = dto.version.effectiveTo ? new Date(dto.version.effectiveTo) : null;
     if (effectiveTo && effectiveTo <= effectiveFrom) throw new ConflictException('effectiveTo must be after effectiveFrom');
     const proposalReason = dto.version.proposalReason?.trim() || null;
-    const scopeFields: any = { vendorTenantId: dto.rule.vendorTenantId, productId: dto.rule.productId, variantId: dto.rule.variantId, ratePlanId: dto.rule.ratePlanId, agentGroupId: dto.rule.agentGroupId, agentTenantId: dto.rule.agentTenantId };
     return this.prisma.$transaction(async (tx) => {
-      const rule = await tx.commercialRule.create({ data: { code: dto.rule.code, name: dto.rule.name, kind: dto.rule.kind, scopeType: dto.rule.scopeType, ...scopeFields, distributionChannelId: dto.rule.distributionChannelId, createdById: user.sub } });
+      const rule = await tx.commercialRule.create({ data: { code: dto.rule.code, name: dto.rule.name, kind: dto.rule.kind, scopeType: dto.rule.scopeType, ...scopeFields, createdById: user.sub } });
       await ensurePublicIdentifier(tx, PublicEntity.COMMERCIAL_RULE, rule.id, await allocatePublicCode(tx, PublicEntity.COMMERCIAL_RULE, 'RULE-', 4));
       const version = await tx.commercialRuleVersion.create({ data: {
         ruleId: rule.id, versionNumber: 1, effectiveFrom, effectiveTo, priority: dto.version.priority,
         stackingMode: dto.version.stackingMode || CommercialStackingMode.EXCLUSIVE,
         config: dto.version.config as Prisma.InputJsonValue, proposalReason, createdById: user.sub,
       } });
-      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_CREATED', entityType: 'CommercialRule', entityId: rule.id, afterState: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType, initialVersionId: version.id } });
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_CREATED', entityType: 'CommercialRule', entityId: rule.id, afterState: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType, initialVersionId: version.id, ...scopeFields } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_CREATED', aggregateType: 'CommercialRule', aggregateId: rule.id, payload: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType, initialVersionId: version.id } });
       await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_CREATED', entityType: 'CommercialRuleVersion',
         entityId: version.id, reason: proposalReason ?? undefined, afterState: { ruleId: rule.id, versionNumber: 1 } });
