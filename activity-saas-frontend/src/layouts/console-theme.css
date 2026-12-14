@@ -232,7 +232,6 @@
 .admin-shell :is(h1, h2, h3, .page-title) { color:var(--console-page-text); }
 .admin-shell .page-subtitle, .admin-shell .admin-hero p { color:var(--console-page-muted); }
 .admin-shell .brand small, .admin-shell .admin-nav-label { color:var(--console-page-muted); }
-.admin-shell .admin-mobile-menu-toggle { background:var(--console-surface); color:var(--console-surface-text); border-color:var(--console-control); }
 .admin-shell .sidebar-foot { color:var(--console-page-text); }
 .admin-shell .sidebar-foot b { color:var(--console-page-text); }
 .admin-shell .sidebar-foot small { color:var(--console-page-muted); }

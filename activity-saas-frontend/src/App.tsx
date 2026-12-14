@@ -263,7 +263,11 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested;
   const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
   const [dashboardVendorId, setDashboardVendorId] = useState(() => new URLSearchParams(window.location.search).get('vendorId'));
-  const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [approvalCount, setApprovalCount] = useState<number | null>(null); const [mobileMenuOpen, setMobileMenuOpen] = useState(false); const roleLabel = user.role === 'SUPER_ADMIN' ? 'Super admin' : 'Admin';
+  const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [approvalCount, setApprovalCount] = useState<number | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const mobileDrawer = useRef<HTMLDialogElement>(null);
+  const roleLabel = user.role === 'SUPER_ADMIN' ? 'Super admin' : 'Admin';
   const title = page === 'dashboard' ? 'Marketplace overview' : page === 'approvals' ? 'Work queue' : page === 'support' ? 'Support & disputes' : page === 'products' ? 'Products' : page === 'matching' ? 'Product matching' : page === 'commercial' ? 'Pricing & margins' : page === 'settlements' ? 'Finance' : page === 'agents' ? 'Travel agents' : page === 'users' ? 'Staff & roles' : page === 'audit' ? 'Audit log' : page === 'settings' ? 'Settings' : page === 'developer' ? 'Developer notes' : page[0].toUpperCase() + page.slice(1);
   useEffect(() => {
     function syncPage() {
@@ -276,6 +280,8 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
         window.history.replaceState({}, '', appPath(adminPaths[next]));
       }
       setPage(next);
+      setMobileMenuOpen(false);
+      setMobileSearchOpen(false);
       setDashboardVendorId(next === 'dashboard' ? new URLSearchParams(window.location.search).get('vendorId') : null);
     }
     syncPage();
@@ -284,11 +290,27 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   }, [user.role, user.staffRole]);
   const dashboardOpen = page === 'dashboard';
   useEffect(() => { if (dashboardOpen) return; let active = true; const refreshApprovals = () => { api.request<{ total: number }>('/admin/work-queue/summary').then((summary) => { if (active) setApprovalCount(summary.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, user.staffRole, dashboardOpen]);
-  useEffect(() => { if (!mobileMenuOpen) return; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false); }; window.addEventListener('keydown', closeOnEscape); return () => window.removeEventListener('keydown', closeOnEscape); }, [mobileMenuOpen]);
+  useLayoutEffect(() => {
+    const drawer = mobileDrawer.current;
+    if (mobileMenuOpen && drawer && !drawer.open) drawer.showModal();
+    else if (!mobileMenuOpen && drawer?.open) drawer.close();
+  }, [mobileMenuOpen]);
+  useEffect(() => {
+    const desktop = window.matchMedia?.('(min-width: 901px)');
+    if (!desktop) return;
+    function closeOnDesktop(event: MediaQueryListEvent) {
+      if (!event.matches) return;
+      setMobileMenuOpen(false);
+      setMobileSearchOpen(false);
+    }
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, []);
   function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string; section?: 'groups' | 'selection-weights' | 'sync-errors'; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; bookingId?: string; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
     const safe = safePage(next);
     setPage(safe);
     setMobileMenuOpen(false);
+    setMobileSearchOpen(false);
     const params = new URLSearchParams();
     if (options?.vendorId) params.set('vendorId', options.vendorId);
     if (options?.action) params.set('action', options.action);
@@ -351,43 +373,51 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     {canOpenVendorOnDashboard && dashboardVendorId && <Suspense fallback={<Loading text="Opening vendor…" />}>
       <AdminVendors key={dashboardVendorId} {...vendorActions} dashboardDrawer={{ vendorId: dashboardVendorId, onClose: closeDashboardVendor }} />
     </Suspense>}</> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} currentUserId={user.id || user.sub} canManageStaff={canManageUsers} hideLegacyTerms={Boolean(user.staffRole)} /> : page === 'agents' ? <AdminAgents canResetPassword={canManageUsers} canManageGroups={user.role === 'SUPER_ADMIN' || !user.staffRole} canManage={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'AGENT_MANAGER'} canImpersonate={canManageUsers || user.staffRole === 'OPERATIONS' || user.staffRole === 'AGENT_MANAGER'} /> : page === 'vendors' ? (user.staffRole === 'REVENUE' ? <AdminVendorVerification /> : <AdminVendors {...vendorActions} />) : page === 'products' ? <AdminProducts canEdit={canEditProducts} canPause={canReviewProducts} canOpenDistribution={safePage('distribution') === 'distribution'} canPublishDirectly={canManageUsers} canReview={canReviewProducts} canManageChannels={canManageUsers || !user.staffRole} createAction={canEditProducts && <AdminProductCreatePanel canPublishDirectly={canManageUsers} canManageMargins={canManageUsers || !user.staffRole} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} />} /> : page === 'matching' ? <AdminExperienceMatching rulesOnly={user.role === 'ADMIN' && user.staffRole === 'REVENUE'} canReadAgents={user.role === 'SUPER_ADMIN' || !user.staffRole} canApprove={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'QC'} currentUserId={user.id || user.sub} /> : page === 'commercial' ? (user.staffRole === 'SUPPLY' ? <AdminPricingRulesView /> : <AdminCommercial onOpenVendorVerification={user.staffRole === 'REVENUE' ? () => navigate('vendors') : undefined} onOpenSelectionWeights={safePage('matching') === 'matching' ? () => navigate('matching', { section: 'selection-weights' }) : undefined} onManageAgentGroups={user.role === 'SUPER_ADMIN' || !user.staffRole ? () => navigate('agents', { section: 'groups' }) : undefined} canApprove={user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} />) : page === 'bookings' ? <AdminBookings canOperate={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'OPERATIONS'} canOpenRefunds={safePage('refunds') === 'refunds'} canOpenSupport={canUseSupport} /> : page === 'promotions' ? <AdminPromotions currentUserId={user.id || user.sub || ''} canOpenCouponQueue={user.staffRole !== 'FINANCE'} showVendorPromotions={user.staffRole !== 'AGENT_MANAGER' && user.staffRole !== 'FINANCE'} canEditVendorPromotions={user.role === 'SUPER_ADMIN' || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole)} canProposeCoupon={user.role === 'SUPER_ADMIN' || ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole || '')} canManageCoupon={user.role === 'SUPER_ADMIN'} /> : page === 'settlements' ? <><div className="admin-hero"><div><h2>Payouts &amp; finance</h2><p className="muted">Vendor payouts, refunds, agent wallets and tax. Payout releases require a second approver.</p></div>{user.staffRole === 'FINANCE' && <button type="button" className="btn" onClick={() => navigate('promotions')}>Voya coupons</button>}</div><AdminSettlements financeStaff={user.staffRole === 'FINANCE'} canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><AdminAuditLog />{!canManageUsers && <details><summary>Permission matrix</summary><AdminPermissionMatrix /></details>}</div> : page === 'settings' ? <AdminSettings /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds canResolve={canManageUsers || !user.staffRole} canManageRefunds={canManageUsers || !user.staffRole || user.staffRole === 'FINANCE'} /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution managing={user.role === 'SUPER_ADMIN' || !user.staffRole} /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
+  const sidebar = (mobile: boolean) => <>
+    <div className="brand">
+      <div className="brand-mark" aria-hidden="true">V</div>
+      <div><b>Voya Admin</b><small>Marketplace console</small></div>
+      {mobile && <button type="button" className="admin-nav-drawer-close" aria-label="Close navigation menu" autoFocus
+        onClick={() => setMobileMenuOpen(false)}>×</button>}
+    </div>
+    <nav className="admin-nav" aria-label="Admin navigation">
+      {mobile && <button type="button" className="admin-nav-search" onClick={() => {
+        setMobileMenuOpen(false);
+        setMobileSearchOpen(true);
+      }}>Search by public ID</button>}
+      {visibleSections.map(section => (
+        <div className="admin-nav-section" key={section.label}>
+          <div className="admin-nav-label">{section.label}</div>
+          {section.items.map(([key, label, icon]) => (
+            <button type="button" key={key} className={activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'active' : ''}
+              aria-current={page === key ? 'page' : activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'location' : undefined} onClick={() => navigate(key)}>
+              <span aria-hidden="true">{icon}</span>{label}
+              {key === 'approvals' && approvalCount != null && approvalCount > 0 &&
+                <span className="admin-nav-count">{approvalCount}</span>}
+            </button>
+          ))}
+        </div>
+      ))}
+    </nav>
+    <div className="sidebar-foot">
+      <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
+      <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
+      <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
+    </div>
+  </>;
   return (
     <div className="admin-shell">
-      <aside className={`admin-sidebar${mobileMenuOpen ? ' mobile-menu-open' : ''}`}>
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">V</div>
-          <div><b>Voya Admin</b><small>Marketplace console</small></div>
-          <button type="button" className="admin-mobile-menu-toggle"
-            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            aria-controls="admin-mobile-navigation" aria-expanded={mobileMenuOpen}
-            onClick={() => setMobileMenuOpen(open => !open)}>
-            {mobileMenuOpen ? 'Close' : 'Menu'}
-          </button>
-        </div>
-        <nav id="admin-mobile-navigation" className={`admin-nav${mobileMenuOpen ? ' is-open' : ''}`} aria-label="Admin navigation">
-          {visibleSections.map(section => (
-            <div className="admin-nav-section" key={section.label}>
-              <div className="admin-nav-label">{section.label}</div>
-              {section.items.map(([key, label, icon]) => (
-                <button type="button" key={key} className={activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'active' : ''}
-                  aria-current={page === key ? 'page' : activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'location' : undefined} onClick={() => navigate(key)}>
-                  <span aria-hidden="true">{icon}</span>{label}
-                  {key === 'approvals' && approvalCount != null && approvalCount > 0 &&
-                    <span className="admin-nav-count">{approvalCount}</span>}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-foot">
-          <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
-          <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
-          <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
-        </div>
-      </aside>
+      <aside className="admin-sidebar">{sidebar(false)}</aside>
+      <dialog id="admin-mobile-navigation" className="admin-sidebar admin-nav-drawer" ref={mobileDrawer} aria-label="Admin navigation menu"
+        onCancel={() => setMobileMenuOpen(false)} onClose={event => { if (!event.currentTarget.open) setMobileMenuOpen(false); }}
+        onClick={event => { if (event.target === event.currentTarget) setMobileMenuOpen(false); }}>
+        {mobileMenuOpen && <div className="admin-nav-drawer-body">{sidebar(true)}</div>}
+      </dialog>
       <main className="admin-main">
         <AdminTopbar key={page} title={title} role={user.staffRole || roleLabel} name={user.fullName || user.email}
-          canOpen={key => safePage(key) === key} navigate={navigate} logout={logout} />
+          canOpen={key => safePage(key) === key} navigate={navigate} logout={logout}
+          mobileMenuOpen={mobileMenuOpen} onOpenMenu={() => { setMobileSearchOpen(false); setMobileMenuOpen(true); }}
+          mobileSearchOpen={mobileSearchOpen} onCloseSearch={() => setMobileSearchOpen(false)} />
         <div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div>
       </main>
     </div>
