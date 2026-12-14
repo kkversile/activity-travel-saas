@@ -54,6 +54,9 @@ body:has(.admin-shell){overflow-x:clip;overflow-y:visible}
 .matching-suggestions-panel .panel-body > p { margin: 5px 16px 10px; }
 .matching-suggestions-panel td small { display: block; margin-top: 2px; color: var(--voya-muted); }
 .matching-suggestions-panel + .matching-scoring-summary { margin-top: 14px; }
+.experience-matching-page .selection-proposal-panel .table-wrap { margin-bottom: 0; }
+.selection-proposal-actions { display: flex; padding-top: 12px; }
+.selection-proposal-actions a { text-decoration: none; }
 .matching-overview .matching-scoring-summary .panel-body { padding: 4px 16px 12px; }
 .matching-scoring-summary .panel-body > p { margin: 0; }
 .matching-score-weights { margin: 7px 0 0; }

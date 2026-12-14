@@ -19,7 +19,9 @@ const master = {
 };
 
 function mockApi(withPendingRules = false, insights: unknown[] = [], rules: Record<string, unknown> = {}) {
-  const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+  let submitted = withPendingRules;
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options) => {
+    if (path.includes('/selection-rules') && options?.method === 'PATCH') submitted = true;
     if (path.includes('/suggestions')) return [] as never;
     if (path.includes('/masters') && path.includes('/preview')) return { rulesStatus: 'ACTIVE', offers: [{ productId: 'product-linked', productVariantId: 'variant-1', productCode: 'P-LINKED', vendor: 'Supplier One', vendorId: 'vendor-one', offerName: 'Morning kayak', ratePlanCode: 'RP-1', price: 100, currency: 'INR', rating: 4.6, ratingAvailable: true, reliability: 97, reliabilityAvailable: true, connectionType: 'SUPPLIER_API', availableCapacity: 5, channelAvailable: true, score: 88, eligible: true, selected: true }], winnerProductId: 'product-linked', winnerRatePlanCode: 'RP-1' } as never;
     if (path.endsWith('/masters')) return [master] as never;
@@ -35,7 +37,7 @@ function mockApi(withPendingRules = false, insights: unknown[] = [], rules: Reco
       contractWeight: 20, autoFailover: true, absorbPriceGap: 'NEVER',
       lockMinutes: 15, allocation: 'WINNER_TAKES_ALL', status: 'ACTIVE',
       marginFloorPercent: 6.25,
-      ...(withPendingRules ? { pendingConfiguration: {
+      ...(submitted ? { status: 'PENDING_APPROVAL', liveScope: 'GLOBAL', pendingConfiguration: {
         objective: 'MARGIN', priceWeight: 20, ratingWeight: 20,
         reliabilityWeight: 20, inventoryWeight: 20, contractWeight: 20,
         autoFailover: true, absorbPriceGap: 'NEVER', lockMinutes: 15,
@@ -94,6 +96,14 @@ describe('Admin experience offer mapping', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Selection rules' }));
     const link = await screen.findByRole('link', { name: 'Review in Work queue' });
     expect(link.getAttribute('href')).toMatch(/admin\/approvals\?type=SELECTION_RULE&workItemId=review-selection-1$/);
+  });
+
+  it('moves focus to the review link after a successful proposal submission', async () => {
+    mockApi();
+    render(<AdminExperienceMatching rulesOnly />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit for approval' }));
+    const link = await screen.findByRole('link', { name: 'Review in Work queue' });
+    expect(link).toHaveFocus();
   });
 
   it('shows measured rating, reliability, and persisted connection signals in the supplier selection preview', async () => {

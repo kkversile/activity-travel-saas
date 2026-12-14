@@ -1,5 +1,5 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { ErrorBox, Field, Loading, Panel } from "../components/Ui";
 
@@ -62,6 +62,7 @@ const matchingSteps = [
   "Best vendor chosen per booking",
   "Backup vendor if the first declines",
 ];
+const selectionSubmittedNotice = "Selection rules submitted for approval.";
 type SelectionRules = {
   marginFloorPercent?: number;
   id?: string;
@@ -222,6 +223,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const selectionReviewLink = useRef<HTMLAnchorElement>(null);
   const [activeTab, setActiveTab] = useState<
     "map" | "master" | "rules" | "insights"
   >(() => rulesOnly || new URLSearchParams(location.search).get("section") === "selection-weights" ? "rules" : "map");
@@ -275,6 +277,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   useEffect(() => {
     load().catch((e) => setError((e as Error).message));
   }, []);
+  useEffect(() => {
+    if (notice === selectionSubmittedNotice) selectionReviewLink.current?.focus();
+  }, [notice]);
   useEffect(() => {
     setPreview(null);
     if (!previewMasterId) return;
@@ -496,7 +501,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       if (updated.status === "PENDING_APPROVAL") window.dispatchEvent(new Event('voya:approvals-changed'));
       setNotice(
         updated.status === "PENDING_APPROVAL"
-          ? "Selection rules submitted for approval."
+          ? selectionSubmittedNotice
           : "Selection rules saved.",
       );
     });
@@ -1142,7 +1147,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       </>}
       <div className={activeTab === "rules" ? "" : "admin-tab-panel-hidden"}>
         {selectionRules?.pendingConfiguration && (
-          <Panel title="Selection-rule change awaiting approval">
+          <Panel title="Selection-rule change awaiting approval" className="selection-proposal-panel">
             <p className="muted">{hasLiveRules
               ? "The current live rules remain active until a different Admin approves this proposal."
               : "A different Admin must approve this proposal before its scoring weights take effect."}</p>
@@ -1154,10 +1159,12 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                 <tr><td>Commission boost ranking</td><td>{selectionRules.pendingConfiguration.commissionRankWeightPercent}%</td></tr>}
               <tr><td>Failover &amp; allocation</td><td>{selectionRules.pendingConfiguration.autoFailover ? "Auto failover" : "No auto failover"} · {selectionRules.pendingConfiguration.allocation?.replaceAll("_", " ")}</td></tr>
             </tbody></table></div>
-            {selectionRules.pendingReviewId && <a className="btn primary" href={import.meta.env.BASE_URL + "admin/approvals?" +
-              new URLSearchParams({ type: "SELECTION_RULE", workItemId: selectionRules.pendingReviewId })}>
-              Review in Work queue
-            </a>}
+            {selectionRules.pendingReviewId && <div className="selection-proposal-actions">
+              <a ref={selectionReviewLink} className="btn primary" href={import.meta.env.BASE_URL + "admin/approvals?" +
+                new URLSearchParams({ type: "SELECTION_RULE", workItemId: selectionRules.pendingReviewId })}>
+                Review in Work queue
+              </a>
+            </div>}
           </Panel>
         )}
         <div className="matching-rule-layout">
