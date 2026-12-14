@@ -151,7 +151,7 @@ it('adds a guide language and displays it after reading back the shared catalogu
 
 it('opens the category named by the feed issue and saves its mapping', async () => {
   const previousUrl = window.location.href;
-  history.replaceState({}, '', '/admin/catalogue?mapCategory=heritage-id');
+  history.replaceState({}, '', '/admin/catalogue?mapCategory=heritage-id&returnProduct=product-1&returnChannel=channel-1');
   const request = vi.spyOn(api, 'request').mockImplementation(async path => {
     if (path === '/vendor/activity-categories') return [
       { id: 'heritage-id', code: 'LEGACY_HERITAGE', name: 'Heritage walks', mmtCategoryCode: null, subcategories: [] },
@@ -172,7 +172,7 @@ it('opens the category named by the feed issue and saves its mapping', async () 
     expect(request).toHaveBeenCalledWith('/admin/catalogue/categories/heritage-id/mmt-mapping', {
       method: 'PATCH', body: JSON.stringify({ code: 'HERITAGE_WALK', previousCode: null }),
     });
-    expect(screen.getByRole('link', { name: 'Back to feed errors' })).toHaveAttribute('href', import.meta.env.BASE_URL + 'admin/distribution?section=sync-errors');
+    expect(screen.getByRole('link', { name: 'Back to feed errors' })).toHaveAttribute('href', import.meta.env.BASE_URL + 'admin/distribution?section=sync-errors&productId=product-1&channelId=channel-1');
   } finally {
     history.replaceState({}, '', previousUrl);
   }

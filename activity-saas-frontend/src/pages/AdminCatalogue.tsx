@@ -161,6 +161,14 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
 }) {
   const [tab, setTab] = useState(initialSignup && canManageSignup ? 'Vendor sign-up' : 'Categories');
   const [mapCategory] = useState(() => canEditMapping ? new URLSearchParams(window.location.search).get('mapCategory') : null);
+  const [feedReturn] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    const productId = query.get('returnProduct');
+    const channelId = query.get('returnChannel');
+    const target = new URLSearchParams({ section: 'sync-errors' });
+    if (productId && channelId) { target.set('productId', productId); target.set('channelId', channelId); }
+    return import.meta.env.BASE_URL + 'admin/distribution?' + target;
+  });
   const [categories, setCategories] = useState<CatalogueCategory[]>([]);
   const [mappingNotice, setMappingNotice] = useState('');
   const [loading, setLoading] = useState(true);
@@ -206,7 +214,7 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
   const tabs = ['Categories', 'Destinations', 'Languages', ...(canManageSignup ? ['Vendor sign-up'] : [])];
   return <section className="admin-catalogue">
     <div className="admin-hero"><div><h2>Catalogue setup</h2><p className="muted">Manage the lists used by vendors, agents and channels.</p></div>
-      {mapCategory && <a className="btn" href={import.meta.env.BASE_URL + 'admin/distribution?section=sync-errors'}>Back to feed errors</a>}
+      {mapCategory && <a className="btn" href={feedReturn}>Back to feed errors</a>}
     </div>
     <div className="catalogue-tabs" role="group" aria-label="Catalogue sections">{tabs.map(name => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {error && <p role="alert">{error}</p>}

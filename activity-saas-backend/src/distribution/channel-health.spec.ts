@@ -7,7 +7,7 @@ import { DistributionEventProjectorService } from './distribution-event.service'
 describe('Channel health', () => {
   it('attributes historical booking codes and keeps currencies separate', async () => {
     const db = {
-      distributionChannel: { findMany: jest.fn().mockResolvedValue([{ id: 'c', code: 'VOYA_AGENT', name: 'Voya Travel Agent Marketplace', type: 'PARTNER_API', active: true, contracts: [{}] }]) },
+      distributionChannel: { findMany: jest.fn().mockResolvedValue([{ id: 'c', code: 'VOYA_AGENT', name: 'Voya Travel Agent Marketplace', type: 'PARTNER_API', active: true, contracts: [{ capabilities: ['CATALOG_READ'] }] }]) },
       productChannelMapping: { groupBy: jest.fn().mockResolvedValue([{ channelId: 'c', _count: 2 }]) },
       distributionEvent: { groupBy: jest.fn().mockResolvedValue([]) },
       distributionTrafficMinute: { groupBy: jest.fn().mockResolvedValue([{ channelId: 'c', _sum: { calls: 7, errors: 1 } }]) },
@@ -34,7 +34,7 @@ describe('Channel health', () => {
         ]),
       }),
     }));
-    expect(result.channels[0]).toMatchObject({ name: 'Agent portal', type: 'INTERNAL_MARKETPLACE', products: 2, calls: 7, requestErrors: 1, syncErrors: 1,
+    expect(result.channels[0]).toMatchObject({ name: 'Agent portal', type: 'INTERNAL_MARKETPLACE', products: 2, calls: 7, requestErrors: 1, syncErrors: 1, capabilities: ['CATALOG_READ'],
       gmv: [{ currency: 'INR', amount: '127.35' }, { currency: 'USD', amount: '7' }] });
     expect(result.legacySales).toEqual([{ code: 'VOYA_WEB', name: 'Website & app', type: 'DIRECT', gmv: [{ currency: 'INR', amount: '19' }] }, { code: 'RETIRED', name: 'RETIRED', type: null, gmv: [{ currency: 'USD', amount: '8' }] }]);
     db.booking.groupBy.mockClear();
