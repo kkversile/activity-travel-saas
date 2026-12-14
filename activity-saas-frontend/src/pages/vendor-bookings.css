@@ -327,6 +327,12 @@
   }
 }
 @container (max-width: 820px) {
+  .vendor-reference-shell .vb-page .vb-list tbody tr:is(:hover, :focus-within) td {
+    background: transparent;
+  }
+  .vb-page .vb-list tbody tr:focus-within {
+    border-color: var(--voya-primary);
+  }
   .vb-page .vb-list,
   .vb-page .vb-list table,
   .vb-page .vb-list tbody {

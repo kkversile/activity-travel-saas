@@ -603,7 +603,10 @@ export class BookingsService {
     const whereFor = (queue?: VendorQueue): Prisma.BookingWhereInput =>
       queue && queue !== 'ALL' ? { AND: [base, filters[queue]] } : base;
     const where = whereFor(query.queue);
-    const [totals, items, products] = await Promise.all([
+    // The navigation badge follows outlet scope, independent of the table's filters.
+    const filtered = query.productId || query.status || query.statusGroup || query.recordType || query.bookingMode
+      || query.channel || query.agentTenantId || serviceDates || search;
+    const [totals, items, products, unfilteredActions] = await Promise.all([
       query.counts
         ? Promise.all(vendorQueues.map(async queue => [queue, await this.prisma.booking.count({ where: whereFor(queue) })] as const))
         : this.prisma.booking.count({ where }),
@@ -613,13 +616,14 @@ export class BookingsService {
         select: { id: true, productCode: true, currentRevision: { select: { productName: true } } },
         orderBy: [{ currentRevision: { productName: 'asc' } }, { id: 'asc' }],
       }) : undefined,
+      query.counts && filtered ? this.prisma.booking.count({ where: { ...scope, ...filters.ACTION } }) : undefined,
     ]);
     const counts = typeof totals === 'number' ? undefined : Object.fromEntries(totals);
     const total = typeof totals === 'number' ? totals : counts![query.queue ?? 'ALL'];
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, (items as any[]).map((row) => row.id));
     const rows = (items as any[]).map((row) => { row.publicCode = publicCodes.get(row.id) || null; return this.projection.forVendor(row); });
     return { items: rows,
-      ...(counts ? { counts } : {}),
+      ...(counts ? { counts, outletActions: unfilteredActions ?? counts.ACTION } : {}),
       ...(products ? { products: products.map(product => ({ id: product.id, name: product.currentRevision?.productName || product.productCode })) } : {}),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }

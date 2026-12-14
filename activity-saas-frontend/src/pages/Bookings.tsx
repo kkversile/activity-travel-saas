@@ -36,7 +36,7 @@ type BookingActionDialog = {
   reasonCategory: string;
   preview?: any;
 };
-export default function Bookings({ onOpenGuestList }: { onOpenGuestList?: () => void }) {
+export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestList?: () => void; onActions?: (count: number) => void }) {
   const initialSearch = new URLSearchParams(window.location.search).get('q') || '';
   const [voucherPreview, setVoucherPreview] = useState<{ id: string; originalName: string; mimeType: string } | null>(null);
   const [completion, setCompletion] = useState<VendorBooking | null>(null);
@@ -107,6 +107,7 @@ export default function Bookings({ onOpenGuestList }: { onOpenGuestList?: () => 
           items: VendorBooking[];
           pagination: typeof pagination;
           counts?: typeof counts;
+          outletActions?: number;
           products?: typeof products;
         }>(`/vendor/bookings/page?${params}`);
         if (seq !== requestId.current) return;
@@ -117,6 +118,7 @@ export default function Bookings({ onOpenGuestList }: { onOpenGuestList?: () => 
         setRows(result.items);
         setPagination(result.pagination);
         setCounts(result.counts || {});
+        if (result.outletActions != null) onActions?.(result.outletActions);
         setProducts(result.products || []);
         setNow(Date.now());
         setSelected((prev) =>
@@ -147,7 +149,7 @@ export default function Bookings({ onOpenGuestList }: { onOpenGuestList?: () => 
       window.clearInterval(poll);
       document.removeEventListener('visibilitychange', reload);
     };
-  }, [query, filter, page, revision]);
+  }, [query, filter, page, revision, onActions]);
   const hasPending = rows.some((row) => row.status === 'PENDING_VENDOR_CONFIRMATION');
   useEffect(() => {
     if (!hasPending) return;
