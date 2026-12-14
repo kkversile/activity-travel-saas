@@ -316,7 +316,7 @@ describe('VendorToolsService persistence and ownership', () => {
 
     const result = await service.enqueueReport(owner, { type: 'PRODUCTS', from: '2026-11-01', to: '2026-11-05', format: 'CSV' });
 
-    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'vendor-1', type: 'PRODUCTS', format: 'CSV', status: 'PENDING', fromDate: new Date('2026-11-01'), toDate: new Date('2026-11-05T23:59:59.999Z') }) });
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'vendor-1', type: 'PRODUCTS', format: 'CSV', status: 'PENDING', slot: null, includeCancelled: false, fromDate: new Date('2026-11-01'), toDate: new Date('2026-11-05T23:59:59.999Z') }) });
     expect(result).toMatchObject({ id: 'export-1', status: 'PENDING', downloadUrl: '/api/vendor/reports/export-1/download' });
   });
 
@@ -389,11 +389,11 @@ describe('VendorToolsService persistence and ownership', () => {
   });
 
   it('exports traveller and cancellation details from tenant-owned booking records', async () => {
-    const findMany = jest.fn().mockResolvedValue([{ bookingCode: 'BK-2', serviceDate: new Date('2026-11-12'), amount: '250', pax: 2, status: 'CANCELLED', product: { productCode: 'TA-2', currentRevision: { productName: 'Coastal walk' } }, travellers: [{ sequence: 1, fullName: 'A Guest', phone: '+911234', quantity: 2 }], operationalSnapshot: { pickupSnapshot: { supplied: { location: 'Market gate' } } }, cancellation: { reason: 'Illness', reasonCategory: 'CUSTOMER', refundEntitlement: '200', refund: { amount: '200', status: 'CONFIRMED' } } }]);
+    const findMany = jest.fn().mockResolvedValue([{ bookingCode: 'BK-2', serviceDate: new Date('2026-11-12'), amount: '250', pax: 2, status: 'CANCELLED', product: { productCode: 'TA-2', currentRevision: { productName: 'Coastal walk' } }, travellers: [{ sequence: 1, fullName: 'A Guest', phone: '+911234', quantity: 2 }], operationalSnapshot: { pickupSnapshot: { supplied: { location: 'Market gate' } } }, session: { localStartTime: '09:30' }, cancellation: { initiator: 'GUEST', reason: 'Illness', reasonCategory: 'CUSTOMER', refundEntitlement: '200', refund: { amount: '200', status: 'CONFIRMED' } } }]);
     const service = new VendorToolsService({ booking: { findMany }, globalSetting: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() } } as any);
-    const manifest = await service.createReport(owner, { type: 'GUEST_MANIFEST' });
-    expect(manifest.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'A Guest', '+911234', '2', 'location: Market gate', 'CANCELLED']);
+    const manifest = await service.createReport(owner, { type: 'GUEST_MANIFEST', includeCancelled: true, slot: '09:30' });
+    expect(manifest.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'A Guest', '+911234', '2', 'location: Market gate', 'CANCELLED', '09:30']);
     const cancellations = await service.createReport(owner, { type: 'CANCELLATIONS' });
-    expect(cancellations.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'Illness', 'CUSTOMER', '200', 'CONFIRMED', '200', '250', 'CANCELLED']);
+    expect(cancellations.rows[1]).toEqual(['BK-2', '2026-11-12', 'Coastal walk', 'Illness', 'CUSTOMER', '200', 'CONFIRMED', '200', '250', 'CANCELLED', 'GUEST']);
   });
 });

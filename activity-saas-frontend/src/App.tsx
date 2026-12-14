@@ -248,7 +248,7 @@ function PartnerApp() {
     else if (page === 'bulk-upload') content = <PartnerBulkUploadPage onEditRoute={openVendorProduct} />;
     else if (page === 'agreement') content = <PartnerAgreementPage />;
     else if (page === 'promotions') content = <PartnerPromotionsPage />;
-    else if (page === 'reports') content = <PartnerReportsPage readOnly={Boolean(user.isImpersonating)} />;
+    else if (page === 'reports') content = <PartnerReportsPage key={workspace} readOnly={Boolean(user.isImpersonating)} />;
     else if (page === 'settings') content = <PartnerSettingsPage canManageTeam={user.organizationRole === 'OWNER'} />;
     else if (page === 'developer-notes') content = <DeveloperNotesPage />;
     else content = <div className="partner-legacy-page"><LegacyComponent /></div>;
