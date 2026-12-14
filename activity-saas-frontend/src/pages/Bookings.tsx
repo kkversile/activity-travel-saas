@@ -3,6 +3,7 @@ import BookingAddOnLines from '../components/BookingAddOnLines';
 import { bookingVisitLabel } from '../components/Ui';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { api, type VendorBooking } from '../api';
+import TestPayments from './TestPayments';
 import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import FilePreviewDialog from '../components/FilePreviewDialog';
@@ -398,6 +399,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
   return (
     <div className="vb-page">
       {pageHeader}
+    <TestPayments role="vendor" />
       {error && !selected && !actionDialog && <ErrorBox error={error} />}
       {notice && (
         <div className="alert success" role="status">

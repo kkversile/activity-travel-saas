@@ -12,6 +12,7 @@ import { OverdueAgentCredit } from './AgentCreditAging';
 import { creditAgingTotals, type AgentCreditAccount } from './admin-agent-data';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import TestPayments from './TestPayments';
 import PayoutAttemptHistory, { type PayoutAttempt } from '../components/PayoutAttemptHistory';
 import { Badge, ErrorBox, Field, Loading, Panel, money } from '../components/Ui';
 
@@ -448,6 +449,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const invoiceCandidates = rows.filter((row) => row.status === 'RECONCILED' && !row.commissionInvoice && !invoices.some((invoice) => invoice.settlementBatchId === row.id));
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
   return <div className="admin-finance">
+    <TestPayments role="admin" />
     {error && !activeLiability && !payoutAction && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
     {week && tab !== 'batch' && <p className="muted">Payout and hold totals for the week of {week}. <button className="btn small" onClick={() => setWeek('')}>Show all weeks</button></p>}
     <div className="kpi-row four" aria-label="Finance overview">
