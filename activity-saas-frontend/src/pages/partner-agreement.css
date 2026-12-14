@@ -1,9 +1,23 @@
 .vendor-agreement {
   color: var(--voya-text, #14201e);
-  font: 15px/1.5 "IBM Plex Sans", system-ui, sans-serif;
+  font: 15px/1.5 var(--partner-font, "IBM Plex Sans", system-ui, sans-serif);
 }
 
-.vendor-agreement .agreement-download { margin-left: auto; }
+/* Let the document scroll so the portal toolbar stays sticky on this page. */
+:is(html, body):has(.vendor-reference-shell .vendor-agreement) {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+@media (forced-colors: none) {
+  html:has(.vendor-reference-shell .vendor-agreement) { --hub-scroll-size: auto; }
+}
+
+.vendor-reference-shell .partner-content .vendor-agreement .agreement-download {
+  margin-left: auto;
+  min-width: 173px;
+  line-height: 1.5;
+}
 .vendor-agreement .agreement-kpis {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -36,15 +50,15 @@
   align-items: center;
   gap: 8px;
   margin: 0 0 10px;
-  font: 700 16.5px/1.5 "IBM Plex Sans", system-ui, sans-serif;
+  font: 700 16.5px/1.5 var(--partner-font, "IBM Plex Sans", system-ui, sans-serif);
   letter-spacing: 0;
 }
 .vendor-agreement .agreement-heading-note {
+  min-width: 0;
   margin-left: auto;
   color: var(--voya-muted, #566663);
   font-size: 13.5px;
   font-weight: 500;
-  text-align: right;
 }
 .vendor-agreement .agreement-terms { margin: 0; }
 .vendor-agreement .agreement-terms > div {
@@ -56,6 +70,7 @@
   font-size: 14px;
 }
 .vendor-agreement .agreement-terms dd {
+  min-width: 0;
   margin: 0;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -104,7 +119,15 @@
   background: var(--voya-warning-soft, #fff1d9);
   color: var(--voya-warning, #7a4b00);
 }
-.vendor-agreement .agreement-table-scroll { overflow-x: auto; }
+.vendor-reference-shell .vendor-agreement .agreement-table-scroll {
+  overflow-x: auto;
+  scrollbar-color: auto;
+}
+.vendor-reference-shell .vendor-agreement .agreement-table-scroll::-webkit-scrollbar,
+.vendor-reference-shell .vendor-agreement .agreement-table-scroll::-webkit-scrollbar-track,
+.vendor-reference-shell .vendor-agreement .agreement-table-scroll::-webkit-scrollbar-thumb {
+  all: revert;
+}
 .vendor-agreement .agreement-table {
   width: 100%;
   border-collapse: collapse;
@@ -128,6 +151,10 @@
   border-bottom: 1px solid var(--voya-border, #d3e2de);
   vertical-align: top;
 }
+.vendor-agreement .agreement-table tbody tr:hover,
+.vendor-agreement .agreement-table tbody tr:hover td {
+  background: transparent;
+}
 .vendor-agreement .agreement-table .agreement-number {
   text-align: right;
   white-space: nowrap;
@@ -143,5 +170,4 @@
 
 @media (max-width: 600px) {
   .vendor-agreement .agreement-kpi > strong { font-size: 22px; }
-  .vendor-agreement .agreement-section h2 { align-items: baseline; flex-wrap: wrap; }
 }
