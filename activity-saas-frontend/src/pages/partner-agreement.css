@@ -166,8 +166,26 @@
 
 @media (max-width: 900px) {
   .vendor-agreement .agreement-kpis { grid-template-columns: minmax(0, 1fr); }
+
+  /* Reserve the prototype's banner height using the live status text. */
+  .vendor-reference-shell:has(.vendor-agreement) .partner-status-banner {
+    line-height: 1.5;
+    min-block-size: calc(14px + 2lh);
+  }
 }
 
 @media (max-width: 600px) {
   .vendor-agreement .agreement-kpi > strong { font-size: 22px; }
+}
+
+@media (width < 471px) {
+  .vendor-reference-shell:has(.vendor-agreement) .partner-status-banner {
+    min-block-size: calc(14px + 3lh);
+  }
+}
+
+@media (width < 332px) {
+  .vendor-reference-shell:has(.vendor-agreement) .partner-status-banner {
+    min-block-size: calc(14px + 4lh);
+  }
 }
