@@ -1610,6 +1610,7 @@ model ExperienceSelectionRuleSet {
   allocation           String    @default("WINNER_TAKES_ALL")
   status               String    @default("LIVE")
   pendingConfiguration Json?
+  pendingReviewId      String?   @unique
   pendingUpdatedById   String?
   pendingUpdatedAt     DateTime?
   createdById          String?

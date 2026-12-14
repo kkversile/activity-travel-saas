@@ -246,6 +246,30 @@ describe('Admin work queue', () => {
     });
   });
 
+  it('opens the exact selection-weight proposal and requires a note to reject it', async () => {
+    const row = {
+      id: 'selection-proposal', title: 'Selection weights · Global default', type: 'SELECTION_RULE',
+      status: 'PENDING', requesterName: 'Neha Kapoor', canDecide: true, updatedAt: '2026-12-14T00:00:00Z',
+      details: { 'Approved scoring': 'Our net margin 40%', 'Proposed scoring': 'Lowest net cost to Voya 40%' },
+    };
+    const path = '/admin/work-queue/SELECTION_RULE/selection-proposal/decision';
+    const request = vi.spyOn(api, 'request').mockImplementation(async url => (
+      url === '/admin/work-queue' ? [row] : url === path ? { decided: true } : { items: [], unread: 0 }
+    ) as never);
+    window.history.replaceState(null, '', '/admin/approvals?type=SELECTION_RULE&workItemId=selection-proposal');
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    const drawer = within(await screen.findByRole('dialog', { name: row.title }));
+    expect(drawer.getByText(/From Neha Kapoor/)).toBeVisible();
+    expect(drawer.getByText('Our net margin 40%')).toBeVisible();
+    expect(drawer.getByText('Lowest net cost to Voya 40%')).toBeVisible();
+    const reject = drawer.getByRole('button', { name: 'Reject' });
+    expect(reject).toBeDisabled();
+    fireEvent.change(drawer.getByLabelText('Review notes (required to reject)'), { target: { value: 'Acceptance data is incomplete.' } });
+    fireEvent.click(reject);
+    expect(await screen.findByText('Selection weights rejected.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(path, { method: 'POST', body: JSON.stringify({ decision: 'reject', reason: 'Acceptance data is incomplete.' }) });
+  });
+
   it('flags a commission boost to the assigned Supply manager and opens the same notice from their alert', async () => {
     const row = { id: 'boost-version', type: 'COMMISSION_BOOST', title: 'Shared kayak', status: 'FYI',
       updatedAt: '2026-12-11T00:00:00Z', assigneeId: 'original', assigneeName: 'Revenue reviewer',

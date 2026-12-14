@@ -1,6 +1,7 @@
 export const additionalTypes = [
   ['VENDOR_COMMERCIAL', 'Vendor commercial changes'], ['PRICING_RULE', 'Pricing rules'],
   ['PLATFORM_COUPON', 'Platform coupons'], ['PRODUCT_MATCH', 'Product matches'],
+  ['SELECTION_RULE', 'Selection weights'],
 ] as const;
 export const queueLabels: Record<string, string> = {
   VENDOR: 'Vendor', PRODUCT: 'Product QC', NEW_PRODUCT: 'New product', PRODUCT_EDIT: 'Product edit', AGENT: 'Agent application',

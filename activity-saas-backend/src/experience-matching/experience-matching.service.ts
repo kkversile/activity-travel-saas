@@ -1,7 +1,8 @@
 import { matchLocation, minimumMatchConfidence, productMatchConfidence } from './product-similarity';
 import { Cron } from '@nestjs/schedule';
-import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
+import { requireApprovalReviewer, selectionRuleReviewType } from '../common/work-queue-approval-roles';
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -158,6 +159,7 @@ export class ExperienceMatchingService {
       liveScope: live?.scope ?? null,
       liveStatus: live?.status ?? 'UNCONFIGURED',
       status: row?.pendingConfiguration ? 'PENDING_APPROVAL' : live?.scope === scope ? 'LIVE' : live ? 'INHERITED' : 'UNCONFIGURED',
+      pendingReviewId: row?.pendingConfiguration ? row.pendingReviewId ?? row.id : null,
       commissionRankWeightEffectivePercent: configuration.commissionRankWeightPercent ?? defaultCommissionRankWeightPercent(),
       marginFloorPercent: marginPolicy.minimumPercent,
       publicCode: row ? await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id) : null,
@@ -239,7 +241,7 @@ export class ExperienceMatchingService {
       const updated = dto.submitForApproval
         ? await tx.experienceSelectionRuleSet.update({
             where: { id: current.id },
-            data: { pendingConfiguration: next as Prisma.InputJsonValue, pendingUpdatedById: actor.sub, pendingUpdatedAt: new Date() },
+            data: { pendingConfiguration: next as Prisma.InputJsonValue, pendingReviewId: randomUUID(), pendingUpdatedById: actor.sub, pendingUpdatedAt: new Date() },
           })
         : await tx.experienceSelectionRuleSet.update({
             where: { id: current.id },
@@ -255,7 +257,7 @@ export class ExperienceMatchingService {
         entityId: updated.id,
         beforeState: dto.submitForApproval ? { activeConfiguration: selectionConfiguration(baseline) } : undefined,
         afterState: dto.submitForApproval
-          ? { pendingConfiguration: next, submittedById: actor.sub, weightsTotal: weightTotal }
+          ? { pendingConfiguration: next, submittedById: actor.sub, weightsTotal: weightTotal, reviewId: updated.pendingReviewId }
           : { ...next, weightsTotal: weightTotal },
       });
       return updated;
@@ -264,8 +266,27 @@ export class ExperienceMatchingService {
   }
 
   async approveSelectionRules(actor: AuthUser, scope = "GLOBAL") {
+    return this.decideSelectionRules(actor, scope, 'approve');
+  }
+
+  async decideSelectionRuleReview(actor: AuthUser, id: string, decision: 'approve' | 'reject', reason?: string) {
+    requireApprovalReviewer(actor, selectionRuleReviewType);
+    const rule = await this.prisma.experienceSelectionRuleSet.findFirst({
+      where: {
+        OR: [{ pendingReviewId: id }, { id, pendingReviewId: null }],
+        pendingConfiguration: { not: Prisma.AnyNull },
+      },
+      select: { scope: true },
+    });
+    if (!rule) throw new NotFoundException('Pending selection-rule proposal not found.');
+    return this.decideSelectionRules(actor, rule.scope, decision, reason, id);
+  }
+
+  private async decideSelectionRules(actor: AuthUser, scope: string, decision: 'approve' | 'reject', reason?: string, expectedReviewId?: string) {
     if (actor.role !== UserRole.SUPER_ADMIN && actor.role !== UserRole.ADMIN)
       throw new ConflictException("Only an Admin can approve selection rules");
+    requireApprovalReviewer(actor, selectionRuleReviewType);
+    if (decision === 'reject' && !reason?.trim()) throw new BadRequestException('Enter a reason before rejecting.');
     const normalizedScope = String(scope || "GLOBAL").trim().toUpperCase();
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "ExperienceSelectionRuleSet" WHERE "scope" = ${normalizedScope} FOR UPDATE`;
@@ -273,31 +294,39 @@ export class ExperienceMatchingService {
       if (!current) throw new NotFoundException("Selection rule set not found");
       if (!current.pendingConfiguration)
         throw new ConflictException("No selection-rule proposal is awaiting approval");
+      const reviewId = current.pendingReviewId ?? current.id;
+      if (expectedReviewId && expectedReviewId !== reviewId)
+        throw new ConflictException('The proposal changed. Open its current Work queue review.');
       if (current.pendingUpdatedById === actor.sub)
-        throw new ConflictException("A different Admin must approve this selection-rule change");
-      const configuration = current.pendingConfiguration as Record<string, unknown>;
+        throw new ConflictException("A different Admin must review this selection-rule change");
+      const configuration = current.pendingConfiguration as Prisma.ExperienceSelectionRuleSetUpdateInput;
       const inherited = normalizedScope !== 'GLOBAL' && current.status !== 'LIVE'
         ? await tx.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
         : null;
-      const liveConfiguration = selectionConfiguration(inherited ?? current);
+      const activeRule = inherited ?? (current.status === 'LIVE' ? current : null);
+      const liveConfiguration = activeRule ? selectionConfiguration(activeRule) : null;
+      const approved = decision === 'approve';
       const updated = await tx.experienceSelectionRuleSet.update({
         where: { id: current.id },
         data: {
-          ...(configuration as any),
-          status: "LIVE",
-          updatedById: actor.sub,
+          ...(approved ? { ...configuration, status: 'LIVE', updatedById: actor.sub } : {}),
           pendingConfiguration: Prisma.DbNull,
+          pendingReviewId: null,
           pendingUpdatedById: null,
           pendingUpdatedAt: null,
         },
       });
+      const key = { type: selectionRuleReviewType, referenceId: reviewId };
+      const result = { decision: approved ? 'APPROVED' : 'REJECTED', decidedById: actor.sub, decidedAt: new Date() };
+      await tx.adminWorkItem.upsert({ where: { type_referenceId: key }, create: { ...key, ...result }, update: result });
       await this.audit.write(tx, {
         actor,
-        action: "EXPERIENCE_SELECTION_RULES_APPROVED",
+        action: approved ? "EXPERIENCE_SELECTION_RULES_APPROVED" : "EXPERIENCE_SELECTION_RULES_REJECTED",
         entityType: "ExperienceSelectionRuleSet",
         entityId: updated.id,
-        beforeState: { scope: updated.scope, liveConfiguration, pendingConfiguration: configuration },
-        afterState: { scope: updated.scope, status: updated.status, liveConfiguration: configuration },
+        reason: reason?.trim(),
+        beforeState: { scope: updated.scope, liveConfiguration, pendingConfiguration: current.pendingConfiguration },
+        afterState: { scope: updated.scope, status: updated.status, liveConfiguration: approved ? current.pendingConfiguration : liveConfiguration, reviewId },
       });
       return updated;
     });

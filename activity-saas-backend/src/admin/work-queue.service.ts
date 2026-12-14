@@ -12,7 +12,7 @@ import { CommercialService } from '../commercial/commercial.service';
 import { pricingScopeLabel, scopeRelations } from '../commercial/commercial-rule-targets';
 import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoost } from '../commercial/current-commission-boost';
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
-import { canProposePlatformCoupon, canProposeVendorCommercial, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
+import { canProposePlatformCoupon, canProposeVendorCommercial, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType, selectionRuleReviewType } from '../common/work-queue-approval-roles';
 import { initialVendorReviewSelect, isInitialVendorReview, needsInitialCommissionReview, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
@@ -27,9 +27,11 @@ import { readCommissionBoostHistory } from './admin-commission-boost-history';
 import { readVendorCommercialImpact } from './admin-vendor-commercial-impact';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
 import { cancellationFinanceType, readCancellationFinanceWork } from './admin-cancellation-finance-work';
+import { selectionRuleReviewDetails, selectionScopeName } from './selection-rule-review';
 
 const proposer: Record<RoutedApprovalType, string[]> = {
   VENDOR_COMMERCIAL: ['SUPPLY'], PRICING_RULE: ['REVENUE'], PLATFORM_COUPON: ['REVENUE', 'AGENT_MANAGER'], PRODUCT_MATCH: ['SUPPLY'],
+  [selectionRuleReviewType]: ['REVENUE'],
 };
 const routed = (type: string): type is RoutedApprovalType => routedApprovalTypes.some(key => key === type);
 const reviewerGroup = (type: string) => type === couponRedemptionReviewType ? 'PLATFORM_COUPON' : routed(type) ? type : undefined;
@@ -73,6 +75,7 @@ function allowed(actor: Pick<AuthUser, 'role' | 'staffRole'>, type: string) {
   if (type === 'VENDOR_COMMERCIAL') return canReviewApproval(actor, type) || canProposeVendorCommercial(actor);
   if (type === 'PLATFORM_COUPON') return actor.role === 'SUPER_ADMIN' ||
     (actor.staffRole !== 'FINANCE' && hasPermission(actor, 'platform.coupon.view'));
+  if (type === selectionRuleReviewType) return canReviewApproval(actor, type) || hasPermission(actor, 'selection.rules.propose');
   if (routed(type)) return canReviewApproval(actor, type) || actor.role === 'ADMIN' && proposer[type].includes(actor.staffRole || '');
   return actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && (!actor.staffRole || roleQueues[actor.staffRole]?.includes(type));
 }
@@ -267,7 +270,7 @@ export class WorkQueueService {
     const staff = { select: { fullName: true, email: true } };
     const product = { select: { productCode: true, tenant: { select: { name: true } },
       currentRevision: { select: { productName: true, cityName: true, category: true } } } };
-    const [vendors, rules, coupons, matches] = await Promise.all([
+    const [vendors, rules, coupons, matches, selectionRules] = await Promise.all([
       show('VENDOR_COMMERCIAL') ? this.db.vendorCommercialChangeRequest.findMany({ where: { status: 'PENDING' },
         include: { createdBy: staff, tenant: { select: {
           ...initialVendorReviewSelect, name: true,
@@ -283,12 +286,17 @@ export class WorkQueueService {
         where: { status: 'PENDING', sourceProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } },
           candidateProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } } },
         include: { sourceProduct: product, candidateProduct: product }, orderBy: { createdAt: 'asc' } }) : [],
+      show(selectionRuleReviewType) ? this.db.experienceSelectionRuleSet.findMany({
+        where: { pendingConfiguration: { not: Prisma.AnyNull } }, orderBy: { pendingUpdatedAt: 'asc' },
+      }) : [],
     ]);
-    const couponCreators = coupons.length ? await this.db.user.findMany({
-      where: { id: { in: [...new Set(coupons.map(row => row.createdById))] } },
-      select: { id: true, fullName: true, email: true },
-    }) : [];
-    const creators = new Map(couponCreators.map(row => [row.id, row.fullName || row.email]));
+    const creatorIds = [...new Set([...coupons.map(row => row.createdById), ...selectionRules.flatMap(row => row.pendingUpdatedById ? [row.pendingUpdatedById] : [])])];
+    const [creatorRows, globalSelectionRule] = await Promise.all([
+      creatorIds.length ? this.db.user.findMany({ where: { id: { in: creatorIds } }, select: { id: true, fullName: true, email: true } }) : [],
+      !summaryOnly && selectionRules.some(row => row.scope !== 'GLOBAL' && row.status !== 'LIVE')
+        ? this.db.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } }) : null,
+    ]);
+    const creators = new Map(creatorRows.map(row => [row.id, row.fullName || row.email]));
     const term = (model: string | null | undefined, commission: unknown) =>
       model === 'COMMISSIONABLE' ? Number(commission) + '% commission' : model === 'NET_RATE' ? 'Net rate' : 'Not configured';
     const date = (value: Date | null) => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(value) : 'Open-ended';
@@ -340,6 +348,13 @@ export class WorkQueueService {
         { maker: row.createdById, requesterName: creators.get(row.createdById) })),
       ...matches.map(row => make('PRODUCT_MATCH', row, 'Product match', { 'Vendor product': productLabel(row.sourceProduct),
         'Candidate': productLabel(row.candidateProduct), Similarity: row.confidence + '%' })),
+      ...selectionRules.map(row => {
+        const title = `Selection weights · ${selectionScopeName[row.scope] ?? row.scope}`;
+        const maker = row.pendingUpdatedById ?? undefined;
+        return make(selectionRuleReviewType, { id: row.pendingReviewId ?? row.id, createdAt: row.pendingUpdatedAt ?? row.updatedAt }, title,
+          summaryOnly ? {} : selectionRuleReviewDetails(row, globalSelectionRule),
+          { maker, requesterName: maker ? creators.get(maker) : null });
+      }),
     ];
     if (rows.length && !summaryOnly) {
       await this.db.$transaction(async tx => {
@@ -372,6 +387,8 @@ export class WorkQueueService {
       else await this.commercial.rejectRuleVersion(user, id, reason);
     } else if (type === 'PLATFORM_COUPON') {
       await this.admin.decidePlatformCoupon(user, id, decision === 'approve' ? 'APPROVE' : 'REJECT', reason);
+    } else if (type === selectionRuleReviewType) {
+      await this.matching.decideSelectionRuleReview(user, id, decision, reason);
     } else {
       await this.matching.decideSuggestion(user, id, { decision: decision === 'approve' ? 'ACCEPT' : 'REJECT', reason });
     }

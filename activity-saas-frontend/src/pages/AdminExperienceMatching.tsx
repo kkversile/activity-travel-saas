@@ -84,7 +84,7 @@ type SelectionRules = {
   liveStatus?: string;
   liveScope?: SelectionScope | null;
   pendingConfiguration?: Partial<SelectionRules> | null;
-  pendingUpdatedById?: string | null;
+  pendingReviewId?: string | null;
 };
 type MasterPreview = {
   serviceDate: string;
@@ -173,11 +173,10 @@ function connectionLabel(value?: string | null) {
   return 'Not configured';
 }
 
-export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false, rulesOnly = false, currentUserId }: {
+export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false, rulesOnly = false }: {
   canApprove?: boolean;
   canReadAgents?: boolean;
   rulesOnly?: boolean;
-  currentUserId?: string;
 }) {
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [masters, setMasters] = useState<Master[]>([]);
@@ -494,21 +493,12 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
         },
       );
       showRules(updated);
+      if (updated.status === "PENDING_APPROVAL") window.dispatchEvent(new Event('voya:approvals-changed'));
       setNotice(
         updated.status === "PENDING_APPROVAL"
           ? "Selection rules submitted for approval."
           : "Selection rules saved.",
       );
-    });
-  }
-  async function approveSelectionRules() {
-    await run(async () => {
-      const updated = await api.request<SelectionRules>(
-        "/admin/experience-matching/selection-rules/approve",
-        { method: "POST", body: JSON.stringify({ scope: ruleScope }) },
-      );
-      showRules(updated);
-      setNotice("Selection rules approved and are now live.");
     });
   }
   async function changeRuleScope(scope: typeof ruleScope) {
@@ -1163,10 +1153,11 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
               {ruleScope === "GLOBAL" && selectionRules.pendingConfiguration.commissionRankWeightPercent != null &&
                 <tr><td>Commission boost ranking</td><td>{selectionRules.pendingConfiguration.commissionRankWeightPercent}%</td></tr>}
               <tr><td>Failover &amp; allocation</td><td>{selectionRules.pendingConfiguration.autoFailover ? "Auto failover" : "No auto failover"} · {selectionRules.pendingConfiguration.allocation?.replaceAll("_", " ")}</td></tr>
-              <tr><td>Submitted by</td><td>{selectionRules.pendingUpdatedById || "Admin"}</td></tr>
             </tbody></table></div>
-            {canApprove && selectionRules.pendingUpdatedById !== currentUserId &&
-              <button type="button" className="btn primary" disabled={busy} onClick={() => void approveSelectionRules()}>Approve and publish proposal</button>}
+            {selectionRules.pendingReviewId && <a className="btn primary" href={import.meta.env.BASE_URL + "admin/approvals?" +
+              new URLSearchParams({ type: "SELECTION_RULE", workItemId: selectionRules.pendingReviewId })}>
+              Review in Work queue
+            </a>}
           </Panel>
         )}
         <div className="matching-rule-layout">
