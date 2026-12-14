@@ -93,6 +93,18 @@
   padding: 1rem;
   border-radius: 10px;
 }
+.plan-commission-example {
+  display: grid;
+  gap: .4rem;
+  margin-top: .6rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--voya-border);
+  border-radius: .5rem;
+  background: var(--voya-surface);
+}
+.plan-commission-example p, .plan-commission-example dl { margin: 0; }
+.plan-commission-example dl div { display: flex; justify-content: space-between; gap: 1rem; }
+.plan-commission-example dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .plan-agreement { background: color-mix(in srgb, var(--voya-primary, #0f766e) 7%, transparent); }
 .plan-choices > strong, .plan-agreement span { font-size: .92rem; }
 .plan-quantity { display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, .65fr); gap: .6rem; }

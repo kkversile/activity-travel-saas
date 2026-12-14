@@ -69,6 +69,22 @@ function WeekdayPicker({ label, value, onChange, error }: {
   </fieldset>;
 }
 
+function CommissionExample({ boosted, dateLimited = false }: { boosted: boolean; dateLimited?: boolean }) {
+  return <div className="plan-commission-example" role="group" aria-label="₹1,000 commission breakdown" aria-live="polite">
+    <strong>₹1,000 ticket · {boosted ? 15 : 10}% commission</strong>
+    <p className="experience-help">
+      {dateLimited ? 'For a booking on an eligible activity date. ' : ''}
+      The guest pays ₹1,000 and the agent has a ₹50 base commission.
+    </p>
+    <dl>
+      <div><dt>Vendor receives</dt><dd>{boosted ? '₹850' : '₹900'}</dd></div>
+      <div><dt>Voya keeps</dt><dd>₹50</dd></div>
+      <div><dt>Travel agent earns</dt><dd>{boosted ? '₹100' : '₹50'}</dd></div>
+    </dl>
+    {boosted && <p className="experience-help">The agent earns ₹50 in base commission and ₹50 more by reselling at ₹1,000 after the boost lowers their quote to ₹950.</p>}
+  </div>;
+}
+
 type PlanRow = { code: string; variant?: ProductVariant };
 type PlanHandle = {
   validate: () => boolean;
@@ -82,7 +98,7 @@ type Props = WizardStepProps & {
   register: (handle: PlanHandle | null) => void; remove?: () => void;
 };
 
-function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onError, onPricingDirty, onReviewCalendarConflict,
+function RatePlanForm({ row, position, snapshot, agreement, offer, locked, adminContext, onError, onPricingDirty, onReviewCalendarConflict,
   revisionForm, different, visitorChanged, register, remove, focusVariantId }: Props) {
   const { variant, code } = row;
   const revisionId = (variant as ProductVariant & { revisionId?: string } | undefined)?.revisionId;
@@ -155,6 +171,9 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
   const [blackoutsDirty, setBlackoutsDirty] = useState(false);
   const [offering, setOffering] = useState(Boolean(source?.commissionBoost));
   const net = agreement?.model === 'NET_RATE';
+  const vendorDemo = Boolean(import.meta.env.VITE_DEMO_VENDOR_EMAIL && agreement) && !adminContext;
+  const demoUsesAgreement = vendorDemo && agreement?.model === 'COMMISSIONABLE' && agreement.commissionPercent === 10;
+  const [demoRate, setDemoRate] = useState('Keep 10%');
   const ticketKeys = tickets.map(ticket => ticket.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_')).filter(key =>
     ['ADULT', 'CHILD', 'INFANT', 'SENIOR', 'YOUTH'].includes(key));
   const keys = basis === 'PER_PERSON' ? [...new Set(ticketKeys.length ? ticketKeys : ['ADULT'])] : ['GROUP'];
@@ -450,7 +469,11 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
     </fieldset>
     {!net && agreement?.model === 'COMMISSIONABLE' && <div className="plan-inset">
       <Choices label="Voya commission" options={[keepRate, 'Offer higher commission']} value={offering ? 'Offer higher commission' : keepRate}
-        onChange={choice => change(setOffering, choice !== keepRate)} />
+        onChange={choice => {
+          const enable = choice !== keepRate;
+          if (enable && demoUsesAgreement && boost === '') setBoost('15');
+          change(setOffering, enable);
+        }} />
       {offering && <>
         <div className="experience-form-grid two">
       <Field label="Offered commission %" error={validation.error("boost")} hint="Above the agreement, up to 40%."><input type="number" min="0" max="40" step=".01" value={boost} onChange={event => change(setBoost, event.target.value)} /></Field>
@@ -468,6 +491,13 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, onErr
         </>}
         <small>Higher commission can improve visibility. Confirmed bookings keep their original commission.</small>
       </>}
+      {demoUsesAgreement && (!offering || Number(boost) === 15) &&
+        <CommissionExample boosted={offering} dateLimited={offering && boostPeriod === 'DATES'} />}
+    </div>}
+    {vendorDemo && !demoUsesAgreement && <div className="plan-inset">
+      <Choices label="Voya commission" options={['Keep 10%', 'Offer 15%']} value={demoRate} onChange={setDemoRate} />
+      <p className="experience-help">Example only. Your vendor agreement still applies to this rate plan.</p>
+      <CommissionExample boosted={demoRate === 'Offer 15%'} />
     </div>}
     <div className={'table-wrap vendor-price-table' + (net && !(different && person) ? ' plan-net-table' : '')}><table>
       <thead><tr><th scope="col">{person ? 'Ticket' : 'Price for'}</th>
