@@ -7,7 +7,7 @@ import { api } from '../../api';
 type RewriteResponse = { text: string; sources?: Array<{ url: string; title: string }>; sourceBasis?: 'draft' | 'package' };
 
 export default function ListingRewrite({ field, label, value, context, onApply }: {
-  field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion';
+  field: 'title' | 'summary' | 'description' | 'highlights' | 'inclusion' | 'exclusion' | 'thingsToKnow';
   label: string;
   value: string;
   context?: ListingDescriptionContext;
@@ -19,6 +19,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
   const [error, setError] = useState('');
   const [tone, setTone] = useState<ListingRewriteTone>('professional');
   const researchedList = field === 'highlights' || field === 'inclusion' || field === 'exclusion';
+  const useTone = !researchedList && field !== 'thingsToKnow';
   const canImprove = value.trim() ||
     (researchedList && (context?.title?.trim() || context?.summary?.trim() || context?.description?.trim()));
   const contextKey = JSON.stringify(context);
@@ -30,10 +31,12 @@ export default function ListingRewrite({ field, label, value, context, onApply }
     try {
       const response = await api.request<RewriteResponse>(toolPath('/activity-ai/rewrite'), {
         method: 'POST',
-        body: JSON.stringify({ field, text: value, ...(researchedList ? {} : { tone }), ...(context ? { context } : {}) }),
+        body: JSON.stringify({ field, text: value, ...(useTone ? { tone } : {}), ...(context ? { context } : {}) }),
       });
       if (field === 'title' && sameTitleWording(value, response.text)) {
         setError('No suitable rewrite after two attempts. Your title is unchanged. Add a specific detail for another suggestion.');
+      } else if (field === 'thingsToKnow' && response.text === value.trim()) {
+        setError('No suitable rewrite after two attempts. Your visitor notes are unchanged.');
       } else if (field === 'description' && response.sourceBasis === 'draft' && response.text === value.trim()) {
         setError('No suitable rewrite after two attempts. Your full description is unchanged.');
       } else if (response.text === value.trim() && !response.sources?.length) {
@@ -51,7 +54,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
   }
   return <div className="voya-listing-rewrite">
     <div className="voya-listing-rewrite-controls">
-      {!researchedList && <label>AI tone <select aria-label={'AI tone for ' + label} value={tone} disabled={busy} onChange={event => {
+      {useTone && <label>AI tone <select aria-label={'AI tone for ' + label} value={tone} disabled={busy} onChange={event => {
         setTone(event.target.value as ListingRewriteTone);
         setResult(undefined);
         setError('');
@@ -69,6 +72,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
         {suggestion.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}
       </ul> : null}
       <small>{field === 'title' ? 'Reworded from your title only. Check the details before using it.' :
+        field === 'thingsToKnow' ? 'Reworded from your visitor notes only. Check the rules before using it.' :
         suggestion.sourceBasis === 'draft' && !suggestion.sources?.length
         ? 'Reworded from your draft only. Web verification was unavailable. Check the details before using it.' :
         suggestion.sourceBasis === 'draft' ? 'These terms come from your draft. The web sources provide context.' :

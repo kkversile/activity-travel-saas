@@ -13,7 +13,7 @@ const listingFields = [
   { key: 'highlights', rewrite: 'highlights', label: 'Highlights', rows: 4, hint: '3 to 6 lines · up to 100 characters each' },
   { key: 'included', rewrite: 'inclusion', label: "What's included", rows: 4, hint: 'One per line' },
   { key: 'notIncluded', rewrite: 'exclusion', label: "What's not included", rows: 3, hint: 'One per line. Be specific to avoid disputes on the day.' },
-  { key: 'thingsToKnow', rewrite: null, label: 'Know before you go', rows: 3, hint: 'What to carry, dress code, rules' },
+  { key: 'thingsToKnow', rewrite: 'thingsToKnow', label: 'Know before you go', rows: 3, hint: 'What to carry, dress code, rules' },
 ] as const;
 
 type Props = Pick<WizardStepProps, 'revisionForm' | 'onRevisionChange' | 'locked' | 'fieldErrors' | 'adminContext'>;
@@ -60,8 +60,8 @@ export default function VendorListingFields({ revisionForm: form, onRevisionChan
         <div className="vendor-field-tools">
           {review?.fields.includes(key) && <small className="verification-origin">AI-assisted</small>}
           <small id={id + '-hint'}>{hint}</small>
-          {rewrite && !locked && <ListingRewrite field={rewrite} label={label} value={form[key]}
-            context={{
+          {!locked && <ListingRewrite field={rewrite} label={label} value={form[key]}
+            context={rewrite === 'thingsToKnow' ? undefined : {
               title: form.productName.length <= 80 ? form.productName : undefined,
               category: form.category.length <= 100 ? form.category : undefined,
               destination: [form.cityName, form.stateName, form.countryName].filter(Boolean).join(', ').slice(0, 80),

@@ -139,6 +139,31 @@ describe('Details & photos', () => {
     expect(input).toHaveValue(text);
   });
 
+  it('edits only existing visitor notes in one request and waits for approval', async () => {
+    const request = await openDetails();
+    const input = screen.getByLabelText('Know before you go');
+    const button = screen.getByRole('button', { name: 'Improve Know before you go with AI' });
+    expect(button).toBeDisabled();
+    const original = 'Bring your ticket.\nArrive 15 minutes early.';
+    const text = 'Bring your ticket with you.\nArrive 15 minutes early.';
+    fireEvent.change(input, { target: { value: original } });
+    request.mockResolvedValueOnce({ text, sourceBasis: 'draft', draftAttempts: 2 });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Reworded from your visitor notes only/)).toBeVisible();
+    const calls = request.mock.calls.filter(([url]) => url === '/activity-ai/rewrite');
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ field: 'thingsToKnow', text: original });
+    expect(input).toHaveValue(original);
+    fireEvent.click(screen.getByText('Use suggestion'));
+    expect(input).toHaveValue(text);
+    expect(screen.getByText('AI-assisted')).toBeVisible();
+    request.mockResolvedValueOnce({ text, sourceBasis: 'draft', draftAttempts: 2 });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Your visitor notes are unchanged/)).toBeVisible();
+    expect(screen.queryByText('Use suggestion')).toBeNull();
+    expect(input).toHaveValue(text);
+  });
+
   it('sends the title once and applies a reviewed retry only on approval', async () => {
     const request = await openDetails();
     const input = screen.getByLabelText(/^Activity title/);
@@ -182,7 +207,7 @@ describe('Details & photos', () => {
 
   it('applies AI suggestions and saves accessibility and overnight choices with the listing', async () => {
     const request = await openDetails();
-    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(6);
+    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(7);
     fireEvent.change(screen.getByLabelText('AI tone for Short summary'), { target: { value: 'casual' } });
     fireEvent.click(screen.getByRole('button', { name: 'Improve Short summary with AI' }));
     fireEvent.click(await screen.findByText('Use suggestion'));
@@ -318,7 +343,7 @@ describe('Details & photos', () => {
     expect(screen.getByRole('heading', { name: 'Details & photos' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Choose photos' })).toBeEnabled();
     expect(advancedPanel()).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(6);
+    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(7);
     expect(request).toHaveBeenCalledWith('/admin/activity-content-settings');
     fireEvent.click(screen.getByRole('button', { name: 'Improve Short summary with AI' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('/activity-ai/rewrite?vendorId=vendor', expect.objectContaining({ method: 'POST' })));
