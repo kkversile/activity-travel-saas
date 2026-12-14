@@ -1,4 +1,4 @@
-import { adminBookingViewFilters, adminBookingViews, type AdminBookingView } from './admin-booking-views';
+import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
 import { pickupOffer, resolvePickup } from '../common/pickup-options';
 import { findOpenAdmission } from "./open-dated";
@@ -24,7 +24,7 @@ import { capacityQuantity } from '../inventory/inventory.types';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
-import { BookingCreateDto, BookingDecisionDto, BookingReassignDto, BookingListQueryDto, BookingPreviewDto, BookingTravellerDetailDto } from './booking.dto';
+import { BookingCreateDto, BookingDecisionDto, BookingReassignDto, AdminBookingListQueryDto, BookingListQueryDto, BookingPreviewDto, BookingTravellerDetailDto } from './booking.dto';
 import { bookingRequestFingerprint, fingerprint } from './booking-fingerprint';
 import { CancellationPolicyService } from './cancellation-policy.service';
 import { BookingProjectionService } from './booking-projection.service';
@@ -736,12 +736,13 @@ export class BookingsService {
       aggregateType: 'Booking', aggregateId: booking.id, availableAt: new Date((startedAt.getTime() + deadline.getTime()) / 2),
       payload: { deadline: deadline.toISOString() } });
   }
-  async adminList(query: BookingListQueryDto) {
+  async adminList(query: AdminBookingListQueryDto) {
     const search = query.q?.trim();
     const page = query.page ?? 1;
     const limit = query.limit ?? 25;
     const where: any = { ...(query.statusGroup === 'REJECTED' ? { status: { in: [BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED] } } : query.status ? { status: query.status } : {}), ...(query.recordType ? { recordType: query.recordType } : {}), ...(query.bookingMode ? { bookingMode: query.bookingMode } : {}), ...(query.channel ? { channel: query.channel } : {}), ...(query.vendorTenantId ? { vendorTenantId: query.vendorTenantId } : {}), ...(query.agentTenantId ? { agentTenantId: query.agentTenantId } : {}), ...(query.from || query.to ? { serviceDate: { ...(query.from ? { gte: new Date(query.from) } : {}), ...(query.to ? { lte: new Date(query.to) } : {}) } } : {}) };
-    const additionalFilters: any[] = [];
+    const additionalFilters: Prisma.BookingWhereInput[] = [];
+    if (query.confirmationDueSoon) additionalFilters.push(pendingConfirmationDueSoon());
     if (query.channelType) {
       const byType = { distributionChannel: { is: { type: query.channelType } } };
       // The original seeded agent marketplace used the generic partner type.
@@ -760,7 +761,7 @@ export class BookingsService {
     }
     if (search) {
       const publicMatches = await this.prisma.publicIdentifier.findMany({ where: { entityType: PublicEntity.BOOKING, publicCode: { contains: search, mode: 'insensitive' } }, select: { entityId: true } });
-      const searchFilter = { OR: [
+      const searchFilter: { OR: Prisma.BookingWhereInput[] } = { OR: [
       { bookingCode: { contains: search, mode: 'insensitive' } },
       { customerName: { contains: search, mode: 'insensitive' } },
       { customerEmail: { contains: search, mode: 'insensitive' } },

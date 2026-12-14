@@ -1,7 +1,16 @@
 import type { Prisma } from '@prisma/client';
+import { productionBookingWhere } from '../common/booking-reporting';
 
 export const adminBookingViews = ['ATTENTION', 'TODAY', 'UPCOMING', 'PAST', 'ALL'] as const;
 export type AdminBookingView = typeof adminBookingViews[number];
+
+export function pendingConfirmationDueSoon(now = new Date()): Prisma.BookingWhereInput {
+  return {
+    ...productionBookingWhere,
+    status: 'PENDING_VENDOR_CONFIRMATION',
+    confirmationDueAt: { gte: now, lte: new Date(now.getTime() + 2 * 60 * 60 * 1000) },
+  };
+}
 
 export function adminBookingViewFilters(now = new Date()): Record<AdminBookingView, Prisma.BookingWhereInput> {
   const today = new Date(new Intl.DateTimeFormat('en-CA', {

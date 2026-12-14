@@ -44,6 +44,17 @@ beforeEach(() => { window.history.replaceState(null, '', '/admin/approvals?view=
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, '', originalUrl); });
 
 describe('Admin work queue', () => {
+  it('opens the exact pending review from a staff alert link', async () => {
+    const request = mockRequests();
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    await screen.findByText(product.title);
+    window.history.pushState(null, '', '/admin/approvals?type=PRODUCT&workItemId=' + product.id);
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(await screen.findByRole('dialog', { name: product.title })).toBeVisible();
+    expect(request).toHaveBeenCalledWith(reviewPath);
+    expect(window.location.search).toBe('?type=PRODUCT');
+  });
+
   it('opens Mine from the sidebar and restores typed and overdue views from links', async () => {
     window.history.replaceState(null, '', '/admin/approvals');
     const queueRows = [

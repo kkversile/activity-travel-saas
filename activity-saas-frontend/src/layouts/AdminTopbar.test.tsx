@@ -1,0 +1,53 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../api';
+import AdminTopbar from './AdminTopbar';
+import { staffAlertsChanged } from './adminAlerts';
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe('Admin toolbar alerts', () => {
+  it('combines live alerts and unread escalations, filters destinations and opens the intended record', async () => {
+    let unread = 1;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/operational-alerts') return [
+        { count: 2, singular: 'feed sync error', plural: 'feed sync errors', page: 'distribution', section: 'sync-errors' },
+        { count: 1, singular: 'vendor document expires', plural: 'vendor documents expire', page: 'vendors', vendorId: 'vendor-1' },
+      ] as never;
+      return { unread, items: [{
+        id: 'alert-1', title: 'Review the kayak listing', workType: 'PRODUCT', referenceId: 'revision-1', readAt: unread ? null : '2026-12-14',
+      }] } as never;
+    });
+    const navigate = vi.fn();
+    render(<AdminTopbar title="Reports" role="Admin" name="Kunal Shah" navigate={navigate}
+      canOpen={page => page !== 'vendors' && page !== 'users' && page !== 'settings'}
+      queueSummary={{ total: 2, overdue: 1, types: [{ type: 'PRODUCT', count: 2, overdue: 1 }] }}
+      mobileMenuOpen={false} mobileSearchOpen={false} onOpenMenu={vi.fn()} onCloseSearch={vi.fn()} logout={vi.fn()} />);
+    const bell = screen.getByRole('button', { name: 'Alerts' });
+    await waitFor(() => expect(bell).toHaveAccessibleDescription('2 active alerts, 1 unread staff alert'));
+    fireEvent.click(bell);
+    const alerts = within(screen.getByRole('region', { name: 'Alerts' }));
+    expect(alerts.queryByText('1 vendor document expires')).not.toBeInTheDocument();
+    fireEvent.click(alerts.getByRole('button', { name: '2 feed sync errors' }));
+    expect(navigate).toHaveBeenLastCalledWith('distribution', { section: 'sync-errors', vendorId: undefined });
+    fireEvent.click(bell);
+    fireEvent.click(alertsForScreen().getByRole('button', { name: '1 product review is past SLA' }));
+    expect(navigate).toHaveBeenLastCalledWith('approvals', { queueType: 'PRODUCT', queueView: 'overdue' });
+    fireEvent.click(bell);
+    fireEvent.click(alertsForScreen().getByRole('button', { name: /^Review the kayak listing/ }));
+    expect(navigate).toHaveBeenLastCalledWith('approvals', { queueType: 'PRODUCT', workItemId: 'revision-1' });
+
+    unread = 0;
+    fireEvent(window, new Event(staffAlertsChanged));
+    await waitFor(() => expect(bell).toHaveAccessibleDescription('2 active alerts, 0 unread staff alerts'));
+    fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
+    const account = within(screen.getByRole('region', { name: 'Account' }));
+    expect(account.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    expect(account.queryByRole('button', { name: 'Staff & roles' })).not.toBeInTheDocument();
+    expect(account.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument();
+  });
+});
+
+function alertsForScreen() {
+  return within(screen.getByRole('region', { name: 'Alerts' }));
+}

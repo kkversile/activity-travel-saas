@@ -59,7 +59,8 @@ function refundReviewPath(booking: AdminBooking) {
 
 export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false }: { canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
-  const [view, setView] = useState<BookingView>(() => new URLSearchParams(location.search).get('view') === 'all' ? 'ALL' : 'ATTENTION');
+  const [dueSoon, setDueSoon] = useState(() => new URLSearchParams(location.search).get('section') === 'confirmation-due');
+  const [view, setView] = useState<BookingView>(() => dueSoon || new URLSearchParams(location.search).get('view') === 'all' ? 'ALL' : 'ATTENTION');
   const [vendor, setVendor] = useState(() => new URLSearchParams(location.search).get('vendorId') || '');
   const [counts, setCounts] = useState<AdminBookingPage['counts']>();
   const [options, setOptions] = useState<BookingFilterOptions>();
@@ -98,6 +99,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   function bookingParams(page: number, limit: number) {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     params.set('view', view);
+    if (dueSoon) params.set('confirmationDueSoon', '1');
     if (vendor) params.set('vendorTenantId', vendor);
     if (search.trim()) params.set('q', search.trim());
     if (queue === 'LEGACY') params.set('recordType', 'LEGACY');
@@ -134,7 +136,36 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 250);
     return () => { window.clearTimeout(timer); requestId.current++; };
-  }, [search, queue, channel, vendor, view, page]);
+  }, [search, queue, channel, vendor, view, page, dueSoon]);
+
+  useEffect(() => {
+    function followAlert() {
+      const params = new URLSearchParams(location.search);
+      const selected = params.get('section') === 'confirmation-due';
+      setDueSoon(selected);
+      if (selected || dueSoon) {
+        setView(selected || params.get('view') === 'all' ? 'ALL' : 'ATTENTION');
+        setVendor(params.get('vendorId') || '');
+        setQueue('ALL');
+        setChannel('ALL');
+        setSearch('');
+        setPage(1);
+      }
+    }
+    window.addEventListener('popstate', followAlert);
+    return () => window.removeEventListener('popstate', followAlert);
+  }, [dueSoon]);
+
+  function changeView(key: BookingView) {
+    if (dueSoon) {
+      const url = new URL(location.href);
+      url.searchParams.delete('section');
+      window.history.replaceState(window.history.state, '', url);
+      setDueSoon(false);
+    }
+    setView(key);
+    setPage(1);
+  }
 
   async function exportAll() {
     setExporting(true);
@@ -253,9 +284,13 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       <button className="btn" disabled={loading || exporting || pagination.total === 0} onClick={() => void exportAll()}>{exporting ? 'Exporting…' : 'Export'}</button>
     </div>
     <div className="admin-tabs booking-view-tabs" aria-label="Booking views">{views.map(([key, label]) =>
-      <button key={key} aria-label={counts ? `${label} ${counts[key]}` : label} aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => { setView(key); setPage(1); }}>
+      <button key={key} aria-label={counts ? `${label} ${counts[key]}` : label} aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => changeView(key)}>
         {label}{counts && <span className="booking-view-count">{counts[key]}</span>}
       </button>)}</div>
+    {dueSoon && <div className="toolbar" aria-label="Alert filter">
+      <strong>Vendor confirmation due in the next 2 hours</strong>
+      <button type="button" className="btn small" onClick={() => changeView('ALL')}>Clear alert filter</button>
+    </div>}
     <div className="toolbar booking-toolbar">
       <input className="search" aria-label="Search bookings" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Booking ID, voucher code, guest, phone" />
       <select aria-label="Channel" value={channel} onChange={e => { setChannel(e.target.value); setPage(1); }}>

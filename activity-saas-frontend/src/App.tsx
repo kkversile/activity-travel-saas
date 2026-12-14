@@ -5,6 +5,7 @@ import { Loading } from './components/Ui';
 import { api, type User, type VendorOutlet, type VendorOutletList, type VendorProfile } from './api';
 import AdminPermissionMatrix from './components/AdminPermissionMatrix';
 import AdminTopbar from './layouts/AdminTopbar';
+import type { AdminAlertNavigation, QueueSummary } from './layouts/adminAlerts';
 import { adminNavigation, adminNavigationCountLabels, adminNavigationCountsChanged, type AdminNavigationCounts } from './layouts/adminNavigation';
 import VendorShell from './layouts/VendorShell';
 import { partnerHubCountsFromDashboard, partnerHubNavigation } from './layouts/vendorNavigation';
@@ -263,7 +264,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested;
   const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
   const [dashboardVendorId, setDashboardVendorId] = useState(() => new URLSearchParams(window.location.search).get('vendorId'));
-  const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [approvalCount, setApprovalCount] = useState<number | null>(null);
+  const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null);
   const [navigationCounts, setNavigationCounts] = useState<{ scope: string; counts: AdminNavigationCounts }>();
   const navigationScope = `${user.id || user.sub}:${user.role}:${user.staffRole || ''}`;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -291,7 +292,27 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     return () => window.removeEventListener('popstate', syncPage);
   }, [user.role, user.staffRole]);
   const dashboardOpen = page === 'dashboard';
-  useEffect(() => { if (dashboardOpen) return; let active = true; const refreshApprovals = () => { api.request<{ total: number }>('/admin/work-queue/summary').then((summary) => { if (active) setApprovalCount(summary.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, user.staffRole, dashboardOpen]);
+  useEffect(() => {
+    let pending: AbortController | undefined;
+    function refreshApprovals() {
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      api.request<QueueSummary>('/admin/work-queue/summary', { signal: request.signal })
+        .then(summary => { if (!request.signal.aborted) setQueueSummary(summary); })
+        .catch(() => {});
+    }
+    if (!dashboardOpen) refreshApprovals();
+    const timer = window.setInterval(() => { if (!document.hidden) refreshApprovals(); }, 60000);
+    window.addEventListener('focus', refreshApprovals);
+    window.addEventListener('voya:approvals-changed', refreshApprovals);
+    return () => {
+      pending?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshApprovals);
+      window.removeEventListener('voya:approvals-changed', refreshApprovals);
+    };
+  }, [navigationScope, dashboardOpen]);
   useEffect(() => {
     let pending: AbortController | undefined;
     function refreshCounts() {
@@ -329,7 +350,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     mobile.addEventListener('change', closeOnDesktop);
     return () => mobile.removeEventListener('change', closeOnDesktop);
   }, []);
-  function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string; section?: 'groups' | 'selection-weights' | 'sync-errors'; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; bookingId?: string; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
+  function navigate(next: AdminPage, options?: Omit<AdminAlertNavigation, 'section'> & { action?: 'create'; section?: AdminAlertNavigation['section'] | 'groups' | 'selection-weights'; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
     const safe = safePage(next);
     setPage(safe);
     setMobileMenuOpen(false);
@@ -341,6 +362,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     if (options?.section) params.set('section', options.section);
     if (options?.queueType) params.set('type', options.queueType);
     if (options?.queueView) params.set('view', options.queueView);
+    if (options?.workItemId) params.set('workItemId', options.workItemId);
     if (options?.bookingId) params.set('bookingId', options.bookingId);
     if (options?.payoutId) params.set('payoutId', options.payoutId);
     if (options?.refundId) params.set('refundId', options.refundId);
@@ -392,7 +414,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   const activeNavigation = contextualPages[page] ?? page;
   const canEditProducts = canManageUsers || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole);
   const canReviewProducts = canManageUsers || !user.staffRole || user.staffRole === 'QC';
-  const content = page === 'reports' ? <AdminReports /> : page === 'catalogue' ? <AdminCatalogue canEditMapping={user.role === 'SUPER_ADMIN' || !user.staffRole} canManageDestinations={canManageUsers} canManageSignup={canManageSignup} initialSignup={legacySignupPath() || new URLSearchParams(window.location.search).get('tab') === 'vendor-sign-up'} openLocations={safePage('locations') === 'locations' ? () => navigate('locations') : undefined} /> : page === 'locations' ? <AdminLocations /> : page === 'support' ? <AdminSupport canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} currentUserId={user.id || user.sub} /> : page === 'dashboard' ? <><AdminDashboard role={user.staffRole || roleLabel} canNavigate={target => safePage(target) === target} onNavigate={navigate} onOpenVendor={openDashboardVendor} onQueueLoaded={setApprovalCount} />
+  const content = page === 'reports' ? <AdminReports /> : page === 'catalogue' ? <AdminCatalogue canEditMapping={user.role === 'SUPER_ADMIN' || !user.staffRole} canManageDestinations={canManageUsers} canManageSignup={canManageSignup} initialSignup={legacySignupPath() || new URLSearchParams(window.location.search).get('tab') === 'vendor-sign-up'} openLocations={safePage('locations') === 'locations' ? () => navigate('locations') : undefined} /> : page === 'locations' ? <AdminLocations /> : page === 'support' ? <AdminSupport canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} currentUserId={user.id || user.sub} /> : page === 'dashboard' ? <><AdminDashboard role={user.staffRole || roleLabel} canNavigate={target => safePage(target) === target} onNavigate={navigate} onOpenVendor={openDashboardVendor} onQueueLoaded={setQueueSummary} />
     {canOpenVendorOnDashboard && dashboardVendorId && <Suspense fallback={<Loading text="Opening vendor…" />}>
       <AdminVendors key={dashboardVendorId} {...vendorActions} dashboardDrawer={{ vendorId: dashboardVendorId, onClose: closeDashboardVendor }} />
     </Suspense>}</> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} currentUserId={user.id || user.sub} canManageStaff={canManageUsers} hideLegacyTerms={Boolean(user.staffRole)} /> : page === 'agents' ? <AdminAgents canResetPassword={canManageUsers} canManageGroups={user.role === 'SUPER_ADMIN' || !user.staffRole} canManage={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'AGENT_MANAGER'} canImpersonate={canManageUsers || user.staffRole === 'OPERATIONS' || user.staffRole === 'AGENT_MANAGER'} /> : page === 'vendors' ? (user.staffRole === 'REVENUE' ? <AdminVendorVerification /> : <AdminVendors {...vendorActions} />) : page === 'products' ? <AdminProducts canEdit={canEditProducts} canPause={canReviewProducts} canOpenDistribution={safePage('distribution') === 'distribution'} canPublishDirectly={canManageUsers} canReview={canReviewProducts} canManageChannels={canManageUsers || !user.staffRole} createAction={canEditProducts && <AdminProductCreatePanel canPublishDirectly={canManageUsers} canManageMargins={canManageUsers || !user.staffRole} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} />} /> : page === 'matching' ? <AdminExperienceMatching rulesOnly={user.role === 'ADMIN' && user.staffRole === 'REVENUE'} canReadAgents={user.role === 'SUPER_ADMIN' || !user.staffRole} canApprove={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'QC'} currentUserId={user.id || user.sub} /> : page === 'commercial' ? (user.staffRole === 'SUPPLY' ? <AdminPricingRulesView /> : <AdminCommercial onOpenVendorVerification={user.staffRole === 'REVENUE' ? () => navigate('vendors') : undefined} onOpenSelectionWeights={safePage('matching') === 'matching' ? () => navigate('matching', { section: 'selection-weights' }) : undefined} onManageAgentGroups={user.role === 'SUPER_ADMIN' || !user.staffRole ? () => navigate('agents', { section: 'groups' }) : undefined} canApprove={user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} />) : page === 'bookings' ? <AdminBookings canOperate={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'OPERATIONS'} canOpenRefunds={safePage('refunds') === 'refunds'} canOpenSupport={canUseSupport} /> : page === 'promotions' ? <AdminPromotions currentUserId={user.id || user.sub || ''} canOpenCouponQueue={user.staffRole !== 'FINANCE'} showVendorPromotions={user.staffRole !== 'AGENT_MANAGER' && user.staffRole !== 'FINANCE'} canEditVendorPromotions={user.role === 'SUPER_ADMIN' || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole)} canProposeCoupon={user.role === 'SUPER_ADMIN' || ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole || '')} canManageCoupon={user.role === 'SUPER_ADMIN'} /> : page === 'settlements' ? <><div className="admin-hero"><div><h2>Payouts &amp; finance</h2><p className="muted">Vendor payouts, refunds, agent wallets and tax. Payout releases require a second approver.</p></div>{user.staffRole === 'FINANCE' && <button type="button" className="btn" onClick={() => navigate('promotions')}>Voya coupons</button>}</div><AdminSettlements financeStaff={user.staffRole === 'FINANCE'} canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><AdminAuditLog />{!canManageUsers && <details><summary>Permission matrix</summary><AdminPermissionMatrix /></details>}</div> : page === 'settings' ? <AdminSettings /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds canResolve={canManageUsers || !user.staffRole} canManageRefunds={canManageUsers || !user.staffRole || user.staffRole === 'FINANCE'} /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution managing={user.role === 'SUPER_ADMIN' || !user.staffRole} /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
@@ -412,7 +434,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
         <div className="admin-nav-section" key={section.label}>
           <div className="admin-nav-label">{section.label}</div>
           {section.items.map(([key, label, icon]) => {
-            const count = key === 'approvals' ? approvalCount ?? 0
+            const count = key === 'approvals' ? queueSummary?.total ?? 0
               : navigationCounts?.scope === navigationScope ? navigationCounts.counts[key] ?? 0 : 0;
             const description = adminNavigationCountLabels[key]?.[count === 1 ? 0 : 1];
             const active = activeNavigation === key || (page === 'locations' && key === 'catalogue');
@@ -441,8 +463,8 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
         {mobileMenuOpen && <div className="admin-nav-drawer-body">{sidebar(true)}</div>}
       </dialog>
       <main className="admin-main">
-        <AdminTopbar key={page} title={title} role={user.staffRole || roleLabel} name={user.fullName || user.email}
-          canOpen={key => safePage(key) === key} navigate={navigate} logout={logout}
+        <AdminTopbar key={navigationScope + page} title={title} role={user.staffRole || roleLabel} name={user.fullName || user.email}
+          canOpen={key => safePage(key) === key} navigate={navigate} logout={logout} queueSummary={queueSummary}
           mobileMenuOpen={mobileMenuOpen} onOpenMenu={() => { setMobileSearchOpen(false); setMobileMenuOpen(true); }}
           mobileSearchOpen={mobileSearchOpen} onCloseSearch={() => setMobileSearchOpen(false)} />
         <div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div>

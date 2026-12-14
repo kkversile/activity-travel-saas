@@ -4,7 +4,7 @@ import { adminBookingViewFilters } from '../bookings/admin-booking-views';
 import type { PrismaService } from '../prisma/prisma.service';
 import { supportStaffScope } from '../vendor-growth/support.service';
 
-async function countFeedErrors(prisma: PrismaService, actor: AuthUser) {
+export async function countFeedErrors(prisma: PrismaService, actor: AuthUser) {
   if (!hasPermission(actor, 'distribution.view')) return undefined;
   if (hasPermission(actor, 'distribution.event.view')) return prisma.distributionProjectionFailure.count();
   // Read-only channel health shows counts only for errors tied to a channel shown in the overview.

@@ -15,6 +15,26 @@ const booking = {
 };
 
 describe('Admin bookings search and channels', () => {
+  it('opens and clears the server-side deadline filter when following a bell alert', async () => {
+    const start = window.location.href;
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      items: [booking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+    } as never);
+    render(<AdminBookings />);
+    await screen.findByRole('button', { name: 'View' });
+    try {
+      window.history.pushState(null, '', '/admin/bookings?section=confirmation-due');
+      fireEvent(window, new PopStateEvent('popstate'));
+      expect(screen.getByText('Vendor confirmation due in the next 2 hours')).toBeVisible();
+      await waitFor(() => expect(request.mock.lastCall?.[0]).toContain('view=ALL&confirmationDueSoon=1'));
+      fireEvent.click(screen.getByRole('button', { name: 'Clear alert filter' }));
+      expect(screen.queryByText('Vendor confirmation due in the next 2 hours')).not.toBeInTheDocument();
+      await waitFor(() => expect(request.mock.lastCall?.[0]).not.toContain('confirmationDueSoon'));
+    } finally {
+      window.history.replaceState(null, '', start);
+    }
+  });
+
   it('shows the recorded reason when confirmation expires in the booking timeline', async () => {
     const reason = 'Confirmation deadline reached';
     const expired = { ...booking, status: 'CONFIRMATION_EXPIRED', timeline: [
