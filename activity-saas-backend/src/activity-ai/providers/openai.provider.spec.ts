@@ -53,6 +53,23 @@ describe('OpenAiProvider', () => {
     expect(result).toMatchObject({ content: { text: sentence }, webSources: [{ url, title: 'About Ramoji Film City' }] });
   });
 
+  it('reads image tool results only and ignores model-written links and unfinished calls', async () => {
+    const hit = { type: 'image_result', image_url: 'https://photo.example/real.jpg' };
+    const mock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      status: 'completed', output: [
+        { type: 'web_search_call', status: 'completed', results: [{ type: 'text_result' }, hit] },
+        { type: 'web_search_call', status: 'searching', results: null },
+        { type: 'message', content: [{ type: 'output_text', text: 'https://untrusted.example/fake' }] },
+      ],
+    }));
+    const result = await new OpenAiProvider(config as any).searchImages('Garden', 'Munnar', 'Tea tour');
+    expect(result).toEqual({ images: [hit], phrase: '' });
+    expect(JSON.parse(String(mock.mock.calls[0][1]?.body))).toMatchObject({
+      model: 'test-model', store: false, include: ['web_search_call.results'], max_tool_calls: 1,
+      tools: [{ type: 'web_search', search_content_types: ['image', 'text'] }],
+    });
+  });
+
   it('rejects incomplete output without presenting it as a draft', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ status: 'incomplete' })));
     await expect(new OpenAiProvider(config as any).generate({ system: 'system', user: 'input' })).rejects.toThrow('OpenAI returned an incomplete activity draft.');

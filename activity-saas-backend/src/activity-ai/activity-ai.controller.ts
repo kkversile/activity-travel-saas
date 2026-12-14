@@ -9,7 +9,7 @@ import { RolesGuard } from '../common/roles.guard';
 import { Roles } from '../common/roles.decorator';
 import { ActivityAiCompleteImportDto, ActivityAiGenerateDto, ActivityAiLocationCandidateDto, ActivityAiPrepareImportDto, ActivityAiReviewDto, ActivityAiRewriteDto, ActivityAiSaveDraftDto, ActivityAiValidateDto } from './activity-ai.dto';
 import { ListingDraftDto, IllustrationDto, AcceptIllustrationDto } from './listing-assistant.dto';
-import { PhotoSearchDto, ImportPhotosDto } from './photo-selection.dto';
+import { PhotoSearchDto, WebPhotoSearchDto, ImportPhotosDto } from './photo-selection.dto';
 import { ActivityAiService } from './activity-ai.service';
 @Controller('activity-ai') @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard) @Roles(UserRole.VENDOR) @Permissions('product.edit')
 export class ActivityAiController {
@@ -28,6 +28,8 @@ export class ActivityAiController {
   }
   @Post('photos/search') @HttpCode(200)
   searchPhotos(@CurrentUser() user: AuthUser, @Body() dto: PhotoSearchDto) { return this.service.searchPhotos(user, dto); }
+  @Post('photos/web-search') @HttpCode(200)
+  webPhotos(@CurrentUser() user: AuthUser, @Body() dto: WebPhotoSearchDto) { return this.service.webPhotos(user, dto); }
   @Post('photos/import')
   importPhotos(@CurrentUser() user: AuthUser, @Body() dto: ImportPhotosDto) { return this.service.importPhotos(user, dto); }
   @Post('generate') generate(@CurrentUser() user: AuthUser, @Body() dto: ActivityAiGenerateDto) { return this.service.generate(user, dto); }

@@ -8,5 +8,14 @@ export type SuggestedPhoto = {
   height: number;
 };
 
+// Web references never carry import IDs or trusted rights information.
+export type PhotoReference = { sourceUrl: string; previewUrl?: string; title: string };
+export type WebPhotoResults = {
+  photos: SuggestedPhoto[];
+  references: PhotoReference[];
+  matched: string;
+  disabled?: boolean;
+};
+
 export const MAX_SUGGESTED_PHOTOS = 5;
 export type PhotoSelection = { ids: string[]; coverId?: string; confirmed: boolean };

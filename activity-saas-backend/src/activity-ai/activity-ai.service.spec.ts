@@ -4,6 +4,19 @@ describe('ActivityAiService', () => {
   afterEach(() => jest.restoreAllMocks());
 
   const actor = { sub: 'u1', tenantId: 't1' } as any;
+  it('respects provider switches and the daily quota for web photo searches', async () => {
+    const provider = { searchImages: jest.fn().mockResolvedValue({ images: [], phrase: '' }) };
+    const values: Record<string, string> = { OPENAI_API_KEY: 'test', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1' };
+    const config = { get: (key: string, fallback?: string) => values[key] ?? fallback };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, {} as any, undefined, provider as any);
+    const dto = { query: 'Tea fields', city: 'Munnar' };
+    await expect(service.webPhotos(actor, dto)).resolves.toMatchObject({ disabled: true });
+    expect(provider.searchImages).not.toHaveBeenCalled();
+    values.OPENAI_PHOTO_SEARCH_ENABLED = 'true';
+    await service.webPhotos(actor, dto);
+    await expect(service.webPhotos(actor, dto)).rejects.toThrow('Daily AI generation limit');
+    expect(provider.searchImages).toHaveBeenCalledTimes(1);
+  });
   function generateHarness() {
     const config = { get: (key: string, fallback?: string) => ({ AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false', AI_IMAGE_SEARCH_ENABLED: 'false', AI_LOCATION_GEOCODING_ENABLED: 'false' }[key] ?? fallback) };
     const provider = { generate: jest.fn().mockResolvedValue({ model: 'test', content: { Experience: [{ full_description: 'New description', highlights: ['Unrequested highlights'] }] } }) };

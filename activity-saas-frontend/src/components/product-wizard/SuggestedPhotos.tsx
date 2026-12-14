@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { MAX_SUGGESTED_PHOTOS, type PhotoSelection, type SuggestedPhoto } from '../../../../activity-saas-backend/src/common/suggested-photos';
+import { MAX_SUGGESTED_PHOTOS, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
 import './suggested-photos.css';
 
 type Props = {
@@ -20,10 +20,26 @@ type Props = {
 
 type Results = { photos: SuggestedPhoto[]; matched: string };
 
+function Reference({ photo }: { photo: PhotoReference }) {
+  const [failed, setFailed] = useState(false);
+  return <a className="sp-reference" href={photo.sourceUrl} target="_blank" rel="noreferrer">
+    {photo.previewUrl && !failed && <img src={photo.previewUrl} alt="" loading="lazy"
+      referrerPolicy="no-referrer" onError={() => setFailed(true)} />}
+    <strong>{photo.title}</strong>
+    <span>{new URL(photo.sourceUrl).hostname} ↗</span>
+  </a>;
+}
+
+const fingerprint = (photo: SuggestedPhoto) => photo.id.split(':').pop()!;
+
 export default function SuggestedPhotos({ title, city, disabled, initialQuery, onChange, manual }: Props) {
   const [open, setOpen] = useState(!manual);
   const [query, setQuery] = useState(initialQuery || title);
   const [results, setResults] = useState<Results>();
+  const [matches, setMatches] = useState<SuggestedPhoto[]>([]);
+  const [web, setWeb] = useState<WebPhotoResults>();
+  const [webBusy, setWebBusy] = useState(false);
+  const [webError, setWebError] = useState('');
   const [chosen, setChosen] = useState<SuggestedPhoto[]>([]);
   const [cover, setCover] = useState<string>();
   const [confirmed, setConfirmed] = useState(false);
@@ -49,21 +65,36 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     const controller = new AbortController();
     request.current = controller;
     setLoading(true); setError(''); setNotice(''); setResults(undefined);
-    try {
-      const data = await api.request<Results>('/activity-ai/photos/search', {
-        method: 'POST', body: JSON.stringify({ query: text.trim(), city }), signal: controller.signal,
+    setWeb(undefined); setWebBusy(true); setWebError('');
+    const { signal } = controller;
+    setMatches([]);
+    function append(batch: SuggestedPhoto[]) {
+      // Keep cards in place while the other provider finishes.
+      setMatches(current => {
+        const byFile = new Map(current.map(p => [fingerprint(p), p]));
+        for (const photo of batch) if (!byFile.has(fingerprint(photo))) byFile.set(fingerprint(photo), photo);
+        return [...byFile.values()];
       });
-      if (!controller.signal.aborted) setResults(data);
-    } catch (e) {
-      if (!controller.signal.aborted) setError((e as Error).message);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
     }
+    const params = { query: text.trim().slice(0, 200), city };
+    // Show each provider as it arrives. A slow or unavailable service must not block selection.
+    const commons = api.request<Results>('/activity-ai/photos/search', {
+      method: 'POST', body: JSON.stringify(params), signal,
+    }).then(data => { if (!signal.aborted) { setResults(data); append(data.photos); } })
+      .catch(e => { if (!signal.aborted) setError((e as Error).message); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    const ai = api.request<WebPhotoResults>('/activity-ai/photos/web-search', {
+      method: 'POST', body: JSON.stringify({ ...params, activity: title.slice(0, 200) }), signal,
+    }).then(data => { if (!signal.aborted) { setWeb(data); append(data.photos); } })
+      .catch(e => { if (!signal.aborted) setWebError((e as Error).message); })
+      .finally(() => { if (!signal.aborted) setWebBusy(false); });
+    await Promise.all([commons, ai]);
   }
 
   useEffect(() => {
-    if (initialQuery) void search(initialQuery);
-    return () => request.current?.abort();
+    // Defer the automatic lookup so a remount cannot send a second paid search.
+    const timer = initialQuery ? setTimeout(() => void search(initialQuery), 150) : undefined;
+    return () => { clearTimeout(timer); request.current?.abort(); };
   }, [initialQuery]);
 
   function toggle(photo: SuggestedPhoto) {
@@ -87,7 +118,13 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     finally { setSaving(false); manual.onBusy(false); }
   }
 
-  const photos = [...chosen.filter(p => !results?.photos.some(item => item.id === p.id)), ...(results?.photos || [])];
+  const webIds = new Set(web?.photos.map(fingerprint));
+  const chosenByFile = new Map(chosen.map(p => [fingerprint(p), p]));
+  const photos = [...chosen.filter(p => !matches.some(item => fingerprint(item) === fingerprint(p))),
+    ...matches.map(p => chosenByFile.get(fingerprint(p)) || p)];
+  const recommended = [...(web?.photos || []), ...matches].find(p => p.width >= p.height && p.width <= p.height * 2 && !manual?.sources.includes(p.sourceUrl));
+  const references = web?.references || [];
+  const searching = loading || webBusy;
   if (!open) return <div className="suggested-photos">
     <button type="button" className="btn small" disabled={locked} onClick={() => {
       setOpen(true); setQuery(title); void search(title);
@@ -100,21 +137,24 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
         request.current?.abort(); change([], undefined); setOpen(false);
       }}>Cancel</button>}
     </div>
-    <p>Choose up to {MAX_SUGGESTED_PHOTOS} photos from Wikimedia Commons. Only CC0 and public domain photos are available here.</p>
+    <p>Choose up to {MAX_SUGGESTED_PHOTOS} photos. Only verified CC0 and public domain photos from Wikimedia Commons can be added.</p>
     <div className="sp-search">
       <input aria-label="Photo search" value={query} disabled={locked} maxLength={200}
         placeholder="Activity or landmark" onChange={event => setQuery(event.target.value)}
-        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void search(query); } }} />
-      <button className="btn small" type="button" disabled={!query.trim() || locked || loading}
+        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); if (!searching) void search(query); } }} />
+      <button className="btn small" type="button" disabled={!query.trim() || locked || searching}
         onClick={() => void search(query)}>Search photos</button>
     </div>
     <div className="sp-heading">
-      <span role="status">{loading ? 'Looking for photos…' : results?.matched ? 'Results for “' + results.matched + '”' : ''}</span>
+      <span role="status">{webBusy ? 'Searching the web with OpenAI…' : loading ? 'Searching Wikimedia Commons…'
+        : web && !web.disabled ? 'AI web search · ' + web.photos.length + ' eligible · ' + references.length + ' for reference'
+        : results?.matched ? 'Results for “' + results.matched + '”' : ''}</span>
       <span>Explore on <a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query=' + lookup}>Google Maps</a>
         {' · '}<a target="_blank" rel="noreferrer" href={'https://www.google.com/search?tbm=isch&q=' + lookup}>Google Images</a></span>
     </div>
     {error && <p role="alert">{error}</p>}
-    {results && results.photos.length === 0 && <p>No eligible photos found. Try a landmark or a shorter search, or upload your own photos in Details.</p>}
+    {webError && <p role="status">{webError} You can still use Wikimedia Commons or upload photos.</p>}
+    {!searching && !matches.length && (results || web && !web.disabled) && <p>No eligible photos found. Try a landmark or a shorter search, or upload your own photos in Details.</p>}
     <div className="sp-grid">
       {photos.map(photo => {
         const pos = selected.indexOf(photo.id);
@@ -126,6 +166,9 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
             <span>{existing ? 'In gallery' : photo.id === cover ? 'Cover' : pos >= 0 ? '✓ Selected' : 'Select'}</span>
           </button>
           <div className="sp-caption">
+            {(webIds.has(fingerprint(photo)) || recommended?.id === photo.id) && <span className="sp-origin">
+              {[webIds.has(fingerprint(photo)) && 'AI match', recommended?.id === photo.id && 'Suggested cover'].filter(Boolean).join(' · ')}
+            </span>}
             <strong title={photo.title}>{photo.title}</strong>
             <span>{photo.width} × {photo.height} · <a href={photo.sourceUrl} target="_blank" rel="noreferrer" aria-label={'View source for ' + photo.title}>{photo.license} ↗</a></span>
             {pos >= 0 && <button type="button" className="link-button" disabled={locked || photo.id === cover}
@@ -148,5 +191,12 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
         {saving ? 'Adding photos…' : 'Add selected photos'}</button>
         : <p>Selected photos will appear in Details &amp; photos when you save this draft.</p>}
     </>}
+    {references.length > 0 && <details className="sp-references">
+      <summary>AI web images for reference ({references.length})</summary>
+      <p>Reuse rights are unverified. Open the source to check permissions. If you have permission, upload the original in Details &amp; photos.</p>
+      <div className="sp-grid">
+        {references.map((photo, i) => <Reference key={photo.sourceUrl + i} photo={photo} />)}
+      </div>
+    </details>}
   </section>;
 }

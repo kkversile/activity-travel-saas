@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
-import { prepareSelection, searchPhotos } from './photo-search';
+import { prepareSelection, searchPhotos, webPhotoResults } from './photo-search';
 
 const page = (sha1: string, license = 'CC0') => ({
   pageid: 12, title: 'File:Tea garden.jpg',
@@ -25,6 +25,40 @@ describe('suggested photos', () => {
     expect(result.matched).toBe('munnar tea');
     expect(result.photos).toEqual([expect.objectContaining({ title: 'Tea garden', license: 'CC0' })]);
     expect(result.photos[0]).not.toHaveProperty('original');
+  });
+  it('resolves exact OpenAI image matches through Commons and keeps unverified hits reference-only', async () => {
+    const good = page('d'.repeat(40));
+    const spy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(reply(good));
+    const hit = { type: 'image_result', image_url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Garden.jpg/600px-Garden.jpg',
+      source_website_url: 'https://commons.wikimedia.org/wiki/File%3AGarden.jpg' };
+    const other = { type: 'image_result', image_url: 'https://example.org/other.jpg',
+      source_website_url: 'https://example.org/tour', thumbnail_url: 'https://images.openai.com/thumb' };
+    const result = await webPhotoResults({ images: [hit, hit, other, other,
+      { ...other, image_url: 'http://localhost/private' },
+      { ...other, image_url: 'https://user@example.org/image.jpg' },
+      { ...other, image_url: 'https://lh3.googleusercontent.com/p/abc' },
+      { ...other, image_url: 'https://example.org/3', source_website_url: 'javascript:alert(1)' },
+      { ...other, image_url: 'https://example.org/4', thumbnail_url: 'https://example.org/tracking' },
+    ], phrase: '' }, 'Tea');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(new URL(String(spy.mock.calls[0][0])).searchParams.get('titles')).toBe('File:Garden.jpg');
+    expect(result.photos).toEqual([expect.objectContaining({ id: '12:' + 'd'.repeat(40), license: 'CC0' })]);
+    expect(result.photos[0]).not.toHaveProperty('original');
+    expect(result.references).toEqual([
+      { sourceUrl: other.source_website_url, previewUrl: other.thumbnail_url, title: 'example.org' },
+      { sourceUrl: other.source_website_url, previewUrl: undefined, title: 'example.org' },
+    ]);
+  });
+  it('checks the actual license and uses the refined phrase to find eligible alternatives', async () => {
+    const spy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(reply(page('b'.repeat(40), 'CC BY')))
+      .mockResolvedValueOnce(reply(page('a'.repeat(40))));
+    const result = await webPhotoResults({ images: [{ type: 'image_result',
+      image_url: 'https://example.org/Garden.jpg', source_website_url: 'https://commons.wikimedia.org/wiki/File%3AGarden.jpg',
+      caption: 'CC0' }], phrase: 'Tea field' }, 'Tea walk', 'Munnar');
+    expect(result.references).toHaveLength(1);
+    expect(result.references[0]).not.toHaveProperty('id');
+    expect(result.photos[0].id).toBe('12:' + 'a'.repeat(40));
+    expect(new URL(String(spy.mock.calls[1][0])).searchParams.get('gsrsearch')).toContain('munnar tea field');
   });
   it('rejects unconfirmed, duplicate, forged and unrelated cover selections before download', async () => {
     const id = '12:' + 'a'.repeat(40);
