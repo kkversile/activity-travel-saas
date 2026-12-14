@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, ServiceUnavailableException } f
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_MIN_HEIGHT } from '../common/product-photo';
-import { MAX_SUGGESTED_PHOTOS, PhotoSelection, SuggestedPhoto } from '../common/suggested-photos';
+import type { WebImage } from './providers/openai.provider';
+import { MAX_SUGGESTED_PHOTOS, PhotoSelection, SuggestedPhoto, WebPhotoResults } from '../common/suggested-photos';
 
 const headers = { 'User-Agent': 'VoyaPhotoSearch/1.0 (https://demo.dhisoft.in/voya/)' };
 const maxBytes = 20 * 1024 * 1024;
@@ -49,7 +50,7 @@ async function commons(params: Record<string, string>) {
   return (data.query?.pages || []).sort((a, b) => (a.index || 0) - (b.index || 0)).flatMap(candidate);
 }
 
-export async function searchPhotos(text: string, city = '') {
+export async function searchPhotos(text: string, city = '', attempts = 3) {
   const clean = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, ' ').toLowerCase().trim().split(/\s+/).filter(Boolean);
   const terms = clean(text);
   if (!terms.length) throw new BadRequestException('Enter an activity or place to search.');
@@ -57,7 +58,7 @@ export async function searchPhotos(text: string, city = '') {
   const keywords = terms.filter(t => !place.includes(t) && !/^(guided|tour|tours|walk|walking|the|and|with|a|in|visit|experience|day|trip|of|tickets?)$/.test(t));
   const phrases = [...new Set([[...place, ...keywords].join(' ').trim(), [...place, ...keywords.slice(0, 1)].join(' ').trim(), terms.slice(0, 2).join(' ')].filter(Boolean))];
   let succeeded = false;
-  for (const phrase of phrases.slice(0, 3)) {
+  for (const phrase of phrases.slice(0, attempts)) {
     try {
       const matches = await commons({ generator: 'search', gsrnamespace: '6', gsrlimit: '30',
         gsrsearch: phrase + ' filetype:bitmap incategory:CC-Zero|PD-self' });
@@ -69,6 +70,69 @@ export async function searchPhotos(text: string, city = '') {
   }
   if (!succeeded) throw new ServiceUnavailableException('Photo search is busy. Try again or upload your own photos.');
   return { photos: [], matched: '' };
+}
+
+function webUrl(raw?: string) {
+  if (!raw || typeof raw !== 'string' || raw.length > 4096) return;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return;
+    if (url.protocol !== 'https:' || url.port) return;
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname) ||
+        /(^|\.)(google\.[a-z.]+|googleusercontent\.com|gstatic\.com|goo\.gl|local|internal)$/i.test(url.hostname)) return;
+    return url;
+  } catch { return; }
+}
+
+// Resolve a Commons original or thumbnail by file name. No provider URL is fetched by the server.
+function commonsFile(image: URL, source: URL) {
+  const path = image.hostname === 'upload.wikimedia.org'
+    ? image.pathname.match(/^\/wikipedia\/commons\/(?:thumb\/)?[a-f0-9]\/[a-f0-9]{2}\/([^/]+)/)?.[1]
+    : undefined;
+  try {
+    const title = path ? 'File:' + decodeURIComponent(path)
+      : source.hostname === 'commons.wikimedia.org' ? decodeURIComponent(source.pathname.replace(/^\/wiki\//, '')) : '';
+    if (/^File:[^|#?/\x00-\x1f]{1,235}\.(jpe?g|png|webp)$/i.test(title)) return title.replace(/_/g, ' ');
+  } catch { /* A malformed file name cannot be imported. */ }
+}
+
+export async function webPhotoResults(
+  result: { images: WebImage[]; phrase: string }, query: string, city = '',
+): Promise<WebPhotoResults> {
+  const seen = new Set<string>();
+  const hits = result.images.flatMap(hit => {
+    const source = webUrl(hit.source_website_url);
+    const image = webUrl(hit.image_url);
+    if (!source || !image || seen.has(image.href)) return [];
+    seen.add(image.href);
+    const thumb = webUrl(hit.thumbnail_url);
+    const previewUrl = thumb?.hostname === 'images.openai.com' ? thumb.href : undefined;
+    const title = typeof hit.caption === 'string' && hit.caption.trim() ? hit.caption.trim().slice(0, 150) : source.hostname;
+    return [{ file: commonsFile(image, source), reference: { sourceUrl: source.href, title, previewUrl } }];
+  });
+  const files = [...new Set(hits.flatMap(hit => hit.file ? [hit.file] : []))];
+  const phrase = result.phrase;
+  const expand = phrase && phrase.toLowerCase() !== query.trim().toLowerCase();
+  // Resolve exact matches first, then supplement with the model's refined search terms.
+  const [exact, related] = await Promise.all([
+    files.length ? commons({ titles: files.join('|') }).catch(() => []) : [],
+    expand ? searchPhotos(phrase, city, 2).catch(() => null) : null,
+  ]);
+  const byFile = new Map(exact.map(p => [commonsFile(new URL(p.original), new URL(p.sourceUrl)), p]));
+  const ordered = files.flatMap(file => {
+    const match = byFile.get(file);
+    if (!match) return [];
+    const { original, ...safe } = match;
+    return [safe];
+  });
+  const photos = new Map<string, SuggestedPhoto>();
+  for (const p of [...ordered, ...(related?.photos || [])]) {
+    const hash = p.id.split(':')[1];
+    if (!photos.has(hash)) photos.set(hash, p);
+  }
+  const references = hits.filter(hit => !hit.file || !byFile.has(hit.file))
+    .map(hit => hit.reference).slice(0, 8);
+  return { photos: [...photos.values()].slice(0, 8), references, matched: related?.matched || query };
 }
 
 async function prepare(photo: Candidate): Promise<PreparedSuggestion> {

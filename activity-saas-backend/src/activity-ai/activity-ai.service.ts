@@ -17,8 +17,8 @@ import { productToolUser } from '../common/product-tool-user';
 import { requireTenant } from '../common/tenant';
 import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-product-qc';
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
-import { prepareSelection, searchPhotos } from './photo-search';
-import { PhotoSearchDto, ImportPhotosDto } from './photo-selection.dto';
+import { prepareSelection, searchPhotos, webPhotoResults } from './photo-search';
+import { PhotoSearchDto, WebPhotoSearchDto, ImportPhotosDto } from './photo-selection.dto';
 import { ActivityAiResearchService } from './activity-ai-research.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { destinationIssue, matchProductDestination } from '../common/product-entry-contract';
@@ -197,6 +197,21 @@ export class ActivityAiService {
   searchPhotos(user: AuthUser, dto: PhotoSearchDto) {
     this.checkPhotoSearch(user);
     return searchPhotos(dto.query, dto.city);
+  }
+  async webPhotos(user: AuthUser, dto: WebPhotoSearchDto) {
+    this.checkPhotoSearch(user);
+    if (!dto.query.trim()) throw new BadRequestException('Enter an activity or place to search.');
+    if (!this.openAi || !stripOuterQuotes(this.config.get<string>('OPENAI_API_KEY'))
+      || this.config.get<string>('OPENAI_PHOTO_SEARCH_ENABLED', String(this.enabled())).toLowerCase() !== 'true') {
+      return { photos: [], references: [], matched: '', disabled: true };
+    }
+    await this.consume(user);
+    try {
+      const result = await this.openAi.searchImages(dto.query.trim(), dto.city || '', dto.activity || '');
+      return await webPhotoResults(result, dto.query, dto.city);
+    } catch {
+      throw new ServiceUnavailableException('AI image search is temporarily unavailable.');
+    }
   }
   importPhotos(user: AuthUser, dto: ImportPhotosDto) {
     this.checkPhotoSearch(user);
