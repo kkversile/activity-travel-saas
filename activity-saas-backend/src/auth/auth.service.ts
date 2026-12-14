@@ -27,7 +27,7 @@ export class AuthService {
 
   async registrationOfferTypes(db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
     const setting = await db.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
-    return { items: (await catalogueRegistrationOptions(db, setting?.value)).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
+    return { items: (await catalogueRegistrationOptions(db, setting?.value)).filter(item => item.active && item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
   }
 
   private async checkOfferType(category: string, db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {

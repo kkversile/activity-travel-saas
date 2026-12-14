@@ -165,12 +165,26 @@ html[data-default-midnight] .admin-shell {
 .admin-overview .admin-dashboard-tools select { width: auto; }
 .admin-shell .admin-work-queue .table-wrap { position: relative; }
 .admin-shell .admin-catalogue .table-wrap { position: relative; width: 100%; max-width: 100%; margin: 0; overflow: auto; }
-.catalogue-destination-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.catalogue-destination-tools input { flex: 1 1 220px; max-width: 360px; }
+.catalogue-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.catalogue-tabs button {
+  background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  color: var(--voya-muted); padding: 9px 12px; margin-bottom: -1px; font: inherit; cursor: pointer;
+}
+.catalogue-tabs button[aria-pressed=true] { color: var(--voya-primary); border-bottom-color: currentColor; font-weight: 600; }
+.catalogue-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.catalogue-tools .catalogue-city-search { flex: 1 1 210px; min-width: 0; }
+.catalogue-tools p { margin: 0; }
+.catalogue-include-retired { flex: 0 0 auto; white-space: nowrap; }
+.admin-catalogue .catalogue-include-retired input { flex: none; width: auto; }
 .admin-catalogue .catalogue-usage-link { display: block; margin-top: 5px; color: var(--voya-muted); text-decoration: underline; }
-.admin-catalogue .catalogue-languages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
-.catalogue-languages li { background: var(--voya-raised); border: 1px solid var(--voya-border); border-radius: 16px; padding: 5px 12px; }
-.admin-catalogue .catalogue-languages small,
+.admin-catalogue .catalogue-languages { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.catalogue-language {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 34px;
+  background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 999px;
+  padding: 5px 12px; color: var(--voya-text); font: inherit; cursor: pointer;
+}
+.catalogue-language:hover { background: var(--voya-raised); border-color: var(--voya-primary); }
+.catalogue-language small { color: var(--voya-muted); }
 .admin-catalogue .table-wrap td > small,
 .admin-catalogue details li small { display: block; color: var(--voya-muted); }
 .admin-audit-page { min-width: 0; }

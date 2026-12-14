@@ -33,7 +33,6 @@ export const AdminUsers = lazy(() => import('./pages/AdminUsers'));
 export const AdminAgents = lazy(() => import('./pages/AdminAgents'));
 export const AdminBuyBox = lazy(() => import('./pages/AdminBuyBox'));
 export const AdminSettings = lazy(() => import('./pages/AdminSettings'));
-export const AdminRegistrationOfferTypes = lazy(() => import('./pages/AdminRegistrationOfferTypes'));
 export const AdminAuditLog = lazy(() => import('./pages/AdminAuditLog'));
 export const AdminPromotions = lazy(() => import('./pages/AdminPromotions'));
 export const AdminApprovals = lazy(() => import('./pages/AdminApprovals'));
