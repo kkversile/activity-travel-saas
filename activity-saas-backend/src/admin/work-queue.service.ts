@@ -292,6 +292,7 @@ export class WorkQueueService {
     const term = (model: string | null | undefined, commission: unknown) =>
       model === 'COMMISSIONABLE' ? Number(commission) + '% commission' : model === 'NET_RATE' ? 'Net rate' : 'Not configured';
     const date = (value: Date | null) => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(value) : 'Open-ended';
+    const pricingTime = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
     const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0 });
     const productLabel = (value: typeof matches[number]['sourceProduct']) => [
       value.currentRevision?.productName || value.productCode, value.tenant.name, value.currentRevision?.cityName, value.currentRevision?.category,
@@ -321,7 +322,9 @@ export class WorkQueueService {
           .map(([key, value]) => [key[0].toUpperCase() + key.slice(1).replace(/[A-Z]/g, c => ' ' + c.toLowerCase()), String(value).replaceAll('_', ' ')]));
         return make('PRICING_RULE', row, row.rule.name, { Rule: row.rule.code + ' · ' + name, Version: String(row.versionNumber),
           Scope: row.rule.product?.currentRevision?.productName || row.rule.vendorTenant?.name || row.rule.agentTenant?.name || row.rule.distributionChannel?.name || row.rule.scopeType.replaceAll('_', ' '),
-          'Starts': date(row.effectiveFrom), 'Ends': date(row.effectiveTo), ...configDetails,
+          Starts: pricingTime.format(row.effectiveFrom) + ' IST',
+          Ends: row.effectiveTo ? pricingTime.format(row.effectiveTo) + ' IST' : 'Open-ended',
+          ...configDetails,
           ...(row.proposalReason ? { 'Proposal reason': row.proposalReason } : {}) },
           { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email });
       }),
