@@ -1,88 +1,98 @@
-import { PaymentOrder, Prisma } from '@prisma/client';
+import { Prisma, PaymentOrder } from '@prisma/client';
 import {
-  advance,
-  allowed,
-  choices,
+  captureBooking,
   demoHost,
+  gatewayId,
   MockGateway,
-  settlementDue,
+  postGatewayResult,
   simulationAvailable,
 } from './payment-flow';
+import { FinanceService } from '../finance/finance.service';
 
-const now = new Date('2026-12-14T19:00:00Z'); // Tuesday in India
-const gateway = new MockGateway();
-const initial = {
-  id: 'test',
-  booking: 'UNPAID',
-  mode: 'INSTANT',
+const order = {
+  id: 'payment',
+  provider: gatewayId,
   state: 'OPEN',
-  trigger: 'COMPLETED',
-  slaMinutes: 10,
-  cycle: 'WEEKLY',
-  weekday: 2,
+  amount: new Prisma.Decimal(935),
   version: 0,
-  vendorNet: new Prisma.Decimal(850),
+  agentTenantId: 'agent',
+  vendorTenantId: 'vendor',
+  outletId: 'main',
+  source: 'quote',
 } as PaymentOrder;
-function run(o: PaymentOrder, ...steps: string[]) {
-  return steps.reduce(
-    (row, step) => ({ ...row, ...advance(row, step, now, gateway).update, version: row.version + 1 }),
-    o,
-  );
-}
-it('requires the exact demo deployment, even in production mode', () => {
+const booking = {
+  id: 'booking',
+  amount: order.amount,
+  vendorTenantId: 'vendor',
+  outletId: 'main',
+  currency: 'INR',
+};
+const dto = { method: 'UPI', outcome: 'CAPTURE', expectedContextFingerprint: 'quote', paymentVersion: 0 } as any;
+const tx = {
+  paymentOrder: {
+    findUniqueOrThrow: jest.fn().mockResolvedValue(order),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+  },
+  paymentGatewayConfig: { findUnique: jest.fn().mockResolvedValue({ enabled: true }) },
+  paymentTransaction: { create: jest.fn() },
+} as any;
+const old = process.env;
+beforeEach(() => {
+  process.env = { ...old, VOYA_NEW_PUBLIC_URL: demoHost, VENDOR_PORTAL_URL: demoHost + '/' };
+  jest.clearAllMocks();
+});
+afterEach(() => {
+  process.env = old;
+});
+it('requires the demo deployment and excludes old simulations', () => {
   expect(simulationAvailable({ NODE_ENV: 'production' })).toBe(false);
-  expect(simulationAvailable({ VOYA_NEW_PUBLIC_URL: demoHost, VENDOR_PORTAL_URL: demoHost + '.com' })).toBe(false);
-  expect(simulationAvailable({ VOYA_NEW_PUBLIC_URL: demoHost, VENDOR_PORTAL_URL: demoHost + '/' })).toBe(true);
+  expect(() => new MockGateway().result({ ...order, provider: 'LEGACY_SIMULATION' }, 'CAPTURE')).toThrow();
+  process.env.VENDOR_PORTAL_URL = 'https://live.example';
+  expect(() => new MockGateway().result(order, 'CAPTURE')).toThrow();
 });
-it('handles a failed retry and pending verification, rejecting duplicate capture', () => {
-  const o = run(initial, 'FAIL', 'PEND', 'CAPTURE');
-  expect(o.booking).toBe('CONFIRMED');
-  expect(() => run(o, 'CAPTURE')).toThrow();
-  expect(() => run(o, 'PREPARE')).toThrow();
-  expect(gateway.result(initial, 'CAPTURE')?.eventId).toEqual(gateway.result(initial, 'CAPTURE')?.eventId);
+it('links the capture and unique receipt to the real booking transaction', async () => {
+  await captureBooking(tx, order.id, 'actor', 'agent', dto, booking);
+  expect(tx.paymentOrder.updateMany.mock.calls[0][0].data).toMatchObject({
+    bookingId: booking.id,
+    state: 'CAPTURED',
+    version: 1,
+  });
+  expect(tx.paymentTransaction.create.mock.calls[0][0].data.receipt.create.eventId).toBe('MOCK-CAPTURE-payment-1');
 });
-it.each(['REJECT', 'EXPIRE'])('starts exactly one full refund on %s', (action) => {
-  const o = run({ ...initial, mode: 'VENDOR_CONFIRMATION' }, 'CAPTURE', action);
-  expect(o.state).toBe('REFUND_REQUESTED');
-  expect(() => run(o, 'REFUND')).toThrow();
-  const done = run(o, 'APPROVE_REFUND', 'FAIL_REFUND', 'REFUND');
-  expect(done.state).toBe('REFUNDED');
-  expect(choices(done, now)).toEqual([]);
+it.each(['FAIL', 'PEND'])('keeps %s attempts independent of inventory and booking', async (action) => {
+  await postGatewayResult(tx, order, action, 'actor', 'UPI');
+  expect(tx.paymentOrder.updateMany.mock.calls[0][0].data.bookingId).toBeUndefined();
 });
-it('blocks late vendor approvals and prevents agents from deciding refunds', () => {
-  const o = run({ ...initial, mode: 'VENDOR_CONFIRMATION' }, 'CAPTURE');
-  expect(choices(o, new Date(+now + 600000))).toEqual(['EXPIRE']);
-  expect(
-    allowed(
-      run(o, 'REJECT'),
-      { role: 'TRAVEL_AGENT', organizationRole: 'OWNER', tenantId: 'a', email: '', sub: 'a' },
-      now,
-    ),
-  ).toEqual([]);
+it('rejects mismatched amounts, outlets, agents, stale versions and switched methods', async () => {
+  for (const changed of [
+    { amount: new Prisma.Decimal(900) },
+    { outletId: 'other' },
+    { agentTenantId: 'other' },
+    { version: 1 },
+    { state: 'PENDING', method: 'CARD' },
+  ]) {
+    tx.paymentOrder.findUniqueOrThrow.mockResolvedValueOnce({ ...order, ...changed });
+    await expect(captureBooking(tx, order.id, 'actor', 'agent', dto, booking)).rejects.toThrow();
+  }
+  expect(tx.paymentTransaction.create).not.toHaveBeenCalled();
 });
-it('settles an approved, redeemed and completed booking once, with a transfer retry', () => {
-  const o = run(
-    { ...initial, mode: 'VENDOR_CONFIRMATION' },
-    'CAPTURE',
-    'APPROVE',
-    'REDEEM',
-    'COMPLETE',
-    'PREPARE',
+it('prevents duplicate webhooks and double refunds', async () => {
+  tx.paymentOrder.updateMany.mockResolvedValueOnce({ count: 0 });
+  await expect(captureBooking(tx, order.id, 'actor', 'agent', dto, booking)).rejects.toThrow();
+  expect(tx.paymentTransaction.create).not.toHaveBeenCalled();
+  const captured = { ...order, bookingId: 'booking', state: 'CAPTURED' };
+  expect(new MockGateway().result(captured, 'REFUND').state).toBe('REFUNDED');
+  expect(() => new MockGateway().result({ ...captured, state: 'REFUNDED' }, 'REFUND')).toThrow();
+});
+it('never produces bank handoff files for a mock payout', async () => {
+  const service = new FinanceService({} as any, {} as any, {} as any);
+  await expect((service as any).prepareBankHandoffLocked({}, {}, { mockTransfer: true })).rejects.toThrow(
+    'cannot be exported',
   );
-  expect(() => run(o, 'PAY')).toThrow();
-  const paid = run(o, 'APPROVE_PAYOUT', 'FAIL_PAYOUT', 'PAY', 'RECONCILE');
-  expect(paid.state).toBe('RECONCILED');
-  expect(choices(paid, now)).toEqual([]);
 });
-it('removes an eligible booking from settlement after weather cancellation', () => {
-  const o = run({ ...initial, trigger: 'CONFIRMED' }, 'CAPTURE', 'CANCEL_WEATHER');
-  expect(o.dueAt).toBeNull();
-  expect(choices(o, now)).toEqual(['APPROVE_REFUND']);
-});
-it('computes weekly dates in IST and suppresses zero transfers', () => {
-  expect(settlementDue(now, 2, 'WEEKLY')).toEqual(now);
-  expect(settlementDue(now, 3, 'WEEKLY').toISOString()).toBe('2026-12-15T18:30:00.000Z');
-  expect(run({ ...initial, vendorNet: new Prisma.Decimal(0) }, 'CAPTURE', 'REDEEM', 'COMPLETE').state).toBe(
-    'NO_PAYOUT',
-  );
+it('does not simulate an actual payout', async () => {
+  const service = new FinanceService({} as any, {} as any, {} as any);
+  (service as any).payoutTransition = (_: unknown, id: string, fn: Function) =>
+    fn({}, { id, mockTransfer: false });
+  await expect(service.transferMock({} as any, 'real')).rejects.toThrow();
 });

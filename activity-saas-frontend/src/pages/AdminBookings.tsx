@@ -372,7 +372,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
               if (!continueInDrawer(event)) return;
               event.preventDefault();
               selectBooking(row.id);
-            }}>{row.publicCode || row.bookingCode}</a></td>
+            }}>{row.publicCode || row.bookingCode}</a>{row.mockPayment && <small>Test · {row.paymentStatus||'Paid'}</small>}</td>
             <td>{bookingDisplayChannel(row)}{source?.publicCode && <small>{source.publicCode}</small>}</td>
             <td>{row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy booking'}<small>{row.vendorTenant?.name || '—'}</small></td>
             <td>{bookingRegisterDate(row)}</td>

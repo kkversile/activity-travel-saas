@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Badge, ErrorBox, money } from '../components/Ui';
 import type { Payout } from './AdminSettlements';
 
-export type PayoutReviewAction = 'request-authorization' | 'approve' | 'reject' | 'handoff' | 'record-release';
+export type PayoutReviewAction = 'request-authorization' | 'approve' | 'reject' | 'handoff' | 'record-release' | 'mock-transfer' | 'reconcile';
 
 export function payoutStage(payout: Payout) {
   if (payout.status !== 'READY_TO_RELEASE') return payout.status;
@@ -11,7 +11,7 @@ export function payoutStage(payout: Payout) {
   if (approval && approval.status !== 'REJECTED' && payout.authorizationCurrent === false) return 'Approval needs a fresh review';
   if (approval?.status === 'PENDING') return 'Awaiting second approval';
   if (approval?.status === 'APPROVED' && approval.authorization)
-    return approval.handoffAt ? 'Bank reference needed' : 'Handoff approved';
+    return payout.mockTransfer?'Mock transfer approved':approval.handoffAt ? 'Bank reference needed' : 'Handoff approved';
   return approval?.status === 'REJECTED' ? 'Approval rejected' : 'Ready for approval';
 }
 
@@ -44,6 +44,7 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       <button type="button" className="btn small" disabled={busy} onClick={onClose}>Close</button></div>
     <p className="muted">{payout.publicBatchCode || payout.settlementBatch?.batchCode}</p>
     <Badge value={payoutStage(payout)} />
+    {payout.mockTransfer && <p className="booking-test">Mock transfer · No transfer to a bank is possible.</p>}
     <dl className="platform-settings-facts payout-review-facts">
       <div><dt>Vendor</dt><dd>{vendorName || '—'}</dd></div>
       <div><dt>Bank account</dt><dd>{[bank?.bankName, bank?.accountNumberMasked].filter(Boolean).join(' · ') || 'Unavailable'}</dd></div>
@@ -70,16 +71,19 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
     </>}
     {ready && approval?.status === 'PENDING' && !canReview && <p>A different Finance approver must review this payout.</p>}
     {canReview && <>
-      <p>{approval?.authorization ? 'Approval enables the bank handoff.' : 'Review the bank evidence already submitted for this payout.'}</p>
+      <p>{payout.mockTransfer?'Approval enables a simulated transfer only.':approval?.authorization ? 'Approval enables the bank handoff.' : 'Review the bank evidence already submitted for this payout.'}</p>
       <label className="field"><span>Reason to reject</span><textarea value={reason} onChange={event => setReason(event.target.value)} /></label>
       <div className="row-actions">
         <button className="btn primary" disabled={busy || stale} onClick={() => onAction('approve', {})}>
-          {approval?.authorization ? 'Approve bank handoff' : 'Approve recorded payment'}
+          {payout.mockTransfer?'Approve mock payout':approval?.authorization ? 'Approve bank handoff' : 'Approve recorded payment'}
         </button>
         <button className="btn" disabled={busy || !reason.trim()} onClick={() => onAction('reject', { reason: reason.trim() })}>Reject request</button>
       </div>
     </>}
-    {handoff && <>
+    {handoff && payout.mockTransfer && <button type="button" className="btn primary" disabled={busy||stale} onClick={()=>onAction('mock-transfer',{})}>Simulate bank transfer</button>}
+    {payout.mockTransfer && payout.canManagePayouts && payout.status==='RELEASED' && payout.reference &&
+      <button type="button" className="btn primary" disabled={busy} onClick={()=>onAction('reconcile',{confirmedAmount:String(payout.amount),reconciliationReference:payout.reference!})}>Reconcile mock transfer</button>}
+    {handoff && !payout.mockTransfer && <>
       {!stale && <p>Use the authorized amount and verified beneficiary in your bank portal.</p>}
       <button className="btn" disabled={busy || stale} onClick={() => onAction('handoff', {})}>
         {approval?.handoffAt ? 'Download handoff again' : 'Download approved handoff'}

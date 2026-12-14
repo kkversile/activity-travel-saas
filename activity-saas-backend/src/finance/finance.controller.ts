@@ -49,6 +49,8 @@ export class FinanceController {
   preparePayoutWeekHandoff(@CurrentUser() user: AuthUser, @Body() selection: PayoutWeekSelectionDto) { return this.finance.preparePayoutWeekHandoff(user, selection); }
   @Post('admin/payouts/:id/prepare-bank-handoff') @Header('Cache-Control', 'no-store') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request')
   prepareBankHandoff(@CurrentUser() u: AuthUser, @Param('id') id: string) { return this.finance.prepareBankHandoff(u, id); }
+  @Post('admin/payouts/:id/mock-transfer') @Roles(UserRole.SUPER_ADMIN,UserRole.ADMIN) @Permissions('payout.release.request')
+  transferMock(@CurrentUser() user:AuthUser,@Param('id') id:string){return this.finance.transferMock(user,id)}
   @Post('admin/payouts/:id/record-release') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.request') recordRelease(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() d: ReleasePayoutDto) { return this.finance.recordRelease(u, id, d); }
   @Post('admin/payout-release-requests/:requestId/approve') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.approve') approveRelease(@CurrentUser() u: AuthUser, @Param('requestId') id: string) { return this.finance.approveRelease(u, id); }
   @Post('admin/payout-release-requests/:requestId/reject') @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN) @Permissions('payout.release.approve') rejectRelease(@CurrentUser() u: AuthUser, @Param('requestId') id: string, @Body() d: RejectPayoutReleaseDto) { return this.finance.rejectRelease(u, id, d.reason); }
