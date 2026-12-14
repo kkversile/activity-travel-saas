@@ -30,6 +30,12 @@ export class FilesService {
       if (user.role === 'VENDOR' && this.outletAccess) await this.outletAccess.resolve(user, revision.product.outletId);
       return;
     }
+    if (asset.purpose === FilePurpose.VENDOR_DOCUMENT && asset.entityType === 'VendorBankAccountProof') {
+      const owner = user.role === 'VENDOR' && asset.tenantId === user.tenantId && hasPermission(user, 'vendor.bank.manage');
+      const reviewer = (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN') && hasPermission(user, 'vendor.bank.verify');
+      if (!owner && !reviewer) throw new ForbiddenException('You cannot access this bank proof');
+      return;
+    }
     if (asset.purpose === FilePurpose.VENDOR_DOCUMENT) {
       if (!hasPermission(user, 'document.view') || (asset.tenantId !== user.tenantId && !([UserRole.SUPER_ADMIN, UserRole.ADMIN] as UserRole[]).includes(user.role))) throw new ForbiddenException('You cannot access this file');
       if (asset.entityType !== 'VendorDocument' || !asset.entityId) throw new ForbiddenException('Vendor document relationship is invalid');

@@ -1,3 +1,4 @@
+import { documentVersions, effectiveVersion } from '../vendor/document-health';
 import { Injectable } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import nodemailer from 'nodemailer';
@@ -257,9 +258,9 @@ export class VendorNotificationWorker {
     if (event.eventType.startsWith('VENDOR_DOCUMENT_EXPIRY_REMINDER_') && event.aggregateType === 'VendorDocumentVersion' && event.aggregateId && event.tenantId) {
       const version = await this.prisma.vendorDocumentVersion.findFirst({
         where: { id: event.aggregateId, vendorDocument: { tenantId: event.tenantId } },
-        select: { expiresAt: true, vendorDocument: { select: { type: true } } },
+        select: { expiresAt: true, vendorDocument: { select: { type: true, versions: documentVersions } } },
       });
-      if (!version) return null;
+      if (!version || effectiveVersion(version.vendorDocument)?.id !== event.aggregateId) return null;
       const days = Number(event.eventType.split('_').at(-1));
       return {
         tenantId: event.tenantId,

@@ -40,7 +40,7 @@ describe('VendorNotificationWorker', () => {
     (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
     prisma.booking.findUnique.mockResolvedValue({ vendorTenantId: 'vendor-1', bookingCode: 'BK-42', status: 'CONFIRMED', serviceDate: new Date('2026-11-07T00:00:00Z') });
     prisma.product.findFirst.mockResolvedValue({ productCode: 'TA-GA-0001', currentRevision: { productName: 'Sunrise Trek' } });
-    prisma.vendorDocumentVersion.findFirst.mockResolvedValue({ expiresAt: new Date('2026-12-04T00:00:00Z'), vendorDocument: { type: 'PUBLIC_LIABILITY_INSURANCE' } });
+    prisma.vendorDocumentVersion.findFirst.mockResolvedValue({ expiresAt: new Date('2026-12-04T00:00:00Z'), vendorDocument: { type: 'PUBLIC_LIABILITY_INSURANCE', versions: [{ id: 'version-1', status: 'VERIFIED', expiresAt: new Date('2026-12-04T00:00:00Z') }] } });
     prisma.globalSetting.findFirst.mockResolvedValue({ value: { bookingEmail: true } });
     prisma.globalSetting.findMany.mockResolvedValue([]);
     prisma.user.findMany.mockResolvedValue([{ email: 'owner@example.test', fullName: 'Vendor Owner', organizationRole: 'OWNER' }]);

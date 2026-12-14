@@ -836,6 +836,7 @@ enum PayoutAttemptStatus {
 }
 
 model Tenant {
+  profileRevisions               VendorProfileRevision[]
   vendorWebsite VendorWebsite?
   vendorSupportTickets VendorSupportTicket[]
   vendorSocialConnections VendorSocialConnection[]
@@ -1302,6 +1303,22 @@ model AgentWalletLedger {
   creditApproval AgentWalletCreditApprovalRequest?
 
   @@index([agentTenantId, createdAt])
+}
+
+model VendorProfileRevision {
+  id         String    @id @default(uuid())
+  tenantId   String
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  section    String
+  status     String
+  data       Json
+  createdBy  String
+  createdAt  DateTime  @default(now())
+  reviewedBy String?
+  reviewedAt DateTime?
+  reason     String?
+
+  @@index([tenantId, section, status, createdAt])
 }
 
 model AgentWalletCreditApprovalRequest {

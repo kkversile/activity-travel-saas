@@ -23,6 +23,7 @@ export function partnerHubCountsFromDashboard(summary: {
   pendingBookings?: number;
   draftListings?: number;
   rejectedListings?: number;
+  kycAttention?: number;
   expiredDocuments?: number;
   documentsExpiring?: number;
   reviewsToReply?: number;
@@ -30,7 +31,7 @@ export function partnerHubCountsFromDashboard(summary: {
   return {
     bookings: summary.vendorActionRequiredBookings ?? summary.pendingBookings ?? 0,
     products: summary.rejectedListings ?? 0,
-    kyc: (summary.expiredDocuments ?? 0) + (summary.documentsExpiring ?? 0),
+    kyc: summary.kycAttention ?? ((summary.expiredDocuments ?? 0) + (summary.documentsExpiring ?? 0)),
     reviews: summary.reviewsToReply ?? 0,
   };
 }

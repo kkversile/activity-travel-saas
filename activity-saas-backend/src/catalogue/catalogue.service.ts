@@ -92,6 +92,7 @@ import {
 import { bulkRateHistory, bulkRateSegments } from './bulk-rate-update';
 import { activityPricePatchSegments } from './activity-price-patch';
 import { ProductReadinessService } from "./product-readiness.service";
+import { documentVersions, validCoverage } from "../vendor/document-health";
 import { requiredVendorDocumentsForProduct } from "../vendor/vendor-document-requirements";
 import { CommercialService } from "../commercial/commercial.service";
 import { ChannelDistributionReadinessService } from "../distribution/channel-distribution-readiness.service";
@@ -4033,13 +4034,9 @@ export class CatalogueService {
         const application = await tx.vendorOnboardingApplication.findUnique({ where: { tenantId }, select: { supplementalData: true } });
         const supplemental = application?.supplementalData && typeof application.supplementalData === 'object' && !Array.isArray(application.supplementalData) ? application.supplementalData as Record<string, unknown> : {};
         const requiredTypes = requiredVendorDocumentsForProduct(supplemental.categories, product.currentRevision);
-        const documents = await tx.vendorDocument.findMany({ where: { tenantId, type: { in: requiredTypes as any } }, select: { type: true, currentStatus: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { status: true, expiresAt: true } } } });
-        const byType = new Map(documents.map((document: any) => [document.type, document]));
-        const invalid = requiredTypes.filter((type) => {
-          const document: any = byType.get(type);
-          const latest = document?.versions[0];
-          return document?.currentStatus !== 'VERIFIED' || latest?.status !== 'VERIFIED' || (latest.expiresAt && latest.expiresAt <= new Date());
-        });
+        const documents = await tx.vendorDocument.findMany({ where: { tenantId, type: { in: requiredTypes as any } }, select: { type: true, versions: documentVersions } });
+        const now = new Date();
+        const invalid = requiredTypes.filter(type => !documents.some(document => document.type === type && validCoverage(document, now)));
         if (invalid.length) throw new ConflictException(`Current verified documents are required before reactivating this product: ${invalid.join(', ')}`);
       }
       const next =

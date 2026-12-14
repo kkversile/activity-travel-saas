@@ -1,4 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { contactDefaults } from './approved-profile.service';
+import { renewableDocumentTypes } from './document-health';
+import { hasPermission } from '../common/permissions';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DocumentReviewStatus, FilePurpose, FileVisibility, Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -18,7 +21,10 @@ const profileSelect = {
   defaultSupplierModel: true, defaultSupplierCommissionPercent: true, registrationMobile: true,
   verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true,
   payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true,
-  tenant: { select: { name: true, slug: true, vendorDocuments: { orderBy: { type: 'asc' as const }, include: { versions: { orderBy: { versionNumber: 'desc' as const }, select: { id: true, versionNumber: true, status: true, expiresAt: true, rejectionReason: true, submittedAt: true, reviewedAt: true, fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true, createdAt: true } } } } } } } },
+  tenant: { select: { name: true, slug: true,
+    vendorOnboarding: { select: { status: true, supplementalData: true } },
+    profileRevisions: { where: { section: 'contacts', status: 'APPROVED' }, orderBy: { createdAt: 'desc' }, take: 1, select: { data: true } },
+    vendorDocuments: { orderBy: { type: 'asc' as const }, include: { versions: { orderBy: { versionNumber: 'desc' as const }, select: { id: true, versionNumber: true, status: true, expiresAt: true, rejectionReason: true, submittedAt: true, reviewedAt: true, fileAsset: { select: { id: true, originalName: true, mimeType: true, sizeBytes: true, visibility: true, purpose: true, createdAt: true } } } } } } } },
 } satisfies Prisma.VendorProfileFindUniqueArgs['select'];
 
 export type ValidatedDocumentType = 'application/pdf' | 'image/png' | 'image/jpeg';
@@ -46,53 +52,85 @@ export class VendorService {
     const profile = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: profileSelect });
     if (!profile) throw new NotFoundException('Vendor profile not found');
     const documentCodes = await publicIdentifierMap(this.prisma, PublicEntity.VENDOR_DOCUMENT, profile.tenant.vendorDocuments.map((document) => document.id));
-    return { ...profile, vendorDocuments: profile.tenant.vendorDocuments.map((document) => ({ ...document, publicCode: documentCodes.get(document.id) || null })) };
+    const { vendorOnboarding, profileRevisions, ...tenant } = profile.tenant;
+    const defaults = vendorOnboarding?.status === 'APPROVED'
+      ? contactDefaults(vendorOnboarding.supplementalData, profileRevisions[0]?.data)
+      : undefined;
+    return { ...profile, tenant, contactDefaults: defaults, languages: defaults?.languages.split(',').map(item => item.trim()).filter(Boolean), vendorDocuments: profile.tenant.vendorDocuments.map((document) => ({ ...document, publicCode: documentCodes.get(document.id) || null })) };
   }
   async updateProfile(user: AuthUser, dto: UpdateVendorDto) {
     const tenantId = requireTenant(user);
     const before = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { legalBusinessName: true, operatingCity: true, operatingRegion: true, gstin: true, category: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } });
     if (!before) throw new NotFoundException('Vendor profile not found');
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
+      const [application] = await tx.$queryRaw<Array<{ status: string }>>`SELECT "status" FROM "VendorOnboardingApplication" WHERE "tenantId" = ${tenantId} FOR UPDATE`;
+      if (application?.status === 'APPROVED' && Object.keys(dto).some(key => key !== 'category' && dto[key as keyof UpdateVendorDto] !== before[key as keyof UpdateVendorDto])) {
+        throw new ConflictException('Submit legal or payout changes through Business profile & KYC.');
+      }
       if (dto.category !== undefined) {
         const [current] = await tx.$queryRaw<Array<{ category: string | null }>>`
           SELECT category FROM "VendorProfile" WHERE "tenantId" = ${tenantId} FOR UPDATE
         `;
         await protectTaxonomySelection(tx, dto, current);
       }
-      const after = await tx.vendorProfile.update({ where: { tenantId }, data: dto });
-      await this.audit.write(tx, { actor: user, tenantId, action: 'VENDOR_PROFILE_UPDATED', entityType: 'VendorProfile', entityId: after.id, beforeState: before, afterState: dto });
+      // A legacy settings form may echo old legal fields while approval is in flight.
+      const data = application?.status === 'APPROVED' ? { category: dto.category } : dto;
+      const after = await tx.vendorProfile.update({ where: { tenantId }, data });
+      await this.audit.write(tx, { actor: user, tenantId, action: 'VENDOR_PROFILE_UPDATED', entityType: 'VendorProfile', entityId: after.id, beforeState: before, afterState: data });
     });
     return this.getProfile(user);
   }
-  async uploadDocument(user: AuthUser, key: string, file: { buffer: Buffer; mimetype: string; size: number; originalname: string }, expiresAtInput?: string) {
+  async uploadDocument(user: AuthUser, key: string, file: { buffer: Buffer; mimetype: string; size: number; originalname: string }, expiresAtInput?: string, previousVersion?: string) {
     const tenantId = requireTenant(user);
-    if (!(key in documentKeyMap)) throw new NotFoundException('Unknown document type');
+    const accountProof = key === 'bankAccountProof';
+    if (accountProof && !hasPermission(user, 'vendor.bank.manage')) throw new ForbiddenException('Bank account management permission required.');
+    if (!accountProof && !Object.hasOwn(documentKeyMap, key)) throw new NotFoundException('Unknown document type');
     if (!file?.buffer?.length) throw new BadRequestException('A non-empty document is required');
     if (!new Set(['application/pdf', 'image/jpeg', 'image/png']).has(file.mimetype)) throw new BadRequestException('Only PDF, JPEG and PNG documents are accepted');
     if (file.size > 8 * 1024 * 1024) throw new BadRequestException('Document exceeds the 8 MB limit');
     const detectedMime = detectDocumentType(file.buffer);
     if (!detectedMime || detectedMime !== file.mimetype) throw new BadRequestException('Document content does not match its claimed MIME type');
     const expiresAt = expiresAtInput ? parseDocumentExpiry(expiresAtInput) : null;
-    const profile = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { id: true } });
+    const profile = await this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: {
+      id: true, tenant: { select: { vendorOnboarding: { select: { status: true } } } },
+    } });
     if (!profile) throw new NotFoundException('Vendor profile not found');
+    const approved = profile.tenant?.vendorOnboarding?.status === 'APPROVED';
+    if (previousVersion !== undefined && !approved) throw new ConflictException('Reload onboarding before uploading.');
+    if (approved && renewableDocumentTypes.has(documentKeyMap[key as DocumentKey]) && (!expiresAt || expiresAt < new Date())) {
+      throw new BadRequestException('Provide a current or future expiry date.');
+    }
     const extension = detectedMime === 'application/pdf' ? '.pdf' : detectedMime === 'image/png' ? '.png' : '.jpg';
     const saved = await this.storage.save(file.buffer, FilePurpose.VENDOR_DOCUMENT, extension);
     try {
       const result = await this.prisma.$transaction(async (tx) => {
+        if (accountProof) {
+          const proof = await tx.fileAsset.create({ data: {
+            tenantId, storageKey: saved.storageKey, originalName: file.originalname, mimeType: file.mimetype, sizeBytes: file.size,
+            visibility: FileVisibility.PRIVATE, purpose: FilePurpose.VENDOR_DOCUMENT, entityType: 'VendorBankAccountProof', entityId: profile.id, createdById: user.sub,
+          } });
+          return { fileAssetId: proof.id };
+        }
         const type = documentKeyMap[key as DocumentKey];
         const doc = await tx.vendorDocument.upsert({ where: { tenantId_type: { tenantId, type } }, update: { currentStatus: DocumentReviewStatus.PENDING }, create: { tenantId, type } });
-        if (!(await publicIdentifier(tx, PublicEntity.VENDOR_DOCUMENT, doc.id))) {
-          await ensurePublicIdentifier(tx, PublicEntity.VENDOR_DOCUMENT, doc.id, await allocatePublicCode(tx, PublicEntity.VENDOR_DOCUMENT, 'DOC-', 6));
+        const latest = await tx.vendorDocumentVersion.findFirst({
+          where: { vendorDocumentId: doc.id }, orderBy: { versionNumber: 'desc' }, select: { id: true, versionNumber: true },
+        });
+        if (previousVersion !== undefined && previousVersion !== (latest?.id || '')) {
+          throw new ConflictException('A newer copy has already been uploaded. Refresh to see its status.');
+        }
+        let publicCode = await publicIdentifier(tx, PublicEntity.VENDOR_DOCUMENT, doc.id);
+        if (!publicCode) {
+          publicCode = await allocatePublicCode(tx, PublicEntity.VENDOR_DOCUMENT, 'DOC-', 6);
+          await ensurePublicIdentifier(tx, PublicEntity.VENDOR_DOCUMENT, doc.id, publicCode);
         }
         const asset = await tx.fileAsset.create({ data: { tenantId, storageKey: saved.storageKey, originalName: file.originalname, mimeType: file.mimetype, sizeBytes: file.size, visibility: FileVisibility.PRIVATE, purpose: FilePurpose.VENDOR_DOCUMENT, entityType: 'VendorDocument', entityId: doc.id, createdById: user.sub } });
-        const latest = await tx.vendorDocumentVersion.findFirst({ where: { vendorDocumentId: doc.id }, orderBy: { versionNumber: 'desc' }, select: { versionNumber: true } });
         const version = await tx.vendorDocumentVersion.create({ data: { vendorDocumentId: doc.id, versionNumber: (latest?.versionNumber ?? 0) + 1, fileAssetId: asset.id, status: DocumentReviewStatus.PENDING, expiresAt, createdById: user.sub } });
         await this.audit.write(tx, { actor: user, tenantId, action: 'VENDOR_DOCUMENT_SUBMITTED', entityType: 'VendorDocumentVersion', entityId: version.id, metadata: { documentType: type, versionNumber: version.versionNumber, fileAssetId: asset.id } });
         await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_DOCUMENT_SUBMITTED', aggregateType: 'VendorDocument', aggregateId: doc.id, payload: { documentType: type, versionId: version.id } });
-        return version;
+        return { id: version.id, fileAssetId: version.fileAssetId, publicCode, documentType: type, versionNumber: version.versionNumber, status: version.status, fileName: file.originalname };
       });
-      const docCode = await publicIdentifier(this.prisma, PublicEntity.VENDOR_DOCUMENT, result.vendorDocumentId);
-      return { id: result.id, fileAssetId: result.fileAssetId, publicCode: docCode, documentType: documentKeyMap[key as DocumentKey], versionNumber: result.versionNumber, status: result.status, fileName: file.originalname };
+      return result;
     } catch (error) { await this.storage.remove(saved.storageKey); throw error; }
   }
 }

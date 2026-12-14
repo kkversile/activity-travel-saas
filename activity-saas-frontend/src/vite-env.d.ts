@@ -1,4 +1,5 @@
 interface ImportMetaEnv {
+  readonly VITE_APPROVED_PROFILE?: string;
   readonly BASE_URL: string;
   readonly VITE_API_BASE_URL?: string;
   readonly VITE_DEMO_VENDOR_EMAIL?: string;
