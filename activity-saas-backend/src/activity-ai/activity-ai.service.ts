@@ -20,6 +20,8 @@ import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
 import { ActivityAiResearchService, ActivityResearchPacket } from './activity-ai-research.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { destinationIssue, matchProductDestination } from '../common/product-entry-contract';
+import { activityAiCategories } from '../common/activity-ai-categories';
+import { draftIssue } from '../common/listing-draft';
 import { ACTIVITY_AI_REVIEW_FIELDS } from '../common/activity-ai-review-fields';
 import { GENERATE_SYSTEM_PROMPT, MAX_SHORT_DESCRIPTION_LENGTH, REFRESH_SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION } from './activity-ai.prompts';
 type ResearchedListingField = Exclude<ActivityAiRewriteDto['field'], 'title'>;
@@ -77,7 +79,7 @@ The response MUST contain these top-level arrays exactly: Basic_Info, Experience
 Your job is to create a useful, reviewable content draft from the supplier input. Do not leave the descriptive suggestion fields blank when a cautious suggestion can be derived from the supplied activity name, location, category, or vendor notes. Always return non-empty values for:
 - Basic_Info.short_description
 - Experience.full_description
-- Experience.highlights (at least 2 items)
+- Experience.highlights (3 to 6 items of up to 100 characters each)
 - Experience.important_information (at least 1 item)
 - Experience.things_to_carry (at least 1 general item)
 - Experience.safety_measures (at least 1 general precaution)
@@ -217,15 +219,40 @@ function fitShortDescription(value: string) {
   return `${wordEnd > 0 ? prefix.slice(0, wordEnd) : prefix}…`;
 }
 
+function draftHighlights(items: string[], input: { activityName: string; category: string; city: string; state: string }) {
+  const highlights: string[] = [];
+  const seen = new Set<string>();
+  function add(line: string) {
+    const text = line.trim();
+    const key = text.toLowerCase().replace(/[.!?]+$/, '');
+    if (!key || seen.has(key) || text.length > 100 || /https?:\/\/|\|/i.test(text)) return;
+    seen.add(key);
+    highlights.push(text);
+  }
+  for (const item of items) {
+    for (const line of item.split(/\r?\n/)) {
+      add(line);
+      if (highlights.length === 6) return highlights;
+    }
+  }
+  // Supplement short responses before review, using only supplied facts.
+  const location = [input.city, input.state].filter(Boolean).join(', ');
+  const category = input.category === 'Other' ? '' : input.category;
+  for (const fact of [location && 'Located in ' + location, category, input.activityName]) {
+    if (highlights.length >= 3) break;
+    add(fact);
+  }
+  return highlights;
+}
+
 function ensureContentSuggestions(draft: any, input: { activityName: string; city: string; state: string; category: string; vendorNotes: string }) {
   const basic = draft.Basic_Info[0] as Record<string, any>;
   const experience = draft.Experience[0] as Record<string, any>;
   const location = [input.city, input.state].filter(Boolean).join(', ');
-  const category = input.category.trim() || 'activity';
   const summaryLocation = input.city && !input.activityName.toLowerCase().includes(input.city.toLowerCase()) ? ` in ${input.city}` : '';
   basic.short_description = fitShortDescription(basic.short_description || `${input.activityName}${summaryLocation}.`);
   experience.full_description = experience.full_description || `Experience ${input.activityName} in ${location || 'the supplier location'}. The supplier will confirm the final itinerary, meeting point, timings, inclusions, and operating details before publication.`;
-  experience.highlights = Array.isArray(experience.highlights) && experience.highlights.length ? experience.highlights : [category, location ? `Located in ${location}` : 'Supplier-confirmed activity details'];
+  experience.highlights = draftHighlights(experience.highlights, input);
   experience.important_information = Array.isArray(experience.important_information) && experience.important_information.length ? experience.important_information : ['The supplier must confirm the meeting point, timings, inclusions, and participant requirements before publication.'];
   const optionDescription = 'Supplier must confirm that this option is sold, including its exact inclusions, duration, meeting details, and operating rules.';
   if (!draft.Options.length) draft.Options.push({ product_key: basic.product_key, option_code: 'STANDARD', option_name: 'Standard experience', description: optionDescription });
@@ -664,7 +691,12 @@ export class ActivityAiService {
     if (refresh) {
       const draft = { ...sanitized, Basic_Info: [{} as typeof sanitized.Basic_Info[number]], Experience: [{} as typeof sanitized.Experience[number]], Options: [], Media: [] };
       for (const field of selectedFields) {
-        const value = (sanitized[field.section][0] as Record<string, unknown>)[field.source];
+        let value = (sanitized[field.section][0] as Record<string, unknown>)[field.source];
+        if (field.key === 'highlights' && Array.isArray(value) && value.length) {
+          const lines = draftHighlights(value, input);
+          if (draftIssue('highlights', lines.join('\n'))) continue;
+          value = lines;
+        }
         if ((typeof value === 'string' && value.trim()) || (Array.isArray(value) && value.length)) {
           if (field.key === 'short_description' && typeof value === 'string' && value.length > MAX_SHORT_DESCRIPTION_LENGTH) continue;
           (draft[field.section][0] as Record<string, unknown>)[field.source] = value;
@@ -682,7 +714,9 @@ export class ActivityAiService {
     const taxonomy = suggestProductType(input, basic);
     basic.type = taxonomy.type;
     basic.sub_type = taxonomy.subType;
-    basic.sub_category = basic.sub_category || input.category || taxonomy.subType;
+    const selection = activityAiCategories[input.category];
+    basic.category = selection?.category;
+    basic.sub_category = selection?.sub_category;
     await this.applySupplierLocation(basic, input);
     await this.enrichGoogleMapsMedia(draft, input, research);
     const { draft: _validatedDraft, ...validation } = validateDraft(draft);
@@ -695,6 +729,10 @@ export class ActivityAiService {
     const draft = this.review(user, dto).draft as Record<string, any>;
     const basic = draft.Basic_Info?.[0] || {}; const experience = draft.Experience?.[0] || {};
     if (!basic.product_name || !experience.full_description) throw new BadRequestException('Accept an activity description before saving the AI draft.');
+    if (experience.highlights?.length) {
+      const issue = draftIssue('highlights', experience.highlights.join('\n'));
+      if (issue) throw new BadRequestException('Highlights: ' + issue);
+    }
     const taxonomy = normalizeTaxonomy(basic.type || 'ACTIVITY', basic.sub_type, basic.sub_category);
     basic.type = taxonomy.type;
     basic.sub_type = taxonomy.subType;
@@ -705,11 +743,11 @@ export class ActivityAiService {
       if (existing.status !== 'DRAFT') throw new ConflictException('This AI draft has already moved beyond draft status.');
       product = await this.catalogue.get(user, existing.id);
     } else {
-      product = await this.catalogue.createDraft(user, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type || 'Guided activity', subCategory: basic.sub_category || undefined, shortDescription: basic.short_description || undefined, cityName: basic.city || '', stateName: basic.state || '', countryName: basic.country || '', meetingModel: basic.meeting_model || 'FIXED_MEETING_POINT', meetingPoint: basic.meeting_point || undefined, importMode: true, sourceImportKey }, undefined, outletId);
+      product = await this.catalogue.createDraft(user, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type || 'Guided activity', category: basic.category || undefined, subCategory: basic.sub_category || undefined, shortDescription: basic.short_description || undefined, cityName: basic.city || '', stateName: basic.state || '', countryName: basic.country || '', meetingModel: basic.meeting_model || 'FIXED_MEETING_POINT', meetingPoint: basic.meeting_point || undefined, importMode: true, sourceImportKey }, undefined, outletId);
     }
     const revision = product.revisions?.find((item: any) => item.status === 'DRAFT') || product.currentRevision;
     if (!revision) throw new ConflictException('The AI draft has no editable revision.');
-    await this.catalogue.updateRevision(user, revision.id, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type || 'Guided activity', subCategory: basic.sub_category || undefined, shortDescription: basic.short_description || undefined, description: experience.full_description, highlights: experience.highlights || [], importantInfo: experience.important_information || [], thingsToCarry: experience.things_to_carry || [], safetyMeasures: experience.safety_measures || [], terms: experience.terms || [], howToRedeem: experience.how_to_redeem || [], additionalInfo: experience.additional_information || [], labels: basic.labels || [], cityName: basic.city || '', stateName: basic.state || '', countryName: basic.country || '', meetingModel: basic.meeting_model || 'FIXED_MEETING_POINT', meetingPoint: basic.meeting_point || undefined, address: basic.address || undefined, lat: Number.isFinite(Number(basic.latitude)) ? Number(basic.latitude) : undefined, lon: Number.isFinite(Number(basic.longitude)) ? Number(basic.longitude) : undefined, sourcePayload: { ai: { generationId: dto.generationId, humanReviewed: true, savedAt: new Date().toISOString(), acceptedFields: dto.acceptedFields || [], rejectedFields: dto.rejectedFields || [], modifiedFields: dto.modifiedFields || [], acceptedChanges: dto.acceptedChanges || [], provenance: dto.provenance || { promptVersion: SYSTEM_PROMPT_VERSION, humanReviewRequired: true } } } } as any);
+    await this.catalogue.updateRevision(user, revision.id, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type || 'Guided activity', category: basic.category || undefined, subCategory: basic.sub_category || undefined, shortDescription: basic.short_description || undefined, description: experience.full_description, highlights: experience.highlights || [], importantInfo: experience.important_information || [], thingsToCarry: experience.things_to_carry || [], safetyMeasures: experience.safety_measures || [], terms: experience.terms || [], howToRedeem: experience.how_to_redeem || [], additionalInfo: experience.additional_information || [], labels: basic.labels || [], cityName: basic.city || '', stateName: basic.state || '', countryName: basic.country || '', meetingModel: basic.meeting_model || 'FIXED_MEETING_POINT', meetingPoint: basic.meeting_point || undefined, address: basic.address || undefined, lat: Number.isFinite(Number(basic.latitude)) ? Number(basic.latitude) : undefined, lon: Number.isFinite(Number(basic.longitude)) ? Number(basic.longitude) : undefined, sourcePayload: { ai: { generationId: dto.generationId, humanReviewed: true, savedAt: new Date().toISOString(), acceptedFields: dto.acceptedFields || [], rejectedFields: dto.rejectedFields || [], modifiedFields: dto.modifiedFields || [], acceptedChanges: dto.acceptedChanges || [], provenance: dto.provenance || { promptVersion: SYSTEM_PROMPT_VERSION, humanReviewRequired: true } } } } as any);
     // Media suggestions are part of the reviewed draft. Persist the accepted
     // direct image URLs on the same revision so the main wizard can display
     // them after the AI modal closes. Keep this idempotent because a user can
@@ -751,7 +789,7 @@ export class ActivityAiService {
       const revision = product.revisions?.find((item: any) => item.status === 'DRAFT') || product.currentRevision;
       const payload: any = prepared.payload;
       const basic: any = payload.Basic_Info[0]; const experience: any = payload.Experience[0];
-      await this.catalogue.updateRevision(user, revision.id, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type, subCategory: basic.sub_category, shortDescription: basic.short_description, description: experience.full_description, highlights: experience.highlights || [], importantInfo: experience.important_information || [], thingsToCarry: experience.things_to_carry || [], safetyMeasures: experience.safety_measures || [], terms: experience.terms || [], howToRedeem: experience.how_to_redeem || [], additionalInfo: experience.additional_information || [], labels: basic.labels || [], cityName: basic.city, stateName: basic.state, countryName: basic.country, sourcePayload: { ai: { generationId: dto.generationId, humanReviewed: true, completedAt: new Date().toISOString(), acceptedFields: dto.acceptedFields || [], rejectedFields: dto.rejectedFields || [], modifiedFields: dto.modifiedFields || [] } } } as any);
+      await this.catalogue.updateRevision(user, revision.id, { productName: basic.product_name, type: basic.type || 'ACTIVITY', subType: basic.sub_type, category: basic.category || undefined, subCategory: basic.sub_category, shortDescription: basic.short_description, description: experience.full_description, highlights: experience.highlights || [], importantInfo: experience.important_information || [], thingsToCarry: experience.things_to_carry || [], safetyMeasures: experience.safety_measures || [], terms: experience.terms || [], howToRedeem: experience.how_to_redeem || [], additionalInfo: experience.additional_information || [], labels: basic.labels || [], cityName: basic.city, stateName: basic.state, countryName: basic.country, sourcePayload: { ai: { generationId: dto.generationId, humanReviewed: true, completedAt: new Date().toISOString(), acceptedFields: dto.acceptedFields || [], rejectedFields: dto.rejectedFields || [], modifiedFields: dto.modifiedFields || [] } } } as any);
       const variants = product.variants || [];
       for (const option of payload.Options || []) if (!variants.some((variant: any) => variant.variantCode === option.option_code)) await this.catalogue.createVariant(user, existing.id, { variantCode: option.option_code, name: option.option_name, description: option.description || undefined, durationMinutes: Number.isInteger(option.duration_minutes) ? option.duration_minutes : undefined, privateShared: option.sharing || undefined, vehicleType: option.vehicle_guide_type || undefined, pickupIncluded: Boolean(option.pickup_included), pickupType: option.pickup_type || undefined, pickupInput: option.pickup_instructions || undefined, pickupTimings: option.pickup_timings || undefined, dropoffIncluded: Boolean(option.dropoff_included), mealIncluded: Boolean(option.meal_included), inclusions: option.inclusions || [], exclusions: option.exclusions || [], suitableFor: option.suitable_for || [] } as any);
       const refreshed: any = await this.catalogue.get(user, existing.id);
