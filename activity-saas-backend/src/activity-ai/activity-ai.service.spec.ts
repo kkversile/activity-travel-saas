@@ -469,13 +469,50 @@ describe('ActivityAiService', () => {
     expect(provider.generate).toHaveBeenCalledTimes(5);
   });
 
-  it('rejects a changed price on the second description attempt after a short first edit', async () => {
+  const conciseDescription = 'Admission includes access to the park. Meals and transport are not included. The ticket is valid for one day.';
+
+  it('retries a concise description from the unmodified original and reviews the full text', async () => {
+    const { provider, service } = generateHarness();
+    const revised = conciseDescription.replace('Admission includes', 'Your admission gives you');
+    provider.generate.mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
+      .mockResolvedValueOnce({ content: { text: 'One day in the park. Meals and transport are excluded.' } })
+      .mockResolvedValueOnce({ content: { text: revised } })
+      .mockResolvedValueOnce({ content: { faithful: true } });
+    await expect(service.rewrite(actor, { field: 'description', text: conciseDescription }))
+      .resolves.toEqual({ text: revised, sourceBasis: 'draft', draftAttempts: 2 });
+    const retry = provider.generate.mock.calls[3][0];
+    expect(retry.system).toContain('Do not shorten the description');
+    expect(retry.allowWebSearch).toBe(false);
+    expect(JSON.parse(retry.user).text).toBe(conciseDescription);
+    expect(JSON.parse(provider.generate.mock.calls[4][0].user)).toEqual({ original: conciseDescription, proposed: revised });
+  });
+
+  it('retains a valid description if the retry changes day validity or exclusions', async () => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
+      .mockResolvedValueOnce({ content: { text: conciseDescription } })
+      .mockResolvedValueOnce({ content: { text: conciseDescription.replace('not included', 'included').replace('one day', 'two days') } })
+      .mockResolvedValueOnce({ content: { faithful: false } });
+    await expect(service.rewrite(actor, { field: 'description', text: conciseDescription }))
+      .resolves.toEqual({ text: conciseDescription, sourceBasis: 'draft', draftAttempts: 2 });
+    expect(provider.generate).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['A'.repeat(99), conciseDescription + ' https://example.org'])('never returns an invalid description as a fallback', async text => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new GatewayTimeoutException()).mockResolvedValue({ content: { text } });
+    await expect(service.rewrite(actor, { field: 'description', text })).rejects.toThrow('full description after two attempts');
+  });
+
+  it('keeps the original price on the second description attempt after a short first edit', async () => {
     const { provider, service } = generateHarness();
     const text = 'Enjoy a day at the park for ₹500 with access to the rides and activities. Meals and transport are not included.';
     provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
       .mockResolvedValueOnce({ content: { text: 'Enjoy a day at the park for ₹500.' } })
       .mockResolvedValueOnce({ content: { text: text.replace('500', '300') } });
-    await expect(service.rewrite(actor, { field: 'description', text })).rejects.toThrow('full description after two attempts');
+    await expect(service.rewrite(actor, { field: 'description', text }))
+      .resolves.toEqual({ text, sourceBasis: 'draft', draftAttempts: 2 });
     expect(provider.generate).toHaveBeenCalledTimes(3);
   });
 

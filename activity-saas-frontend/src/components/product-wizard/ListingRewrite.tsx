@@ -34,6 +34,8 @@ export default function ListingRewrite({ field, label, value, context, onApply }
       });
       if (field === 'title' && sameTitleWording(value, response.text)) {
         setError('Add a detail about the experience to get a more specific title suggestion.');
+      } else if (field === 'description' && response.sourceBasis === 'draft' && response.text === value.trim()) {
+        setError('No suitable rewrite after two attempts. Your full description is unchanged.');
       } else if (response.text === value.trim() && !response.sources?.length) {
         setError(researchedList && response.sourceBasis === 'draft'
           ? 'No change suggested after two attempts. Web verification was unavailable. Your list is unchanged.'

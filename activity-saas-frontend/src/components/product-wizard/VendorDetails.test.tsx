@@ -137,6 +137,16 @@ describe('Details & photos', () => {
     expect(input).toHaveValue(text);
   });
 
+  it('keeps the original full description when both draft edits fail validation', async () => {
+    const text = 'Admission includes access to the park. Meals and transport are not included. The ticket is valid for one day.';
+    const request = await openDetails({ description: text });
+    request.mockResolvedValueOnce({ text, sourceBasis: 'draft', draftAttempts: 2 });
+    fireEvent.click(screen.getByRole('button', { name: 'Improve Full description with AI' }));
+    expect(await screen.findByText(/Your full description is unchanged/)).toBeVisible();
+    expect(screen.getByLabelText(/^Full description/)).toHaveValue(text);
+    expect(screen.queryByText('Use suggestion')).toBeNull();
+  });
+
   it('keeps an unchanged ticket list without offering a duplicate suggestion', async () => {
     const request = await openDetails();
     const input = screen.getByLabelText(/^What's not included/);
