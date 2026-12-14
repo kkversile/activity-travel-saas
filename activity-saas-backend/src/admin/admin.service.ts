@@ -51,6 +51,8 @@ import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit
 import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
 import { activeSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
 import { vendorSetupUrl } from '../common/vendor-portal-url';
+import { CommercialService } from '../commercial/commercial.service';
+import { readAdminProductQuotes } from './admin-product-quotes';
 import { applyDueVendorCommercialChange, dueVendorCommercialWhere, scheduledVendorCommercialWhere, vendorCommercialEffectiveAt } from '../commercial/vendor-commercial-schedule';
 
 const profileSelect = { id: true, tenantId: true, legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true, gstin: true, category: true, verificationStatus: true, readinessScore: true, payoutAccountMasked: true, payoutAccountHolder: true, payoutBankName: true, payoutBranch: true, payoutIfsc: true, payoutSwift: true, payoutAccountType: true, payoutCurrency: true } satisfies Prisma.VendorProfileSelect;
@@ -67,7 +69,7 @@ function couponAmount(value: string, label: string) {
 @Injectable()
 export class AdminService {
   private readonly logger = new Logger(AdminService.name);
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService, @Optional() private readonly productDestinations?: ProductDestinationsService) {}
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService, @Optional() private readonly productDestinations?: ProductDestinationsService, @Optional() private readonly commercial?: CommercialService) {}
   vendorStaffNotes(tenantId: string, before?: string) { return listVendorStaffNotes(this.prisma, tenantId, before); }
   addVendorStaffNote(actor: AuthUser, tenantId: string, input: { note: string; requestId: string }) {
     return addVendorStaffNote(this.prisma, this.audit, actor, tenantId, input);
@@ -1429,7 +1431,7 @@ export class AdminService {
     return { cities: values('city'), categories: values('category') };
   }
 
-  async products(query: { search?: string; vendorId?: string; status?: string; tab?: AdminProductTab; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false) {
+  async products(query: { search?: string; vendorId?: string; status?: string; tab?: AdminProductTab; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false, includeMargin = false) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
@@ -1503,23 +1505,32 @@ export class AdminService {
           tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true, operatingCity: true } } } },
           currentRevision: { select: revisionSelect },
           revisions: { ...listingCandidates, select: revisionSelect },
-          variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, select: { id: true, ratePlans: { where: { status: 'ACTIVE' }, select: { id: true, basePrice: true, currency: true, commercialVersions: { where: { status: 'ACTIVE' }, orderBy: { versionNumber: 'desc' }, take: 1, select: { supplierBaseAmount: true, supplierCommissionPercent: true, travellerPrices: { select: { amount: true } } } } } } } },
+          variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, select: {
+            status: true, revisionId: true, ratePlans: { where: { status: 'ACTIVE' }, select: { id: true } },
+          } },
         } }),
       ]);
       return { total, rows, statusCounts: counts };
     }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
-    const productFeeds = includeFeedStatus ? await readProductFeedStatuses(this.prisma, rows) : [];
-    const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((product: any) => product.id));
-    const items = await Promise.all(rows.map(async (product) => {
+    const listings = rows.map(product => ({ product, revision: listingRevisions(product).display }));
+    const productPlans = listings.map(({ product, revision }) => ({
+      id: product.id,
+      previewOnly: product.status !== 'LIVE' || revision?.status !== 'PUBLISHED',
+      planIds: product.variants
+        .filter(variant => variant.status === 'ACTIVE' && (variant.revisionId === null || variant.revisionId === revision?.id))
+        .flatMap(variant => variant.ratePlans.map(plan => plan.id)),
+    }));
+    const [productFeeds, publicCodes, quotesByProduct] = await Promise.all([
+      includeFeedStatus ? readProductFeedStatuses(this.prisma, rows) : [],
+      publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map(product => product.id)),
+      this.commercial ? readAdminProductQuotes(this.prisma, this.commercial, productPlans, includeMargin) : null,
+    ]);
+    const items = await Promise.all(listings.map(async ({ product, revision }) => {
       const latest = product.revisions[0];
       const workingRevision = latest && (!product.currentRevision || latest.versionNumber >= product.currentRevision.versionNumber) ? latest : product.currentRevision;
-      const { display: revision } = listingRevisions(product);
-      const plans = product.variants.flatMap((variant: any) => variant.ratePlans);
-      const prices = plans.map((plan: any) => Number(plan.commercialVersions?.[0]?.travellerPrices?.[0]?.amount ?? plan.basePrice)).filter((value: number) => Number.isFinite(value) && value > 0);
-      const sellPrice = prices.length ? Math.min(...prices) : null;
-      const supplierCosts = plans.map((plan: any) => Number(plan.commercialVersions?.[0]?.supplierBaseAmount ?? 0)).filter((value: number) => Number.isFinite(value) && value > 0);
-      const supplierCost = supplierCosts.length ? Math.min(...supplierCosts) : null;
-      const netMargin = sellPrice && supplierCost != null ? Math.max(0, ((sellPrice - supplierCost) / sellPrice) * 100) : null;
+      const plans = product.variants.flatMap(variant => variant.ratePlans);
+      const priceQuotes = quotesByProduct?.get(product.id) ?? [];
+      const singleQuote = priceQuotes.length === 1 ? priceQuotes[0] : null;
       const sourceAdmin = (revision?.sourcePayload as any)?.admin || {};
       const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
       const contentScore = productContentScore(revision).score;
@@ -1535,7 +1546,8 @@ export class AdminService {
         name: revision?.productName || product.productCode, bookings30d: product._count.bookings,
         category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null,
         destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '),
-        channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore,
+        channels, priceQuotes, sellPrice: singleQuote?.amount ?? null, sellCurrency: singleQuote?.currency ?? product.currency,
+        netMargin: singleQuote?.marginPercent ?? null, contentScore,
         vendorCity: product.tenant.vendorProfile?.operatingCity ?? null,
         vendor: {
           id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name,

@@ -544,7 +544,7 @@ export class AdminController {
   @Get("products") @Permissions("product.view") products(
     @Query() query: AdminProductListQueryDto, @CurrentUser() user: AuthUser,
   ) {
-    return this.service.products(query, hasPermission(user, 'distribution.view'));
+    return this.service.products(query, hasPermission(user, 'distribution.view'), hasPermission(user, 'commercial.quote.internal'));
   }
   @Get("lookup") @Permissions("admin.dashboard.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
     return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN, user);

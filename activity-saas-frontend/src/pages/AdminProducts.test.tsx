@@ -161,3 +161,27 @@ it('hides marked rows by default and lets staff inspect and clear a flag', async
   await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select QA hiking for channel push' })).toBeEnabled());
   expect(request).toHaveBeenCalledWith('/admin/products/qa/test-data', { method: 'PATCH', body: '{"isTestData":false}' });
 });
+
+it('keeps each currency paired with its margin, including losses and rates without margin access', async () => {
+  const baseQuote = { ratePlanName: 'Standard', channel: { code: 'VOYA_WEB', name: 'Website & App' },
+    serviceDate: '2026-12-21', openDated: false, travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
+  const product = { id: 'kayak', productCode: 'PR-219', name: 'Kayak tour', productStatus: 'LIVE', vendor: { id: 'v', name: 'Vendor' } };
+  vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
+    ? { items: [
+      { ...product, priceQuotes: [{ ...baseQuote, currency: 'INR', amount: 1095.5, marginPercent: -1.8, preview: false },
+        { ...baseQuote, currency: 'USD', amount: 50, marginPercent: 0, preview: true }] },
+      { ...product, id: 'boat', name: 'Boat tour', priceQuotes: [{ ...baseQuote, currency: 'INR', amount: 599, marginPercent: null, preview: true }] },
+    ], pagination: { page: 1, total: 2, totalPages: 1 } } as never
+    : { cities: [], categories: [] } as never);
+
+  render(<AdminProducts />);
+  const kayak = within(await screen.findByRole('row', { name: /Kayak tour/ }));
+  expect(kayak.getByText('₹1,095.50')).toBeVisible();
+  expect(kayak.getByText('-1.8%').parentElement).toHaveTextContent('INR');
+  expect(kayak.getByText('0.0%').parentElement).toHaveTextContent('USD');
+  expect(kayak.getByText('Rate preview')).toBeVisible();
+  expect(kayak.getByText('₹1,095.50').parentElement).toHaveAttribute('title', 'Standard · Website & App · 2026-12-21 · 2 × adult');
+  const boat = within(screen.getByRole('row', { name: /Boat tour/ }));
+  expect(boat.getByText('₹599')).toBeVisible();
+  expect(boat.getAllByRole('cell')[4]).toHaveTextContent('—');
+});
