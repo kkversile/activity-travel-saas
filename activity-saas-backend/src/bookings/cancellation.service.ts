@@ -1,3 +1,4 @@
+import { enabledPolicy, policyEvidence, policyRefundInclude, policySettings, PolicyRow, PolicyReason } from './policy-refund';
 import { scriptedRefund, qaPartial, qaWeather, historicalInclude, inspectHistory, ReconcileWeatherDto, requireDemoAdmin } from './historical-weather';
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
@@ -89,7 +90,11 @@ export class CancellationService {
         if (this.fulfilment) await this.fulfilment.voidForCancellationInTransaction(tx, bookingId, user, dto.reason.trim());
         await this.addBookingEvent(tx, updated, booking.status === BookingStatus.CONFIRMED ? 'AGENT_CANCELLED' : 'AGENT_WITHDREW_PENDING', booking.status, BookingStatus.CANCELLED, user, dto.reason.trim());
         await this.addFinancialEvent(tx, { eventKey: `booking:${bookingId}:cancelled`, bookingId, cancellationId: cancellation.id, type: FinancialEventType.BOOKING_CANCELLED, status: FinancialEventStatus.POSTED, currency: calculation.currency, amount: calculation.cancellationCharge, components: { initiator: 'AGENT', originalBookingAmount: calculation.bookingAmount.toString(), cancellationCharge: calculation.cancellationCharge.toString(), refundEntitlement: calculation.refundEntitlement.toString(), policyFingerprint: calculation.policyFingerprint, matchedRule: calculation.matchedPolicyRule, financialState, economicsSnapshotId: (booking.economicsSnapshot as any)?.id ?? null }, reason: dto.reason.trim(), actorUserId: user.sub, occurredAt: now });
-        if (financialState === CancellationFinancialState.REFUND_PENDING) await this.createRefund(tx, cancellation, calculation.refundEntitlement, calculation.currency, user.sub, now);
+        if (financialState === CancellationFinancialState.REFUND_PENDING) {
+          const refund=await this.createRefund(tx,cancellation,calculation.refundEntitlement,calculation.currency,user.sub,now);
+          if (booking.mockPayment && dto.reasonCategory==='CUSTOMER_REQUEST')
+            await this.queuePolicyRefund(tx,refund.id,now);
+        }
         await this.audit.write(tx, { actor: user, tenantId: agentTenantId, action: 'BOOKING_CANCELLED_AGENT', entityType: 'BookingCancellation', entityId: cancellation.id, reason: dto.reason });
         await this.outbox.enqueue(tx, { tenantId: agentTenantId, eventType: 'BOOKING_CANCELLED_AGENT', aggregateType: 'Booking', aggregateId: bookingId, payload: { bookingCode: booking.bookingCode, financialState } });
         return { booking: await tx.booking.findUniqueOrThrow({ where: { id: bookingId }, include: { ...bookingInclude, cancellation: { include: { refund: true, financialEvents: true } } } }), cancellation: await tx.bookingCancellation.findUniqueOrThrow({ where: { id: cancellation.id }, include: { refund: true, financialEvents: true } }) };
@@ -200,6 +205,9 @@ export class CancellationService {
       await this.addBookingEvent(tx, updated, weatherOffer ? 'BOOKING_WEATHER_REFUND_CHOSEN' : guest ? 'GUEST_CANCELLED' : initiator === CancellationInitiator.VENDOR ? 'VENDOR_CANCELLED' : 'ADMIN_CANCELLED', booking.status, BookingStatus.CANCELLED, user, dto.reason.trim());
       await this.addFinancialEvent(tx, { eventKey: `booking:${bookingId}:cancelled`, bookingId, cancellationId: cancellation.id, type: FinancialEventType.BOOKING_CANCELLED, status: financialState === CancellationFinancialState.CANCELLED_PENDING_FINANCIAL ? FinancialEventStatus.PENDING : FinancialEventStatus.POSTED, currency: booking.currency, amount: financialState === CancellationFinancialState.CANCELLED_PENDING_FINANCIAL ? null : charge, components: { initiator: cancellationInitiator, originalBookingAmount: booking.amount.toString(), currency: booking.currency, reasonCategory: dto.reasonCategory, financialState, ...(refundPct == null && !guestCalculation ? {} : { refundEntitlement: refund.toString(), cancellationCharge: charge.toString(), refundPct, noShow: Boolean(dto.noShow) }), economicsSnapshotId: (booking.economicsSnapshot as any)?.id ?? null }, reason: dto.reason.trim(), actorUserId: user?.sub, occurredAt: now });
       const refundRecord = refund.gt(0) ? await this.createRefund(tx, cancellation, refund, booking.currency, user?.sub, now) : null;
+      if (refundRecord && !weatherOffer && !dto.noShow && initiator===CancellationInitiator.VENDOR &&
+          dto.reasonCategory==='WEATHER' && weather==='FULL_REFUND' && booking.mockPayment && !directWebsite)
+        await this.queuePolicyRefund(tx,refundRecord.id,now);
       if (refundRecord && refundAgent && weatherOffer?.sourceCategory === 'WEATHER' &&
           policy?.weather === 'RESCHEDULE_OR_REFUND' && booking.mockPayment && simulationAvailable()) {
         const config = await tx.paymentGatewayConfig.findUnique({ where: { id: gatewayId } });
@@ -228,17 +236,47 @@ export class CancellationService {
   }
 
   // Reverse the vendor entitlement, never the higher agent-facing price.
+  private verifyPolicy(row:PolicyRow) {
+    const c=row.cancellation;
+    if (c.initiator==='AGENT') {
+      const terms=this.calculate(row.booking,c.cancelledAt);
+      return terms.eligible ? policyEvidence(row,terms.refundEntitlement) : null;
+    }
+    const policy=this.thresholdPolicy(row.booking.operationalSnapshot);
+    return policy?.weather==='FULL_REFUND' ? policyEvidence(row,row.booking.amount) : null;
+  }
+
+  private async queuePolicyRefund(tx:Prisma.TransactionClient,id:string,now:Date) {
+    if (!simulationAvailable()) return;
+    const config=await tx.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
+    if (!config?.enabled) return;
+    const row=await tx.refund.findUniqueOrThrow({where:{id},include:policyRefundInclude});
+    if (row.autoReason || row.nextAttemptAt || row.autoAttempts || row.cancellation.vendorSettlementResolution) return;
+    const proof=this.verifyPolicy(row);
+    if (!proof || !enabledPolicy(config,proof.reason)) return;
+    await this.recordRefundAdjustment(tx,row.booking,row.cancellationId,null,now,proof.finalVendor,proof.reason);
+    await this.queueAutomatic(tx,row.booking,id,proof.reason,config,now,{
+      capture:proof.capture,refundAmount:row.amount.toString(),charge:row.cancellation.cancellationCharge!.toString(),
+      finalVendor:proof.finalVendor.toString(),voyaRetained:proof.retained.toString(),
+    });
+  }
+
   private async recordRefundAdjustment(tx: Prisma.TransactionClient, booking: any,
-      cancellationId: string, offerId: string | null, now: Date, final = new Prisma.Decimal(0)) {
+      cancellationId: string, offerId: string | null, now: Date, final = new Prisma.Decimal(0), policyReason?:PolicyReason) {
     const original = new Prisma.Decimal(booking.economicsSnapshot.vendorPayable);
     const delta = final.sub(original);
     const settled = await tx.settlementEventAllocation.findFirst({
       where: { status: 'SETTLED', financialEvent: { bookingId: booking.id, type: 'BOOKING_CONFIRMED' } },
       select: { id: true },
     });
-    const reference = final.gt(0) ? 'QA_PARTIAL_REVERSAL:'+cancellationId :
+    const customer=policyReason==='CUSTOMER_PARTIAL' || policyReason==='CUSTOMER_FULL';
+    const reference = customer ? (settled?'CUSTOMER_RECOVERY:':'CUSTOMER_REVERSAL:')+cancellationId :
+      final.gt(0) ? 'QA_PARTIAL_REVERSAL:'+cancellationId :
       (settled ? 'WEATHER_RECOVERY:' : 'WEATHER_REVERSAL:') + (offerId ?? cancellationId);
-    const reason = final.gt(0) ? 'Partial cancellation. Vendor share retained proportionally.' : settled ? 'Weather refund after vendor settlement. Recovery due.' : 'Full weather refund. Vendor payable reversed.';
+    const reason = customer ? (policyReason==='CUSTOMER_PARTIAL'?'Proportional customer refund. ':'Full customer refund. ')+
+      (settled?'Recovery due on prior payout.':'Vendor entitlement adjusted.') :
+      final.gt(0) ? 'Partial cancellation. Vendor share retained proportionally.' :
+      settled ? 'Weather refund after vendor settlement. Recovery due.' : 'Full weather refund. Vendor payable reversed.';
     const event = await tx.financialEvent.create({ data: {
       eventKey: 'cancellation-vendor-adjustment:' + cancellationId, bookingId: booking.id,
       vendorTenantId: booking.vendorTenantId, outletId: booking.outletId, agentTenantId: booking.agentTenantId,
@@ -280,12 +318,12 @@ export class CancellationService {
   }
 
   private async queueAutomatic(tx: Prisma.TransactionClient, booking: { id:string; vendorTenantId:string },
-      refundId:string, autoReason:string, config:{autoRetry:boolean;retryLimit:number;notifyFinance:boolean}, now:Date) {
+      refundId:string, autoReason:string, config:{autoRetry:boolean;retryLimit:number;notifyFinance:boolean}, now:Date, evidence:Record<string,string>={}) {
     const autoRetryLimit = config.autoRetry ? config.retryLimit : 0;
     await tx.refund.update({where:{id:refundId},data:{
       autoReason, autoRetryLimit, autoNotify:config.notifyFinance, nextAttemptAt:now,
     }});
-    const metadata = {refundId, autoReason, autoRetryLimit};
+    const metadata = {refundId, autoReason, autoRetryLimit,...evidence};
     await this.audit.write(tx,{action:'AUTO_REFUND_QUEUED',tenantId:booking.vendorTenantId,entityType:'Refund',entityId:refundId,metadata});
     await tx.bookingEvent.create({data:{bookingId:booking.id,eventType:'AUTO_REFUND_QUEUED',metadata}});
   }
@@ -644,7 +682,7 @@ export class CancellationService {
       }
       const confirmed = action === 'CONFIRM';
       const scripted=automatic && (refund.autoReason===qaPartial || refund.autoReason===qaWeather);
-      if (automatic && (!refund.booking.mockPayment || (refund.autoReason!==qaPartial && !refund.cancellation.cancellationCharge?.eq(0))
+      if (automatic && (!refund.booking.mockPayment || (refund.autoReason!==qaPartial && refund.autoReason!=='CUSTOMER_PARTIAL' && !refund.cancellation.cancellationCharge?.eq(0))
           || !refund.cancellation.refundEntitlement?.eq(refund.amount) || refund.cancellation.financialState !== 'REFUND_PENDING'
           || refund.reviewDecision || refund.externalReference)) throw new ConflictException('Refund eligibility changed');
       if(refund.booking.mockPayment) {
@@ -662,7 +700,17 @@ export class CancellationService {
             }});
           }
         }
-        if (scripted) {
+        if (automatic && refund.autoReason && Object.hasOwn(policySettings,refund.autoReason)) {
+          const row=await tx.refund.findUniqueOrThrow({where:{id},include:policyRefundInclude});
+          const proof=this.verifyPolicy(row), resolution=row.cancellation.vendorSettlementResolution;
+          if (!proof || proof.reason!==refund.autoReason || !resolution?.finalVendorPayable.eq(proof.finalVendor) ||
+              !resolution.originalVendorPayable.eq(row.booking.economicsSnapshot!.vendorPayable) ||
+              !resolution.vendorAdjustmentAmount.eq(proof.finalVendor.sub(resolution.originalVendorPayable)) ||
+              row.booking.paymentOrder?.version!==order.version)
+            throw new ConflictException('Payment, cancellation policy or settlement changed');
+          note=proof.reason==='CUSTOMER_PARTIAL'?'Automatic partial customer refund':
+            proof.reason==='CUSTOMER_FULL'?'Automatic full customer refund':'Automatic full weather refund';
+        } else if (scripted) {
           const row=await tx.refund.findUniqueOrThrow({where:{id},include:historicalInclude});
           const proof=scriptedRefund(row);
           const receipt=row.booking.paymentOrder?.events;
@@ -784,7 +832,7 @@ export class CancellationService {
     } const calculation = booking.status === BookingStatus.CONFIRMED ? this.calculate(booking, new Date()) : this.pendingCalculation(booking, new Date()); return { ...this.agentCalculationProjection(booking, calculation), status: booking.status, initiator };
   }
   private agentCalculationProjection(booking: any, calculation: any) { return { eligible: calculation.eligible, bookingCode: booking.bookingCode, serviceDate: booking.serviceDate, serviceTimezone: calculation.serviceTimezone, daysBeforeService: calculation.daysBeforeService, matchedPolicy: calculation.matchedPolicyRule ?? null, bookingAmount: calculation.bookingAmount?.toString() ?? null, cancellationCharge: calculation.cancellationCharge?.toString() ?? null, refundEntitlement: calculation.refundEntitlement?.toString() ?? null, currency: calculation.currency ?? booking.currency, financialState: calculation.financialState ?? null, cancellationFingerprint: calculation.cancellationFingerprint ?? null, reasonCodes: calculation.reasonCodes ?? [] }; }
-  private agentProjection(booking: any, cancellation: any) { return { id: booking.id, bookingCode: booking.bookingCode, status: booking.status, serviceDate: booking.serviceDate, serviceTimezone: cancellation.serviceTimezone, financialState: cancellation.financialState, cancellation: { id: cancellation.id, initiator: cancellation.initiator, reasonCategory: cancellation.reasonCategory, reason: cancellation.reason, cancellationCharge: cancellation.cancellationCharge.toString(), refundEntitlement: cancellation.refundEntitlement.toString(), currency: cancellation.currency, cancelledAt: cancellation.cancelledAt, daysBeforeService: cancellation.daysBeforeService }, refund: cancellation.refund ? { id: cancellation.refund.id, amount: cancellation.refund.amount.toString(), currency: cancellation.refund.currency, status: cancellation.refund.status, externalReference: cancellation.refund.externalReference } : null }; }
+  private agentProjection(booking: any, cancellation: any) { return { id: booking.id, bookingCode: booking.bookingCode, status: booking.status, serviceDate: booking.serviceDate, serviceTimezone: cancellation.serviceTimezone, financialState: cancellation.financialState, cancellation: { id: cancellation.id, initiator: cancellation.initiator, reasonCategory: cancellation.reasonCategory, reason: cancellation.reason, cancellationCharge: cancellation.cancellationCharge.toString(), refundEntitlement: cancellation.refundEntitlement.toString(), currency: cancellation.currency, cancelledAt: cancellation.cancelledAt, daysBeforeService: cancellation.daysBeforeService }, refund: cancellation.refund ? { id: cancellation.refund.id, amount: cancellation.refund.amount.toString(), currency: cancellation.refund.currency, status: cancellation.refund.status, ...(cancellation.refund.autoReason ? {autoReason:cancellation.refund.autoReason} : {}), externalReference: cancellation.refund.externalReference } : null }; }
   private roleProjection(booking: any, cancellation: any, _requestedInitiator: CancellationInitiator) { return { ...this.agentProjection(booking, cancellation), initiator: cancellation.initiator, financialReviewPending: cancellation.financialState === CancellationFinancialState.CANCELLED_PENDING_FINANCIAL }; }
   private requireAgent(user: AuthUser) { if (user.role !== UserRole.TRAVEL_AGENT || !user.tenantId) throw new ForbiddenException('Travel Agent access required'); return user.tenantId; }
   private requireVendor(user: AuthUser) { if (user.role !== UserRole.VENDOR || !user.tenantId) throw new ForbiddenException('Vendor access required'); return user.tenantId; }

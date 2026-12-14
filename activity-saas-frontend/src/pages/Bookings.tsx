@@ -254,7 +254,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
         return;
       }
       setSelected(null);
-      setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: 'OTHER', preview: {...preview, autoWeather:selected?.autoWeather} });
+      setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: 'OTHER', preview: {...preview, autoWeather:selected?.autoWeather,autoDirectWeather:selected?.autoDirectWeather} });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -627,7 +627,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                           aria-label={'View ' + code}
                           onClick={(e) => void openDetails(row, e.currentTarget)}
                         >
-                          {code} {row.mockPayment && <small className="booking-test">Test · {row.paymentStatus||'Paid'}</small>}
+                          {code} {row.mockPayment && <small className="booking-test">Test · {row.paymentStatus?.replaceAll('_',' ')||'Paid'}</small>}
                         </button>
                         <small>{row.agent?.name || 'Direct booking'}</small>
                       </td>
@@ -717,7 +717,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                         : actionDialog.preview.autoWeather && actionDialog.reasonCategory === 'WEATHER'
                         ? 'The original voucher will be void. Payouts are paused until the guest chooses a new date or a full automatic refund.'
                         : 'The agent can choose a replacement date at the original price or request a full refund.'
-                      : 'Cancelling under the weather policy queues a full refund.'}
+                      : actionDialog.preview.autoDirectWeather && actionDialog.reasonCategory==='WEATHER'
+                        ? 'The full refund will be processed automatically against the captured test payment.'
+                        : 'The full refund will be sent to Finance for review.'}
                 </p>
               ) : actionDialog.reasonCategory === 'NO_SHOW' ? (
                 <p role="status">No-show refund: {actionDialog.preview.noShowRefundPct}%.</p>
@@ -928,7 +930,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                   Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}
                   {selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}
                 </p>
-                <p className="muted">{selected.cancellation.refund?.autoReason==='QA_CUSTOMER_PARTIAL'
+                <p className="muted">{['QA_CUSTOMER_PARTIAL','CUSTOMER_PARTIAL'].includes(selected.cancellation.refund?.autoReason ?? '')
                   ? 'Your final payable is the proportional vendor share of the cancellation charge.'
                   : 'The original vendor amount is retained for reference. Cancellation settlement is handled separately in Finance.'}</p>
               </section>

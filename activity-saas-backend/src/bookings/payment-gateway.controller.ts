@@ -29,6 +29,9 @@ class Settings {
   @IsOptional() @IsBoolean() autoReject?: boolean;
   @IsOptional() @IsBoolean() autoExpiry?: boolean;
   @IsOptional() @IsBoolean() autoWeather?: boolean;
+  @IsOptional() @IsBoolean() autoDirectWeather?: boolean;
+  @IsOptional() @IsBoolean() autoCustomerFull?: boolean;
+  @IsOptional() @IsBoolean() autoCustomerPartial?: boolean;
   @IsOptional() @IsBoolean() autoRetry?: boolean;
   @IsOptional() @IsInt() @Min(1) @Max(5) retryLimit?: number;
   @IsOptional() @IsBoolean() notifyFinance?: boolean;
@@ -55,8 +58,8 @@ export class PaymentGatewayController {
     return (
       (await this.db.paymentGatewayConfig.findUnique({
         where: { id: gatewayId },
-        select: { enabled: true, trigger: true, weekday: true, cycle: true, autoReject:true, autoExpiry:true, autoWeather:true, autoRetry:true, retryLimit:true, notifyFinance:true },
-      })) ?? { enabled: false, trigger: 'COMPLETED', weekday: 2, cycle: 'WEEKLY', autoReject:true, autoExpiry:true, autoWeather:true, autoRetry:true, retryLimit:3, notifyFinance:true }
+        select: { enabled: true, trigger: true, weekday: true, cycle: true, autoReject:true, autoExpiry:true, autoWeather:true, autoDirectWeather:true, autoCustomerFull:true, autoCustomerPartial:true, autoRetry:true, retryLimit:true, notifyFinance:true },
+      })) ?? { enabled: false, trigger: 'COMPLETED', weekday: 2, cycle: 'WEEKLY', autoReject:true, autoExpiry:true, autoWeather:true, autoDirectWeather:true, autoCustomerFull:true, autoCustomerPartial:true, autoRetry:true, retryLimit:3, notifyFinance:true }
     );
   }
 

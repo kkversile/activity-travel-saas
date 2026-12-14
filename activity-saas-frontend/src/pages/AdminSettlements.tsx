@@ -609,15 +609,15 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       {detailRefund?.autoReason && <section className="booking-pay" aria-label="Automatic refund details">
         <div className="bp-row"><strong>{detailRefund.publicCode} · {detailRefund.booking.publicCode || detailRefund.booking.bookingCode}</strong>
         <button className="btn small" onClick={()=>showDetail('')}>Close details</button></div>
-        {detailRefund.autoReason==='QA_CUSTOMER_PARTIAL' ?
+        {['QA_CUSTOMER_PARTIAL','CUSTOMER_PARTIAL'].includes(detailRefund.autoReason) ?
           <p>Customer cancellation · Partial refund {money(detailRefund.amount,detailRefund.currency)} · Charge retained {money(detailRefund.cancellation.cancellationCharge ?? 0,detailRefund.currency)}</p> :
-        <p>{detailRefund.autoReason==='QA_WEATHER_FULL' ? 'Vendor weather cancellation' :
+        <p>{detailRefund.autoReason==='CUSTOMER_FULL' ? 'Customer cancellation' : ['QA_WEATHER_FULL','WEATHER_FULL'].includes(detailRefund.autoReason) ? 'Vendor weather cancellation' :
           detailRefund.autoReason === 'WEATHER_REFUND_CHOSEN' ? 'Guest chose a weather refund' :
           detailRefund.autoReason === 'VENDOR_REJECTED' ? 'Vendor rejected' : 'Confirmation expired'} · Full refund to original payment · {money(detailRefund.amount,detailRefund.currency)}</p>}
         {detailRefund.cancellation.vendorSettlementResolution &&
-          <p>Final vendor payable {money(detailRefund.cancellation.vendorSettlementResolution.finalVendorPayable ?? 0,detailRefund.currency)} · {detailRefund.autoReason==='QA_CUSTOMER_PARTIAL'
-            ? 'Proportional vendor share' : detailRefund.cancellation.vendorSettlementResolution.reference?.startsWith('WEATHER_RECOVERY:')
-            ? 'Recovery due on prior payout' : 'Vendor entitlement reversed'}</p>}
+          <p>Final vendor payable {money(detailRefund.cancellation.vendorSettlementResolution.finalVendorPayable ?? 0,detailRefund.currency)} · {detailRefund.cancellation.vendorSettlementResolution.reference?.includes('_RECOVERY:')
+            ? 'Recovery due on prior payout' : ['QA_CUSTOMER_PARTIAL','CUSTOMER_PARTIAL'].includes(detailRefund.autoReason)
+            ? 'Proportional vendor share' : 'Vendor entitlement reversed'}</p>}
         {detailRefund.historicalSimulation && <p>Historical simulation · Synthetic capture and refund only. No real money moved.</p>}
         <p>Gateway attempts {detailRefund.autoAttempts} · {detailRefund.externalReference || detailRefund.failureReason || 'Awaiting processing'}</p>
         {detailRefund.nextAttemptAt && <p>Next attempt {new Date(detailRefund.nextAttemptAt).toLocaleString('en-IN')}</p>}

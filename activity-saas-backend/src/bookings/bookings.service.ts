@@ -693,7 +693,8 @@ export class BookingsService {
     const detail = this.projection.forVendor(row);
     if (row.mockPayment && row.status === 'CONFIRMED' && row.paymentOrder?.state === 'CAPTURED' && simulationAvailable()) {
       const config = await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
-      return {...detail, autoWeather:weatherEnabled(row, config)};
+      return {...detail, autoWeather:weatherEnabled(row, config),
+        autoDirectWeather: !!(config?.enabled && config.autoDirectWeather && row.channel==='VOYA_AGENT')};
     }
     if (row.mockPayment && row.bookingMode === 'VENDOR_CONFIRMATION' && row.status === 'PENDING_VENDOR_CONFIRMATION') {
       const config = await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
