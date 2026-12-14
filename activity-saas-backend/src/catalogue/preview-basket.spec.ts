@@ -1,4 +1,4 @@
-import { eligibleTicket, previewBasket } from './preview-basket';
+import { eligibleTicket, previewBasket, previewMinimum } from './preview-basket';
 
 const limits = { available: 3, unit: 'PERSON', min: 1, max: 5, adults: 1, minAge: 18,
   ages: [{travellerType:'CHILD', maxAge:12}], rules: [] };
@@ -21,4 +21,13 @@ it('prices only saved extras and checks visitor, capacity and supervision rules'
   expect(() => request({ADULT:-1})).toThrow();
   expect(() => request({ADULT:1},[{id:'unknown',quantity:1}])).toThrow();
   expect(() => request({ADULT:1},[],'indian')).toThrow();
+});
+
+it('uses enabled ticket ages without relaxing a stricter product minimum', () => {
+  const adult = {travellerType:'ADULT',minAge:18};
+  const child = {travellerType:'CHILD',minAge:5,maxAge:12};
+  const plan = {...limits,minAge:undefined,ages:[adult]};
+  expect(previewMinimum(plan)).toBe(18);
+  expect(previewMinimum({...plan,ages:[child,adult]})).toBe(5);
+  expect(previewMinimum({...plan,minAge:21,ages:[child,adult]})).toBe(21);
 });

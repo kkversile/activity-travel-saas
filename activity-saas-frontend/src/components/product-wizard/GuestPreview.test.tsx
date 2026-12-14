@@ -83,10 +83,11 @@ it('selects a day, limits tickets by stock and uses a read-only quote for extras
 it('compares supplier and public prices and edits the selected variant', () => {
   const edit = vi.fn();
   render(<PlanComparison form={emptyRevisionForm} edit={edit} plans={['RP-01','RP-02'].map(code => ({
-    code, name:'Tour', id:code+'-id', departures:['12:00'], periods:[], date:'2027-01-01',
+    code, name:'Tour', minAge:18, id:code+'-id', departures:['12:00'], periods:[], date:'2027-01-01',
     prices:[{ticket:'ADULT',net:'950',amount:'1045',mrp:'1250',currency:'INR'}]
   }))}/>);
   fireEvent.click(screen.getByText(/Compare rate plans/));
+  expect(screen.getAllByText(/Ages 18\+/)).toHaveLength(2);
   const table = within(screen.getByRole('table',{ name:'RP-02 prices' }));
   for (const amount of ['₹950','₹1,045','₹1,250']) expect(table.getByText(amount)).toBeVisible();
   fireEvent.click(screen.getByText('Edit RP-02'));

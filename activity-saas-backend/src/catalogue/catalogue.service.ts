@@ -5,6 +5,7 @@ import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../co
 import { validMeetingPin } from '../common/single-product-qc';
 import { exceedsTicketMrp } from '../commercial/rate-plan-calendar-pricing';
 import { applyDueVendorCommercialChange } from '../commercial/vendor-commercial-schedule';
+import { previewMinimum } from './preview-basket';
 import { CutoffService } from '../eligibility/cutoff.service';
 import { ticketAgeBands, ageAssignedTicketBands } from '../common/vendor-editor-rules';
 import { availableProductAddOns, normalizeProductAddOns } from '../common/product-add-ons';
@@ -1176,6 +1177,10 @@ export class CatalogueService {
       const agePlan = { ...plan, variant };
       const assigned = ageAssignedTicketBands(agePlan).length > 0;
       const ages = ticketAgeBands(agePlan);
+      if (!ages.length) for (const ticket of variant.ticketTypes ?? []) {
+        ages.push({ travellerType: ticket.name.trim().toUpperCase() as typeof ages[number]['travellerType'],
+          minAge: ticket.ageFrom, maxAge: ticket.ageTo, needsAdult: ticket.needsAdult });
+      }
       const rules = (plan.travellerRules ?? []).map(({ type, minCount, maxCount }) =>
         ({ type, minCount: assigned && type === 'ADULT' ? 0 : minCount, maxCount }));
       return variant.schedules.filter(schedule => schedule.ratePlanMappings.some(link => link.ratePlanId === plan.id)).flatMap(schedule => {
@@ -1196,6 +1201,7 @@ export class CatalogueService {
           const limits = { available, unit: schedule.capacityUnit, min: plan.minPax, max: plan.maxPax,
             adults: assigned ? 0 : Math.max(plan.adultRequired ? 1 : 0, plan.minAdultRequired),
             minAge: eligibility?.minAge, maxAge: eligibility?.maxAge, ages, rules };
+          limits.minAge = previewMinimum(limits);
           return [{ choice: plan.id + '.' + session.id, name: variant.name, duration: variant.durationMinutes,
             date, start: session.localStartTime, end: session.localEndTime, status, limits, variantId: variant.id,
             plan, input: { ratePlanId: plan.id, activityStartsAt: session.startsAt, serviceDate: session.serviceDate, scheduleTemplateId: schedule.id, slotCode } }];
@@ -1213,7 +1219,7 @@ export class CatalogueService {
         const example = entries[0];
         const sample = example && this.commercial ? await quote(example) : undefined;
         plans.push({ id: variant.id, code: variant.variantCode, name: variant.name, duration: variant.durationMinutes,
-          minAge: eligibility?.minAge, date: example?.date, start: example?.start, ...sample,
+          minAge: example?.limits.minAge ?? eligibility?.minAge, maxAge: eligibility?.maxAge, date: example?.date, start: example?.start, ...sample,
           departures: [...new Set(entries.map(e => e.start).filter(Boolean))],
           periods: variant.schedules.map(s => ({ from: iso(s.effectiveFrom), to: s.effectiveTo && iso(s.effectiveTo), days: s.operatingDays })) });
       }
