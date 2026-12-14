@@ -38,6 +38,7 @@ import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdmi
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
+import { agencyApplicationReady, agencyOwnerCounts, isAwaitingAgencyOwner, isOpenAgencyApplication } from './agent-application-readiness';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
 import { readAdminDashboard } from './admin-dashboard';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
@@ -818,7 +819,7 @@ export class AdminService {
           walletBalance: true, creditOutstanding: true, markupAllowedPercent: true,
         } },
         agentCreditStatements: latestAgentCreditStatement,
-        _count: { select: { agentCreditStatements: { where: { status: 'PENDING' } } } },
+        _count: { select: { ...agencyOwnerCounts, agentCreditStatements: { where: { status: 'PENDING' } } } },
         users: { select: { active: true, organizationRole: true, lastLoginAt: true, ...(includeContacts && { id: true, email: true, fullName: true }) } },
       }, orderBy: { createdAt: 'desc' },
     });
@@ -845,6 +846,7 @@ export class AdminService {
           ? account.lastLoginAt : summary.lastLoginAt,
       }), { active: 0, total: 0, lastLoginAt: null as Date | null });
       return { ...agent, ...(includeContacts ? { users } : { userSummary }), publicCode: publicCodes.get(agent.id) || null, sales30d,
+        awaitingOwner: isOpenAgencyApplication(agent.agentProfile?.verificationStatus) && isAwaitingAgencyOwner(_count),
         creditAging: summarizeAgentCredit(agentCreditStatements?.[0], agent.agentCommercialProfile?.creditOutstanding, now),
         creditStatementPending: Boolean(_count?.agentCreditStatements),
         bookings30d: sales30d.reduce((sum, row) => sum + row.count, 0),
@@ -887,7 +889,7 @@ export class AdminService {
       }
       await this.audit.write(tx, { actor, tenantId, entityType: 'Agent', entityId: tenantId,
         action: previous ? 'AGENCY_INVITATION_RENEWED' : 'AGENCY_INVITED' });
-      return { inviteToken, expiresAt };
+      return { inviteToken, expiresAt, tenantId };
     });
   }
 
@@ -1088,19 +1090,22 @@ export class AdminService {
     return rows.map((row) => ({ ...row, publicCode: codes.get(row.id) || null }));
   }
   async agentApplicationReview(actor: AuthUser, tenantId: string) {
-    const profile = await this.prisma.agentProfile.findFirst({
+    const application = await this.prisma.agentProfile.findFirst({
       where: { tenantId, tenant: { kind: TenantKind.TRAVEL_AGENT } },
       select: {
         id: true, legalBusinessName: true, verificationStatus: true, updatedAt: true,
         reviewReason: true, reviewedAt: true, applicationEvidence: true, applicationResponse: true,
+        tenant: { select: { _count: { select: agencyOwnerCounts } } },
       },
     });
-    if (!profile) throw new NotFoundException('Agent application not found.');
+    if (!application) throw new NotFoundException('Agent application not found.');
+    const { tenant, ...profile } = application;
+    const open = isOpenAgencyApplication(profile.verificationStatus);
+    const awaitingOwner = open && isAwaitingAgencyOwner(tenant._count);
     const [code, { tiers }] = await Promise.all([
       publicIdentifier(this.prisma, PublicEntity.APPROVAL, 'AGENT:' + profile.id), this.agentTiers(),
     ]);
-    return { ...profile, code, tiers, canReview: hasPermission(actor, 'agent.governance.edit')
-      && (profile.verificationStatus === 'PENDING' || profile.verificationStatus === 'CHANGES_REQUESTED') };
+    return { ...profile, code, tiers, awaitingOwner, canReview: open && !awaitingOwner && hasPermission(actor, 'agent.governance.edit') };
   }
 
   async decideAgentApplication(actor: AuthUser, tenantId: string, decision: AgentApplicationDecisionDto['decision'], input: AgentApplicationReviewDto) {
@@ -1120,10 +1125,15 @@ export class AdminService {
     const eventType = { APPROVE: 'AGENT_APPROVED', REQUEST_DOCUMENTS: 'AGENT_DOCUMENTS_REQUESTED', REJECT: 'AGENT_APPLICATION_REJECTED' }[decision];
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${tenantId} FOR UPDATE`;
-      const before = await tx.agentProfile.findFirst({ where: { tenantId, tenant: { kind: TenantKind.TRAVEL_AGENT } } });
+      const before = await tx.agentProfile.findFirst({
+        where: { tenantId, tenant: { kind: TenantKind.TRAVEL_AGENT } },
+        include: { tenant: { select: { _count: { select: agencyOwnerCounts } } } },
+      });
       if (!before) throw new NotFoundException('Agent application not found.');
-      if (before.verificationStatus !== 'PENDING' && before.verificationStatus !== 'CHANGES_REQUESTED')
+      if (!isOpenAgencyApplication(before.verificationStatus))
         throw new ConflictException('This application has already been decided.');
+      if (isAwaitingAgencyOwner(before.tenant._count))
+        throw new ConflictException('The agency owner must accept the invitation before review.');
       if (before.updatedAt.getTime() !== Date.parse(input.expectedUpdatedAt))
         throw new ConflictException('The application changed. Reload it before submitting a decision.');
 
@@ -1258,7 +1268,7 @@ export class AdminService {
       }),
       normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, currentRevision: { select: { status: true } }, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: limit ?? undefined }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({
-        where: { verificationStatus: AgentVerificationStatus.PENDING },
+        where: { verificationStatus: AgentVerificationStatus.PENDING, tenant: agencyApplicationReady },
         select: {
           id: true, tenantId: true, legalBusinessName: true, verificationStatus: true, updatedAt: true,
           tenant: { select: { users: {

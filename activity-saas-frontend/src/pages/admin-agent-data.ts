@@ -24,6 +24,7 @@ export type TravelAgent = {
   id: string;
   name: string;
   publicCode?: string | null;
+  awaitingOwner?: boolean;
   agentProfile?: { legalBusinessName?: string | null; operatingCity?: string | null; reviewedAt?: string | null; reviewReason?: string | null; verificationStatus?: string | null } | null;
   agentCommercialProfile?: { tier: string; commissionPercent: number | string; creditLimit: number | string; creditDays: number; walletBalance: number | string; creditOutstanding: number | string; markupAllowedPercent: number | string } | null;
   bookings30d: number;
@@ -57,6 +58,7 @@ export function salesTotal(agents: TravelAgent[]) {
 
 export function agentStatus(agent: TravelAgent) {
   const status = agent.agentProfile?.verificationStatus;
+  if (agent.awaitingOwner) return 'Invited';
   if (status === 'APPROVED') return 'Active';
   if (status === 'SUSPENDED') return 'Suspended';
   if (status === 'CHANGES_REQUESTED') return 'Documents requested';

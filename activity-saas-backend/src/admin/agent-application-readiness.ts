@@ -1,0 +1,23 @@
+import type { Prisma } from '@prisma/client';
+
+const pendingOwnerInvitation = { role: 'OWNER', status: 'INVITED' } satisfies Prisma.VendorTeamInvitationWhereInput;
+const activeAgencyOwner = { role: 'TRAVEL_AGENT', organizationRole: 'OWNER', active: true } satisfies Prisma.UserWhereInput;
+
+export const agencyOwnerCounts = {
+  vendorTeamInvitations: { where: pendingOwnerInvitation },
+  users: { where: activeAgencyOwner },
+} satisfies Prisma.TenantCountOutputTypeSelect;
+
+// Older applications can exist without an owner invitation.
+export const agencyApplicationReady = {
+  kind: 'TRAVEL_AGENT',
+  NOT: { vendorTeamInvitations: { some: pendingOwnerInvitation }, users: { none: activeAgencyOwner } },
+} satisfies Prisma.TenantWhereInput;
+
+export function isAwaitingAgencyOwner(counts?: { vendorTeamInvitations: number; users: number }) {
+  return Boolean(counts?.vendorTeamInvitations && counts.users === 0);
+}
+
+export function isOpenAgencyApplication(status?: string) {
+  return status === 'PENDING' || status === 'CHANGES_REQUESTED';
+}
