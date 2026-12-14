@@ -264,7 +264,7 @@ function PartnerApp() {
 
 type AdminNavigationOptions = Omit<AdminAlertNavigation, 'section' | 'tab'> & {
   action?: 'create'; section?: AdminAlertNavigation['section'] | 'groups' | 'selection-weights';
-  refundId?: string; cancellationId?: string; tab?: AdminAlertNavigation['tab'] | 'pending' | 'failed' | 'review' | 'reconciliation';
+  cancellationId?: string; tab?: AdminAlertNavigation['tab'] | 'pending' | 'review' | 'reconciliation';
 };
 
 function AdminApp({ user, logout }: { user: User; logout: () => void }) {
@@ -288,6 +288,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested;
   const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
   const [dashboardVendorId, setDashboardVendorId] = useState(() => new URLSearchParams(window.location.search).get('vendorId'));
+  const [refundSearch, setRefundSearch] = useState(window.location.search);
   const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null);
   const [navigationCounts, setNavigationCounts] = useState<{ scope: string; counts: AdminNavigationCounts }>();
   const navigationScope = `${user.id || user.sub}:${user.role}:${user.staffRole || ''}`;
@@ -310,6 +311,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
       setMobileMenuOpen(false);
       setMobileSearchOpen(false);
       setDashboardVendorId(next === 'dashboard' ? new URLSearchParams(window.location.search).get('vendorId') : null);
+      setRefundSearch(next === 'refunds' ? window.location.search : '');
     }
     syncPage();
     window.addEventListener('popstate', syncPage);
@@ -459,7 +461,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
           Payment support{paymentSupportCount > 0 && <span className="admin-nav-count" aria-hidden="true">{paymentSupportCount}</span>}
         </button>
       </div>}
-    </div><AdminSettlements financeStaff={financeStaff} canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><AdminAuditLog />{!canManageUsers && <details><summary>Permission matrix</summary><AdminPermissionMatrix /></details>}</div> : page === 'settings' ? <AdminSettings /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds canOpenSupport={canUseSupport} canResolve={canManageUsers || !user.staffRole} canManageRefunds={canManageUsers || !user.staffRole || user.staffRole === 'FINANCE'} /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution managing={user.role === 'SUPER_ADMIN' || !user.staffRole} /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
+    </div><AdminSettlements financeStaff={financeStaff} canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><AdminAuditLog />{!canManageUsers && <details><summary>Permission matrix</summary><AdminPermissionMatrix /></details>}</div> : page === 'settings' ? <AdminSettings /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds key={refundSearch} canOpenSupport={canUseSupport} canResolve={canManageUsers || !user.staffRole} canManageRefunds={canManageUsers || !user.staffRole || user.staffRole === 'FINANCE'} /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution managing={user.role === 'SUPER_ADMIN' || !user.staffRole} /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
   const sidebar = (mobile: boolean) => <>
     <div className="brand">
       <div className="brand-mark" aria-hidden="true">V</div>

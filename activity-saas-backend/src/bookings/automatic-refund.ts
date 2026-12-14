@@ -1,7 +1,11 @@
-import { Booking, PaymentGatewayConfig, PaymentOrder, Refund } from '@prisma/client';
+import { Booking, PaymentGatewayConfig, PaymentOrder, Prisma, Refund } from '@prisma/client';
 import { gatewayId } from './payment-flow';
 
 type Terminal = Pick<Booking, 'status' | 'bookingMode' | 'mockPayment' | 'recordType' | 'channel' | 'currency'>;
+
+export const automaticRefundAlertWhere = {
+  autoReason: { not: null }, autoNotify: true, status: 'FAILED',
+} satisfies Prisma.RefundWhereInput;
 
 export function automaticReason(booking: Terminal, config: PaymentGatewayConfig | null) {
   if (!config?.enabled || !booking.mockPayment || booking.recordType !== 'CANONICAL' ||

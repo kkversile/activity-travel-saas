@@ -58,6 +58,15 @@ describe('CancellationService authorization and invariants', () => {
     }]);
   });
 
+  it('filters the alert list to failed automatic refunds with Finance notifications enabled', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new CancellationService({ refund: { findMany } } as never, {} as never, {} as never, {} as never);
+    await service.refunds(undefined, 'automatic-failures');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { autoReason: { not: null }, autoNotify: true, status: 'FAILED' },
+    }));
+  });
+
   it('returns an own existing agent cancellation with the stored initiator', async () => {
     const prisma: any = { bookingCancellation: { findFirst: jest.fn().mockResolvedValue(null) } };
     const service = new CancellationService(prisma, {} as any, {} as any, {} as any);

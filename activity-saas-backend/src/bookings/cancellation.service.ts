@@ -3,7 +3,7 @@ import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Logger } from '@nestjs/common';
-import { automaticReason, validAutomaticRefund, afterFailure, weatherChoice, weatherEnabled, capturedInFull } from './automatic-refund';
+import { automaticReason, automaticRefundAlertWhere, validAutomaticRefund, afterFailure, weatherChoice, weatherEnabled, capturedInFull } from './automatic-refund';
 import { postGatewayResult, gatewayId, simulationAvailable } from './payment-flow';
 import { BookingRecordType, BookingStatus, CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, FinancialEventStatus, FinancialEventType, Prisma, RefundFunder, RefundReviewDecision, RefundStatus, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -12,7 +12,7 @@ import { hasPermission } from '../common/permissions';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryReservationService, ReservationTx } from '../inventory/inventory-reservation.service';
-import { AdminCancellationListQueryDto, AgentCancellationDto, DecideRefundReviewDto, FinancialResolutionDto, OperationalCancellationDto, RefundConfirmDto, RefundFailDto } from './cancellation.dto';
+import { AdminCancellationListQueryDto, AdminRefundListQueryDto, AgentCancellationDto, DecideRefundReviewDto, FinancialResolutionDto, OperationalCancellationDto, RefundConfirmDto, RefundFailDto } from './cancellation.dto';
 import { fingerprint } from './booking-fingerprint';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
@@ -288,8 +288,9 @@ export class CancellationService {
     await tx.bookingEvent.create({data:{bookingId:booking.id,eventType:'AUTO_REFUND_QUEUED',metadata}});
   }
 
-  async refunds(bookingId?: string) {
-    const rows = await this.prisma.refund.findMany({ ...(bookingId ? { where: { bookingId } } : {}),
+  async refunds(bookingId?: string, scope?: AdminRefundListQueryDto['scope']) {
+    const where: Prisma.RefundWhereInput = { ...(bookingId && { bookingId }), ...(scope === 'automatic-failures' && automaticRefundAlertWhere) };
+    const rows = await this.prisma.refund.findMany({ where,
       include: { cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, ...testBookingSelect } } }, orderBy: { createdAt: 'asc' } });
     const [bookingCodes, refundCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.booking.id)),
