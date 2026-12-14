@@ -32,6 +32,27 @@ describe('OpenAiProvider', () => {
     await expect(new OpenAiProvider(config as any).generate({ system: 'system', user: 'input' })).rejects.toThrow('OpenAI rejected the configured credential.');
   });
 
+  it('requires web search for researched wording and separates trusted citations from the paste-ready text', async () => {
+    const sentence = 'Ramoji Film City is a film studio complex in Hyderabad.';
+    const url = 'https://www.ramojifilmcity.com/about-us';
+    const text = `${sentence} ([Official site](${url}))`;
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      status: 'completed',
+      output: [
+        { type: 'web_search_call', status: 'completed' },
+        { type: 'message', content: [{ type: 'output_text', text,
+          annotations: [{ type: 'url_citation', url, title: 'About Ramoji Film City', start_index: sentence.length + 1, end_index: text.length }],
+        }] },
+      ],
+    })));
+
+    const result = await new OpenAiProvider(config as any).generate({ system: 'Research the venue', user: 'Ramoji Film City', requireWebSearch: true });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({ tools: [{ type: 'web_search' }], tool_choice: 'required', store: false, input: 'Ramoji Film City' });
+    expect(body.text).toBeUndefined();
+    expect(result).toMatchObject({ content: { text: sentence }, webSources: [{ url, title: 'About Ramoji Film City' }] });
+  });
+
   it('rejects incomplete output without presenting it as a draft', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ status: 'incomplete' })));
     await expect(new OpenAiProvider(config as any).generate({ system: 'system', user: 'input' })).rejects.toThrow('OpenAI returned an incomplete activity draft.');

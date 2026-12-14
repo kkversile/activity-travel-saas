@@ -3,6 +3,7 @@ import ThemePicker from '../theme/ThemePicker';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading, Panel, Toggle } from '../components/Ui';
+import AdminPlatformControls from './AdminPlatformControls';
 
 type VisitorPricingSettings = {
   showEligibilityBasis: boolean;
@@ -82,7 +83,8 @@ export default function AdminSettings() {
 
   if ((!settings || !verification || !content || !masterData.length) && !error) return <Loading text="Loading platform settings…" />;
   return <>
-    <div className="admin-hero"><div><h2>Configuration</h2><p className="muted">Master data and system settings that vendors and agents pick from.</p></div></div>
+    <div className="admin-hero"><div><h2>Settings</h2><p className="muted">Platform-wide settings for Super Admin. Changes are logged.</p></div></div>
+    <AdminPlatformControls />
     {error && <ErrorBox error={error} />}
     <ThemePicker />
     <ProductDestinationSettings />

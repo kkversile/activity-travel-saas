@@ -1,7 +1,6 @@
+import { loadItinerary, type VendorItinerary } from './vendorItinerary';
 import type { Product, ProductRevision, ProductVariant, Schedule } from '../../api';
 import { optionBookingDefaults } from './bookingDefaults';
-import { DEFAULT_VOUCHER_INSTRUCTIONS, usesDefaultVoucherInstructions } from '../../../../activity-saas-backend/src/common/voucher-instructions';
-import type { DURATION_UNITS } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 
 export type WizardStep = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 export type WizardMode = 'CREATE' | 'EDIT';
@@ -11,7 +10,33 @@ export function vendorProductEditPath(productId: string, baseUrl = import.meta.e
   return `${basePath}/vendor/products/${encodeURIComponent(productId)}/edit${outletId ? `?outletId=${encodeURIComponent(outletId)}` : ''}`;
 }
 
+import { guestEligibilityOf, type GuestEligibility } from '../../../../activity-saas-backend/src/common/guest-eligibility';
+
+export type AdminSettings = {
+  approvalMode: 'SEND_TO_QC' | 'PUBLISH_DIRECTLY';
+  internalNote: string;
+  marginOverride: 'USE_PRICING_RULES' | 'CUSTOM_RULE';
+  marginModel: 'MARKUP_PERCENT' | 'MARKUP_FIXED';
+  marginValue: string;
+};
+
+function adminSettingsOf(revision?: ProductRevision | null): AdminSettings {
+  const admin = revision?.sourcePayload?.admin as Partial<AdminSettings> | undefined;
+  return {
+    approvalMode: admin?.approvalMode === 'PUBLISH_DIRECTLY' ? 'PUBLISH_DIRECTLY' : 'SEND_TO_QC',
+    internalNote: admin?.internalNote || '',
+    marginOverride: admin?.marginOverride === 'CUSTOM_RULE' ? 'CUSTOM_RULE' : 'USE_PRICING_RULES',
+    marginModel: 'MARKUP_PERCENT',
+    marginValue: '',
+  };
+}
+
 export type RevisionForm = {
+  adminSettings: AdminSettings;
+  itinerary?: VendorItinerary;
+  addOns?: import('./ProductAddOnsEditor').ProductAddOn[];
+  overnight?: { nights: string; stayType: string; meals: string[] };
+  guestEligibility: (Omit<GuestEligibility, 'minAge' | 'maxAge' | 'weightMin' | 'weightMax' | 'heightMin'> & Record<'minAge' | 'maxAge' | 'weightMin' | 'weightMax' | 'heightMin', string>) | null;
   productName: string;
   currency: string;
   type: ProductRevision['type'];
@@ -39,10 +64,12 @@ export type RevisionForm = {
   lon: string;
   meetingModel: ProductRevision['meetingModel'] | '';
   meetingPoint: string;
+  meetingPinConfirmed: boolean;
+  sameEnd: boolean;
   labels: string;
   hasDifferentialVisitorPricing: boolean;
   durationValue: string;
-  durationUnit: typeof DURATION_UNITS[number] | '';
+  durationUnit: 'MINUTES' | 'HOURS' | 'DAYS' | 'FLEXIBLE' | '';
   guideIncluded: 'WITH_GUIDE' | 'WITHOUT_GUIDE' | '';
   guideLanguages: string;
   included: string;
@@ -128,9 +155,15 @@ export type WizardSnapshot = {
   schedules: Schedule[];
 };
 
-export type ContentSaveHandler = (intent: 'draft' | 'continue') => Promise<'saved' | 'incomplete' | 'failed'>;
+export type VendorAgreement = { model: 'NET_RATE' | 'COMMISSIONABLE'; commissionPercent: number | null };
+
+export type MeetingPointPin = Pick<RevisionForm, 'address' | 'lat' | 'lon'> & Partial<Pick<RevisionForm, 'countryName' | 'stateName' | 'cityName'>>;
 
 export type WizardStepProps = {
+  editorV2?: boolean;
+  singleProduct?: boolean;
+  agreement?: VendorAgreement | null;
+  fieldErrors?: Record<string, string>;
   snapshot: WizardSnapshot;
   locked: boolean;
   adminContext?: boolean;
@@ -140,23 +173,28 @@ export type WizardStepProps = {
   contentSettings?: ActivityContentSettings;
   onSaveDraft: () => Promise<boolean>;
   onSaveDraftWithId?: () => Promise<boolean | string>;
+  onSaveMeetingPoint?: (pin: MeetingPointPin) => Promise<boolean>;
   onRevisionChange: <K extends keyof RevisionForm>(key: K, value: RevisionForm[K]) => void;
   onFulfilmentChange: (next: FulfilmentForm) => void;
   onRefresh: () => Promise<void>;
   onError: (message: string) => void;
   onPricingSaved?: () => void;
+  onReviewCalendarConflict?: (focus: { planId: string; date: string }) => void;
   onPricingDirty?: () => void;
   onPricingBusyChange?: (busy: boolean, saved?: boolean) => void;
   onContentDirty?: () => void;
-  onRegisterContentSave?: (handler: ContentSaveHandler | null) => void;
+  onRegisterContentSave?: (handler: (() => Promise<boolean>) | null) => void;
   onRegisterPricingSave?: (handler: (() => Promise<boolean>) | null) => void;
 };
 
 export const splitList = (value: string) => value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean);
+export const splitListingLines = (value: string) => value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
 export const joinList = (value?: string[]) => (value || []).join(', ');
 
 export const emptyRevisionForm: RevisionForm = {
-  productName: '', currency: 'INR', type: 'ACTIVITY', subType: '', category: '', subCategory: '', subCategories: [], shortDescription: '', metaname: '', description: '', highlights: '', channels: [], adminRankingBoost: 'NONE', terms: '', importantInfo: '', thingsToCarry: '', safetyMeasures: '', additionalInfo: '', howToRedeem: '', cityName: '', stateName: '', countryName: '', address: '', lat: '', lon: '', meetingModel: 'FIXED_MEETING_POINT', meetingPoint: '', labels: '', hasDifferentialVisitorPricing: false, durationValue: '', durationUnit: '', guideIncluded: 'WITH_GUIDE', guideLanguages: 'English, Hindi', included: '', notIncluded: '', endPoint: '', thingsToKnow: '', accessibility: '', followItinerary: true, voucherCodeSource: 'PLATFORM', voucherAcceptedAs: 'MOBILE_VOUCHER', voucherInstructions: DEFAULT_VOUCHER_INSTRUCTIONS, cancellationPreset: 'MODERATE', travellerDetails: 'Lead name, Mobile, Pickup hotel', amendmentPolicy: 'DATE_CHANGE_24H',
+  guestEligibility: null,
+  adminSettings: adminSettingsOf(),
+  productName: '', currency: 'INR', type: 'ACTIVITY', subType: '', category: '', subCategory: '', subCategories: [], shortDescription: '', metaname: '', description: '', highlights: '', channels: [], adminRankingBoost: 'NONE', terms: '', importantInfo: '', thingsToCarry: '', safetyMeasures: '', additionalInfo: '', howToRedeem: '', cityName: '', stateName: '', countryName: '', address: '', lat: '', lon: '', meetingModel: 'FIXED_MEETING_POINT', meetingPoint: '', meetingPinConfirmed: false, sameEnd: true, labels: '', hasDifferentialVisitorPricing: false, durationValue: '', durationUnit: '', guideIncluded: 'WITH_GUIDE', guideLanguages: 'English, Hindi', included: '', notIncluded: '', endPoint: '', thingsToKnow: '', accessibility: '', followItinerary: true, voucherCodeSource: 'PLATFORM', voucherAcceptedAs: 'MOBILE_VOUCHER', voucherInstructions: 'Show your voucher to the operator at the meeting point.', cancellationPreset: 'MODERATE', travellerDetails: 'Lead name, Mobile, Pickup hotel', amendmentPolicy: 'DATE_CHANGE_24H',
 };
 
 export const emptyFulfilmentForm: FulfilmentForm = {
@@ -164,18 +202,27 @@ export const emptyFulfilmentForm: FulfilmentForm = {
 };
 
 export const emptyVariantForm: VariantForm = {
-  variantCode: '', name: '', description: '', durationMinutes: '', minPax: '1', maxPax: '99', cutOffMinutes: '0', privateShared: 'Shared', vehicleType: '', pickupIncluded: false, pickupType: '', pickupInput: '', pickupTimings: '', dropoffIncluded: false, dropoffTimings: '', mealIncluded: false, mealType: '', menu: '', mealVariety: '', pointsOfInterest: '', inclusions: '', exclusions: '', suitableFor: '', sourcePayload: {}, ticketTypes: [{ name: 'Adult', ageFrom: '', ageTo: '', needsAdult: false, countsCapacity: true }], unitType: '', unitMinPax: '', unitMaxPax: '', paxIncluded: '', extraPerPerson: '', unitsPerSlot: '', unitRows: [],
+  variantCode: '', name: '', description: '', durationMinutes: '', minPax: '1', maxPax: '99', cutOffMinutes: '0', privateShared: 'Shared', vehicleType: '', pickupIncluded: false, pickupType: '', pickupInput: '', pickupTimings: '', dropoffIncluded: false, dropoffTimings: '', mealIncluded: false, mealType: '', menu: '', mealVariety: '', pointsOfInterest: '', inclusions: '', exclusions: '', suitableFor: '', sourcePayload: {}, ticketTypes: [{ name: 'Adult', ageFrom: '13', ageTo: '', needsAdult: false, countsCapacity: true }], unitType: '', unitMinPax: '', unitMaxPax: '', paxIncluded: '', extraPerPerson: '', unitsPerSlot: '', unitRows: [],
 };
 
-export function toRevisionForm(revision?: ProductRevision | null, product?: Product | null): RevisionForm {
-  if (!revision) return { ...emptyRevisionForm };
+export function toRevisionForm(revision?: ProductRevision | null, product?: Product | null, editorV2 = false): RevisionForm {
+  // Vendor language selections do not imply that a guide is included.
+  const defaultGuide = editorV2 ? '' : emptyRevisionForm.guideIncluded;
+  if (!revision) return { ...emptyRevisionForm, guideIncluded: defaultGuide };
+  const policy = guestEligibilityOf(revision.sourcePayload);
+  const guestEligibility = policy && { ...policy, minAge: String(policy.minAge ?? ''), maxAge: String(policy.maxAge ?? ''), weightMin: String(policy.weightMin ?? ''), weightMax: String(policy.weightMax ?? ''), heightMin: String(policy.heightMin ?? '') };
   const prototype = (revision.sourcePayload?.prototype || {}) as Record<string, unknown>;
+  const followItinerary = revision.followItinerary ?? (prototype.followItinerary === undefined || Boolean(prototype.followItinerary));
   const subCategories = Array.isArray(prototype.subCategories)
     ? prototype.subCategories.map((value) => String(value)).filter(Boolean)
     : String(revision.subCategory || '').split(',').map((value) => value.trim()).filter(Boolean);
-  const voucherInstructions = revision.voucherInstructions || String(prototype.voucherInstructions || DEFAULT_VOUCHER_INSTRUCTIONS);
+  const joinContentList = editorV2 ? (items?: string[]) => (items || []).join('\n') : joinList;
   return {
-    productName: revision.productName || '', currency: product?.currency || 'INR', type: revision.type, subType: revision.subType || '', category: revision.category || '', subCategory: subCategories[0] || revision.subCategory || '', subCategories, shortDescription: revision.shortDescription || '', metaname: revision.metaname || '', description: revision.description || '', highlights: joinList(revision.highlights), channels: revision.channels?.length ? revision.channels : ((revision.sourcePayload?.admin as Record<string, unknown> | undefined)?.channels as string[] | undefined) || [], adminRankingBoost: (['NONE', 'PLUS_ONE', 'PLUS_TWO'].includes(String((revision.sourcePayload?.admin as Record<string, unknown> | undefined)?.rankingBoost || 'NONE')) ? String((revision.sourcePayload?.admin as Record<string, unknown> | undefined)?.rankingBoost || 'NONE') : 'NONE') as RevisionForm['adminRankingBoost'], terms: joinList(revision.terms), importantInfo: joinList(revision.importantInfo), thingsToCarry: joinList(revision.thingsToCarry), safetyMeasures: joinList(revision.safetyMeasures), additionalInfo: joinList(revision.additionalInfo), howToRedeem: joinList(revision.howToRedeem), cityName: revision.cityName || '', stateName: revision.stateName || '', countryName: revision.countryName || '', address: revision.address || '', lat: revision.lat == null ? '' : String(revision.lat), lon: revision.lon == null ? '' : String(revision.lon), meetingModel: revision.meetingModel || 'FIXED_MEETING_POINT', meetingPoint: revision.meetingPoint || '', labels: joinList(revision.labels), hasDifferentialVisitorPricing: Boolean(revision.sourcePayload && revision.sourcePayload.hasDifferentialVisitorPricing), durationValue: revision.durationValue || String(prototype.durationValue || ''), durationUnit: (revision.durationUnit as RevisionForm['durationUnit']) || (prototype.durationUnit as RevisionForm['durationUnit']) || '', guideIncluded: (revision.guideIncluded as RevisionForm['guideIncluded']) || (prototype.guideIncluded as RevisionForm['guideIncluded']) || 'WITH_GUIDE', guideLanguages: joinList(revision.guideLanguages) || String(prototype.guideLanguages || 'English, Hindi'), included: joinList(revision.included) || String(prototype.included || ''), notIncluded: joinList(revision.notIncluded) || String(prototype.notIncluded || ''), endPoint: revision.endPoint || String(prototype.endPoint || ''), thingsToKnow: revision.thingsToKnow || String(prototype.thingsToKnow || ''), accessibility: joinList(revision.accessibility) || String(prototype.accessibility || ''), followItinerary: revision.followItinerary === undefined ? (prototype.followItinerary === undefined ? true : Boolean(prototype.followItinerary)) : revision.followItinerary, voucherCodeSource: (revision.voucherCodeSource as RevisionForm['voucherCodeSource']) || (prototype.voucherCodeSource === 'SUPPLIER' ? 'SUPPLIER_BARCODE_POOL' : (prototype.voucherCodeSource as RevisionForm['voucherCodeSource'])) || 'PLATFORM', voucherAcceptedAs: (revision.voucherAcceptedAs as RevisionForm['voucherAcceptedAs']) || (prototype.voucherAcceptedAs as RevisionForm['voucherAcceptedAs']) || 'MOBILE_VOUCHER', voucherInstructions: usesDefaultVoucherInstructions(voucherInstructions) ? DEFAULT_VOUCHER_INSTRUCTIONS : voucherInstructions, cancellationPreset: (revision.cancellationPreset as RevisionForm['cancellationPreset']) || (prototype.cancellationPreset as RevisionForm['cancellationPreset']) || 'MODERATE', travellerDetails: revision.travellerDetails || String(prototype.travellerDetails || 'Lead name, Mobile, Pickup hotel'), amendmentPolicy: (revision.amendmentPolicy as RevisionForm['amendmentPolicy']) || (prototype.amendmentPolicy as RevisionForm['amendmentPolicy']) || 'DATE_CHANGE_24H',
+    ...(editorV2 ? { itinerary: loadItinerary(followItinerary ? revision.itineraryStops ?? [] : []) } : {}),
+    adminSettings: adminSettingsOf(revision),
+    guestEligibility, productName: revision.productName || '', currency: product?.currency || 'INR', type: revision.type, subType: revision.subType || '', category: revision.category || '', subCategory: subCategories[0] || revision.subCategory || '', subCategories, shortDescription: revision.shortDescription || '', metaname: revision.metaname || '', description: revision.description || '', highlights: joinContentList(revision.highlights), channels: revision.channels?.length ? revision.channels : ((revision.sourcePayload?.admin as Record<string, unknown> | undefined)?.channels as string[] | undefined) || [], adminRankingBoost: (['NONE', 'PLUS_ONE', 'PLUS_TWO'].includes(String((revision.sourcePayload?.admin as Record<string, unknown> | undefined)?.rankingBoost || 'NONE')) ? String((revision.sourcePayload?.admin as Record<string, unknown> | undefined)?.rankingBoost || 'NONE') : 'NONE') as RevisionForm['adminRankingBoost'], terms: joinList(revision.terms), importantInfo: joinList(revision.importantInfo), thingsToCarry: joinList(revision.thingsToCarry), safetyMeasures: joinList(revision.safetyMeasures), additionalInfo: joinList(revision.additionalInfo), howToRedeem: joinList(revision.howToRedeem), cityName: revision.cityName || '', stateName: revision.stateName || '', countryName: revision.countryName || '', address: revision.address || '', lat: revision.lat == null ? '' : String(revision.lat), lon: revision.lon == null ? '' : String(revision.lon), meetingModel: revision.meetingModel || 'FIXED_MEETING_POINT', meetingPoint: revision.meetingPoint || '', labels: joinList(revision.labels), hasDifferentialVisitorPricing: Boolean(revision.sourcePayload && revision.sourcePayload.hasDifferentialVisitorPricing), durationValue: revision.durationValue || String(prototype.durationValue || ''), durationUnit: (revision.durationUnit as RevisionForm['durationUnit']) || (prototype.durationUnit as RevisionForm['durationUnit']) || '', guideIncluded: (revision.guideIncluded as RevisionForm['guideIncluded']) || (prototype.guideIncluded as RevisionForm['guideIncluded']) || defaultGuide,
+    guideLanguages: joinList(revision.guideLanguages) || String(prototype.guideLanguages ?? emptyRevisionForm.guideLanguages),
+    included: joinContentList(revision.included) || String(prototype.included || ''), notIncluded: joinContentList(revision.notIncluded) || String(prototype.notIncluded || ''), meetingPinConfirmed: revision.sourcePayload?.meetingPinConfirmed === true, sameEnd: revision.sourcePayload?.sameEnd === true, endPoint: revision.endPoint || String(prototype.endPoint || ''), thingsToKnow: revision.thingsToKnow || String(prototype.thingsToKnow || ''), accessibility: joinList(revision.accessibility) || String(prototype.accessibility || ''), followItinerary, voucherCodeSource: (revision.voucherCodeSource as RevisionForm['voucherCodeSource']) || (prototype.voucherCodeSource === 'SUPPLIER' ? 'SUPPLIER_BARCODE_POOL' : (prototype.voucherCodeSource as RevisionForm['voucherCodeSource'])) || 'PLATFORM', voucherAcceptedAs: (revision.voucherAcceptedAs as RevisionForm['voucherAcceptedAs']) || (prototype.voucherAcceptedAs as RevisionForm['voucherAcceptedAs']) || 'MOBILE_VOUCHER', voucherInstructions: revision.voucherInstructions || String(prototype.voucherInstructions || 'Show your voucher to the operator at the meeting point.'), cancellationPreset: (revision.cancellationPreset as RevisionForm['cancellationPreset']) || (prototype.cancellationPreset as RevisionForm['cancellationPreset']) || 'MODERATE', travellerDetails: revision.travellerDetails ?? (typeof prototype.travellerDetails === 'string' ? prototype.travellerDetails : 'Lead name, Mobile, Pickup hotel'), amendmentPolicy: (revision.amendmentPolicy as RevisionForm['amendmentPolicy']) || (prototype.amendmentPolicy as RevisionForm['amendmentPolicy']) || 'DATE_CHANGE_24H',
   };
 }
 

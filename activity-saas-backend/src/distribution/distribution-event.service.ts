@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { DistributionEventType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsQueryDto } from './distribution.dto';
@@ -14,6 +14,20 @@ export class DistributionEventService {
   async list(auth: DistributionAuthContext, query: EventsQueryDto) { const cursor = cursorDecode(query.cursor); const events = await this.prisma.distributionEvent.findMany({ where: { channelId: auth.channelId, ...(cursor ? { OR: [{ createdAt: { gt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { gt: cursor.id } }] } : {}) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: query.limit + 1 }); const items = events.slice(0, query.limit).map((event) => ({ id: event.id, type: event.type, resourceType: event.resourceType, resourceId: event.resourceId, externalResourceCode: event.externalResourceCode, payload: event.payload, occurredAt: event.occurredAt, createdAt: event.createdAt })); const last = items.at(-1); return { items, nextCursor: events.length > query.limit && last ? cursorEncode(last.createdAt, last.id) : null }; }
 }
 
+type FeedSource = { id: string; aggregateType: string; aggregateId: string | null; createdAt: Date };
+type FeedTarget = { channelId: string; externalResourceCode: string | null };
+
+export function appendFeedChanges(tx: Prisma.TransactionClient, source: FeedSource, type: DistributionEventType, targets: FeedTarget[]) {
+  const resourceId = source.aggregateId || source.id;
+  return tx.distributionEvent.createMany({
+    data: targets.map(target => ({
+      ...target, sourceOutboxEventId: source.id, type, resourceType: source.aggregateType, resourceId, occurredAt: source.createdAt,
+      payload: { resourceType: source.aggregateType, resourceId, changeType: type },
+    })),
+    skipDuplicates: true,
+  });
+}
+
 @Injectable()
 export class DistributionEventProjectorService {
   private readonly consumerKey = 'distribution-v1';
@@ -21,6 +35,10 @@ export class DistributionEventProjectorService {
   private classify(event: any): DistributionEventType | null { const value = `${event.eventType} ${event.aggregateType}`.toUpperCase(); if (value.includes('QUALITY') || value.includes('DEMAND') || value.includes('FINANCE') || value.includes('SETTLEMENT')) return null; if (value.includes('MAPPING') || value.includes('CHANNEL')) return DistributionEventType.MAPPING_CHANGED; if (value.includes('PRICES') || value.includes('PRICING') || value.includes('RATE') || value.includes('COMMERCIAL')) return DistributionEventType.RATE_CHANGED; if (value.includes('PRODUCT') || value.includes('REVISION')) return DistributionEventType.PRODUCT_CHANGED; if (value.includes('VARIANT')) return DistributionEventType.VARIANT_CHANGED; if (value.includes('INVENTORY') || value.includes('SESSION') || value.includes('SCHEDULE') || value.includes('RESOURCE')) return DistributionEventType.AVAILABILITY_CHANGED; if (value.includes('BOOKING')) return DistributionEventType.BOOKING_CHANGED; return null; }
   private async routes(tx: Prisma.TransactionClient, event: any, type: DistributionEventType) {
     const payload = (event.payload || {}) as any; const route = (channelId: string, externalResourceCode: string | null) => ({ channelId, externalResourceCode });
+    if (['PRODUCT_FEED_REFRESH', 'PRODUCT_TEST_DATA_CHANGED'].includes(event.eventType)) {
+      // Replay manual catalogue changes using the destinations recorded at submission.
+      return (payload.targets as FeedTarget[] ?? []);
+    }
     if (event.aggregateType === 'Booking') { const row = await tx.booking.findUnique({ where: { id: event.aggregateId! }, select: { distributionChannelId: true } }); return row?.distributionChannelId ? [route(row.distributionChannelId, null)] : []; }
     if (event.aggregateType === 'DistributionChannel' || payload.channelId && (event.aggregateType === 'DistributionChannel' || event.aggregateType.includes('ChannelMapping'))) return [route(payload.channelId || event.aggregateId, payload.externalProductCode || payload.externalVariantCode || payload.externalRatePlanCode || null)];
     if (event.aggregateType === 'Product' || event.aggregateType === 'ProductRevision') { const productId = payload.productId || event.aggregateId; const rows = await tx.productChannelMapping.findMany({ where: { productId, status: 'ACTIVE' }, select: { channelId: true, externalProductCode: true } }); return rows.map((row) => route(row.channelId, row.externalProductCode)); }
@@ -35,7 +53,69 @@ export class DistributionEventProjectorService {
     if (ratePlanIds.length) { const rows = await tx.ratePlanChannelMapping.findMany({ where: { ratePlanId: { in: ratePlanIds }, status: 'ACTIVE' }, select: { channelId: true, externalRatePlanCode: true } }); return rows.map((row) => route(row.channelId, row.externalRatePlanCode)); }
     return [];
   }
-  async project(limit = 100) {
-    return this.prisma.$transaction(async (tx) => { const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${this.consumerKey})) AS locked`; if (!lock?.locked) return { inspected: 0, projected: 0, cursor: null, busy: true }; const cursor = await tx.distributionProjectionCursor.findUnique({ where: { consumerKey: this.consumerKey } }); const events = await tx.outboxEvent.findMany({ where: cursor?.lastCreatedAt ? { OR: [{ createdAt: { gt: cursor.lastCreatedAt } }, { createdAt: cursor.lastCreatedAt, id: { gt: cursor.lastEventId ?? '' } }] } : {}, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: limit }); let projected = 0; for (const event of events) { const type = this.classify(event); if (!type) continue; for (const target of await this.routes(tx, event, type)) { const channel = await tx.distributionChannel.findUnique({ where: { id: target.channelId }, select: { id: true } }); if (!channel) continue; await tx.distributionEvent.create({ data: { channelId: target.channelId, sourceOutboxEventId: event.id, type, resourceType: event.aggregateType, resourceId: event.aggregateId || event.id, externalResourceCode: target.externalResourceCode, occurredAt: event.createdAt, payload: { resourceType: event.aggregateType, resourceId: event.aggregateId || event.id, changeType: type } } }).catch((error: any) => { if (error?.code !== 'P2002') throw error; }); projected += 1; } } const last = events.at(-1); if (last) await tx.distributionProjectionCursor.upsert({ where: { consumerKey: this.consumerKey }, update: { lastCreatedAt: last.createdAt, lastEventId: last.id }, create: { consumerKey: this.consumerKey, lastCreatedAt: last.createdAt, lastEventId: last.id } }); return { inspected: events.length, projected, cursor: last ? { lastCreatedAt: last.createdAt, lastEventId: last.id } : cursor ?? null }; }, { maxWait: 30000, timeout: 30000 });
+  async project(limit = 100, retrySourceEventId?: string) {
+    type FailedEvent = { id: string; createdAt: Date; resourceType: string; resourceId: string; channelId: string | null };
+    let current: FailedEvent | undefined;
+    try {
+      return await this.prisma.$transaction(async tx => {
+        const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${this.consumerKey})) AS locked`;
+        if (!lock?.locked) return { inspected: 0, projected: 0, cursor: null, busy: true };
+        const cursor = await tx.distributionProjectionCursor.findUnique({ where: { consumerKey: this.consumerKey } });
+        if (retrySourceEventId && !await tx.distributionProjectionFailure.findUnique({ where: { sourceEventId: retrySourceEventId } })) {
+          return { inspected: 0, projected: 0, cursor, alreadyResolved: true };
+        }
+        const events = await tx.outboxEvent.findMany({
+          where: retrySourceEventId ? { id: retrySourceEventId } : cursor?.lastCreatedAt
+            ? { OR: [{ createdAt: { gt: cursor.lastCreatedAt } }, { createdAt: cursor.lastCreatedAt, id: { gt: cursor.lastEventId ?? '' } }] } : {},
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: limit,
+        });
+        if (retrySourceEventId && !events.length) throw new ConflictException('The source event is no longer available to retry.');
+        let projected = 0;
+        for (const event of events) {
+          // The voucher publisher creates its scoped feed row in the same transaction.
+          if (event.aggregateType === 'PartnerVoucherDelivery') continue;
+          const type = this.classify(event);
+          if (!type) continue;
+          current = { id: event.id, createdAt: event.createdAt, resourceType: event.aggregateType, resourceId: event.aggregateId || event.id, channelId: null };
+          for (const target of await this.routes(tx, event, type)) {
+            current.channelId = target.channelId;
+            const channel = await tx.distributionChannel.findUnique({ where: { id: target.channelId }, select: { id: true } });
+            if (!channel) continue;
+            const result = await appendFeedChanges(tx, event, type, [target]);
+            projected += result.count;
+          }
+          current = undefined;
+        }
+        const last = events.at(-1);
+        if (last) {
+          await tx.distributionProjectionFailure.deleteMany({ where: { sourceEventId: { in: events.map(event => event.id) } } });
+        }
+        // A focused retry may run ahead of the cursor. Normal projection still visits all earlier events.
+        if (last && !retrySourceEventId) {
+          const position = { lastCreatedAt: last.createdAt, lastEventId: last.id };
+          await tx.distributionProjectionCursor.upsert({ where: { consumerKey: this.consumerKey }, update: position, create: { consumerKey: this.consumerKey, ...position } });
+        }
+        return { inspected: events.length, projected,
+          cursor: last && !retrySourceEventId ? { lastCreatedAt: last.createdAt, lastEventId: last.id } : cursor ?? null };
+      }, { maxWait: 30000, timeout: 30000 });
+    } catch (error) {
+      // An unsuccessful batch rolls back. Check the cursor under the same lock before recording
+      // the failure, since another worker may already have retried it successfully.
+      const failed = current as FailedEvent | undefined;
+      if (failed) {
+        const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : 'PROJECTION_FAILED';
+        await this.prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${this.consumerKey}))::text`;
+          const cursor = await tx.distributionProjectionCursor.findUnique({ where: { consumerKey: this.consumerKey } });
+          if (cursor?.lastCreatedAt && (cursor.lastCreatedAt > failed.createdAt ||
+            (+cursor.lastCreatedAt === +failed.createdAt && (cursor.lastEventId ?? '') >= failed.id))) return;
+          if (retrySourceEventId && !await tx.distributionProjectionFailure.findUnique({ where: { sourceEventId: failed.id } })) return;
+          const data = { channelId: failed.channelId, resourceType: failed.resourceType, resourceId: failed.resourceId, errorCode: code };
+          await tx.distributionProjectionFailure.upsert({ where: { sourceEventId: failed.id }, create: { sourceEventId: failed.id, ...data },
+            update: { ...data, lastFailedAt: new Date(), attempts: { increment: 1 } } });
+        });
+      }
+      throw error;
+    }
   }
 }

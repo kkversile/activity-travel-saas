@@ -1,20 +1,24 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
-import { DEFAULT_PRODUCT_DESTINATIONS, locationToken, ProductDestination } from '../common/product-entry-contract';
+import { DEFAULT_PRODUCT_DESTINATIONS, locationToken, productDestinationKey, ProductDestination } from '../common/product-entry-contract';
+import { readReferenceAvailability } from '../common/catalogue-reference-availability';
+import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 
 const KEY = 'PRODUCT_DESTINATION_CATALOGUE';
 @Injectable()
 export class ProductDestinationsService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
-  async list(client: any = this.prisma): Promise<ProductDestination[]> {
+  async list(client: any = this.prisma, includeRetired = false): Promise<ProductDestination[]> {
     const setting = await client.globalSetting.findFirst({ where: { tenantId: null, key: KEY }, orderBy: { createdAt: 'asc' }, select: { value: true } });
+    const retired = new Set(includeRetired ? [] : (await readReferenceAvailability(client)).retired.destination);
     const extra = Array.isArray(setting?.value?.destinations) ? setting.value.destinations : [];
     const seen = new Set<string>();
     return [...DEFAULT_PRODUCT_DESTINATIONS, ...extra].filter(row => {
       if (!row || !['country','state','city'].every(key => typeof row[key] === 'string' && row[key].trim())) return false;
+      if (retired.has(productDestinationKey(row))) return false;
       const key = JSON.stringify(['country','state','city'].map(field => locationToken(row[field])));
       if (seen.has(key)) return false;
       seen.add(key);
@@ -29,9 +33,14 @@ export class ProductDestinationsService {
       row[key] = row[key].trim().replace(/\s+/g, ' ');
     }
     return this.prisma.$transaction(async tx => {
+      await lockActivityTaxonomy(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(184723, 2)`;
-      const all = await this.list(tx);
-      if (all.some(existing => ['country','state','city'].every(key => locationToken(existing[key as keyof ProductDestination]) === locationToken(row[key as keyof ProductDestination])))) return { destinations: all, added: false };
+      const { retired } = await readReferenceAvailability(tx);
+      if (retired.destination.includes(productDestinationKey(row))) throw new ConflictException('Restore this destination in Catalogue setup.');
+      const all = await this.list(tx, true);
+      if (all.some(existing => ['country','state','city'].every(key => locationToken(existing[key as keyof ProductDestination]) === locationToken(row[key as keyof ProductDestination])))) {
+        return { destinations: all.filter(place => !retired.destination.includes(productDestinationKey(place))), added: false };
+      }
       if (all.length >= 5000) throw new BadRequestException('The catalogue supports up to 5,000 destinations.');
       // Reuse canonical parent names to prevent duplicate countries/regions differing only by case.
       row.country = all.find(item => locationToken(item.country) === locationToken(row.country))?.country || row.country;

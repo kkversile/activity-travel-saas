@@ -14,7 +14,7 @@ it('shows the duration correction inline, focuses its input and preserves the re
     if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
     return [] as never;
   });
-  render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+  render(<ExperienceWizardModal product={product} fullPage adminContext onDone={vi.fn()} onChanged={vi.fn()} />);
   const input = await screen.findByRole('spinbutton', { name: 'Duration value' });
   await waitFor(() => expect(input).toHaveValue(2));
   fireEvent.change(input, { target: { value: '0' } }); fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);

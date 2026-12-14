@@ -18,6 +18,10 @@ export class AuditService {
   constructor(private readonly requestContext: RequestContextService) {}
 
   async write(client: DbClient, input: AuditInput) {
+    const details = json(input.metadata);
+    const actorStaffRole = input.actor?.role === UserRole.ADMIN ? input.actor.staffRole : undefined;
+    const metadata = actorStaffRole && (details === undefined || (typeof details === 'object' && !Array.isArray(details)))
+      ? { ...details, actorStaffRole } : details;
     const event = await client.auditLog.create({ data: {
       tenantId: input.tenantId ?? input.actor?.tenantId ?? null,
       actorId: input.actor?.sub ?? null,
@@ -28,7 +32,7 @@ export class AuditService {
       reason: input.reason?.trim() || null,
       beforeState: json(input.beforeState),
       afterState: json(input.afterState),
-      metadata: json(input.metadata),
+      metadata,
       correlationId: input.correlationId ?? this.requestContext.correlationId ?? null,
     } });
     if ((client as any).publicIdentifier) {

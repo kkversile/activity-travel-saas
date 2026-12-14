@@ -205,6 +205,16 @@ describe('Vendor onboarding', () => {
     expect(await screen.findByText('Your draft is started. Use Save draft or Save & continue to keep your changes.')).toBeInTheDocument();
   });
 
+  it('shows a document request on an older application without a start date', async () => {
+    vi.spyOn(api, 'request').mockResolvedValue({
+      ...draft, status: 'CHANGES_REQUESTED', currentStep: 3, reviewReason: 'Upload a legible PAN certificate.',
+    } as never);
+    render(<Onboarding />);
+
+    expect(await screen.findByText('Upload a legible PAN certificate.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Start onboarding/i })).not.toBeInTheDocument();
+  });
+
   it('allows prototype-style step navigation and selects the agreement for each supplier type', async () => {
     vi.spyOn(api, 'request').mockResolvedValueOnce({ ...draft, startedAt: new Date().toISOString(), supplementalData: { supplierType: 'Direct operator' } } as never);
     render(<Onboarding />);

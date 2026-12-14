@@ -8,6 +8,8 @@ import { OutboxModule } from '../outbox/outbox.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { StorageModule } from '../storage/storage.module';
 import { AgentBookingsController } from './agent-bookings.controller';
+import { AdminBookingRescheduleController, AgentBookingRescheduleController } from './booking-reschedule.controller';
+import { BookingRescheduleService } from './booking-reschedule.service';
 import { BookingExpiryService } from './booking-expiry.service';
 import { BookingExpiryWorker } from './booking-expiry.worker';
 import { CancellationPolicyService } from './cancellation-policy.service';
@@ -21,6 +23,17 @@ import { CancellationService } from './cancellation.service';
 import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
 import { DistributionModule } from '../distribution/distribution.module';
 import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
+import { WeatherReschedulingService } from './weather-rescheduling.service';
+import { SchedulesModule } from '../schedules/schedules.module';
 
-@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, EligibilityModule, CommercialModule, InventoryModule, DistributionModule, VendorOutletsModule], controllers: [BookingsController, AgentBookingsController, VendorBookingsController], providers: [BookingsService, BookingExpiryService, BookingExpiryWorker, BookingSnapshotService, BookingProjectionService, CancellationPolicyService, CancellationService, FulfilmentLifecycleService, RolesGuard], exports: [BookingsService, BookingExpiryService, CancellationService, FulfilmentLifecycleService] })
+@Module({
+  imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, EligibilityModule, CommercialModule,
+    InventoryModule, DistributionModule, VendorOutletsModule, SchedulesModule],
+  controllers: [BookingsController, AgentBookingsController, VendorBookingsController,
+    AdminBookingRescheduleController, AgentBookingRescheduleController],
+  providers: [BookingsService, BookingExpiryService, BookingExpiryWorker, BookingSnapshotService,
+    BookingProjectionService, BookingRescheduleService, CancellationPolicyService, CancellationService,
+    FulfilmentLifecycleService, WeatherReschedulingService, RolesGuard],
+  exports: [BookingsService, BookingExpiryService, CancellationService, FulfilmentLifecycleService, WeatherReschedulingService],
+})
 export class BookingsModule {}

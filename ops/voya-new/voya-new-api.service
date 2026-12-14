@@ -1,0 +1,19 @@
+[Unit]
+Description=Voya New demo API
+After=network-online.target docker.service
+Wants=network-online.target
+[Service]
+User=voya-new
+Group=voya-new
+WorkingDirectory=/srv/voya-new/release/activity-saas-backend
+EnvironmentFile=/etc/voya-new/api.env
+Environment=PATH=/opt/node-v22.23.5-linux-x64/bin:/usr/bin:/bin
+ExecStart=/opt/node-v22.23.5-linux-x64/bin/node dist/main.js
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/srv/voya-new/storage
+[Install]
+WantedBy=multi-user.target

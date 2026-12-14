@@ -1,0 +1,75 @@
+import type { PrismaService } from '../prisma/prisma.service';
+import { CommercialService } from './commercial.service';
+import { CommercialController } from './commercial.controller';
+import { CommercialCalculatorService } from './commercial-calculator.service';
+
+describe('Admin pricing calculator', () => {
+  it('uses the booking calculation with the selected channel and agency', async () => {
+    const evaluateInternal = jest.fn().mockResolvedValue({ finalAmount: '1500.00' });
+    const controller = new CommercialController({ evaluateInternal } as unknown as CommercialService);
+    const selection = { serviceDate: '2026-12-24T12:00:00Z', ratePlanId: 'rp', units: 1, travellers: [] };
+    await controller.pricePreview({ ...selection, channel: 'VOYA_WEB' });
+    await controller.pricePreview({ ...selection, channel: 'VOYA_AGENT', agentTenantId: 'agency' });
+    expect(evaluateInternal.mock.calls[0][0]).toMatchObject({ channel: 'VOYA_WEB', agentFacingRequired: false, serviceDate: new Date(selection.serviceDate) });
+    expect(evaluateInternal.mock.calls[1][0]).toMatchObject({ channel: 'VOYA_AGENT', agentTenantId: 'agency', agentFacingRequired: true });
+  });
+
+  it('lists valid commission increases and intersects the offer with its commercial version', async () => {
+    const from = '2090-01-01';
+    const version = { id: 'v', effectiveFrom: new Date(from), effectiveTo: new Date('2090-02-01'),
+      supplierCommissionPercent: 12, sourcePayload: { commissionBoost: { percent: 16, from: '2089-12-01', to: '2090-03-05', weekdays: ['MON'] } },
+      ratePlan: { id: 'rp', name: 'Adult', validFrom: new Date('2089-12-01'), validTo: new Date('2090-01-21'), variant: { name: 'Tandem', product: { productCode: 'P01', currentRevision: null, tenant: { name: 'River tours' } } } } };
+    const prisma = { ratePlanCommercialVersion: { findMany: jest.fn().mockResolvedValue([
+      version, { ...version, supplierCommissionPercent: 18 }, { ...version, effectiveTo: new Date('2080-01-01') },
+    ]) } };
+    const service = new CommercialService(prisma as unknown as PrismaService, {} as never, {} as never, {} as never);
+    expect(await service.commissionBoosts(['rp'])).toEqual([{ id: 'v', ratePlanId: 'rp', product: 'P01', vendor: 'River tours', plan: 'Adult', option: 'Tandem', agreement: 12, offered: 16, from, to: '2090-01-20', weekdays: ['MON'], status: 'Scheduled' }]);
+    expect(prisma.ratePlanCommercialVersion.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ratePlanId: { in: ['rp'] } }) }));
+  });
+
+  it('estimates the difference Voya keeps for the selected offer, accounting for the agent discount', async () => {
+    const version = {
+      id: 'boosted', status: 'ACTIVE', versionNumber: 1, effectiveFrom: new Date('2027-01-01'),
+      currency: 'INR', pricingUnit: 'PER_PERSON', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '15',
+      bookingMode: 'INSTANT', supplierBaseAmount: '1000', travellerPrices: [{ travellerType: 'ADULT', amount: '1000' }],
+      sourcePayload: { agreementPricing: true, commissionBoost: { percent: 20, from: '2027-01-01', to: '2027-01-31', weekdays: ['SAT'] } },
+    };
+    const rule = (kind: string, config: unknown, distributionChannelId?: string) => ({
+      id: kind, kind, scopeType: 'GLOBAL', distributionChannelId,
+      versions: [{ id: kind + '-version', priority: 0, config }],
+    });
+    const rules = [
+      rule('VOYA_REVENUE', { model: 'COMMISSION_PERCENT', percent: '15' }),
+      rule('TAX', { mode: 'NONE', rate: '0' }),
+      rule('AGENT_COMMERCIAL', { model: 'NET_PLUS_MARKUP', markupAmount: '0' }, 'VOYA_AGENT'),
+      rule('ELIGIBILITY', { decision: 'ALLOW' }, 'VOYA_AGENT'),
+    ];
+    const prisma = {
+      ratePlan: { findUnique: async () => ({ id: 'rp', variant: { productId: 'product', product: { tenantId: 'vendor' } } }) },
+      ratePlanCommercialVersion: { findMany: async () => [version] },
+      commercialRule: { findMany: async () => rules },
+      distributionChannel: { findUnique: async ({ where }: { where: { code: string } }) => ({ id: where.code }) },
+      agentGroupMember: { findMany: async () => [] },
+    };
+    const controller = new CommercialController(new CommercialService(prisma as unknown as PrismaService, {} as never, {} as never, new CommercialCalculatorService()));
+    const scenario = { ratePlanId: 'rp', serviceDate: '2027-01-02T12:00:00Z', travellers: [{ travellerType: 'ADULT' as const, quantity: 2 }],
+      units: 1, channel: 'VOYA_WEB', commissionBoostVersionId: version.id, expectedBookings: 40 };
+    const web = await controller.pricePreview(scenario);
+    expect(web).toMatchObject({ ready: true, reasonCodes: [], commissionBoostPoints: 5, supplier: { commission: '400.00' },
+      commissionBoostEstimate: { status: 'READY', currency: 'INR', perBooking: '100.00', expectedBookings: 40, total: '4000.00' } });
+    const agent = await controller.pricePreview({ ...scenario, channel: 'VOYA_AGENT', agentTenantId: 'agency' });
+    expect(agent).toMatchObject({ ready: true, agentBoostDiscount: '100.00',
+      commissionBoostEstimate: { status: 'READY', perBooking: '0.00', total: '0.00' } });
+    const ordinary = await controller.pricePreview({ ...scenario, commissionBoostVersionId: undefined });
+    expect(ordinary.quoteFingerprint).toBe(web.quoteFingerprint);
+    expect(ordinary).not.toHaveProperty('commissionBoostEstimate');
+    await expect(controller.pricePreview({ ...scenario, expectedBookings: undefined }))
+      .resolves.toMatchObject({ commissionBoostEstimate: { status: 'READY', perBooking: '100.00' } });
+    await expect(controller.pricePreview({ ...scenario, serviceDate: '2027-01-03T12:00:00Z' }))
+      .resolves.toMatchObject({ commissionBoostEstimate: { status: 'OUTSIDE_BOOST' } });
+    await expect(controller.pricePreview({ ...scenario, commissionBoostVersionId: 'different-offer' }))
+      .resolves.toMatchObject({ commissionBoostEstimate: { status: 'OUTSIDE_BOOST' } });
+    await expect(controller.pricePreview({ ...scenario, travellers: [{ travellerType: 'CHILD', quantity: 1 }] }))
+      .resolves.toMatchObject({ commissionBoostEstimate: { status: 'QUOTE_UNAVAILABLE' } });
+  });
+});

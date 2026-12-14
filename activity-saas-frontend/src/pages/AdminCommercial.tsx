@@ -1,32 +1,12 @@
-import { useEffect, useState } from "react";
+import AdminPriceCalculator, { formatBoostRevenue, type BoostScenario, type PriceChannel, type SavedBoostEstimate } from "./AdminPriceCalculator";
+import AdminPricingRules, { ruleKindLabels, ruleModelLabels, ruleScopeLabels, type PricingRule } from "./AdminPricingRules";
+import type { AgentGroup } from "./AdminAgentGroups";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { ErrorBox, Field, Loading, Panel } from "../components/Ui";
+import { Badge, ErrorBox, Field, Loading, Panel } from "../components/Ui";
 import { SharedDatePicker } from "../components/SharedDatePicker";
 
-type Version = {
-  id: string;
-  versionNumber: number;
-  status: string;
-  effectiveFrom: string;
-  effectiveTo?: string | null;
-  priority: number;
-  config: Record<string, unknown>;
-  createdById?: string;
-};
-type Rule = {
-  id: string;
-  code: string;
-  name: string;
-  kind: string;
-  scopeType: string;
-  versions: Version[];
-};
-type Group = {
-  id: string;
-  code: string;
-  name: string;
-  members: Array<{ agentTenant: { id: string; name: string } }>;
-};
+type Boost = BoostScenario & { vendor: string; agreement: number; offered: number; status: string };
 type Guardrails = {
   minimumNetMarginPercent: number;
   websiteGatewayFeePercent: number;
@@ -34,11 +14,33 @@ type Guardrails = {
   pendingConfiguration?: { minimumNetMarginPercent: number; websiteGatewayFeePercent: number } | null;
   pendingUpdatedById?: string | null;
 };
-const now = () => new Date().toISOString().slice(0, 16);
+const indiaOffsetMinutes = 330;
+const now = () => new Date(Date.now() + indiaOffsetMinutes * 60_000).toISOString().slice(0, 16);
+const modelsByKind = {
+  VOYA_REVENUE: ['MARKUP_PERCENT', 'MARKUP_FIXED', 'COMMISSION_PERCENT'],
+  AGENT_COMMERCIAL: ['NET_PLUS_MARKUP', 'SELLING_PRICE_COMMISSION', 'AGENT_SPECIFIC_PRICE'],
+  ELIGIBILITY: ['ALLOW', 'DENY'],
+};
+const labelsByModel = { ...ruleModelLabels, ALLOW: 'Allow bookings', DENY: 'Block bookings' };
+type RuleKind = keyof typeof ruleKindLabels;
+type RuleScope = keyof typeof ruleScopeLabels;
+const boostDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
 
-export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, currentUserId = "" }: { canApprove?: boolean; canManageGuardrails?: boolean; currentUserId?: string }) {
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
+export default function AdminCommercial({ canApprove = false, canManageGuardrails = false, onManageAgentGroups, onOpenSelectionWeights, onOpenVendorVerification, currentUserId = "" }: {
+  canApprove?: boolean;
+  canManageGuardrails?: boolean;
+  onManageAgentGroups?: () => void;
+  onOpenSelectionWeights?: () => void;
+  onOpenVendorVerification?: () => void;
+  currentUserId?: string;
+}) {
+  const [rules, setRules] = useState<PricingRule[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [boosts, setBoosts] = useState<Boost[]>([]);
+  const [rankWeight, setRankWeight] = useState<number | null>();
+  const [selectedBoost, setSelectedBoost] = useState<Boost>();
+  const [boostEstimates, setBoostEstimates] = useState<Record<string, SavedBoostEstimate>>({});
+  const [groups, setGroups] = useState<AgentGroup[]>([]);
   const [guardrails, setGuardrails] = useState<Guardrails | null>(null);
   const [marginFloorDraft, setMarginFloorDraft] = useState("4");
   const [websiteFeeDraft, setWebsiteFeeDraft] = useState("1.8");
@@ -47,34 +49,45 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [loading, setLoading] = useState(true);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
-  const [kind, setKind] = useState("VOYA_REVENUE");
-  const [scopeType, setScopeType] = useState("GLOBAL");
+  const [kind, setKind] = useState<RuleKind>("VOYA_REVENUE");
+  const [scopeType, setScopeType] = useState<RuleScope>("GLOBAL");
+  const [channels, setChannels] = useState<PriceChannel[]>([]);
+  const [ruleChannel, setRuleChannel] = useState("");
   const [scopeId, setScopeId] = useState("");
   const [model, setModel] = useState("MARKUP_PERCENT");
   const [value, setValue] = useState("10");
   const [effectiveFrom, setEffectiveFrom] = useState(now());
   const [effectiveTo, setEffectiveTo] = useState("");
   const [priority, setPriority] = useState("0");
-  const [groupCode, setGroupCode] = useState("");
-  const [groupName, setGroupName] = useState("");
-  const [memberGroupId, setMemberGroupId] = useState("");
-  const [agentTenantId, setAgentTenantId] = useState("");
-  const [ratePlanId, setRatePlanId] = useState("");
-  const [serviceDate, setServiceDate] = useState(now());
-  const [units, setUnits] = useState("1");
-  const [adult, setAdult] = useState("1");
-  const [child, setChild] = useState("0");
-  const [senior, setSenior] = useState("0");
-  const [quote, setQuote] = useState<any>(null);
+  const ruleDialog = useRef<HTMLDialogElement>(null);
+  const boostDialog = useRef<HTMLDialogElement>(null);
+  const [savingRule, setSavingRule] = useState(false);
+  const [ruleError, setRuleError] = useState("");
+
+  const models = modelsByKind[kind as keyof typeof modelsByKind] ?? [];
+  const hasAmount = kind === 'VOYA_REVENUE' || kind === 'AGENT_COMMERCIAL' || kind === 'PROMOTION';
+  const percentModel = kind === 'PROMOTION' || model === 'MARKUP_PERCENT' || model === 'COMMISSION_PERCENT' || model === 'SELLING_PRICE_COMMISSION';
+  const fromInstant = new Date(effectiveFrom + '+05:30');
+  const toInstant = effectiveTo ? new Date(effectiveTo + '+05:30') : null;
+  const validDates = Number.isFinite(fromInstant.valueOf()) && (!toInstant || toInstant > fromInstant);
+  const validAmount = !hasAmount || (/^\d+(\.\d{1,4})?$/.test(value) && (!percentModel || Number(value) <= 100));
+  const canSubmitRule = Boolean(code.trim() && name.trim() && (scopeType === 'GLOBAL' || scopeId.trim()) &&
+    validDates && validAmount && Number.isInteger(Number(priority)));
+
+  function selectRuleKind(next: RuleKind) {
+    setKind(next);
+    setModel(modelsByKind[next as keyof typeof modelsByKind]?.[0] ?? '');
+  }
 
   async function load() {
     try {
-      const [r, g] = await Promise.all([
-        api.request<Rule[]>("/admin/commercial-rules"),
-        api.request<Group[]>("/admin/agent-groups"),
+      const [r, g, b] = await Promise.all([
+        api.request<PricingRule[]>("/admin/commercial-rules"),
+        onManageAgentGroups ? api.request<AgentGroup[]>("/admin/agent-groups") : Promise.resolve([]),
+        api.request<Boost[]>("/admin/commercial/commission-boosts"),
       ]);
       setRules(r);
-      setGroups(g);
+      setGroups(g); setBoosts(b); setBoostEstimates({}); setRevision(value => value + 1);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -94,6 +107,14 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   useEffect(() => {
     void load();
   }, []);
+  useEffect(() => {
+    if (!onOpenSelectionWeights) return;
+    let active = true;
+    api.request<{ commissionRankWeightEffectivePercent: number }>('/admin/experience-matching/selection-rules?scope=GLOBAL')
+      .then(result => { if (active) setRankWeight(result.commissionRankWeightEffectivePercent ?? null); })
+      .catch(() => { if (active) setRankWeight(null); });
+    return () => { active = false; };
+  }, [Boolean(onOpenSelectionWeights)]);
   function config() {
     if (kind === "VOYA_REVENUE")
       return {
@@ -134,7 +155,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         appliesTo: "ADULT",
         funder: "SUPPLIER",
       };
-    return { decision: "ALLOW" };
+    return { decision: model };
   }
   function scopeBody() {
     const field: Record<string, string> = {
@@ -145,39 +166,30 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
       AGENT_GROUP: "agentGroupId",
       AGENT: "agentTenantId",
     };
-    return scopeType === "GLOBAL" ? {} : { [field[scopeType]]: scopeId };
+    return scopeType === "GLOBAL" ? {} : { [field[scopeType]]: scopeId.trim() };
   }
   async function createRule() {
-    setError("");
+    if (savingRule || !canSubmitRule) return;
+    setSavingRule(true); setRuleError("");
     setNotice("");
     try {
-      const rule = await api.request<Rule>("/admin/commercial-rules", {
+      await api.request("/admin/commercial-rules/with-initial-version", {
         method: "POST",
-        body: JSON.stringify({ code, name, kind, scopeType, ...scopeBody() }),
+        body: JSON.stringify({
+          rule: { code: code.trim(), name: name.trim(), kind, scopeType, ...scopeBody(), distributionChannelId: ruleChannel || undefined },
+          version: { effectiveFrom: fromInstant.toISOString(), effectiveTo: toInstant?.toISOString(),
+            config: config(), priority: Number(priority), stackingMode: "EXCLUSIVE" },
+        }),
       });
-      const version = await api.request<Version>(
-        `/admin/commercial-rules/${rule.id}/versions`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            effectiveFrom: new Date(effectiveFrom).toISOString(),
-            effectiveTo: effectiveTo
-              ? new Date(effectiveTo).toISOString()
-              : undefined,
-            config: config(),
-            priority: Number(priority),
-            stackingMode: "EXCLUSIVE",
-          }),
-        },
-      );
-      setNotice("Pricing rule submitted. It becomes active after a different Admin approves it.");
+      ruleDialog.current?.close();
+      setNotice("Pricing rule submitted. A different Finance reviewer or Super Admin must approve it.");
       setCode("");
       setName("");
-      setScopeId("");
+      setScopeId(""); setRuleChannel("");
       await load();
     } catch (e) {
-      setError((e as Error).message);
-    }
+      setRuleError((e as Error).message);
+    } finally { setSavingRule(false); }
   }
   async function activate(id: string) {
     try {
@@ -199,63 +211,6 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         method: "POST",
       });
       await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-  async function createGroup() {
-    try {
-      await api.request("/admin/agent-groups", {
-        method: "POST",
-        body: JSON.stringify({ code: groupCode, name: groupName }),
-      });
-      setGroupCode("");
-      setGroupName("");
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-  async function addMember() {
-    try {
-      await api.request(`/admin/agent-groups/${memberGroupId}/members`, {
-        method: "POST",
-        body: JSON.stringify({ agentTenantId }),
-      });
-      setAgentTenantId("");
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-  async function removeMember(groupId: string, tenantId: string) {
-    try {
-      await api.request(`/admin/agent-groups/${groupId}/members/${tenantId}`, {
-        method: "DELETE",
-      });
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-  async function runQuote() {
-    try {
-      setQuote(
-        await api.request("/admin/commercial/quote", {
-          method: "POST",
-          body: JSON.stringify({
-            ratePlanId,
-            serviceDate: new Date(serviceDate).toISOString(),
-            units: Number(units),
-            travellers: [
-              { travellerType: "ADULT", quantity: Number(adult) },
-              { travellerType: "CHILD", quantity: Number(child) },
-              { travellerType: "SENIOR", quantity: Number(senior) },
-            ].filter((x) => x.quantity > 0),
-            agentTenantId: agentTenantId || undefined,
-          }),
-        }),
-      );
     } catch (e) {
       setError((e as Error).message);
     }
@@ -288,11 +243,15 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         <div>
           <h2>Pricing &amp; margins</h2>
           <p className="muted">
-            Rules decide the price on each channel and what we keep. The most
-            specific matching rule wins; guardrails always apply.
+            How a vendor's price becomes the price on each channel. The most specific rule wins.
           </p>
         </div>
+        <div className="admin-toolbar">
+          {onOpenVendorVerification && <button type="button" className="btn" onClick={onOpenVendorVerification}>Vendor verification</button>}
+          <button type="button" className="btn primary" onClick={() => { setRuleError(""); ruleDialog.current?.showModal(); }}>+ New rule</button>
+        </div>
       </div>
+      <AdminPriceCalculator revision={revision} onChannels={setChannels} />
       {guardrails && <Panel title="Commercial guardrails">
         <p className="muted">Active values are used by marketplace eligibility, booking quotes, and the multi-supplier preview. Changes require a different Super Admin to approve.</p>
         <div className="form-grid three">
@@ -307,7 +266,9 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         </div>}
         <button className="btn primary" disabled={Boolean(guardrails.pendingConfiguration) || !Number.isFinite(Number(marginFloorDraft)) || !Number.isFinite(Number(websiteFeeDraft))} onClick={() => void submitGuardrails()}>Submit guardrails for approval</button>
       </Panel>}
-      <Panel title="Create commercial rule">
+      <dialog className="admin-pricing-dialog" ref={ruleDialog} aria-label="New pricing rule" onCancel={e => { if (savingRule) e.preventDefault(); }}>
+      <Panel title="New pricing rule" action={<button type="button" className="btn small" disabled={savingRule} onClick={() => ruleDialog.current?.close()}>Close</button>}>
+        {ruleError && <ErrorBox error={ruleError} />}
         <div className="form-grid four">
           <Field label="Code">
             <input value={code} onChange={(e) => setCode(e.target.value)} />
@@ -315,81 +276,52 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           <Field label="Name">
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="Kind">
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option>VOYA_REVENUE</option>
-              <option>AGENT_COMMERCIAL</option>
-              <option>TAX</option>
-              <option>PROMOTION</option>
-              <option>FOC</option>
-              <option>ELIGIBILITY</option>
+          <Field label="What does the rule change?">
+            <select value={kind} onChange={(e) => selectRuleKind(e.target.value as RuleKind)}>
+              {Object.entries(ruleKindLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </Field>
-          <Field label="Scope">
-            <select
-              value={scopeType}
-              onChange={(e) => setScopeType(e.target.value)}
-            >
-              <option>GLOBAL</option>
-              <option>VENDOR</option>
-              <option>PRODUCT</option>
-              <option>VARIANT</option>
-              <option>RATE_PLAN</option>
-              <option>AGENT_GROUP</option>
-              <option>AGENT</option>
+          <Field label="Applies to">
+            <select value={scopeType} onChange={(e) => { setScopeType(e.target.value as RuleScope); setScopeId(''); }}>
+              {Object.entries(ruleScopeLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </Field>
-          {scopeType !== "GLOBAL" && (
-            <Field label={`${scopeType} target`}>
-              <input
-                value={scopeId}
-                onChange={(e) => setScopeId(e.target.value)}
-                placeholder="UUID"
-              />
-            </Field>
-          )}
-          <Field label="Model / decision">
+          {scopeType === "AGENT_GROUP" && onManageAgentGroups
+            ? <Field label="Agent group"><select aria-label="Agent group" value={scopeId} onChange={(e) => setScopeId(e.target.value)}>
+              <option value="">Choose a group</option>{groups.filter(group => group.active !== false).map(group =>
+                <option key={group.id} value={group.id}>{group.name}</option>)}
+            </select></Field>
+            : scopeType !== "GLOBAL" && <Field label={ruleScopeLabels[scopeType] + ' ID'}>
+              <input value={scopeId} onChange={(e) => setScopeId(e.target.value)} />
+            </Field>}
+          <Field label="Sales channel"><select aria-label="Sales channel" value={ruleChannel} onChange={e => setRuleChannel(e.target.value)}>
+            <option value="">All channels</option>{channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select></Field>
+          {models.length > 0 && <Field label="Calculation">
             <select value={model} onChange={(e) => setModel(e.target.value)}>
-              {kind === "VOYA_REVENUE" ? (
-                <>
-                  <option>MARKUP_PERCENT</option>
-                  <option>MARKUP_FIXED</option>
-                  <option>COMMISSION_PERCENT</option>
-                </>
-              ) : kind === "AGENT_COMMERCIAL" ? (
-                <>
-                  <option>NET_PLUS_MARKUP</option>
-                  <option>SELLING_PRICE_COMMISSION</option>
-                  <option>AGENT_SPECIFIC_PRICE</option>
-                </>
-              ) : (
-                <option>ALLOW</option>
-              )}
+              {models.map(key => <option key={key} value={key}>{labelsByModel[key as keyof typeof labelsByModel]}</option>)}
             </select>
-          </Field>
-          <Field label="Percent / amount">
-            <input
-              inputMode="decimal"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-            />
-          </Field>
-          <Field label="Effective from">
+          </Field>}
+          {hasAmount && <Field label={percentModel ? 'Percentage' : 'Amount in the rate plan currency'}
+            error={validAmount ? undefined : percentModel ? 'Enter a percentage from 0 to 100.' : 'Enter a non-negative amount.'}>
+            <input inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
+          </Field>}
+          <Field label="Effective from (IST)">
             <SharedDatePicker
               includeTime
               value={effectiveFrom}
               onChange={setEffectiveFrom}
               placeholder="Effective from"
-              ariaLabel="Effective from"
+              ariaLabel="Effective from (IST)"
             />
           </Field>
-          <Field label="Effective to">
+          <Field label="Effective to (IST)">
             <SharedDatePicker
               includeTime
               value={effectiveTo}
               onChange={setEffectiveTo}
               placeholder="Effective to"
-              ariaLabel="Effective to"
+              ariaLabel="Effective to (IST)"
             />
           </Field>
           <Field label="Priority">
@@ -400,262 +332,61 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
             />
           </Field>
         </div>
-        <p className="muted">
-          Typed configuration is generated from the selected rule kind;
-          unsupported supplier models are not offered.
-        </p>
-        {kind === "FOC" && (
-          <p className="muted">
-            FOC funding is currently executable only for SUPPLIER; Voya, agent,
-            and shared formulas remain not-ready.
-          </p>
-        )}
+        {!validDates && <p role="alert">Choose a start date and time. The end must be later than the start.</p>}
+        {kind === "TAX" && <p className="muted">This rule applies no tax.</p>}
+        {kind === "PROMOTION" && <p className="muted">Voya funds the percentage discount before tax.</p>}
+        {kind === "FOC" && <p className="muted">The supplier funds one free adult place for every ten qualifying adults.</p>}
         <button
           className="btn primary"
-          disabled={!code || !name || (scopeType !== "GLOBAL" && !scopeId)}
+          disabled={savingRule || !canSubmitRule}
           onClick={() => void createRule()}
         >
           Create draft version
         </button>
         <p className="muted">
-          An Admin other than the creator must approve a draft before it takes effect.
+          A different Finance reviewer or Super Admin must approve the draft.
         </p>
       </Panel>
-      <Panel title="Rules">
-        <div className="listing-list">
-          {rules.map((r) => (
-            <div className="listing-card" key={r.id}>
-              <b>
-                {r.code} · {r.name}
-              </b>
-              <span>
-                {r.kind} · {r.scopeType}
-              </span>
-              {r.versions.map((v) => (
-                <div className="rate-meta" key={v.id}>
-                  <span>
-                    v{v.versionNumber} · {v.status} · priority {v.priority}
-                  </span>
-                  <small>
-                    {v.effectiveFrom} → {v.effectiveTo || "open"}
-                  </small>
-                  {v.status === "DRAFT" && canApprove && v.createdById !== currentUserId && (
-                    <button
-                      className="btn small"
-                      onClick={() => void activate(v.id)}
-                    >
-                      Approve &amp; activate
-                    </button>
-                  )}
-                  {v.status === "DRAFT" && canApprove && v.createdById === currentUserId && <small>A different Admin must approve this pricing rule.</small>}
-                </div>
-              ))}
-              <button className="btn small" onClick={() => void archive(r.id)}>
-                Archive rule
-              </button>
-            </div>
-          ))}
-        </div>
-        {!rules.length && (
-          <div className="empty">No commercial rules configured.</div>
-        )}
+      </dialog>
+      <Panel title="Vendor commission boosts" className="commission-boosts"
+        action={<small className="muted">Vendors offering more than their agreement · no approval needed</small>}>
+        <div className="table-wrap"><table>
+          <thead><tr>{['Vendor · product', 'Rate plan', 'Agreement', 'Offered', 'When', 'Status', 'Extra revenue (est.)'].map(h => <th key={h} scope="col">{h}</th>)}</tr></thead>
+          <tbody>{boosts.length ? boosts.map(b => {
+            const estimate = boostEstimates[b.id];
+            return <tr key={b.id}><td><b>{b.vendor}</b><small>{b.product}</small></td><td>{b.plan}</td><td>{b.agreement}%</td><td><b>{b.offered}%</b></td>
+              <td>{boostDate.format(new Date(b.from))}{b.to ? ' – '+boostDate.format(new Date(b.to)) : ' onwards'}
+                <small>{b.weekdays.length ? b.weekdays.map(day => day[0] + day.slice(1).toLowerCase()).join(', ') : 'Every day'}</small></td>
+              <td><Badge value={b.status === 'In effect' ? 'In_effect' : b.status} /></td>
+              <td>
+                {estimate && <><b>{formatBoostRevenue(estimate.total, estimate.currency)}</b><small>{estimate.expectedBookings.toLocaleString('en-IN')} bookings · {estimate.channel} · {boostDate.format(new Date(estimate.date))}</small></>}
+                <button type="button" className="btn small" aria-label={`Estimate extra revenue for ${b.product} · ${b.plan}`} onClick={() => {
+                  setSelectedBoost(b);
+                  boostDialog.current?.showModal();
+                }}>{estimate ? 'Recalculate' : 'Estimate'}</button>
+              </td>
+            </tr>;
+          }) : <tr><td colSpan={7} className="empty">No current or scheduled vendor commission boosts.</td></tr>}</tbody>
+        </table></div>
+        {onOpenSelectionWeights && <div className="commission-ranking-footer">
+          <span>{rankWeight == null
+            ? rankWeight === null ? 'Commission ranking weight unavailable' : 'Loading commission ranking weight…'
+            : `Ranking weight for commission boosts in travel-agent search · ${rankWeight.toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`}</span>
+          <button type="button" className="btn small" onClick={onOpenSelectionWeights}>Open selection weights</button>
+        </div>}
       </Panel>
-      <Panel title="Agent groups">
-        <div className="form-grid three">
-          <Field label="Group code">
-            <input
-              value={groupCode}
-              onChange={(e) => setGroupCode(e.target.value)}
-            />
-          </Field>
-          <Field label="Group name">
-            <input
-              value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
-            />
-          </Field>
-          <button className="btn primary" onClick={() => void createGroup()}>
-            Create group
-          </button>
-        </div>
-        <div className="listing-list">
-          {groups.map((g) => (
-            <div className="listing-card" key={g.id}>
-              <b>
-                {g.code} · {g.name}
-              </b>
-              {g.members.map((m) => (
-                <div className="rate-meta" key={m.agentTenant.id}>
-                  <span>{m.agentTenant.name}</span>
-                  <button
-                    className="btn small"
-                    onClick={() => void removeMember(g.id, m.agentTenant.id)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-        <div className="form-grid three">
-          <Field label="Group">
-            <select
-              value={memberGroupId}
-              onChange={(e) => setMemberGroupId(e.target.value)}
-            >
-              <option value="">Select group</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="TRAVEL_AGENT tenant ID">
-            <input
-              value={agentTenantId}
-              onChange={(e) => setAgentTenantId(e.target.value)}
-            />
-          </Field>
-          <button
-            className="btn"
-            disabled={!memberGroupId || !agentTenantId}
-            onClick={() => void addMember()}
-          >
-            Add member
-          </button>
-        </div>
-      </Panel>
-      <Panel title="Internal quote simulator">
-        <div className="form-grid four">
-          <Field label="Rate plan ID">
-            <input
-              value={ratePlanId}
-              onChange={(e) => setRatePlanId(e.target.value)}
-            />
-          </Field>
-          <Field label="Service date">
-            <SharedDatePicker
-              includeTime
-              value={serviceDate}
-              onChange={setServiceDate}
-              placeholder="Service date"
-              ariaLabel="Service date"
-            />
-          </Field>
-          <Field label="Units">
-            <input
-              type="number"
-              min="1"
-              value={units}
-              onChange={(e) => setUnits(e.target.value)}
-            />
-          </Field>
-          <Field label="Agent tenant ID (optional)">
-            <input
-              value={agentTenantId}
-              onChange={(e) => setAgentTenantId(e.target.value)}
-            />
-          </Field>
-          <Field label="Adults">
-            <input
-              type="number"
-              min="0"
-              value={adult}
-              onChange={(e) => setAdult(e.target.value)}
-            />
-          </Field>
-          <Field label="Children">
-            <input
-              type="number"
-              min="0"
-              value={child}
-              onChange={(e) => setChild(e.target.value)}
-            />
-          </Field>
-          <Field label="Seniors">
-            <input
-              type="number"
-              min="0"
-              value={senior}
-              onChange={(e) => setSenior(e.target.value)}
-            />
-          </Field>
-        </div>
-        <button
-          className="btn accent"
-          disabled={!ratePlanId}
-          onClick={() => void runQuote()}
-        >
-          Calculate quote
-        </button>
-        {quote && (
-          <>
-            <div className="form-grid four">
-              <div>
-                <b>Supplier</b>
-                <p>
-                  {quote.supplier?.model || "—"} · basis{" "}
-                  {quote.supplier?.grossBasis || "—"}
-                </p>
-              </div>
-              <div>
-                <b>Vendor payable</b>
-                <p>{quote.supplier?.vendorPayable || "—"}</p>
-              </div>
-              <div>
-                <b>Voya</b>
-                <p>{quote.voya?.revenue || "—"}</p>
-              </div>
-              <div>
-                <b>Agent</b>
-                <p>{quote.agent?.facingAmount || "—"}</p>
-              </div>
-              <div>
-                <b>Tax</b>
-                <p>
-                  {quote.tax?.mode || "—"} · {quote.tax?.amount || "—"}
-                </p>
-              </div>
-              <div>
-                <b>Promotion</b>
-                <p>
-                  {quote.promotionAmount} · {quote.promotionFunder || "—"}
-                </p>
-              </div>
-              <div>
-                <b>FOC</b>
-                <p>{quote.foc?.discountAmount || "0.00"}</p>
-              </div>
-              <div>
-                <b>Commercial eligibility</b>
-                <p>{quote.commercialEligibility}</p>
-              </div>
-              <div>
-                <b>Final</b>
-                <p>{quote.finalAmount}</p>
-              </div>
-            </div>
-            <p>
-              <b>Reason codes:</b> {quote.reasonCodes?.join(", ") || "none"}
-            </p>
-            <details>
-              <summary>Applied rule versions / raw trace</summary>
-              <pre className="json-preview">
-                {JSON.stringify(
-                  {
-                    appliedRules: quote.appliedRules,
-                    calculationOutputs: quote.calculationOutputs,
-                  },
-                  null,
-                  2,
-                )}
-              </pre>
-            </details>
-          </>
-        )}
-      </Panel>
+      <dialog className="admin-pricing-dialog" ref={boostDialog} aria-label="Estimate extra revenue" onClose={() => setSelectedBoost(undefined)}>
+        <Panel title="Estimate extra revenue" action={<button type="button" className="btn small" onClick={() => boostDialog.current?.close()}>Close</button>}>
+          {selectedBoost && <AdminPriceCalculator key={selectedBoost.id} revision={revision} boost={selectedBoost} onUseEstimate={estimate => {
+            setBoostEstimates(current => ({ ...current, [selectedBoost.id]: estimate }));
+            boostDialog.current?.close();
+          }} />}
+        </Panel>
+      </dialog>
+      <AdminPricingRules rules={rules} canApprove={canApprove} currentUserId={currentUserId}
+        onActivate={id => void activate(id)} onArchive={id => void archive(id)} />
+      {onManageAgentGroups && <button type="button" className="btn small" onClick={onManageAgentGroups}>Manage agent groups in Travel agents</button>}
+
     </>
   );
 }

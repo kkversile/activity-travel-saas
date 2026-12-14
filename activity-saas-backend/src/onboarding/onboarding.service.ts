@@ -1,10 +1,11 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { DocumentReviewStatus, Prisma, TenantKind, UserRole, VendorBankVerificationStatus, VendorDocumentType, VendorGstStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
 import { encryptSecret, hashOtp, maskAccountNumber } from '../common/secret-crypto';
 import { requireTenant } from '../common/tenant';
 import { OutboxService } from '../outbox/outbox.service';
+import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReviewOnboardingDto, UpdateOnboardingDto } from './onboarding.dto';
 import { OnboardingEmailService } from './onboarding-email.service';
@@ -13,10 +14,11 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { randomInt } from 'node:crypto';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { VENDOR_VERIFICATION_SETTINGS_KEY, defaultVendorVerificationSettings, normalizeVendorVerificationSettings } from '../common/mobile-verification-settings';
-import { assertVendorOnboardingDocumentsApproved, vendorOnboardingApprovalBlockers } from '../admin/vendor-onboarding-approval';
+import { assertVendorOnboardingDocumentsApproved, vendorOnboardingApprovalBlockers, vendorOnboardingReviewStatuses } from '../admin/vendor-onboarding-approval';
+import { lockVendorReview } from '../admin/vendor-onboarding-commercials';
 
 const DRAFT_STATUSES: VendorOnboardingStatus[] = [VendorOnboardingStatus.DRAFT, VendorOnboardingStatus.CHANGES_REQUESTED];
-const REVIEWABLE_STATUSES: VendorOnboardingStatus[] = [VendorOnboardingStatus.SUBMITTED, VendorOnboardingStatus.UNDER_REVIEW, VendorOnboardingStatus.CHANGES_REQUESTED, VendorOnboardingStatus.REJECTED];
+const REVIEWABLE_STATUSES: VendorOnboardingStatus[] = [...vendorOnboardingReviewStatuses, VendorOnboardingStatus.CHANGES_REQUESTED, VendorOnboardingStatus.REJECTED];
 const NEGATIVE_REVIEW_STATUSES: VendorOnboardingStatus[] = [VendorOnboardingStatus.REJECTED, VendorOnboardingStatus.CHANGES_REQUESTED];
 const REVIEW_DECISIONS: VendorOnboardingStatus[] = [VendorOnboardingStatus.UNDER_REVIEW, VendorOnboardingStatus.APPROVED, VendorOnboardingStatus.REJECTED, VendorOnboardingStatus.CHANGES_REQUESTED];
 const AGREEMENT_VERSION = 'VOYA-DRAFT-PARTNER-AGREEMENT-v1';
@@ -74,6 +76,7 @@ function normalizeCommercialTerms(value: unknown): Record<string, unknown> {
 
 @Injectable()
 export class OnboardingService {
+  private readonly logger = new Logger(OnboardingService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -349,15 +352,26 @@ export class OnboardingService {
     const app = await this.completeApplication(tenantId);
     if (!DRAFT_STATUSES.includes(app.status)) throw new ConflictException('This onboarding application has already been submitted');
     const result = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.vendorOnboardingApplication.updateMany({ where: { id: app.id, status: { in: DRAFT_STATUSES } }, data: { status: VendorOnboardingStatus.SUBMITTED, currentStep: 8, submittedAt: new Date(), submittedById: user.sub } });
+      const updated = await tx.vendorOnboardingApplication.updateMany({
+        where: { id: app.id, status: { in: DRAFT_STATUSES }, updatedAt: app.updatedAt },
+        data: { status: VendorOnboardingStatus.SUBMITTED, currentStep: 8, submittedAt: new Date(), submittedById: user.sub },
+      });
       if (updated.count !== 1) throw new ConflictException('The onboarding application changed in another session; reload and retry');
       const current = await tx.vendorOnboardingApplication.findUniqueOrThrow({ where: { id: app.id }, select: publicApplicationSelect });
-      await tx.vendorProfile.update({ where: { tenantId }, data: { displayName: current.businessDisplayName, legalBusinessName: current.legalBusinessName!, operatingCity: current.city!, operatingRegion: current.state!, gstin: current.gstin, verificationStatus: VendorVerificationStatus.PENDING, payoutAccountMasked: current.bankAccountMasked, payoutAccountHolder: current.accountHolderName, payoutBankName: current.bankName, payoutIfsc: current.ifscCode, payoutAccountType: current.accountType } });
+      const profile = await tx.vendorProfile.update({ where: { tenantId }, select: { id: true },
+        data: { displayName: current.businessDisplayName, legalBusinessName: current.legalBusinessName!, operatingCity: current.city!, operatingRegion: current.state!, gstin: current.gstin, payoutAccountMasked: current.bankAccountMasked, payoutAccountHolder: current.accountHolderName, payoutBankName: current.bankName, payoutIfsc: current.ifscCode, payoutAccountType: current.accountType } });
+      const unverified = await tx.vendorProfile.updateMany({
+        where: { id: profile.id, verificationStatus: VendorVerificationStatus.VERIFIED }, data: { verificationStatus: VendorVerificationStatus.PENDING },
+      });
+      if (unverified.count) await refreshVendorProductFeeds(tx, this.outbox, tenantId);
+      await tx.adminWorkItem.updateMany({ where: { type: 'VENDOR', referenceId: profile.id, decidedAt: { not: null } },
+        data: { decision: null, decidedAt: null, decidedById: null } });
       await this.audit.write(tx, { actor: user, tenantId, action: 'VENDOR_ONBOARDING_SUBMITTED', entityType: 'VendorOnboardingApplication', entityId: app.id, afterState: { status: VendorOnboardingStatus.SUBMITTED, currentStep: 8 } });
       await this.outbox.enqueue(tx, { tenantId, eventType: 'VENDOR_ONBOARDING_SUBMITTED', aggregateType: 'VendorOnboardingApplication', aggregateId: app.id, payload: { status: VendorOnboardingStatus.SUBMITTED } });
       return current;
-    });
-    await this.onboardingEmail.notifySubmitted(tenantId, result.businessDisplayName || result.legalBusinessName);
+    }, { timeout: 30000 });
+    await this.onboardingEmail.notifySubmitted(tenantId, result.businessDisplayName || result.legalBusinessName)
+      .catch(() => this.logger.warn('Onboarding submission saved. Email delivery failed.'));
     return { ...result, hasSignature: true, agreementVersion: result.agreementVersion || AGREEMENT_VERSION, documents: await this.documents(tenantId) };
   }
 
@@ -369,27 +383,53 @@ export class OnboardingService {
   }
 
   async review(actor: AuthUser, tenantId: string, dto: ReviewOnboardingDto) {
-    const app = await this.prisma.vendorOnboardingApplication.findUnique({ where: { tenantId } });
-    if (!app) throw new NotFoundException('Onboarding application not found');
-    if (!REVIEWABLE_STATUSES.includes(app.status)) throw new ConflictException(`Onboarding is ${app.status.toLowerCase().replaceAll('_', ' ')}`);
-    if (NEGATIVE_REVIEW_STATUSES.includes(dto.status) && !dto.reason?.trim()) throw new BadRequestException('A reason is required for this decision');
     if (!REVIEW_DECISIONS.includes(dto.status)) throw new BadRequestException('Unsupported onboarding review decision');
+    const reason = dto.reason?.trim() || null;
+    if (NEGATIVE_REVIEW_STATUSES.includes(dto.status) && !reason) throw new BadRequestException('A reason is required for this decision');
     const result = await this.prisma.$transaction(async (tx) => {
+      if (dto.status === VendorOnboardingStatus.APPROVED) await lockVendorReview(tx, tenantId);
+      const app = await tx.vendorOnboardingApplication.findUnique({
+        where: { tenantId }, select: { id: true, status: true, updatedAt: true },
+      });
+      if (!app) throw new NotFoundException('Onboarding application not found');
+      if (!REVIEWABLE_STATUSES.includes(app.status)) throw new ConflictException(`Onboarding is ${app.status.toLowerCase().replaceAll('_', ' ')}`);
+      if (dto.expectedUpdatedAt && Date.parse(dto.expectedUpdatedAt) !== app.updatedAt.getTime())
+        throw new ConflictException('The onboarding application changed. Review the latest submission before deciding.');
       if (dto.status === VendorOnboardingStatus.APPROVED) await assertVendorOnboardingDocumentsApproved(tx, tenantId);
-      const updated = await tx.vendorOnboardingApplication.update({ where: { id: app.id }, data: { status: dto.status, reviewedAt: new Date(), reviewedById: actor.sub, reviewReason: dto.reason?.trim() || null }, select: publicApplicationSelect });
-      if (dto.status === VendorOnboardingStatus.APPROVED) await tx.vendorProfile.update({ where: { tenantId }, data: { verificationStatus: VendorVerificationStatus.VERIFIED } });
-      if (NEGATIVE_REVIEW_STATUSES.includes(dto.status)) await tx.vendorProfile.update({ where: { tenantId }, data: { verificationStatus: VendorVerificationStatus.PENDING } });
-      await this.audit.write(tx, { actor, tenantId, action: `VENDOR_ONBOARDING_${dto.status}`, entityType: 'VendorOnboardingApplication', entityId: app.id, reason: dto.reason, beforeState: { status: app.status }, afterState: { status: dto.status } });
-      await this.outbox.enqueue(tx, { tenantId, eventType: `VENDOR_ONBOARDING_${dto.status}`, aggregateType: 'VendorOnboardingApplication', aggregateId: app.id, payload: { status: dto.status, reason: dto.reason?.trim() || null } });
-      return updated;
-    });
+      const reviewedAt = new Date();
+      const updated = await tx.vendorOnboardingApplication.updateMany({
+        where: { id: app.id, status: app.status, updatedAt: app.updatedAt },
+        data: { status: dto.status, reviewedAt, reviewedById: actor.sub, reviewReason: reason },
+      });
+      if (updated.count !== 1)
+        throw new ConflictException('The onboarding application changed. Review the latest submission before deciding.');
+      if (dto.status !== VendorOnboardingStatus.UNDER_REVIEW) {
+        const profile = await tx.vendorProfile.findUniqueOrThrow({ where: { tenantId }, select: { id: true } });
+        const approved = dto.status === VendorOnboardingStatus.APPROVED;
+        const changed = await tx.vendorProfile.updateMany({
+          where: { id: profile.id, verificationStatus: approved ? VendorVerificationStatus.PENDING : VendorVerificationStatus.VERIFIED },
+          data: { verificationStatus: approved ? VendorVerificationStatus.VERIFIED : VendorVerificationStatus.PENDING },
+        });
+        if (changed.count) await refreshVendorProductFeeds(tx, this.outbox, tenantId);
+        const work = { type: 'VENDOR', referenceId: profile.id };
+        const closed = { decision: dto.status, decidedAt: reviewedAt, decidedById: actor.sub };
+        await tx.adminWorkItem.upsert({ where: { type_referenceId: work }, create: { ...work, ...closed }, update: closed });
+      }
+      const eventType = `VENDOR_ONBOARDING_${dto.status}`;
+      await this.audit.write(tx, { actor, tenantId, action: eventType, entityType: 'VendorOnboardingApplication', entityId: app.id,
+        reason: reason ?? undefined, beforeState: { status: app.status }, afterState: { status: dto.status } });
+      await this.outbox.enqueue(tx, { tenantId, eventType, aggregateType: 'VendorOnboardingApplication', aggregateId: app.id,
+        payload: { status: dto.status, reason } });
+      return tx.vendorOnboardingApplication.findUniqueOrThrow({ where: { id: app.id }, select: publicApplicationSelect });
+    }, { timeout: 30000 });
     const emailKind = (
       dto.status === VendorOnboardingStatus.UNDER_REVIEW ? 'UNDER_REVIEW' :
       dto.status === VendorOnboardingStatus.CHANGES_REQUESTED ? 'CHANGES_REQUESTED' :
       dto.status === VendorOnboardingStatus.REJECTED ? 'REJECTED' :
       dto.status === VendorOnboardingStatus.APPROVED ? 'APPROVED' : 'DRAFT'
     ) as OnboardingEmailKind;
-    await this.onboardingEmail.notifyReview(tenantId, emailKind, dto.status, dto.reason);
+    await this.onboardingEmail.notifyReview(tenantId, emailKind, dto.status, reason)
+      .catch(() => this.logger.warn('Onboarding review saved. Email delivery failed.'));
     return { ...result, hasSignature: true, agreementVersion: result.agreementVersion || AGREEMENT_VERSION, documents: await this.documents(tenantId) };
   }
 

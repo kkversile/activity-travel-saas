@@ -1,7 +1,26 @@
-import { type ReactNode } from 'react';
+import { Children, cloneElement, isValidElement, useId, type HTMLAttributes, type ReactNode } from 'react';
+import { SharedDatePicker } from './SharedDatePicker';
 export function Badge({ value }: { value: string }) { return <span className={`badge ${value.toLowerCase().replaceAll('_', '-')}`}>{value.replaceAll('_', ' ')}</span>; }
 export function Panel({ title, action, children, className = '', id }: { title?: string; action?: ReactNode; children: ReactNode; className?: string; id?: string }) { return <section id={id} className={`panel ${className}`}>{(title || action) && <div className="panel-head"><h3>{title}</h3>{action}</div>}<div className="panel-body">{children}</div></section>; }
-export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: ReactNode }) { return <label className="field"><span>{label}</span>{children}{error && <small className="field-error">{error}</small>}{hint && <small>{hint}</small>}</label>; }
+export function FieldFeedback({ error, children, labelId }: { error?: string; children: ReactNode; labelId?: string }) {
+  const errorId = useId();
+  return <>
+    {Children.map(children, child => error && isValidElement<HTMLAttributes<HTMLElement>>(child) &&
+      (child.type === SharedDatePicker || (typeof child.type === 'string' && ['input', 'textarea', 'select', 'button'].includes(child.type)))
+      ? cloneElement(child, {
+        'aria-invalid': true,
+        'aria-describedby': [child.props['aria-describedby'], errorId].filter(Boolean).join(' '),
+        ...(labelId && !child.props['aria-label'] && !child.props['aria-labelledby'] && child.type !== SharedDatePicker ? { 'aria-labelledby': labelId } : {}),
+      }) : child)}
+    {error && <small className="field-error" role="alert" id={errorId}>{error}</small>}
+  </>;
+}
+export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: ReactNode }) {
+  const labelId = useId();
+  return <label className="field" data-invalid-field={error ? true : undefined}>
+    <span id={labelId}>{label}</span><FieldFeedback error={error} labelId={labelId}>{children}</FieldFeedback>{hint && <small>{hint}</small>}
+  </label>;
+}
 export function Toggle({ checked, onChange, label, sub }: { checked: boolean; onChange: (value: boolean) => void; label: string; sub?: string }) { return <button type="button" className="toggle-row" onClick={() => onChange(!checked)}><span><b>{label}</b>{sub && <small>{sub}</small>}</span><span className={`toggle ${checked ? 'on' : ''}`}><i /></span></button>; }
 export function Loading({ text = 'Loading…' }: { text?: string }) { return <div className="loading">{text}</div>; }
 export function ErrorBox({ error }: { error: string }) { return <div className="alert error">{error}</div>; }
@@ -20,4 +39,9 @@ export const money = (value: number | string, currency = 'INR') => {
     throw error;
   }
 };
+export function bookingVisitLabel(booking: { serviceDate?: string | Date | null; openValidFrom?: string; openValidTo?: string }) {
+  if (!booking.serviceDate && booking.openValidFrom && booking.openValidTo)
+    return 'Valid ' + shortDate(booking.openValidFrom) + ' – ' + shortDate(booking.openValidTo);
+  return booking.serviceDate ? shortDate(booking.serviceDate) : '—';
+}
 export const shortDate = (value: string | Date) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(value));

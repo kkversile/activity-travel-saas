@@ -102,3 +102,15 @@ describe('commission invoice register', () => {
     expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'COMMISSION_INVOICE_ISSUED', entityType: 'CommissionInvoice' }));
   });
 });
+
+describe('issued invoice month report', () => {
+  it('uses the issue date range, including December across the year boundary', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new FinanceService({ commissionInvoice: { findMany } } as any, {} as any, {} as any);
+    await service.issuedInvoices('2026-12');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      status: 'ISSUED', issuedAt: { gte: new Date('2026-12-01T00:00:00Z'), lt: new Date('2027-01-01T00:00:00Z') },
+    } }));
+    expect(() => service.issuedInvoices('2026-13')).toThrow('valid report month');
+  });
+});

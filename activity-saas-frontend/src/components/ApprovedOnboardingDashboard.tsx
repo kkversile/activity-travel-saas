@@ -1,3 +1,4 @@
+import { SharedDatePicker } from './SharedDatePicker';
 import { useEffect, useMemo, useState } from 'react';
 import { api, type ProductListingResponse, type VendorOnboardingApplication, type VendorProfile } from '../api';
 import { Badge, ErrorBox, Loading } from './Ui';
@@ -140,7 +141,7 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
 
   return <div className="approved-onboarding">
     <div className="approved-onboarding-heading">
-      <div><div className="onboarding-eyebrow">VOYA PARTNER WORKSPACE</div><h2>Onboarding &amp; Readiness</h2><p>Keep your legal profile, payout account and marketplace readiness healthy.</p></div>
+      <div><h2>Business profile &amp; KYC</h2><p>Keep your legal profile, payout account and marketplace readiness healthy.</p></div>
       <Badge value="VERIFIED VENDOR" />
     </div>
 
@@ -179,7 +180,7 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
             <td><b>{item.label}</b></td>
             <td>{statusLabel}</td>
             <td>{expiry ? expiry.slice(0, 10) : 'Not recorded'}</td>
-            <td><input type="date" aria-label={`${item.label} new expiry date`} value={expiryDates[item.type] ?? ''} onChange={(event) => setExpiryDates((current) => ({ ...current, [item.type]: event.target.value }))} /></td>
+            <td><SharedDatePicker placeholder="Choose expiry date" clearable aria-label={`${item.label} new expiry date`} value={expiryDates[item.type] ?? ''} onChange={nextDate => setExpiryDates((current) => ({ ...current, [item.type]: nextDate }))} /></td>
             <td><input type="file" aria-label={`${item.label} renewal file`} accept=".pdf,.jpg,.jpeg,.png" onChange={(event) => setFiles((current) => ({ ...current, [item.type]: event.target.files?.[0] || null }))} /></td>
             <td><button className="btn small" disabled={uploading === item.type || !files[item.type] || !expiryDates[item.type]} onClick={() => void renewDocument(item.type, item.uploadKey)}>{uploading === item.type ? 'Uploading…' : 'Upload renewal'}</button></td>
           </tr>;

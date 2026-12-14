@@ -1,3 +1,4 @@
+import { CommercialService } from './commercial.service';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 
 const tax = (mode = 'NONE', rate = '0') => ({ rule: { id: 'tax', kind: 'TAX', scopeType: 'GLOBAL', versions: [{ id: 'tax-v1', priority: 1, stackingMode: 'EXCLUSIVE', effectiveFrom: '2026-09-01' }] }, config: { mode, rate, taxableBase: 'AGENT_PRE_TAX', accountableParty: 'NONE', roundingPolicy: 'HALF_UP' } });
@@ -7,6 +8,22 @@ const input = (overrides: any = {}) => ({ ratePlanId: 'rp', serviceDate: new Dat
 
 describe('CommercialCalculatorService Phase 3.1 correctness', () => {
   const calculator = new CommercialCalculatorService();
+  it('accepts net-rate MRP equality and keeps the vendor payable whole when capping markup', () => {
+    const terms = version({ sourcePayload: { editorV2: true, ticketMrp: { ADULT: '100' } } });
+    const rules = [voya({ model: 'MARKUP_FIXED', fixedAmount: '20' }), tax()];
+    const webInput = input({ agentFacingRequired: false, channel: 'VOYA_WEB' });
+    const quote = calculator.calculate(webInput, terms, rules);
+    expect(quote.ready).toBe(true);
+    expect(quote.finalAmount).toBe('200.00');
+    expect(quote.supplier?.vendorPayable).toBe('200.00');
+    expect(quote.voya?.revenue).toBe('0.00');
+    const belowNet = calculator.calculate(webInput, {
+      ...terms, sourcePayload: { ...terms.sourcePayload, ticketMrp: { ADULT: '99.99' } },
+    }, rules);
+    expect(belowNet.ready).toBe(false);
+    expect(belowNet.reasonCodes).toContain('SELLING_PRICE_FLOOR');
+  });
+
   it('calculates per-person net basis', () => expect(calculator.calculate(input(), version(), []).supplier).toMatchObject({ grossBasis: '200.00', vendorPayable: '200.00' }));
   it('uses the configured visitor category price and requires configured verification', () => {
     const configured = version({ travellerPrices: [{ travellerType: 'ADULT', amount: '100' }], sourcePayload: { visitorPrices: [{ travellerType: 'ADULT', indian: '80', foreign: '150' }], visitorEligibilityBasis: 'RESIDENCY', visitorVerificationMode: 'DOCUMENT_AT_BOOKING' } });
@@ -28,6 +45,77 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
     expect(result.ready).toBe(false);
   });
   it('calculates commissionable supplier terms', () => expect(calculator.calculate(input(), version({ supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '10' }), []).supplier).toMatchObject({ commission: '20.00', vendorPayable: '180.00' }));
+  it('rounds commission per whole-rupee ticket and keeps the GST-inclusive guest price', () => {
+    const result = calculator.calculate(input(), version({
+      supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '10',
+      travellerPrices:[{ travellerType:'ADULT', amount:'855' }], sourcePayload:{agreementPricing:true},
+    }), [voya({model:'MARKUP_FIXED',fixedAmount:'120'}),tax('EXCLUSIVE','10')]);
+    expect(result.supplier).toMatchObject({grossBasis:'1710.00',commission:'172.00',vendorPayable:'1538.00'});
+    expect(result.voya?.revenue).toBe('172.00');
+    expect(result.finalAmount).toBe('1710.00');
+  });
+
+  it('caps the marked-up commission ticket without reducing the vendor payout', () => {
+    const commissioned = version({
+      supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '12',
+      travellerPrices: [{ travellerType: 'ADULT', amount: '920' }],
+      sourcePayload: { editorV2: true, agreementPricing: true, ticketMrp: { ADULT: '1000' } },
+    });
+    const result = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned,
+      [voya(), tax('EXCLUSIVE', '5'), { rule: { kind: 'AGENT_COMMERCIAL', versions: [{ id: 'agent-v1' }] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: '250' } }]);
+    expect(result.finalAmount).toBe('1000.00');
+    expect(result.supplier?.vendorPayable).toBe('810.00');
+    expect(result.agent?.markup).toBe('80.00');
+  });
+
+  it('uses the selected visitor selling price as a commission ticket cap when MRP is blank', () => {
+    const commissioned = version({
+      supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '10',
+      sourcePayload: { editorV2: true, agreementPricing: true,
+        visitorPrices: [{ travellerType: 'ADULT', indian: '100', foreign: '150', saarc: '125' }] },
+    });
+    const agent = { rule: { kind: 'AGENT_COMMERCIAL', versions: [{ id: 'agent-v1' }] },
+      config: { model: 'NET_PLUS_MARKUP', markupAmount: '200' } };
+    const result = calculator.calculate(input({
+      visitorCategory: 'FOREIGN', visitorEligibilityVerified: true,
+      travellers: [{ travellerType: 'ADULT', quantity: 1 }],
+    }), commissioned, [voya(), tax(), agent]);
+    expect(result.finalAmount).toBe('150.00');
+    expect(result.supplier?.vendorPayable).toBe('135.00');
+    expect(result.agent?.markup).toBe('0.00');
+    expect(result.calculationOutputs).not.toHaveProperty('ticketMrp');
+  });
+
+  it('recalculates commission on the supplier-funded discount and retains the comparison price', () => {
+    const commissioned = version({
+      supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '15',
+      travellerPrices: [{ travellerType: 'ADULT', amount: '920' }],
+      sourcePayload: { editorV2: true, agreementPricing: true, ticketMrp: { ADULT: '1200' } },
+    });
+    const rules = [voya(), tax(), { rule: { kind: 'PROMOTION', versions: [{ id: 'offer-v1' }] },
+      config: { discountType: 'PERCENT', value: '10', funder: 'SUPPLIER', applicationStage: 'POST_TAX' } }];
+    const result = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, rules);
+    expect(result.finalAmount).toBe('828.00');
+    expect(result.supplier).toMatchObject({ commission: '124.00', vendorPayable: '704.00' });
+    expect(result.calculationOutputs).toMatchObject({ ticketMrp: '1200.00' });
+    expect(result.voya?.revenue).toBe('124.00');
+    const agent = { rule: { kind: 'AGENT_COMMERCIAL', versions: [{ id: 'agent-v1' }] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: '200' } };
+    const agentQuote = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, [...rules, agent]);
+    expect(agentQuote.finalAmount).toBe('1028.00');
+    expect(agentQuote.supplier).toMatchObject({ commission: '124.00', vendorPayable: '704.00' });
+    expect(agentQuote.promotionAmount).toBe('92.00');
+
+    rules[2].config.funder = 'VOYA';
+    const platformDiscount = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, rules);
+    expect(platformDiscount.supplier).toMatchObject({ commission: '138.00', vendorPayable: '782.00' });
+    const fullPlatformCoupon = { ...rules[2], config: { ...rules[2].config, value: '100' } };
+    const vendorCoupon = { ...rules[2], config: { ...rules[2].config, funder: 'SUPPLIER' } };
+    const exhausted = calculator.calculate(input({ travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), commissioned, [voya(), tax(), fullPlatformCoupon, vendorCoupon]);
+    expect(exhausted.finalAmount).toBe('0.00');
+    expect(exhausted.reasonCodes).toContain('SELLING_PRICE_FLOOR');
+
+  });
+
   it('rejects unsupported supplier models at calculation', () => expect(calculator.calculate(input(), version({ supplierModel: 'HYBRID' }), []).reasonCodes).toContain('SUPPLIER_MODEL_UNSUPPORTED'));
   it('keeps Voya revenue when applying NET_PLUS_MARKUP', () => { const result = calculator.calculate(input({ agentTenantId: 'a1', travellers: [{ travellerType: 'ADULT', quantity: 1 }] }), version({ supplierBaseAmount: '1000', travellerPrices: [{ travellerType: 'ADULT', amount: '1000' }] }), [voya({ model: 'MARKUP_FIXED', fixedAmount: '150' }), { rule: { id: 'agent', kind: 'AGENT_COMMERCIAL', scopeType: 'AGENT', versions: [{ id: 'av1', priority: 1, stackingMode: 'EXCLUSIVE', effectiveFrom: '2026-09-01' }] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: '100' } }, tax()]); expect(result.voya?.revenue).toBe('150.00'); expect(result.agent).toMatchObject({ markup: '100.00', facingAmount: '1250.00' }); });
   it('does not add selling-price commission twice', () => { const result = calculator.calculate(input({ agentTenantId: 'a1' }), version(), [voya(), { rule: { id: 'agent', kind: 'AGENT_COMMERCIAL', scopeType: 'AGENT', versions: [{ id: 'av1', priority: 1, stackingMode: 'EXCLUSIVE', effectiveFrom: '2026-09-01' }] }, config: { model: 'SELLING_PRICE_COMMISSION', commissionPercent: '10' } }, tax()]); expect(result.agent).toMatchObject({ commission: '20.00', facingAmount: '200.00' }); expect(result.finalAmount).toBe('200.00'); });
@@ -46,4 +134,45 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
   it('resolves eligibility ALLOW/DENY/UNCONFIGURED result states', () => { const allow = { rule: { id: 'e', kind: 'ELIGIBILITY', scopeType: 'AGENT', versions: [{ id: 'ev' }] }, config: { decision: 'ALLOW' } }; const deny = { ...allow, config: { decision: 'DENY' } }; expect(calculator.calculate(input({ agentTenantId: 'a' }), version(), [voya(), tax(), allow]).commercialEligibility).toBe('ALLOWED'); expect(calculator.calculate(input({ agentTenantId: 'a' }), version(), [voya(), tax(), deny]).commercialEligibility).toBe('DENIED'); expect(calculator.calculate(input({ agentTenantId: 'a' }), version(), [voya(), tax()]).commercialEligibility).toBe('UNCONFIGURED'); });
   it('supports all canonical booking modes as values', () => { for (const mode of ['INSTANT', 'VENDOR_CONFIRMATION', 'MANUAL_ON_REQUEST']) expect(calculator.calculate(input(), version({ bookingMode: mode }), [voya(), tax()]).bookingMode).toBe(mode); });
   it('reports absent Voya revenue explicitly', () => expect(calculator.calculate(input(), version(), [tax()]).reasonCodes).toContain('VOYA_REVENUE_RULE_MISSING'));
+});
+
+describe('Agent promotion breakdown', () => {
+  const calculator = new CommercialCalculatorService();
+  const party = input({ channel: 'VOYA_AGENT', agentFacingRequired: false });
+  const promotion = {
+    rule: { id: 'vendor-promotion:promo', kind: 'PROMOTION', versions: [{ id: 'promo-v1' }] },
+    config: { vendorPromotionId: 'promo', vendorPromotionName: 'Diwali discount', discountType: 'PERCENT',
+      value: '90', funder: 'SUPPLIER', applicationStage: 'POST_TAX' },
+  };
+
+  it('quotes the standard and discounted totals for the same two adults and exposes only public display fields', () => {
+    const terms = version({ supplierBaseAmount: '850', travellerPrices: [{ travellerType: 'ADULT', amount: '850' }] });
+    const quote = calculator.calculate(party, terms, [voya({ model: 'MARKUP_PERCENT', percent: '10' }), tax(), promotion]);
+    expect(quote.finalAmount).toBe('187.00');
+    expect(CommercialService.prototype.projectForAgent(quote).promotion).toEqual({
+      name: 'Diwali discount', originalAmount: '1870.00', savings: '1683.00', discountPercent: '90',
+      amount: '1683.00', funder: 'SUPPLIER',
+    });
+  });
+
+  it('includes the tax change in savings and protects internal rule names', () => {
+    const quote = calculator.calculate(party, version(), [voya(), tax('EXCLUSIVE', '10'), {
+      rule: { id: 'platform', kind: 'PROMOTION', name: 'Internal note', versions: [{ id: 'fixed-v1' }] },
+      config: { discountType: 'FIXED', value: '20', funder: 'VOYA', applicationStage: 'PRE_TAX' },
+    }]);
+    expect(quote.promotionAmount).toBe('20.00');
+    expect(quote.finalAmount).toBe('198.00');
+    expect(quote.promotionDisplay).toEqual({
+      name: 'Platform promotion', originalAmount: '220.00', savings: '22.00', discountPercent: '10',
+    });
+  });
+
+  it('uses each traveller rate and omits the comparison on standard offers and other channels', () => {
+    const terms = version({ travellerPrices: [{ travellerType: 'ADULT', amount: '100' }, { travellerType: 'CHILD', amount: '40' }] });
+    const mixed = { ...party, travellers: [...party.travellers, { travellerType: 'CHILD', quantity: 1 }] };
+    const quote = calculator.calculate(mixed, terms, [voya(), tax(), promotion]);
+    expect(quote.promotionDisplay).toMatchObject({ originalAmount: '240.00', savings: '216.00' });
+    expect(calculator.calculate(mixed, terms, [voya(), tax()]).promotionDisplay).toBeUndefined();
+    expect(calculator.calculate({ ...mixed, channel: 'VOYA_WEB' }, terms, [voya(), tax(), promotion]).promotionDisplay).toBeUndefined();
+  });
 });

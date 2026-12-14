@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyRevisionForm, toRevisionForm, vendorProductEditPath } from './types';
+import { emptyRevisionForm, splitListingLines, toRevisionForm, vendorProductEditPath } from './types';
 
 const baseRevision = {
   id: 'revision-1', versionNumber: 1, status: 'DRAFT' as const,
@@ -24,6 +24,27 @@ describe('product wizard channel selections', () => {
 
   it('does not opt vendor-created activities into Admin-selected channels by default', () => {
     expect(emptyRevisionForm.channels).toEqual([]);
+  });
+});
+
+describe('product listing copy', () => {
+  it('keeps an explicitly cleared language selection and an unset guide on reload', () => {
+    const revision = { ...baseRevision, guideLanguages: [], sourcePayload: { prototype: { guideLanguages: '' } } };
+    expect(toRevisionForm(revision, null, true)).toMatchObject({ guideLanguages: '', guideIncluded: '' });
+  });
+
+  it('reopens each V2 list item on its own line and preserves commas inside items', () => {
+    const revision = {
+      ...baseRevision,
+      highlights: ['Tea, spices and herbs', 'Guided walk'],
+      included: ['Tea, water and a snack'],
+      notIncluded: ['Pickup, except from Munnar town', 'Parking'],
+    };
+    const form = toRevisionForm(revision, null, true);
+    expect(form.highlights).toBe('Tea, spices and herbs\nGuided walk');
+    expect(splitListingLines(form.highlights)).toEqual(revision.highlights);
+    expect(splitListingLines(form.included)).toEqual(revision.included);
+    expect(splitListingLines(form.notIncluded)).toEqual(revision.notIncluded);
   });
 });
 

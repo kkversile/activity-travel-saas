@@ -1,31 +1,42 @@
 import { readPlatformTheme } from '../common/platform-theme';
-import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
 import { createHash, randomBytes, randomInt } from 'crypto';
-import { EmailAuthChallengePurpose, OrganizationRole, TenantKind, UserRole } from '@prisma/client';
+import { EmailAuthChallengePurpose, OrganizationRole, Prisma, TenantKind, UserRole } from '@prisma/client';
+import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 import nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashOtp } from '../common/secret-crypto';
 import { renderVoyaVendorEmailCodeHtml } from '../common/voya-email-template';
+import { vendorPortalUrl } from '../common/vendor-portal-url';
 import { allocatePublicCode, allocateVendorVoucherShortCode, ensurePublicIdentifier, PublicEntity } from '../common/public-identifiers';
 import { publicIdentifier } from '../common/public-identifiers';
-import { normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
+import { catalogueRegistrationOptions, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
+import { StaffSignInService } from './staff-sign-in.service';
+import { demoStaffAllowed, StaffRequest } from './demo-staff';
+import { isPlatformStaff } from './staff-totp';
 import { LoginDto } from './login.dto';
 import { ChangePasswordDto, RegisterDto, SetVendorPasswordDto } from './register.dto';
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService) {}
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, @Optional() private readonly staff?: StaffSignInService) {}
 
   appearance() { return readPlatformTheme(this.prisma); }
 
-  async registrationOfferTypes() {
-    const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
-    return { items: normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
+  async registrationOfferTypes(db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
+    const setting = await db.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
+    return { items: (await catalogueRegistrationOptions(db, setting?.value)).filter(item => item.active && item.status).map(({ id, label, sortOrder }) => ({ id, label, sortOrder })) };
   }
 
-  async login(dto: LoginDto) {
+  private async checkOfferType(category: string, db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
+    const { items } = await this.registrationOfferTypes(db);
+    if (!items.some(item => item.label.toLocaleLowerCase() === category.trim().toLocaleLowerCase()))
+      throw new BadRequestException('This offer type is no longer available. Choose an active offer type.');
+  }
+
+  async login(dto: LoginDto, request?: StaffRequest) {
     const identifier = dto.email.trim();
     let user: Awaited<ReturnType<PrismaService['user']['findUnique']>> = null;
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)) {
@@ -49,8 +60,24 @@ export class AuthService {
     if (!user || !user.active || !(await compare(dto.password, user.passwordHash))) {
       throw new UnauthorizedException('Invalid email/mobile or password');
     }
+    const demoStaff = demoStaffAllowed(user, request);
+    if (isPlatformStaff(user.role) && !demoStaff) {
+      if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
+      return this.staff.start(user);
+    }
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    return this.issueToken(user);
+    return this.issueToken(user, undefined, demoStaff);
+  }
+
+  async enrollStaff(challengeId: string, setupCode: string) {
+    if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
+    return this.staff.beginEnrollment(challengeId, setupCode);
+  }
+
+  async verifyStaff(challengeId: string, code: string) {
+    if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
+    const { user, factorVersion } = await this.staff.verify(challengeId, code);
+    return this.issueToken(user, factorVersion);
   }
 
   async verifyVendorLoginCode(challengeId: string, code: string, deviceToken: string) {
@@ -213,9 +240,7 @@ export class AuthService {
     const email = dto.email.toLowerCase();
     if (!dto.teamInviteToken) {
       if (!dto.category?.trim()) throw new BadRequestException('Select an active offer type before creating your account.');
-      const setting = await this.prisma.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true } });
-      const allowedLabels = normalizeRegistrationOfferTypes(setting?.value).filter((item) => item.status).map((item) => item.label.toLocaleLowerCase());
-      if (!allowedLabels.includes(dto.category.trim().toLocaleLowerCase())) throw new BadRequestException('This offer type is no longer available. Choose an active offer type.');
+      await this.checkOfferType(dto.category);
     }
     if (await this.prisma.user.findUnique({ where: { email } })) throw new ConflictException('An account with this email already exists');
     const passwordHash = await hash(dto.password, 10);
@@ -249,6 +274,8 @@ export class AuthService {
     const slugBase = email.split('@')[0].replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vendor';
     const slug = `${slugBase}-${Date.now().toString().slice(-6)}`;
     const created = await this.prisma.$transaction(async (tx) => {
+      await lockActivityTaxonomy(tx);
+      await this.checkOfferType(dto.category!, tx);
       const tenant = await tx.tenant.create({ data: { name: `${dto.fullName} Vendor`, slug, kind: 'VENDOR' } });
       const user = await tx.user.create({ data: { tenantId: tenant.id, email, passwordHash, fullName: dto.fullName, role: 'VENDOR', organizationRole: 'OWNER' } });
       await tx.vendorOutlet.create({ data: { tenantId: tenant.id, outletCode: 'MAIN', name: dto.businessName?.trim() || `${dto.fullName} Vendor`, isDefault: true } });
@@ -268,19 +295,14 @@ export class AuthService {
     return { email: invitation.email, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
   }
 
-  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; active: boolean; mustChangePassword: boolean }) {
-    const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword };
-    return { accessToken: await this.jwt.signAsync(payload), user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, active: user.active, mustChangePassword: user.mustChangePassword } };
+  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, staffFactorVersion?: number, demoStaff = false) {
+    const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword, ...(staffFactorVersion ? { staffFactorVersion } : {}), ...(demoStaff ? { demoStaff: true } : {}) };
+    return { accessToken: await this.jwt.signAsync(payload), user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, staffRole: user.staffRole, active: user.active, mustChangePassword: user.mustChangePassword } };
   }
 
   private vendorLoginVerificationUrl(token: string) {
-    const configuredBase = process.env.VENDOR_PORTAL_URL?.trim();
-    const fallbackBase = process.env.CORS_ORIGINS?.split(',').map((value) => value.trim()).find(Boolean) || (process.env.NODE_ENV === 'production' ? 'https://demo.dhisoft.in' : 'http://localhost:3007');
-    const url = new URL(configuredBase || fallbackBase);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new ServiceUnavailableException('Vendor portal URL must use HTTP or HTTPS');
-    if (!configuredBase && process.env.NODE_ENV === 'production' && !url.pathname.replace(/\/+$/, '')) url.pathname = '/voya';
+    const url = vendorPortalUrl();
     url.pathname = `${url.pathname.replace(/\/+$/, '')}/register`.replace(/\/{2,}/g, '/');
-    url.search = '';
     url.hash = new URLSearchParams({ emailVerify: token }).toString();
     return url.toString();
   }

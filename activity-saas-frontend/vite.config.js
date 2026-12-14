@@ -4,7 +4,7 @@ export default defineConfig(function (_a) {
     var mode = _a.mode;
     var env = loadEnv(mode, '.', '');
     return {
-        base: mode === 'production' ? '/voya/' : (env.VITE_BASE_PATH || '/'),
+        base: env.VITE_BASE_PATH || '/voya-new/',
         plugins: [react()],
         build: {
             manifest: true,
@@ -14,16 +14,16 @@ export default defineConfig(function (_a) {
                     } } },
         },
         server: {
-            port: 3007,
+            port: 3307,
             proxy: {
-                '/api': 'http://localhost:4007',
+                '/voya-new/api': { target: 'http://127.0.0.1:4407', rewrite: function (path) { return path.replace(/^\/voya-new/, ''); } },
             },
         },
         preview: {
             allowedHosts: true,
             proxy: {
-                '/voya/api': { target: 'http://127.0.0.1:4007', rewrite: function (requestPath) { return requestPath.replace(/^\/voya/, ''); } },
-                '/api': 'http://127.0.0.1:4007',
+                '/voya-new/api': { target: 'http://127.0.0.1:4407', rewrite: function (requestPath) { return requestPath.replace(/^\/voya-new/, ''); } },
+                '/api': 'http://127.0.0.1:4407',
             },
         },
     };

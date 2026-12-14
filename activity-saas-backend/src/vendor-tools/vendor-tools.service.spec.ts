@@ -17,14 +17,124 @@ describe('VendorToolsService persistence and ownership', () => {
 
   const owner = { role: 'VENDOR', tenantId: 'vendor-1', organizationRole: 'OWNER' } as any;
 
+  it('stores a precise venue pin and searches by normalized name within the workspace', async () => {
+    const venue = { name: 'Ripple Adventures - Zipline In Munnar',
+      address: 'Ellakkal, Devikulam, Idukki, Kerala, 685566, India', lat: 9.9797944, lon: 77.06135 };
+    const nameKey = 'ripple adventures zipline in munnar';
+    const addressKey = 'ellakkal devikulam idukki kerala 685566 india';
+    const upsert = jest.fn().mockResolvedValue({ id: 'ripple' });
+    const findMany = jest.fn().mockResolvedValue([{ id: 'ripple', ...venue, nameKey, addressKey, aliases: [] }]);
+    const findCatalogue = jest.fn().mockResolvedValue([]);
+    const service = new VendorToolsService({
+      savedActivityLocation: { upsert, findMany }, openActivityLocation: { findMany: findCatalogue },
+    } as any);
+    await service.saveActivityLocation(owner, venue);
+    expect(upsert.mock.calls[0][0]).toMatchObject({
+      where: { tenantId_nameKey_lat_lon: { tenantId: owner.tenantId, nameKey, lat: venue.lat, lon: venue.lon } },
+      create: { ...venue, nameKey, addressKey, tenantId: owner.tenantId },
+    });
+    await expect(service.searchSavedActivityLocations(owner, 'Ripple Adventures | Zipline In Munnar, Kerala'))
+      .resolves.toEqual([{ id: 'ripple', ...venue }]);
+    expect(findMany.mock.calls[0][0].where).toMatchObject({
+      tenantId: owner.tenantId, OR: [{ nameKey }, { nameKey: nameKey + ' kerala' }, { addressKey: nameKey + ' kerala' },
+        { aliases: { some: { key: { in: [nameKey, nameKey + ' kerala'] } } } }],
+    });
+    expect(findCatalogue).toHaveBeenCalledTimes(1);
+    await expect(service.searchSavedActivityLocations(owner, 'Ripple Adventures | Zipline In Munnar, Goa')).resolves.toEqual([]);
+    expect(findCatalogue).toHaveBeenCalledTimes(2);
+  });
+
+  it('links the full confirmed search name to the existing pin and matches its normalized alias', async () => {
+    const pin = { name: 'Goa Kayaking', address: 'Airport Road, Chicalim, Goa, India', lat: 15.3909238, lon: 73.8624893 };
+    const searchName = 'Goa Kayaking - The Original Kayaking Club';
+    const aliasKey = 'goa kayaking the original kayaking club';
+    const locationId = 'goa-pin';
+    const upsertPin = jest.fn().mockResolvedValue({ id: locationId });
+    const upsertAlias = jest.fn().mockResolvedValue({});
+    const findMany = jest.fn().mockResolvedValue([{ id: locationId, ...pin, nameKey: 'goa kayaking',
+      addressKey: 'airport road chicalim goa india', aliases: [{ key: aliasKey }] }]);
+    const savedActivityLocation = { upsert: upsertPin, findMany };
+    const service = new VendorToolsService({
+      savedActivityLocation,
+      openActivityLocation: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: (work: (tx: unknown) => Promise<unknown>) => work({
+        savedActivityLocation, savedActivityLocationAlias: { upsert: upsertAlias },
+      }),
+    } as any);
+
+    await service.saveActivityLocation(owner, { ...pin, searchName });
+    expect(upsertPin).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId_nameKey_lat_lon: { tenantId: owner.tenantId, nameKey: 'goa kayaking', lat: pin.lat, lon: pin.lon } },
+    }));
+    expect(upsertAlias).toHaveBeenCalledWith({
+      where: { locationId_key: { locationId, key: aliasKey } },
+      create: { locationId, name: searchName, key: aliasKey },
+      update: { name: searchName },
+    });
+    await expect(service.searchSavedActivityLocations(owner, 'Goa Kayaking | The Original Kayaking Club'))
+      .resolves.toEqual([{ id: locationId, ...pin }]);
+    await expect(service.searchSavedActivityLocations(owner, searchName + ', Kerala')).resolves.toEqual([]);
+    expect(findMany.mock.calls[0][0].where).toMatchObject({ tenantId: owner.tenantId });
+    expect(findMany.mock.calls[0][0].where.OR).toContainEqual({ aliases: { some: { key: { in: [aliasKey] } } } });
+  });
+
+  it('returns open reference venue aliases with source and filters every location qualifier', async () => {
+    const result = { id: 'open-venue', name: 'Chaurasi Kutia', address: 'Rishikesh, Uttarakhand, India',
+      lat: 30.10975, lon: 78.312769, source: 'OpenStreetMap', sourceUrl: 'https://www.openstreetmap.org/way/12345',
+      license: 'ODbL 1.0', licenseUrl: 'https://www.openstreetmap.org/copyright' };
+    const findMany = jest.fn().mockResolvedValue([{ ...result, nameKey: 'chaurasi kutia',
+      addressKey: 'rishikesh uttarakhand india', aliasKeys: ['beatles ashram'] }]);
+    const service = new VendorToolsService({
+      savedActivityLocation: { findMany: jest.fn().mockResolvedValue([]) }, openActivityLocation: { findMany },
+    } as any);
+
+    await expect(service.searchSavedActivityLocations(owner, 'Beatles Ashram, Rishikesh, India')).resolves.toEqual([result]);
+    await expect(service.searchSavedActivityLocations(owner, 'Beatles Ashram, Goa, India')).resolves.toEqual([]);
+    expect(findMany.mock.calls[0][0].where.OR).toContainEqual({
+      aliasKeys: { hasSome: ['beatles ashram', 'beatles ashram rishikesh india'] },
+    });
+  });
+
+  it('exposes only the verified public entrance from a catalogue review', async () => {
+    const result = { id: 'open-venue', name: 'Charminar', address: 'Hyderabad, Telangana, India', lat: 17.3616, lon: 78.4747 };
+    const publicEntrance = { label: 'Main public entrance', lat: 17.3618, lon: 78.4747, source: 'OpenStreetMap',
+      url: 'https://www.openstreetmap.org/node/5554308056' };
+    const findMany = jest.fn().mockResolvedValue([{ ...result, nameKey: 'charminar',
+      addressKey: 'hyderabad telangana india', aliasKeys: [], verificationDetails: {
+        publicEntrance: { ...publicEntrance, status: 'verified_mapped_public_entrance', evidence: 'Verified source data' },
+        meetingPoint: { status: 'unverified' },
+      } }]);
+    const service = new VendorToolsService({
+      savedActivityLocation: { findMany: jest.fn().mockResolvedValue([]) }, openActivityLocation: { findMany },
+    } as any);
+
+    await expect(service.searchSavedActivityLocations(owner, 'Charminar')).resolves.toEqual([{ ...result, publicEntrance }]);
+    findMany.mockResolvedValue([{ ...result, nameKey: 'charminar', addressKey: 'hyderabad telangana india', aliasKeys: [],
+      verificationDetails: { publicEntrance: { ...publicEntrance, status: 'multiple_mapped_points' } } }]);
+    await expect(service.searchSavedActivityLocations(owner, 'Charminar')).resolves.toEqual([result]);
+  });
+
   it('returns promotion impact tied to the promotion ID in booking snapshots', async () => {
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([{ id: 'promotion-1', productId: 'product-1', name: 'Spring offer', promotionType: 'PERCENTAGE_OFF', discountPercent: 10, discountAmount: null, conditionValue: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-30'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-001', currentRevision: { productName: 'Tea walk' } } }]) },
-      $queryRaw: jest.fn().mockResolvedValue([{ bookings: 2n, sales: '1200.00' }]),
+      $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-1', bookings: 2n, sales: '1200.00' }]),
     };
     const result = await new VendorToolsService(prisma).listPromotions(owner);
     expect(result[0]).toMatchObject({ id: 'promotion-1', productName: 'Tea walk', bookings: 2, sales: 1200, impactTrackingAvailable: true });
     expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces the Admin pause during both lookup and the final vendor update', async () => {
+    const promotion = { id: 'p1', productId: 'product-1', draft: false, adminPauseReason: 'Review for price parity.' };
+    const prisma = { promotion: { findFirst: jest.fn().mockResolvedValueOnce(promotion).mockResolvedValueOnce({ ...promotion, adminPauseReason: null }),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }) } };
+    const service = new VendorToolsService(prisma as any);
+    await expect(service.updatePromotion(owner, 'p1', { active: true })).rejects.toThrow('Voya Admin paused this promotion');
+    expect(prisma.promotion.updateMany).not.toHaveBeenCalled();
+    await expect(service.updatePromotion(owner, 'p1', { active: true })).rejects.toThrow('The promotion changed');
+    expect(prisma.promotion.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', draft: false, adminPauseReason: null }, data: { active: true },
+    });
   });
 
   it('persists booking windows, activity weekdays, stacking and booking cap for each selected product', async () => {

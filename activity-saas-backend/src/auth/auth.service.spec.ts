@@ -4,10 +4,12 @@ import { hashOtp } from '../common/secret-crypto';
 import { AuthService } from './auth.service';
 
 describe('email-first vendor access', () => {
-  it('accepts a single-use team invitation and attaches the user to the existing vendor tenant', async () => {
+  it.each([
+    [UserRole.VENDOR, OrganizationRole.OPERATIONS], [UserRole.TRAVEL_AGENT, OrganizationRole.OWNER],
+  ] as const)('accepts a single-use invitation to the existing %s workspace as %s', async (role, orgRole) => {
     const token = 'A'.repeat(43);
-    const invitedUser = { id: 'member-1', email: 'ops@example.com', fullName: 'Operations Member', role: UserRole.VENDOR, tenantId: 'tenant-existing', organizationRole: OrganizationRole.OPERATIONS, active: true, mustChangePassword: false };
-    const invitation = { id: 'invite-1', tenantId: 'tenant-existing', email: 'ops@example.com', role: OrganizationRole.OPERATIONS, status: 'INVITED', expiresAt: new Date(Date.now() + 60_000), outletAssignments: [{ outletId: 'outlet-a' }, { outletId: 'outlet-c' }] };
+    const invitedUser = { id: 'member-1', email: 'ops@example.com', fullName: 'Operations Member', role, tenantId: 'tenant-existing', organizationRole: orgRole, active: true, mustChangePassword: false };
+    const invitation = { id: 'invite-1', tenantId: 'tenant-existing', email: 'ops@example.com', tenant: { kind: role }, role: orgRole, status: 'INVITED', expiresAt: new Date(Date.now() + 60_000), outletAssignments: [{ outletId: 'outlet-a' }, { outletId: 'outlet-c' }] };
     const tx: any = {
       $queryRawUnsafe: jest.fn().mockResolvedValue([{ id: 'invite-1' }]),
       vendorTeamInvitation: { findFirst: jest.fn().mockResolvedValue(invitation), update: jest.fn().mockResolvedValue({}) },
@@ -22,11 +24,12 @@ describe('email-first vendor access', () => {
 
     const result = await service.register({ fullName: 'Operations Member', email: 'ops@example.com', password: 'secure1234', acceptedTerms: true, teamInviteToken: token } as any);
 
-    expect(tx.user.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'tenant-existing', email: 'ops@example.com', organizationRole: OrganizationRole.OPERATIONS, role: UserRole.VENDOR }) });
+    expect(tx.user.create).toHaveBeenCalledWith({ data: expect.objectContaining({ tenantId: 'tenant-existing', email: 'ops@example.com', organizationRole: orgRole, role }) });
     expect(tx.vendorTeamInvitation.update).toHaveBeenCalledWith({ where: { id: 'invite-1' }, data: { status: 'ACCEPTED', acceptedAt: expect.any(Date), tokenHash: null } });
-    expect(tx.userOutletAccess.createMany).toHaveBeenCalledWith({ data: [{ tenantId: 'tenant-existing', userId: 'member-1', outletId: 'outlet-a', active: true }, { tenantId: 'tenant-existing', userId: 'member-1', outletId: 'outlet-c', active: true }], skipDuplicates: true });
+    if (role === UserRole.VENDOR) expect(tx.userOutletAccess.createMany).toHaveBeenCalledWith({ data: [{ tenantId: 'tenant-existing', userId: 'member-1', outletId: 'outlet-a', active: true }, { tenantId: 'tenant-existing', userId: 'member-1', outletId: 'outlet-c', active: true }], skipDuplicates: true });
+    else expect(tx.userOutletAccess.createMany).not.toHaveBeenCalled();
     expect(tx.tenant).toBeUndefined();
-    expect(result).toMatchObject({ accessToken: 'member-token', user: { tenantId: 'tenant-existing', organizationRole: OrganizationRole.OPERATIONS } });
+    expect(result).toMatchObject({ accessToken: 'member-token', user: { tenantId: 'tenant-existing', organizationRole: orgRole } });
   });
 
   function make() {

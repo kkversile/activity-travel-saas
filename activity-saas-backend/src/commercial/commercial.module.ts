@@ -7,6 +7,8 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 import { CommercialController } from './commercial.controller';
 import { CommercialService } from './commercial.service';
+import { OptionSpecialTermsController } from './option-special-terms.controller';
+import { OptionSpecialTermsService } from './option-special-terms.service';
 
-@Module({ imports: [VendorOutletsModule, PrismaModule, AuthModule, AuditModule, OutboxModule], controllers: [CommercialController], providers: [CommercialService, CommercialCalculatorService], exports: [CommercialService, CommercialCalculatorService] })
+@Module({ imports: [VendorOutletsModule, PrismaModule, AuthModule, AuditModule, OutboxModule], controllers: [CommercialController, OptionSpecialTermsController], providers: [CommercialService, CommercialCalculatorService, OptionSpecialTermsService], exports: [CommercialService, CommercialCalculatorService] })
 export class CommercialModule {}

@@ -1,20 +1,60 @@
 import { ProductRevisionStatus, ProductStatus, ProductType, UserRole, VariantStatus } from '@prisma/client';
 import { CatalogueService } from './catalogue.service';
 import { attachCatalogueTestOutletAccess } from './catalogue-test-outlet-access';
+import { productQcChecks } from './product-qc-checklist';
 
 const vendor = { sub: 'u1', email: 'vendor@test', role: UserRole.VENDOR, tenantId: 't1' } as any;
 const admin = { sub: 'a1', email: 'admin@test', role: UserRole.SUPER_ADMIN, tenantId: null } as any;
+const qcApproval = { checklist: productQcChecks.map(check => check.key), rateParityNote: 'Rate confirmed on the vendor’s price sheet.' };
 const revision = { id: 'r1', productId: 'p1', versionNumber: 1, status: ProductRevisionStatus.DRAFT, productName: 'Test product', type: ProductType.ACTIVITY, subType: 'TOUR', description: 'Description', shortDescription: null, terms: [], faqs: [], highlights: [], channels: [], highlightedPriority: null, isHotelLinked: false, attachedHotelIds: [], howToRedeem: [], subCategory: null, persuasions: [], labels: [], rank: null, starRating: null, safetyMeasures: [], importantInfo: [], thingsToCarry: [], additionalInfo: [], metaname: null, cityCode: null, lat: null, lon: null, address: null, cityName: 'Munnar', countryName: 'INDIA', stateName: 'Kerala', sourcePayload: null, rejectionReason: null, submittedAt: null, reviewedAt: null, reviewedById: null, createdById: 'u1' };
 
 function service() {
   const tx: any = { $queryRaw: jest.fn(), product: { create: jest.fn(), update: jest.fn(), findUniqueOrThrow: jest.fn() }, productRevision: { create: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), aggregate: jest.fn().mockResolvedValue({ _max: { versionNumber: 1 } }), update: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() }, productVariant: { create: jest.fn(), update: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() }, productMedia: { create: jest.fn(), createMany: jest.fn(), update: jest.fn(), findFirst: jest.fn() }, productVariantTicketType: { deleteMany: jest.fn(), createMany: jest.fn() }, productVariantUnit: { deleteMany: jest.fn(), createMany: jest.fn() }, productLocationVerification: { upsert: jest.fn() }, itineraryStop: { deleteMany: jest.fn(), createMany: jest.fn() }, fileAsset: { create: jest.fn() } };
   const prisma: any = { product: { findFirst: jest.fn(), findFirstOrThrow: jest.fn() }, productRevision: { findFirst: jest.fn(), findMany: jest.fn() }, productVariant: { findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() }, $transaction: jest.fn(async (cb: any) => cb(tx)) };
   const audit: any = { write: jest.fn() }; const outbox: any = { enqueue: jest.fn() }; const storage: any = { save: jest.fn(), remove: jest.fn() };
+  tx.adminWorkItem = { upsert: jest.fn() };
+  tx.product.findUnique = jest.fn();
   const catalogue = attachCatalogueTestOutletAccess(new CatalogueService(prisma, audit, outbox, storage));
   return { service: catalogue, prisma, tx, audit, outbox, storage };
 }
 
 describe('catalogue hierarchy and revision state machine', () => {
+  describe('draft itinerary', () => {
+    function draft() {
+      const s = service();
+      s.prisma.productRevision.findFirst.mockResolvedValue(revision);
+      s.tx.productRevision.findUnique.mockResolvedValue(revision);
+      s.tx.productRevision.update.mockResolvedValue(revision);
+      return s;
+    }
+    const stop = { stopName: ' Gallery ', stayDurationMinutes: 30, stopType: 'photo', travelTimeToNextMinutes: 0, ticketPolicy: 'Included', replacementStop: 'Courtyard' };
+    it('replaces the ordered stops and both flags in the revision update', async () => {
+      const s = draft();
+      await s.service.updateRevision(vendor, 'r1', { followItinerary: false, sourcePayload: { prototype: { included: 'Admission' } },
+        itineraryStops: [stop, { stopName: 'Garden', stayDurationMinutes: 45 }] });
+      expect(s.tx.productRevision.update.mock.calls[0][0]).toMatchObject({
+        where: { id: 'r1' }, data: { followItinerary: true, sourcePayload: { prototype: { followItinerary: true, included: 'Admission' } },
+          itineraryStops: { deleteMany: {}, create: [{ ...stop, sequence: 1, stopName: 'Gallery' }, { sequence: 2, stopName: 'Garden', stayDurationMinutes: 45 }] } },
+      });
+    });
+    it('only clears stops when explicitly requested', async () => {
+      const s = draft();
+      await s.service.updateRevision(vendor, 'r1', { description: 'New description' });
+      expect(s.tx.productRevision.update.mock.calls[0][0].data).not.toHaveProperty('itineraryStops');
+      await s.service.updateRevision(vendor, 'r1', { itineraryStops: [] });
+      expect(s.tx.productRevision.update.mock.calls[1][0].data).toMatchObject({
+        followItinerary: false,
+        itineraryStops: { deleteMany: {} }, sourcePayload: { prototype: { followItinerary: false } },
+      });
+    });
+    it('rejects incomplete or invalid stops before any update', async () => {
+      const s = draft();
+      for (const itineraryStops of [[stop], [stop, { ...stop, stopName: ' ' }], [stop, { ...stop, stayDurationMinutes: 0 }]]) {
+        await expect(s.service.updateRevision(vendor, 'r1', { itineraryStops })).rejects.toMatchObject({ status: 400 });
+      }
+      expect(s.tx.productRevision.update).not.toHaveBeenCalled();
+    });
+  });
   it('does not seed default booking questions when the revision only has archived questions', async () => {
     const s = service();
     s.tx.productRevision.findFirst.mockResolvedValue(revision);
@@ -125,7 +165,14 @@ describe('catalogue hierarchy and revision state machine', () => {
     expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1' } });
   });
   it('rejects Product creation without revision v1', async () => { const s = service(); await expect(s.service.create(vendor, { productCode: 'P-1' } as any)).rejects.toMatchObject({ status: 400 }); expect(s.tx.product.create).not.toHaveBeenCalled(); });
-  it('returns the existing working revision instead of creating a second one', async () => { const s = service(); s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' }); s.tx.productRevision.findFirst.mockResolvedValue(revision); await expect(s.service.createRevision(vendor, 'p1')).resolves.toEqual(revision); expect(s.tx.productRevision.create).not.toHaveBeenCalled(); });
+  it('returns the vendor fields of an existing working revision without creating a second one', async () => {
+    const s = service();
+    s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    s.tx.productRevision.findFirst.mockResolvedValue(revision);
+    const { channels, highlightedPriority, rank, ...vendorRevision } = revision;
+    await expect(s.service.createRevision(vendor, 'p1')).resolves.toEqual(vendorRevision);
+    expect(s.tx.productRevision.create).not.toHaveBeenCalled();
+  });
   it('clones published content using max existing version plus one', async () => { const s = service(); const published = { ...revision, status: ProductRevisionStatus.PUBLISHED, versionNumber: 1, id: 'r1', media: [] }; s.prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' }); s.tx.productRevision.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(published); s.tx.productRevision.aggregate.mockResolvedValue({ _max: { versionNumber: 2 } }); s.tx.productRevision.create.mockResolvedValue({ ...revision, id: 'r3', versionNumber: 3 }); await expect(s.service.createRevision(vendor, 'p1')).resolves.toMatchObject({ versionNumber: 3 }); expect(s.tx.productRevision.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ versionNumber: 3, status: ProductRevisionStatus.DRAFT, productId: 'p1' }) })); });
   it('clones option ticket types and unit rows into the new revision with new variant ownership', async () => {
     const s = service();
@@ -153,8 +200,30 @@ describe('catalogue hierarchy and revision state machine', () => {
   it('routes a normal Admin draft through QC even if its metadata requests direct publication', async () => { const s = service(); const normalAdmin = { ...admin, role: UserRole.ADMIN }; const directDraft = { ...revision, sourcePayload: { admin: { approvalMode: 'PUBLISH_DIRECTLY' } }, product: { id: 'p1', currentRevisionId: null } }; s.prisma.productRevision.findFirst.mockResolvedValue({ product: { tenantId: 't1' } }); s.tx.productRevision.findFirst.mockResolvedValue(directDraft); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...directDraft, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.submitRevision(normalAdmin, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.UNDER_REVIEW }); expect(s.tx.$queryRaw).not.toHaveBeenCalled(); expect(s.outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_SUBMITTED', aggregateType: 'ProductRevision' })); });
   it('does not turn a committed submission into a failure when email delivery is unavailable', async () => { const s = service(); (s.service as any).catalogueEmail = { notifySubmitted: jest.fn().mockRejectedValue(new Error('Email delivery is not configured')) }; s.tx.productRevision.findFirst.mockResolvedValue(revision); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...revision, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.submitRevision(vendor, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.UNDER_REVIEW }); });
   it('rejects non-draft submission without mutating state', async () => { const s = service(); s.tx.productRevision.findFirst.mockResolvedValue({ ...revision, status: ProductRevisionStatus.PUBLISHED }); await expect(s.service.submitRevision(vendor, 'r1')).rejects.toMatchObject({ status: 409 }); expect(s.tx.productRevision.updateMany).not.toHaveBeenCalled(); });
-  it('publishes a submitted revision and supersedes the previous current revision', async () => { const s = service(); const candidate = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: 'old' } }; s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1' ? candidate : { id: 'old' }); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.update.mockResolvedValue({}); s.tx.product.update.mockResolvedValue({}); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1', status: ProductStatus.LIVE, currentRevisionId: 'r1' }); await expect(s.service.review(admin, 'r1', 'publish')).resolves.toMatchObject({ status: ProductStatus.LIVE }); expect(s.tx.productRevision.updateMany).toHaveBeenNthCalledWith(1, { where: { id: 'old', productId: 'p1', status: ProductRevisionStatus.PUBLISHED }, data: { status: ProductRevisionStatus.SUPERSEDED } }); expect(s.tx.productRevision.updateMany).toHaveBeenNthCalledWith(2, { where: { id: 'r1', productId: 'p1', status: ProductRevisionStatus.UNDER_REVIEW }, data: expect.objectContaining({ status: ProductRevisionStatus.PUBLISHED }) }); expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1', status: ProductStatus.LIVE } }); });
-  it('publishes a first revision when no previous published revision exists', async () => { const s = service(); const candidate = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: 'r1' } }; s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1' ? candidate : null); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.product.update.mockResolvedValue({}); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1', status: ProductStatus.LIVE, currentRevisionId: 'r1' }); await expect(s.service.review(admin, 'r1', 'publish')).resolves.toMatchObject({ status: ProductStatus.LIVE }); expect(s.tx.productRevision.updateMany).toHaveBeenCalledTimes(1); expect(s.tx.productRevision.updateMany).toHaveBeenCalledWith({ where: { id: 'r1', productId: 'p1', status: ProductRevisionStatus.UNDER_REVIEW }, data: expect.objectContaining({ status: ProductRevisionStatus.PUBLISHED }) }); });
+  it('publishes a submitted revision and supersedes the previous current revision', async () => { const s = service(); const candidate = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: 'old' } }; s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1' ? candidate : { id: 'old' }); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.update.mockResolvedValue({}); s.tx.product.update.mockResolvedValue({}); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1', status: ProductStatus.LIVE, currentRevisionId: 'r1' }); await expect(s.service.review(admin, 'r1', 'publish', qcApproval)).resolves.toMatchObject({ status: ProductStatus.LIVE }); expect(s.tx.productRevision.updateMany).toHaveBeenNthCalledWith(1, { where: { id: 'old', productId: 'p1', status: ProductRevisionStatus.PUBLISHED }, data: { status: ProductRevisionStatus.SUPERSEDED } }); expect(s.tx.productRevision.updateMany).toHaveBeenNthCalledWith(2, { where: { id: 'r1', productId: 'p1', status: ProductRevisionStatus.UNDER_REVIEW }, data: expect.objectContaining({ status: ProductRevisionStatus.PUBLISHED }) }); expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1', status: ProductStatus.LIVE } }); });
+  it('publishes a first revision when no previous published revision exists', async () => { const s = service(); const candidate = { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: 'r1' } }; s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1' ? candidate : null); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.product.update.mockResolvedValue({}); s.tx.product.findUniqueOrThrow.mockResolvedValue({ id: 'p1', status: ProductStatus.LIVE, currentRevisionId: 'r1' }); await expect(s.service.review(admin, 'r1', 'publish', qcApproval)).resolves.toMatchObject({ status: ProductStatus.LIVE }); expect(s.tx.productRevision.updateMany).toHaveBeenCalledTimes(1); expect(s.tx.productRevision.updateMany).toHaveBeenCalledWith({ where: { id: 'r1', productId: 'p1', status: ProductRevisionStatus.UNDER_REVIEW }, data: expect.objectContaining({ status: ProductRevisionStatus.PUBLISHED }) }); });
+  it('requires all seven checks and records alternate rate parity evidence for a legacy submission', async () => {
+    const s = service();
+    s.tx.productRevision.findFirst.mockImplementation(async (args: any) => args.where.id === 'r1'
+      ? { ...revision, status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1' } } : null);
+    s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 });
+    s.tx.product.findUnique.mockResolvedValue({
+      tenant: { vendorOnboarding: { supplementalData: { website: 'javascript:void(0)' } } },
+    });
+    await expect(s.service.review(admin, 'r1', 'publish')).rejects.toThrow('Complete the product QC checklist');
+    await expect(s.service.review(admin, 'r1', 'publish', { checklist: qcApproval.checklist.slice(0, 6) }))
+      .rejects.toThrow('Complete the product QC checklist');
+    await expect(s.service.review(admin, 'r1', 'publish', { checklist: qcApproval.checklist }))
+      .rejects.toThrow('Record how you checked rate parity');
+    expect(s.tx.productRevision.updateMany).not.toHaveBeenCalled();
+    await s.service.review(admin, 'r1', 'publish', qcApproval);
+    expect(s.tx.adminWorkItem.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      update: expect.objectContaining({ checklist: qcApproval.checklist, decision: 'publish' }),
+    }));
+    expect(s.audit.write).toHaveBeenCalledWith(s.tx, expect.objectContaining({
+      action: 'PRODUCT_REVISION_PUBLISHED', afterState: expect.objectContaining({ rateParityNote: qcApproval.rateParityNote }),
+    }));
+  });
   it('requires a second platform reviewer for an admin-created submission', async () => { const s = service(); const creator = { ...admin, sub: 'a1' }; const candidate = { ...revision, createdById: 'a1', status: ProductRevisionStatus.UNDER_REVIEW, product: { id: 'p1', tenantId: 't1', currentRevisionId: null } }; s.tx.productRevision.findFirst.mockResolvedValue(candidate); await expect(s.service.review(creator, 'r1', 'publish')).rejects.toMatchObject({ status: 409 }); expect(s.tx.productRevision.updateMany).not.toHaveBeenCalled(); });
   it('rejects a submitted revision only with a reason', async () => { const s = service(); await expect(s.service.review(admin, 'r1', 'reject', { reason: 'no' })).rejects.toMatchObject({ status: 409 }); expect(s.tx.productRevision.updateMany).not.toHaveBeenCalled(); });
   it('prevents vendor-side review even when a revision is submitted', async () => { const s = service(); await expect(s.service.review(vendor, 'r1', 'publish')).rejects.toMatchObject({ status: 409 }); });
@@ -174,26 +243,39 @@ describe('catalogue hierarchy and revision state machine', () => {
     expect(() => s.service.validateMediaFile(png(1500, 1000), 'IMAGE')).not.toThrow();
     expect(() => s.service.validateMediaFile(png(1499, 1000), 'IMAGE')).toThrow('1500');
   });
-  it.each(['VP8 ', 'VP8L'])('validates dimensions on compact %s WebP uploads', chunk => {
+
+  it('reads lossy WebP dimensions from a VP8 keyframe', () => {
     const s = service();
     const webp = (width: number, height: number) => {
-      const buffer = Buffer.alloc(chunk === 'VP8 ' ? 30 : 26);
+      const buffer = Buffer.alloc(30);
       buffer.write('RIFF', 0);
       buffer.writeUInt32LE(buffer.length - 8, 4);
-      buffer.write('WEBP', 8);
-      buffer.write(chunk, 12);
-      buffer.writeUInt32LE(chunk === 'VP8 ' ? 10 : 5, 16);
-      if (chunk === 'VP8 ') {
-        buffer.set([0x9d, 0x01, 0x2a], 23);
-        buffer.writeUInt16LE(width, 26);
-        buffer.writeUInt16LE(height, 28);
-      } else {
-        buffer[20] = 0x2f;
-        buffer.writeUInt32LE((width - 1) | ((height - 1) << 14), 21);
-      }
+      buffer.write('WEBPVP8 ', 8);
+      buffer.writeUInt32LE(10, 16);
+      Buffer.from([0x9d, 0x01, 0x2a]).copy(buffer, 23);
+      buffer.writeUInt16LE(width | 0xc000, 26);
+      buffer.writeUInt16LE(height | 0x4000, 28);
       return { buffer, size: buffer.length, originalname: 'activity.webp' };
     };
-    expect(s.service.validateMediaFile(webp(1800, 1088), 'IMAGE')).toMatchObject({ mimeType: 'image/webp' });
-    expect(() => s.service.validateMediaFile(webp(1800, 998), 'IMAGE')).toThrow('1000');
+    expect(() => s.service.validateMediaFile(webp(1650, 1100), 'IMAGE', true)).not.toThrow();
+    expect(() => s.service.validateMediaFile(webp(320, 240), 'IMAGE', true)).toThrow('1500');
+    const invalid = webp(1650, 1100);
+    invalid.buffer[23] = 0;
+    expect(() => s.service.validateMediaFile(invalid, 'IMAGE', true)).toThrow('dimensions');
+  });
+
+  it('reads all 14 bits of a lossless WebP height', () => {
+    const s = service();
+    const buffer = Buffer.alloc(26);
+    buffer.write('RIFF', 0);
+    buffer.writeUInt32LE(buffer.length - 8, 4);
+    buffer.write('WEBPVP8L', 8);
+    buffer.writeUInt32LE(5, 16);
+    buffer[20] = 0x2f;
+    buffer.writeUInt32LE((1650 - 1) | ((1100 - 1) << 14) | (1 << 28), 21);
+    const file = { buffer, size: buffer.length, originalname: 'activity.webp' };
+    expect(() => s.service.validateMediaFile(file, 'IMAGE', true)).not.toThrow();
+    buffer.writeUInt32LE((1650 - 1) | ((999 - 1) << 14), 21);
+    expect(() => s.service.validateMediaFile(file, 'IMAGE', true)).toThrow('1650 × 999');
   });
 });

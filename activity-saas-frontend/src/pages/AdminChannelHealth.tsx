@@ -1,0 +1,125 @@
+import { Fragment, useState } from 'react';
+import { Badge, Panel } from '../components/Ui';
+
+type Money = Array<{ currency: string; amount: string }> | null;
+type Channel = {
+  id: string; code: string; name: string; type: string; active: boolean; contracted: boolean;
+  capabilities?: string[];
+  products: number; calls: number; requestErrors: number; syncErrors: number; categoryIssues?: number; lastFeedAt: string | null; gmv: Money;
+};
+export type ChannelHealth = {
+  channels: Channel[]; legacySales: Array<{ code: string; name: string; type: string | null; gmv: Money }>;
+  failures: Array<{ sourceEventId: string; resourceType: string; resourceId: string; channelId: string | null;
+    errorCode: string; firstFailedAt: string; attempts: number;
+    product?: { id?: string; title: string; code: string; vendor: string } | null; vendorRequest?: { code: string } | null }> | null;
+  mmtCategoryIssues?: Array<{ productId: string; channelId: string; title: string; code: string; vendor: string;
+    category: { id: string; name: string } }> | null;
+};
+type Credential = { channelId: string; keyPrefix: string; status: string; expiresAt?: string | null; scopes?: string[] };
+export type ChannelProductScope = { productId: string; channelId: string };
+const capabilityLabels: Record<string, string> = {
+  CATALOG_READ: 'Catalogue', AVAILABILITY_READ: 'Availability', PRICING_READ: 'Pricing', EVENT_READ: 'Events',
+};
+const groups = [
+  ['DIRECT', 'Website & app'], ['INTERNAL_MARKETPLACE', 'Agent portal'], ['OTA', 'OTA channels'], ['PARTNER_API', 'Partner API'],
+];
+const time = (value: string) => new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+function money(amounts: Money) {
+  if (!amounts) return 'Restricted';
+  return amounts.length ? amounts.map(({ currency, amount }) =>
+    new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(amount))).join(' + ') : '—';
+}
+function status(channel: Channel) {
+  if (!channel.active) return 'Disabled';
+  if (channel.syncErrors) return `${channel.syncErrors} feed errors`;
+  if (channel.categoryIssues) return `${channel.categoryIssues} category mapping ${channel.categoryIssues === 1 ? 'issue' : 'issues'}`;
+  if (channel.type !== 'DIRECT' && !channel.contracted) return 'No active contract';
+  if (channel.requestErrors) return 'Request errors';
+  return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
+}
+
+export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onPartner, onAskVendor, scope }: {
+  health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
+  onProject: (sourceEventId?: string) => void; onPartner: () => void;
+  onAskVendor: (sourceEventId: string, message: string) => Promise<boolean>;
+  scope?: ChannelProductScope;
+}) {
+  const [draft, setDraft] = useState<{ id: string; message: string }>();
+  const channels = scope ? health.channels.filter(channel => channel.id === scope.channelId) : health.channels;
+  const failures = scope ? health.failures?.filter(failure => (!failure.channelId || failure.channelId === scope.channelId)
+    && (failure.product?.id === scope.productId || (failure.resourceType === 'Product' && failure.resourceId === scope.productId))) : health.failures;
+  const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => !scope || (issue.productId === scope.productId && issue.channelId === scope.channelId));
+  const otherSales = scope ? [] : health.legacySales.filter(s => !s.type);
+  const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
+  return <div className="channel-health">
+    <div className="channel-health-cards">
+      {groups.map(([type, label]) => {
+        const rows = channels.filter(c => c.type === type);
+        const recorded = scope ? [] : health.legacySales.filter(s => s.type === type);
+        if (scope && !rows.length) return null;
+        return <Fragment key={type}>
+          {recorded.map(s => <article className="overview-card" key={s.code}><h3>{s.name}</h3>
+            <p>GMV 30 d {money(s.gmv)}</p><small>Bookings recorded · No channel feed configured</small></article>)}
+          {rows.map(c => <article className="overview-card" key={c.id}>
+            <div><h3>{c.name}</h3><span data-health={status(c)}><Badge value={status(c)} /></span></div>
+            <p>{c.products} live mapped products · GMV 30 d {money(c.gmv)}</p>
+            <small>{c.lastFeedAt ? 'Last feed update '+time(c.lastFeedAt) : 'No feed update recorded'}</small>
+          </article>)}
+          {!recorded.length && !rows.length && <article className="overview-card"><h3>{label}</h3><p>No channel configured</p></article>}
+        </Fragment>;
+      })}
+    </div>
+    {otherSales.length > 0 && <details><summary>Other recorded booking sources</summary>
+      {otherSales.map(s => <p key={s.code}>{s.name} · GMV 30 d {money(s.gmv)}</p>)}
+    </details>}
+    {failures && <div id="sync-errors"><Panel title="Feed sync errors" action={managing && !scope && <button className="btn small" disabled={busy} onClick={() => onProject()}>{failures.length ? 'Retry all' : 'Run projector'}</button>}>
+      {feedback && <p role="status">{feedback}</p>}
+      {failures.length || categoryIssues.length ? <div className="table-wrap"><table><thead><tr><th>Resource</th><th>Channel</th><th>Error</th><th>Since</th><th>Attempts</th>{managing && <th>Action</th>}</tr></thead>
+        <tbody>{categoryIssues.map(issue => <tr key={issue.channelId + ':' + issue.productId}>
+          <td>{issue.title}<small>{issue.code} · {issue.vendor}</small></td>
+          <td>{channels.find(channel => channel.id === issue.channelId)?.name || 'MakeMyTrip'}</td>
+          <td>Category not mapped · {issue.category.name}</td><td>—</td><td>—</td>
+          {managing && <td><a className="btn small" href={import.meta.env.BASE_URL + 'admin/catalogue?' +
+            new URLSearchParams({ mapCategory: issue.category.id, ...(scope && { returnProduct: scope.productId, returnChannel: scope.channelId }) })}>Map category</a></td>}
+        </tr>)}
+        {failures.map(f => <Fragment key={f.sourceEventId}>
+          <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
+            <td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
+            <td>Feed update failed<small>{f.errorCode}</small></td><td>{time(f.firstFailedAt)}</td><td>{f.attempts}</td>
+            {managing && <td><div className="status-actions">
+              <button type="button" className="btn small" disabled={busy} onClick={() => onProject(f.sourceEventId)}>Retry</button>
+              {f.vendorRequest ? <span>Request {f.vendorRequest.code}</span> : f.product && <button type="button" className="btn small"
+                disabled={busy} aria-expanded={draft?.id === f.sourceEventId}
+                onClick={() => setDraft({ id: f.sourceEventId, message: '' })}>Ask vendor</button>}
+            </div></td>}
+          </tr>
+          {managing && f.product && !f.vendorRequest && draft?.id === f.sourceEventId && <tr><td colSpan={6}>
+            <form className="channel-vendor-request" onSubmit={async event => {
+              event.preventDefault();
+              if (await onAskVendor(draft.id, draft.message.trim())) setDraft(undefined);
+            }}>
+              <label className="field"><span>Message to {f.product.vendor} about {f.product.title}</span>
+                <textarea rows={3} required minLength={5} maxLength={1200} disabled={busy} value={draft.message} autoFocus
+                  onChange={event => setDraft({ id: f.sourceEventId, message: event.target.value })} /></label>
+              <p className="muted">The request appears in the vendor’s Voya Support inbox.</p>
+              <div className="status-actions">
+                <button type="submit" className="btn small primary" disabled={busy || draft.message.trim().length < 5}>Send request</button>
+                <button type="button" className="btn small" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</button>
+              </div>
+            </form>
+          </td></tr>}
+        </Fragment>)}</tbody></table></div>
+        : <p>{scope ? 'No outstanding feed sync errors for this product and channel.' : 'No outstanding feed sync errors.'}</p>}
+    </Panel></div>}
+    {(!scope || partners.length > 0) && <Panel title="API partners" action={managing && !scope && <button className="btn small primary" onClick={onPartner}>+ New partner</button>}>
+      {partners.length ? <div className="table-wrap"><table><thead><tr><th>Partner</th><th>Active key prefixes</th><th>API access</th><th>Live mapped products</th><th>Authenticated calls · 24 h</th><th>Errors · 24 h</th><th>Status</th></tr></thead>
+        <tbody>{partners.map(c => {
+          const keys = credentials.filter(k => k.channelId === c.id && k.status === 'ACTIVE' && (!k.expiresAt || new Date(k.expiresAt).getTime() > Date.now()));
+          const access = c.active ? c.capabilities?.filter(capability => keys.some(key => key.scopes?.includes(capability))) : [];
+          return <tr key={c.id}><td>{c.name}<small>{c.code}</small></td><td>{keys.map(k => '••••'+k.keyPrefix.slice(-4)).join(', ') || '—'}</td>
+            <td>{access?.map(capability => capabilityLabels[capability] || capability).join(', ') || '—'}</td><td>{c.products}</td>
+            <td>{c.calls}</td><td>{c.requestErrors}{c.calls > 0 && ` (${(100*c.requestErrors/c.calls).toFixed(1)}%)`}</td><td><Badge value={status(c)} /></td></tr>;
+        })}</tbody></table></div> : <p>No API partners configured.</p>}
+    </Panel>}
+  </div>;
+}

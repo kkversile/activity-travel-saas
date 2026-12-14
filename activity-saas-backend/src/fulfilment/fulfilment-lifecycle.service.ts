@@ -8,7 +8,7 @@ import { OutboxService } from '../outbox/outbox.service';
 export class FulfilmentLifecycleService {
   constructor(private readonly audit: AuditService, private readonly outbox: OutboxService) {}
 
-  async initializeInTransaction(tx: Prisma.TransactionClient, booking: any, policySnapshot: any, actor: AuthUser) {
+  async initializeInTransaction(tx: Prisma.TransactionClient, booking: any, policySnapshot: any, actor: AuthUser | null) {
     const mode = policySnapshot?.mode as FulfilmentMode | undefined;
     if (!mode) throw new ConflictException('FULFILMENT_POLICY_SNAPSHOT_MISSING');
     const confirmed = booking.status === BookingStatus.CONFIRMED;
@@ -18,7 +18,7 @@ export class FulfilmentLifecycleService {
     return fulfilment;
   }
 
-  async confirmInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser) {
+  async confirmInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null) {
     const fulfilment: any = await tx.bookingFulfilment.findUnique({ where: { bookingId: booking.id } });
     if (!fulfilment || fulfilment.status === BookingFulfilmentStatus.VOIDED) return fulfilment;
     const ready = fulfilment.mode === FulfilmentMode.AUTO;
@@ -27,8 +27,20 @@ export class FulfilmentLifecycleService {
     return updated;
   }
 
-  async voidForCancellationInTransaction(tx: Prisma.TransactionClient, bookingId: string, actor: AuthUser, reason: string) {
+  async voidForCancellationInTransaction(tx: Prisma.TransactionClient, bookingId: string, actor: AuthUser | null, reason: string) {
     return this.voidForTerminalOutcomeInTransaction(tx, bookingId, actor, reason, 'CANCELLED');
+  }
+
+  async prepareReplacementInTransaction(tx: Prisma.TransactionClient, booking: any, actor: AuthUser | null) {
+    const fulfilment = await tx.bookingFulfilment.findUnique({ where: { bookingId: booking.id } });
+    if (!fulfilment) throw new ConflictException('FULFILMENT_NOT_FOUND');
+    await tx.$queryRaw`SELECT "id" FROM "BookingFulfilment" WHERE "id" = ${fulfilment.id} FOR UPDATE`;
+    await tx.fulfilmentEvidence.updateMany({ where: { fulfilmentId: fulfilment.id, status: 'CURRENT' },
+      data: { status: 'SUPERSEDED', supersededAt: new Date() } });
+    await tx.bookingFulfilment.update({ where: { id: fulfilment.id }, data: {
+      status: 'AWAITING_CONFIRMATION', generationAttempts: 0, generatedAt: null, lastGenerationError: null,
+    } });
+    return this.confirmInTransaction(tx, booking, actor);
   }
 
   async voidForTerminalOutcomeInTransaction(tx: Prisma.TransactionClient, bookingId: string, actor: AuthUser | null, reason: string, outcome: string) {
@@ -45,7 +57,7 @@ export class FulfilmentLifecycleService {
     return updated;
   }
 
-  private async requestGeneration(tx: Prisma.TransactionClient, fulfilment: any, booking: any, actor: AuthUser) {
+  private async requestGeneration(tx: Prisma.TransactionClient, fulfilment: any, booking: any, actor: AuthUser | null) {
     await this.outbox.enqueue(tx, { tenantId: booking.vendorTenantId, eventType: 'VOUCHER_GENERATION_REQUESTED', aggregateType: 'BookingFulfilment', aggregateId: fulfilment.id, payload: { bookingId: booking.id, bookingCode: booking.bookingCode } });
     await this.audit.write(tx, { actor, tenantId: booking.vendorTenantId, action: 'VOUCHER_GENERATION_REQUESTED', entityType: 'BookingFulfilment', entityId: fulfilment.id, metadata: { bookingId: booking.id } });
   }

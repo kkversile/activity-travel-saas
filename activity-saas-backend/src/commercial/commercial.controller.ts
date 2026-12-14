@@ -3,7 +3,9 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
+  Query,
   Patch,
   Post,
   UseGuards,
@@ -18,7 +20,9 @@ import { PermissionsGuard } from "../common/permissions.guard";
 import { Roles } from "../common/roles.decorator";
 import { RolesGuard } from "../common/roles.guard";
 import {
+  AdminPricePreviewDto,
   AgentGroupMemberDto,
+  CalculatorOptionsDto,
   CreateAgentGroupDto,
   CreateCommercialRuleDto,
   CreateCommercialRuleVersionDto,
@@ -26,6 +30,7 @@ import {
   CreateCommercialVersionDto,
   QuoteDto,
   UpdateCommercialVersionDto,
+  VendorPromotionPreviewDto,
 } from "./commercial.dto";
 import { CommercialService } from "./commercial.service";
 import { swaggerExamples } from "../common/swagger-examples";
@@ -35,6 +40,12 @@ import { swaggerExamples } from "../common/swagger-examples";
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 export class CommercialController {
   constructor(private readonly service: CommercialService) {}
+  @Post("vendor/promotions/preview")
+  @Roles(UserRole.VENDOR)
+  @Permissions("product.edit")
+  previewPromotion(@CurrentUser() user: AuthUser, @Body() dto: VendorPromotionPreviewDto) {
+    return this.service.previewVendorPromotion(user, dto);
+  }
   @Get("rate-plans/:id/commercial")
   @Roles(UserRole.VENDOR)
   @Permissions("commercial.vendor.view")
@@ -82,7 +93,8 @@ export class CommercialController {
   }
   @Get("admin/commercial-rules")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
-  @Permissions("commercial.internal.view")
+  @Permissions("commercial.rules.view")
+  @Header("Cache-Control", "private, no-store")
   rules() {
     return this.service.listRules();
   }
@@ -168,6 +180,30 @@ export class CommercialController {
   ) {
     return this.service.removeMember(u, id, agentTenantId);
   }
+  @Get("admin/commercial/commission-boosts")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.internal.view")
+  commissionBoosts() { return this.service.commissionBoosts(); }
+
+  @Get("admin/commercial/quote-options")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.quote.internal")
+  calculatorOptions(@Query() query: CalculatorOptionsDto) {
+    return this.service.calculatorOptions(query.q);
+  }
+
+  @Post("admin/commercial/price-preview")
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @Permissions("commercial.quote.internal")
+  pricePreview(@Body() dto: AdminPricePreviewDto) {
+    const { commissionBoostVersionId, expectedBookings, ...quote } = dto;
+    const input = { ...quote, serviceDate: new Date(quote.serviceDate), agentFacingRequired: quote.channel === 'VOYA_AGENT' };
+    if (!commissionBoostVersionId) return this.service.evaluateInternal(input);
+    return this.service.evaluateInternal(input, undefined, undefined, {
+      commissionBoost: { versionId: commissionBoostVersionId, expectedBookings },
+    });
+  }
+
   @Post("admin/commercial/quote")
   @ApiBody({
     description:

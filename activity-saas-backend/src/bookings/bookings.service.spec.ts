@@ -30,7 +30,7 @@ describe('BookingsService Admin API channel filters', () => {
     const where = prisma.booking.count.mock.calls[0][0].where;
     expect(where.AND).toHaveLength(2);
     expect(where.AND[0]).toEqual({ OR: [
-      { distributionChannel: { is: { type: 'PARTNER_API' } } },
+      { distributionChannel: { is: { type: 'PARTNER_API' } }, NOT: { distributionChannel: { is: { code: { in: ['VOYA_AGENT'] } } } } },
       { distributionChannelId: null, channel: 'VOYA_API' },
     ] });
     expect(where.AND[1].OR).toContainEqual({ bookingCode: { contains: 'APP-0003', mode: 'insensitive' } });
@@ -258,6 +258,23 @@ describe('BookingsService admin booking search parity', () => {
     expect(result.pagination).toEqual({ page: 3, limit: 50, total: 321, totalPages: 7 });
   });
 
+  it('counts views across the filtered dataset and paginates the selected view', async () => {
+    const prisma: any = {
+      booking: { count: jest.fn().mockResolvedValue(7), findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+    };
+    const service = new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { forAdmin: jest.fn() } as any);
+    const result = await service.adminList({ vendorTenantId: 'vendor', view: 'ATTENTION', page: 2, limit: 5, counts: '1' });
+    expect(prisma.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { AND: [{ vendorTenantId: 'vendor' }, { adminAttention: { isNot: null } }] }, skip: 5, take: 5,
+    }));
+    expect(result.counts).toEqual({ ATTENTION: 7, TODAY: 7, UPCOMING: 7, PAST: 7, ALL: 7 });
+    const today = prisma.booking.count.mock.calls[1][0].where.AND[1].serviceDate;
+    expect(prisma.booking.count.mock.calls[2][0].where.AND[1]).toEqual({ serviceDate: { gt: today } });
+    expect(prisma.booking.count.mock.calls[3][0].where.AND[1]).toEqual({ serviceDate: { lt: today } });
+    expect(prisma.booking.count.mock.calls[4][0].where).toEqual({ vendorTenantId: 'vendor' });
+  });
+
   it('includes manual and vendor rejections in the combined rejected queue', async () => {
     const prisma: any = {
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
@@ -271,6 +288,27 @@ describe('BookingsService admin booking search parity', () => {
   });
 });
 
+
+describe('Booking staff notes', () => {
+  it('stores one staff audit entry across retries and rejects changed text for the same request', async () => {
+    const tx = { $queryRawUnsafe: jest.fn().mockResolvedValue([{ id: 'b' }]),
+      booking: { findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'b' }) },
+      auditLog: { findFirst: jest.fn() } };
+    const db = { $transaction: (action: (db: typeof tx) => unknown) => action(tx) };
+    const saved = { id: 'note', createdAt: new Date(), reason: 'Called supplier' };
+    const audit = { write: jest.fn().mockResolvedValue(saved) };
+    const service = new BookingsService(db as any, {} as any, audit as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const actor = { sub: 'staff', role: 'ADMIN' } as any;
+    const draft = { requestId: 'r', note: ' Called supplier ' };
+    tx.auditLog.findFirst.mockResolvedValueOnce(null).mockResolvedValue(saved);
+    await expect(service.addAdminNote(actor, 'b', draft)).resolves.toEqual(saved);
+    await expect(service.addAdminNote(actor, 'b', draft)).resolves.toEqual(saved);
+    await expect(service.addAdminNote(actor, 'b', { ...draft, note: 'Different' })).rejects.toThrow('already saved');
+    await expect(service.addAdminNote(actor, 'b', { ...draft, note: ' ' })).rejects.toThrow('Enter a booking note');
+    expect(audit.write).toHaveBeenCalledTimes(1);
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking', entityId: 'b', reason: 'Called supplier' }));
+  });
+});
 
 describe('Agent public booking references', () => {
   it('searches public references while retaining agent and canonical-record scope', async () => {

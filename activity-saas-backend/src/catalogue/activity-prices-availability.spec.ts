@@ -14,6 +14,24 @@ function makeService() {
 }
 
 describe('simplified prices and availability editor', () => {
+  it('keeps manual ends and rejects sessions crossing a break in the pricing preview', async () => {
+    const { service, prisma } = makeService();
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    prisma.productVariant.findMany.mockResolvedValue([{ id: 'v1', name: 'Standard' }]);
+    const slot = { slotCode: 'early', startTime: '10:30', endTime: '12:00', defaultCapacity: 7 };
+    const preview = () => service.previewActivityPricesAvailability(vendor, 'p1', { options: [{
+      variantId: 'v1', pricingUnit: PricingUnit.PER_PERSON, travellerPrices: [{ travellerType: 'ADULT', amount: '100' }],
+      availability: {
+        operatingModel: 'MULTIPLE_SLOTS', operatingStart: '09:00', operatingEnd: '18:00', defaultCapacity: 10,
+        slotGeneration: { interval: 30, breaks: [{ from: '12:00', to: '13:00' }] }, slots: [slot],
+      },
+    }] } as any);
+    expect((await preview()).errors).toEqual([]);
+    expect(slot.endTime).toBe('12:00');
+    slot.endTime = '12:01';
+    expect((await preview()).errors).toContain('This slot overlaps a break.');
+  });
+
   it.each([false, true])('validates an adult-only patch against every inherited MRP and visitor pair (%s)', async invalid => {
     const { service, prisma } = makeService();
     prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
@@ -37,6 +55,27 @@ describe('simplified prices and availability editor', () => {
     expect(result.valid).toBe(false);
     expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining('valid selling start'), expect.stringContaining('reload saved pricing')]));
   });
+  it('rejects intersecting cancellation windows and accepts adjacent whole-day windows', async () => {
+    const { service, prisma } = makeService();
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });
+    prisma.productVariant.findMany.mockResolvedValue([{ id: 'v1', name: 'Standard' }]);
+    const preview = (secondMinimum: number) => service.previewActivityPricesAvailability(vendor, 'p1', {
+      options: [{
+        variantId: 'v1', pricingUnit: PricingUnit.PER_PERSON, travellerPrices: [{ travellerType: 'ADULT', amount: '100' }],
+        cancellationRules: [
+          { minDaysBefore: 0, maxDaysBefore: 1, chargeType: 'PERCENTAGE', chargeValue: '100' },
+          { minDaysBefore: secondMinimum, chargeType: 'PERCENTAGE', chargeValue: '0' },
+        ],
+      }],
+    } as any);
+    for (const minimum of [0, 1]) {
+      const result = await preview(minimum);
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContainEqual(expect.stringContaining('cancellation day ranges overlap'));
+    }
+    expect((await preview(2)).valid).toBe(true);
+  });
+
   it.each([PricingUnit.GROUP, PricingUnit.PER_BOOKING, PricingUnit.PER_UNIT])('accepts mixed traveller and %s options without requiring unrendered foreign prices', async (unit) => {
     const { service, prisma } = makeService();
     prisma.product.findFirst.mockResolvedValue({ id: 'p1', tenantId: 't1' });

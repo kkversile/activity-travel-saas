@@ -11,14 +11,30 @@ import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { VendorToolsService } from './vendor-tools.service';
 
+import { VendorAgreementService } from './vendor-agreement.service';
+import { SaveActivityLocationDto } from './saved-activity-location.dto';
+
 @Controller('vendor')
 @ApiTags('Vendor Partner Hub')
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 @Roles(UserRole.VENDOR)
 export class VendorToolsController {
-  constructor(private readonly service: VendorToolsService) {}
+  constructor(private readonly service: VendorToolsService, private readonly agreement: VendorAgreementService) {}
+  @Get('agreement') getAgreement(@CurrentUser() user: AuthUser) { return this.agreement.read(user); }
+  @Post('agreement/channel-request') @Permissions('vendor.profile.edit') requestChannelChange(@CurrentUser() user: AuthUser, @Body() body: { reason?: string }) { return this.agreement.requestChange(user, body?.reason); }
   @Get('activity-categories') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions('product.view') listActivityCategories() { return this.service.listActivityCategories(); }
-  @Get('locations/search') @Permissions('product.view') searchLocations(@CurrentUser() user: AuthUser, @Query('q') query: string) { return this.service.searchLocations(user, query); }
+  @Get('locations/search') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions('product.view')
+  searchLocations(@CurrentUser() user: AuthUser, @Query('q') query: string, @Query('provider') provider?: string, @Query('vendorId') vendorId?: string) {
+    return this.service.searchLocations(user, query, provider === 'openstreetmap', vendorId);
+  }
+  @Get('locations/saved') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions('product.view')
+  searchSavedActivityLocations(@CurrentUser() user: AuthUser, @Query('q') query?: string, @Query('vendorId') vendorId?: string) {
+    return this.service.searchSavedActivityLocations(user, query, vendorId);
+  }
+  @Post('locations/saved') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @HttpCode(200) @Permissions('product.edit')
+  saveActivityLocation(@CurrentUser() user: AuthUser, @Body() body: SaveActivityLocationDto, @Query('vendorId') vendorId?: string) {
+    return this.service.saveActivityLocation(user, body, vendorId);
+  }
   @Post('locations/verify') @Permissions('product.edit') saveLocation(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.saveLocation(user, body, outletId); }
   @Get('itinerary/:revisionId') @Permissions('product.view') listItinerary(@CurrentUser() user: AuthUser, @Param('revisionId') revisionId: string, @Query('outletId') outletId?: string) { return this.service.listItinerary(user, revisionId, outletId); }
   @Put('itinerary/:revisionId') @Permissions('product.edit') replaceItinerary(@CurrentUser() user: AuthUser, @Param('revisionId') revisionId: string, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.replaceItinerary(user, revisionId, body, outletId); }

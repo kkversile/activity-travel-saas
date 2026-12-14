@@ -24,7 +24,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const env = demoBuildEnvironment(readFileSync(envFile, 'utf8'));
   for (const args of [
     ['node_modules/typescript/bin/tsc', '-b'],
-    ['node_modules/vite/bin/vite.js', 'build', '--base=/voya/', ...(process.argv[3] ? ['--outDir', path.resolve(process.argv[3])] : [])],
+    ['node_modules/vite/bin/vite.js', 'build', ...(process.argv[3] ? ['--outDir', path.resolve(process.argv[3])] : [])],
   ]) {
     const result = spawnSync(process.execPath, args, { cwd, env, stdio: 'inherit' });
     if (result.error) throw result.error;

@@ -23,6 +23,11 @@ export class OnboardingEmailService {
     await this.send(vendor.email, vendor.name, kind, status, reason);
   }
 
+  async notifyInvitation(email: string, vendorName: string, setupUrl: string) {
+    await this.deliver({ to: email, subject: 'Set up your Voya vendor account',
+      text: `Hello ${vendorName},\n\nYour Voya vendor account is ready for setup. Open ${setupUrl} and request a code using this email address. After setting your password, you can complete vendor onboarding in Partner Hub.` });
+  }
+
   private async vendorContact(tenantId: string) {
     const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.VENDOR }, select: { name: true, users: { where: { role: UserRole.VENDOR, organizationRole: 'OWNER', active: true }, orderBy: { createdAt: 'asc' }, take: 1, select: { email: true, fullName: true } } } });
     const user = tenant?.users[0];
@@ -35,6 +40,13 @@ export class OnboardingEmailService {
   }
 
   private async send(to: string | string[], vendorName: string, kind: OnboardingEmailKind, status: string, reason?: string | null, audience: OnboardingEmailAudience = 'VENDOR') {
+    const copy = onboardingEmailCopy(kind);
+    const greeting = audience === 'ADMIN' ? 'Hello Voya Admin Team,' : `Hello ${vendorName},`;
+    const signInMessage = audience === 'ADMIN' ? 'Please sign in to your Voya Admin Console to review the latest vendor onboarding application.' : 'Please sign in to your Voya Vendor Console to view the latest application status and continue the onboarding process.';
+    await this.deliver({ to, subject: copy.subject, text: `${copy.heading}\n\n${greeting}\n\n${copy.intro}\n\nApplication status: ${status.replaceAll('_', ' ')}${reason ? `\n\nReviewer note: ${reason}` : ''}\n\n${signInMessage}`, html: renderVoyaOnboardingEmailHtml({ kind, vendorName, status, reason, audience }) });
+  }
+
+  private async deliver(mail: { to: string | string[]; subject: string; text: string; html?: string }) {
     const smtpHost = process.env.SMTP_HOST?.trim();
     const smtpUser = process.env.SMTP_USER?.trim();
     const smtpPassword = process.env.SMTP_PASSWORD;
@@ -42,11 +54,8 @@ export class OnboardingEmailService {
     const port = Number(process.env.SMTP_PORT || 587);
     const secure = String(process.env.SMTP_SECURE || '').toLowerCase() === 'true' || port === 465;
     const transporter = nodemailer.createTransport({ host: smtpHost, port, secure, auth: { user: smtpUser, pass: smtpPassword }, connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 30000 });
-    const copy = onboardingEmailCopy(kind);
     try {
-      const greeting = audience === 'ADMIN' ? 'Hello Voya Admin Team,' : `Hello ${vendorName},`;
-      const signInMessage = audience === 'ADMIN' ? 'Please sign in to your Voya Admin Console to review the latest vendor onboarding application.' : 'Please sign in to your Voya Vendor Console to view the latest application status and continue the onboarding process.';
-      await transporter.sendMail({ from: { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || smtpUser }, to, subject: copy.subject, text: `${copy.heading}\n\n${greeting}\n\n${copy.intro}\n\nApplication status: ${status.replaceAll('_', ' ')}${reason ? `\n\nReviewer note: ${reason}` : ''}\n\n${signInMessage}`, html: renderVoyaOnboardingEmailHtml({ kind, vendorName, status, reason, audience }) });
+      await transporter.sendMail({ from: { name: process.env.SMTP_FROM_NAME?.trim() || 'Voya', address: process.env.SMTP_FROM_EMAIL?.trim() || smtpUser }, ...mail });
     } catch (error) {
       console.error('Onboarding email delivery failed', error instanceof Error ? error.message : error);
       throw new ServiceUnavailableException('Onboarding email delivery failed');

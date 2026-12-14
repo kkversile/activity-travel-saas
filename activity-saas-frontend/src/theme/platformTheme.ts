@@ -1,7 +1,7 @@
 import { API_BASE } from '../api';
 export type ThemeId = 'voya-midnight' | 'revspine-warm' | 'lagoon' | 'canopy';
 export type ThemeColors = { page: string; surface: string; raised: string; primary: string; accent: string };
-export const THEME_CACHE = 'voya-platform-theme-v1';
+export const THEME_CACHE = 'voya-new-platform-theme-v1';
 const LEGACY_LAGOON_PALETTES: ThemeColors[] = [
   { page: '#102126', surface: '#183239', raised: '#23434a', primary: '#55b4a9', accent: '#e7b25b' },
   { page: '#06424d', surface: '#0c6670', raised: '#0b7780', primary: '#72f0d3', accent: '#ffc857' },
@@ -39,6 +39,9 @@ export function applyTheme(theme: ThemeId, colors: ThemeColors = defaultThemeCol
   const root = document.documentElement;
   root.dataset.theme = theme;
   const safeColors = normalizeThemeColors(theme, colors);
+  const defaults = defaultThemeColors(theme);
+  root.toggleAttribute('data-default-midnight', theme === 'voya-midnight' &&
+    (Object.keys(defaults) as Array<keyof ThemeColors>).every(key => safeColors[key].toLowerCase() === defaults[key].toLowerCase()));
   root.style.setProperty('--voya-page', safeColors.page);
   root.style.setProperty('--voya-surface', safeColors.surface);
   root.style.setProperty('--voya-raised', safeColors.raised);

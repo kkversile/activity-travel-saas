@@ -27,11 +27,33 @@ describe('CSV protection at every export surface',()=>{
     const csv=await service.vendorCsv(owner,{} as any);
     expect(csv).toContain('"\t=2+3"');expect(csv).toContain('"\t@SUM(1,2)"');expect(csv).toContain(',-100,INR');
   });
-  it('protects manifest products, guest names and PNR references',async()=>{
-    const service=new FulfilmentService({} as any,{} as any,{} as any,{} as any,{} as any,{} as any);
-    jest.spyOn(service,'manifest').mockResolvedValue({sessions:[{localStartTime:'09:00',sessionId:'session-1',product:{productName:'+2+3'},variant:{name:'Walk'},pickupGroups:[{bookings:[{bookingCode:'BK-1',pax:1,leadTravellerName:'＝2+3',pnrReference:'@SUM(1,2)',voucherStatus:'READY',checkInStatus:'PENDING'}]}]}]} as any);
-    const csv=await service.manifestCsv(owner,'2026-11-20');
-    expect(csv).toContain('"\t+2+3"');expect(csv).toContain('"\t＝2+3"');expect(csv).toContain('"\t@SUM(1,2)"');
+  it('protects manifest products, guest names, PNR references and pickup details', async () => {
+    const fulfilment = {
+      booking: {
+        bookingCode: 'BK-1',
+        sessionId: 'session-1',
+        pax: 1,
+        status: 'CONFIRMED',
+        travellers: [{ isLead: true, fullName: '＝2+3' }],
+        operationalSnapshot: {
+          sessionSnapshot: { localStartTime: '09:00', timezone: 'Asia/Kolkata' },
+          productSnapshot: { productName: '+2+3' },
+          variantSnapshot: { name: 'Walk' },
+          pickupSnapshot: {
+            supplied: { address: '=2+3', postalCode: '685612', landmark: 'Hotel gate', phone: '+919000000001' },
+          },
+        },
+      },
+      evidence: [{ status: 'CURRENT', kind: 'PNR_REFERENCE', travellerVisible: true, referenceValue: '@SUM(1,2)' }],
+      vouchers: [{ status: 'CURRENT', versionNumber: 1 }],
+    };
+    const prisma = { bookingFulfilment: { findMany: jest.fn().mockResolvedValue([fulfilment]) } };
+    const readiness = { evaluate: jest.fn().mockReturnValue({ ready: true }) };
+    const service = new FulfilmentService(prisma as any, {} as any, {} as any, {} as any, readiness as any, {} as any);
+    const csv = await service.manifestCsv(owner, '2026-11-20');
+    expect(csv).toContain('"\t+2+3"');
+    expect(csv).toContain('"\t＝2+3","\t=2+3","\t@SUM(1,2)"');
+    expect(csv).toContain('"\t=2+3",685612,Hotel gate,"\t+919000000001"');
   });
   it('protects settlement references and preserves signed financial decimals',async()=>{
     const batch={id:'batch-1',batchCode:'PB-1',createdAt:new Date('2026-11-20'),status:'RECONCILED',payout:{id:'payout-1',status:'RECONCILED',reference:'=2+3'},lines:[{lineType:'ADJUSTMENT',currency:'INR',grossBookingValue:'0',vendorPayableBase:'0',adjustmentAmount:'-25.50',taxInformational:'0',netVendorPayable:'-25.50',components:{}}]};

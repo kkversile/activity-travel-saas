@@ -1,10 +1,15 @@
+import { PartnerVoucherService } from '../distribution/partner-voucher.service';
+import { hasPermission } from '../common/permissions';
+import { CategoryMappingDto, InviteAgencyDto, TaxonomyStatusDto } from './governance.dto';
 import {
   Body,
   Controller,
   Delete,
   ForbiddenException,
   Get,
+  Header,
   Param,
+  ParseUUIDPipe,
   Patch,
   Put,
   Post,
@@ -24,27 +29,39 @@ import { PermissionsGuard } from "../common/permissions.guard";
 import {
   AdminCreateProductDraftDto,
   AdminProductListQueryDto,
+  ProductTestDataDto,
+  ProductVisibilityQueryDto,
+  AgentApplicationDecisionDto,
+  AgentApplicationReviewDto,
   AgentSuspensionDto,
   CouponDecisionDto,
   CouponStatusDto,
   CommercialGuardrailConfigurationDto,
+  AssignStaffRoleDto,
   CreateAdminDto,
   CreatePlatformCouponDto,
-  CreateRegistrationOfferTypeDto,
   CreateVendorDto,
   DocumentReviewDto,
   EligibilityInspectDto,
+  InviteStaffDto,
   ResetAdminPasswordDto,
   UpdateAdminStatusDto,
   UpdateRegistrationOfferTypeDto,
+  VendorAccountManagerDto,
   VendorCommercialChangeDto,
   VendorCommercialReviewDto,
+  VendorNoteDto,
   VendorVerificationDto,
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
+import { WorkQueueService } from './work-queue.service';
+import { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
+  BookingReassignDto,
+  PartnerVoucherResendDto,
+  BookingNoteDto,
   BookingListQueryDto,
 } from "../bookings/booking.dto";
 import { BookingExpiryService } from "../bookings/booking-expiry.service";
@@ -52,6 +69,8 @@ import { BookingsService } from "../bookings/bookings.service";
 import { CancellationService } from "../bookings/cancellation.service";
 import {
   AdminCancellationListQueryDto,
+  AdminRefundListQueryDto,
+  DecideRefundReviewDto,
   FinancialResolutionDto,
   OperationalCancellationDto,
   RefundConfirmDto,
@@ -78,15 +97,33 @@ import { CatalogueService } from "../catalogue/catalogue.service";
 export class AdminController {
   constructor(
     private readonly service: AdminService,
+    private readonly workQueue: WorkQueueService,
     private readonly eligibility: EligibilityService,
     private readonly bookings: BookingsService,
     private readonly expiry: BookingExpiryService,
     private readonly cancellations: CancellationService,
     private readonly matching: ExperienceMatchingService,
+    private readonly partnerVouchers: PartnerVoucherService,
     private readonly catalogue: CatalogueService,
   ) {}
   @Get("platform-admins") @Roles(UserRole.SUPER_ADMIN) platformAdmins() {
     return this.service.platformAdmins();
+  }
+  @Get("staff") @Roles(UserRole.SUPER_ADMIN) @Header("Cache-Control", "private, no-store")
+  staffDirectory(@CurrentUser() user: AuthUser) {
+    return this.service.staffDirectory(user);
+  }
+  @Post("staff/invitations") @Roles(UserRole.SUPER_ADMIN) @Header("Cache-Control", "private, no-store")
+  inviteStaff(@CurrentUser() user: AuthUser, @Body() dto: InviteStaffDto) {
+    return this.service.inviteStaff(user, dto);
+  }
+  @Patch("staff/:id/role") @Roles(UserRole.SUPER_ADMIN)
+  assignStaffRole(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: AssignStaffRoleDto) {
+    return this.service.assignStaffRole(user, id, dto.staffRole, dto.expectedStaffRole);
+  }
+  @Post("staff/:id/setup-code") @Roles(UserRole.SUPER_ADMIN) @Header("Cache-Control", "private, no-store")
+  reissueStaffSetup(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.service.reissueStaffSetup(user, id);
   }
   @Get("impersonation/targets")
   @Roles(UserRole.SUPER_ADMIN)
@@ -108,7 +145,11 @@ export class AdminController {
   createAdmin(@CurrentUser() user: AuthUser, @Body() dto: CreateAdminDto) {
     return this.service.createAdmin(user, dto);
   }
-  @Post("vendors")
+  @Get("vendors/invitation-options") @Permissions("vendor.profile.edit")
+  vendorInvitationOptions(@CurrentUser() user: AuthUser) {
+    return this.service.vendorInvitationOptions(user);
+  }
+  @Post("vendors") @Permissions("vendor.profile.edit")
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @ApiBody({
     schema: {
@@ -122,12 +163,21 @@ export class AdminController {
         email: "vendor@example.com",
         commercialModel: "COMMISSIONABLE",
         commissionPercent: 18,
-        accountManagerName: "Operations One",
+        accountManagerId: "00000000-0000-4000-8000-000000000111",
+        offerTypeId: "adventure-water-sports",
       },
     },
   })
   createVendor(@CurrentUser() user: AuthUser, @Body() dto: CreateVendorDto) {
     return this.service.createVendor(user, dto);
+  }
+  @Get("vendors/:tenantId/invitation") @Permissions("vendor.profile.edit") @Header("Cache-Control", "private, no-store")
+  vendorInvitation(@CurrentUser() user: AuthUser, @Param("tenantId", ParseUUIDPipe) tenantId: string) {
+    return this.service.vendorInvitation(user, tenantId);
+  }
+  @Post("vendors/:tenantId/invitation/email") @Permissions("vendor.profile.edit")
+  sendVendorInvitation(@CurrentUser() user: AuthUser, @Param("tenantId", ParseUUIDPipe) tenantId: string) {
+    return this.service.sendVendorInvitation(user, tenantId);
   }
   @Patch("platform-admins/:id/status")
   @Roles(UserRole.SUPER_ADMIN)
@@ -171,16 +221,47 @@ export class AdminController {
   @ApiQuery({ name: "page", required: false, type: Number, minimum: 1, default: 1 })
   @ApiQuery({ name: "limit", required: false, type: Number, minimum: 1, maximum: 100, default: 25 })
   @ApiOkResponse({ description: "A page of matching bookings and pagination metadata.", schema: { type: "object", required: ["items", "pagination"], properties: { items: { type: "array", items: { type: "object", additionalProperties: true } }, pagination: { type: "object", required: ["page", "limit", "total", "totalPages"], properties: { page: { type: "integer" }, limit: { type: "integer" }, total: { type: "integer" }, totalPages: { type: "integer" } } } } } })
-  @Permissions("booking.view.admin") bookingsList(
+  @Permissions("admin.booking.read") bookingsList(
     @Query() query: BookingListQueryDto,
   ) {
     return this.bookings.adminList(query);
   }
-  @Get("bookings/:id") @Permissions("booking.view.admin") bookingsDetail(
+  @Get("bookings/:id") @Permissions("admin.booking.read") bookingsDetail(
     @Param("id") id: string,
   ) {
     return this.bookings.adminDetail(id);
   }
+  @Post("bookings/:id/notes") @Permissions("booking.note.admin")
+  addBookingNote(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingNoteDto) {
+    return this.bookings.addAdminNote(user, id, dto);
+  }
+  @Get("bookings/:id/partner-voucher")
+  @Permissions("booking.manual.decide")
+  partnerVoucher(@Param("id") id: string) { return this.partnerVouchers.preview(id); }
+
+  @Post("bookings/:id/partner-voucher")
+  @Permissions("booking.manual.decide")
+  resendPartnerVoucher(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: PartnerVoucherResendDto) {
+    return this.partnerVouchers.publish(user, id, dto.requestId);
+  }
+
+  @Get("bookings/:id/vendor-contact")
+  @Header("Cache-Control", "private, no-store")
+  @Permissions("booking.manual.decide")
+  bookingVendorContact(@Param("id") id: string) {
+    return this.bookings.adminVendorContact(id);
+  }
+
+  @Get("bookings/:id/backup")
+  @Permissions("booking.manual.decide")
+  backupBooking(@Param("id") id: string) { return this.bookings.previewBackup(id); }
+
+  @Post("bookings/:id/backup")
+  @Permissions("booking.manual.decide")
+  reassignBooking(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingReassignDto) {
+    return this.bookings.reassignBackup(user, id, dto);
+  }
+
   @Post("bookings/:id/manual-confirm")
   @Permissions("booking.manual.decide")
   manualConfirm(@CurrentUser() user: AuthUser, @Param("id") id: string) {
@@ -228,8 +309,18 @@ export class AdminController {
   ) {
     return this.cancellations.operationalCancel(user, id, dto, "ADMIN");
   }
-  @Get("refunds") @Permissions("refund.view") refunds() {
-    return this.cancellations.refunds();
+  @Get("refunds") @Permissions("refund.view") refunds(@Query() query: AdminRefundListQueryDto = {}) {
+    return this.cancellations.refunds(query.bookingId);
+  }
+  @Get("refunds/:id/review") @Permissions("refund.view") refundReview(
+    @CurrentUser() user: AuthUser, @Param("id") id: string,
+  ) {
+    return this.cancellations.refundReview(user, id);
+  }
+  @Post("refunds/:id/review") @Permissions("refund.manage") decideRefundReview(
+    @CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: DecideRefundReviewDto,
+  ) {
+    return this.cancellations.decideRefundReview(user, id, dto);
   }
   @Get("cancellations") @Permissions("refund.view") cancellationQueue(
     @Query() query: AdminCancellationListQueryDto,
@@ -265,23 +356,29 @@ export class AdminController {
   ) {
     return this.cancellations.resolveFinancial(user, id, dto);
   }
-  @Get("dashboard") @Permissions("audit.view") dashboard(
+  @Get("dashboard") @Permissions("admin.dashboard.view") async dashboard(
+    @CurrentUser() user: AuthUser,
     @Query("period") period?: string,
   ) {
-    return this.service.dashboard(period);
+    const [overview, queue] = await Promise.all([this.service.dashboard(user, period), this.workQueue.summary(user)]);
+    return { ...overview, queue, approvals: { total: queue.total } };
   }
-  @Get("approvals") @Permissions("audit.view") approvals(
+  @Get("approvals") @Permissions("workQueue.view") approvals(
     @Query("type") type?: string,
     @CurrentUser() user?: AuthUser,
   ) {
-    return this.service.approvals(type, user?.sub);
+    return user?.staffRole ? this.workQueue.list(user, type) : this.service.approvals(type, user?.sub);
   }
-  @Get("audit-log") @Permissions("audit.view") auditLog(
+  @Get("audit-log") @Permissions("audit.view") @Header("Cache-Control", "private, no-store") auditLog(
     @Query("action") action?: string,
     @Query("entityType") entityType?: string,
     @Query("limit") limit?: string,
+    @Query("people") people?: string,
+    @Query("q") search?: string,
+    @Query("category") category?: string,
+    @Query("before") before?: string,
   ) {
-    return this.service.auditLog({ action, entityType, limit });
+    return this.service.auditLog({ action, category, entityType, limit, people, search, before });
   }
   @Get("settings/appearance")
   @Permissions("platform.settings.manage")
@@ -358,42 +455,106 @@ export class AdminController {
   ) {
     return this.service.updateActivityContentSettings(user, dto as any);
   }
+  @Patch("catalogue/categories/:id/mmt-mapping")
+  @Permissions("distribution.mapping.manage")
+  updateCategoryMapping(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: CategoryMappingDto) {
+    return this.service.updateCategoryMapping(user, id, dto);
+  }
+
+  @Get("catalogue/usage")
+  @Permissions("product.view")
+  catalogueUsage() {
+    return this.service.catalogueUsage();
+  }
+
+  @Get("catalogue/taxonomy")
+  @Permissions("product.view")
+  catalogueTaxonomy() {
+    return this.service.catalogueTaxonomy();
+  }
+
+  @Get("catalogue/taxonomy/:id/usage")
+  @Permissions("product.view")
+  taxonomyRetirementUsage(@Param("id", ParseUUIDPipe) id: string,
+    @Query("subcategoryId", new ParseUUIDPipe({ optional: true })) subcategoryId?: string) {
+    return this.service.taxonomyRetirementUsage(id, subcategoryId);
+  }
+
+  @Patch("catalogue/taxonomy/:id/status")
+  @Permissions("platform.settings.manage")
+  updateTaxonomyStatus(@CurrentUser() user: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() input: TaxonomyStatusDto) {
+    return this.service.updateTaxonomyStatus(user, id, input);
+  }
+
   @Get("registration-offer-types")
   @Permissions("registration.offer-types.manage")
   registrationOfferTypes() {
     return this.service.registrationOfferTypes();
-  }
-  @Post("registration-offer-types")
-  @Permissions("registration.offer-types.manage")
-  createRegistrationOfferType(@CurrentUser() user: AuthUser, @Body() dto: CreateRegistrationOfferTypeDto) {
-    return this.service.createRegistrationOfferType(user, dto);
   }
   @Patch("registration-offer-types/:id")
   @Permissions("registration.offer-types.manage")
   updateRegistrationOfferType(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: UpdateRegistrationOfferTypeDto) {
     return this.service.updateRegistrationOfferType(user, id, dto);
   }
-  @Delete("registration-offer-types/:id")
-  @Permissions("registration.offer-types.manage")
-  deleteRegistrationOfferType(@CurrentUser() user: AuthUser, @Param("id") id: string) {
-    return this.service.deleteRegistrationOfferType(user, id);
-  }
   @Get("settings/overview")
   @Permissions("platform.settings.manage")
   configurationOverview() {
     return this.service.configurationOverview();
   }
-  @Get("vendors") @Permissions("vendor.profile.view") vendors() {
+  @Get("settings/platform-controls") @Permissions("platform.settings.manage")
+  platformControls() {
+    return this.service.platformControls();
+  }
+  @Patch("settings/platform-controls/review-slas") @Permissions("platform.settings.manage")
+  saveReviewSlas(@CurrentUser() actor: AuthUser, @Body() dto: ReviewSlaDto) {
+    return this.service.savePlatformSla(actor, dto);
+  }
+  @Patch("settings/platform-controls/company") @Permissions("platform.settings.manage")
+  saveCompanySettings(@CurrentUser() actor: AuthUser, @Body() dto: CompanySettingsDto) {
+    return this.service.savePlatformCompany(actor, dto);
+  }
+  @Get("settings/notification-templates") @Permissions("platform.settings.manage")
+  notificationTemplates() {
+    return this.service.notificationTemplates();
+  }
+  @Post("settings/notification-templates/:event/preview") @Permissions("platform.settings.manage")
+  previewNotificationTemplate(@Param("event") event: string, @Body() dto: NotificationDraftDto) {
+    return this.service.previewNotificationTemplate(event, dto);
+  }
+  @Patch("settings/notification-templates/:event") @Permissions("platform.settings.manage")
+  saveNotificationTemplate(@CurrentUser() actor: AuthUser, @Param("event") event: string, @Body() dto: NotificationTemplateDto) {
+    return this.service.saveNotificationTemplate(actor, event, dto);
+  }
+  @Get("vendors") @Permissions("admin.vendor.directory") vendors() {
     return this.service.vendors();
   }
+  @Get("vendor-verification-summary") @Permissions("admin.vendor.verification.view")
+  @Header("Cache-Control", "private, no-store")
+  vendorVerificationSummary() {
+    return this.service.vendorVerificationSummary();
+  }
+  @Patch("products/:id/test-data") @Permissions("distribution.mapping.manage")
+  markProductTestData(@CurrentUser() actor: AuthUser, @Param("id") id: string, @Body() dto: ProductTestDataDto) {
+    return this.service.markProductTestData(actor, id, dto.isTestData);
+  }
+
+  @Get("products/filter-options") @Permissions("product.view") productFilterOptions(@Query() query: ProductVisibilityQueryDto) {
+    return this.service.productFilterOptions(query.hideTestData === 'true');
+  }
   @Get("products") @Permissions("product.view") products(
-    @Query() query: AdminProductListQueryDto,
+    @Query() query: AdminProductListQueryDto, @CurrentUser() user: AuthUser,
   ) {
-    return this.service.products(query);
+    return this.service.products(query, hasPermission(user, 'distribution.view'),
+      hasPermission(user, 'commercial.quote.internal'), hasPermission(user, 'commercial.internal.view'));
   }
-  @Get("lookup") @Permissions("product.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
-    return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN);
+  @Get("lookup") @Permissions("admin.dashboard.view") lookup(@Query("q") query: string, @CurrentUser() user: AuthUser) {
+    return this.service.globalLookup(query, user.role === UserRole.SUPER_ADMIN, user);
   }
+  @Get("product-vendors") @Permissions("product.edit")
+  productVendors(@Query("vendorId") vendorId?: string) {
+    return this.service.productVendors(vendorId);
+  }
+
   @Post("products") @Permissions("product.edit") createProductOnBehalf(
     @CurrentUser() user: AuthUser,
     @Body() dto: AdminCreateProductDraftDto,
@@ -443,10 +604,11 @@ export class AdminController {
   ) {
     return this.service.updatePromotion(user, id, dto);
   }
-  @Get("platform-coupons") @Permissions("product.view") platformCoupons() {
+  @Get("platform-coupons") @Permissions("platform.coupon.view") @Header("Cache-Control", "private, no-store")
+  platformCoupons() {
     return this.service.platformCoupons();
   }
-  @Post("platform-coupons") @Permissions("product.edit") createPlatformCoupon(
+  @Post("platform-coupons") @Permissions("workQueue.view") createPlatformCoupon(
     @CurrentUser() user: AuthUser,
     @Body() dto: CreatePlatformCouponDto,
   ) {
@@ -518,7 +680,7 @@ export class AdminController {
     return this.matching.selectionRules(scope || "GLOBAL");
   }
   @Patch("experience-matching/selection-rules")
-  @Permissions("product.publish")
+  @Permissions("selection.rules.propose")
   updateMatchingSelectionRules(
     @CurrentUser() user: AuthUser,
     @Body() dto: UpdateExperienceSelectionRulesDto,
@@ -526,7 +688,7 @@ export class AdminController {
     return this.matching.updateSelectionRules(user, dto);
   }
   @Put("selection-rules/:scope")
-  @Permissions("product.publish")
+  @Permissions("selection.rules.propose")
   updateDocumentedSelectionRules(@CurrentUser() user: AuthUser, @Param("scope") scope: string, @Body() dto: UpdateExperienceSelectionRulesDto) {
     return this.matching.updateSelectionRules(user, { ...dto, scope });
   }
@@ -542,15 +704,16 @@ export class AdminController {
   @Get("experience-matching/masters/:id/preview")
   @Permissions("product.view")
   matchingPreview(
+    @CurrentUser() user: AuthUser,
     @Param("id") id: string,
     @Query() query: ExperiencePreviewQueryDto,
   ) {
-    return this.matching.preview(id, query);
+    return this.matching.preview(id, query, { includeVendorCost: hasPermission(user, 'commercial.internal.view') });
   }
   @Get("master-options/:id/ranking")
   @Permissions("product.view")
-  documentedMasterRanking(@Param("id") id: string, @Query() query: ExperiencePreviewQueryDto) {
-    return this.matching.preview(id, query);
+  documentedMasterRanking(@CurrentUser() user: AuthUser, @Param("id") id: string, @Query() query: ExperiencePreviewQueryDto) {
+    return this.matching.preview(id, query, { includeVendorCost: hasPermission(user, 'commercial.internal.view') });
   }
   @Get("experience-matching/masters/:id")
   @Permissions("product.view")
@@ -626,22 +789,32 @@ export class AdminController {
   ) {
     return this.service.archiveProduct(user, id);
   }
-  @Get("agents") @Permissions("agent.governance.view") agents() {
-    return this.service.agents();
+  @Get("agents") @Permissions("admin.agent.directory") agents(@CurrentUser() user: AuthUser) {
+    return this.service.agents(hasPermission(user, 'agent.governance.view'));
   }
-  @Get("agents/tiers") @Permissions("agent.governance.view") agentTiers() {
+  @Post("agents/invitations") @Permissions("agent.governance.edit")
+  inviteAgency(@CurrentUser() user: AuthUser, @Body() dto: InviteAgencyDto) {
+    return this.service.inviteAgency(user, dto);
+  }
+  @Get("agents/:id/activity") @Permissions("admin.agent.directory")
+  agentActivity(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.service.agentActivity(user, id);
+  }
+  @Get("agents/tiers") @Permissions("admin.agent.directory") agentTiers() {
     return this.service.agentTiers();
   }
   @Patch("agents/tiers") @Permissions("agent.governance.edit") updateAgentTiers(
     @CurrentUser() user: AuthUser,
-    @Body() dto: { tiers: unknown[]; reason: string },
+    @Body() dto: { tiers: unknown[]; reason: string; baseUpdatedAt?: string | null },
   ) {
-    return this.service.updateAgentTiers(user, dto.tiers, dto.reason);
+    return this.service.updateAgentTiers(user, dto.tiers, dto.reason, dto.baseUpdatedAt);
   }
-  @Post("agent-tier-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") approveAgentTiers(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
-    return this.service.approveAgentTiers(user, requestId);
+  @Post("agent-tier-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.tiers.review") approveAgentTiers(
+    @CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body("reason") reason?: string,
+  ) {
+    return this.service.approveAgentTiers(user, requestId, reason);
   }
-  @Post("agent-tier-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") rejectAgentTiers(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
+  @Post("agent-tier-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.tiers.review") rejectAgentTiers(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
     return this.service.rejectAgentTiers(user, requestId, dto.reason);
   }
   @Patch("agents/:tenantId/commercials")
@@ -661,10 +834,13 @@ export class AdminController {
   ) {
     return this.service.updateAgentCommercials(user, tenantId, dto);
   }
-  @Post("agent-commercial-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") approveAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
+  @Get("agent-commercial-change-requests/:requestId/review") @Permissions("agent.governance.view") agentCommercialReview(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
+    return this.service.agentCommercialReview(user, requestId);
+  }
+  @Post("agent-commercial-change-requests/:requestId/approve") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.commercial.review") approveAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string) {
     return this.service.approveAgentCommercialChange(user, requestId);
   }
-  @Post("agent-commercial-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.governance.edit") rejectAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
+  @Post("agent-commercial-change-requests/:requestId/reject") @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions("agent.commercial.review") rejectAgentCommercialChange(@CurrentUser() user: AuthUser, @Param("requestId") requestId: string, @Body() dto: { reason: string }) {
     return this.service.rejectAgentCommercialChange(user, requestId, dto.reason);
   }
   @Post("agents/:tenantId/wallet/credit")
@@ -695,13 +871,24 @@ export class AdminController {
   agentWalletLedger() {
     return this.service.agentWalletLedger();
   }
+  @Get("agents/:tenantId/application-review")
+  @Permissions("agent.governance.view")
+  agentApplicationReview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
+    return this.service.agentApplicationReview(user, tenantId);
+  }
+  @Post("agents/:tenantId/application-review")
+  @Permissions("agent.governance.edit")
+  decideAgentApplication(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: AgentApplicationDecisionDto) {
+    return this.service.decideAgentApplication(user, tenantId, dto.decision, dto);
+  }
   @Post("agents/:tenantId/approve")
   @Permissions("agent.governance.edit")
   approveAgent(
     @CurrentUser() user: AuthUser,
     @Param("tenantId") tenantId: string,
+    @Body() dto: AgentApplicationReviewDto,
   ) {
-    return this.service.approveAgent(user, tenantId);
+    return this.service.decideAgentApplication(user, tenantId, 'APPROVE', dto);
   }
   @Post("agents/:tenantId/suspend")
   @Permissions("agent.governance.edit")
@@ -734,15 +921,38 @@ export class AdminController {
       channelCode: "VOYA_AGENT",
     });
   }
+  @Get("vendors/:tenantId/overview") @Permissions("admin.vendor.directory") @Header("Cache-Control", "private, no-store")
+  vendorOverview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
+    return this.service.vendorOverview(user, tenantId);
+  }
+  @Get("vendors/:tenantId/notes") @Permissions("vendor.note.admin") @Header("Cache-Control", "private, no-store")
+  vendorStaffNotes(@Param("tenantId", ParseUUIDPipe) tenantId: string,
+    @Query("before", new ParseUUIDPipe({ optional: true })) before?: string) {
+    return this.service.vendorStaffNotes(tenantId, before);
+  }
+  @Post("vendors/:tenantId/notes") @Permissions("vendor.note.admin")
+  addVendorStaffNote(@CurrentUser() user: AuthUser, @Param("tenantId", ParseUUIDPipe) tenantId: string, @Body() dto: VendorNoteDto) {
+    return this.service.addVendorStaffNote(user, tenantId, dto);
+  }
   @Get("vendors/:tenantId")
   @Permissions("vendor.profile.view", "document.view")
   vendor(@Param("tenantId") tenantId: string) {
     return this.service.vendor(tenantId);
   }
   @Patch("vendors/:tenantId/commercials")
-  @Permissions("commercial.internal.edit")
+  @Permissions("workQueue.view")
   requestVendorCommercialChange(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: VendorCommercialChangeDto) {
     return this.service.requestVendorCommercialChange(user, tenantId, dto);
+  }
+  @Get("vendors/:tenantId/commercial-review")
+  @Permissions("vendor.profile.view", "document.view")
+  vendorCommercialReview(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string) {
+    return this.service.vendorCommercialReview(user, tenantId);
+  }
+  @Patch("vendors/:tenantId/account-manager")
+  @Permissions("vendor.profile.edit")
+  setVendorAccountManager(@CurrentUser() user: AuthUser, @Param("tenantId") tenantId: string, @Body() dto: VendorAccountManagerDto) {
+    return this.service.setVendorAccountManager(user, tenantId, dto);
   }
   @Post("vendors/:tenantId/commercials/:requestId/approve")
   @Permissions("commercial.internal.edit")
@@ -770,7 +980,7 @@ export class AdminController {
     @Param("tenantId") tenantId: string,
     @Body() dto: VendorVerificationDto,
   ) {
-    return this.service.verification(user, tenantId, dto.status, dto.reason);
+    return this.service.verification(user, tenantId, dto.status, dto.reason, dto.expectedStatus);
   }
   @Patch("vendors/:tenantId/documents/versions/:versionId")
   @ApiBody({

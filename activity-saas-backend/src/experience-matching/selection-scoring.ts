@@ -1,4 +1,7 @@
-export type SelectionObjective = "MARGIN" | "LOWEST_PRICE";
+export const selectionObjectives = ["MARGIN", "LOWEST_PRICE", "LOWEST_VENDOR_COST"] as const;
+export type SelectionObjective = typeof selectionObjectives[number];
+export const selectionFactorBases = ['OPERATIONAL_QUALITY', 'ACCEPTANCE_AND_LIVE_SLOT'] as const;
+export type SelectionFactorBasis = typeof selectionFactorBases[number];
 
 export interface SelectionWeights {
   priceWeight: number;
@@ -7,6 +10,7 @@ export interface SelectionWeights {
   inventoryWeight: number;
   contractWeight: number;
   objective: SelectionObjective;
+  factorBasis?: SelectionFactorBasis;
 }
 
 export interface SelectionScoreInput {
@@ -14,11 +18,30 @@ export interface SelectionScoreInput {
   minimumPrice: number;
   margin: number;
   maximumMargin: number;
+  vendorCost?: number;
+  minimumVendorCost?: number;
   rating?: number | null;
   reliability?: number | null;
+  hasLiveSlot?: boolean;
   connectionType?: string | null;
   contractPriority: number;
   maximumContractPriority: number;
+}
+
+export function quotedVendorCost(value: unknown) {
+  const amount = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
+}
+
+export function minimumComparableVendorCost(offers: ReadonlyArray<{ vendorCost?: number; currency?: string }>) {
+  const currency = offers[0]?.currency?.toUpperCase();
+  if (!currency) return undefined;
+  let minimum = Number.POSITIVE_INFINITY;
+  for (const offer of offers) {
+    if (offer.currency?.toUpperCase() !== currency || offer.vendorCost === undefined) return undefined;
+    minimum = Math.min(minimum, offer.vendorCost);
+  }
+  return Number.isFinite(minimum) ? minimum : undefined;
 }
 
 /** Score only persisted, measurable signals; missing review/reliability sources are excluded. */
@@ -29,14 +52,21 @@ export function scoreSelectionOffer(input: SelectionScoreInput, weights: Selecti
   const marginScore = input.margin >= 0 && input.maximumMargin > 0
     ? (input.margin / input.maximumMargin) * 100
     : undefined;
-  const objectiveScore = weights.objective === "LOWEST_PRICE" ? priceScore : marginScore;
+  const { vendorCost, minimumVendorCost } = input;
+  const vendorCostScore = vendorCost === undefined || minimumVendorCost === undefined ? undefined
+    : vendorCost === 0 ? 100 : Math.min(100, (minimumVendorCost / vendorCost) * 100);
+  const objectiveScore = weights.objective === "LOWEST_VENDOR_COST" ? vendorCostScore
+    : weights.objective === "LOWEST_PRICE" ? priceScore : marginScore;
   const contractScore = input.maximumContractPriority > 0
     ? (input.contractPriority / input.maximumContractPriority) * 100
     : undefined;
-  const inventoryScore = selectionConnectionScore(input.connectionType);
+  const useLiveSlot = weights.factorBasis === 'ACCEPTANCE_AND_LIVE_SLOT';
+  const inventoryScore = useLiveSlot
+    ? (input.hasLiveSlot === undefined ? undefined : input.hasLiveSlot ? 100 : 0)
+    : selectionConnectionScore(input.connectionType);
   const ratingScore = input.rating == null
     ? undefined
-    : Math.max(0, Math.min(100, ((input.rating - 3) / 2) * 100));
+    : Math.max(0, Math.min(100, useLiveSlot ? (input.rating / 5) * 100 : ((input.rating - 3) / 2) * 100));
   const reliabilityScore = input.reliability == null
     ? undefined
     : Math.max(0, Math.min(100, input.reliability));

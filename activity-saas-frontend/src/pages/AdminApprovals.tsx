@@ -1,49 +1,338 @@
-import { useEffect, useState } from 'react';
-import { api, type VendorOnboardingApplication } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { api, ApiError, type VendorOnboardingApplication } from '../api';
 import { ErrorBox, Loading, Panel } from '../components/Ui';
-import AdminOnboardingReviewModal from '../components/AdminOnboardingReviewModal';
-import ExperienceWizardModal from '../components/product-wizard/ExperienceWizardModal';
+import AdminOnboardingReviewModal, { type VendorReviewDecision } from '../components/AdminOnboardingReviewModal';
+import AdminSpecialTerms from '../components/AdminSpecialTerms';
+import StaffSlaAlerts from '../components/StaffSlaAlerts';
+import ProductQcReview from '../components/ProductQcReview';
+import { money, type CreditAging } from './admin-agent-data';
+import { OverdueAgentCredit } from './AgentCreditAging';
+import AgentApplicationReview from './AdminAgentApplicationReview';
+import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
+import type { RefundReviewState } from './AdminRefundCompletion';
+import { formatBoostRevenue } from './AdminPriceCalculator';
+import AdminVendorCommercialReview, { type VendorCommercialReview } from './AdminVendorCommercialReview';
+import AdminPlatformCouponReview from './AdminPlatformCouponReview';
+import AdminAgentTierReview, { type AgentTierReview } from './AdminAgentTierReview';
 
-type Approval = { id: string; publicCode?: string | null; type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS'; title: string; status: string; ownerId?: string | null; ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string };
+import { additionalTypes, queueLabels } from './admin-work-queue-labels';
 
-export default function AdminApprovals({ onNavigate }: { onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements') => void }) {
+type RoutedApproval = typeof additionalTypes[number][0];
+const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
+type Approval = {
+  id: string; publicCode?: string | null;
+  type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval;
+  details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null;
+  ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
+  amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
+  tierReview?: AgentTierReview | null;
+  reviewState?: RefundReviewState | null;
+  assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
+  commissionBoost?: {
+    agreement: number; offered: number; from: string; to?: string; weekdays: string[];
+    status: string; ratePlanName: string; recipient: { id: string; fullName: string } | null;
+  };
+  handoffSent?: boolean;
+  ageMinutes?: number; slaHours?: number; sla?: string; productReviewKind?: 'NEW_PRODUCT' | 'PRODUCT_EDIT';
+};
+
+type QueueView = 'MINE' | 'OVERDUE' | 'ALL';
+
+function queueLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const couponReviewId = params.get('couponReview') || '';
+  const type = params.get('type') || (couponReviewId ? 'PLATFORM_COUPON' : '');
+  const view = params.get('view');
+  const queueView: QueueView = view === 'overdue' ? 'OVERDUE' : view === 'mine' ? 'MINE' : view === 'all' || type ? 'ALL' : 'MINE';
+  return { type, queueView, couponReviewId };
+}
+
+const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.productReviewKind || row.type;
+const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL' || type === 'AGENT_TIER_DEFAULTS';
+const boostDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const boostDays: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
+
+function formatBoostDate(value: string) {
+  const day = new Date(value);
+  return Number.isNaN(day.getTime()) ? value : boostDate.format(day);
+}
+
+type BoostHistory = {
+  period: { from: string; to: string } | null;
+  bookingCount: number;
+  estimate: { pricedBookings: number; totals: { currency: string; amount: string }[] } | null;
+};
+
+function CommissionBoostHistory({ id }: { id: string }) {
+  const [history, setHistory] = useState<BoostHistory>();
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError('');
+    setHistory(undefined);
+    void api.request<BoostHistory>('/admin/work-queue/commission-boost/' + encodeURIComponent(id) + '/history')
+      .then(data => { if (active) setHistory(data); })
+      .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
+    return () => { active = false; };
+  }, [id, attempt]);
+  if (error) return <div><ErrorBox error={error} />
+    <button className="btn small" type="button" onClick={() => setAttempt(attempt + 1)}>Retry estimate</button></div>;
+  if (!history) return <Loading text="Checking comparable bookings…" />;
+  const { bookingCount, period, estimate } = history;
+  return <dl className="queue-review-details">
+    <div><dt>Bookings on comparable dates last year</dt><dd><b>{bookingCount.toLocaleString('en-IN')}</b>
+      <small>{period ? `${formatBoostDate(period.from)} – ${formatBoostDate(period.to)} · 52 weeks earlier` : 'No comparable dates have passed yet.'}</small>
+    </dd></div>
+    <div><dt>Extra Voya revenue (est.)</dt><dd>{bookingCount === 0 ? 'No comparable bookings' :
+      !estimate ? 'Available to staff with pricing access' :
+      !estimate.pricedBookings ? 'Pricing unavailable for the comparable bookings' : <>
+        <b>{estimate.totals.map(({ amount, currency }) => formatBoostRevenue(amount, currency)).join(' · ')}</b>
+        <small>{estimate.pricedBookings < bookingCount
+          ? `${estimate.pricedBookings.toLocaleString('en-IN')} of ${bookingCount.toLocaleString('en-IN')} bookings priced using the current terms`
+          : 'Comparable bookings priced using the current terms'}</small>
+      </>}
+    </dd></div>
+  </dl>;
+}
+
+function CommissionBoostReview({ row }: { row: Approval }) {
+  const boost = row.commissionBoost;
+  return <>
+    <p className="alert success">Commission boost · for information. A vendor can offer a higher commission on eligible dates.</p>
+    {boost && <dl className="queue-review-details">
+      <div><dt>Commission</dt><dd><del>{boost.agreement}% agreement</del>{' → '}<ins>{boost.offered}% offered</ins></dd></div>
+      <div><dt>Rate plan</dt><dd>{boost.ratePlanName}</dd></div>
+      <div><dt>Activity dates</dt><dd>{formatBoostDate(boost.from)}{boost.to ? ' – ' + formatBoostDate(boost.to) : ' onward'}
+        <small>{boost.weekdays.length ? boost.weekdays.map(day => boostDays[day] ?? day).join(', ') : 'All days'}</small></dd></div>
+      <div><dt>Status</dt><dd>{boost.status}</dd></div>
+      <div><dt>Effect</dt><dd>Eligible offers can rank higher in search and agent listings on matching dates.</dd></div>
+      <div><dt>Supply manager</dt><dd>{boost.recipient?.fullName ?? 'No active Supply manager assigned'}
+        {row.assigneeName && row.assigneeId !== boost.recipient?.id && <small>Work queue assignee · {row.assigneeName}</small>}</dd></div>
+    </dl>}
+    <CommissionBoostHistory key={row.id} id={row.id} />
+    {row.handoffSent && <p role="status" className="alert success">Flagged to {boost?.recipient?.fullName}.</p>}
+  </>;
+}
+const agentTermLabels = {
+  tier: 'Tier', commissionPercent: 'Commission', creditLimit: 'Credit limit',
+  creditDays: 'Credit days', markupAllowedPercent: 'Allowed markup',
+};
+type AgentTerm = keyof typeof agentTermLabels;
+type AgentCommercialReview = {
+  changes: { field: AgentTerm; current: string; proposed: string }[];
+  gmv: { currency: string; amount: string }[];
+  creditOutstanding: string;
+  creditAging?: CreditAging;
+};
+
+function termValue(field: AgentTerm, value: string) {
+  if (field === 'creditLimit') return money(value);
+  if (field === 'commissionPercent' || field === 'markupAllowedPercent') return `${value}%`;
+  return value;
+}
+
+function AgentCreditReview({ review }: { review: AgentCommercialReview }) {
+  return <>
+    {review.changes.length ? <ul className="queue-term-changes" aria-label="Proposed changes">
+      {review.changes.map(({ field, current, proposed }) => <li key={field}>
+        <b>{agentTermLabels[field]}</b>{' '}
+        <del>{termValue(field, current)}</del><span aria-label="to"> → </span><ins>{termValue(field, proposed)}</ins>
+      </li>)}
+    </ul> : <p className="muted">The proposal matches the current terms.</p>}
+    <dl className="queue-review-details">
+      <div><dt>GMV last 12 months</dt><dd>{review.gmv.map(sale => money(sale.amount, sale.currency)).join(' · ') || money(0)}</dd></div>
+      <div><dt>Credit outstanding</dt><dd>{money(review.creditOutstanding)}</dd></div>
+      <div><dt>Paid on time</dt><dd>{review.creditAging?.paid
+        ? `${review.creditAging.paidOnTime} of ${review.creditAging.paid} invoices paid in the last 12 months`
+        : 'No recorded invoice payments in the last 12 months'}</dd></div>
+      <div><dt>Currently overdue</dt><dd><OverdueAgentCredit aging={review.creditAging} outstanding={review.creditOutstanding}
+        empty={money(0)} includeStatement /></dd></div>
+    </dl>
+  </>;
+}
+
+export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: {
+  hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean;
+  onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements', selection?:
+    { bookingId?: string; refundId?: string; payoutId?: string; tab: 'pending' | 'failed' | 'payouts' }) => void;
+}) {
   const [rows, setRows] = useState<Approval[]>([]);
-  const [type, setType] = useState('');
+  const [{ type, queueView }, setQueue] = useState(queueLocation);
+  const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
+  const [qc, setQc] = useState<Approval>();
+  const [decisionRow, setDecisionRow] = useState<Approval>();
+  const [applicationTenantId, setApplicationTenantId] = useState<string>();
+  const [refundReviewId, setRefundReviewId] = useState<string>();
+  const [couponReviewId, setCouponReviewId] = useState(() => queueLocation().couponReviewId);
+  const reviewDrawer = useRef<HTMLDialogElement>(null);
+  const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
+  const [vendorCommercial, setVendorCommercial] = useState<{ id: string; data?: VendorCommercialReview; error?: string }>();
+  const [commercialReadAttempt, setCommercialReadAttempt] = useState(0);
+  const [reviewReason, setReviewReason] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
   const [verifyingDocumentId, setVerifyingDocumentId] = useState<string | null>(null);
   const [documentActionError, setDocumentActionError] = useState('');
   const [documentPreview, setDocumentPreview] = useState<{ fileName: string; url: string; mimeType: string } | null>(null);
   const [error, setError] = useState('');
+  const [queueNotice, setQueueNotice] = useState('');
   const [vendorReview, setVendorReview] = useState<{ row: Approval; vendorName: string; application: VendorOnboardingApplication | null; loading: boolean; error: string } | null>(null);
-  const [activityReview, setActivityReview] = useState<{ row: Approval; productId: string | null; loading: boolean; error: string } | null>(null);
 
   async function load() {
     setLoading(true); setError('');
-    try { setRows(await api.request<Approval[]>(`/admin/approvals${type ? `?type=${encodeURIComponent(type)}` : ''}`)); }
+    try { setRows(await api.request<Approval[]>('/admin/work-queue')); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(); }, [type]);
+  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    function followQueueLink() {
+      const selection = queueLocation();
+      setQueue(selection);
+      setCouponReviewId(selection.couponReviewId);
+    }
+    window.addEventListener('popstate', followQueueLink);
+    return () => window.removeEventListener('popstate', followQueueLink);
+  }, []);
+  useEffect(() => {
+    void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
+  }, []);
+  const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
+  const vendorCommercialId = decisionRow?.type === 'VENDOR_COMMERCIAL' ? decisionRow.id : undefined;
+  const tierReviewId = decisionRow?.type === 'AGENT_TIER_DEFAULTS' ? decisionRow.id : undefined;
+  const drawerId = agentReviewId ?? vendorCommercialId ?? tierReviewId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
+  useEffect(() => {
+    setAgentReview(undefined);
+    if (!agentReviewId) return;
+    let active = true;
+    void api.request<AgentCommercialReview>(`/admin/agent-commercial-change-requests/${agentReviewId}/review`)
+      .then(data => { if (active) setAgentReview({ id: agentReviewId, data }); })
+      .catch(cause => { if (active) setAgentReview({ id: agentReviewId, error: (cause as Error).message }); });
+    return () => { active = false; };
+  }, [agentReviewId]);
+  useEffect(() => {
+    setVendorCommercial(undefined);
+    if (!vendorCommercialId) return;
+    let active = true;
+    void api.request<VendorCommercialReview>(`/admin/work-queue/vendor-commercial/${encodeURIComponent(vendorCommercialId)}/review`)
+      .then(data => { if (active) setVendorCommercial({ id: vendorCommercialId, data }); })
+      .catch(cause => { if (active) setVendorCommercial({ id: vendorCommercialId, error: (cause as Error).message }); });
+    return () => { active = false; };
+  }, [vendorCommercialId, commercialReadAttempt]);
+  useEffect(() => {
+    const dialog = reviewDrawer.current;
+    if (drawerId && dialog && !dialog.open) dialog.showModal();
+    return () => { if (dialog?.open) dialog.close(); };
+  }, [drawerId]);
+  const commercialReview = agentReviewId && agentReview?.id === agentReviewId ? agentReview : undefined;
+  const vendorTerms = vendorCommercialId && vendorCommercial?.id === vendorCommercialId ? vendorCommercial : undefined;
+  const types = Array.from(new Set([...rows.map(queueTab), ...(type ? [type] : [])]));
+  function matchesQueue(row: Approval) {
+    if (type && type !== queueTab(row) && !(type === 'PRODUCT' && row.type === 'PRODUCT')) return false;
+    if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
+    if (queueView === 'MINE' && !canManageStaff) return row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true;
+    return true;
+  }
+  const slaProgress = (row: Approval) => (row.ageMinutes ?? 0) / Math.max(1, (row.slaHours ?? 48) * 60);
+  const visible = rows.filter(matchesQueue).sort((a, b) => slaProgress(b) - slaProgress(a));
+  function selectQueue(view: QueueView, nextType = '') {
+    if (view === queueView && nextType === type) return;
+    const url = new URL(window.location.href);
+    if (nextType) url.searchParams.set('type', nextType);
+    else url.searchParams.delete('type');
+    const defaultView = nextType ? 'ALL' : 'MINE';
+    if (view === defaultView) url.searchParams.delete('view');
+    else url.searchParams.set('view', view.toLowerCase());
+    url.searchParams.delete('couponReview');
+    window.history.pushState(window.history.state, '', url);
+    setQueue(queueLocation());
+    setCouponReviewId('');
+  }
+  async function assign(row: Approval, assigneeId?: string) {
+    if (busyId) return;
+    const claim = assigneeId === undefined;
+    const path = '/admin/work-queue/' + row.type + '/' + row.id;
+    setBusyId(row.id);
+    setError('');
+    setQueueNotice('');
+    try {
+      if (claim) await api.request(path + '/claim', { method: 'POST' });
+      else await api.request(path + '/assignment', {
+        method: 'PATCH',
+        body: JSON.stringify({ assigneeId: assigneeId || null, expectedAssigneeId: row.assigneeId ?? null }),
+      });
+      await load();
+      setQueueNotice(claim ? `Assigned ${row.title} to you.` : `Updated the assignment for ${row.title}.`);
+    } catch (cause) {
+      if (cause instanceof ApiError && [404, 409].includes(cause.status)) await load();
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setBusyId(''); }
+  }
+  async function acknowledge(row: Approval) {
+    const action = row.type === 'VENDOR_CHANNEL_REQUEST' ? 'vendor-channel-request' : 'commission-boost';
+    setBusyId(row.id);
+    try { await api.request('/admin/work-queue/' + action + '/' + row.id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
+    catch (error) { setError((error as Error).message); }
+    finally { setBusyId(''); }
+  }
+  async function flagBoost(row: Approval) {
+    const recipient = row.commissionBoost?.recipient;
+    if (!recipient || busyId || row.handoffSent) return;
+    setBusyId(row.id);
+    setError('');
+    try {
+      const result = await api.request<{ managerName: string }>(
+        '/admin/work-queue/commission-boost/' + row.id + '/flag', {
+          method: 'POST',
+          body: JSON.stringify({ expectedManagerId: recipient.id, expectedAssigneeId: row.assigneeId ?? null }),
+        });
+      await load();
+      setDecisionRow(current => current?.id === row.id ? { ...current, handoffSent: true,
+        assigneeId: recipient.id, assigneeName: result.managerName } : current);
+    } catch (cause) {
+      if (cause instanceof ApiError && [404, 409].includes(cause.status)) {
+        setDecisionRow(undefined);
+        await load();
+      }
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setBusyId(''); }
+  }
+
+  async function openFlaggedBoost(id: string) {
+    setError('');
+    setQueueNotice('');
+    try {
+      const alerts = await api.request<Approval[]>('/admin/work-queue?type=COMMISSION_BOOST');
+      const row = alerts.find(item => item.id === id);
+      if (row) setDecisionRow(row);
+      else setQueueNotice('That commission notice has already been acknowledged or has expired.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+  async function changeRole(id: string, staffRole: string, staffSlaLead?: boolean) {
+    if (!staffRole) return;
+    try { await api.request('/admin/work-queue/staff/' + id, { method: 'PATCH', body: JSON.stringify({ staffRole, staffSlaLead }) }); setStaff(await api.request<typeof staff>('/admin/work-queue/staff')); }
+    catch (error) { setError((error as Error).message); }
+  }
 
   async function reviewVendor(row: Approval) {
     if (!row.ownerId) { onNavigate('vendors'); return; }
+    setQueueNotice('');
+    setDocumentActionError('');
     setVendorReview({ row, vendorName: row.ownerName || row.title, application: null, loading: true, error: '' });
     try {
-      const [vendor, result] = await Promise.all([
-        api.request<any>(`/admin/vendors/${row.ownerId}`),
-        api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>(`/admin/vendors/${row.ownerId}/onboarding`),
-      ]);
-      setVendorReview({
+      const result = await api.request<{ name: string; vendorProfile?: { legalBusinessName?: string }; vendorOnboarding: VendorOnboardingApplication | null }>(
+        `/admin/vendors/${row.ownerId}/onboarding`);
+      setVendorReview(current => current?.row.id === row.id ? {
         row,
-        vendorName: vendor.vendorProfile?.legalBusinessName || vendor.name || row.ownerName || row.title,
+        vendorName: result.vendorProfile?.legalBusinessName || result.name || row.ownerName || row.title,
         application: result.vendorOnboarding || null,
         loading: false,
         error: '',
-      });
+      } : current);
     } catch (e) {
-      setVendorReview((current) => current ? { ...current, loading: false, error: e instanceof Error ? e.message : String(e) } : current);
+      setVendorReview(current => current?.row.id === row.id ? { ...current, loading: false, error: e instanceof Error ? e.message : String(e) } : current);
     }
   }
 
@@ -51,6 +340,35 @@ export default function AdminApprovals({ onNavigate }: { onNavigate: (page: 'ven
     if (!row.ownerId) return;
     const result = await api.request<{ vendorOnboarding: VendorOnboardingApplication | null }>(`/admin/vendors/${row.ownerId}/onboarding`);
     setVendorReview((current) => current?.row.id === row.id ? { ...current, application: result.vendorOnboarding, loading: false } : current);
+  }
+
+  async function decideVendorApplication(row: Approval, application: VendorOnboardingApplication, status: VendorReviewDecision, reason: string) {
+    if (busyId || verifyingDocumentId || !row.ownerId) return;
+    setBusyId(`VENDOR-${row.id}`);
+    setVendorReview(current => current?.row.id === row.id ? { ...current, error: '' } : current);
+    try {
+      await api.request(`/admin/vendors/${row.ownerId}/onboarding/review`, {
+        method: 'POST',
+        body: JSON.stringify({ status, expectedUpdatedAt: application.updatedAt, ...(reason ? { reason } : {}) }),
+      });
+      setVendorReview(null);
+      setQueueNotice({
+        APPROVED: 'Vendor application approved.',
+        CHANGES_REQUESTED: 'Document request saved in the vendor’s onboarding workspace.',
+        REJECTED: 'Vendor application rejected.',
+      }[status]);
+      window.dispatchEvent(new Event('voya:approvals-changed'));
+      await load();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof ApiError && error.status === 409) {
+        await refreshVendorApplication(row).catch(() => undefined);
+        await load();
+      }
+      setVendorReview(current => current?.row.id === row.id ? { ...current, error: message } : current);
+    } finally {
+      setBusyId('');
+    }
   }
 
   async function previewVendorDocument(fileAssetId: string, fileName: string, mimeType: string) {
@@ -71,6 +389,10 @@ export default function AdminApprovals({ onNavigate }: { onNavigate: (page: 'ven
         body: JSON.stringify({ status, ...(reason.trim() ? { reason: reason.trim() } : {}) }),
       });
       await refreshVendorApplication(row);
+      if (status === 'REJECTED') {
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        await load();
+      }
       return true;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -85,37 +407,66 @@ export default function AdminApprovals({ onNavigate }: { onNavigate: (page: 'ven
     setDocumentPreview(null);
   }
 
-  async function reviewActivity(row: Approval) {
-    setActivityReview({ row, productId: null, loading: true, error: '' });
-    try {
-      const queue = await api.request<Array<{ id: string; productId: string }>>('/admin/product-revisions/review');
-      const revision = queue.find(item => item.id === row.id);
-      if (!revision) throw new Error('This revision is no longer awaiting review. Refresh the approval queue.');
-      setActivityReview(current => current?.row.id === row.id ? { row, productId: revision.productId, loading: false, error: '' } : current);
-    } catch (error) {
-      setActivityReview(current => current?.row.id === row.id ? { ...current, loading: false, error: error instanceof Error ? error.message : String(error) } : current);
-    }
+  function closeCouponReview() {
+    setCouponReviewId('');
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('couponReview')) return;
+    url.searchParams.delete('couponReview');
+    if (type && !url.searchParams.has('type')) url.searchParams.set('type', type);
+    window.history.replaceState(window.history.state, '', url);
   }
 
   const openTarget = (row: Approval) => {
+    if (row.type === 'AGENT' && row.ownerId) {
+      setApplicationTenantId(row.ownerId);
+      return;
+    }
     if (row.type === 'VENDOR') { void reviewVendor(row); return; }
-    if (row.type === 'PRODUCT') { void reviewActivity(row); return; }
-    onNavigate(row.type === 'AGENT' || row.type === 'AGENT_WALLET_CREDIT' || row.type === 'AGENT_COMMERCIAL' || row.type === 'AGENT_TIER_DEFAULTS' ? 'agents' : row.type === 'REFUND' ? 'refunds' : 'settlements');
+    if (row.type === 'PRODUCT') { setQc(row); return; }
+    if (row.type === 'REFUND') {
+      if (row.reviewState === 'AWAITING_REVIEW') { setQueueNotice(''); setRefundReviewId(row.id); return; }
+      onNavigate('refunds', { bookingId: row.ownerId || undefined, refundId: row.id, tab: row.status === 'FAILED' ? 'failed' : 'pending' });
+      return;
+    }
+    if (row.type === 'PAYOUT') {
+      onNavigate('settlements', { payoutId: row.id, tab: 'payouts' });
+      return;
+    }
+    if (row.type === 'FINANCE_STATEMENT_DIFFERENCE' && row.details?.Month) {
+      const params = new URLSearchParams({ tab: 'reconciliation', month: row.details.Month, source: row.details.Source || '' });
+      window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
+      return;
+    }
+    if (row.type === 'AGENT_CREDIT_STATEMENT' && row.ownerId) {
+      const params = new URLSearchParams({ tab: 'wallets', creditAgency: row.ownerId, creditStatement: row.id });
+      window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
+      return;
+    }
+    if (row.type === 'COUPON_REDEMPTION' && row.ownerId) {
+      const params = new URLSearchParams({ couponId: row.ownerId, redemptionId: row.id });
+      window.location.assign(import.meta.env.BASE_URL + 'admin/promotions?' + params);
+      return;
+    }
+    if (row.type === 'PLATFORM_COUPON') {
+      setQueueNotice('');
+      setCouponReviewId(row.id);
+      return;
+    }
+    setReviewReason(''); setDecisionRow(row);
   };
 
   async function decide(row: Approval, decision: 'approve' | 'reject') {
     if (busyId) return;
-    if (!row.ownerId && row.type !== 'PRODUCT') return;
-    const reason = decision === 'reject' ? window.prompt(`Reason for rejecting ${row.title}`)?.trim() : '';
+    if (row.type === 'VENDOR_COMMERCIAL' ? !vendorTerms?.data?.canDecide
+      : row.canDecide === false || (!routedApproval(row.type) && !row.ownerId)) return;
+    const reason = usesReviewNotes(row.type) ? reviewReason.trim() : decision === 'reject' ? window.prompt(`Reason for rejecting ${row.title}`)?.trim() : '';
     if (decision === 'reject' && !reason) return;
     setBusyId(`${row.type}-${row.id}`); setError('');
     try {
-      if (row.type === 'VENDOR') {
-        await api.request(`/admin/vendors/${row.ownerId}/onboarding/review`, { method: 'POST', body: JSON.stringify({ status: decision === 'approve' ? 'APPROVED' : 'REJECTED', ...(reason ? { reason } : {}) }) });
-      } else if (row.type === 'PRODUCT') {
-        await api.request(`/admin/product-revisions/${row.id}/${decision === 'approve' ? 'publish' : 'reject'}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) });
-      } else if (row.type === 'AGENT' && decision === 'approve') {
-        await api.request(`/admin/agents/${row.ownerId}/approve`, { method: 'POST' });
+      let scheduled = false;
+      if (routedApproval(row.type)) {
+        const result = await api.request<{ scheduled?: boolean }>('/admin/work-queue/' + row.type + '/' + row.id + '/decision', { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) });
+        scheduled = result?.scheduled === true;
       } else if (row.type === 'AGENT_WALLET_CREDIT') {
         await api.request(`/admin/agent-wallet-credit-requests/${row.id}/${decision}`, { method: 'POST', ...(reason ? { body: JSON.stringify({ reason }) } : {}) });
       } else if (row.type === 'AGENT_COMMERCIAL') {
@@ -125,30 +476,160 @@ export default function AdminApprovals({ onNavigate }: { onNavigate: (page: 'ven
       } else {
         openTarget(row); return;
       }
-      if (row.type === 'VENDOR') setVendorReview(null);
-      if (row.type === 'PRODUCT') setActivityReview(null);
+      setDecisionRow(undefined);
+      if (row.type === 'VENDOR_COMMERCIAL') {
+        if (scheduled) setQueueNotice('Vendor commercial change scheduled.');
+        else setQueueNotice(decision === 'approve' ? 'Vendor commercial change approved.' : 'Vendor commercial change rejected.');
+      }
+      if (row.type === 'AGENT_TIER_DEFAULTS') setQueueNotice(decision === 'approve' ? 'Agent tier defaults approved.' : 'Agent tier defaults rejected.');
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
-      if (row.type === 'VENDOR') setVendorReview((current) => current?.row.id === row.id ? { ...current, error: message } : current);
     }
     finally { setBusyId(''); }
   }
 
-  return <div className="admin-products-page">
+  const canDecide = vendorCommercialId ? vendorTerms?.data?.canDecide : decisionRow?.canDecide;
+  const decisionDisabled = Boolean(busyId) || canDecide === false || Boolean(agentReviewId && !commercialReview?.data)
+    || Boolean(vendorCommercialId && !vendorTerms?.data) || Boolean(tierReviewId && !decisionRow?.tierReview);
+  const decisionContent = decisionRow && <>
+    <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
+    {vendorCommercialId ? <p className="muted">{[decisionRow.ownerName, decisionRow.publicCode, decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : agentReviewId || tierReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
+    {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
+    {!vendorCommercialId && decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
+    {agentReviewId ? <>
+      {commercialReview?.data && <AgentCreditReview review={commercialReview.data} />}
+      {commercialReview?.error && <ErrorBox error={commercialReview.error} />}
+      {!commercialReview && <Loading text="Loading agency terms…" />}
+    </> : vendorCommercialId ? <>
+      {vendorTerms?.data && <AdminVendorCommercialReview review={vendorTerms.data} />}
+      {vendorTerms?.error && <><ErrorBox error={vendorTerms.error} /><button className="btn small" onClick={() => setCommercialReadAttempt(attempt => attempt + 1)}>Retry review</button></>}
+      {!vendorTerms && <Loading text="Loading vendor commercial terms…" />}
+    </> : tierReviewId ? decisionRow.tierReview ? <AdminAgentTierReview review={decisionRow.tierReview} /> : <ErrorBox error="Reload Work queue to get the tier proposal." />
+      : decisionRow.type === 'COMMISSION_BOOST' ? <CommissionBoostReview row={decisionRow} />
+      : decisionRow.proposedConfiguration != null && <pre className="queue-proposal">{JSON.stringify(decisionRow.proposedConfiguration, null, 2)}</pre>}
+    {!vendorCommercialId && decisionRow.details && <dl className="queue-review-details">{Object.entries(decisionRow.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+    {canDecide === false && <p>{(vendorTerms?.data?.superOnly ?? decisionRow.superOnly) ? 'A different Super Admin must review this change.' : vendorCommercialId ? 'A different Revenue reviewer must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
+    {usesReviewNotes(decisionRow.type) && canDecide !== false && (!vendorCommercialId || vendorTerms?.data) && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId || tierReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
     {error && <ErrorBox error={error} />}
-    <div className="admin-hero"><div><h2>Approvals</h2><p className="muted">Nothing a vendor or agent submits reaches customers until someone here approves it. Every decision is logged.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
-    <Panel title={`${rows.length} items waiting`}>
-      <div className="form-grid three"><label className="field"><span>Approval type</span><select value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option><option value="VENDOR">Vendor</option><option value="PRODUCT">Activity</option><option value="AGENT">Travel agent</option><option value="AGENT_COMMERCIAL">Agent commercial terms</option><option value="AGENT_TIER_DEFAULTS">Agent tier defaults</option><option value="REFUND">Refund</option><option value="PAYOUT">Payout</option><option value="AGENT_WALLET_CREDIT">Agent wallet credit</option></select></label><div className="muted approval-summary">Sorted oldest first so SLA work is visible.</div></div>
-      {loading ? <Loading text="Loading approvals…" /> : <div className="table-wrap"><table><thead><tr><th>Item</th><th>Submitted by</th><th>Submitted</th><th>Checks</th><th /></tr></thead><tbody>{rows.map((row) => { const key = `${row.type}-${row.id}`; const actionable = row.type === 'VENDOR' || row.type === 'PRODUCT' || row.type === 'AGENT' || row.type === 'AGENT_WALLET_CREDIT' || row.type === 'AGENT_COMMERCIAL' || row.type === 'AGENT_TIER_DEFAULTS'; const makerCheck = row.type === 'AGENT_WALLET_CREDIT' || row.type === 'AGENT_COMMERCIAL' || row.type === 'AGENT_TIER_DEFAULTS'; const decisionDisabled = busyId === key || (makerCheck && row.canDecide === false); return <tr key={key}><td><span className="badge">{row.type === 'PRODUCT' ? 'ACTIVITY' : row.type.replaceAll('_', ' ')}</span><br /><b>{row.title}</b><small className="mono">{row.publicCode || row.id}</small>{row.type === 'AGENT_WALLET_CREDIT' && row.amount != null && <small>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: row.currency || 'INR' }).format(row.amount)}</small>}{(row.type === 'AGENT_COMMERCIAL' || row.type === 'AGENT_TIER_DEFAULTS') && <><small>{JSON.stringify(row.proposedConfiguration)}</small><small>Reason: {row.requestReason}</small></>}</td><td>{makerCheck ? <>{row.requesterName || 'Admin'}<small>{row.type === 'AGENT_TIER_DEFAULTS' ? 'All travel agents' : `Agent · ${row.ownerName || row.ownerId || '—'}`}</small></> : row.ownerName || row.ownerId || '—'}</td><td>{new Date(row.updatedAt).toLocaleString()}</td><td>{row.status}{makerCheck && row.canDecide === false && <small>Requested by you</small>}</td><td><div className="status-actions"><button className="btn small" onClick={() => openTarget(row)}>{row.type === 'VENDOR' ? 'View' : 'Review'}</button>{actionable && <>{row.type !== 'AGENT' && <button className="btn small primary" disabled={decisionDisabled} onClick={() => row.type === 'VENDOR' ? void reviewVendor(row) : void decide(row, 'approve')}>{busyId === key ? 'Saving…' : 'Approve'}</button>}{row.type !== 'AGENT' && <button className="btn small" disabled={decisionDisabled} onClick={() => row.type === 'VENDOR' ? void reviewVendor(row) : void decide(row, 'reject')}>Reject</button>}{row.type === 'AGENT' && <button className="btn small primary" disabled={busyId === key} onClick={() => void decide(row, 'approve')}>{busyId === key ? 'Saving…' : 'Approve'}</button>}</>}</div></td></tr>; })}</tbody></table>{!rows.length && <div className="empty">No approval items match this filter.</div>}</div>}
+    <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
+      ? <><button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
+        {decisionRow.type === 'COMMISSION_BOOST' && <button type="button" className="btn"
+          disabled={Boolean(busyId) || !decisionRow.commissionBoost?.recipient || decisionRow.handoffSent}
+          onClick={() => void flagBoost(decisionRow)}>Flag to supply manager</button>}</>
+      : <><button type="button" className="btn primary" disabled={decisionDisabled} onClick={() => void decide(decisionRow, 'approve')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Link products' : 'Approve'}</button>
+        <button type="button" className="btn" disabled={decisionDisabled || usesReviewNotes(decisionRow.type) && reviewReason.trim().length < (agentReviewId || tierReviewId ? 3 : 1)} onClick={() => void decide(decisionRow, 'reject')}>{decisionRow.type === 'PRODUCT_MATCH' ? 'Different products' : 'Reject'}</button></>}
+    </div>
+  </>;
+
+  const vendorApplication = vendorReview?.application;
+  const vendorTenantId = vendorReview?.row.ownerId;
+  return <div className="admin-products-page admin-work-queue">
+    {error && <div role="alert" className="alert error">{error}</div>}
+    {queueNotice && <p role="status" className="alert success">{queueNotice}</p>}
+    <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
+    <div className="queue-filters" role="group" aria-label="Filter work queue">
+      <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
+      <button aria-pressed={queueView === 'OVERDUE'} onClick={() => selectQueue('OVERDUE')}>Overdue</button>
+      {types.map(key => <button key={key} aria-pressed={queueView === 'ALL' && type === key} onClick={() => selectQueue('ALL', key)}>{queueLabels[key] || key}</button>)}
+      <button aria-pressed={queueView === 'ALL' && !type} onClick={() => selectQueue('ALL')}>All</button>
+    </div>
+    {type && queueView !== 'ALL' && <p className="muted queue-filter-scope">{queueLabels[type] || type} only</p>}
+    <Panel title={`${visible.length} waiting`}>
+      {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
+        <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
+        <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
+          <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
+            {row.type === 'REFUND' && row.reviewState && <div><small>{refundReviewLabel(row.reviewState)}</small></div>}</td>
+          <td>{queueLabels[queueTab(row)] || row.type}</td>
+          <td>{row.requesterName || row.ownerName || '—'}</td>
+          <td title={new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}>
+            <span className={'queue-sla ' + (row.sla || '').toLowerCase()}>
+              {Math.floor((row.ageMinutes || 0) / 60)} h{row.sla === 'OVERDUE' ? ' · Overdue' : row.sla === 'DUE_SOON' ? ' · Due soon' : ''}
+            </span><small>SLA {row.slaHours || 48} h</small>
+          </td>
+          <td><div className="queue-assignment">
+            {row.canAssign && staff.length > 0
+              ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={Boolean(busyId)}
+                onChange={event => void assign(row, event.target.value)}>
+                <option value="">Unassigned</option>
+                {row.assigneeId && !staff.some(user => user.id === row.assigneeId) &&
+                  <option value={row.assigneeId}>{row.assigneeName || 'Unavailable staff member'}</option>}
+                {staff.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+              </select>
+              : row.assigneeName || (row.assigneeId ? 'Assigned' : 'Unassigned')}
+            {row.canClaim && !row.assigneeId && <button type="button" className="btn small queue-claim"
+              aria-label={'Assign to me · ' + row.title} disabled={Boolean(busyId)} onClick={() => void assign(row)}>
+              Assign to me
+            </button>}
+          </div></td>
+          <td><button type="button" className="btn small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
+        </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
     </Panel>
-    {activityReview && (activityReview.productId
-      ? <ExperienceWizardModal key={activityReview.row.id} product={{ id: activityReview.productId } as any} preferredRevisionId={activityReview.row.id} viewOnly adminContext vendorNameOverride={activityReview.row.ownerName || undefined} reviewActions={{ onPublish: () => void decide(activityReview.row, 'approve'), onReject: () => void decide(activityReview.row, 'reject') }} onDone={() => setActivityReview(null)} onChanged={() => void load()} />
-      : <div className="modal-backdrop admin-onboarding-backdrop"><div className="modal-card admin-approval-review-state" role="dialog" aria-modal="true" aria-label={activityReview.row.title}><div className="panel-head"><h3>{activityReview.row.title}</h3><button type="button" className="btn small" onClick={() => setActivityReview(null)}>Close review</button></div>{activityReview.loading ? <Loading text="Loading activity for review…" /> : <><ErrorBox error={activityReview.error} /><button type="button" className="btn" onClick={() => void reviewActivity(activityReview.row)}>Retry activity review</button></>}</div></div>)}
-    {vendorReview && (vendorReview.application
-      ? <AdminOnboardingReviewModal application={vendorReview.application} vendorName={vendorReview.vendorName} onClose={() => setVendorReview(null)} onReview={() => undefined} onReopen={() => undefined} readOnly reviewActions={{ onApprove: () => void decide(vendorReview.row, 'approve'), onReject: () => void decide(vendorReview.row, 'reject'), busy: busyId === `VENDOR-${vendorReview.row.id}`, error: vendorReview.error }} documentActions={{ onView: (fileAssetId, fileName, mimeType) => void previewVendorDocument(fileAssetId, fileName, mimeType), onVerify: (versionId) => void reviewVendorDocument(vendorReview.row, versionId, 'VERIFIED'), onReject: (versionId, reason) => reviewVendorDocument(vendorReview.row, versionId, 'REJECTED', reason), verifyingVersionId: verifyingDocumentId, error: documentActionError }} />
+    <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} onOpenFlaggedBoost={id => void openFlaggedBoost(id)} />
+    {couponReviewId && <AdminPlatformCouponReview key={couponReviewId} id={couponReviewId} onClose={closeCouponReview}
+      onDecided={decision => {
+        closeCouponReview();
+        setQueueNotice(decision === 'approve' ? 'Coupon approved.' : 'Coupon rejected.');
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        void load();
+      }} />}
+    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
+      onDecision={decision => {
+        setRefundReviewId(undefined);
+        setQueueNotice(decision === 'APPROVED' ? 'Refund approved. Record payment from Payouts & finance.' : 'Refund review rejected.');
+        void load();
+      }} />}
+    {applicationTenantId && <AgentApplicationReview key={applicationTenantId} tenantId={applicationTenantId}
+      onClose={() => setApplicationTenantId(undefined)} onDecided={message => {
+        setApplicationTenantId(undefined);
+        setQueueNotice(message);
+        window.dispatchEvent(new Event('voya:approvals-changed'));
+        void load();
+      }} />}
+    {qc && <ProductQcReview key={qc.id} id={qc.id} name={qc.title} code={qc.publicCode} ageMinutes={qc.ageMinutes} onClose={() => setQc(undefined)}
+      onDecided={message => { setQc(undefined); setQueueNotice(message); void load(); }} />}
+    {decisionRow && (drawerId
+      ? <dialog ref={reviewDrawer} className="queue-credit-drawer" aria-label={decisionRow.title}
+        onCancel={event => { event.preventDefault(); if (!busyId) setDecisionRow(undefined); }}
+        onClick={event => {
+          if (!busyId && event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) {
+            setDecisionRow(undefined);
+          }
+        }}>{decisionContent}</dialog>
+      : <div className="modal-backdrop"><section className="modal-card" role="dialog" aria-modal="true" aria-label={decisionRow.title}>{decisionContent}</section></div>)}
+    {canManageStaff && <details className="advanced-details"><summary>Staff roles</summary><div className="form-grid three">
+      {staff.map(user => <div key={user.id}><label className="field"><span>{user.fullName}</span>
+        {user.role === 'SUPER_ADMIN' ? <small>Super Admin</small> : <select value={user.staffRole || ''} onChange={event => void changeRole(user.id, event.target.value)}><option value="" disabled>Legacy admin</option>
+          <option value="QC">QC / Content</option><option value="SUPPLY">Supply</option><option value="OPERATIONS">Ops &amp; Support</option><option value="FINANCE">Finance</option><option value="REVENUE">Revenue</option><option value="AGENT_MANAGER">Agent Manager</option>
+        </select>}</label>
+        <small>{user.authenticator ? 'Authenticator enrolled' : 'Authenticator setup required'}</small>
+        {user.role === 'ADMIN' && <label className="wizard-check"><input type="checkbox" disabled={!user.staffRole} checked={user.staffSlaLead === true} onChange={event => void changeRole(user.id, user.staffRole || '', event.target.checked)} /> SLA role lead</label>}
+      </div>)}
+    </div></details>}
+    {!hideLegacyTerms && <details className="advanced-details"><summary>Dated terms already in use</summary><AdminSpecialTerms /></details>}
+    {vendorReview && (vendorApplication && vendorTenantId
+      ? <AdminOnboardingReviewModal key={vendorReview.row.id} application={vendorApplication} tenantId={vendorTenantId}
+        vendorName={vendorReview.vendorName} reviewCode={vendorReview.row.publicCode}
+        reviewRequester={vendorReview.row.requesterName} reviewAgeMinutes={vendorReview.row.ageMinutes}
+        onCommercialSaved={async () => { await Promise.all([refreshVendorApplication(vendorReview.row), load()]); }}
+        onClose={() => setVendorReview(null)} onReview={() => undefined} onReopen={() => undefined}
+        reviewActions={{
+          onDecision: (status, reason) => void decideVendorApplication(vendorReview.row, vendorApplication, status, reason),
+          busy: busyId === `VENDOR-${vendorReview.row.id}` || Boolean(verifyingDocumentId),
+          error: vendorReview.error,
+        }}
+        documentActions={{
+          onView: (fileAssetId, fileName, mimeType) => void previewVendorDocument(fileAssetId, fileName, mimeType),
+          onVerify: versionId => void reviewVendorDocument(vendorReview.row, versionId, 'VERIFIED'),
+          onReject: (versionId, reason) => reviewVendorDocument(vendorReview.row, versionId, 'REJECTED', reason),
+          verifyingVersionId: verifyingDocumentId,
+          error: documentActionError,
+        }} />
       : <div className="modal-backdrop admin-onboarding-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setVendorReview(null); }}><div className="modal-card admin-approval-review-state" role="dialog" aria-modal="true" aria-labelledby="approval-vendor-review-title"><div className="panel-head"><h3 id="approval-vendor-review-title">{vendorReview.vendorName}</h3><button type="button" className="modal-close" onClick={() => setVendorReview(null)} aria-label="Close review">×</button></div>{vendorReview.loading ? <Loading text="Loading vendor application…" /> : vendorReview.error ? <ErrorBox error={vendorReview.error} /> : <p className="muted">No onboarding application was found for this vendor.</p>}<div className="modal-actions"><button type="button" className="btn primary" onClick={() => setVendorReview(null)}>Close review</button></div></div></div>)}
     {documentPreview && <div className="doc-preview-backdrop admin-onboarding-document-preview" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDocumentPreview(); }}><div className="doc-preview" role="dialog" aria-modal="true" aria-label={documentPreview.fileName} onMouseDown={(event) => event.stopPropagation()}><div className="panel-head"><h3>{documentPreview.fileName}</h3><div className="doc-preview-actions"><a className="btn small" href={documentPreview.url} target="_blank" rel="noreferrer">Open in new tab</a><a className="btn small" href={documentPreview.url} download={documentPreview.fileName}>Download</a><button className="btn small" onClick={closeDocumentPreview}>Close</button></div></div>{documentPreview.mimeType === 'application/pdf' ? <iframe title={documentPreview.fileName} src={documentPreview.url} /> : <img alt={documentPreview.fileName} src={documentPreview.url} />}</div></div>}
   </div>;

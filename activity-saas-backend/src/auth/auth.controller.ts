@@ -1,17 +1,19 @@
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AuthUser } from '../common/auth.types';
+import type { StaffRequest } from './demo-staff';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
-import { LoginDto, RequestVendorLoginCodeDto, VerifyVendorLoginDto, VerifyVendorLoginLinkDto } from './login.dto';
+import { LoginDto, StaffEnrollmentDto, StaffVerificationDto, RequestVendorLoginCodeDto, VerifyVendorLoginDto, VerifyVendorLoginLinkDto } from './login.dto';
 import { ChangePasswordDto, RegisterDto, RequestVendorEmailCodeDto, SetVendorPasswordDto, VerifyVendorEmailCodeDto } from './register.dto';
 import { swaggerExamples } from '../common/swagger-examples';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
 import { ImpersonationService } from './impersonation.service';
-import { StartImpersonationDto } from './impersonation.dto';
+import { StartImpersonationDto, StartPartnerSupportDto } from './impersonation.dto';
+import { PartnerSupportRoute } from './partner-support-access';
 
 @Controller('auth')
 @ApiTags('Authentication')
@@ -28,9 +30,15 @@ export class AuthController {
 
   @Post('login')
   @ApiBody({ description: 'Demo credentials are loaded from deployment configuration. Replace with a registered user when needed.', schema: { type: 'object', example: swaggerExamples.auth.login } })
-  login(@Body() dto: LoginDto) {
-    return this.auth.login(dto);
+  login(@Body() dto: LoginDto, @Req() request: StaffRequest) {
+    return this.auth.login(dto, request);
   }
+
+  @Post('staff/enroll')
+  enrollStaff(@Body() dto: StaffEnrollmentDto) { return this.auth.enrollStaff(dto.challengeId, dto.setupCode); }
+
+  @Post('staff/verify')
+  verifyStaff(@Body() dto: StaffVerificationDto) { return this.auth.verifyStaff(dto.challengeId, dto.code); }
 
   @Post('vendor/login/request')
   requestVendorLoginCode(@Body() dto: RequestVendorLoginCodeDto) {
@@ -74,6 +82,7 @@ export class AuthController {
   }
 
   @Get('me')
+  @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)
   me(@CurrentUser() user: AuthUser) {
     return user;
@@ -92,7 +101,22 @@ export class AuthController {
     return this.impersonation.start(user, dto.targetUserId, dto.reason);
   }
 
+  @Post('impersonation/partner')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  startPartnerSupport(@CurrentUser() user: AuthUser, @Body() dto: StartPartnerSupportDto) {
+    return this.impersonation.startPartner(user, dto.tenantId, dto.reason);
+  }
+
+  @Get('impersonation/overview')
+  @PartnerSupportRoute()
+  @UseGuards(JwtAuthGuard)
+  partnerSupportOverview(@CurrentUser() user: AuthUser) {
+    return this.impersonation.partnerOverview(user);
+  }
+
   @Post('impersonation/end')
+  @PartnerSupportRoute()
   @UseGuards(JwtAuthGuard)
   endImpersonation(@CurrentUser() user: AuthUser) {
     return this.impersonation.end(user);

@@ -3,8 +3,43 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminRefunds from './AdminRefunds';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  window.history.replaceState({}, '', '/');
+  vi.restoreAllMocks();
+});
 describe('Admin refund queues', () => {
+  it('shows exactly the linked refund and opens its current status', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending');
+    const shared = { amount: '4800', currency: 'INR', status: 'FAILED',
+      booking: { bookingCode: 'VY-001', customerName: 'Sample guest' },
+      cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Operator cancellation' } };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.startsWith('/admin/refunds') ? [
+      { ...shared, id: 'refund-1', publicCode: 'RF-001', failureReason: 'First refund' },
+      { ...shared, id: 'refund-2', publicCode: 'RF-002', failureReason: 'Requested refund failed' },
+    ] : []) as never);
+    render(<AdminRefunds canManageRefunds={false} />);
+    expect(await screen.findByText('Requested refund failed')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Failed refunds' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('RF-002')).toBeVisible();
+    expect(screen.queryByText('RF-001')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('opens only the selected booking and keeps the existing review visible to read-only staff', async () => {
+    const bookingId = '12345678-1234-4234-8234-123456789abc';
+    window.history.replaceState({}, '', '/admin/refunds?tab=pending&bookingId=' + bookingId);
+    const refund = { id: 'refund-1', amount: '960', currency: 'INR', status: 'PENDING',
+      booking: { bookingCode: 'VY-INTERNAL', publicCode: 'VY-TEST', customerName: 'Demo guest' },
+      cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Requested refund' } };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => (path.startsWith('/admin/refunds') ? [refund] : []) as never);
+    render(<AdminRefunds canResolve={false} canManageRefunds={false} />);
+    expect(await screen.findByText('Booking VY-TEST')).toBeVisible();
+    expect(within(screen.getByRole('table')).getByText('VY-TEST')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Record refund completion' })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/refunds?bookingId=' + bookingId);
+    expect(request).toHaveBeenCalledWith('/admin/cancellations?financialState=CANCELLED_PENDING_FINANCIAL&bookingId=' + bookingId);
+  });
+
   it('rejects a mismatched resolution total and accepts exact fractional currency amounts', async () => {
     let resolved = false;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
@@ -31,12 +66,16 @@ describe('Admin refund queues', () => {
   it('records failure, retries and records completion with a required reference', async () => {
     let status = 'PENDING';
     let reference = '';
+    let funder: string | undefined;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
       if (path.endsWith('/fail')) status = 'FAILED';
       if (path.endsWith('/retry')) status = 'PENDING';
-      if (path.endsWith('/confirm')) { status = 'CONFIRMED'; reference = JSON.parse(options?.body as string).externalReference; }
+      if (path.endsWith('/confirm')) {
+        const evidence = JSON.parse(options?.body as string);
+        status = 'CONFIRMED'; reference = evidence.externalReference; funder = evidence.funder;
+      }
       if (path.startsWith('/admin/cancellations')) return [] as never;
-      if (path === '/admin/refunds') return [{ id: 'refund-1', amount: '2520', currency: 'INR', status, externalReference: reference, failureReason: status === 'FAILED' ? 'Simulated failure' : null, booking: { bookingCode: 'VY-INTERNAL', publicCode: 'AG-26110002', customerName: 'Arjun Menon' }, cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Guest request' } }] as never;
+      if (path === '/admin/refunds') return [{ id: 'refund-1', amount: '2520', currency: 'INR', status, externalReference: reference, funder, failureReason: status === 'FAILED' ? 'Simulated failure' : null, booking: { bookingCode: 'VY-INTERNAL', publicCode: 'AG-26110002', customerName: 'Arjun Menon' }, cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Guest request' } }] as never;
       return {} as never;
     });
     render(<AdminRefunds />);
@@ -63,6 +102,17 @@ describe('Admin refund queues', () => {
     await waitFor(() => expect(screen.getByText('LOCAL-DEMO-REF')).toBeInTheDocument());
     expect(screen.getByText('CONFIRMED')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/confirm', expect.objectContaining({ method: 'POST' }));
+    expect(screen.getByText('Unrecorded')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Record funder' }));
+    const funderDialog = within(screen.getByRole('dialog', { name: 'Record refund funder' }));
+    expect(funderDialog.getByLabelText('External reference')).toHaveAttribute('readonly');
+    expect(funderDialog.getByRole('button', { name: 'Save funder' })).toBeDisabled();
+    fireEvent.change(funderDialog.getByLabelText('Refund paid by'), { target: { value: 'TRAVEL_AGENT' } });
+    fireEvent.click(funderDialog.getByRole('button', { name: 'Save funder' }));
+    await screen.findByText('Refund funder recorded.');
+    expect(await screen.findByText('Travel agent')).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/confirm', {
+      method: 'POST', body: JSON.stringify({ externalReference: 'LOCAL-DEMO-REF', note: '', funder: 'TRAVEL_AGENT' }),
+    });
   });
 });

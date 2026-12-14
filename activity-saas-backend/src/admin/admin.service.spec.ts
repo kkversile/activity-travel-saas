@@ -30,6 +30,10 @@ describe('AdminService governance', () => {
     const service = new AdminService(prisma, {} as any, {} as any);
 
     await expect(service.createAdmin(normalAdmin, { fullName: 'Other Admin', email: 'other@voya.test', password: 'ChangeMe@123' })).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.staffDirectory(normalAdmin)).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.inviteStaff(normalAdmin, { fullName: 'Other Admin', email: 'other@voya.test', password: 'ChangeMe@123', staffRole: 'SUPPLY' })).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.assignStaffRole(normalAdmin, 'admin-2', 'FINANCE', null)).rejects.toThrow('Only a Super Admin can manage platform accounts');
+    await expect(service.reissueStaffSetup(normalAdmin, 'admin-2')).rejects.toThrow('Only a Super Admin can manage platform accounts');
     await expect(service.setAdminStatus(normalAdmin, 'admin-2', false)).rejects.toThrow('Only a Super Admin can manage platform accounts');
     await expect(service.resetAdminPassword(normalAdmin, 'admin-2', 'ChangeMe@123')).rejects.toThrow('Only a Super Admin can manage platform accounts');
     await expect(service.resetManagedUserPassword(normalAdmin, 'vendor-user', 'ChangeMe@123')).rejects.toThrow('Only a Super Admin can manage platform accounts');
@@ -47,13 +51,70 @@ describe('AdminService governance', () => {
     };
     const prisma: any = {
       publicIdentifier: {},
-      vendorProfile: { findMany: jest.fn().mockResolvedValue([{ id: 'vendor-profile-uuid', tenantId: 'vendor-tenant', legalBusinessName: 'Demo Vendor', verificationStatus: 'PENDING', updatedAt: new Date('2026-10-30T12:00:00Z') }]) },
+      vendorProfile: { findMany: jest.fn().mockResolvedValue([{
+        id: 'vendor-profile-uuid', tenantId: 'vendor-tenant', legalBusinessName: 'Demo Vendor',
+        tenant: { vendorOnboarding: { status: 'SUBMITTED', submittedAt: new Date('2026-10-30T12:00:00Z'), submittedBy: { fullName: 'Vendor owner' } } },
+      }]) },
       $transaction: jest.fn((callback: any) => callback(tx)),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.approvals('VENDOR')).resolves.toMatchObject([{ id: 'vendor-profile-uuid', publicCode: 'APR-000001', type: 'VENDOR' }]);
+    await expect(service.approvals('VENDOR')).resolves.toMatchObject([{ id: 'vendor-profile-uuid', publicCode: 'APR-000001', type: 'VENDOR', status: 'SUBMITTED', requesterName: 'Vendor owner' }]);
+    expect(prisma.vendorProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { verificationStatus: 'PENDING', tenant: { vendorOnboarding: { is: { status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } } } },
+    }));
     expect(tx.publicIdentifier.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ entityType: 'APPROVAL', entityId: 'VENDOR:vendor-profile-uuid', publicCode: 'APR-000001' }) }));
+  });
+
+  it('queues a failed refund with its booking reference and failure time', async () => {
+    const requestedAt = new Date('2026-11-01T08:00:00Z');
+    const updatedAt = new Date('2026-11-02T10:00:00Z');
+    const prisma = {
+      refund: { findMany: jest.fn().mockResolvedValue([{
+        id: 'refund-1', bookingId: 'booking-1', booking: { bookingCode: 'VY-001' },
+        status: 'FAILED', requestedAt, updatedAt, amount: '4800.00', currency: 'INR',
+      }]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityId: 'booking-1', publicCode: 'VY-PUBLIC' }]) },
+    };
+    const service = new AdminService(prisma as any, {} as any, {} as any);
+
+    await expect(service.approvals('REFUND', 'reviewer', true)).resolves.toMatchObject([{
+      id: 'refund-1', ownerId: 'booking-1', title: 'Failed refund · VY-PUBLIC', status: 'FAILED', amount: 4800, updatedAt,
+    }]);
+    expect(prisma.refund.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: { in: ['PENDING', 'FAILED'] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
+    }));
+  });
+
+  it('routes canonical payout reviews and exceptions with their actual event times', async () => {
+    const createdAt = new Date('2026-10-30T12:00:00Z');
+    const attemptedAt = new Date('2026-11-01T12:00:00Z');
+    const approvalAt = new Date('2026-11-02T12:00:00Z');
+    const payout = { createdAt, tenantId: 'vendor-1', amount: '6300.00', currency: 'INR',
+      tenant: { name: 'Sample Vendor', vendorProfile: { legalBusinessName: 'Coastal Adventures' } },
+      attempts: [{ occurredAt: attemptedAt }], releaseApprovalRequests: [] };
+    const prisma = {
+      payout: { findMany: jest.fn().mockResolvedValue([
+        { ...payout, id: 'exception', status: 'RECONCILIATION_REQUIRED' },
+        { ...payout, id: 'failure', status: 'RELEASE_FAILED' },
+        { ...payout, id: 'ready', status: 'READY_TO_RELEASE', releaseApprovalRequests: [{
+          status: 'PENDING', createdAt: approvalAt, requestedBy: { fullName: 'Finance Maker' },
+        }] },
+      ]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([
+        { entityId: 'exception', publicCode: 'PO-001' }, { entityId: 'ready', publicCode: 'PO-003' },
+      ]) },
+    };
+    const service = new AdminService(prisma as any, {} as any, {} as any);
+
+    await expect(service.approvals('PAYOUT', 'reviewer', true)).resolves.toMatchObject([
+      { id: 'exception', title: 'Payout needs reconciliation · PO-001', updatedAt: attemptedAt },
+      { id: 'failure', ownerName: 'Coastal Adventures', title: 'Failed payout · Coastal Adventures', updatedAt: attemptedAt },
+      { id: 'ready', title: 'Payout release review · PO-003', requesterName: 'Finance Maker', updatedAt: approvalAt },
+    ]);
+    expect(prisma.payout.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { recordType: 'CANONICAL', status: { in: ['READY_TO_RELEASE', 'RELEASE_FAILED', 'RECONCILIATION_REQUIRED'] } },
+    }));
   });
 
   it('resolves public product IDs to navigable Admin records', async () => {
@@ -67,16 +128,52 @@ describe('AdminService governance', () => {
     expect(prisma.publicIdentifier.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { publicCode: { contains: 'TA-GA-0318', mode: 'insensitive' } }, take: 25 }));
   });
 
+  it('issues and renews a pending agency invitation without attaching it to an existing account', async () => {
+    const tx = { $executeRaw: jest.fn(), user: { findUnique: jest.fn() }, tenant: { create: jest.fn().mockResolvedValue({ id: 'agency' }) },
+      vendorTeamInvitation: { findFirst: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+    const audit = { write: jest.fn() };
+    const db = { $transaction: (run: (db: typeof tx) => unknown) => run(tx) };
+    const service = new AdminService(db as any, audit as any, {} as any);
+    const actor = { sub: 'admin', role: 'ADMIN' } as any;
+    const input = { agencyName: 'Coastal Travel', email: 'OWNER@example.test' };
+    const initial = await service.inviteAgency(actor, input);
+    const saved = tx.tenant.create.mock.calls[0][0].data;
+    expect(saved.kind).toBe('TRAVEL_AGENT');
+    expect(saved.vendorTeamInvitations.create).toMatchObject({ email: 'owner@example.test', role: 'OWNER', tokenHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(JSON.stringify(saved)).not.toContain(initial.inviteToken);
+    tx.vendorTeamInvitation.findFirst.mockResolvedValue({ id: 'i', tenantId: 'agency', tenant: { name: input.agencyName, _count: { users: 0 } } });
+    const renewed = await service.inviteAgency(actor, input);
+    expect(renewed.inviteToken).not.toBe(initial.inviteToken);
+    expect(tx.tenant.create).toHaveBeenCalledTimes(1);
+    expect(tx.vendorTeamInvitation.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'i', status: 'INVITED' } }));
+    tx.user.findUnique.mockResolvedValue({ id: 'registered' });
+    await expect(service.inviteAgency(actor, input)).rejects.toThrow('already uses this email');
+    expect(audit.write).toHaveBeenCalledTimes(2);
+  });
+
+  it('limits agency activity to one agency and omits booking details for finance', async () => {
+    const db = { tenant: { findFirst: jest.fn().mockResolvedValue({ id: 'agency' }) },
+      agentWalletLedger: { findMany: jest.fn().mockResolvedValue([]) }, booking: { findMany: jest.fn().mockResolvedValue([]) } };
+    const service = new AdminService(db as any, {} as any, {} as any);
+    await expect(service.agentActivity({ role: 'ADMIN', staffRole: 'FINANCE' } as any, 'agency')).resolves.toEqual({ ledger: [], bookings: null });
+    expect(db.booking.findMany).not.toHaveBeenCalled();
+    await service.agentActivity({ role: 'ADMIN' } as any, 'agency');
+    expect(db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ agentTenantId: 'agency', product: { isTestData: false } }), take: 5,
+    }));
+    expect(db.agentWalletLedger.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { agentTenantId: 'agency' }, take: 5 }));
+  });
+
   it('includes stable public agent IDs in the Admin agent list', async () => {
     const agent = { id: 'agent-tenant-uuid', kind: 'TRAVEL_AGENT', name: 'Coastal Travel', agentProfile: { legalBusinessName: 'Coastal Travel Pvt Ltd' }, agentCommercialProfile: null, users: [] };
     const prisma: any = {
       tenant: { findMany: jest.fn().mockResolvedValue([agent]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityId: agent.id, publicCode: 'AGT-000042' }]) },
-      booking: { aggregate: jest.fn().mockResolvedValue({ _count: { _all: 0 }, _sum: { amount: null } }) },
+      booking: { groupBy: jest.fn().mockResolvedValue([{ agentTenantId: agent.id, currency: 'USD', _count: { _all: 1 }, _sum: { amount: 40 } }, { agentTenantId: agent.id, currency: 'INR', _count: { _all: 2 }, _sum: { amount: 210 } }]) },
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.agents()).resolves.toMatchObject([{ id: agent.id, publicCode: 'AGT-000042', name: agent.name }]);
+    await expect(service.agents()).resolves.toMatchObject([{ id: agent.id, publicCode: 'AGT-000042', name: agent.name, bookings30d: 3, sales30d: [{ currency: 'USD', amount: '40' }, { currency: 'INR', amount: '210' }] }]);
     expect(prisma.publicIdentifier.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { entityType: 'AGENT', entityId: { in: [agent.id] } } }));
   });
 
@@ -153,19 +250,86 @@ describe('AdminService governance', () => {
     expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ afterState: expect.objectContaining({ publicCode: 'CPN-0001', code: 'GOAFEST' }) }));
   });
 
+  it('rejects invalid coupon amounts and incomplete dates before writing a proposal', async () => {
+    const transaction = jest.fn();
+    const service = new AdminService({ $transaction: transaction } as any, {} as any, {} as any);
+    const input = { code: 'FIRSTTRIP', name: 'First trip', discountType: 'PERCENT', discountValue: '10', budgetAmount: '50000' };
+
+    await expect(service.createPlatformCoupon(actor, { ...input, budgetAmount: '1e3' })).rejects.toThrow('Budget must be');
+    await expect(service.createPlatformCoupon(actor, { ...input, budgetAmount: '50000.001' })).rejects.toThrow('Budget must be');
+    await expect(service.createPlatformCoupon(actor, { ...input, discountType: 'FIXED', discountCap: '300' })).rejects.toThrow('Only a percentage discount');
+    await expect(service.createPlatformCoupon(actor, { ...input, startsAt: '2026-12-20' })).rejects.toThrow('valid coupon date window');
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('returns stored promotion and coupon public IDs on Admin list endpoints', async () => {
     const promotion = { id: 'promotion-uuid', productId: 'product-1', name: 'Early bird', promotionType: 'EARLY_BIRD', discountPercent: '10', discountAmount: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-15'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-GA-0001', currentRevision: { productName: 'Goa tour' }, tenant: { id: 'vendor-1', name: 'Vendor', vendorProfile: null } } };
     const coupon = { id: 'coupon-uuid', code: 'GOAFEST', redeemedCount: 3 };
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([promotion]) },
       platformCoupon: { findMany: jest.fn().mockResolvedValue([coupon]) },
+      platformCouponRedemption: { groupBy: jest.fn().mockResolvedValue([
+        { couponId: 'coupon-uuid', status: 'APPROVED', alreadyCounted: true, _count: { _all: 1 }, _sum: { amount: '200.50' } },
+        { couponId: 'coupon-uuid', status: 'APPROVED', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '100.20' } },
+      ]) },
       publicIdentifier: { findMany: jest.fn().mockImplementation(({ where }: any) => Promise.resolve([{ entityId: where.entityId.in[0], publicCode: where.entityType === 'PROMOTION' ? 'PRM-0002' : 'CPN-0001' }])) },
-      bookingEconomicsSnapshot: { count: jest.fn().mockResolvedValue(0) },
+      $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-uuid', bookings: 2n, sales: '1500' }]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002' }]);
-    await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST', bookings: 3 }]);
+    await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002', bookings: 2 }]);
+    await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST',
+      bookings: 4, budgetUsed: null, verifiedSpend: '300.70', verifiedCount: 2, redemptionsWithoutAmount: 2 }]);
+  });
+
+  it.each([
+    { limits: { budgetAmount: '300.70' }, message: 'reached its budget' },
+    { limits: { maxRedemptions: 1 }, message: 'reached its redemption limit' },
+    { limits: { budgetAmount: '500', redeemedCount: 1 }, message: 'Reconcile historical coupon spend' },
+    { limits: { endsAt: new Date('2020-01-01') }, message: 'validity period has ended' },
+  ])('rejects coupon resumption when $message', async ({ limits, message }) => {
+    const coupon = { id: 'coupon-1', status: 'PAUSED', redeemedCount: 0, ...limits };
+    const updateMany = jest.fn();
+    const tx = {
+      $queryRaw: jest.fn(),
+      platformCoupon: { findFirst: jest.fn().mockResolvedValue(coupon), updateMany },
+      platformCouponRedemption: { groupBy: jest.fn().mockResolvedValue([
+        { couponId: coupon.id, status: 'APPROVED', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '300.70' } },
+        { couponId: coupon.id, status: 'PENDING', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '100.00' } },
+      ]) },
+    };
+    const audit = { write: jest.fn() };
+    const service = new AdminService({ $transaction: (run: any) => run(tx) } as any, audit as any, {} as any);
+    await expect(service.setPlatformCouponStatus(actor, coupon.id, 'ACTIVE')).rejects.toThrow(message);
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+  });
+
+
+  it('atomically records a promotion pause and vendor notice, including retries', async () => {
+    const reason = 'Review rates for price parity.';
+    const product = { tenantId: 'vendor-1', deletedAt: null, isTestData: false };
+    let row = { id: 'promotion-1', active: true, adminPauseReason: null as string | null, product, updatedAt: new Date() };
+    const updateMany = jest.fn(({ data }) => {
+      row = { ...row, ...data };
+      return { count: 1 };
+    });
+    const tx = { promotion: { findUnique: jest.fn(() => row), updateMany } };
+    const audit = { write: jest.fn() };
+    const outbox = { enqueue: jest.fn() };
+    const service = new AdminService({ $transaction: (run: any) => run(tx) } as any, audit as any, outbox as any);
+    await expect(service.updatePromotion(actor, row.id, { active: false, reason: '   ' })).rejects.toThrow('Enter a reason');
+    await expect(service.updatePromotion(actor, row.id, { active: false, reason: ' ' + reason })).resolves.toMatchObject({ active: false });
+    await service.updatePromotion(actor, row.id, { active: false, reason });
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(outbox.enqueue).toHaveBeenCalledWith(tx, expect.objectContaining({
+      tenantId: 'vendor-1', eventType: 'VENDOR_PROMOTION_MODERATION_EMAIL_REQUESTED',
+      payload: expect.objectContaining({ active: false, reason }),
+    }));
+    expect(outbox.enqueue).toHaveBeenCalledTimes(1);
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'ADMIN_PROMOTION_PAUSED', reason }));
+    await expect(service.updatePromotion(actor, row.id, { active: true })).resolves.toMatchObject({ active: true });
+    expect(row.adminPauseReason).toBeNull();
   });
 
   it('includes pending agent wallet credits in the approvals queue with maker-checker context', async () => {
@@ -239,13 +403,16 @@ describe('AdminService governance', () => {
     const prisma: any = {
       tenant: { findMany: jest.fn().mockResolvedValue([{ id: 'tenant-1', name: 'Demo Vendor', vendorProfile: { defaultSupplierModel: 'NET_RATE', defaultSupplierCommissionPercent: 12.5 }, products: [], _count: { products: 0, vendorBookings: 0, payouts: 0 } }]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
+      booking: { groupBy: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
     const [vendor] = await service.vendors();
 
     expect(vendor).toMatchObject({ commercialModel: 'NET_RATE', commissionPercent: 12.5 });
-    expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ include: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
+    expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
   });
 
   it('does not average vendor commissions across different effective contracts', async () => {
@@ -260,13 +427,16 @@ describe('AdminService governance', () => {
         _count: { products: 1, vendorBookings: 0, payouts: 0 },
       }]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
+      booking: { groupBy: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
     const [vendor] = await service.vendors();
 
     expect(vendor).toMatchObject({ commercialModel: 'MIXED', commissionPercent: null, commissionVaries: true, commissionValues: [18] });
-    const versionsWhere = prisma.tenant.findMany.mock.calls[0][0].include.products.select.variants.select.ratePlans.select.commercialVersions.where;
+    const versionsWhere = prisma.tenant.findMany.mock.calls[0][0].select.products.select.variants.select.ratePlans.select.commercialVersions.where;
     expect(versionsWhere).toMatchObject({ status: 'ACTIVE', effectiveFrom: { lte: expect.any(Date) } });
     expect(versionsWhere.OR).toHaveLength(2);
   });
@@ -276,20 +446,23 @@ describe('AdminService governance', () => {
     const tx: any = {
       $queryRaw: jest.fn(),
       vendorCommercialChangeRequest: { findFirst: jest.fn().mockResolvedValue(request), update: jest.fn().mockResolvedValue({ ...request, status: 'APPROVED', reviewedById: 'admin-2' }) },
-      vendorProfile: { update: jest.fn().mockResolvedValue({ tenantId: 'tenant-1' }) },
+      vendorProfile: { findUniqueOrThrow: jest.fn().mockResolvedValue({ defaultSupplierCommissionPercent: 14 }), update: jest.fn().mockResolvedValue({ tenantId: 'tenant-1' }) },
     };
     const prisma: any = { $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new AdminService(prisma, { write: jest.fn() } as any, { enqueue: jest.fn() } as any);
 
-    await expect(service.reviewVendorCommercialChange(actor, 'tenant-1', 'change-1', 'APPROVED')).rejects.toThrow('A different Admin must review');
-    await expect(service.reviewVendorCommercialChange({ ...actor, sub: 'admin-2' }, 'tenant-1', 'change-1', 'APPROVED')).resolves.toMatchObject({ status: 'APPROVED' });
+    await expect(service.reviewVendorCommercialChange({ ...actor, role: UserRole.SUPER_ADMIN }, 'tenant-1', 'change-1', 'APPROVED')).rejects.toThrow('A different Admin must review');
+    await expect(service.reviewVendorCommercialChange({ ...actor, sub: 'admin-2', role: UserRole.ADMIN, staffRole: 'REVENUE' }, 'tenant-1', 'change-1', 'APPROVED')).resolves.toMatchObject({ status: 'APPROVED' });
     expect(tx.vendorProfile.update).toHaveBeenCalledWith({ where: { tenantId: 'tenant-1' }, data: { defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: 18 } });
   });
 
   it('rejects unsupported vendor verification transitions', async () => {
-    const prisma: any = { vendorProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'profile-1', verificationStatus: VendorVerificationStatus.PENDING }) } };
+    const tx = { $queryRaw: jest.fn(), vendorProfile: { findUnique: jest.fn().mockResolvedValue({ id: 'profile-1', verificationStatus: VendorVerificationStatus.PENDING }) } };
+    const prisma: any = { $transaction: (run: (client: typeof tx) => unknown) => run(tx) };
     const service = new AdminService(prisma, {} as any, {} as any);
     await expect(service.verification(actor, 't1', VendorVerificationStatus.PENDING)).rejects.toMatchObject({ status: 409 });
+    await expect(service.verification(actor, 't1', VendorVerificationStatus.VERIFIED, undefined, VendorVerificationStatus.SUSPENDED))
+      .rejects.toThrow('Vendor verification changed');
   });
 
   it('reviews only the latest document version', async () => {
@@ -317,5 +490,53 @@ describe('AdminService governance', () => {
     expect(tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { status: ProductStatus.ARCHIVED } });
     expect(audit.write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'PRODUCT_ARCHIVED' }));
     expect(outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_ARCHIVED' }));
+  });
+});
+
+describe('Admin catalogue usage', () => {
+  it('counts live catalogue usage and includes a verified vendor with no listings', async () => {
+    const revision = { countryName: 'IN', stateName: ' Kerala ', cityName: 'Cochin', category: 'Adventure',
+      subCategory: 'KAYAKING, River Kayaking', guideLanguages: ['English', ' ENGLISH '], sourcePayload: null };
+    const findMany = jest.fn().mockResolvedValue([
+      { tenantId: 'v1', currentRevision: revision },
+      { tenantId: 'v1', currentRevision: { ...revision, cityName: 'kochi', guideLanguages: [],
+        sourcePayload: { prototype: { subCategories: ['KAYAKING'], guideLanguages: 'Hindi, English' } } } },
+      { tenantId: 'v2', currentRevision: null },
+    ]);
+    const vendorFindMany = jest.fn().mockResolvedValue([
+      { tenantId: 'v1', operatingCity: 'Cochin', operatingRegion: 'Kerala' },
+      { tenantId: 'v2', operatingCity: 'Munnar', operatingRegion: 'Kerala' },
+      { tenantId: 'v3', operatingCity: 'Springfield', operatingRegion: 'Example Region' },
+    ]);
+    const tx = {
+      product: { findMany }, vendorProfile: { findMany: vendorFindMany },
+      activityCategory: { findMany: async () => [{ code: 'ADVENTURE', name: 'Adventure',
+        subcategories: [{ code: 'KAYAKING', name: 'River Kayaking', id: 'kayak' }] }] },
+    };
+    const destinations = { list: async () => [
+      { country: 'India', state: 'Kerala', city: 'Cochin' },
+      { country: 'India', state: 'Kerala', city: 'Kochi' },
+      { country: 'India', state: 'Kerala', city: 'Munnar' },
+      ...['Country 1', 'Country 2'].map(country => ({ country, state: 'Example Region', city: 'Springfield' })),
+    ] };
+    const service = new AdminService({ $transaction: (run: (db: typeof tx) => unknown) => run(tx) } as never,
+      {} as never, {} as never, undefined, undefined, undefined, destinations as never);
+    await expect(service.catalogueUsage()).resolves.toEqual({
+      categories: { ADVENTURE: 2 },
+      subcategories: { kayak: 2 },
+      languages: { english: 2, hindi: 1 },
+      destinations: [
+        { country: 'India', state: 'Kerala', city: 'Kochi', products: 2, vendors: 1 },
+        { country: 'India', state: 'Kerala', city: 'Munnar', products: 0, vendors: 1 },
+      ],
+    });
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      status: ProductStatus.LIVE, isTestData: false, deletedAt: null,
+      currentRevision: { status: 'PUBLISHED' }, outlet: { status: 'ACTIVE' },
+      tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: 'VERIFIED' } },
+    });
+    expect(vendorFindMany.mock.calls[0][0].where).toEqual({
+      verificationStatus: 'VERIFIED', tenant: { kind: 'VENDOR' },
+    });
   });
 });

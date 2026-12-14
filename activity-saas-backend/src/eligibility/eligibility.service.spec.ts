@@ -18,6 +18,15 @@ function fixture(overrides: any = {}, cutoffService: any = { evaluate: jest.fn()
 }
 
 describe('EligibilityService Phase 5.1 closure', () => {
+  it('returns the supplier payable only in the requested internal selection metrics', async () => {
+    const f = fixture({ commercial: { ...commercialResult, supplier: { vendorPayable: '73.42' } } });
+    f.commercial.projectForAgent.mockReturnValue({ finalAmount: '100.00', currency: 'INR' });
+    const ordinary = await f.service.evaluate(f.input as any, { client: f.tx });
+    const selection = await f.service.evaluate(f.input as any, { client: f.tx, includeSelectionVendorCost: true });
+    expect(ordinary.selectionMetrics).not.toHaveProperty('vendorPayable');
+    expect(selection.selectionMetrics?.vendorPayable).toBe('73.42');
+    expect(selection.commercial).not.toHaveProperty('supplier');
+  });
   it('uses the supplied transaction client for all authoritative reads and dependencies', async () => { const f = fixture(); const result = await f.service.evaluate(f.input as any, { client: f.tx }); expect(result.eligible).toBe(true); expect(f.tx.ratePlan.findUnique).toHaveBeenCalled(); expect(f.tx.serviceSession.findUnique).toHaveBeenCalled(); expect(f.tx.tenant.findUnique).toHaveBeenCalled(); expect(f.commercial.evaluateInternal).toHaveBeenCalledWith(expect.anything(), f.tx); expect(f.resources.resourceReadiness).toHaveBeenCalledWith('ss1', f.tx); });
   it.each([['PENDING', 'AGENT_NOT_APPROVED'], ['SUSPENDED', 'AGENT_SUSPENDED']])('rejects %s agents', async (status, code) => { const f = fixture({ agent: { agentProfile: { verificationStatus: status } } }); const result = await f.service.evaluate(f.input as any, { client: f.tx }); expect(result.gates.find((g) => g.gate === 'AGENT_GOVERNANCE')?.code).toBe(code); expect(result.eligible).toBe(false); });
   it('rejects a non-agent tenant', async () => { const f = fixture({ agent: { kind: 'VENDOR' } }); expect((await f.service.evaluate(f.input as any, { client: f.tx })).gates.find((g) => g.gate === 'AGENT_GOVERNANCE')?.code).toBe('AGENT_NOT_APPROVED'); });
@@ -26,6 +35,22 @@ describe('EligibilityService Phase 5.1 closure', () => {
   it('enforces every traveller rule, including omitted configured types, and combines duplicates', async () => { const f = fixture({ plan: { travellerRules: [{ type: 'ADULT', minCount: 1, maxCount: 10 }, { type: 'CHILD', minCount: 1, maxCount: 2 }] } }); const result = await f.service.evaluate({ ...f.input, travellers: [{ travellerType: 'ADULT', quantity: 1 }, { travellerType: 'ADULT', quantity: 1 }] } as any, { client: f.tx }); expect(result.gates.find((g) => g.gate === 'TRAVELLER')?.code).toBe('TRAVELLER_COUNT_INVALID'); expect(f.commercial.evaluateInternal).not.toHaveBeenCalled(); });
   it('separates UNIT capacity failure from inventory evaluation', async () => { const f = fixture({ plan: { travellerRules: [{ type: 'ADULT', minCount: 1, maxCount: 10 }] }, session: { scheduleTemplate: { capacityUnit: 'UNIT' } } }); const result = await f.service.evaluate(f.input as any, { client: f.tx }); expect(result.gates.find((g) => g.gate === 'CAPACITY')).toMatchObject({ status: 'FAIL', code: 'UNIT_QUANTITY_REQUIRED' }); expect(result.gates.find((g) => g.gate === 'INVENTORY')).toMatchObject({ status: 'NOT_EVALUATED' }); });
   it('requires units for UNIT capacity and preserves the requested quantity when supplied', async () => { const f = fixture({ session: { scheduleTemplate: { capacityUnit: 'UNIT' } } }); const result = await f.service.evaluate({ ...f.input, units: 2 } as any, { client: f.tx }); expect(result.eligible).toBe(true); expect(result.gates.find((g) => g.gate === 'CAPACITY')).toMatchObject({ status: 'PASS', details: { requiredCapacity: 2, capacityUnit: 'UNIT' } }); expect(result.gates.find((g) => g.gate === 'INVENTORY')).toMatchObject({ status: 'PASS', details: { requiredCapacity: 2 } }); });
+  it.each([
+    { unitType: 'per_booking', capacityUnit: 'BOOKING', units: 1 },
+    { unitType: 'per_unit', capacityUnit: 'UNIT', units: 2 },
+  ])('enforces the saved unit limits and reserves $capacityUnit inventory', async ({ unitType, capacityUnit, units }) => {
+    const f = fixture({
+      plan: { unitType, sourcePayload: { vendorEditorV2: true }, travellerRules: [],
+        variant: { unitRows: [{ minPax: 2, maxPax: 6 }] } },
+      session: { scheduleTemplate: { capacityUnit } },
+    });
+    const evaluate = (quantity: number) => f.service.evaluate({
+      ...f.input, units, travellers: [{ travellerType: 'ADULT', quantity }],
+    }, { client: f.tx });
+    expect(await evaluate(6 * units)).toMatchObject({ eligible: true, capacityConsumption: units });
+    expect((await evaluate(6 * units + 1)).gates).toContainEqual(expect.objectContaining({ code: 'PAX_ABOVE_MAXIMUM' }));
+    expect((await evaluate(2 * units - 1)).gates).toContainEqual(expect.objectContaining({ code: 'PAX_BELOW_MINIMUM' }));
+  });
   it('fails a missing cutoff reference and accepts the timezone-aware date-level fallback', async () => { const realCutoff = new CutoffService(); const missing = fixture({ session: { startsAt: null }, plan: { dateLevelCutoffTime: null } }, realCutoff); const missingResult = await missing.service.evaluate(missing.input as any, { client: missing.tx }); expect(missingResult.eligible).toBe(false); expect(missingResult.gates.find((g) => g.gate === 'CUTOFF')).toMatchObject({ status: 'FAIL', code: 'CUTOFF_REFERENCE_MISSING' }); const explicit = fixture({ session: { startsAt: null }, plan: { dateLevelCutoffTime: '10:00', cutOffMinutes: 60 } }, realCutoff); const before = await explicit.service.evaluate({ ...explicit.input, now: new Date('2026-10-09T04:29:00Z') } as any, { client: explicit.tx }); expect(before.gates.find((g) => g.gate === 'CUTOFF')).toMatchObject({ status: 'PASS', details: { cutoffAt: '2026-10-10T03:30:00.000Z' } }); const after = await explicit.service.evaluate({ ...explicit.input, now: new Date('2026-10-10T03:30:00Z') } as any, { client: explicit.tx }); expect(after.gates.find((g) => g.gate === 'CUTOFF')).toMatchObject({ status: 'FAIL', code: 'CUTOFF_PASSED' }); });
   it('returns PRICE_NOT_CALCULABLE while retaining commercial diagnostics', async () => { const f = fixture({ commercial: { ...commercialResult, finalAmount: 'NaN', reasonCodes: ['TAX_CONFIGURATION_MISSING'] } }); const result = await f.service.evaluate(f.input as any, { client: f.tx }); expect(result.gates.find((g) => g.gate === 'COMMERCIAL')).toMatchObject({ status: 'FAIL', code: 'PRICE_NOT_CALCULABLE' }); expect(result.gates.find((g) => g.gate === 'COMMERCIAL')?.details).toMatchObject({ reasonCodes: ['TAX_CONFIGURATION_MISSING'] }); });
   it('blocks quotes below 4% after agent commission and website gateway fees', async () => {

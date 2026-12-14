@@ -1,0 +1,193 @@
+import { AuditLog, Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+
+export type AuditFilters = {
+  action?: string;
+  category?: string;
+  entityType?: string;
+  limit?: string;
+  people?: string;
+  search?: string;
+  before?: string;
+};
+
+type AuditRow = Omit<AuditLog, 'payload'> & {
+  actorName: string | null;
+  actorStaffRole: string | null;
+  publicCode: string | null;
+  targetName: string | null;
+  targetCode: string | null;
+  targetContext: string | null;
+};
+
+const peopleFilters: Record<string, Prisma.Sql> = {
+  STAFF: Prisma.sql`a."actorRole" IN ('SUPER_ADMIN', 'ADMIN')`,
+  VENDORS: Prisma.sql`a."actorRole" = 'VENDOR'`,
+  AGENTS: Prisma.sql`a."actorRole" = 'TRAVEL_AGENT'`,
+  SYSTEM: Prisma.sql`a."actorId" IS NULL AND a."actorRole" IS NULL`,
+};
+
+const actionGroups: Record<string, string> = {
+  APPROVALS: '^(PRODUCT|VENDOR|AGENT|PLATFORM_COUPON|COMMERCIAL_RULE|EXPERIENCE|PAYOUT|PRICING)[_A-Z]*(APPROVED|REJECTED|VERIFIED|REVIEWED|SUBMITTED|CHANGES_REQUESTED)$',
+  MONEY: '(^|_)(MONEY|PAYOUT|SETTLEMENT|WALLET|CREDIT|REFUND|PAYMENT|FINANCE|COMMISSION|COMMERCIAL|PRICING|RATE_PLAN|RATEPLAN|COUPON|BANK|TAX|INVOICE)(_|$)',
+  LOG_IN_AS: '^IMPERSONATION_',
+};
+
+// Resolve each event against its entity type. Older events may point at a revision
+// or an account instead of the public-facing product or partner record.
+const auditTarget = Prisma.sql`
+  SELECT r."productName" AS name, p."productCode" AS code, 'PRODUCT' AS kind, p.id AS key, t.name AS context
+  FROM "Product" p LEFT JOIN "ProductRevision" r ON r.id = p."currentRevisionId"
+  JOIN "Tenant" t ON t.id = p."tenantId"
+  WHERE a."entityType" = 'Product' AND p.id = a."entityId"
+  UNION ALL
+  SELECT r."productName", p."productCode", 'PRODUCT', p.id, t.name
+  FROM "ProductRevision" r JOIN "Product" p ON p.id = r."productId" JOIN "Tenant" t ON t.id = p."tenantId"
+  WHERE a."entityType" = 'ProductRevision' AND r.id = a."entityId"
+  UNION ALL
+  SELECT r."productName", b."bookingCode", 'BOOKING', b.id, t.name
+  FROM "Booking" b JOIN "Product" p ON p.id = b."productId"
+  LEFT JOIN "ProductRevision" r ON r.id = COALESCE(b."productRevisionId", p."currentRevisionId")
+  JOIN "Tenant" t ON t.id = b."vendorTenantId"
+  WHERE a."entityType" = 'Booking' AND b.id = a."entityId"
+  UNION ALL
+  SELECT COALESCE(NULLIF(v."displayName", ''), v."legalBusinessName"), NULL, 'VENDOR', v."tenantId", v."legalBusinessName"
+  FROM "VendorProfile" v WHERE a."entityType" = 'VendorProfile' AND v.id = a."entityId"
+  UNION ALL
+  SELECT COALESCE(NULLIF(v."displayName", ''), v."legalBusinessName", t.name), NULL, 'VENDOR', t.id, t.name
+  FROM "Tenant" t LEFT JOIN "VendorProfile" v ON v."tenantId" = t.id
+  WHERE a."entityType" = 'Tenant' AND a.action = 'ADMIN_VENDOR_NOTE' AND t.id = a."entityId" AND t.kind = 'VENDOR'
+  UNION ALL
+  SELECT v."legalBusinessName", NULL, 'AGENT', v."tenantId", NULL
+  FROM "AgentProfile" v WHERE a."entityType" = 'AgentProfile' AND v.id = a."entityId"
+  UNION ALL
+  SELECT t.name, NULL, 'VENDOR', t.id, NULL
+  FROM "VendorCommercialChangeRequest" c JOIN "Tenant" t ON t.id = c."tenantId"
+  WHERE a."entityType" = 'VendorCommercialChangeRequest' AND c.id = a."entityId"
+  UNION ALL
+  SELECT COALESCE(CASE WHEN a.action ~ '^IMPERSONATION_' THEN t.name END, u."fullName"), NULL, 'USER', u.id, u."fullName"
+  FROM "User" u LEFT JOIN "Tenant" t ON t.id = u."tenantId"
+  WHERE a."entityType" = 'User' AND u.id = a."entityId"
+  UNION ALL
+  SELECT t.name, b."batchCode", 'SETTLEMENT_BATCH', b.id, NULL
+  FROM "SettlementBatch" b JOIN "Tenant" t ON t.id = b."vendorTenantId"
+  WHERE a."entityType" = 'SettlementBatch' AND b.id = a."entityId"
+  UNION ALL
+  SELECT t.name, b."batchCode", 'PAYOUT', p.id, NULL
+  FROM "Payout" p JOIN "Tenant" t ON t.id = p."tenantId" LEFT JOIN "SettlementBatch" b ON b.id = p."settlementBatchId"
+  WHERE a."entityType" = 'Payout' AND p.id = a."entityId"
+  UNION ALL
+  SELECT t.name, b."bookingCode", 'REFUND', r.id, NULL
+  FROM "Refund" r JOIN "Booking" b ON b.id = r."bookingId" JOIN "Tenant" t ON t.id = b."vendorTenantId"
+  WHERE a."entityType" = 'Refund' AND r.id = a."entityId"
+  UNION ALL
+  SELECT p.name, p."ratePlanCode", 'RATE_PLAN', p.id, r."productName"
+  FROM "RatePlan" p JOIN "ProductVariant" v ON v.id = p."variantId" JOIN "Product" product ON product.id = v."productId"
+  LEFT JOIN "ProductRevision" r ON r.id = product."currentRevisionId"
+  WHERE a."entityType" = 'RatePlan' AND p.id = a."entityId"
+  UNION ALL
+  SELECT p.name, p."ratePlanCode", 'RATE_PLAN', p.id, r."productName"
+  FROM "RatePlanCommercialVersion" c JOIN "RatePlan" p ON p.id = c."ratePlanId"
+  JOIN "ProductVariant" v ON v.id = p."variantId" JOIN "Product" product ON product.id = v."productId"
+  LEFT JOIN "ProductRevision" r ON r.id = product."currentRevisionId"
+  WHERE a."entityType" = 'RatePlanCommercialVersion' AND c.id = a."entityId"
+  UNION ALL
+  SELECT c.name, c.code, 'PLATFORM_COUPON', c.id, NULL
+  FROM "PlatformCoupon" c WHERE a."entityType" = 'PlatformCoupon' AND c.id = a."entityId"
+  UNION ALL
+  SELECT c.name, NULL, 'PROMOTION', c.id, NULL
+  FROM "Promotion" c WHERE a."entityType" = 'Promotion' AND c.id = a."entityId"
+  UNION ALL
+  SELECT t.name || ' · ' || s.reference, NULL, 'AGENT', t.id, NULL
+  FROM "AgentCreditStatement" s JOIN "Tenant" t ON t.id = s."tenantId"
+  WHERE a."entityType" = 'AgentCreditStatement' AND s.id = a."entityId"
+  UNION ALL
+  SELECT c.name, c.code, 'COMMERCIAL_RULE', c.id, NULL
+  FROM "CommercialRule" c WHERE a."entityType" = 'CommercialRule' AND c.id = a."entityId"
+  UNION ALL
+  SELECT c.name, c.code, 'COMMERCIAL_RULE', c.id, NULL
+  FROM "CommercialRuleVersion" v JOIN "CommercialRule" c ON c.id = v."ruleId"
+  WHERE a."entityType" = 'CommercialRuleVersion' AND v.id = a."entityId"
+  UNION ALL
+  SELECT s.subject, s.code, NULL, NULL, NULL
+  FROM "VendorSupportTicket" s WHERE a."entityType" = 'VendorSupportTicket' AND s.id = a."entityId"
+  UNION ALL
+  SELECT a."afterState" ->> 'name', NULL, NULL, NULL, a."afterState" ->> 'category'
+  WHERE a."entityType" IN ('ActivityCategory', 'ActivitySubcategory', 'GlobalSetting')
+    AND a.action IN ('CATALOGUE_ENTRY_RETIRED', 'CATALOGUE_ENTRY_RESTORED')
+  UNION ALL
+  SELECT a.metadata ->> 'workTitle', a.metadata ->> 'workPublicCode', NULL, NULL, a."afterState" ->> 'assigneeName'
+  WHERE a."entityType" = 'AdminWorkItem' AND a.action IN (
+    'ADMIN_WORK_CLAIMED', 'ADMIN_WORK_ASSIGNED', 'COMMISSION_BOOST_FLAGGED', 'COMMISSION_BOOST_ACKNOWLEDGED')
+`;
+
+const sensitiveValue = /^(?:authorization|cookie|setcookie|credentials?|secrets?|privatekey|apikey|webhooksecret|signingsecret|clientsecret|password(?:hash|proof)?|(?:temporary|new|current)password|(?:access|refresh|session|enrollment|device|verification|api|auth|reset|bearer)?token(?:hash)?|sessionid|setupcode|setupkey|otp(?:hash|code)?|pincode|(?:bank)?accountnumber(?:encrypted|ciphertext)?|iban|cardnumber|cvv)$/;
+
+function redactState(value: Prisma.JsonValue): Prisma.JsonValue {
+  if (Array.isArray(value)) return value.map(redactState);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
+    key,
+    sensitiveValue.test(key.replace(/[^a-z]/gi, '').toLowerCase()) ? '[Redacted]' : redactState(entry ?? null),
+  ]));
+}
+
+const pattern = (value: string) => '%' + value.replace(/[\\%_]/g, '\\$&') + '%';
+
+export async function listAdminAudit(db: PrismaService, input: AuditFilters) {
+  const filters: Prisma.Sql[] = [];
+  const parsedLimit = Number(input.limit);
+  const take = Number.isInteger(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 100;
+  const people = input.people && Object.hasOwn(peopleFilters, input.people) ? peopleFilters[input.people] : null;
+  const category = input.category && Object.hasOwn(actionGroups, input.category) ? actionGroups[input.category] : null;
+  if (people) filters.push(people);
+  if (category) filters.push(Prisma.sql`a.action ~* ${category}`);
+  if (input.action?.trim()) filters.push(Prisma.sql`a.action ILIKE ${pattern(input.action.trim())}`);
+  if (input.entityType?.trim()) filters.push(Prisma.sql`a."entityType" ILIKE ${pattern(input.entityType.trim())}`);
+  if (input.before) filters.push(Prisma.sql`(a."createdAt", a.id) < (
+    SELECT "createdAt", id FROM "AuditLog" WHERE id = ${input.before}
+  )`);
+  const search = input.search?.trim().slice(0, 160);
+  if (search) {
+    const query = pattern(search);
+    filters.push(Prisma.sql`(
+      a.id = ${search} OR a."entityId" = ${search} OR a."actorId" = ${search} OR a."correlationId" = ${search}
+      OR a.action ILIKE ${query} OR replace(a.action, '_', ' ') ILIKE ${query} OR a.reason ILIKE ${query}
+      OR actor."fullName" ILIKE ${query} OR actor_ref."publicCode" ILIKE ${query} OR tenant.name ILIKE ${query}
+      OR target.name ILIKE ${query} OR target.code ILIKE ${query} OR target.context ILIKE ${query}
+      OR evt."publicCode" ILIKE ${query} OR target_ref."publicCode" ILIKE ${query}
+      OR a."afterState"->>'productName' ILIKE ${query} OR a."beforeState"->>'productName' ILIKE ${query}
+      OR EXISTS (SELECT 1 FROM "PublicIdentifier" p WHERE p."publicCode" ILIKE ${query} AND p."entityId" = a."entityId")
+    )`);
+  }
+
+  const where = filters.length ? Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}` : Prisma.empty;
+  const order = Prisma.sql`ORDER BY a."createdAt" DESC, a.id DESC`;
+  const limit = Prisma.sql`LIMIT ${take}`;
+  // Apply the page limit before resolving names when names are not used to filter.
+  const source = search ? Prisma.sql`"AuditLog" a` : Prisma.sql`(SELECT * FROM "AuditLog" a ${where} ${order} ${limit}) a`;
+
+  const rows = await db.$queryRaw<AuditRow[]>`
+    SELECT a.id, a."tenantId", a."actorId", a."actorRole", a.action, a."entityType", a."entityId", a.reason,
+      a."beforeState", a."afterState", a.metadata, a."correlationId", a."createdAt",
+      actor."fullName" AS "actorName", a.metadata->>'actorStaffRole' AS "actorStaffRole",
+      evt."publicCode" AS "publicCode",
+      COALESCE(target.name, a."afterState"->>'productName', a."beforeState"->>'productName') AS "targetName",
+      COALESCE(target_ref."publicCode", target.code) AS "targetCode",
+      COALESCE(target.context, tenant.name) AS "targetContext"
+    FROM ${source}
+      LEFT JOIN "User" actor ON actor.id = a."actorId"
+      LEFT JOIN "Tenant" tenant ON tenant.id = a."tenantId"
+      LEFT JOIN "PublicIdentifier" evt ON evt."entityType" = 'AUDIT_EVENT' AND evt."entityId" = a.id
+      LEFT JOIN "PublicIdentifier" actor_ref ON actor_ref."entityType" = 'USER' AND actor_ref."entityId" = actor.id
+      LEFT JOIN LATERAL (${auditTarget}) target ON true
+      LEFT JOIN "PublicIdentifier" target_ref ON target_ref."entityType" = target.kind AND target_ref."entityId" = target.key
+    ${search ? where : Prisma.empty} ${order} ${search ? limit : Prisma.empty}
+  `;
+  return rows.map(row => ({
+    ...row,
+    beforeState: redactState(row.beforeState),
+    afterState: redactState(row.afterState),
+    metadata: redactState(row.metadata),
+  }));
+}

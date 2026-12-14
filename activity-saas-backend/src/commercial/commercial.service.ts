@@ -1,4 +1,13 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { agentPromotion } from './agent-promotion';
+import { pickupOffer, type PickupOption } from '../common/pickup-options';
+import { vendorConfirmationMinutes } from '../common/vendor-editor-rules';
+import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
+import { availableProductAddOns, resolveProductAddOns } from '../common/product-add-ons';
+import type { BookingAddOn } from '../common/add-on-selections.dto';
+import { applyDateRateTerms } from './rate-plan-calendar-pricing';
+import { commissionBoostVersionWhere, currentCommissionBoost } from './current-commission-boost';
+import { openDatedValidity } from "../bookings/open-dated";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, Prisma, TenantKind } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
@@ -7,17 +16,52 @@ import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AgentGroupMemberDto, CreateAgentGroupDto, CreateCommercialRuleDto, CreateCommercialRuleVersionDto, CreateCommercialRuleWithVersionDto, CreateCommercialVersionDto, QuoteDto, UpdateCommercialVersionDto } from './commercial.dto';
+import { AgentGroupMemberDto, CreateAgentGroupDto, CreateCommercialRuleDto, CreateCommercialRuleVersionDto, CreateCommercialRuleWithVersionDto, CreateCommercialVersionDto, QuoteDto, UpdateCommercialVersionDto, VendorPromotionPreviewDto } from './commercial.dto';
 import { getQaOnlyEligibilityOverride } from '../qa/qa-only-eligibility';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 import { validateRuleConfig } from './commercial-validation';
 import { selectEffectiveVersion } from './commercial-resolution';
 import { fingerprint } from '../bookings/booking-fingerprint';
+import { OptionSpecialTermsService } from './option-special-terms.service';
 
 // `include` automatically returns scalar columns such as sourcePayload. Only
 // relation fields belong in the include object; listing sourcePayload there
 // makes Prisma reject every readiness/listing query at runtime.
 const versionSelect = { travellerPrices: true } as const;
+export type QuoteRead = <T>(key: string, lookup: () => Promise<T>) => Promise<T>;
+export function cacheQuoteReads(): QuoteRead {
+  const reads = new Map<string, Promise<unknown>>();
+  return <T>(key: string, lookup: () => Promise<T>) => {
+    const prior = reads.get(key);
+    if (prior) return prior as Promise<T>;
+    const result = lookup();
+    reads.set(key, result);
+    return result;
+  };
+}
+const loadQuoteData: QuoteRead = (_key, lookup) => lookup();
+type CommissionBoostPreview = { versionId: string; expectedBookings?: number };
+type CommercialPreview = { vendorPromotion?: VendorPromotionPreviewDto | null; commissionBoost?: CommissionBoostPreview };
+type CalculatedQuote = ReturnType<CommercialCalculatorService['calculate']>;
+type CommissionBoostEstimate =
+  | { status: 'OUTSIDE_BOOST' | 'QUOTE_UNAVAILABLE' }
+  | { status: 'READY'; currency: string; perBooking: string; expectedBookings?: number; total?: string };
+
+function estimateCommissionBoost(boost: CommissionBoostPreview, result: CalculatedQuote, qaOnly: boolean, calculateAgreement: () => CalculatedQuote): CommissionBoostEstimate {
+  if (result.ratePlanCommercialVersionId !== boost.versionId || (result.commissionBoostPoints ?? 0) <= 0) return { status: 'OUTSIDE_BOOST' };
+  if (!result.ready || qaOnly) return { status: 'QUOTE_UNAVAILABLE' };
+  const agreement = calculateAgreement();
+  if (!agreement.ready || !result.voya || !result.agent || !agreement.voya || !agreement.agent) return { status: 'QUOTE_UNAVAILABLE' };
+  const increase = new Prisma.Decimal(result.voya.revenue).minus(agreement.voya.revenue)
+    .minus(result.agent.commission).plus(agreement.agent.commission)
+    .minus(result.promotionFundingBreakdown.VOYA ?? 0).plus(agreement.promotionFundingBreakdown.VOYA ?? 0);
+  return {
+    status: 'READY', currency: result.currency, perBooking: increase.toFixed(2),
+    ...(boost.expectedBookings && {
+      expectedBookings: boost.expectedBookings, total: increase.times(boost.expectedBookings).toFixed(2),
+    }),
+  };
+}
 const dateWindow = (date: Date) => ({ effectiveFrom: { lte: date }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: date } }] });
 const localDayCode = (date: Date, timezone?: string) => {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: timezone || 'UTC', weekday: 'short' }).format(date).toUpperCase().slice(0, 3); }
@@ -26,7 +70,7 @@ const localDayCode = (date: Date, timezone?: string) => {
 
 @Injectable()
 export class CommercialService {
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly calculator: CommercialCalculatorService, private readonly outletAccess?: VendorOutletAccessService) {}
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly calculator: CommercialCalculatorService, private readonly outletAccess?: VendorOutletAccessService, private readonly specialTerms?: OptionSpecialTermsService) {}
 
   private tenantId(user: AuthUser) { return requireTenant(user); }
   private async ownedRatePlan(user: AuthUser, id: string, client: any = this.prisma) {
@@ -165,11 +209,19 @@ export class CommercialService {
     });
   }
 
-  private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma) {
+  private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma,
+    read: QuoteRead = loadQuoteData) {
     const date = new Date(input.serviceDate);
-    const channelId = input.channel ? (await client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true } }))?.id : undefined;
-    const candidates: any[] = await client.commercialRule.findMany({ where: { archivedAt: null, versions: { some: { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) } } }, include: { versions: { where: { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) }, orderBy: { versionNumber: 'desc' } }, agentGroup: { include: { members: true } } } });
-    const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
+    const channelId = input.channel ? (await read('channel:' + input.channel, () =>
+      client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true } })))?.id : undefined;
+    const active = { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) };
+    const candidates: any[] = await read('rules:' + date.toISOString(), () => client.commercialRule.findMany({
+      where: { archivedAt: null, versions: { some: active } },
+      include: { versions: { where: active, orderBy: { versionNumber: 'desc' } }, agentGroup: { include: { members: true } } },
+    }));
+    const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
+      where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
+    }));
     if (!plan) throw new NotFoundException('Rate plan not found');
     const groupIds = input.agentTenantId ? (await client.agentGroupMember.findMany({ where: { agentTenantId: input.agentTenantId, agentGroup: { active: true } }, select: { agentGroupId: true } })).map((g) => g.agentGroupId) : [];
     const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId, VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: input.agentTenantId };
@@ -192,23 +244,80 @@ export class CommercialService {
     return selected;
   }
 
+  async listingPrices(variants: Array<{ id: string; ratePlans?: any[] }>, minimumAge = 0) {
+    const candidates = variants.flatMap(variant => (variant.ratePlans ?? []).flatMap(plan =>
+      (plan.commercialVersions ?? []).map((version: any) => ({ plan, version }))));
+    const now = new Date();
+    const prices = await Promise.all(candidates.map(async ({ plan, version }) => {
+      const currency = String(version.currency || plan.currency || 'INR').toUpperCase();
+      const people = (version.travellerPrices ?? []).filter((price: any) => price.amount != null &&
+        (minimumAge < 3 || price.travellerType !== 'INFANT'));
+      const raw = version.pricingUnit === 'PER_PERSON' || version.pricingUnit == null
+        ? people.map((price: any) => Number(price.amount))
+        : version.supplierBaseAmount != null ? [Number(version.supplierBaseAmount)] : [];
+      if (!raw.length) return null;
+      if (version.supplierModel !== 'NET_RATE') return { currency, amount: Math.min(...raw) };
+      const serviceDate = new Date(Math.max(now.getTime(), new Date(version.effectiveFrom).getTime()));
+      if (!Number.isFinite(serviceDate.getTime())) return null;
+      let rules;
+      try {
+        rules = (await this.resolveRules({ ratePlanId: plan.id, serviceDate: serviceDate.toISOString(), channel: 'VOYA_AGENT' } as QuoteDto))
+          .filter(item => item.rule.kind === 'VOYA_REVENUE');
+      } catch (error) {
+        if (error instanceof ConflictException) return null;
+        throw error;
+      }
+      if (!rules.length) return null;
+      const isEditorV2 = version.sourcePayload?.editorV2 === true;
+      const listingVersion = { ...version, sourcePayload: isEditorV2 ? { editorV2: true, ticketMrp: version.sourcePayload.ticketMrp } : {}, ratePeriods: [] };
+      const selections = version.pricingUnit === 'PER_PERSON'
+        ? people.map((price: any) => [{ travellerType: price.travellerType, quantity: 1 }]) : [[]];
+      const amounts = selections.map((travellers: any) => this.calculator.calculate({
+        ratePlanId: plan.id, serviceDate, units: 1, travellers, agentFacingRequired: false,
+      }, listingVersion, rules).agentFacingAmount);
+      return { currency, amount: Math.min(...amounts.map(Number)) };
+    }));
+    const minima = new Map<string, number>();
+    for (const price of prices) if (price && Number.isFinite(price.amount))
+      minima.set(price.currency, Math.min(minima.get(price.currency) ?? Infinity, price.amount));
+    return Array.from(minima, ([currency, amount]) => ({ currency, amount }))
+      .sort((left, right) => left.currency.localeCompare(right.currency));
+  }
+
   /** Trusted server-side calculation seam for marketplace and Phase 6.
    * The caller has already established the agent context; this method never
    * uses vendor-user ownership checks and returns the full internal result
    * only to other backend services.
    */
-  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; visitorCategory?: 'INDIAN' | 'FOREIGN'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma) {
-    const plan = await client.ratePlan.findUnique({ where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } } });
+  async evaluateInternal(input: { ratePlanId: string; serviceDate: Date; activityStartsAt?: Date | null; openDated?: boolean; units: number; travellers: Array<{ travellerType: string; quantity: number }>; agentTenantId?: string; channel?: string; agentFacingRequired?: boolean; slotCode?: string; scheduleTemplateId?: string; pickupOption?: PickupOption; addOns?: BookingAddOn[]; includeProductAddOns?: boolean; visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; visitorEligibilityVerified?: boolean }, client: PrismaService | Prisma.TransactionClient = this.prisma, read: QuoteRead = loadQuoteData, preview?: CommercialPreview) {
+    const plan = await read('plan:' + input.ratePlanId, () => client.ratePlan.findUnique({
+      where: { id: input.ratePlanId }, include: { variant: { include: { product: true } } },
+    }));
     if (!plan) throw new NotFoundException('Rate plan not found');
-    const versions = await client.ratePlanCommercialVersion.findMany({ where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect });
-    const applicableVersions = versions.filter((version: any) => { const payload = version.sourcePayload as any; const dayCode = localDayCode(input.serviceDate, payload?.pricingTimezone); const pricingDays: string[] = Array.isArray(payload?.pricingDays) ? payload.pricingDays : []; const pricingSlots: string[] = Array.isArray(payload?.pricingSlotCodes) ? payload.pricingSlotCodes : []; return (!pricingDays.length || pricingDays.includes(dayCode)) && (!pricingSlots.length || (input.slotCode && pricingSlots.includes(input.slotCode))); });
+    const day = input.serviceDate.toISOString();
+    const versions = await read('versions:' + plan.id + ':' + day, () => client.ratePlanCommercialVersion.findMany({
+      where: { ratePlanId: plan.id, status: CommercialVersionStatus.ACTIVE, ...dateWindow(input.serviceDate) }, include: versionSelect,
+    }));
+    const applicableVersions = versions.filter((version: any) => { const payload = version.sourcePayload as any; if (input.openDated ? openDatedValidity(payload) == null : input.openDated === false && payload?.availabilityBookingType === "OPEN") return false; if (input.openDated) return true; const dayCode = localDayCode(input.serviceDate, payload?.pricingTimezone); const pricingDays: string[] = Array.isArray(payload?.pricingDays) ? payload.pricingDays : []; const pricingSlots: string[] = Array.isArray(payload?.pricingSlotCodes) ? payload.pricingSlotCodes : []; return (!pricingDays.length || pricingDays.includes(dayCode)) && (!pricingSlots.length || (input.slotCode && pricingSlots.includes(input.slotCode))); });
     const specificity = (version: any) => { const payload = version.sourcePayload as any; return (Array.isArray(payload?.pricingSlotCodes) && payload.pricingSlotCodes.length ? 2 : 0) + (Array.isArray(payload?.pricingDays) && payload.pricingDays.length && payload.pricingDays.length < 7 ? 1 : 0); };
     const maxSpecificity = applicableVersions.length ? Math.max(...applicableVersions.map(specificity)) : 0;
     const selectedVersions = applicableVersions.filter((version: any) => specificity(version) === maxSpecificity);
     let version: any = null;
     let ambiguousVersion = false;
     try { version = selectEffectiveVersion(selectedVersions as any, input.serviceDate); } catch { ambiguousVersion = true; }
-    let rules = await this.resolveRules({ ...input, serviceDate: input.serviceDate.toISOString() } as QuoteDto, client);
+    const specialTerms = this.specialTerms;
+    if (!input.openDated && specialTerms && version) {
+      version = await read('terms:' + version.id + ':' + day, () => specialTerms.versionForDate(client, plan, version, input.serviceDate));
+    }
+    const dated = version && !input.openDated ? await read(
+      'calendar:' + version.id + ':' + day + ':' + input.scheduleTemplateId + ':' + input.slotCode,
+      () => applyDateRateTerms(client, plan.id, version, input),
+    ) : null;
+    if (dated) version = dated.version;
+    if (version?.bookingMode === 'VENDOR_CONFIRMATION' && (plan.sourcePayload as { vendorEditorV2?: boolean })?.vendorEditorV2) {
+      version = { ...version, confirmationSlaMinutes: vendorConfirmationMinutes };
+    }
+    let rules = await this.resolveRules({ ...input, serviceDate: day } as QuoteDto, client, read);
     const qaOverride = await getQaOnlyEligibilityOverride(client, plan.variant.productId, input.agentTenantId, new Date(), plan.id);
     if (qaOverride && input.channel === 'VOYA_AGENT') {
       rules = rules.filter((item) => item.rule.kind !== CommercialRuleKind.VOYA_REVENUE && item.rule.kind !== CommercialRuleKind.AGENT_COMMERCIAL);
@@ -216,8 +325,27 @@ export class CommercialService {
       rules.push({ rule: { id: `qa-only-voya-revenue:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.VOYA_REVENUE, scopeType: CommercialScopeType.RATE_PLAN, versions: [qaVersion] }, config: { model: 'MARKUP_PERCENT', percent: String(qaOverride.voyaRevenuePercent) } });
       rules.push({ rule: { id: `qa-only-agent-commercial:${plan.id}:${input.agentTenantId}`, kind: CommercialRuleKind.AGENT_COMMERCIAL, scopeType: CommercialScopeType.AGENT, versions: [qaVersion] }, config: { model: 'NET_PLUS_MARKUP', markupAmount: String(qaOverride.agentMarkupAmount) } });
     }
-    await this.appendVendorPromotion(rules, plan.variant.productId, input, client);
-    const result = this.calculator.calculate(input, version, rules);
+    const promotionPreview = preview?.vendorPromotion;
+    if (promotionPreview === undefined) {
+      await this.appendVendorPromotion(rules, plan.variant.productId, input, client, read);
+    } else if (promotionPreview && (promotionPreview.stackWithPlatform || !rules.some(item => item.rule.kind === 'PROMOTION'))) {
+      this.addVendorPromotionRule(rules, { id: 'preview', startsAt: input.serviceDate, endsAt: input.serviceDate },
+        promotionPreview.discountType, promotionPreview.value);
+    }
+    const revision = (input.includeProductAddOns || input.addOns?.length) && plan.variant.product.currentRevisionId
+      ? await client.productRevision.findUnique({ where: { id: plan.variant.product.currentRevisionId }, select: { sourcePayload: true } }) : null;
+    const availableAddOns = availableProductAddOns(revision?.sourcePayload);
+    const pricedAddOns = resolveProductAddOns(availableAddOns, input.addOns);
+    const pickupFee = input.pickupOption === 'DISTANT' ? pickupOffer(plan.variant)?.distantFee : undefined;
+    if (pricedAddOns && pickupFee) pricedAddOns.push({ id: 'distant-pickup', name: 'Distant pickup fee', price: pickupFee, quantity: 1 });
+    const pricingInput = { ...input, ...(pricedAddOns?.length ? { pricedAddOns } : {}) };
+    const result = this.calculator.calculate(pricingInput, version, rules);
+    if (!pricedAddOns) { result.ready = false; result.reasonCodes.push('ADD_ON_NO_LONGER_AVAILABLE'); }
+    Object.assign(result, { availableAddOns });
+    Object.assign(result, { visitorPricingAvailable: Array.isArray(version?.sourcePayload?.visitorPrices) && version.sourcePayload.visitorPrices.length > 0, saarcPricingAvailable: Boolean(version?.sourcePayload?.visitorPrices?.some((row: any) => row.saarc != null)) });
+    this.attachSpecialTerms(result, version);
+    if (dated?.trace) result.calculationInputs = { ...result.calculationInputs as object, ...dated.trace };
+    if (input.openDated) Object.assign(result, { openDatedValidityDays: openDatedValidity(version?.sourcePayload) });
     if (qaOverride && input.channel === 'VOYA_AGENT') (result as any).qaOnlyTestFixture = true;
     if (ambiguousVersion && !result.reasonCodes.includes('AMBIGUOUS_RULE')) { result.reasonCodes.push('AMBIGUOUS_RULE'); result.ready = false; }
     const availabilityPayload = version?.sourcePayload as any;
@@ -231,16 +359,50 @@ export class CommercialService {
       }
     }
     if (version?.bookingMode !== 'INSTANT' && (!Number.isInteger(version?.confirmationSlaMinutes) || version.confirmationSlaMinutes <= 0)) { if (!result.reasonCodes.includes('CONFIRMATION_SLA_MISSING')) result.reasonCodes.push('CONFIRMATION_SLA_MISSING'); result.ready = false; }
-    result.confirmationSlaMinutes = version?.confirmationSlaMinutes ?? null;
+    result.confirmationSlaMinutes = version?.bookingMode === 'INSTANT' ? null : version?.confirmationSlaMinutes ?? null;
     result.quoteFingerprint = this.quoteFingerprint(result);
+    if (preview?.commissionBoost) {
+      const commissionBoostEstimate = estimateCommissionBoost(preview.commissionBoost, result, Boolean(qaOverride && input.channel === 'VOYA_AGENT'), () =>
+        this.calculator.calculate(pricingInput, {
+          ...version,
+          supplierCommissionPercent: version.agreementCommissionBeforeBoost,
+          agreementCommissionBeforeBoost: undefined,
+        }, rules));
+      return { ...result, commissionBoostEstimate };
+    }
     return result;
   }
 
-  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient) {
+  async websiteBenchmarkChannels(client: Prisma.TransactionClient, productId: string, variantId: string, ratePlanId: string) {
+    const mappings = await client.ratePlanChannelMapping.findMany({
+      where: { ratePlanId, status: 'ACTIVE', channel: { active: true,
+        productMappings: { some: { productId, status: 'ACTIVE' } },
+        variantMappings: { some: { variantId, status: 'ACTIVE' } } } },
+      select: { channel: { select: { code: true, name: true, type: true } } },
+    });
+    return mappings.map(row => row.channel).filter(channel => channel.code === 'VOYA_AGENT' ||
+      channel.type === 'OTA' || /mmt|makemytrip/i.test((channel.code + channel.name).replace(/[^a-z]/gi, '')));
+  }
+
+  async websiteBenchmarkRates(client: Prisma.TransactionClient,
+    input: Parameters<CommercialService['evaluateInternal']>[0], currency: string, channels: { code: string; name: string }[], read?: QuoteRead) {
+    const comparisons = await Promise.all(channels.map(async channel => ({
+      channel: channel.code, name: channel.name,
+      quote: await this.evaluateInternal({ ...input, channel: channel.code, addOns: undefined, pickupOption: undefined }, client, read),
+    })));
+    return comparisons.filter(row => row.quote.ready && row.quote.currency === currency)
+      .map(row => ({ channel: row.channel, name: row.name, price: row.quote.finalAmount }))
+      .sort((a, b) => a.channel.localeCompare(b.channel));
+  }
+
+  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient, read: QuoteRead = loadQuoteData) {
     const db = client as any;
     if (typeof db.promotion?.findFirst !== 'function') return;
     const now = new Date();
-    const promotion = await db.promotion.findFirst({ where: { productId, active: true, startsAt: { lte: input.serviceDate }, endsAt: { gte: input.serviceDate }, OR: [{ bookingStartsAt: null }, { bookingStartsAt: { lte: now } }], AND: [{ OR: [{ bookingEndsAt: null }, { bookingEndsAt: { gte: now } }] }] }, orderBy: { createdAt: 'asc' } });
+    const promotion: any = await read('promotion:' + productId + ':' + input.serviceDate.toISOString(), () =>
+      db.promotion.findFirst({ where: { productId, active: true, startsAt: { lte: input.serviceDate }, endsAt: { gte: input.serviceDate },
+        OR: [{ bookingStartsAt: null }, { bookingStartsAt: { lte: now } }], AND: [{ OR: [{ bookingEndsAt: null }, { bookingEndsAt: { gte: now } }] }] },
+      orderBy: { createdAt: 'asc' } }));
     if (!promotion) return;
     if (promotion.validWeekdays?.length) {
       const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(input.serviceDate).toUpperCase();
@@ -267,19 +429,59 @@ export class CommercialService {
     }
     const value = promotion.promotionType === 'FLAT_OFF' ? Number(promotion.discountAmount || 0) : Number(promotion.discountPercent || 0);
     if (!(value > 0)) return;
-    const config = { discountType: promotion.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT', value: String(value), funder: 'SUPPLIER', applicationStage: 'POST_TAX', vendorPromotionId: promotion.id, vendorPromotionName: promotion.name };
-    rules.push({ rule: { id: `vendor-promotion:${promotion.id}`, kind: 'PROMOTION', scopeType: 'PRODUCT', versions: [{ id: `vendor-promotion:${promotion.id}`, priority: 0, stackingMode: 'STACK', effectiveFrom: promotion.startsAt, effectiveTo: promotion.endsAt }] }, config });
+    this.addVendorPromotionRule(rules, promotion, promotion.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT', value);
+  }
+
+  private addVendorPromotionRule(rules: Array<{ rule: any; config: any }>, promotion: { id: string; name?: string; startsAt: Date; endsAt: Date }, discountType: 'FIXED' | 'PERCENT', value: number) {
+    const id = 'vendor-promotion:' + promotion.id;
+    rules.push({
+      rule: { id, kind: 'PROMOTION', scopeType: 'PRODUCT', versions: [{ id, priority: 0, stackingMode: 'STACK', effectiveFrom: promotion.startsAt, effectiveTo: promotion.endsAt }] },
+      config: { discountType, value: String(value), funder: 'SUPPLIER', applicationStage: 'POST_TAX', vendorPromotionId: promotion.id, vendorPromotionName: promotion.name },
+    });
+  }
+
+  async previewVendorPromotion(user: AuthUser, dto: VendorPromotionPreviewDto) {
+    if (dto.discountType === 'PERCENT' && dto.value > 100) throw new BadRequestException('Enter a discount up to 100%.');
+    const plan = await this.ownedRatePlan(user, dto.ratePlanId);
+    const serviceDate = new Date(dto.serviceDate);
+    const session = await this.prisma.serviceSession.findFirst({
+      where: { serviceDate, status: 'OPEN', archivedAt: null, scheduleTemplate: { archivedAt: null, ratePlanMappings: { some: { ratePlanId: plan.id, active: true } } } },
+      orderBy: [{ localStartTime: 'asc' }, { id: 'asc' }],
+    });
+    const input = {
+      ratePlanId: plan.id, serviceDate, units: 1, travellers: [{ travellerType: dto.travellerType, quantity: dto.partySize }],
+      channel: 'VOYA_WEB', agentFacingRequired: false, openDated: false,
+      ...(session ? { activityStartsAt: session.startsAt, slotCode: session.sessionKey, scheduleTemplateId: session.scheduleTemplateId } : {}),
+    };
+    const [standard, discounted] = await Promise.all([
+      this.evaluateInternal(input, this.prisma, loadQuoteData, { vendorPromotion: null }),
+      this.evaluateInternal(input, this.prisma, loadQuoteData, { vendorPromotion: dto }),
+    ]);
+    if (!standard.ready || !discounted.ready || !standard.supplier || !discounted.supplier) {
+      throw new BadRequestException('A checkout price is unavailable for this date and ticket selection.');
+    }
+    return { standardPrice: standard.finalAmount, discountedPrice: discounted.finalAmount, commission: discounted.supplier.commission,
+      vendorPayable: discounted.supplier.vendorPayable, standardVendorPayable: standard.supplier.vendorPayable,
+      currency: discounted.currency, startTime: session?.localStartTime,
+      promotionApplied: discounted.appliedRules.some(rule => rule.ruleId === 'vendor-promotion:preview') };
   }
 
   projectForAgent(result: any) {
     return {
+      ...(result.openDatedValidityDays ? { openDatedValidityDays: result.openDatedValidityDays } : {}),
       currency: result.currency,
       pricingUnit: result.pricingUnit,
       bookingMode: result.bookingMode,
       finalAmount: result.finalAmount,
       agentFacingAmount: result.agentFacingAmount,
+      ...(result.calculationOutputs?.ticketMrp ? { ticketMrp: result.calculationOutputs.ticketMrp } : {}),
+      ...((result.calculationOutputs?.addOns?.length) ? { ticketAmount: result.calculationOutputs.ticketAmount, addOns: result.calculationOutputs.addOns.map(({ id, name, price, quantity, amount }: any) => ({ id, name, price, quantity, amount })) } : {}),
       tax: result.tax ? { mode: result.tax.mode, amount: result.tax.amount } : null,
-      promotion: { amount: result.promotionAmount, funder: result.promotionFunder },
+      promotion: {
+        amount: result.promotionAmount,
+        funder: result.promotionFunder,
+        ...agentPromotion(result.promotionDisplay),
+      },
       commercialEligibility: result.commercialEligibility,
       ratePlanCommercialVersionId: result.ratePlanCommercialVersionId,
       ready: result.ready,
@@ -291,7 +493,67 @@ export class CommercialService {
 
   quoteFingerprint(result: any) {
     const inputs = (result.calculationInputs || {}) as any;
-    return fingerprint({ ratePlanCommercialVersionId: result.ratePlanCommercialVersionId ?? null, currency: result.currency ?? null, pricingUnit: result.pricingUnit ?? null, bookingMode: result.bookingMode ?? null, finalAmount: result.finalAmount ?? null, tax: result.tax ?? null, promotion: result.promotion ?? { amount: result.promotionAmount ?? null, funder: result.promotionFunder ?? null }, foc: result.foc ?? { amount: result.focAmount ?? null }, commercialEligibility: result.commercialEligibility ?? null, visitorCategory: inputs.visitorCategory ?? null, visitorEligibilityVerified: inputs.visitorEligibilityVerified === true, ruleVersionIds: (result.appliedRules ?? []).map((rule: any) => rule.ruleVersionId).sort() });
+    return fingerprint({ ratePlanCommercialVersionId: result.ratePlanCommercialVersionId ?? null, currency: result.currency ?? null, pricingUnit: result.pricingUnit ?? null, bookingMode: result.bookingMode ?? null, finalAmount: result.finalAmount ?? null, tax: result.tax ?? null, promotion: result.promotion ?? { amount: result.promotionAmount ?? null, funder: result.promotionFunder ?? null }, foc: result.foc ?? { amount: result.focAmount ?? null }, commercialEligibility: result.commercialEligibility ?? null, visitorCategory: inputs.visitorCategory ?? null, visitorEligibilityVerified: inputs.visitorEligibilityVerified === true, ruleVersionIds: (result.appliedRules ?? []).map((rule: any) => rule.ruleVersionId).sort(), ...(inputs.specialTermsId ? { specialTermsId: inputs.specialTermsId } : {}), calendarPrices: inputs.calendarPrices ?? null, commissionBoost: inputs.commissionBoost ?? null, ...(inputs.pricedAddOns?.length ? { addOns: inputs.pricedAddOns } : {}) });
+  }
+
+  private attachSpecialTerms(result: { calculationInputs: unknown }, version: any) {
+    const specialTermsId = version?.sourcePayload?.specialTermsId;
+    if (specialTermsId) result.calculationInputs = { ...(result.calculationInputs as Record<string, unknown>), specialTermsId };
+  }
+
+  async commissionBoosts(ratePlanIds?: string[]) {
+    const versions = await this.prisma.ratePlanCommercialVersion.findMany({
+      where: { ...commissionBoostVersionWhere, ratePlanId: ratePlanIds ? { in: ratePlanIds } : undefined },
+      select: { id: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
+        ratePlan: { select: { id: true, name: true, validFrom: true, validTo: true, variant: { select: { name: true, product: {
+          select: { productCode: true, currentRevision: { select: { productName: true } }, tenant: { select: { name: true } } },
+        } } } } } },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
+    });
+    const now = new Date();
+    return versions.flatMap(version => {
+      const { ratePlan } = version;
+      const effectiveFrom = new Date(Math.max(+version.effectiveFrom, +ratePlan.validFrom));
+      const effectiveTo = new Date(Math.min(version.effectiveTo ? +version.effectiveTo : Infinity, +ratePlan.validTo));
+      const boost = currentCommissionBoost({ ...version, effectiveFrom, effectiveTo }, now);
+      if (!boost) return [];
+      const { product } = ratePlan.variant;
+      return [{ id: version.id, vendor: product.tenant.name, product: product.currentRevision?.productName || product.productCode,
+        ratePlanId: ratePlan.id, plan: ratePlan.name, option: ratePlan.variant.name, ...boost }];
+    });
+  }
+
+  async calculatorOptions(search = '') {
+    const text = search.trim();
+    const contains = { contains: text, mode: Prisma.QueryMode.insensitive };
+    const [plans, channels, agents] = await Promise.all([
+      this.prisma.ratePlan.findMany({
+        where: {
+          status: 'ACTIVE',
+          variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } },
+          ...(text ? { OR: [
+            { name: contains }, { ratePlanCode: contains }, { variant: { name: contains } },
+            { variant: { product: { productCode: contains } } },
+            { variant: { product: { currentRevision: { productName: contains } } } },
+            { variant: { revision: { productName: contains } } },
+          ] } : {}),
+        },
+        select: { id: true, name: true, ratePlanCode: true, validFrom: true, validTo: true,
+          variant: { select: { name: true, revision: { select: { productName: true } },
+            product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } } },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 51,
+      }),
+      this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT, users: { some: { active: true } } },
+        select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
+    ]);
+    return {
+      plans: plans.slice(0, 50).map(p => ({
+        id: p.id, code: p.ratePlanCode, name: p.name, option: p.variant.name,
+        product: p.variant.revision?.productName || p.variant.product.currentRevision?.productName || p.variant.product.productCode,
+        validFrom: p.validFrom, validTo: p.validTo,
+      })), morePlans: plans.length > 50, channels, agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
+    };
   }
 
   async quote(user: AuthUser, dto: QuoteDto) {
@@ -303,7 +565,13 @@ export class CommercialService {
     const specificity = (item: any) => { const payload = item.sourcePayload as any; return (Array.isArray(payload?.pricingSlotCodes) && payload.pricingSlotCodes.length ? 2 : 0) + (Array.isArray(payload?.pricingDays) && payload.pricingDays.length && payload.pricingDays.length < 7 ? 1 : 0); };
     const maxSpecificity = applicableVersions.length ? Math.max(...applicableVersions.map(specificity)) : 0;
     try { version = selectEffectiveVersion(applicableVersions.filter((item: any) => specificity(item) === maxSpecificity) as any, new Date(dto.serviceDate)); } catch { ambiguousVersion = true; }
-    const result = this.calculator.calculate({ ...dto, serviceDate: new Date(dto.serviceDate) }, version, await this.resolveRules(dto));
+    if (this.specialTerms && version) version = await this.specialTerms.versionForDate(this.prisma, plan, version, new Date(dto.serviceDate));
+    const input = { ...dto, serviceDate: new Date(dto.serviceDate) };
+    const dated = version ? await applyDateRateTerms(this.prisma, plan.id, version, input) : null;
+    if (dated) version = dated.version;
+    const result = this.calculator.calculate(input, version, await this.resolveRules(dto));
+    if (dated?.trace) result.calculationInputs = { ...result.calculationInputs as object, ...dated.trace };
+    this.attachSpecialTerms(result, version);
     if (ambiguousVersion && !result.reasonCodes.includes('AMBIGUOUS_RULE')) { result.reasonCodes.push('AMBIGUOUS_RULE'); result.ready = false; }
     return { ...result, projection: 'INTERNAL', confidential: { supplier: result.supplier, voya: result.voya, agent: result.agent } };
   }
@@ -317,13 +585,37 @@ export class CommercialService {
       voyaRevenueModel: quote.voya?.model, voyaRevenue: quote.voya?.revenue || '0.00', agentCommercialModel: quote.agent?.model,
       agentFacingAmount: quote.agentFacingAmount, agentCommission: quote.agent?.commission || '0.00', taxMode: quote.tax?.mode || 'NONE',
       taxAmount: quote.tax?.amount || '0.00', taxContext: quote.tax?.context || quote.tax || {}, promotionAmount: quote.promotionAmount,
-      promotionFunder: ['SUPPLIER', 'VOYA', 'AGENT', 'SHARED'].includes(quote.promotionFunder) ? quote.promotionFunder : null, promotionContext: { applicationStage: quote.promotionApplicationStage, fundingBreakdown: quote.promotionFundingBreakdown, vendorPromotionId: quote.appliedRules?.find((rule: any) => rule.config?.vendorPromotionId)?.config?.vendorPromotionId ?? null },
+      promotionFunder: ['SUPPLIER', 'VOYA', 'AGENT', 'SHARED'].includes(quote.promotionFunder) ? quote.promotionFunder : null, promotionContext: {
+        applicationStage: quote.promotionApplicationStage, fundingBreakdown: quote.promotionFundingBreakdown,
+        vendorPromotionId: quote.appliedRules?.find((rule: any) => rule.config?.vendorPromotionId)?.config?.vendorPromotionId ?? null,
+        ...(quote.promotionDisplay ? { display: agentPromotion(quote.promotionDisplay) } : {}),
+      },
       focAmount: quote.foc?.discountAmount || quote.focAmount || '0.00', focContext: quote.foc || {}, finalAmount: quote.finalAmount,
       commercialEligibility: { decision: quote.commercialEligibility }, calculationInputs: quote.calculationInputs, calculationOutputs: quote.calculationOutputs, ruleTrace: quote.appliedRules,
     };
   }
 
-  async listRules() { const rows = await this.prisma.commercialRule.findMany({ where: { archivedAt: null }, include: { versions: { orderBy: { versionNumber: 'desc' } } }, orderBy: { createdAt: 'desc' } }); const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.COMMERCIAL_RULE, rows.map((row) => row.id)); return rows.map((row) => ({ ...row, publicCode: publicCodes.get(row.id) || null })); }
+  async listRules() {
+    const rows = await this.prisma.commercialRule.findMany({
+      where: { archivedAt: null },
+      include: {
+        vendorTenant: { select: { name: true } },
+        product: { select: { productCode: true, currentRevision: { select: { productName: true } } } },
+        variant: { select: { name: true } },
+        ratePlan: { select: { name: true } },
+        agentGroup: { select: { name: true } },
+        agentTenant: { select: { name: true } },
+        distributionChannel: { select: { name: true } },
+        versions: {
+          orderBy: { versionNumber: 'desc' },
+          include: { createdBy: { select: { fullName: true } }, activatedBy: { select: { fullName: true } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.COMMERCIAL_RULE, rows.map(row => row.id));
+    return rows.map(row => ({ ...row, publicCode: publicCodes.get(row.id) || null }));
+  }
   private async validateScope(dto: CreateCommercialRuleDto) {
     const ids: Record<string, string | undefined> = { VENDOR: dto.vendorTenantId, PRODUCT: dto.productId, VARIANT: dto.variantId, RATE_PLAN: dto.ratePlanId, AGENT_GROUP: dto.agentGroupId, AGENT: dto.agentTenantId };
     const fields = Object.entries(ids).filter(([, value]) => Boolean(value));
@@ -393,6 +685,7 @@ export class CommercialService {
     }).catch((error) => { if (error?.code === 'P2002') throw new ConflictException('Commercial rule version number was allocated concurrently; retry'); throw error; });
   }
   async activateRuleVersion(user: AuthUser, id: string) {
+    requireApprovalReviewer(user, 'PRICING_RULE');
     const version = await this.prisma.commercialRuleVersion.findUnique({ where: { id }, include: { rule: true } }); if (!version) throw new NotFoundException('Commercial rule version not found');
     if (version.status !== CommercialRuleVersionStatus.DRAFT) throw new ConflictException('Only draft rule versions can be activated');
     return this.prisma.$transaction(async (tx) => {
@@ -411,6 +704,21 @@ export class CommercialService {
       await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_ACTIVATED', entityType: 'CommercialRuleVersion', entityId: id, afterState: { ruleId: candidate.ruleId, previousVersionId: overlapping[0]?.id, previousEffectiveTo: overlapping[0]?.effectiveTo, newVersionId: id, cutoverAt: new Date().toISOString() } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_VERSION_ACTIVATED', aggregateType: 'CommercialRuleVersion', aggregateId: id, payload: { ruleId: candidate.ruleId, versionNumber: active.versionNumber } });
       return active;
+    });
+  }
+  async rejectRuleVersion(user: AuthUser, id: string, reason: string) {
+    requireApprovalReviewer(user, 'PRICING_RULE');
+    if (!reason.trim()) throw new ConflictException('A rejection reason is required.');
+    return this.prisma.$transaction(async tx => {
+      const version = await tx.commercialRuleVersion.findUnique({ where: { id } });
+      if (!version) throw new NotFoundException('Commercial rule version not found');
+      if (version.createdById === user.sub) throw new ConflictException('A different staff member must review the pricing rule.');
+      const changed = await tx.commercialRuleVersion.updateMany({ where: { id, status: CommercialRuleVersionStatus.DRAFT },
+        data: { status: CommercialRuleVersionStatus.RETIRED } });
+      if (!changed.count) throw new ConflictException('This pricing rule version has already been reviewed.');
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_REJECTED', entityType: 'CommercialRuleVersion', entityId: id,
+        reason, beforeState: { status: 'DRAFT' }, afterState: { status: 'RETIRED', ruleId: version.ruleId } });
+      return { rejected: true };
     });
   }
   async archiveRule(user: AuthUser, id: string) { return this.prisma.$transaction(async (tx) => { const rule = await tx.commercialRule.findUnique({ where: { id } }); if (!rule) throw new NotFoundException('Commercial rule not found'); const result = await tx.commercialRule.update({ where: { id }, data: { archivedAt: new Date() } }); await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_ARCHIVED', entityType: 'CommercialRule', entityId: id }); await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_ARCHIVED', aggregateType: 'CommercialRule', aggregateId: id, payload: { code: rule.code } }); return result; }); }

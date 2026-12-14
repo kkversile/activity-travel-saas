@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, type ProductReadiness, type ProductRevision } from '../../api';
-import ReviewSubmitStep from './ReviewSubmitStep';
+import { api, type Product, type ProductReadiness, type ProductRevision } from '../../api';
+import ReviewSubmitStep, { submissionHints } from './ReviewSubmitStep';
+import ExperienceWizardModal from './ExperienceWizardModal';
 import { emptyFulfilmentForm, emptyRevisionForm, type FulfilmentForm } from './types';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -40,6 +41,119 @@ function renderReview(readiness: ProductReadiness, mode: FulfilmentForm['mode'] 
   />);
   return { request, onNavigate, onSaveDraft, onRefresh };
 }
+
+it('opens the submitted revision in the five vendor steps without vendor-only requests or writes', async () => {
+  const revision: ProductRevision = {
+    id: 'draft-42', status: 'UNDER_REVIEW', versionNumber: 2, productName: 'Lake boating', type: 'ACTIVITY', subType: 'BOATING',
+    cityName: 'Kochi', stateName: 'Kerala', countryName: 'India', description: 'Boat trip', highlights: [], channels: ['WEBSITE_APP'], labels: [],
+    sourcePayload: { singleProductSpec: true, editorVersion: 2 },
+  };
+  const product: Product = {
+    id: 'product-42', tenantId: 'vendor-42', productCode: 'ACT-42', status: 'DRAFT',
+    revisions: [{ ...revision, id: 'other', productName: 'Unsubmitted', status: 'DRAFT' }, revision], variants: [],
+  };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/products/product-42') return product as never;
+    if (path.endsWith('/readiness')) return readinessFixture() as never;
+    if (path.endsWith('/prices-availability')) return { options: [] } as never;
+    if (path === '/product-entry/reference') return { destinations: [] } as never;
+    return [] as never;
+  });
+  const reviewActions = { onPublish: vi.fn(), onReject: vi.fn() };
+  render(<ExperienceWizardModal product={product} preferredRevisionId={revision.id} adminContext viewOnly
+    vendorNameOverride="Lake Tours" reviewActions={reviewActions} onDone={vi.fn()} onChanged={vi.fn()} />);
+  const nav = within(await screen.findByRole('navigation', { name: 'Experience setup steps' }));
+  const steps = nav.getAllByRole('button');
+  expect(steps.map(button => button.textContent)).toEqual(['Basics', 'Details & photos', 'Rate plans & pricing', 'Rates & availability', 'Policies & submit']);
+  expect(screen.getByDisplayValue('Lake boating')).toBeDisabled();
+  expect(screen.getByLabelText('Location')).toBeDisabled();
+  expect(screen.getByText('Languages your staff or guide speak')).toBeVisible();
+  expect(screen.queryByText('With guide')).toBeNull();
+  expect(screen.getByText('Website & app')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview listing' }));
+  expect(screen.getByRole('complementary', { name: 'Your experience preview' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Hide preview' }));
+  expect(screen.queryByRole('complementary', { name: 'Your experience preview' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Next →' }));
+  expect(steps[1]).toHaveAttribute('aria-current', 'step');
+  expect(await screen.findByText(/Short summary/, { selector: 'label, span' })).toBeInTheDocument();
+  expect(screen.queryByText('Improve with AI')).toBeNull();
+  fireEvent.click(steps[2]);
+  expect(await screen.findByText('No active rate plans for this revision.')).toBeVisible();
+  fireEvent.click(steps[3]);
+  expect(await screen.findByText('This product has no scheduled rate plans.')).toBeVisible();
+  expect(screen.queryByText(/Skip, use normal prices/)).toBeNull();
+  fireEvent.click(steps[4]);
+  expect(await screen.findByLabelText('Fulfilment mode')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: /Save draft|Submit for review|Save fulfilment/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled();
+  expect(reviewActions.onPublish).not.toHaveBeenCalled();
+  expect(reviewActions.onReject).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(([path, options]) => (options?.method || 'GET') !== 'GET' ||
+    ['/vendor/profile', '/vendor/visitor-pricing-settings', '/vendor/locations/saved'].some(prefix => path.startsWith(prefix)))).toEqual([]);
+});
+
+describe('Vendor review footer', () => {
+  it('shows only submission blockers above the action, tracks edits, and enables it after a successful check', async () => {
+    const draft: ProductRevision = {
+      id: 'draft-42', status: 'DRAFT', versionNumber: 1, productName: 'Lake boating', type: 'ACTIVITY', subType: 'BOATING',
+      cityName: 'Kochi', stateName: 'Kerala', countryName: 'India', description: '', highlights: [], channels: [], labels: [],
+      sourcePayload: { singleProductSpec: true, editorVersion: 2 },
+    };
+    const product: Product = { id: 'product-42', tenantId: 'vendor-42', productCode: 'ACT-42', status: 'DRAFT', revisions: [draft], variants: [] };
+    let readiness = readinessFixture();
+    readiness.ready = false;
+    readiness.reasonCodes = ['FULFILMENT_POLICY_MISSING', 'COVER_IMAGE_MISSING'];
+    readiness.sections.mediaFulfilment = { ready: false, reasonCodes: readiness.reasonCodes };
+    readiness.sections.distribution = { ready: false, reasonCodes: ['CHANNEL_PRODUCT_NOT_MAPPED'] };
+    let fail = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
+      if (path === '/products/product-42') return product as never;
+      if (path === '/products/product-42/readiness') {
+        if (fail) throw new Error('Offline');
+        return readiness as never;
+      }
+      if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+      return [] as never;
+    });
+    render(<ExperienceWizardModal fullPage product={product} initialStep={9} onDone={vi.fn()} onChanged={vi.fn()} />);
+    const submit = await screen.findByRole('button', { name: 'Submit for review' });
+    const footer = within(submit.closest('footer')!);
+    expect(submit).toBeDisabled();
+    await waitFor(() => expect(submit).toHaveAccessibleDescription(/fulfilment mode.*operations contact name.*operations email.*operations phone.*emergency phone.*Cover image is missing/i));
+    expect(footer.getByRole('status')).not.toHaveTextContent('Agent Marketplace');
+    expect(footer.getByRole('status').compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const refresh = screen.getByRole('button', { name: 'Refresh readiness' });
+    fail = true;
+    fireEvent.click(refresh);
+    await waitFor(() => expect(submit).toHaveAccessibleDescription(/Unable to check this draft/));
+    expect(submit).toBeDisabled();
+    fail = false;
+    readiness = readinessFixture();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(submit).not.toHaveAttribute('aria-describedby');
+    expect(footer.queryByRole('status')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Fulfilment mode'), { target: { value: 'AUTO' } });
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveAccessibleDescription(/operations contact name/);
+    expect(footer.getByRole('status')).not.toHaveTextContent('fulfilment mode');
+    expect(request.mock.calls.some(([path]) => path.endsWith('/submit'))).toBe(false);
+  });
+
+  it('distinguishes unsaved changes from saved checks without listing optional fields', () => {
+    const valid: FulfilmentForm = { ...emptyFulfilmentForm, mode: 'AUTO', operationsContactName: 'Staff',
+      operationsContactEmail: 'staff@example.org', operationsContactPhone: '9123456789', emergencyContactPhone: '9988776655' };
+    expect(submissionHints({ ready: false, reasonCodes: ['DESCRIPTION_LENGTH', 'EXPERIENCE_DESCRIPTION_MISSING'] }, false, valid))
+      .toEqual(['Write a full description of at least 100 characters.']);
+    expect(submissionHints('checking', false, valid)).toEqual(['Checking your draft…']);
+    expect(submissionHints(readinessFixture(), true, valid)[0]).toContain('Save draft');
+    const check = { ready: false, reasonCodes: ['FULFILMENT_CONTACT_INVALID'] };
+    expect(submissionHints(check, true, valid)[0]).toContain('Save fulfilment');
+    expect(submissionHints(check, false, { ...valid, emergencyContactPhone: '12' })).toEqual(['Complete emergency phone, then select Save fulfilment.']);
+  });
+});
 
 describe('ReviewSubmitStep fulfilment readiness', () => {
   it.each([true, false])('refreshes canonical setup progress only after a successful fulfilment save (%s)', async saved => {
@@ -107,9 +221,9 @@ describe('ReviewSubmitStep fulfilment readiness', () => {
     await screen.findByText('Ready for submission.');
     const distributionRow = screen.getByText('Channel distribution').closest('.review-checklist-row')! as HTMLElement;
     expect(within(distributionRow).getByText('Product is not connected to the Agent Marketplace')).toBeInTheDocument();
-    expect(within(distributionRow).getByText('Configured by admin after QC')).toBeVisible();
+    expect(within(distributionRow).getByText('Configured by admin after approval')).toBeVisible();
     expect(within(distributionRow).queryByRole('button')).not.toBeInTheDocument();
-    expect(screen.getByText('All required sections are complete. Submit the draft for QC when you are ready.')).toBeVisible();
+    expect(screen.getByText('All required sections are complete. You can submit this draft for review.')).toBeVisible();
     expect(screen.queryByText(/block submission/)).not.toBeInTheDocument();
     expect(screen.getByText('Fulfilment settings').closest('details')).not.toHaveAttribute('open');
     expect(onNavigate).not.toHaveBeenCalled();

@@ -1,7 +1,65 @@
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
-import { UserRole, VendorDocumentType, VendorOnboardingStatus } from '@prisma/client';
+import { UserRole, VendorDocumentType, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hashOtp } from '../common/secret-crypto';
 import { OnboardingService } from './onboarding.service';
+
+describe('OnboardingService review handoff', () => {
+  const tenantId = 'vendor-tenant';
+  const reviewer = { role: UserRole.ADMIN, sub: 'reviewer', email: 'reviewer@fixture.test', tenantId: null };
+  const app = { id: 'onboarding-1', status: VendorOnboardingStatus.SUBMITTED, updatedAt: new Date('2026-10-30T12:00:00Z') };
+  const request = {
+    status: VendorOnboardingStatus.CHANGES_REQUESTED, expectedUpdatedAt: app.updatedAt.toISOString(),
+    reason: '  Upload a legible PAN certificate.  ',
+  };
+
+  function fixture(written = 1) {
+    const tx = {
+      vendorOnboardingApplication: {
+        findUnique: jest.fn().mockResolvedValue(app),
+        updateMany: jest.fn().mockResolvedValue({ count: written }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ ...app, status: request.status, reviewReason: request.reason.trim() }),
+      },
+      vendorProfile: {
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ id: 'vendor-profile' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      adminWorkItem: { upsert: jest.fn() },
+    };
+    const prisma = { $transaction: (run: (client: typeof tx) => unknown) => run(tx), vendorDocument: { findMany: jest.fn().mockResolvedValue([]) } };
+    const audit = { write: jest.fn() };
+    const outbox = { enqueue: jest.fn() };
+    const email = { notifyReview: jest.fn().mockRejectedValue(new ServiceUnavailableException('Email is not configured')) };
+    const service = new OnboardingService(prisma as any, audit as any, outbox as any, email as any);
+    return { service, tx, audit, outbox, email };
+  }
+
+  it('returns the saved document request even if the email provider is unavailable', async () => {
+    const { service, tx, audit, outbox, email } = fixture();
+    await expect(service.review(reviewer, tenantId, request)).resolves.toMatchObject({
+      status: request.status, reviewReason: 'Upload a legible PAN certificate.',
+    });
+    expect(tx.adminWorkItem.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { type_referenceId: { type: 'VENDOR', referenceId: 'vendor-profile' } },
+      update: expect.objectContaining({ decision: request.status, decidedById: reviewer.sub }),
+    }));
+    expect(tx.vendorProfile.updateMany).toHaveBeenCalledWith({
+      where: { id: 'vendor-profile', verificationStatus: VendorVerificationStatus.VERIFIED },
+      data: { verificationStatus: VendorVerificationStatus.PENDING },
+    });
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'VENDOR_ONBOARDING_CHANGES_REQUESTED' }));
+    expect(outbox.enqueue).toHaveBeenCalledWith(tx, expect.objectContaining({ eventType: 'VENDOR_ONBOARDING_CHANGES_REQUESTED' }));
+    expect(email.notifyReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the work and delivery untouched when a concurrent reviewer decides first', async () => {
+    const { service, tx, audit, outbox, email } = fixture(0);
+    await expect(service.review(reviewer, tenantId, request)).rejects.toThrow('The onboarding application changed');
+    expect(tx.adminWorkItem.upsert).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+    expect(outbox.enqueue).not.toHaveBeenCalled();
+    expect(email.notifyReview).not.toHaveBeenCalled();
+  });
+});
 
 describe('OnboardingService.save licence expiry persistence', () => {
   it('persists the customer-facing business display name to the vendor profile', async () => {

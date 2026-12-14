@@ -1,60 +1,141 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { ErrorBox, Loading, Panel } from '../components/Ui';
+import { ErrorBox, Loading } from '../components/Ui';
+import { actionName, actorLabel, auditCsv, auditLabel, auditValue, changedFields, targetLabel, type AuditEvent } from './admin-audit-event';
 
-type AuditRow = { id: string; publicCode?: string | null; actorId?: string | null; actorRole?: string | null; action: string; entityType: string; entityId?: string | null; reason?: string | null; beforeState?: unknown; afterState?: unknown; createdAt: string };
+const pageSize = 100;
+const timestamp = new Intl.DateTimeFormat('en-GB', {
+  day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata',
+});
 
-const permissionRows = [
-  ['Approve vendors', '✓', '✓', '—', '—', '—', '—', '—'],
-  ['Approve activities and changes', '✓', '✓', '✓', '—', '—', '—', '—'],
-  ['Edit any activity', '✓', '✓', '✓', '—', '—', '—', '—'],
-  ['Vendor commission', '✓', 'Propose', '—', 'Approve', 'View', '—', '—'],
-  ['Pricing rules', '✓', 'View', '—', 'Propose', 'Approve', '—', '—'],
-  ['Approve agents, agent commission', '✓', '—', '—', 'View', '—', '✓', '—'],
-  ['Release payouts', '✓', '—', '—', '—', 'Maker / checker', '—', '—'],
-  ['Refunds', '✓', '—', '—', '—', 'Approve', '—', 'Raise'],
-  ['Cancel or amend bookings', '✓', 'View', '—', '—', 'View', 'View', '✓'],
-  ['Log in as vendor or agent', '✓', '✓', '—', '—', '—', '✓', '✓'],
-  ['Configuration and staff', '✓', '—', '—', '—', '—', '—', '—'],
-] as const;
+function AuditChange({ event, onClose }: { event: AuditEvent; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const fields = changedFields(event);
+  const actor = event.actorName || (event.actorId ? actorLabel(event) : 'System');
+
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  return <dialog ref={ref} className="agent-detail admin-audit-drawer" aria-labelledby="audit-change-title"
+    onCancel={e => { e.preventDefault(); onClose(); }}>
+    <div className="modal-head"><div><h3 id="audit-change-title">View change</h3><p className="muted">{targetLabel(event)}</p></div>
+      <button className="btn small" type="button" onClick={onClose}>Close</button></div>
+    <div className="admin-audit-event-summary">
+      <strong>{actionName(event.action)}</strong>
+      <p className="muted">{actor} · {timestamp.format(new Date(event.createdAt))} IST</p>
+      {event.reason && <p>{event.reason}</p>}
+    </div>
+    {fields.length ? <div className="table-wrap admin-audit-changes"><table>
+      <thead><tr><th scope="col">Field</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+      <tbody>{fields.map(field => <tr key={field.key}><th scope="row">{auditLabel(field.key)}</th>
+        <td><pre>{auditValue(field.before)}</pre></td><td><pre>{auditValue(field.after)}</pre></td></tr>)}</tbody>
+    </table></div> : <p className="muted">No before-and-after values were recorded for this event.</p>}
+    <details className="admin-audit-reference"><summary>Event information</summary>
+      <dl><dt>Event</dt><dd>{event.publicCode || event.id}</dd>
+        <dt>Action</dt><dd>{event.action}</dd><dt>Record type</dt><dd>{auditLabel(event.entityType)}</dd>
+        {event.targetCode && <><dt>Reference</dt><dd>{event.targetCode}</dd></>}
+        {event.entityId && <><dt>Record ID</dt><dd>{event.entityId}</dd></>}
+        {event.correlationId && <><dt>Request ID</dt><dd>{event.correlationId}</dd></>}</dl>
+      {event.metadata != null && <pre className="audit-diff">{auditValue(event.metadata)}</pre>}
+    </details>
+  </dialog>;
+}
 
 export default function AdminAuditLog() {
-  const [rows, setRows] = useState<AuditRow[]>([]);
-  const [action, setAction] = useState('');
-  const [entityType, setEntityType] = useState('');
+  const [rows, setRows] = useState<AuditEvent[]>([]);
+  const [people, setPeople] = useState('');
+  const [searchText, setSearchText] = useState('');
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+  const [canLoadMore, setCanLoadMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(false);
   const [error, setError] = useState('');
+  const [selected, setSelected] = useState<AuditEvent>();
+  const sequence = useRef(0);
+  const searchPending = searchText.trim() !== search;
 
-  async function load() {
-    setLoading(true); setError('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(searchText.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchText]);
+
+  async function load(before?: string) {
+    const request = ++sequence.current;
+    if (before) setUpdating(true); else setLoading(true);
+    setError('');
+    const params = new URLSearchParams({ limit: String(pageSize) });
+    if (people) params.set('people', people);
+    if (search) params.set('q', search);
+    if (category) params.set('category', category);
+    if (before) params.set('before', before);
     try {
-      const params = new URLSearchParams();
-      if (action.trim()) params.set('action', action.trim());
-      if (entityType.trim()) params.set('entityType', entityType.trim());
-      setRows(await api.request<AuditRow[]>(`/admin/audit-log?${params}`));
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); }
+      const result = await api.request<AuditEvent[]>(`/admin/audit-log?${params}`);
+      if (request !== sequence.current) return;
+      setRows(current => before ? [...current, ...result] : result);
+      setCanLoadMore(result.length === pageSize);
+    } catch (cause) {
+      if (request !== sequence.current) return;
+      if (!before) { setRows([]); setCanLoadMore(false); }
+      setError((cause as Error).message);
+    } finally {
+      if (request === sequence.current) { setLoading(false); setUpdating(false); }
+    }
   }
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    return () => { sequence.current++; };
+  }, [people, search, category]);
+
   function exportCsv() {
-    const escape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-    const csv = [['When', 'Event ID', 'Action', 'Entity type', 'Entity id', 'Actor', 'Reason', 'Before', 'After'], ...rows.map((row) => [row.createdAt, row.publicCode || row.id, row.action, row.entityType, row.entityId || '', row.actorId || '', row.reason || '', JSON.stringify(row.beforeState || {}), JSON.stringify(row.afterState || {})])].map((line) => line.map(escape).join(',')).join('\n');
-    const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); link.download = 'voya-admin-audit-log.csv'; link.click(); URL.revokeObjectURL(link.href);
+    const url = URL.createObjectURL(new Blob([auditCsv(rows)], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'voya-admin-audit-log.csv';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return <div className="admin-products-page">
-    {error && <ErrorBox error={error} />}
-    <Panel title="Permission matrix">
-      <div className="table-wrap"><table><thead><tr><th>Permission</th><th>Super admin</th><th>Supply manager</th><th>QC / content</th><th>Revenue</th><th>Finance</th><th>Agent manager</th><th>Support</th></tr></thead><tbody>{permissionRows.map((row) => <tr key={row[0]}><td><strong>{row[0]}</strong></td>{row.slice(1).map((value, index) => <td key={`${row[0]}-${index}`} className={value === '—' ? 'muted' : undefined}>{value}</td>)}</tr>)}</tbody></table></div>
-    </Panel>
-    <Panel title="Audit log" action={<><button className="btn small" onClick={exportCsv} disabled={!rows.length}>Export CSV</button><button className="btn small" onClick={() => void load()}>Refresh</button></>}>
-      <div className="form-grid three">
-        <label className="field"><span>Action</span><input value={action} onChange={(e) => setAction(e.target.value)} placeholder="PRODUCT_PUBLISHED" /></label>
-        <label className="field"><span>Entity type</span><input value={entityType} onChange={(e) => setEntityType(e.target.value)} placeholder="ProductRevision" /></label>
-        <button className="btn primary" onClick={() => void load()}>Apply filters</button>
-      </div>
-      {loading ? <Loading text="Loading audit events…" /> : <div className="table-wrap"><table><thead><tr><th>When</th><th>Event ID</th><th>Action</th><th>Entity</th><th>Actor</th><th>Reason</th><th>Change</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{new Date(row.createdAt).toLocaleString()}</td><td className="mono">{row.publicCode || row.id}</td><td className="mono">{row.action}</td><td>{row.entityType}<small className="mono">{row.entityId || '—'}</small></td><td>{row.actorRole || 'System'}<small className="mono">{row.actorId || '—'}</small></td><td>{row.reason || '—'}</td><td><details><summary>View diff</summary><pre className="audit-diff">{JSON.stringify({ before: row.beforeState || null, after: row.afterState || null }, null, 2)}</pre></details></td></tr>)}</tbody></table>{!rows.length && <div className="empty">No audit events match the selected filters.</div>}</div>}
-    </Panel>
+  return <div className="admin-audit-page">
+    <div className="admin-hero"><div><h2>Audit log</h2><p className="muted">Changes made by staff, vendors, agents and the system.</p></div>
+      <button type="button" className="btn" onClick={exportCsv} disabled={searchPending || loading || updating || !rows.length}
+        aria-label="Export audit log CSV" title="Export shown events as CSV">Export</button></div>
+    <form className="admin-audit-filters" aria-label="Audit log filters" onSubmit={event => { event.preventDefault(); setSearch(searchText.trim()); }}>
+      <input type="search" aria-label="Search audit log" placeholder="Search vendor, product, booking, person" maxLength={160}
+        value={searchText} onChange={e => setSearchText(e.target.value)} />
+      <select aria-label="People" value={people} onChange={e => setPeople(e.target.value)}>
+        <option value="">All people</option><option value="STAFF">Staff</option><option value="VENDORS">Vendors</option>
+        <option value="AGENTS">Agents</option><option value="SYSTEM">System</option>
+      </select>
+      <select aria-label="Actions" value={category} onChange={e => setCategory(e.target.value)}>
+        <option value="">All actions</option><option value="APPROVALS">Approvals</option><option value="MONEY">Money</option>
+        <option value="LOG_IN_AS">Log in as</option>
+      </select>
+    </form>
+    {error && <div className="admin-audit-retry"><ErrorBox error={error} /><button className="btn small" type="button" onClick={() => void load()}>Retry</button></div>}
+    <section className="overview-card admin-audit-table" aria-label="Audit events" aria-busy={loading || updating}>
+      {loading ? <Loading text="Loading audit events…" /> : <>
+        <div className="table-wrap"><table>
+          <thead><tr><th scope="col" title="India Standard Time">When</th><th scope="col">Who</th><th scope="col">Did</th>
+            <th scope="col">On</th><th scope="col">Details</th></tr></thead>
+          <tbody>{rows.map(event => <tr key={event.id}>
+            <td><time dateTime={event.createdAt}>{timestamp.format(new Date(event.createdAt))}</time></td>
+            <td><strong>{event.actorName || (event.actorId ? actorLabel(event) : 'System')}</strong><small>{actorLabel(event)}</small></td>
+            <td>{actionName(event.action)}</td>
+            <td><span>{targetLabel(event)}</span>{event.targetName && event.targetCode && <small>{event.targetCode}</small>}</td>
+            <td>{event.reason && <div className="admin-audit-reason">{event.reason}</div>}
+              <button type="button" className="link-button" onClick={() => setSelected(event)} aria-label={`View change for ${targetLabel(event)}`}>View change</button></td>
+          </tr>)}</tbody>
+        </table></div>
+        {!rows.length && !error && <div className="empty">No audit events match the selected filters.</div>}
+        {canLoadMore && <div className="admin-audit-more"><button type="button" className="btn small" disabled={updating || searchPending}
+          onClick={() => void load(rows.at(-1)?.id)}>{updating ? 'Loading…' : 'Load older events'}</button></div>}
+      </>}
+    </section>
+    {selected && <AuditChange event={selected} onClose={() => setSelected(undefined)} />}
   </div>;
 }

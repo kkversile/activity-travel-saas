@@ -15,6 +15,16 @@ afterEach(() => {
 });
 
 describe('vendor passwordless login flow', () => {
+  it('opens the email setup flow from an invitation link without requesting a code automatically', () => {
+    window.history.replaceState({}, '', '/#vendor-setup');
+    const request = vi.spyOn(api, 'requestVendorEmailCode');
+    render(<Login onLogin={vi.fn()} />);
+    expect(screen.getByRole('dialog', { name: 'Welcome to Partner Hub' })).toBeVisible();
+    expect(screen.getByLabelText('Email', { exact: true })).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Send email code' })).toBeVisible();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('prefills each configured demo role without submitting or changing the route', () => {
     window.history.replaceState({}, '', '/vendor/products');
     const login = vi.spyOn(api, 'login');

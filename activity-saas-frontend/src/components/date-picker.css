@@ -1,0 +1,79 @@
+.shared-date-picker .shared-date-picker-trigger {
+  min-height: 44px;
+  border-color: var(--voya-control, var(--voya-border, #a6c6be));
+  color: var(--voya-surface-text, var(--voya-text, #203731));
+}
+
+.shared-date-picker .shared-date-picker-trigger.is-invalid {
+  border-color: var(--voya-error, #a13a2e);
+}
+
+.shared-date-picker .shared-date-picker-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(288px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 12px;
+  border-color: var(--voya-border, #a6c6be);
+  background: var(--voya-surface, #fff);
+  color: var(--voya-surface-text, var(--voya-text, #203731));
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--voya-text, #203731) 18%, transparent);
+}
+
+.shared-date-picker .shared-date-picker-popover:focus {
+  outline: none;
+}
+
+.shared-date-picker .shared-date-picker-toolbar {
+  flex-wrap: wrap;
+  border-bottom-color: var(--voya-border, #a6c6be);
+}
+
+.shared-date-picker .shared-date-picker-toolbar strong {
+  flex: 1 1 76px;
+  white-space: normal;
+}
+
+.shared-date-picker .shared-date-picker-grid button {
+  height: 38px;
+}
+
+.shared-date-picker .shared-date-picker-grid button[aria-current="date"]:not(.is-selected):not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--voya-control, #658c83);
+}
+
+.shared-date-picker .shared-date-picker-grid button.is-selected,
+.shared-date-picker-months button.is-selected {
+  background: var(--voya-primary, #0b625e);
+  color: var(--voya-primary-text, var(--voya-on-primary, #fff));
+}
+
+.shared-date-picker-months {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.shared-date-picker-months button {
+  min-height: 40px;
+  padding: 2px;
+  background: var(--voya-surface, #fff);
+  border: 1px solid var(--voya-border, #a6c6be);
+  border-radius: 6px;
+  color: var(--voya-surface-text, var(--voya-text, #203731));
+  font: inherit;
+  font-size: 12px;
+}
+
+.shared-date-picker-months button:not(:disabled) {
+  cursor: pointer;
+}
+
+.shared-date-picker-clear {
+  display: block;
+  margin: 6px 0 0 auto;
+  min-height: 36px;
+}

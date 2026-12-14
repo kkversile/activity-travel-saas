@@ -15,6 +15,7 @@ describe('Finance refund evidence', () => {
       return [] as never;
     });
     render(<AdminSettlements />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconciliation' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Resolve Vendor liability' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Resolve vendor liability' }));
     fireEvent.change(dialog.getByLabelText('Final Vendor payable'), { target: { value: '4000' } });
@@ -46,6 +47,7 @@ describe('Finance refund evidence', () => {
       return [] as never;
     });
     render(<AdminSettlements onOpenRefunds={openReview} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconciliation' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Resolve Vendor liability' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Resolve vendor liability' }));
     expect(dialog.getByText(/2,400.00/)).toBeInTheDocument();
@@ -77,10 +79,11 @@ describe('Finance refund evidence', () => {
     expect(dialog.getByRole('button', { name: 'Record completion' })).toBeDisabled();
     expect(dialog.getByText(/does not transfer funds/)).toBeInTheDocument();
     fireEvent.change(dialog.getByLabelText('External reference'), { target: { value: 'LOCAL-PARTIAL' } });
+    fireEvent.change(dialog.getByLabelText('Refund paid by'), { target: { value: 'VOYA' } });
     fireEvent.change(dialog.getByLabelText('Optional note'), { target: { value: 'Simulated partial refund; no funds transferred.' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Record completion' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/confirm', { method: 'POST', body: JSON.stringify({ externalReference: 'LOCAL-PARTIAL', note: 'Simulated partial refund; no funds transferred.' }) });
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/confirm', { method: 'POST', body: JSON.stringify({ externalReference: 'LOCAL-PARTIAL', note: 'Simulated partial refund; no funds transferred.', funder: 'VOYA' }) });
     expect(screen.getByText('LOCAL-PARTIAL')).toBeInTheDocument();
     expect(screen.getByText('CONFIRMED')).toBeInTheDocument();
   });

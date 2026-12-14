@@ -5,7 +5,12 @@ import { ACTIVITY_AI_REVIEW_FIELDS } from '../../common/activity-ai-review-field
 @Injectable()
 export class MockAiProvider implements AiProvider {
   async generate(input: { system: string; user: string }): Promise<AiProviderResult> {
-    const request = JSON.parse(input.user) as { activityName?: string; city?: string; state?: string; country?: string; category?: string; mode?: string; selectedFields?: Array<{ key: string }>; currentFields?: Record<string, string> };
+    const request = JSON.parse(input.user) as { activityName?: string; city?: string; state?: string; country?: string; category?: string; mode?: string; selectedFields?: Array<{ key: string }>; currentFields?: Record<string, string>; task?: string; text?: string; items?: string[] };
+    if (request.task === 'rewrite-listing-field') {
+      const lines = request.items ?? (request.text || '').split(/\r?\n/);
+      const revised = lines.map(line => line.trim().replace(/[^\S\r\n]+/g, ' ').replace(/^([a-z])/, (_, first: string) => first.toUpperCase()));
+      return { model: 'mock', content: { text: request.items ? revised : revised.join('\n') } };
+    }
     const name = request.activityName?.trim() || 'Untitled activity';
     const city = request.city?.trim() || 'Supplier to confirm';
     const state = request.state?.trim() || 'Supplier to confirm';

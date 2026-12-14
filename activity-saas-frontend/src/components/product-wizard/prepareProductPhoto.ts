@@ -45,7 +45,21 @@ function encodePhoto(canvas: HTMLCanvasElement, mimeType: string, quality: numbe
   });
 }
 
-export async function prepareProductPhoto(source: File) {
+export function photoFrame(width: number, height: number, cropPosition?: number) {
+  const aspect = PRODUCT_PHOTO_MIN_WIDTH / PRODUCT_PHOTO_MIN_HEIGHT;
+  const crop = cropPosition != null;
+  const w = crop ? Math.min(width, height * aspect) : width;
+  const h = crop ? Math.min(height, width / aspect) : height;
+  const offset = (cropPosition ?? 50) / 100;
+  const minScale = Math.max(PRODUCT_PHOTO_MIN_WIDTH / w, PRODUCT_PHOTO_MIN_HEIGHT / h);
+  if (minScale > 1.25) {
+    throw new Error(`This photo is ${width} × ${height} px. Choose a larger original (ideally 1500 × 1000 px or more). Avoid screenshots and compressed copies.`);
+  }
+  const scale = Math.max(minScale, Math.min(1, TARGET_LONG_EDGE / Math.max(w, h)));
+  return { x: (width - w) * offset, y: (height - h) * offset, w, h, width: Math.round(w * scale), height: Math.round(h * scale), enlarged: minScale > 1 };
+}
+
+export async function prepareProductPhoto(source: File, cropPosition?: number) {
   const heic = /^image\/(?:heic|heif)(?:-sequence)?$/i.test(source.type) || /\.(?:heic|heif)$/i.test(source.name);
   if (!heic && !Object.hasOwn(EXTENSIONS, source.type)) {
     throw new Error('Choose a JPEG, PNG, WebP or HEIC/HEIF image.');
@@ -62,22 +76,13 @@ export async function prepareProductPhoto(source: File) {
     const image = nativeImage ?? (bitmap = await decodeHeic(source));
     const naturalWidth = nativeImage?.naturalWidth ?? image.width;
     const naturalHeight = nativeImage?.naturalHeight ?? image.height;
-    if (naturalWidth < PRODUCT_PHOTO_MIN_WIDTH || naturalHeight < PRODUCT_PHOTO_MIN_HEIGHT) {
-      throw new Error(`This photo is ${naturalWidth} × ${naturalHeight} px. Choose an original at least ${PRODUCT_PHOTO_MIN_WIDTH} × ${PRODUCT_PHOTO_MIN_HEIGHT} px.`);
-    }
     const longEdge = Math.max(naturalWidth, naturalHeight);
     if (longEdge > MAX_SOURCE_EDGE || naturalWidth * naturalHeight > MAX_SOURCE_PIXELS) {
       throw new Error('This photo is too large to process. Choose one under 60 megapixels and 12,000 px on each side.');
     }
 
-    // Preserve framing and the minimum usable resolution, including wide or tall photos.
-    const scale = Math.min(1, Math.max(
-      TARGET_LONG_EDGE / longEdge,
-      PRODUCT_PHOTO_MIN_WIDTH / naturalWidth,
-      PRODUCT_PHOTO_MIN_HEIGHT / naturalHeight,
-    ));
-    const width = Math.round(naturalWidth * scale);
-    const height = Math.round(naturalHeight * scale);
+    const frame = photoFrame(naturalWidth, naturalHeight, cropPosition);
+    const { width, height } = frame;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -85,7 +90,7 @@ export async function prepareProductPhoto(source: File) {
       const context = canvas.getContext('2d');
       if (!context) throw new Error('Photo preparation is unavailable in this browser. Try a different browser.');
       context.imageSmoothingQuality = 'high';
-      context.drawImage(image, 0, 0, width, height);
+      context.drawImage(image, frame.x, frame.y, frame.w, frame.h, 0, 0, width, height);
 
       // HEIC and JPEG use the same compressed JPEG output path.
       const mimeType = heic || source.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
@@ -99,7 +104,7 @@ export async function prepareProductPhoto(source: File) {
         throw new Error('This photo is still too large after compression. Try a different photo.');
       }
       const name = source.name.replace(/\.[^.]+$/, '') || 'product-photo';
-      return { file: new File([blob], name + extension, { type: blob.type }), width, height };
+      return { file: new File([blob], name + extension, { type: blob.type }), width, height, naturalWidth, naturalHeight, enlarged: frame.enlarged };
     } finally {
       canvas.width = 0;
       canvas.height = 0;

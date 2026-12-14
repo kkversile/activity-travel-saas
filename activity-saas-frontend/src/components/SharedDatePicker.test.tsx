@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SharedDatePicker } from './SharedDatePicker';
 
@@ -22,7 +22,7 @@ describe('SharedDatePicker', () => {
     render(<SharedDatePicker value="" onChange={vi.fn()} ariaLabel="Licence expiry" />);
     const trigger = screen.getByRole('button', { name: 'Licence expiry' });
     fireEvent.click(trigger);
-    screen.getByLabelText('Select date month').focus();
+    screen.getByLabelText('Licence expiry month').focus();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
@@ -45,5 +45,38 @@ describe('SharedDatePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Effective from' }));
     fireEvent.click(screen.getByRole('button', { name: '15' }));
     expect(onChange).toHaveBeenCalledWith('2026-10-15T14:30');
+    fireEvent.click(screen.getByRole('button', { name: 'Effective from' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Time, 02:30 PM' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Increase minute' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update time' }));
+    expect(onChange).toHaveBeenLastCalledWith('2026-10-15T14:31');
+  });
+
+  it('submits and resets a named date field while navigating across months by keyboard', () => {
+    const { container } = render(<form>
+      <SharedDatePicker name="statementDate" ariaLabel="Statement date" required min="2026-12-31" />
+    </form>);
+    const form = container.querySelector('form')!;
+    expect(form.checkValidity()).toBe(false);
+    const trigger = screen.getByRole('button', { name: 'Statement date' });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(within(screen.getByRole('dialog')).getByRole('button', { name: '31' }), { key: 'ArrowRight' });
+    const januaryFirst = within(screen.getByRole('dialog')).getAllByRole('button', { name: '1' })
+      .find(day => !day.hasAttribute('disabled'))!;
+    expect(januaryFirst).toHaveFocus();
+    fireEvent.click(januaryFirst);
+    expect(form.checkValidity()).toBe(true);
+    expect(new FormData(form).get('statementDate')).toBe('2027-01-01');
+    fireEvent.reset(form);
+    expect(new FormData(form).get('statementDate')).toBe('');
+  });
+
+  it('returns a month without adding a day', () => {
+    const onChange = vi.fn();
+    render(<SharedDatePicker monthOnly value="2026-12" onChange={onChange} ariaLabel="Report month" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Report month' }));
+    fireEvent.change(screen.getByLabelText('Report month year'), { target: { value: '2027' } });
+    fireEvent.click(screen.getByRole('button', { name: 'March' }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('2027-03');
   });
 });

@@ -3,6 +3,7 @@ import { selectEffectiveVersion } from './commercial-resolution';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 
 const user: any = { sub: 'admin-1', tenantId: 'vendor-1', role: 'VENDOR' };
+const ruleReviewer = { ...user, role: 'ADMIN', staffRole: 'FINANCE' };
 const commercialVersion = (overrides: any = {}) => ({ id: 'v2', ratePlanId: 'rp1', versionNumber: 2, status: 'DRAFT', effectiveFrom: new Date('2026-10-01'), effectiveTo: null, supplierModel: 'NET_RATE', pricingUnit: 'PER_BOOKING', supplierBaseAmount: '100', bookingMode: 'INSTANT', travellerPrices: [], ...overrides });
 const ruleVersion = (overrides: any = {}) => ({ id: 'rv2', ruleId: 'rule1', versionNumber: 2, status: 'DRAFT', effectiveFrom: new Date('2026-10-01'), effectiveTo: null, priority: 0, stackingMode: 'EXCLUSIVE', config: { mode: 'NONE', rate: '0', taxableBase: 'AGENT_PRE_TAX', accountableParty: 'NONE', roundingPolicy: 'HALF_UP' }, rule: { id: 'rule1', kind: 'TAX', archivedAt: null }, ...overrides });
 
@@ -58,7 +59,7 @@ describe('CommercialService effective-dated cutover', () => {
     const audit = jest.fn();
     const prisma: any = { commercialRuleVersion: { findUnique: jest.fn().mockResolvedValue(candidate) }, $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new CommercialService(prisma, { write: audit } as any, { enqueue: jest.fn() } as any, {} as any);
-    await service.activateRuleVersion(user, candidate.id);
+    await service.activateRuleVersion(ruleReviewer, candidate.id);
     expect(tx.commercialRuleVersion.update).toHaveBeenCalledWith({ where: { id: 'rv1' }, data: { effectiveTo: new Date('2026-10-01') } });
     expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ afterState: expect.objectContaining({ previousVersionId: 'rv1', previousEffectiveTo: null, newVersionId: 'rv2', cutoverAt: expect.any(String) }) }));
     const history = [{ ...old, effectiveTo: new Date('2026-10-01') }, candidate];
@@ -71,7 +72,7 @@ describe('CommercialService effective-dated cutover', () => {
     const tx: any = { $queryRaw: jest.fn(), commercialRuleVersion: { findUniqueOrThrow: jest.fn().mockResolvedValue(candidate) } };
     const prisma: any = { commercialRuleVersion: { findUnique: jest.fn().mockResolvedValue(candidate) }, $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new CommercialService(prisma, { write: jest.fn() } as any, { enqueue: jest.fn() } as any, {} as any);
-    await expect(service.activateRuleVersion(user, candidate.id)).rejects.toThrow('COMMERCIAL_RULE_MAKER_CANNOT_APPROVE');
+    await expect(service.activateRuleVersion(ruleReviewer, candidate.id)).rejects.toThrow('COMMERCIAL_RULE_MAKER_CANNOT_APPROVE');
   });
 
   it('rejects a rule overlap that would require splitting history', async () => {
@@ -80,6 +81,6 @@ describe('CommercialService effective-dated cutover', () => {
     const tx: any = { $queryRaw: jest.fn(), commercialRuleVersion: { findUniqueOrThrow: jest.fn().mockResolvedValue(candidate), findMany: jest.fn().mockResolvedValue([old]) } };
     const prisma: any = { commercialRuleVersion: { findUnique: jest.fn().mockResolvedValue(candidate) }, $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new CommercialService(prisma, { write: jest.fn() } as any, { enqueue: jest.fn() } as any, {} as any);
-    await expect(service.activateRuleVersion(user, candidate.id)).rejects.toMatchObject({ response: { code: 'COMMERCIAL_RULE_VERSION_OVERLAP_REQUIRES_SPLIT' } });
+    await expect(service.activateRuleVersion(ruleReviewer, candidate.id)).rejects.toMatchObject({ response: { code: 'COMMERCIAL_RULE_VERSION_OVERLAP_REQUIRES_SPLIT' } });
   });
 });

@@ -1,7 +1,11 @@
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { Dashboard, Onboarding, Products, Inventory, Bookings, Payouts, Performance, AdminDashboard, AdminVendors, AdminProducts, AdminProductCreatePanel, AdminExperienceMatching, AdminReview, AdminCommercial, AdminEligibility, AdminBookings, AdminRefunds, FulfilmentCentre, AdminFulfilment, AdminSettlements, AdminQuality, AdminDemand, Opportunities, AdminDistribution, AdminUsers, AdminAgents, AdminBuyBox, AdminSettings, AdminRegistrationOfferTypes, AdminAuditLog, AdminPromotions, AdminApprovals, AdminDeveloperNotes, VendorBuyBox, AgentProductView, AgentBookings, DeveloperNotesPage, PartnerAddProductPage, PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage, PartnerPromotionsPage, PartnerReportsPage, PartnerSettingsPage, AgentDashboardPage, AgentFinancePage, AgentReportsPage, AgentSettingsPage, AgentMarketplace } from './lazyPages';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import './release-v2.css';
+import { Dashboard, Onboarding, Products, Inventory, Bookings, Payouts, Performance, AdminDashboard, AdminVendors, AdminProducts, AdminProductCreatePanel, AdminExperienceMatching, AdminReview, AdminCommercial, AdminEligibility, AdminBookings, AdminRefunds, FulfilmentCentre, AdminFulfilment, AdminSettlements, AdminQuality, AdminDemand, Opportunities, AdminDistribution, AdminUsers, AdminAgents, AdminBuyBox, AdminSettings, AdminAuditLog, AdminPromotions, AdminApprovals, AdminDeveloperNotes, VendorBuyBox, AgentProductView, AgentBookings, DeveloperNotesPage, PartnerAddProductPage, PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage, PartnerPromotionsPage, PartnerAgreementPage, PartnerReportsPage, PartnerSettingsPage, AgentDashboardPage, AgentFinancePage, AgentReportsPage, AgentSettingsPage, AgentMarketplace } from './lazyPages';
 import { Loading } from './components/Ui';
 import { api, type User, type VendorOutlet, type VendorOutletList, type VendorProfile } from './api';
+import AdminPermissionMatrix from './components/AdminPermissionMatrix';
+import AdminTopbar from './layouts/AdminTopbar';
+import { adminNavigation } from './layouts/adminNavigation';
 import VendorShell from './layouts/VendorShell';
 import { partnerHubCountsFromDashboard, partnerHubNavigation } from './layouts/vendorNavigation';
 import ImpersonationBanner from './components/ImpersonationBanner';
@@ -21,35 +25,72 @@ import './layouts/partner-ux.css';
 import './pages/onboarding-ux.css';
 import './layouts/vendor-theme.css';
 import './layouts/console-theme.css';
+import './layouts/admin-reference.css';
+import './layouts/vendor-reference.css';
+import './layouts/vendor-growth.css';
+import { AdminSupport, AdminVendorVerification, AdminPricingRulesView, PartnerSupportPreview, PartnerAvailabilityPage, PartnerHelpPage, PartnerReviewsPage, PartnerWebsitePage, PartnerSocialPage, VendorStorefront, PartnerSupportPage, ManageBooking } from './lazyPages';
 
 const demoCredentials = { vendor: { email: import.meta.env.VITE_DEMO_VENDOR_EMAIL || '', password: import.meta.env.VITE_DEMO_VENDOR_PASSWORD || '' }, superAdmin: { email: import.meta.env.VITE_DEMO_SUPER_ADMIN_EMAIL || '', password: import.meta.env.VITE_DEMO_SUPER_ADMIN_PASSWORD || '' }, admin: { email: import.meta.env.VITE_DEMO_ADMIN_EMAIL || '', password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || '' }, agent: { email: import.meta.env.VITE_DEMO_AGENT_EMAIL || '', password: import.meta.env.VITE_DEMO_AGENT_PASSWORD || '' } } as const;
 const pages = { dashboard: { title: 'Overview', sub: 'Welcome back', component: Dashboard }, onboarding: { title: 'Onboarding', sub: 'Complete verification to unlock full catalogue access', component: Onboarding }, products: { title: 'Products', sub: 'Manage products, revisions, options and rate plans', component: Products }, availability: { title: 'Inventory', sub: 'Manage schedules, capacity, blackouts and operational resources', component: Inventory }, bookings: { title: 'Bookings', sub: 'Confirm, track and fulfil incoming reservations', component: Bookings }, fulfilment: { title: 'Fulfilment', sub: 'Service-day operations, evidence and vouchers', component: FulfilmentCentre }, payouts: { title: 'Payouts', sub: 'Track earnings and settlement cycles', component: Payouts }, performance: { title: 'Performance', sub: 'SLA, ratings and operational quality', component: Performance }, opportunities: { title: 'Opportunities', sub: 'Respond to targeted supply opportunities', component: Opportunities }, buybox: { title: 'Buy Box', sub: 'Bid for recommended marketplace placement', component: VendorBuyBox } } as const;
 export const vendorNavigation = Object.entries(pages).map(([key, value]) => ({ key: key as VendorPage, label: key === 'products' ? 'Products' : key === 'buybox' ? 'Buy Box' : key[0].toUpperCase() + key.slice(1), ...value }));
-type PartnerPage = 'add-product' | 'edit-product' | 'bulk-upload' | 'promotions' | 'reports' | 'settings' | 'developer-notes';
+type PartnerPage = 'agreement' | 'add-product' | 'edit-product' | 'bulk-upload' | 'promotions' | 'reviews' | 'website' | 'social' | 'help' | 'reports' | 'settings' | 'developer-notes';
 type VendorPage = keyof typeof pages | PartnerPage;
 type AgentPage = AgentNavKey;
-const agentPaths: Record<AgentPage, string> = { dashboard: '/agent/dashboard', marketplace: '/agent/marketplace', bookings: '/agent/bookings', payments: '/agent/payments', reports: '/agent/reports', settings: '/agent/settings' };
+const agentPaths: Record<AgentPage, string> = { dashboard: '/agent/dashboard', marketplace: '/agent/marketplace', bookings: '/agent/bookings', payments: '/agent/payments', reports: '/agent/reports', settings: '/agent/settings', support: '/agent/support' };
 export function agentPageFromPath(pathname: string): AgentPage { const path = routePath(pathname); return (Object.entries(agentPaths).find(([, value]) => value === path)?.[0] as AgentPage | undefined) || 'marketplace'; }
 export function agentCanBook(role: User['organizationRole']): boolean { return role === 'OWNER' || role === 'CATALOGUE' || role === 'OPERATIONS'; }
-export type AdminPage = 'dashboard' | 'users' | 'approvals' | 'agents' | 'vendors' | 'products' | 'matching' | 'review' | 'commercial' | 'eligibility' | 'bookings' | 'refunds' | 'fulfilment' | 'settlements' | 'quality' | 'demand' | 'distribution' | 'buybox' | 'settings' | 'registration-offers' | 'audit' | 'promotions' | 'developer';
-const vendorPaths: Record<VendorPage, string> = { dashboard: '/vendor/dashboard', onboarding: '/vendor/onboarding', products: '/vendor/products', 'add-product': '/vendor/products/new', 'edit-product': '/vendor/products/:productId/edit', 'bulk-upload': '/vendor/bulk-upload', promotions: '/vendor/promotions', reports: '/vendor/reports', settings: '/vendor/settings', 'developer-notes': '/vendor/developer-notes', availability: '/vendor/availability', bookings: '/vendor/bookings', fulfilment: '/vendor/fulfilment', payouts: '/vendor/payouts', performance: '/vendor/performance', opportunities: '/vendor/opportunities', buybox: '/vendor/buy-box' };
+const AdminCatalogue = lazy(() => import('./pages/AdminCatalogue'));
+const AdminReports = lazy(() => import('./pages/AdminReports'));
+const AdminLocations = lazy(() => import('./AdminLocations'));
+export type AdminPage = 'reports' | 'catalogue' | 'locations' | 'dashboard' | 'users' | 'approvals' | 'agents' | 'vendors' | 'products' | 'matching' | 'review' | 'commercial' | 'eligibility' | 'bookings' | 'refunds' | 'fulfilment' | 'settlements' | 'quality' | 'demand' | 'distribution' | 'buybox' | 'settings' | 'audit' | 'promotions' | 'support' | 'developer';
+const vendorPaths: Record<VendorPage, string> = { dashboard: '/vendor/dashboard', onboarding: '/vendor/onboarding', products: '/vendor/products', 'add-product': '/vendor/products/new', 'edit-product': '/vendor/products/:productId/edit', 'bulk-upload': '/vendor/bulk-upload', promotions: '/vendor/promotions', reviews: '/vendor/reviews', website: '/vendor/website', social: '/vendor/social', help: '/vendor/help', reports: '/vendor/reports', agreement: '/vendor/agreement', settings: '/vendor/settings', 'developer-notes': '/vendor/developer-notes', availability: '/vendor/availability', bookings: '/vendor/bookings', fulfilment: '/vendor/fulfilment', payouts: '/vendor/payouts', performance: '/vendor/performance', opportunities: '/vendor/opportunities', buybox: '/vendor/buy-box' };
 const APP_BASE_PATH = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
 function appPath(path: string) { return `${APP_BASE_PATH}${path}`; }
 function routePath(pathname: string) { return APP_BASE_PATH && (pathname === APP_BASE_PATH || pathname.startsWith(`${APP_BASE_PATH}/`)) ? pathname.slice(APP_BASE_PATH.length) || '/' : pathname; }
 function vendorPageFromPath(pathname: string): VendorPage { const normalized = routePath(pathname); if (/^\/vendor\/products\/[^/]+\/edit$/.test(normalized)) return 'edit-product'; const found = (Object.entries(vendorPaths) as Array<[VendorPage, string]>).find(([key, path]) => key !== 'edit-product' && normalized === path); return found?.[0] || 'dashboard'; }
 function vendorProductIdFromPath(pathname: string): string | null { const match = routePath(pathname).match(/^\/vendor\/products\/([^/]+)\/edit$/); return match ? decodeURIComponent(match[1]) : null; }
-const adminPaths: Record<AdminPage, string> = { dashboard: '/admin/dashboard', users: '/admin/users', approvals: '/admin/approvals', agents: '/admin/agents', vendors: '/admin/vendors', products: '/admin/products', matching: '/admin/experience-matching', review: '/admin/product-review', commercial: '/admin/commercial', eligibility: '/admin/eligibility', bookings: '/admin/bookings', refunds: '/admin/refunds', fulfilment: '/admin/fulfilment', settlements: '/admin/settlements', quality: '/admin/quality', demand: '/admin/demand', distribution: '/admin/distribution', buybox: '/admin/buy-box', settings: '/admin/settings', 'registration-offers': '/admin/registration-offer-types', audit: '/admin/audit-log', promotions: '/admin/promotions', developer: '/admin/developer-notes' };
-function adminPageFromPath(pathname: string): AdminPage { const normalized = routePath(pathname); const found = (Object.entries(adminPaths) as Array<[AdminPage, string]>).find(([, path]) => normalized === path); return found?.[0] || 'dashboard'; }
+const adminPaths: Record<AdminPage, string> = { reports: '/admin/reports', dashboard: '/admin/dashboard', catalogue: '/admin/catalogue', locations: '/admin/locations', users: '/admin/users', approvals: '/admin/approvals', agents: '/admin/agents', vendors: '/admin/vendors', products: '/admin/products', matching: '/admin/experience-matching', review: '/admin/product-review', commercial: '/admin/commercial', eligibility: '/admin/eligibility', bookings: '/admin/bookings', refunds: '/admin/refunds', fulfilment: '/admin/fulfilment', settlements: '/admin/settlements', quality: '/admin/quality', demand: '/admin/demand', distribution: '/admin/distribution', buybox: '/admin/buy-box', settings: '/admin/settings', audit: '/admin/audit-log', promotions: '/admin/promotions', support: '/admin/support', developer: '/admin/developer-notes' };
+const legacySignupRoute = '/admin/registration-offer-types';
+const legacySignupPath = () => routePath(window.location.pathname) === legacySignupRoute;
+function adminPageFromPath(pathname: string): AdminPage { const normalized = routePath(pathname); if (normalized === legacySignupRoute) return 'catalogue'; const found = (Object.entries(adminPaths) as Array<[AdminPage, string]>).find(([, path]) => normalized === path); return found?.[0] || 'dashboard'; }
 export function adminPageForRole(pathname: string, role: User['role']): AdminPage { const requested = adminPageFromPath(pathname); return (requested === 'users' || requested === 'settings') && role !== 'SUPER_ADMIN' ? 'dashboard' : requested; }
 
 export default function App() {
-    const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number }>({ bookings: 0, products: 0, kyc: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
-  useEffect(() => { if (!api.token) { setChecking(false); return; } api.request<User>('/auth/me').then((nextUser) => { setUser(nextUser); if (nextUser.mustChangePassword) { setChangePasswordOpen(true); if (nextUser.role === 'VENDOR') { setPage('onboarding'); window.history.replaceState({}, '', appPath(vendorPaths.onboarding)); } } }).catch(() => api.setToken(null)).finally(() => setChecking(false)); }, []);
+  if (/^\/manage-booking\/?$/.test(routePath(window.location.pathname))) {
+    return <Suspense fallback={<Loading />}><ManageBooking /></Suspense>;
+  }
+  return <PartnerApp />;
+}
+
+function PartnerApp() {
+    const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+  const addProductOutlets = page === 'add-product' ? outlets.filter(outlet => outlet.status === 'ACTIVE') : outlets;
+  const soleProductOutletId = page === 'add-product' && addProductOutlets.length === 1 ? addProductOutlets[0].id : null;
+
+  useEffect(() => {
+    if (!api.token) { setChecking(false); return; }
+    async function getUser() {
+      try { return await api.request<User>('/auth/me'); }
+      catch (error) {
+        if (!api.restoreAdminSession()) throw error;
+        return api.request<User>('/auth/me');
+      }
+    }
+    void getUser().then(nextUser => {
+      setUser(nextUser);
+      if (!nextUser.mustChangePassword || nextUser.isImpersonating) return;
+      setChangePasswordOpen(true);
+      if (nextUser.role === 'VENDOR') {
+        setPage('onboarding');
+        window.history.replaceState({}, '', appPath(vendorPaths.onboarding));
+      }
+    }).catch(() => api.setToken(null)).finally(() => setChecking(false));
+  }, []);
   useEffect(() => { const onPopState = () => setPublicRoute(routePath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, []);
   useEffect(() => {
     let cancelled = false;
     setScopeReady(false);
-    if (user?.role !== 'VENDOR' || user.mustChangePassword) { setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); api.setActiveOutletId(null); return; }
+    if (user?.role !== 'VENDOR' || user.mustChangePassword || user.partnerSupportPreview) { setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); api.setActiveOutletId(null); return; }
     async function loadScope() {
       try {
         const result = await api.request<VendorOutletList>('/vendor/outlets');
@@ -66,10 +107,33 @@ export default function App() {
     api.request<VendorProfile>('/vendor/profile').then((value) => { if (!cancelled) setProfile(value); }).catch(() => { if (!cancelled) setProfile(null); });
     api.request<{ status: string }>('/vendor/onboarding').then((value) => { if (!cancelled) setOnboardingStatus(value.status); }).catch(() => { if (!cancelled) setOnboardingStatus('PENDING'); });
     return () => { cancelled = true; window.removeEventListener('voya:outlets-changed', loadScope); window.removeEventListener('popstate', loadScope); };
-  }, [user?.id, user?.tenantId, user?.role, user?.mustChangePassword]);
-  useEffect(() => { if (user?.role !== 'VENDOR' || !scopeReady) return; let cancelled = false; api.request<any>('/dashboard/summary').then((summary) => { if (!cancelled) setHubCounts(partnerHubCountsFromDashboard(summary)); }).catch(() => { if (!cancelled) setHubCounts({ bookings: 0, products: 0, kyc: 0 }); }); return () => { cancelled = true; }; }, [user?.id, activeOutletId, scopeReady]);
+  }, [user?.id, user?.tenantId, user?.role, user?.mustChangePassword, user?.partnerSupportPreview]);
+  useEffect(() => {
+    if (user?.role !== 'VENDOR' || !scopeReady) return;
+    let active = true;
+    const refresh = () => {
+      api.request<Parameters<typeof partnerHubCountsFromDashboard>[0]>('/dashboard/summary')
+        .then(summary => { if (active) setHubCounts(partnerHubCountsFromDashboard(summary)); })
+        .catch(() => { if (active) setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); });
+    };
+    refresh();
+    window.addEventListener('voya:review-replied', refresh);
+    return () => { active = false; window.removeEventListener('voya:review-replied', refresh); };
+  }, [user?.id, activeOutletId, scopeReady]);
 
-  useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword]);
+  useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword || user.partnerSupportPreview) return; if (routePath(window.location.pathname).startsWith('/site/')) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword, user?.partnerSupportPreview]);
+  useLayoutEffect(() => {
+    if (!scopeReady || user?.role !== 'VENDOR' || user.mustChangePassword || !soleProductOutletId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('outletId') !== soleProductOutletId) {
+      url.searchParams.set('outletId', soleProductOutletId);
+      window.history.replaceState(window.history.state, '', url);
+    }
+    if (activeOutletId !== soleProductOutletId) {
+      api.setActiveOutletId(soleProductOutletId);
+      setActiveOutletId(soleProductOutletId);
+    }
+  }, [scopeReady, user?.role, user?.mustChangePassword, soleProductOutletId, activeOutletId]);
   useLayoutEffect(() => { if (user?.role === 'VENDOR') window.scrollTo(0, 0); }, [page, user?.role]);
   useLayoutEffect(() => {
     const anchor = window.location.hash.slice(1);
@@ -93,17 +157,14 @@ export default function App() {
     proceed();
     return true;
   }
-  useEffect(() => {
-    if (page !== 'add-product' || !scopeReady || user?.role !== 'VENDOR') return;
-    const eligibleOutlets = outlets.filter(outlet => outlet.status === 'ACTIVE');
-    if (eligibleOutlets.length === 1 && eligibleOutlets[0].id !== activeOutletId) changeVendorOutlet(eligibleOutlets[0].id);
-  }, [page, scopeReady, user?.role, outlets, activeOutletId]);
-  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
+  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya-new_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
   function navigatePublic(path: string) {
     window.history.pushState({}, '', `${appPath(path)}#partner-account`);
     setPublicRoute(path);
   }
-  if (checking || (user?.role === 'VENDOR' && !user.mustChangePassword && !scopeReady)) return <div className={`boot${routePath(window.location.pathname).startsWith('/vendor/') ? ' vendor-theme-scope' : /^\/(admin|agent)\//.test(routePath(window.location.pathname)) ? ' console-theme-scope' : ''}`}>Loading Voya...</div>;
+  const storefront = publicRoute.match(/^\/site\/([a-z0-9-]{3,48})\/?$/);
+  if (storefront) return <Suspense fallback={<Loading />}><VendorStorefront key={storefront[1]} slug={storefront[1]} /></Suspense>;
+  if (checking || (user?.role === 'VENDOR' && !user.mustChangePassword && !user.partnerSupportPreview && !scopeReady)) return <div className={`boot${routePath(window.location.pathname).startsWith('/vendor/') ? ' vendor-theme-scope' : /^\/(admin|agent)\//.test(routePath(window.location.pathname)) ? ' console-theme-scope' : ''}`}>Loading Voya...</div>;
   async function handleLogin(nextUser: User) {
     setUser(nextUser);
     if (nextUser.mustChangePassword) {
@@ -130,6 +191,11 @@ export default function App() {
     }
   }
   if (!user) return publicRoute === '/register' ? <Register onRegistered={handleLogin} onBack={() => navigatePublic('/')} /> : <Login onLogin={handleLogin} />;
+  const onPartnerSessionEnded = () => { setUser(null); window.location.assign(import.meta.env.BASE_URL); };
+  if (user.partnerSupportPreview) return <div className="admin-shell partner-support-shell">
+    <ImpersonationBanner user={user} onEnded={onPartnerSessionEnded} />
+    <Suspense fallback={<Loading />}><PartnerSupportPreview /></Suspense>
+  </div>;
   let app: ReactNode;
   if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') app = <AdminApp user={user} logout={logout} />;
   else if (user.role === 'TRAVEL_AGENT') app = <AgentApp user={user} logout={logout} onChangePassword={() => setChangePasswordOpen(true)} />;
@@ -137,57 +203,231 @@ export default function App() {
     const legacyPage = pages[page as keyof typeof pages] || pages.products;
     const vendorName = profile?.displayName || profile?.legalBusinessName || user.fullName || 'Vendor';
     const statusLabel = onboardingStatus && onboardingStatus !== 'APPROVED' ? `ONBOARDING ${onboardingStatus}` : (profile?.verificationStatus || 'Vendor');
-    const titles: Record<PartnerPage, [string, string]> = { 'add-product': ['Add product', 'Create a new marketplace experience'], 'edit-product': ['Edit product', 'Update the selected marketplace experience'], 'bulk-upload': ['Bulk upload', 'Import and review multiple experiences'], promotions: ['Promotions', 'Create and manage time-bound offers'], reports: ['Reports', 'Operational and financial insights'], settings: ['Team & settings', 'Business profile and team access'], 'developer-notes': ['Developer notes', 'Internal implementation notes'] };
+    const titles: Record<PartnerPage, [string, string]> = { agreement: ['Agreement', 'Commercial terms and distribution'], 'add-product': ['Add product', 'Create a new marketplace experience'], 'edit-product': ['Edit product', 'Update the selected marketplace experience'], 'bulk-upload': ['Bulk upload', 'Import and review multiple experiences'], promotions: ['Promotions', 'Create and manage time-bound offers'], reviews: ['Reviews', 'Guest feedback and replies'], website: ['My website', 'Booking website preview'], social: ['Social media', 'Post drafts'], help: ['Help & support', 'Support and quick answers'], reports: ['Reports', 'Operational and financial insights'], settings: ['Team & settings', 'Business profile and team access'], 'developer-notes': ['Developer notes', 'Internal implementation notes'] };
     const vendorTitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Onboarding & Readiness' : page in titles ? titles[page as PartnerPage][0] : legacyPage.title;
     const vendorSubtitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Vendor verification, documents and marketplace readiness' : page in titles ? titles[page as PartnerPage][1] : (page === 'dashboard' ? `Welcome back, ${vendorName}` : legacyPage.sub);
     const LegacyComponent = legacyPage.component;
     let content: ReactNode;
+    const canViewAgreement = ['OWNER', 'FINANCE'].includes(user.organizationRole || '');
+    const canViewCatalogue = user.organizationRole !== 'FINANCE';
+    const canEditInventory = ['OWNER', 'CATALOGUE'].includes(user.organizationRole || '');
+    const workspace = [user.tenantId, user.id || user.sub || user.email].join(':');
     if (page === 'dashboard') content = <PartnerDashboard greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} />;
+    else if (page === 'availability' && canViewCatalogue) content = <PartnerAvailabilityPage readOnly={Boolean(user.isImpersonating)} canEditInventory={canEditInventory} />;
+    else if (page === 'reviews' && canViewCatalogue) content = <PartnerReviewsPage readOnly={Boolean(user.isImpersonating)} />;
+    else if (page === 'website' && canViewCatalogue) content = <PartnerWebsitePage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} name={vendorName} />;
+    else if (page === 'social' && canViewCatalogue) content = <PartnerSocialPage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} />;
+    else if (page === 'help') content = <PartnerHelpPage canViewAgreement={canViewAgreement} readOnly={Boolean(user.isImpersonating)} />;
+    else if (['reviews', 'availability', 'website', 'social'].includes(page) && !canViewCatalogue) content = <div className="alert info" role="status">Your workspace role does not have access to this page.</div>;
     else if (page === 'products') content = <PartnerProductsPage onEditRoute={openVendorProduct} onBulkUploadRoute={() => navigateVendor('bulk-upload')} onAddProductRoute={() => navigateVendor('add-product')} />;
     else if (page === 'edit-product') content = <PartnerEditProductPage productId={vendorProductIdFromPath(window.location.pathname) || ''} onDone={() => navigateVendor('products')} onChanged={() => undefined} />;
-    else if (page === 'bookings') content = <PartnerBookingsPage />;
+    else if (page === 'bookings') content = <PartnerBookingsPage onOpenGuestList={(!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)) ? () => navigateVendor('fulfilment') : undefined} />;
     else if (page === 'payouts') content = <PartnerPaymentsPage />;
     else if (page === 'onboarding') content = <PartnerOnboardingPage onNavigate={() => navigateVendor('products')} onStatusChange={setOnboardingStatus} />;
-    else if (page === 'add-product') content = outlets.some(outlet => outlet.id === activeOutletId && outlet.status === 'ACTIVE')
+    else if (page === 'add-product') content = addProductOutlets.some(outlet => outlet.id === activeOutletId)
       ? <PartnerAddProductPage onDone={() => navigateVendor('products')} onChanged={() => undefined} />
-      : <ProductOutletPrompt outlets={outlets} onSelect={changeVendorOutlet} />;
+      : soleProductOutletId
+        ? <Loading text="Opening Add Product..." />
+        : <ProductOutletPrompt outlets={addProductOutlets} onSelect={changeVendorOutlet} />;
     else if (page === 'bulk-upload') content = <PartnerBulkUploadPage onEditRoute={openVendorProduct} />;
+    else if (page === 'agreement') content = <PartnerAgreementPage />;
     else if (page === 'promotions') content = <PartnerPromotionsPage />;
     else if (page === 'reports') content = <PartnerReportsPage readOnly={Boolean(user.isImpersonating)} />;
     else if (page === 'settings') content = <PartnerSettingsPage canManageTeam={user.organizationRole === 'OWNER'} />;
     else if (page === 'developer-notes') content = <DeveloperNotesPage />;
     else content = <div className="partner-legacy-page"><LegacyComponent /></div>;
-    const hubNav = partnerHubNavigation.map((item) => ({ ...item, ...(item.key === 'bookings' ? { count: hubCounts.bookings } : item.key === 'onboarding' ? { count: hubCounts.kyc } : {}) }));
-    app = <VendorShell key={activeOutletId || 'all-outlets'} onboardingStatus={onboardingStatus} activeKey={page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={outlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;
+    const counts: Record<string, number> = { ...hubCounts, onboarding: hubCounts.kyc };
+    const hubNav = partnerHubNavigation.filter(item => (item.key !== 'agreement' || canViewAgreement)
+      && (canViewCatalogue || !['reviews', 'availability', 'website', 'social'].includes(item.key)))
+      .map(item => ({ ...item, count: counts[item.key] }));
+    app = <VendorShell key={activeOutletId || 'all-outlets'} onboardingStatus={onboardingStatus} activeKey={page === 'fulfilment' ? 'bookings' : page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={addProductOutlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={soleProductOutletId ? undefined : changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;
   }
   const passwordDialog = user && changePasswordOpen ? <ChangePasswordDialog key={`${user.id || user.sub || user.email}-${Boolean(user.mustChangePassword)}`} theme={user.role === 'VENDOR' ? 'vendor' : 'console'} required={Boolean(user.mustChangePassword)} onClose={() => setChangePasswordOpen(false)} onChanged={() => setUser((current) => current ? { ...current, mustChangePassword: false } : current)} /> : null;
-  return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={() => { setUser(null); window.location.assign(import.meta.env.BASE_URL); }} />{app}{passwordDialog}</> : <>{app}{passwordDialog}</>;
+  return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={onPartnerSessionEnded} />{app}{passwordDialog}</> : <>{app}{passwordDialog}</>;
 }
 
 function AdminApp({ user, logout }: { user: User; logout: () => void }) {
-  const canManageUsers = user.role === 'SUPER_ADMIN'; const safePage = (requested: AdminPage): AdminPage => (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested; const [page, setPage] = useState<AdminPage>(() => adminPageForRole(window.location.pathname, user.role)); const [approvalCount, setApprovalCount] = useState<number | null>(null); const [mobileMenuOpen, setMobileMenuOpen] = useState(false); const roleLabel = user.role === 'SUPER_ADMIN' ? 'Super admin' : 'Admin';
-  const title = page === 'dashboard' ? 'Marketplace overview' : page === 'approvals' ? 'Approvals' : page === 'products' ? 'Activities' : page === 'matching' ? 'Multi-supplier engine' : page === 'commercial' ? 'Pricing & margins' : page === 'settlements' ? 'Finance' : page === 'agents' ? 'Travel agents' : page === 'audit' ? 'Team & audit log' : page === 'settings' ? 'Configuration' : page === 'registration-offers' ? 'Registration offer types' : page === 'developer' ? 'Developer notes' : page[0].toUpperCase() + page.slice(1);
-  useEffect(() => { const requested = adminPageFromPath(window.location.pathname); const next = adminPageForRole(window.location.pathname, user.role); if (!routePath(window.location.pathname).startsWith('/admin/') || next !== requested) window.history.replaceState({}, '', appPath(adminPaths[next])); setPage(next); const onPopState = () => { const requestedPage = adminPageFromPath(window.location.pathname); const safe = adminPageForRole(window.location.pathname, user.role); if (safe !== requestedPage) window.history.replaceState({}, '', appPath(adminPaths[safe])); setPage(safe); }; window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user.role]);
-  useEffect(() => { let active = true; const refreshApprovals = () => { api.request<{ approvals?: { total?: number } }>('/admin/dashboard').then((summary) => { if (active) setApprovalCount(summary.approvals?.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, page]);
-  useEffect(() => { if (!mobileMenuOpen) return; const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileMenuOpen(false); }; window.addEventListener('keydown', closeOnEscape); return () => window.removeEventListener('keydown', closeOnEscape); }, [mobileMenuOpen]);
-  function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string }) { const safe = safePage(next); setPage(safe); setMobileMenuOpen(false); const params = new URLSearchParams(); if (options?.vendorId) params.set('vendorId', options.vendorId); if (options?.action) params.set('action', options.action); if (options?.q) params.set('q', options.q); const query = params.size ? `?${params.toString()}` : ''; const nextPath = `${appPath(adminPaths[safe])}${query}`; if (window.location.pathname + window.location.search !== nextPath) { window.history.pushState({}, '', nextPath); window.dispatchEvent(new PopStateEvent('popstate')); } }
-  const sections: Array<{ label?: string; items: Array<[AdminPage, string]> }> = [
-    { items: [['dashboard', 'Dashboard'], ['approvals', 'Approvals']] },
-    { label: 'Supply', items: [['vendors', 'Vendors'], ['products', 'Activities'], ['matching', 'Multi-supplier engine'], ['bookings', 'Bookings']] },
-    { label: 'Revenue', items: [['commercial', 'Pricing & margins'], ['promotions', 'Promotions']] },
-    { label: 'Distribution', items: [['agents', 'Travel agents']] },
-    { label: 'Money', items: [['settlements', 'Finance']] },
-    { label: 'System', items: [['audit', 'Team & audit log'], ['registration-offers', 'Registration offer types'], ['settings', 'Configuration'], ['developer', 'Developer notes']] },
-  ];
-  const visibleSections = canManageUsers ? sections : sections.map((section) => ({ ...section, items: section.items.filter(([key]) => key !== 'users' && key !== 'settings') })).filter((section) => section.items.length > 0);
-  const content = page === 'dashboard' ? <AdminDashboard onNavigate={navigate} /> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} /> : page === 'agents' ? <AdminAgents canImpersonate={user.role === 'SUPER_ADMIN'} /> : page === 'vendors' ? <AdminVendors canImpersonate={user.role === 'SUPER_ADMIN'} canCreateVendor={user.role === 'ADMIN' || user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub} onViewProducts={(vendorId) => navigate('products', { vendorId })} onCreateActivity={(vendorId) => navigate('products', { vendorId, action: 'create' })} /> : page === 'products' ? <><AdminProductCreatePanel canPublishDirectly={canManageUsers} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} /><AdminProducts /></> : page === 'matching' ? <AdminExperienceMatching canApprove={user.role === 'ADMIN' || user.role === 'SUPER_ADMIN'} /> : page === 'commercial' ? <AdminCommercial canApprove={user.role === 'ADMIN' || user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} /> : page === 'bookings' ? <><div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Support and finance act from here.</p></div></div><AdminBookings /></> : page === 'promotions' ? <><div className="admin-hero"><div><h2>Promotions</h2><p className="muted">Coupons we fund, and promotions vendors run on their own activities.</p></div></div><AdminPromotions /></> : page === 'settlements' ? <><div className="admin-hero"><div><h2>Finance</h2><p className="muted">Vendor payouts, agent wallets, refunds and invoices. Releasing money needs two approvals.</p></div></div><AdminSettlements canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><div className="admin-hero"><div><h2>Team &amp; audit log</h2><p className="muted">Internal staff, what each role can do, and every change made on the platform.</p></div></div>{canManageUsers && <AdminUsers />}<AdminAuditLog /></div> : page === 'settings' ? <AdminSettings /> : page === 'registration-offers' ? <AdminRegistrationOfferTypes /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
-  return <div className="admin-shell"><aside className={`admin-sidebar${mobileMenuOpen ? ' mobile-menu-open' : ''}`}><div className="brand"><div className="brand-mark">A</div><div><b>Partner Hub Admin</b><small>Tours &amp; Attractions · internal</small></div><button type="button" className="admin-mobile-menu-toggle" aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'} aria-controls="admin-mobile-navigation" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((open) => !open)}>{mobileMenuOpen ? 'Close' : 'Menu'}</button></div><nav id="admin-mobile-navigation" className={`admin-nav${mobileMenuOpen ? ' is-open' : ''}`} aria-label="Admin navigation">{visibleSections.map((section) => <div className="admin-nav-section" key={section.label || 'primary'}>{section.label && <div className="admin-nav-label">{section.label}</div>}{section.items.map(([key, label]) => <button key={key} className={page === key ? 'active' : ''} aria-current={page === key ? 'page' : undefined} onClick={() => navigate(key)}>{label}{key === 'approvals' && approvalCount != null && <span className="admin-nav-count">{approvalCount}</span>}</button>)}</div>)}</nav><div className="sidebar-foot"><div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div><div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div><button type="button" className="admin-signout" onClick={logout}>Sign out</button></div></aside><main className="admin-main"><header className="topbar"><div><h1>{title}</h1><p>All channels · live data</p></div><div className="top-actions"><span className="verified">{roleLabel}</span><button className="logout" onClick={logout}>Sign out</button></div></header><div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div></main></div>;
+  const canManageUsers = user.role === 'SUPER_ADMIN';
+  const canManageSignup = canManageUsers || !user.staffRole;
+  const canUseSupport = canManageUsers || ['SUPPLY', 'OPERATIONS', 'FINANCE', 'AGENT_MANAGER'].includes(user.staffRole || '');
+  const rolePages: Record<string, AdminPage[]> = {
+    QC: ['catalogue', 'locations', 'products', 'matching'], SUPPLY: ['catalogue', 'locations', 'vendors', 'products', 'matching', 'bookings', 'support'], OPERATIONS: ['bookings', 'refunds', 'fulfilment', 'products', 'support', 'vendors', 'agents'],
+    FINANCE: ['settlements', 'refunds', 'audit', 'support', 'agents', 'bookings', 'vendors'], REVENUE: ['commercial', 'distribution', 'products', 'promotions', 'matching', 'agents'], AGENT_MANAGER: ['agents', 'bookings', 'promotions', 'support'],
+  };
+  const contextualRolePages: Record<string, Partial<Record<AdminPage, AdminPage>>> = {
+    SUPPLY: { commercial: 'vendors' }, REVENUE: { vendors: 'commercial' }, FINANCE: { promotions: 'settlements' },
+  };
+  const contextualPages = contextualRolePages[user.staffRole || ''] ?? {};
+  const allowed = user.staffRole ? ['dashboard', 'approvals', 'reports', ...(rolePages[user.staffRole] || [])] : undefined;
+  const safePage = (requested: AdminPage): AdminPage => requested === 'support' && !canUseSupport ? 'approvals' : allowed && !allowed.includes(requested) && !contextualPages[requested] ? 'approvals' :
+    (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested;
+  const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
+  const [dashboardVendorId, setDashboardVendorId] = useState(() => new URLSearchParams(window.location.search).get('vendorId'));
+  const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [approvalCount, setApprovalCount] = useState<number | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const mobileDrawer = useRef<HTMLDialogElement>(null);
+  const roleLabel = user.role === 'SUPER_ADMIN' ? 'Super admin' : 'Admin';
+  const title = page === 'dashboard' ? 'Marketplace overview' : page === 'approvals' ? 'Work queue' : page === 'support' ? 'Support & disputes' : page === 'products' ? 'Products' : page === 'matching' ? 'Product matching' : page === 'commercial' ? 'Pricing & margins' : page === 'settlements' ? 'Finance' : page === 'agents' ? 'Travel agents' : page === 'users' ? 'Staff & roles' : page === 'audit' ? 'Audit log' : page === 'settings' ? 'Settings' : page === 'developer' ? 'Developer notes' : page[0].toUpperCase() + page.slice(1);
+  useEffect(() => {
+    function syncPage() {
+      const { pathname } = window.location;
+      const requested = adminPageFromPath(pathname);
+      const next = safePage(adminPageForRole(pathname, user.role));
+      if (legacySignupPath() && next === 'catalogue' && canManageSignup) {
+        window.history.replaceState({}, '', appPath(adminPaths.catalogue) + '?tab=vendor-sign-up');
+      } else if (legacySignupPath() || !routePath(pathname).startsWith('/admin/') || next !== requested) {
+        window.history.replaceState({}, '', appPath(adminPaths[next]));
+      }
+      setPage(next);
+      setMobileMenuOpen(false);
+      setMobileSearchOpen(false);
+      setDashboardVendorId(next === 'dashboard' ? new URLSearchParams(window.location.search).get('vendorId') : null);
+    }
+    syncPage();
+    window.addEventListener('popstate', syncPage);
+    return () => window.removeEventListener('popstate', syncPage);
+  }, [user.role, user.staffRole]);
+  const dashboardOpen = page === 'dashboard';
+  useEffect(() => { if (dashboardOpen) return; let active = true; const refreshApprovals = () => { api.request<{ total: number }>('/admin/work-queue/summary').then((summary) => { if (active) setApprovalCount(summary.total ?? 0); }).catch(() => { if (active) setApprovalCount(null); }); }; refreshApprovals(); window.addEventListener('voya:approvals-changed', refreshApprovals); return () => { active = false; window.removeEventListener('voya:approvals-changed', refreshApprovals); }; }, [user.role, user.staffRole, dashboardOpen]);
+  useLayoutEffect(() => {
+    const drawer = mobileDrawer.current;
+    if (mobileMenuOpen && drawer && !drawer.open) drawer.showModal();
+    else if (!mobileMenuOpen && drawer?.open) drawer.close();
+  }, [mobileMenuOpen]);
+  useEffect(() => {
+    const mobile = window.matchMedia?.('(max-width: 900px)');
+    if (!mobile) return;
+    function closeOnDesktop(event: MediaQueryListEvent) {
+      if (event.matches) return;
+      setMobileMenuOpen(false);
+      setMobileSearchOpen(false);
+    }
+    mobile.addEventListener('change', closeOnDesktop);
+    return () => mobile.removeEventListener('change', closeOnDesktop);
+  }, []);
+  function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string; section?: 'groups' | 'selection-weights' | 'sync-errors'; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; bookingId?: string; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
+    const safe = safePage(next);
+    setPage(safe);
+    setMobileMenuOpen(false);
+    setMobileSearchOpen(false);
+    const params = new URLSearchParams();
+    if (options?.vendorId) params.set('vendorId', options.vendorId);
+    if (options?.action) params.set('action', options.action);
+    if (options?.q) params.set('q', options.q);
+    if (options?.section) params.set('section', options.section);
+    if (options?.queueType) params.set('type', options.queueType);
+    if (options?.queueView) params.set('view', options.queueView);
+    if (options?.bookingId) params.set('bookingId', options.bookingId);
+    if (options?.payoutId) params.set('payoutId', options.payoutId);
+    if (options?.refundId) params.set('refundId', options.refundId);
+    if (options?.tab) params.set('tab', options.tab);
+    const query = params.size ? `?${params.toString()}` : '';
+    const nextPath = `${appPath(adminPaths[safe])}${query}`;
+    if (window.location.pathname + window.location.search !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+  }
+  function openDashboardVendor(vendorId: string) {
+    if (!canOpenVendorOnDashboard) {
+      navigate('vendors', { vendorId });
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('vendorId') === vendorId) return;
+    url.searchParams.set('vendorId', vendorId);
+    if (dashboardVendorId) window.history.replaceState(window.history.state, '', url);
+    else window.history.pushState({ ...window.history.state, dashboardVendorDrawer: true }, '', url);
+    setDashboardVendorId(vendorId);
+  }
+  function closeDashboardVendor() {
+    if (window.history.state?.dashboardVendorDrawer) {
+      window.history.back();
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete('vendorId');
+    window.history.replaceState(window.history.state, '', url);
+    setDashboardVendorId(null);
+  }
+  const vendorActions = {
+    canManageNotes: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY' || user.staffRole === 'OPERATIONS',
+    canResetPassword: canManageUsers,
+    onOpenPricingRules: user.staffRole === 'SUPPLY' ? () => navigate('commercial') : undefined,
+    canImpersonate: canManageUsers || user.staffRole === 'SUPPLY' || user.staffRole === 'OPERATIONS',
+    canCreateVendor: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY',
+    canReviewVendor: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY',
+    canViewBookings: safePage('bookings') === 'bookings',
+    currentUserId: user.id || user.sub,
+    onViewProducts: safePage('products') === 'products' ? (vendorId: string) => navigate('products', { vendorId }) : undefined,
+    onCreateActivity: (vendorId: string) => navigate('products', { vendorId, action: 'create' }),
+  };
+  const visibleSections = adminNavigation
+    .map(section => ({ ...section, items: section.items.filter(([key]) => safePage(key) === key && !contextualPages[key]) }))
+    .filter(section => section.items.length > 0);
+  const activeNavigation = contextualPages[page] ?? page;
+  const canEditProducts = canManageUsers || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole);
+  const canReviewProducts = canManageUsers || !user.staffRole || user.staffRole === 'QC';
+  const content = page === 'reports' ? <AdminReports /> : page === 'catalogue' ? <AdminCatalogue canEditMapping={user.role === 'SUPER_ADMIN' || !user.staffRole} canManageDestinations={canManageUsers} canManageSignup={canManageSignup} initialSignup={legacySignupPath() || new URLSearchParams(window.location.search).get('tab') === 'vendor-sign-up'} openLocations={safePage('locations') === 'locations' ? () => navigate('locations') : undefined} /> : page === 'locations' ? <AdminLocations /> : page === 'support' ? <AdminSupport canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} currentUserId={user.id || user.sub} /> : page === 'dashboard' ? <><AdminDashboard role={user.staffRole || roleLabel} canNavigate={target => safePage(target) === target} onNavigate={navigate} onOpenVendor={openDashboardVendor} onQueueLoaded={setApprovalCount} />
+    {canOpenVendorOnDashboard && dashboardVendorId && <Suspense fallback={<Loading text="Opening vendor…" />}>
+      <AdminVendors key={dashboardVendorId} {...vendorActions} dashboardDrawer={{ vendorId: dashboardVendorId, onClose: closeDashboardVendor }} />
+    </Suspense>}</> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} currentUserId={user.id || user.sub} canManageStaff={canManageUsers} hideLegacyTerms={Boolean(user.staffRole)} /> : page === 'agents' ? <AdminAgents canResetPassword={canManageUsers} canManageGroups={user.role === 'SUPER_ADMIN' || !user.staffRole} canManage={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'AGENT_MANAGER'} canImpersonate={canManageUsers || user.staffRole === 'OPERATIONS' || user.staffRole === 'AGENT_MANAGER'} /> : page === 'vendors' ? (user.staffRole === 'REVENUE' ? <AdminVendorVerification /> : <AdminVendors {...vendorActions} />) : page === 'products' ? <AdminProducts canEdit={canEditProducts} canPause={canReviewProducts} canOpenDistribution={safePage('distribution') === 'distribution'} canPublishDirectly={canManageUsers} canReview={canReviewProducts} canManageChannels={canManageUsers || !user.staffRole} createAction={canEditProducts && <AdminProductCreatePanel canPublishDirectly={canManageUsers} canManageMargins={canManageUsers || !user.staffRole} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} />} /> : page === 'matching' ? <AdminExperienceMatching rulesOnly={user.role === 'ADMIN' && user.staffRole === 'REVENUE'} canReadAgents={user.role === 'SUPER_ADMIN' || !user.staffRole} canApprove={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'QC'} currentUserId={user.id || user.sub} /> : page === 'commercial' ? (user.staffRole === 'SUPPLY' ? <AdminPricingRulesView /> : <AdminCommercial onOpenVendorVerification={user.staffRole === 'REVENUE' ? () => navigate('vendors') : undefined} onOpenSelectionWeights={safePage('matching') === 'matching' ? () => navigate('matching', { section: 'selection-weights' }) : undefined} onManageAgentGroups={user.role === 'SUPER_ADMIN' || !user.staffRole ? () => navigate('agents', { section: 'groups' }) : undefined} canApprove={user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} />) : page === 'bookings' ? <AdminBookings canOperate={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'OPERATIONS'} canOpenRefunds={safePage('refunds') === 'refunds'} canOpenSupport={canUseSupport} /> : page === 'promotions' ? <AdminPromotions currentUserId={user.id || user.sub || ''} canOpenCouponQueue={user.staffRole !== 'FINANCE'} showVendorPromotions={user.staffRole !== 'AGENT_MANAGER' && user.staffRole !== 'FINANCE'} canEditVendorPromotions={user.role === 'SUPER_ADMIN' || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole)} canProposeCoupon={user.role === 'SUPER_ADMIN' || ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole || '')} canManageCoupon={user.role === 'SUPER_ADMIN'} /> : page === 'settlements' ? <><div className="admin-hero"><div><h2>Payouts &amp; finance</h2><p className="muted">Vendor payouts, refunds, agent wallets and tax. Payout releases require a second approver.</p></div>{user.staffRole === 'FINANCE' && <button type="button" className="btn" onClick={() => navigate('promotions')}>Voya coupons</button>}</div><AdminSettlements financeStaff={user.staffRole === 'FINANCE'} canConfigure={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} onOpenRefunds={() => navigate('refunds')} /></> : page === 'audit' ? <div className="admin-team-page"><AdminAuditLog />{!canManageUsers && <details><summary>Permission matrix</summary><AdminPermissionMatrix /></details>}</div> : page === 'settings' ? <AdminSettings /> : page === 'developer' ? <AdminDeveloperNotes /> : page === 'review' ? <AdminReview /> : page === 'refunds' ? <AdminRefunds canResolve={canManageUsers || !user.staffRole} canManageRefunds={canManageUsers || !user.staffRole || user.staffRole === 'FINANCE'} /> : page === 'fulfilment' ? <AdminFulfilment /> : page === 'quality' ? <AdminQuality /> : page === 'demand' ? <AdminDemand /> : page === 'distribution' ? <AdminDistribution managing={user.role === 'SUPER_ADMIN' || !user.staffRole} /> : page === 'buybox' ? <AdminBuyBox /> : page === 'users' ? <AdminUsers /> : <AdminEligibility />;
+  const sidebar = (mobile: boolean) => <>
+    <div className="brand">
+      <div className="brand-mark" aria-hidden="true">V</div>
+      <div><b>Voya Admin</b><small>Marketplace console</small></div>
+      {mobile && <button type="button" className="admin-nav-drawer-close" aria-label="Close navigation menu" autoFocus
+        onClick={() => setMobileMenuOpen(false)}>×</button>}
+    </div>
+    <nav className="admin-nav" aria-label="Admin navigation">
+      {mobile && <button type="button" className="admin-nav-search" onClick={() => {
+        setMobileMenuOpen(false);
+        setMobileSearchOpen(true);
+      }}>Search by public ID</button>}
+      {visibleSections.map(section => (
+        <div className="admin-nav-section" key={section.label}>
+          <div className="admin-nav-label">{section.label}</div>
+          {section.items.map(([key, label, icon]) => (
+            <button type="button" key={key} className={activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'active' : ''}
+              aria-current={page === key ? 'page' : activeNavigation === key || (page === 'locations' && key === 'catalogue') ? 'location' : undefined} onClick={() => navigate(key)}>
+              <span aria-hidden="true">{icon}</span>{label}
+              {key === 'approvals' && approvalCount != null && approvalCount > 0 &&
+                <span className="admin-nav-count">{approvalCount}</span>}
+            </button>
+          ))}
+        </div>
+      ))}
+    </nav>
+    <div className="sidebar-foot">
+      <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
+      <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
+      <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
+    </div>
+  </>;
+  return (
+    <div className="admin-shell">
+      <aside className="admin-sidebar">{sidebar(false)}</aside>
+      <dialog id="admin-mobile-navigation" className="admin-sidebar admin-nav-drawer" ref={mobileDrawer} aria-label="Admin navigation menu"
+        onCancel={() => setMobileMenuOpen(false)} onClose={event => { if (!event.currentTarget.open) setMobileMenuOpen(false); }}
+        onClick={event => { if (event.target === event.currentTarget) setMobileMenuOpen(false); }}>
+        {mobileMenuOpen && <div className="admin-nav-drawer-body">{sidebar(true)}</div>}
+      </dialog>
+      <main className="admin-main">
+        <AdminTopbar key={page} title={title} role={user.staffRole || roleLabel} name={user.fullName || user.email}
+          canOpen={key => safePage(key) === key} navigate={navigate} logout={logout}
+          mobileMenuOpen={mobileMenuOpen} onOpenMenu={() => { setMobileSearchOpen(false); setMobileMenuOpen(true); }}
+          mobileSearchOpen={mobileSearchOpen} onCloseSearch={() => setMobileSearchOpen(false)} />
+        <div className="content"><Suspense fallback={<Loading />}>{content}</Suspense></div>
+      </main>
+    </div>
+  );
 }
 
 function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () => void; onChangePassword: () => void }) {
   const [productId, setProductId] = useState<string | null>(null); const [context, setContext] = useState<AgentSearchContext | null>(null); const [searchState, setSearchState] = useState<AgentSearchState>();
   const [page, setPage] = useState<AgentPage>(() => agentPageFromPath(window.location.pathname)); const canBook = agentCanBook(user.organizationRole); const canFinance = user.organizationRole === 'OWNER' || user.organizationRole === 'FINANCE'; const canMarketplace = user.organizationRole !== 'FINANCE';
-  const allowed: AgentPage[] = ['dashboard', ...(canMarketplace ? ['marketplace' as const] : []), 'bookings', ...(canFinance ? ['payments' as const] : []), 'reports', 'settings'];
+  const allowed: AgentPage[] = ['dashboard', ...(canMarketplace ? ['marketplace' as const] : []), 'bookings', ...(canFinance ? ['payments' as const] : []), 'reports', 'settings', 'support'];
   useEffect(() => {
     let requested = agentPageFromPath(window.location.pathname); if (!allowed.includes(requested)) requested = 'dashboard';
     if (!routePath(window.location.pathname).startsWith('/agent/')) window.history.replaceState({}, '', appPath(agentPaths[requested])); else if (agentPageFromPath(window.location.pathname) !== requested) window.history.replaceState({}, '', appPath(agentPaths[requested]));
@@ -200,6 +440,7 @@ function AgentApp({ user, logout, onChangePassword }: { user: User; logout: () =
   if (page === 'dashboard') content = <AgentDashboardPage user={user} onNavigate={(next) => navigate(next)} />;
   else if (page === 'bookings') content = <AgentBookings canBook={canBook} />;
   else if (page === 'payments') content = <AgentFinancePage />;
+  else if (page === 'support') content = <PartnerSupportPage agent />;
   else if (page === 'reports') content = <AgentReportsPage />;
   else if (page === 'settings') content = <AgentSettingsPage user={user} canManage={user.organizationRole === 'OWNER'} />;
   else if (productId && context) content = <AgentProductView productId={productId} context={context} canBook={canBook} onBack={() => setProductId(null)} />;
@@ -251,6 +492,9 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   const registrationDialog = useRef<HTMLDialogElement>(null);
   const [registrationVisited, setRegistrationVisited] = useState(false);
   const [mode, setMode] = useState<'password' | 'email' | 'otp'>('password');
+  const [staffChallenge, setStaffChallenge] = useState<{ id: string; step: 'verify' | 'enroll' }>();
+  const [staffSetupCode, setStaffSetupCode] = useState('');
+  const [staffSetup, setStaffSetup] = useState<{ setupKey: string; account: string }>();
   const [email, setEmail] = useState(demoCredentials.vendor.email);
   const [password, setPassword] = useState(demoCredentials.vendor.password);
   const [code, setCode] = useState('');
@@ -268,7 +512,13 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
     const dialog = signInDialog.current;
     if (!dialog) return;
     const syncSignInLink = () => {
-      if (window.location.hash === '#partner-account') {
+      const vendorSetup = window.location.hash === '#vendor-setup';
+      if (vendorSetup) {
+        setMode('email');
+        setEmail('');
+        setPassword('');
+      }
+      if (vendorSetup || window.location.hash === '#partner-account') {
         if (!dialog.open && !registrationDialog.current?.open) dialog.showModal();
       } else if (dialog.open) dialog.close();
     };
@@ -283,7 +533,8 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   }
 
   function closeSignIn() {
-    if (window.location.hash === '#partner-account') {
+    resetStaffSignIn();
+    if (window.location.hash === '#partner-account' || window.location.hash === '#vendor-setup') {
       const url = new URL(window.location.href);
       url.hash = '';
       window.history.replaceState(window.history.state, '', url);
@@ -300,7 +551,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   }
 
   const [deviceToken] = useState(() => {
-    const key = 'voya_vendor_trusted_device';
+    const key = 'voya-new_vendor_trusted_device';
     const saved = window.localStorage.getItem(key);
     if (saved) return saved;
     const created = window.crypto.randomUUID();
@@ -318,8 +569,38 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
     e.preventDefault(); setBusy(true); setError(''); setNotice('');
     try {
       const result = await api.login(email, password);
+      if ('staffChallenge' in result) { setStaffChallenge(result.staffChallenge); setPassword(''); setCode(''); return; }
       api.setToken(result.accessToken); await onLogin(result.user);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  function resetStaffSignIn() {
+    if (!staffChallenge) return;
+    setStaffChallenge(undefined);
+    setStaffSetup(undefined);
+    setStaffSetupCode('');
+    setCode('');
+    setError('');
+  }
+
+  async function completeStaffStep(event: FormEvent) {
+    event.preventDefault();
+    if (!staffChallenge) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (staffChallenge.step === 'enroll' && !staffSetup) {
+        setStaffSetup(await api.enrollStaff(staffChallenge.id, staffSetupCode.trim()));
+        setStaffSetupCode('');
+        return;
+      }
+      const result = await api.verifyStaff(staffChallenge.id, code);
+      resetStaffSignIn();
+      api.setToken(result.accessToken);
+      await onLogin(result.user);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally { setBusy(false); }
   }
 
   async function requestLoginCode(e?: FormEvent) {
@@ -383,8 +664,19 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
         <button type="button" className="auth-dialog-close" aria-label="Close sign-in" onClick={closeSignIn}>
           <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m5 5 10 10M15 5 5 15" /></svg>
         </button>
-      </div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' ? 'login-password-view' : ''}`} onSubmit={mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
-    {mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
+      </div><div className="register-tabs"><button type="button" onClick={onRegister}>Create account</button><span className="active">Log in</span></div><form className={`login-card ${mode === 'password' && !staffChallenge ? 'login-password-view' : ''}`} onSubmit={staffChallenge ? completeStaffStep : mode === 'password' ? submit : mode === 'otp' ? submitOtpFlow : submitEmailFlow}>
+    {staffChallenge ? <>
+      <h2>Staff two-step sign-in</h2>
+      {staffChallenge.step === 'enroll' && !staffSetup ? <>
+        <p>Enter the private one-time setup code supplied by your Voya administrator.</p>
+        <label className="field"><span>Staff setup code</span><input required autoFocus type="password" autoComplete="off" value={staffSetupCode} onChange={event => setStaffSetupCode(event.target.value)} /></label>
+      </> : <>
+        {staffSetup && <div><p>Add a time-based account in your authenticator app for {staffSetup.account}. Enter this setup key in the app.</p><label className="field"><span>Authenticator setup key</span><input readOnly value={staffSetup.setupKey} onFocus={event => event.target.select()} /></label></div>}
+        <label className="field"><span>6-digit authenticator code</span><input required autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={event => setCode(event.target.value.replace(/\D/g, ''))} /></label>
+      </>}
+      <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait…' : staffChallenge.step === 'enroll' && !staffSetup ? 'Continue to authenticator' : 'Verify and sign in'}</button>
+      <button type="button" className="link-button" disabled={busy} onClick={resetStaffSignIn}>Start sign-in again</button>
+    </> : mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
       {showDemoRoleButtons && <div className="login-role-buttons">{loginKinds.map(([kind, label]) => <button type="button" className="btn" key={kind} onClick={() => { setEmail(demoCredentials[kind].email); setPassword(demoCredentials[kind].password); }}>{label} Login</button>)}</div>}<button type="button" className="link-button login-switch" onClick={() => { setMode('email'); setPassword(''); setError(''); setNotice(''); }}>First-time access or reset password</button><label className="field"><span>Email or mobile</span><input required type="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or mobile number" /></label><label className="field"><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button type="button" className="link-button login-switch" onClick={() => { setMode('otp'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>Log in with OTP instead</button>
       <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : 'Sign in'}</button>
       <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>
@@ -437,7 +729,7 @@ export function Register({ onRegistered, onBack, dialog, loadOfferTypes = true }
   const [invitePreview, setInvitePreview] = useState<{ email: string; role: string; workspaceName: string; expiresAt: string } | null>(null);
   const [inviteLoading, setInviteLoading] = useState(Boolean(teamInviteToken));
   const [deviceToken] = useState(() => {
-    const key = 'voya_vendor_trusted_device';
+    const key = 'voya-new_vendor_trusted_device';
     const saved = window.localStorage.getItem(key);
     if (saved) return saved;
     const created = window.crypto.randomUUID();

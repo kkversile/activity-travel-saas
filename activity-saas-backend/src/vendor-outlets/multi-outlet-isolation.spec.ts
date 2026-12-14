@@ -82,11 +82,21 @@ describe('outlet isolation across exposed secondary paths', () => {
     await expect(service.resolve(employee, 'A', { mutation: true, existingObligation: true })).resolves.toMatchObject({ outletIds: ['A'] });
   });
 
-  it('validates the snapshotted bank, even if the outlet now selects another bank', async () => {
+  it('checks the outlet’s snapshotted bank for verification before release', async () => {
     const service: any = new FinanceService({} as any, {} as any, {} as any);
-    const tx: any = { $queryRawUnsafe: jest.fn(), vendorBankAccount: { findFirst: jest.fn().mockResolvedValue(null) } };
-    await expect(service.payoutReleaseAmounts(tx, { outletId: 'A', bankAccountId: 'original', beneficiarySnapshot: { bankAccountId: 'original' }, tenantId: 'vendor', currency: 'INR' })).rejects.toThrow('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
-    expect(tx.vendorBankAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: 'original', tenantId: 'vendor', verificationStatus: 'VERIFIED', active: true, currency: 'INR' }) }));
+    const tx = {
+      $queryRawUnsafe: jest.fn(),
+      vendorOutlet: { findFirst: jest.fn().mockResolvedValue({ bankAccountId: 'original' }) },
+      vendorBankAccount: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const payout = {
+      outletId: 'A', bankAccountId: 'original', beneficiarySnapshot: { bankAccountId: 'original' },
+      tenantId: 'vendor', currency: 'INR',
+    };
+    await expect(service.payoutReleaseAmounts(tx, payout)).rejects.toThrow('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
+    expect(tx.vendorBankAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'original', tenantId: 'vendor', verificationStatus: 'VERIFIED', active: true, currency: 'INR' }),
+    }));
   });
 
   it('keeps distinct outlet payout public codes distinct beyond eight characters', () => {

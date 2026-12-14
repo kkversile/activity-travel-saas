@@ -1,5 +1,5 @@
-import { CancellationFinancialState, CancellationInitiator, CancellationReasonCategory } from '@prisma/client';
-import { IsBoolean, IsEnum, IsOptional, IsString, Matches } from 'class-validator';
+import { CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, RefundFunder, RefundReviewDecision } from '@prisma/client';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
 
 const INR_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 
@@ -15,6 +15,8 @@ export class AgentCancellationDto {
 }
 
 export class OperationalCancellationDto {
+  @IsOptional() @IsBoolean() noShow?: boolean;
+  @IsOptional() @IsInt() @Min(1) expectedBookingVersion?: number;
   @IsEnum(CancellationReasonCategory) reasonCategory!: CancellationReasonCategory;
   @IsString() reason!: string;
 }
@@ -22,10 +24,17 @@ export class OperationalCancellationDto {
 export class RefundConfirmDto {
   @IsString() externalReference!: string;
   @IsOptional() @IsString() note?: string;
+  @IsOptional() @IsEnum(RefundFunder) funder?: RefundFunder;
 }
 
 export class RefundFailDto {
   @IsString() reason!: string;
+}
+
+export class DecideRefundReviewDto {
+  @IsEnum(RefundReviewDecision) decision!: RefundReviewDecision;
+  @IsInt() @Min(1) expectedVersion!: number;
+  @IsOptional() @IsString() @MaxLength(1000) reason?: string;
 }
 
 export class FinancialResolutionDto {
@@ -34,7 +43,11 @@ export class FinancialResolutionDto {
   @IsString() reason!: string;
 }
 
-export class AdminCancellationListQueryDto {
+export class AdminRefundListQueryDto {
+  @IsOptional() @IsUUID() bookingId?: string;
+}
+
+export class AdminCancellationListQueryDto extends AdminRefundListQueryDto {
   @IsOptional() @IsEnum(CancellationFinancialState) financialState?: CancellationFinancialState;
   @IsOptional() @IsEnum(CancellationInitiator) initiator?: CancellationInitiator;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) createdFrom?: string;

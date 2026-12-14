@@ -1,0 +1,37 @@
+.marketplace-photo {
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--agent-raised, #edf3f2);
+  color: var(--agent-muted, #55716d);
+}
+
+.marketplace-photo.listing-thumb {
+  flex: 0 0 64px;
+  width: 64px;
+  height: 56px;
+  display: block;
+}
+
+.marketplace-photo-gallery {
+  width: min(220px, 100%);
+  aspect-ratio: 11 / 7;
+}
+
+.marketplace-photo > img,
+.marketplace-photo-empty {
+  width: 100%;
+  height: 100%;
+}
+
+.marketplace-photo > img {
+  display: block;
+  object-fit: cover;
+}
+
+.marketplace-photo-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  font-size: 13px;
+}

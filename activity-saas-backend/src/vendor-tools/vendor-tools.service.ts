@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import nodemailer from 'nodemailer';
@@ -6,15 +6,35 @@ import ExcelJS from 'exceljs';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/auth.types';
+import { productToolUser } from '../common/product-tool-user';
 import { requireTenant } from '../common/tenant';
 import { VendorOutletAccessService, OutletScope } from '../vendor-outlets/vendor-outlet-access.service';
 import { VENDOR_REPORT_TYPES, vendorReportTypesFor, canManageVendorReportSchedules } from '../common/vendor-report-permissions';
 import { csvCell } from '../common/csv';
+import { activityLocationKey, activityLocationParts, matchesActivityLocality } from '../common/activity-location-matching';
+import { validMeetingPin } from '../common/single-product-qc';
+import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
+import type { SaveActivityLocationDto } from './saved-activity-location.dto';
 
 type ReportFormat = 'CSV' | 'XLSX' | 'PDF';
 type ReportSnapshot = { id: string; name: string; type: string; format: ReportFormat; createdAt: string; status: 'READY'; rows: string[][] };
 type ReportExportRequest = { type: string; from?: string; to?: string; format?: string; outletId?: string };
 type LocationCandidate = { id: string; name: string; address: string; lat: number; lon: number; provider: string; providerPlaceId?: string; sourceUrl?: string };
+
+function verifiedPublicEntrance(details: unknown) {
+  if (!details || typeof details !== 'object' || !('publicEntrance' in details)) return;
+  const entrance = details.publicEntrance;
+  if (!entrance || typeof entrance !== 'object') return;
+  const { status, label, lat, lon, source, url } = entrance as Record<string, unknown>;
+  if (status !== 'verified_mapped_public_entrance' || typeof label !== 'string' || !label.trim() ||
+    typeof lat !== 'number' || typeof lon !== 'number' || !validMeetingPin(lat, lon) || typeof url !== 'string') return;
+  if (source !== 'OpenStreetMap' && source !== 'Wikidata') return;
+  const allowed = source === 'OpenStreetMap' ? /^https:\/\/www\.openstreetmap\.org\/node\/\d+$/ :
+    /^https:\/\/www\.wikidata\.org\/wiki\/Q\d+(?:#[\w$-]+)?$/;
+  if (!allowed.test(url)) return;
+  return { label, lat, lon, source, url };
+}
+
 const REPORT_TYPES = VENDOR_REPORT_TYPES;
 const VENDOR_NOTIFICATION_PREFERENCE_KEYS = ['bookingEmail', 'bookingWhatsapp', 'bookingSms', 'cancellationEmail', 'cancellationWhatsapp', 'cancellationSms', 'payoutEmail', 'payoutWhatsapp', 'payoutSms', 'documentExpiryEmail', 'documentExpiryWhatsapp', 'documentExpirySms', 'reviewEmail', 'reviewWhatsapp', 'reviewSms'] as const;
 
@@ -69,12 +89,13 @@ export class VendorToolsService {
     return this.prisma.activityCategory.findMany({ where: { active: true }, orderBy: { displayOrder: 'asc' }, include: { subcategories: { where: { active: true }, orderBy: { displayOrder: 'asc' } } } });
   }
 
-  async searchLocations(user: AuthUser, query: string): Promise<LocationCandidate[]> {
+  async searchLocations(user: AuthUser, query: string, openStreetMapOnly = false, vendorId?: string): Promise<LocationCandidate[]> {
+    user = await productToolUser(this.prisma, user, vendorId);
     requireTenant(user);
     const q = String(query || '').trim();
     if (q.length < 3) throw new BadRequestException('Enter at least three characters to search for a location.');
     const key = process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY;
-    if (key) {
+    if (key && !openStreetMapOnly) {
       const response = await fetch(`https://maps.googleapis.com/maps/api/place/textsearch/json?query=${encodeURIComponent(q)}&key=${encodeURIComponent(key)}`);
       if (!response.ok) throw new ServiceUnavailableException('Google location search is unavailable.');
       const payload = await response.json() as { results?: Array<{ place_id: string; name: string; formatted_address: string; geometry?: { location?: { lat: number; lng: number } } }>; status?: string };
@@ -82,9 +103,77 @@ export class VendorToolsService {
       return (payload.results || []).flatMap((item) => item.geometry?.location ? [{ id: item.place_id, name: item.name, address: item.formatted_address, lat: item.geometry.location.lat, lon: item.geometry.location.lng, provider: 'GOOGLE_PLACES', providerPlaceId: item.place_id, sourceUrl: `https://www.google.com/maps/search/?api=1&query=Google&query_place_id=${encodeURIComponent(item.place_id)}` }] : []);
     }
     const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=5&q=${encodeURIComponent(q)}`, { headers: { 'User-Agent': 'VOYA-Vendor-Portal/1.0 location search' } });
-    if (!response.ok) throw new ServiceUnavailableException('Location search is unavailable. Configure GOOGLE_PLACES_API_KEY for production.');
+    if (!response.ok) throw new ServiceUnavailableException('OpenStreetMap location search is unavailable. Try again or set the pin on the map.');
     const payload = await response.json() as Array<{ place_id: number; display_name: string; lat: string; lon: string }>;
     return payload.flatMap((item) => { const lat = Number(item.lat); const lon = Number(item.lon); return Number.isFinite(lat) && Number.isFinite(lon) ? [{ id: String(item.place_id), name: item.display_name.split(',')[0], address: item.display_name, lat, lon, provider: 'OPENSTREETMAP_NOMINATIM', sourceUrl: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}` }] : []; });
+  }
+
+  async searchSavedActivityLocations(user: AuthUser, query?: string, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
+    const tenantId = requireTenant(user);
+    const [name, ...localities] = activityLocationParts(typeof query === 'string' ? query.slice(0, 500) : '');
+    if (!name || name.length < 3) return [];
+    const nameKey = activityLocationKey(name);
+    const fullKey = activityLocationKey([name, ...localities].join(' '));
+    const aliasMatch = { key: { in: [...new Set([nameKey, fullKey])] } };
+    const matches = await this.prisma.savedActivityLocation.findMany({
+      where: { tenantId, OR: [{ nameKey }, { nameKey: fullKey }, { addressKey: fullKey }, { aliases: { some: aliasMatch } }] },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      select: { id: true, name: true, nameKey: true, address: true, addressKey: true, lat: true, lon: true,
+        aliases: { where: aliasMatch, select: { key: true } },
+      },
+    });
+    const workspace = matches.filter(location => location.addressKey === fullKey || location.nameKey === fullKey ||
+      location.aliases.some(alias => alias.key === fullKey) ||
+      localities.every(locality => matchesActivityLocality(location, [locality]))).slice(0, 2)
+      .map(({ id, name, address, lat, lon }) => ({ id, name, address, lat, lon }));
+    const catalogue = await this.prisma.openActivityLocation.findMany({
+      where: { OR: [{ nameKey: { in: [nameKey, fullKey] } }, { addressKey: fullKey }, { aliasKeys: { hasSome: [nameKey, fullKey] } }] },
+      orderBy: [{ name: 'asc' }, { state: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, nameKey: true, aliasKeys: true, address: true, addressKey: true,
+        lat: true, lon: true, locality: true, source: true, sourceUrl: true, license: true, licenseUrl: true, verificationDetails: true },
+    });
+    const exact = (location: typeof catalogue[number]) =>
+      location.addressKey === fullKey || location.nameKey === fullKey || location.nameKey === nameKey;
+    const references = catalogue.filter(location => location.addressKey === fullKey || location.nameKey === fullKey ||
+      location.aliasKeys.includes(fullKey) || localities.every(locality => matchesActivityLocality(location, [locality])))
+      .sort((a, b) => Number(exact(b)) - Number(exact(a)))
+      .slice(0, 5).map(({ nameKey: _nameKey, aliasKeys: _aliasKeys, addressKey: _addressKey, locality, verificationDetails, ...result }) => {
+        const publicEntrance = verifiedPublicEntrance(verificationDetails);
+        return { ...result, ...(locality ? { locality } : {}), ...(publicEntrance ? { publicEntrance } : {}) };
+      });
+    return workspace.length ? [...workspace, ...references.filter(result => 'publicEntrance' in result)].slice(0, 5) : references;
+  }
+
+  async saveActivityLocation(user: AuthUser, input: SaveActivityLocationDto, vendorId?: string) {
+    user = await productToolUser(this.prisma, user, vendorId);
+    const tenantId = requireTenant(user);
+    const { lat, lon } = input;
+    const name = input.name.trim();
+    const address = input.address.trim();
+    const nameKey = activityLocationKey(name);
+    const addressKey = activityLocationKey(address);
+    if (!nameKey || !addressKey) throw new BadRequestException('Enter a venue name and address.');
+    const searchName = input.searchName?.trim() ?? '';
+    const aliasKey = activityLocationKey(searchName);
+    const pin = {
+      where: { tenantId_nameKey_lat_lon: { tenantId, nameKey, lat, lon } },
+      create: { tenantId, nameKey, name, addressKey, address, lat, lon },
+      update: { name, addressKey, address },
+      select: { id: true },
+    } as const;
+    if (aliasKey.length < 3 || aliasKey === nameKey || aliasKey === addressKey) {
+      return this.prisma.savedActivityLocation.upsert(pin);
+    }
+    return this.prisma.$transaction(async tx => {
+      const location = await tx.savedActivityLocation.upsert(pin);
+      await tx.savedActivityLocationAlias.upsert({
+        where: { locationId_key: { locationId: location.id, key: aliasKey } },
+        create: { locationId: location.id, name: searchName, key: aliasKey },
+        update: { name: searchName },
+      });
+      return location;
+    });
   }
 
   async saveLocation(user: AuthUser, input: Record<string, unknown>, outletId?: string) {
@@ -339,9 +428,16 @@ export class VendorToolsService {
   async listPromotions(user: AuthUser, outletId?: string) {
     const scope = await this.resolveOutlet(user, outletId, true); const tenantId = scope.tenantId;
     const rows = await this.prisma.promotion.findMany({ where: { product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, include: { product: { include: { currentRevision: { select: { productName: true } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
-    return Promise.all(rows.map(async (row) => {
-      const impact = await this.prisma.$queryRaw<Array<{ bookings: bigint | number; sales: string | number | null }>>`SELECT COUNT(*)::bigint AS "bookings", COALESCE(SUM(s."finalAmount"), 0)::text AS "sales" FROM "BookingEconomicsSnapshot" s JOIN "Booking" b ON b."id" = s."bookingId" WHERE s."promotionContext"->>'vendorPromotionId' = ${row.id} AND b."productId" = ${row.productId}`;
-      return { id: row.id, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode, promotionType: row.promotionType, discountPercent: Number(row.discountPercent), discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue, startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt, validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner, maxDiscountedBookings: row.maxDiscountedBookings, bookings: Number(impact[0]?.bookings || 0), sales: Number(impact[0]?.sales || 0), impactTrackingAvailable: true, active: row.active, draft: row.draft };
+    const impact = await vendorPromotionImpact(this.prisma, rows.map(row => row.id));
+    return rows.map(row => ({
+      id: row.id, name: row.name, productId: row.productId, productName: row.product.currentRevision?.productName || row.product.productCode,
+      promotionType: row.promotionType, discountPercent: Number(row.discountPercent),
+      discountAmount: row.discountAmount == null ? null : Number(row.discountAmount), conditionValue: row.conditionValue,
+      startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
+      validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner,
+      maxDiscountedBookings: row.maxDiscountedBookings, bookings: impact.get(row.id)?.bookings ?? 0,
+      sales: impact.get(row.id)?.sales ?? 0, impactTrackingAvailable: true, active: row.active, draft: row.draft,
+      adminPauseReason: row.adminPauseReason,
     }));
   }
 
@@ -384,15 +480,23 @@ export class VendorToolsService {
 
   async updatePromotion(user: AuthUser, id: string, input: Record<string, unknown>, outletId?: string) {
     const scope = await this.resolveOutlet(user, outletId); const tenantId = scope.tenantId;
-    const existing = await this.prisma.promotion.findFirst({ where: { id, product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, select: { id: true, productId: true, draft: true, startsAt: true, endsAt: true } });
+    const existing = await this.prisma.promotion.findFirst({ where: { id, product: { tenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) } }, select: { id: true, productId: true, draft: true, startsAt: true, endsAt: true, adminPauseReason: true } });
     if (!existing) throw new NotFoundException('Promotion not found.');
     if (typeof input.active === 'boolean') {
+      if (input.active && existing.adminPauseReason) throw new ConflictException('Voya Admin paused this promotion. Contact Voya for review.');
       if (input.active && existing.draft) throw new BadRequestException('Edit and complete the promotion draft before publishing it.');
       if (input.active && existing.startsAt && existing.endsAt) {
         const overlap = await this.prisma.promotion.findFirst({ where: { id: { not: id }, productId: existing.productId, active: true, draft: false, startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } }, select: { id: true } });
         if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
       }
-      return this.prisma.promotion.update({ where: { id }, data: { active: input.active }, select: { id: true, active: true, draft: true } });
+      if (!input.active) {
+        return this.prisma.promotion.update({ where: { id }, data: { active: false }, select: { id: true, active: true, draft: true } });
+      }
+      const updated = await this.prisma.promotion.updateMany({
+        where: { id, draft: false, adminPauseReason: null }, data: { active: true },
+      });
+      if (!updated.count) throw new ConflictException('The promotion changed. Reload to check the current status.');
+      return { id, active: true, draft: false };
     }
     if (!existing.draft) throw new BadRequestException('Only draft promotions can be edited.');
     const active = input.draft === false;

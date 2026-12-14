@@ -1,0 +1,614 @@
+/* The product form and its preview share a row on desktop. */
+.single-product .voya-experience-ux .experience-wizard.single-product-wizard {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "steps" "work";
+  gap: 12px 20px;
+  padding: 0 20px 20px;
+}
+
+/* Admin dialogs use the same wizard with a footer outside the padded form. */
+.single-product .admin-commercial-settings {
+  margin: 20px 0;
+  border: 1px solid var(--voya-border, #c8dbd7);
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 0;
+}
+
+.single-product .admin-commercial-settings legend { font-size: 16px; font-weight: 700; padding-inline: 6px; }
+.single-product .admin-commercial-settings .admin-choice-row { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.single-product .admin-commercial-settings .admin-choice-row label { display: inline-flex; align-items: center; gap: 6px; }
+.single-product .admin-commercial-settings input[type="checkbox"] { width: auto; height: auto; min-height: 0; }
+
+.single-product .admin-product-view > .experience-step-footer {
+  margin: 0;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.single-product .admin-product-view > .experience-step-footer > div {
+  margin-top: 0;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.single-product .admin-product-editor :is(.product-tag, .prototype-segmented-control button):enabled { cursor: pointer; }
+
+/* Keep all submission blockers accessible without covering the form on small screens. */
+.voya-experience-ux .experience-step-footer:has(.review-submit-hint) { flex-wrap: wrap; }
+.voya-experience-ux .review-submit-hint {
+  box-sizing: border-box;
+  flex: 1 0 100%;
+  min-width: 0;
+  max-height: min(24vh, 10rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: .6rem .8rem;
+  background: color-mix(in srgb, var(--voya-warning, #d99019) 12%, var(--voya-surface));
+  border-inline-start: 3px solid var(--voya-warning, #d99019);
+  border-radius: 6px;
+  color: var(--voya-surface-text, var(--voya-text));
+  font-size: .9rem;
+  line-height: 1.45;
+}
+.voya-experience-ux .review-submit-hint ul { margin: .25rem 0 0; padding-inline-start: 1.25rem; }
+
+.vendor-editor-v2 .refund-policy-fields { margin: 0; padding: 0; border: 0; min-width: 0; }
+
+/* Each vendor rate plan is one card, with the same width as Details. */
+.vendor-editor-v2 .plan-list, .vendor-editor-v2 .plan-card, .vendor-editor-v2 .plan-body:not([hidden]),
+.vendor-editor-v2 .plan-section, .vendor-editor-v2 .plan-inset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 1rem;
+}
+.vendor-editor-v2 .plan-list .plan-card {
+  margin: 0;
+  padding: clamp(.85rem, 2vw, 1.4rem);
+  border: 1px solid var(--voya-border);
+  border-radius: 14px;
+}
+.vendor-editor-v2 .plan-card > *, .vendor-editor-v2 .plan-heading h3 { min-width: 0; margin: 0; }
+.vendor-editor-v2 .plan-section { margin: 0; padding: 0; border: 0; }
+.vendor-editor-v2 .plan-card h4 {
+  font-size: 1.06rem;
+  margin: .35rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--voya-border);
+}
+.plan-heading, .plan-choices, .plan-slot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .55rem 1rem;
+  align-items: center;
+}
+.plan-heading { justify-content: space-between; }
+.plan-card .plan-body { border: 0; padding: 0; min-width: 0; }
+.plan-card .plan-body[hidden] { display: none; }
+.plan-card .plan-heading { align-items: flex-start; flex-wrap: nowrap; }
+.plan-card .plan-heading h3 { flex: 1; min-width: 0; margin: 0; }
+.plan-card .plan-heading .plan-toggle {
+  display: flex;
+  gap: .7rem;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--voya-text);
+  text-align: start;
+  font: 600 1rem/1.45 var(--partner-font, system-ui, sans-serif);
+  cursor: pointer;
+  scroll-margin-top: calc(85px + var(--impersonation-banner-height, 0px));
+}
+.plan-card .plan-toggle:focus-visible { outline: 2px solid var(--voya-primary); outline-offset: 5px; }
+.plan-card .plan-toggle svg { flex: none; margin-top: .15rem; color: var(--voya-primary); }
+.plan-card .plan-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.plan-card .plan-overview { display: grid; gap: .15rem; overflow-wrap: anywhere; min-width: 0; }
+.plan-card .plan-name { color: var(--voya-primary); }
+.plan-card .plan-toggle:hover .plan-name { text-decoration: underline; text-underline-offset: 3px; }
+.plan-card .plan-summary { font-size: .875rem; font-weight: 400; color: var(--voya-muted); }
+.plan-card .plan-toggle .field-error { color: var(--voya-error); font-size: .875rem; }
+.plan-card .plan-heading .link-button { flex: none; }
+@media (min-width: 901px) {
+  .vendor-editor-v2 .plan-list .plan-card:has(.plan-body[hidden]) { padding-block: 1rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plan-card .plan-toggle svg { transition: transform .15s ease; }
+}
+.vendor-editor-v2 .plan-choices:has(h4) { border-top: 1px solid var(--voya-border); padding-top: 1rem; }
+.vendor-editor-v2 .plan-choices h4 { margin: 0; border: 0; padding: 0; }
+.plan-heading small { color: var(--muted); text-transform: uppercase; font-size: .7rem; vertical-align: middle; }
+.plan-agreement, .plan-venue { display: grid; gap: .25rem; overflow-wrap: anywhere; }
+.plan-agreement, .plan-inset {
+  border: 1px solid var(--voya-border);
+  padding: 1rem;
+  border-radius: 10px;
+}
+.plan-commission-example {
+  display: grid;
+  gap: .4rem;
+  margin-top: .6rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--voya-border);
+  border-radius: .5rem;
+  background: var(--voya-surface);
+}
+.plan-commission-example p, .plan-commission-example dl { margin: 0; }
+.plan-commission-example dl div { display: flex; justify-content: space-between; gap: 1rem; }
+.plan-commission-example dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.plan-agreement { background: color-mix(in srgb, var(--voya-primary, #0f766e) 7%, transparent); }
+.plan-choices > strong, .plan-agreement span { font-size: .92rem; }
+.plan-quantity { display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, .65fr); gap: .6rem; }
+.plan-quantity > * { width: 100%; min-width: 0; }
+.plan-card .advanced-details > summary { cursor: pointer; }
+.plan-card .advanced-details[open] > * + * { margin-top: .8rem; }
+.plan-card .plan-slot-controls .field { flex: 0 1 18rem; }
+.slot-grid-editor, .product-photo-failures { min-width: 0; display: grid; gap: 12px; }
+.slot-tools, .slot-actions, .slot-chips, .photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.slot-tools { align-items: end; gap: 12px 18px; }
+.slot-tools > :is(.field, .voya-time-picker) { flex: 0 1 14rem; min-width: 0; }
+.slot-tools .slot-hint { flex: 1 1 10rem; align-self: center; }
+.slot-grid-editor .slot-hint { color: var(--voya-muted); font-size: .875rem; }
+.slot-grid-editor .slot-actions { justify-content: space-between; }
+.slot-chips { gap: 8px; }
+.slot-chips:empty { display: none; }
+.slot-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 8px;
+  border: 1px solid var(--voya-border);
+  background: var(--voya-surface);
+}
+.slot-chip:is(:hover,:focus-within,[data-selected=true]) { border-color: var(--voya-primary); background: var(--voya-raised); }
+.slot-chip[data-error=true] { border-color: var(--voya-error); background: var(--voya-error-soft); }
+.slot-chip button {
+  min-height: 36px;
+  min-width: 32px;
+  background: transparent;
+  color: var(--voya-text);
+  border: none;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font: 600 .875rem/1.3 var(--partner-font, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.slot-chip button + button { font-size: 1.1rem; color: var(--voya-muted); padding: 0 8px; }
+.slot-chip button + button:enabled:hover { color: var(--voya-error); background: var(--voya-error-soft); }
+.slot-grid-editor .slot-edit { gap: 12px; scroll-margin-top: 90px; }
+.slot-edit .slot-tools { align-items: start; }
+.slot-grid-editor .slot-edit .slot-actions { justify-content: end; }
+.product-extra-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(9rem, 1fr) auto;
+  align-items: end;
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+.product-extra-row .link-button { min-height: 40px; }
+.photo-adjust, .photo-failure {
+  border: 1px solid var(--voya-border);
+  border-radius: 10px;
+  padding: 14px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.photo-adjust { display: grid; grid-template-columns: minmax(160px, 32%) minmax(0, 1fr); gap: 18px; align-items: center; }
+.photo-adjust legend { max-width: 100%; padding: 0 6px; font-weight: 600; }
+.photo-adjust img { width: 100%; border-radius: 6px; background: var(--voya-page); }
+.photo-adjust input[type=range] { display: block; width: 100%; accent-color: var(--voya-primary); }
+.photo-adjust .photo-actions { margin-top: 12px; }
+.photo-failure > div { flex: 1 1 220px; }
+.photo-failure small { display: block; }
+.photo-actions .replace-photo { position: relative; overflow: hidden; }
+.photo-actions .replace-photo:focus-within { outline: 2px solid var(--voya-primary); }
+.photo-actions .replace-photo input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.photo-review-choice { margin-bottom: 12px; }
+@media (max-width: 640px) {
+  .product-extra-row, .photo-adjust { grid-template-columns: minmax(0, 1fr); }
+  .product-extra-row .link-button { justify-self: end; }
+  .slot-tools > :is(.field, .voya-time-picker) { flex-basis: 100%; }
+  .slot-chip button { min-height: 42px; padding-inline: 7px; }
+}
+.plan-card .table-wrap { min-width: 0; overflow-x: auto; }
+.plan-card .plan-days { border: 0; padding: 0; min-width: 0; }
+.plan-days legend { padding: 0 0 .5rem; font-weight: 600; font-size: .92rem; }
+.plan-card .table-wrap table { width: 100%; min-width: 0; }
+.plan-card .vendor-price-table :is(th, td) { white-space: normal; padding: .65rem; }
+.plan-card .plan-net-table table { table-layout: fixed; }
+.plan-card .plan-net-table th:first-child { width: 22%; overflow-wrap: anywhere; }
+.plan-card .plan-net-table td input { min-width: 0; }
+.plan-card .vendor-price-table .field-error { display: block; white-space: normal; overflow-wrap: anywhere; }
+.plan-card .plan-slot-table td { padding-inline: .35rem; }
+.plan-slot-table td { padding: .35rem .5rem; }
+.plan-slot-table input { width: 100%; min-width: 6rem; }
+.plan-card .product-tag[aria-pressed="true"] { border-color: var(--voya-primary, #0f766e); }
+.plan-list .plan-add { justify-self: start; }
+@media (max-width: 700px) {
+  .vendor-editor-v2 .plan-card .experience-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .vendor-editor-v2 .plan-inset { padding: .8rem; }
+  .plan-card .vendor-price-table :is(th, td) { padding-inline: .35rem; }
+}
+
+.single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
+  grid-template-columns: minmax(0, 1fr) clamp(248px, 23vw, 320px);
+  grid-template-areas: "steps preview" "work preview";
+}
+
+.single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
+  grid-area: steps;
+  position: static;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+  min-width: 0;
+  border: 1px solid var(--voya-border);
+  border-radius: 8px;
+  background: var(--voya-page);
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span {
+  white-space: normal;
+  text-wrap: balance;
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step[aria-current="step"] {
+  background: var(--voya-primary-soft, var(--voya-raised));
+  color: var(--voya-surface-text);
+  font-weight: 700;
+}
+
+.single-product .voya-experience-ux .single-product-wizard .experience-wizard-step:focus-visible {
+  outline-offset: -2px;
+}
+
+.single-product .voya-experience-ux .single-product-wizard > .experience-wizard-content {
+  grid-area: work;
+  min-width: 0;
+  padding: 16px 4px 0;
+}
+
+.single-product .single-product-preview {
+  grid-area: preview;
+  position: sticky;
+  top: 20px;
+  align-self: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.single-product .voya-experience-ux .single-product-preview .experience-listing-preview {
+  grid-area: auto;
+  position: static;
+  margin: 0;
+  scroll-margin-top: 24px;
+}
+
+.single-product .single-product-preview .listing-preview-cover {
+  float: none;
+  width: auto;
+  margin: 0;
+}
+
+.single-product .single-product-preview .experience-score-card {
+  margin: 0;
+}
+
+@media (max-width: 1100px) {
+  .single-product .voya-experience-ux .single-product-wizard.has-listing-preview {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "steps" "work" "preview";
+  }
+
+  .single-product .admin-product-view .single-product-wizard.has-listing-preview {
+    grid-template-areas: "steps" "preview" "work";
+  }
+
+  .single-product .single-product-preview {
+    position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .single-product .voya-experience-ux .experience-wizard.single-product-wizard {
+    padding-inline: 12px;
+  }
+
+  .single-product .voya-experience-ux .single-product-wizard > .experience-wizard-nav {
+    display: flex;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+  }
+
+  .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step {
+    flex: 0 0 auto;
+    width: auto;
+    padding-inline: 10px;
+  }
+
+  .single-product .voya-experience-ux .single-product-wizard .experience-wizard-step span {
+    white-space: nowrap;
+  }
+}
+
+.single-product .experience-wizard-content > .experience-step-stack + .experience-step-stack { margin-top: 1.5rem; }
+.single-product .activity-editor-section-operations > .activity-prices-card,
+.single-product .activity-editor-section-operations > .activity-prices-actions { display: none; }
+
+.activity-refund-rules { display:grid; gap:8px; margin-block:12px; }
+.activity-refund-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end; gap:8px; }
+.product-photo-picker {
+  display:grid;
+  justify-items:center;
+  gap:4px;
+  width:100%;
+  margin-top:12px;
+  padding:14px;
+  border:2px dashed var(--voya-border);
+  border-radius:12px;
+  background:var(--voya-surface);
+  color:var(--voya-surface-text);
+  font:inherit;
+  font-weight:700;
+  cursor:pointer;
+}
+.product-photo-picker small { font-weight:400; }
+.product-photo-picker:is(:hover,:focus-visible,.is-dragging):enabled {
+  border-color:var(--voya-primary);
+  background:var(--voya-raised);
+}
+.product-photo-picker:disabled { opacity:.7; cursor:wait; }
+.product-photo-failures { margin-top:8px; }
+.product-photo-grid { grid-template-columns:repeat(auto-fill,minmax(136px,1fr)); gap:8px; margin-top:10px; }
+.product-photo-grid:empty { display:none; }
+.product-photo-grid .media-preview-card { position:relative; min-width:0; }
+.product-photo-grid .media-preview-card :is(img,video) { height:auto; aspect-ratio:3/2; }
+.product-photo-grid .media-placeholder { display:grid; place-items:center; aspect-ratio:3/2; padding:8px; }
+.product-photo-cover,.product-photo-remove { position:absolute; top:6px; border-radius:5px; }
+.product-photo-cover { left:6px; padding:2px 7px; background:var(--voya-primary); color:var(--voya-primary-text,#fff); font-size:12px; }
+.product-photo-remove {
+  right:6px;
+  width:32px;
+  min-height:32px;
+  border:0;
+  background:#172724e0;
+  color:#fff;
+  font-size:21px;
+  cursor:pointer;
+}
+.product-photo-grid .media-preview-footer { padding:5px 8px; }
+.product-photo-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.product-photo-links { margin-top:12px; }
+.product-photo-links fieldset { border:0; margin:12px 0 0; padding:0; min-width:0; }
+.voya-experience-ux .activity-policy-field :is(input,select)[aria-invalid=true] { outline:2px solid var(--voya-error); outline-offset:1px; }
+.activity-agreement-prices { width:100%; }
+.activity-agreement-prices th { text-align:start; }
+.activity-agreement-prices :is(td, thead th):not(:first-child) { text-align:end; }
+.special-terms-request { border-block-start: 1px solid var(--border, #d8e2dd); padding-block: 12px; }
+.special-terms-details p { margin-block: 5px; }
+.special-terms-form { display: grid; gap: 10px; padding-block: 12px; }
+.special-terms-form .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; }
+@media (max-width:700px) {
+  .activity-refund-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+.vendor-calendar-changed { color: var(--accent, #106863); }
+.vendor-slot-table { margin: .75rem 0; }
+.vendor-slot-table td input:not([type="checkbox"]) { width: 100%; min-width: 6rem; }
+.vendor-slot-table th small { display: block; white-space: nowrap; }
+.vendor-slot-table th[scope="row"] { min-width: 7rem; }
+.vendor-price-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-bottom: .75rem; color: var(--muted); }
+
+.vendor-price-table th, .vendor-price-table td { white-space: nowrap; }
+.vendor-price-table td input { min-width: 6rem; width: 100%; }
+.voya-listing-rewrite { margin-block: .25rem .5rem; }
+.voya-listing-rewrite-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.voya-listing-rewrite-controls label { display: inline-flex; align-items: center; gap: .4rem; font-size: .85em; }
+.voya-listing-rewrite-controls select { width: auto; min-height: 2rem; }
+.voya-listing-rewrite small { display: block; }
+.voya-rewrite-suggestion { white-space: pre-wrap; }
+.voya-rewrite-sources { margin-block: .25rem .5rem; padding-inline-start: 1.25rem; overflow-wrap:anywhere; }
+.voya-rewrite-sources a { text-decoration:underline; }
+.vendor-editor-v2 .vendor-listing-details, .vendor-advanced-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+}
+.vendor-editor-v2 .vendor-listing-details > .experience-step-stack { min-width: 0; }
+.vendor-editor-v2 .vendor-listing-details > .experience-step-stack > .experience-step-card {
+  border: 0;
+  padding: 0;
+}
+.vendor-listing-field { min-width: 0; }
+.vendor-listing-field > label, .listing-choice-group > legend { font-weight: 600; font-size: .95rem; }
+.vendor-details-v2 .vendor-listing-field > :is(input, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 1rem;
+  line-height: 1.5;
+  padding: 9px 11px;
+}
+.vendor-details-v2 .vendor-listing-field > textarea {
+  field-sizing: content;
+  min-height: calc(3lh + 20px);
+  resize: vertical;
+}
+.vendor-details-v2 .vendor-listing-field > textarea[rows="4"] { min-height: calc(4lh + 20px); }
+.vendor-details-v2 .vendor-listing-field > textarea[rows="5"] { min-height: calc(5lh + 20px); }
+.vendor-field-tools, .listing-choice-group .experience-chip-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .65rem;
+}
+.vendor-field-tools .voya-listing-rewrite { display: contents; }
+.vendor-field-tools .voya-listing-rewrite-controls { margin-inline-start: auto; }
+.vendor-field-tools .voya-listing-rewrite-controls :is(select, button) {
+  font-size: .85rem;
+  min-height: 2rem;
+  padding-block: .25rem;
+}
+.vendor-field-tools .voya-listing-rewrite > :is(.experience-subcard, small) {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vendor-listing-advanced { margin: 0; border-top: 1px solid var(--voya-border); padding-top: 1rem; }
+.vendor-listing-advanced > summary { line-height: 1.5; }
+.vendor-advanced-fields { padding-top: .5rem; }
+.vendor-advanced-fields > * { min-width: 0; }
+.vendor-itinerary textarea { width: 100%; min-height: 5.5rem; resize: vertical; line-height: 1.5; }
+.vendor-itinerary details, .vendor-itinerary fieldset { margin-block-start: .75rem; }
+.vendor-itinerary legend { overflow-wrap: anywhere; max-width: 100%; }
+.listing-choice-group { border: 0; min-width: 0; padding: 0; margin: 0; }
+.listing-choice-group > legend { padding: 0 0 .4rem; }
+@media (max-width: 640px) {
+  .vendor-advanced-fields .experience-form-grid:is(.two, .three) { grid-template-columns: minmax(0, 1fr); }
+  .vendor-field-tools .voya-listing-rewrite-controls { margin-inline-start: 0; }
+}
+.vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.vendor-calendar-skip p { margin: .25rem 0 0; color: var(--muted); }
+.vendor-subcategories, .vendor-languages { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+.voya-experience-ux .vendor-editor-v2 :is(input, select, textarea, button)[aria-invalid="true"],
+.vendor-editor-v2 [data-invalid-field="true"] :is(.product-tags, .inline-fields > input) {
+  border-color: var(--voya-error) !important;
+  outline: 2px solid var(--voya-error) !important;
+  outline-offset: 1px;
+}
+.vendor-editor-v2 :is(td, .field, .inline-fields) > .field-error { display: block; }
+
+.vendor-editor-v2 .product-tags[data-invalid-field="true"] {
+  outline: 2px solid var(--voya-error);
+  outline-offset: 2px;
+}
+
+.vendor-editor-v2 .experience-step-title {
+  margin: 0 0 4px;
+  color: var(--voya-surface-text);
+  font-size: 20px;
+  letter-spacing: -.015em;
+}
+
+.activity-location-layout {
+  display: grid;
+  gap: 10px;
+}
+
+.activity-pin-coordinates {
+  margin-top: 10px;
+}
+
+.activity-location-candidate {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--voya-surface, #fff);
+  overflow-wrap: anywhere;
+}
+
+.location-search .activity-open-location-results {
+  position: static;
+  margin-top: 8px;
+}
+
+.activity-meeting-search-results {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+.activity-location-attribution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
+
+.activity-location-candidate > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.activity-location-pin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.activity-location-pin-grid .activity-location-candidate {
+  grid-template-rows: auto auto auto 1fr auto;
+}
+
+.activity-location-map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voyaMapChoiceMarker span {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  border: 2px solid var(--voya-surface, #fff);
+  border-radius: 50%;
+  background: var(--voya-primary, #075d56);
+  color: var(--voya-primary-contrast, #fff);
+  box-shadow: 0 1px 5px #14213d66;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+@media (max-width: 560px) {
+  .activity-location-pin-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.activity-location-layout .location-search-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.activity-location-layout .location-search-spinner {
+  width: .9em;
+  height: .9em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: activity-location-search-spin .8s linear infinite;
+}
+
+@keyframes activity-location-search-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-location-layout .location-search-spinner {
+    animation: none;
+  }
+}

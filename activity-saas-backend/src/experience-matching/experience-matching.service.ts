@@ -1,3 +1,6 @@
+import { matchLocation, minimumMatchConfidence, productMatchConfidence } from './product-similarity';
+import { Cron } from '@nestjs/schedule';
+import { requireApprovalReviewer } from '../common/work-queue-approval-roles';
 import {
   ConflictException,
   Injectable,
@@ -7,6 +10,7 @@ import {
 import { createHash, randomUUID } from "crypto";
 import {
   ExperienceDisplayMode,
+  ExperienceSelectionRuleSet,
   OfferSelectionPolicy,
   Prisma,
   ProductMatchSuggestionStatus,
@@ -23,7 +27,10 @@ import { channelPublishedCapacity } from "../distribution/distribution-math";
 import { CommercialService } from "../commercial/commercial.service";
 import { DEFAULT_MIN_PLATFORM_MARGIN_PERCENT, DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT, platformNetMarginAmount, platformNetMarginPercent } from "../commercial/commercial-margin";
 import { ChannelEligibilityService } from "../distribution/channel-eligibility.service";
-import { scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
+import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, selectionQualitySignals, shouldApplySupplierAllocation } from "./selection-scoring";
+import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from './selection-booking-ties';
+import { referenceVendorMetrics } from './reference-selection-metrics';
+import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
 import {
   CreateExperienceMasterDto,
   DecideExperienceSuggestionDto,
@@ -49,6 +56,23 @@ const productInclude = {
   },
 } as const;
 
+const defaultSelectionConfiguration = {
+  objective: 'MARGIN', priceWeight: 40, ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 10,
+  factorBasis: 'OPERATIONAL_QUALITY',
+  autoFailover: true, absorbPriceGap: 'LOWER_OF_50_OR_5_PERCENT', lockMinutes: 15, allocation: 'WINNER_TAKES_ALL',
+  commissionRankWeightPercent: null,
+};
+
+function selectionConfiguration(source: typeof defaultSelectionConfiguration | ExperienceSelectionRuleSet) {
+  return {
+    objective: source.objective, priceWeight: source.priceWeight, ratingWeight: source.ratingWeight,
+    reliabilityWeight: source.reliabilityWeight, inventoryWeight: source.inventoryWeight, contractWeight: source.contractWeight,
+    factorBasis: source.factorBasis ?? 'OPERATIONAL_QUALITY',
+    autoFailover: source.autoFailover, absorbPriceGap: source.absorbPriceGap, lockMinutes: source.lockMinutes, allocation: source.allocation,
+    commissionRankWeightPercent: source.commissionRankWeightPercent ?? null,
+  };
+}
+
 function normalize(value: unknown) {
   return String(value ?? "")
     .trim()
@@ -57,22 +81,6 @@ function normalize(value: unknown) {
     .replace(/\s+/g, " ")
     .trim();
 }
-function fingerprint(revision: any) {
-  return createHash("sha256")
-    .update(
-      [
-        revision.productName,
-        revision.type,
-        revision.cityName,
-        revision.stateName,
-        revision.countryName,
-      ]
-        .map(normalize)
-        .join("|"),
-    )
-    .digest("hex");
-}
-
 @Injectable()
 export class ExperienceMatchingService {
   constructor(
@@ -136,17 +144,26 @@ export class ExperienceMatchingService {
     return this.prisma.experienceMasterOption.findUnique({ where: { id: optionId }, select: { id: true, experienceMasterId: true } });
   }
 
-  private selectionRulesView(row: any) {
+  private async selectionRulesView(scope: string, row: ExperienceSelectionRuleSet | null) {
+    const live = row?.status === 'LIVE' ? row : scope !== 'GLOBAL'
+      ? await this.prisma.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
+      : null;
+    const configuration = selectionConfiguration(live ?? defaultSelectionConfiguration);
     return {
       ...row,
-      liveStatus: row.status,
-      status: row.pendingConfiguration ? "PENDING_APPROVAL" : row.status,
+      ...configuration,
+      scope,
+      liveScope: live?.scope ?? null,
+      liveStatus: live?.status ?? 'UNCONFIGURED',
+      status: row?.pendingConfiguration ? 'PENDING_APPROVAL' : live?.scope === scope ? 'LIVE' : live ? 'INHERITED' : 'UNCONFIGURED',
+      commissionRankWeightEffectivePercent: configuration.commissionRankWeightPercent ?? defaultCommissionRankWeightPercent(),
+      publicCode: row ? await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id) : null,
       weights: {
-        price: row.priceWeight,
-        rating: row.ratingWeight,
-        reliability: row.reliabilityWeight,
-        inventory: row.inventoryWeight,
-        contract: row.contractWeight,
+        price: configuration.priceWeight,
+        rating: configuration.ratingWeight,
+        reliability: configuration.reliabilityWeight,
+        inventory: configuration.inventoryWeight,
+        contract: configuration.contractWeight,
       },
     };
   }
@@ -161,17 +178,10 @@ export class ExperienceMatchingService {
       )
     )
       throw new ConflictException("Unsupported selection rule scope");
-    const row = await this.prisma.experienceSelectionRuleSet.upsert({
+    const row = await this.prisma.experienceSelectionRuleSet.findUnique({
       where: { scope: normalizedScope },
-      update: {},
-      create: { scope: normalizedScope },
     });
-    let publicCode = await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id);
-    if (!publicCode) {
-      await ensurePublicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id, await allocatePublicCode(this.prisma, PublicEntity.SELECTION_RULE_SET, "SRS-", 2));
-      publicCode = await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id);
-    }
-    return { ...this.selectionRulesView(row), publicCode };
+    return this.selectionRulesView(normalizedScope, row);
   }
 
   async updateSelectionRules(
@@ -186,11 +196,15 @@ export class ExperienceMatchingService {
     const scope = String(dto.scope || "GLOBAL").trim().toUpperCase();
     if (!["GLOBAL", "VOYA_WEB", "VOYA_AGENT", "VOYA_API"].includes(scope))
       throw new ConflictException("Unsupported selection rule scope");
+    if (dto.commissionRankWeightPercent != null && (scope !== 'GLOBAL' || !dto.submitForApproval))
+      throw new ConflictException('The commission ranking weight requires a Global proposal and independent approval');
+    if (dto.factorBasis != null && !dto.submitForApproval)
+      throw new ConflictException('Changing selection factor sources requires independent approval');
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.experienceSelectionRuleSet.upsert({
         where: { scope },
         update: {},
-        create: { scope, createdById: actor.sub },
+        create: { scope, createdById: actor.sub, status: 'DRAFT' },
       });
       await tx.$queryRaw`SELECT "id" FROM "ExperienceSelectionRuleSet" WHERE "scope" = ${scope} FOR UPDATE`;
       const current = await tx.experienceSelectionRuleSet.findUnique({ where: { scope } });
@@ -198,17 +212,23 @@ export class ExperienceMatchingService {
       if (current.pendingConfiguration) {
         throw new ConflictException("A selection-rule change is already awaiting approval");
       }
+      const inherited = scope !== 'GLOBAL' && current.status !== 'LIVE'
+        ? await tx.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
+        : null;
+      const baseline = inherited ?? current;
       const next = {
-        objective: dto.objective ?? current.objective,
-        priceWeight: dto.priceWeight ?? current.priceWeight,
-        ratingWeight: dto.ratingWeight ?? current.ratingWeight,
-        reliabilityWeight: dto.reliabilityWeight ?? current.reliabilityWeight,
-        inventoryWeight: dto.inventoryWeight ?? current.inventoryWeight,
-        contractWeight: dto.contractWeight ?? current.contractWeight,
-        autoFailover: dto.autoFailover ?? current.autoFailover,
-        absorbPriceGap: dto.absorbPriceGap ?? current.absorbPriceGap,
-        lockMinutes: dto.lockMinutes ?? current.lockMinutes,
-        allocation: dto.allocation ?? current.allocation,
+        objective: dto.objective ?? baseline.objective,
+        priceWeight: dto.priceWeight ?? baseline.priceWeight,
+        ratingWeight: dto.ratingWeight ?? baseline.ratingWeight,
+        reliabilityWeight: dto.reliabilityWeight ?? baseline.reliabilityWeight,
+        inventoryWeight: dto.inventoryWeight ?? baseline.inventoryWeight,
+        contractWeight: dto.contractWeight ?? baseline.contractWeight,
+        factorBasis: dto.factorBasis ?? baseline.factorBasis ?? 'OPERATIONAL_QUALITY',
+        autoFailover: dto.autoFailover ?? baseline.autoFailover,
+        absorbPriceGap: dto.absorbPriceGap ?? baseline.absorbPriceGap,
+        lockMinutes: dto.lockMinutes ?? baseline.lockMinutes,
+        allocation: dto.allocation ?? baseline.allocation,
+        ...(scope === 'GLOBAL' && { commissionRankWeightPercent: dto.commissionRankWeightPercent ?? current.commissionRankWeightPercent ?? null }),
       };
       const weightTotal = next.priceWeight + next.ratingWeight + next.reliabilityWeight + next.inventoryWeight + next.contractWeight;
       if (weightTotal !== 100)
@@ -220,7 +240,7 @@ export class ExperienceMatchingService {
           })
         : await tx.experienceSelectionRuleSet.update({
             where: { id: current.id },
-            data: { ...next, status: current.status, updatedById: actor.sub },
+            data: { ...next, status: 'LIVE', updatedById: actor.sub },
           });
       if (!(await publicIdentifier(tx, PublicEntity.SELECTION_RULE_SET, updated.id))) {
         await ensurePublicIdentifier(tx, PublicEntity.SELECTION_RULE_SET, updated.id, await allocatePublicCode(tx, PublicEntity.SELECTION_RULE_SET, "SRS-", 2));
@@ -230,21 +250,21 @@ export class ExperienceMatchingService {
         action: dto.submitForApproval ? "EXPERIENCE_SELECTION_RULES_SUBMITTED" : "EXPERIENCE_SELECTION_RULES_UPDATED",
         entityType: "ExperienceSelectionRuleSet",
         entityId: updated.id,
-        beforeState: dto.submitForApproval ? { activeConfiguration: current } : undefined,
+        beforeState: dto.submitForApproval ? { activeConfiguration: selectionConfiguration(baseline) } : undefined,
         afterState: dto.submitForApproval
           ? { pendingConfiguration: next, submittedById: actor.sub, weightsTotal: weightTotal }
           : { ...next, weightsTotal: weightTotal },
       });
       return updated;
     });
-    return { ...this.selectionRulesView(result), publicCode: await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, result.id) };
+    return this.selectionRulesView(scope, result);
   }
 
   async approveSelectionRules(actor: AuthUser, scope = "GLOBAL") {
     if (actor.role !== UserRole.SUPER_ADMIN && actor.role !== UserRole.ADMIN)
       throw new ConflictException("Only an Admin can approve selection rules");
     const normalizedScope = String(scope || "GLOBAL").trim().toUpperCase();
-    const approval = await this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "ExperienceSelectionRuleSet" WHERE "scope" = ${normalizedScope} FOR UPDATE`;
       const current = await tx.experienceSelectionRuleSet.findUnique({ where: { scope: normalizedScope } });
       if (!current) throw new NotFoundException("Selection rule set not found");
@@ -253,18 +273,10 @@ export class ExperienceMatchingService {
       if (current.pendingUpdatedById === actor.sub)
         throw new ConflictException("A different Admin must approve this selection-rule change");
       const configuration = current.pendingConfiguration as Record<string, unknown>;
-      const liveConfiguration = {
-        objective: current.objective,
-        priceWeight: current.priceWeight,
-        ratingWeight: current.ratingWeight,
-        reliabilityWeight: current.reliabilityWeight,
-        inventoryWeight: current.inventoryWeight,
-        contractWeight: current.contractWeight,
-        autoFailover: current.autoFailover,
-        absorbPriceGap: current.absorbPriceGap,
-        lockMinutes: current.lockMinutes,
-        allocation: current.allocation,
-      };
+      const inherited = normalizedScope !== 'GLOBAL' && current.status !== 'LIVE'
+        ? await tx.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
+        : null;
+      const liveConfiguration = selectionConfiguration(inherited ?? current);
       const updated = await tx.experienceSelectionRuleSet.update({
         where: { id: current.id },
         data: {
@@ -276,28 +288,21 @@ export class ExperienceMatchingService {
           pendingUpdatedAt: null,
         },
       });
-      return { updated, configuration, liveConfiguration };
+      await this.audit.write(tx, {
+        actor,
+        action: "EXPERIENCE_SELECTION_RULES_APPROVED",
+        entityType: "ExperienceSelectionRuleSet",
+        entityId: updated.id,
+        beforeState: { scope: updated.scope, liveConfiguration, pendingConfiguration: configuration },
+        afterState: { scope: updated.scope, status: updated.status, liveConfiguration: configuration },
+      });
+      return updated;
     });
-    const { updated, configuration, liveConfiguration } = approval;
-    await this.audit.write(this.prisma, {
-      actor,
-      action: "EXPERIENCE_SELECTION_RULES_APPROVED",
-      entityType: "ExperienceSelectionRuleSet",
-      entityId: updated.id,
-      beforeState: { scope: updated.scope, liveConfiguration, pendingConfiguration: configuration },
-      afterState: { scope: updated.scope, status: updated.status, liveConfiguration: configuration },
-    });
-    return {
-      ...this.selectionRulesView(updated),
-      publicCode: await publicIdentifier(
-        this.prisma,
-        PublicEntity.SELECTION_RULE_SET,
-        updated.id,
-      ),
-    };
+    return this.selectionRulesView(normalizedScope, updated);
   }
 
-  async preview(id: string, query: ExperiencePreviewQueryDto) {
+  async preview(id: string, query: ExperiencePreviewQueryDto, options: { includeVendorCost?: boolean } = {}) {
+    const now = new Date();
     const requestedIdentifier = await this.prisma.publicIdentifier?.findUnique?.({ where: { publicCode: id }, select: { entityType: true, entityId: true } });
     const requestedOption = requestedIdentifier?.entityType === PublicEntity.MASTER_OPTION
       ? await this.prisma.experienceMasterOption.findUnique({ where: { id: requestedIdentifier.entityId }, select: { id: true, experienceMasterId: true } })
@@ -325,6 +330,7 @@ export class ExperienceMatchingService {
       where: { id: masterId },
       include: {
         placements: true,
+        buyBox: { select: { status: true, selectionPolicy: true, displayMode: true } },
         products: {
           where: { deletedAt: null, status: { not: ProductStatus.ARCHIVED } },
           include: {
@@ -373,7 +379,7 @@ export class ExperienceMatchingService {
                           include: {
                             sessions: {
                               where: { serviceDate, status: "OPEN", archivedAt: null },
-                              include: { inventoryState: true },
+                              include: { inventoryState: true, slotTemplate: { select: { slotCode: true } } },
                             },
                           },
                         },
@@ -421,6 +427,10 @@ export class ExperienceMatchingService {
             if (!schedule || schedule.status !== "ACTIVE" || schedule.effectiveFrom > serviceDate || (schedule.effectiveTo && schedule.effectiveTo <= serviceDate)) return [];
             return (schedule.sessions ?? []).map((session: any) => ({
               sessionId: session.id,
+              serviceDate: session.serviceDate,
+              startsAt: session.startsAt,
+              scheduleTemplateId: schedule.id,
+              slotCode: session.slotTemplate?.slotCode ?? session.sessionKey,
               availableCapacity: session.inventoryState
                 ? calculatedAvailable(Number(session.inventoryState.totalCapacity ?? 0), Number(session.inventoryState.blockedCapacity ?? 0), Number(session.inventoryState.heldCapacity ?? 0), Number(session.inventoryState.confirmedCapacity ?? 0), session.status)
                 : 0,
@@ -440,6 +450,8 @@ export class ExperienceMatchingService {
                 ratePlanId: plan.id,
                 serviceDate,
                 activityStartsAt: availableSession.startsAt,
+                scheduleTemplateId: availableSession.scheduleTemplateId,
+                slotCode: availableSession.slotCode,
                 units: 1,
                 travellers: [{ travellerType: "ADULT", quantity: 1 }],
                 agentTenantId: query.agentTenantId,
@@ -469,6 +481,7 @@ export class ExperienceMatchingService {
                 productId: product.id,
                 variantId: variant.id,
                 ratePlanId: plan.id,
+                serviceDate: availableSession.serviceDate,
                 currency: quote?.currency || commercial?.currency || plan.currency,
                 units: 1,
               })
@@ -488,6 +501,7 @@ export class ExperienceMatchingService {
             ratePlanPublicCode: ratePlanPublicCodes.get(plan.id) || null,
             price,
             currency: quote?.currency || commercial?.currency || plan.currency,
+            vendorCost: quoteReady ? quotedVendorCost(quote?.supplier?.vendorPayable) : undefined,
             rating: null,
             ratingAvailable: false,
             reliability: null,
@@ -516,7 +530,11 @@ export class ExperienceMatchingService {
       ),
     ));
     const candidateOffers = rawOffers.filter(Boolean);
-    const qualityRows = this.prisma.supplierQualitySnapshot?.findFirst
+    const usesReferenceFactors = rules?.factorBasis === 'ACCEPTANCE_AND_LIVE_SLOT';
+    const referenceMetrics = usesReferenceFactors
+      ? await referenceVendorMetrics(this.prisma, [...new Set<string>(candidateOffers.map(offer => offer.vendorId))], now)
+      : null;
+    const qualityRows = !usesReferenceFactors && this.prisma.supplierQualitySnapshot?.findFirst
       ? await Promise.all([...new Set(candidateOffers.map((offer: any) => offer.vendorId))].map((vendorTenantId) =>
           this.prisma.supplierQualitySnapshot.findFirst({
             where: { vendorTenantId },
@@ -528,30 +546,43 @@ export class ExperienceMatchingService {
     const qualityByVendor = new Map<string, any>();
     for (const snapshot of qualityRows) if (snapshot) qualityByVendor.set(snapshot.vendorTenantId, snapshot);
     for (const offer of candidateOffers) {
-      const quality = selectionQualitySignals(qualityByVendor.get(offer.vendorId)?.metricSnapshots ?? []);
+      const reference = referenceMetrics?.get(offer.vendorId);
+      const quality = referenceMetrics ? { rating: reference?.rating ?? null, reliability: reference?.acceptance ?? null }
+        : selectionQualitySignals(qualityByVendor.get(offer.vendorId)?.metricSnapshots ?? []);
       offer.rating = quality.rating;
       offer.ratingAvailable = quality.rating !== null;
       offer.reliability = quality.reliability;
       offer.reliabilityAvailable = quality.reliability !== null;
+      if (reference) offer.acceptanceDecisions = reference.decisions;
     }
     const candidateOffer = (offer: any) => offer.channelAvailable && offer.channelEligible && offer.price > 0 && offer.productPublished && offer.vendorVerified && offer.availableCapacity > 0 && offer.commercialReady;
     const eligibleOffer = (offer: any) => candidateOffer(offer) && offer.marginFloorStatus === "PASS";
     const provisionalOffer = (offer: any) => candidateOffer(offer) && offer.marginFloorStatus === "UNVERIFIED";
+    const provisional = !this.commercial || (channelCode === "VOYA_AGENT" && !query.agentTenantId);
+    const vendorCostObjective = rules?.objective === 'LOWEST_VENDOR_COST';
+    const eligibleForCost = candidateOffers.filter(eligibleOffer);
+    const costCandidates = eligibleForCost.length || !provisional ? eligibleForCost : candidateOffers.filter(provisionalOffer);
+    const minimumVendorCost = vendorCostObjective ? minimumComparableVendorCost(costCandidates) : undefined;
+    const comparableVendorCost = !vendorCostObjective || minimumVendorCost !== undefined;
     const prices = candidateOffers
       .filter((offer: any) => eligibleOffer(offer) || provisionalOffer(offer))
       .map((offer: any) => offer.price);
     const minimumPrice = prices.length ? Math.min(...prices) : 0;
     const maximumMargin = Math.max(0, ...candidateOffers.filter((offer: any) => eligibleOffer(offer) || provisionalOffer(offer)).map((offer: any) => Number(offer.netMarginAmount ?? 0)));
-    const weightedOffers = candidateOffers
+    const weightedOffers: Array<{ score: number; vendorId: string; price: number; productId: string; productVariantId: string; ratePlanCode: string;
+      vendorCost?: number; eligible: boolean; provisionalEligible: boolean }> = candidateOffers
       .map((offer: any) => {
         const score = rules ? scoreSelectionOffer({
           price: offer.price,
           minimumPrice,
           margin: Number(offer.netMarginAmount ?? 0),
           maximumMargin,
+          vendorCost: offer.vendorCost,
+          minimumVendorCost,
           rating: offer.rating,
           reliability: offer.reliability,
           connectionType: offer.connectionType,
+          hasLiveSlot: offer.availableCapacity > 0,
           contractPriority: offer.contractPriority,
           maximumContractPriority: maxPlacementPriority,
         }, rules) : (offer.price > 0 && minimumPrice > 0 ? minimumPrice / offer.price * 100 : 0);
@@ -561,10 +592,21 @@ export class ExperienceMatchingService {
           eligible: eligibleOffer(offer),
           provisionalEligible: provisionalOffer(offer),
         };
-      })
-      .sort((a: any, b: any) => b.score - a.score || a.price - b.price);
-    const eligible = weightedOffers.filter((offer: any) => offer.eligible);
-    const provisional = !this.commercial || (channelCode === "VOYA_AGENT" && !query.agentTenantId);
+      });
+    const buyBox = master.buyBox?.status === 'OPEN' ? master.buyBox : null;
+    const dailyTieBreak = rules && (buyBox?.displayMode ?? master.displayMode) !== 'ALL_OFFERS' &&
+      usesDailyBookingTieBreak(rules.allocation, master.selectionPolicy, buyBox?.selectionPolicy);
+    const eligibilityRank = (offer: (typeof weightedOffers)[number]) => offer.eligible ? 2 : provisional && offer.provisionalEligible ? 1 : 0;
+    const tiedVendorIds = dailyTieBreak ? new Set([
+      ...tiedVendors(weightedOffers.filter(offer => eligibilityRank(offer) === 2)),
+      ...tiedVendors(weightedOffers.filter(offer => eligibilityRank(offer) === 1)),
+    ]) : new Set<string>();
+    const bookingCountsToday = await vendorBookingsToday(this.prisma, tiedVendorIds, now);
+    const bookingsToday = (offer: (typeof weightedOffers)[number]) => bookingCountsToday.get(offer.vendorId) ?? 0;
+    weightedOffers.sort((a, b) =>
+      eligibilityRank(b) - eligibilityRank(a) || b.score - a.score ||
+      (eligibilityRank(a) > 0 ? bookingsToday(a) - bookingsToday(b) : 0) || (comparableVendorCost ? a.price - b.price : 0));
+    const eligible = weightedOffers.filter(offer => offer.eligible);
     const automaticWinner = eligible[0] || (provisional ? weightedOffers.find((offer: any) => offer.provisionalEligible) : null) || null;
     const activeOptionPin: any = requestedOption ? await this.prisma.experienceMasterOptionPlacement.findFirst({
       where: { masterOptionId: requestedOption.id, pinnedById: { not: null }, OR: [{ pinnedUntil: null }, { pinnedUntil: { gt: new Date() } }] },
@@ -598,6 +640,9 @@ export class ExperienceMatchingService {
         allocationApplied = winner.vendorId === selectedSupplier;
       }
     }
+    const bookingTieBreakApplied = Boolean(winner && !pinApplied && !allocationApplied && tiedVendorIds.has(winner.vendorId) &&
+      weightedOffers.some(offer => eligibilityRank(offer) === eligibilityRank(winner) && offer.score === winner.score &&
+        bookingsToday(offer) > bookingsToday(winner)));
     return {
       master: {
         id: master.id,
@@ -609,13 +654,18 @@ export class ExperienceMatchingService {
       channel: query.channel || "WEB",
       channelCode,
       rulesStatus: rules?.status || "DEFAULT",
+      factorBasis: rules?.factorBasis ?? 'OPERATIONAL_QUALITY',
       provisional,
       masterOption: requestedOption ? { id: requestedOption.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.MASTER_OPTION, requestedOption.id) } : null,
       pin: activePin ? { productId: activePin.productId, productVariantId: activePin.productVariantId ?? null, pinnedUntil: activePin.pinnedUntil, reason: activePin.pinReason, applied: pinApplied, unavailable: !pinnedWinner } : null,
       marginFloorPercent: minimumMarginPercent,
       allocationApplied,
-      offers: weightedOffers.map((offer: any) => ({
+      bookingTieBreakApplied,
+      vendorCostComparable: vendorCostObjective ? comparableVendorCost : undefined,
+      offers: weightedOffers.map(({ vendorCost, ...offer }) => ({
         ...offer,
+        ...(vendorCostObjective && options.includeVendorCost ? { vendorCost: vendorCost ?? null } : {}),
+        ...(bookingCountsToday.has(offer.vendorId) && { vendorBookingsToday: bookingsToday(offer) }),
         selected:
           winner?.productId === offer.productId &&
           winner?.ratePlanCode === offer.ratePlanCode,
@@ -637,45 +687,65 @@ export class ExperienceMatchingService {
     return value;
   }
 
+  @Cron('0 30 2 * * *', { name: 'refresh-product-match-suggestions', timeZone: 'Asia/Kolkata', waitForCompletion: true })
   private async refreshSuggestions() {
-    const products: any[] = await this.prisma.product.findMany({
-      where: {
-        deletedAt: null,
-        status: { not: ProductStatus.ARCHIVED },
-        tenant: { kind: TenantKind.VENDOR },
-      },
-      include: productInclude,
-      orderBy: { id: "asc" },
-    });
-    const groups = new Map<string, any[]>();
-    for (const item of products) {
-      if (!item.currentRevision) continue;
-      const key = fingerprint(item.currentRevision);
-      const group = groups.get(key) ?? [];
-      group.push(item);
-      groups.set(key, group);
-    }
-    for (const [key, group] of groups) {
-      for (let left = 0; left < group.length; left += 1)
-        for (let right = left + 1; right < group.length; right += 1) {
-          if (group[left].tenantId === group[right].tenantId) continue;
-          await this.prisma.productMatchSuggestion.upsert({
-            where: {
-              sourceProductId_candidateProductId: {
-                sourceProductId: group[left].id,
-                candidateProductId: group[right].id,
-              },
-            },
-            update: { fingerprint: key },
-            create: {
-              sourceProductId: group[left].id,
-              candidateProductId: group[right].id,
-              fingerprint: key,
-              confidence: 100,
-            },
+    await this.prisma.$transaction(async tx => {
+      const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(68156510) AS acquired`;
+      if (!lock?.acquired) return;
+      const products = await tx.product.findMany({
+        where: { deletedAt: null, isTestData: false, status: { not: ProductStatus.ARCHIVED }, tenant: { kind: TenantKind.VENDOR } },
+        select: { id: true, tenantId: true, experienceMasterId: true, currentRevision: { select: {
+          id: true, productName: true, type: true, cityName: true, stateName: true, countryName: true,
+          category: true, durationValue: true, durationUnit: true, lat: true, lon: true,
+        } } },
+        orderBy: { id: "asc" },
+      });
+      const groups = new Map<string, typeof products>();
+      for (const item of products) {
+        const key = item.currentRevision && matchLocation(item.currentRevision);
+        if (!key) continue;
+        const group = groups.get(key) ?? [];
+        group.push(item);
+        groups.set(key, group);
+      }
+      const pending: Prisma.ProductMatchSuggestionCreateManyInput[] = [];
+      for (const group of groups.values()) {
+        for (const [index, source] of group.entries()) {
+          for (const candidate of group.slice(index + 1)) {
+            if (source.tenantId === candidate.tenantId || (source.experienceMasterId && candidate.experienceMasterId)) continue;
+            const confidence = productMatchConfidence(source.currentRevision!, candidate.currentRevision!);
+            if (confidence >= minimumMatchConfidence) pending.push({
+              sourceProductId: source.id, candidateProductId: candidate.id, confidence,
+              fingerprint: createHash('sha256').update(source.currentRevision!.id + ':' + candidate.currentRevision!.id).digest('hex'),
+            });
+          }
+        }
+      }
+      const current = await tx.productMatchSuggestion.findMany({
+        where: { status: ProductMatchSuggestionStatus.PENDING },
+        select: { id: true, sourceProductId: true, candidateProductId: true, fingerprint: true, confidence: true },
+      });
+      const proposals = new Map(pending.map(item => [item.sourceProductId + ':' + item.candidateProductId, item]));
+      const obsolete: string[] = [];
+      for (const row of current) {
+        const next = proposals.get(row.sourceProductId + ':' + row.candidateProductId);
+        if (!next) { obsolete.push(row.id); continue; }
+        if (row.fingerprint !== next.fingerprint || row.confidence !== next.confidence) {
+          await tx.productMatchSuggestion.updateMany({
+            where: { id: row.id, status: ProductMatchSuggestionStatus.PENDING },
+            data: { fingerprint: next.fingerprint, confidence: next.confidence },
           });
         }
-    }
+        proposals.delete(row.sourceProductId + ':' + row.candidateProductId);
+      }
+      if (obsolete.length) {
+        await tx.productMatchSuggestion.deleteMany({ where: { id: { in: obsolete }, status: ProductMatchSuggestionStatus.PENDING } });
+      }
+      const newSuggestions = [...proposals.values()];
+      for (let offset = 0; offset < newSuggestions.length; offset += 500) {
+        await tx.productMatchSuggestion.createMany({ data: newSuggestions.slice(offset, offset + 500), skipDuplicates: true });
+      }
+    }, { timeout: 30000 });
   }
 
   async products(query: ExperienceProductSearchDto) {
@@ -759,22 +829,26 @@ export class ExperienceMatchingService {
 
   async suggestions() {
     await this.refreshSuggestions();
-    const rows: any[] = await this.prisma.productMatchSuggestion.findMany({
-      where: { status: ProductMatchSuggestionStatus.PENDING },
+    const eligible = { isTestData: false, deletedAt: null, status: { not: ProductStatus.ARCHIVED } };
+    const rows = await this.prisma.productMatchSuggestion.findMany({
+      where: { status: ProductMatchSuggestionStatus.PENDING, sourceProduct: eligible, candidateProduct: eligible,
+        OR: [{ sourceProduct: { experienceMasterId: null } }, { candidateProduct: { experienceMasterId: null } }] },
       include: {
-        sourceProduct: { include: productInclude },
-        candidateProduct: { include: productInclude },
+        sourceProduct: { include: { ...productInclude, experienceMaster: { select: { canonicalName: true } } } },
+        candidateProduct: { include: { ...productInclude, experienceMaster: { select: { canonicalName: true } } } },
       },
-      orderBy: { createdAt: "desc" },
-      take: 100,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
-    return rows.map((row) => ({
-      id: row.id,
-      confidence: row.confidence,
-      fingerprint: row.fingerprint,
-      source: this.productSummary(row.sourceProduct),
-      candidate: this.productSummary(row.candidateProduct),
-    }));
+    return rows.flatMap(row => {
+      const { sourceProduct, candidateProduct } = row;
+      if (!sourceProduct.currentRevision || !candidateProduct.currentRevision) return [];
+      const confidence = productMatchConfidence(sourceProduct.currentRevision, candidateProduct.currentRevision);
+      if (confidence < minimumMatchConfidence) return [];
+      const master = sourceProduct.experienceMaster ?? candidateProduct.experienceMaster;
+      const [source, candidate] = sourceProduct.experienceMaster ? [candidateProduct, sourceProduct] : [sourceProduct, candidateProduct];
+      return [{ id: row.id, confidence, fingerprint: row.fingerprint,
+        source: this.productSummary(source), candidate: this.productSummary(candidate), existingMasterName: master?.canonicalName ?? null }];
+    }).sort((left, right) => right.confidence - left.confidence).slice(0, 100);
   }
 
   async masters() {
@@ -1198,22 +1272,20 @@ export class ExperienceMatchingService {
     return updated;
   }
 
-  async rejectSuggestion(actor: AuthUser, id: string) {
-    const row = await this.prisma.productMatchSuggestion.update({
-      where: { id },
-      data: { status: ProductMatchSuggestionStatus.REJECTED },
+  async rejectSuggestion(actor: AuthUser, id: string, reason?: string) {
+    requireApprovalReviewer(actor, 'PRODUCT_MATCH');
+    return this.prisma.$transaction(async tx => {
+      const changed = await tx.productMatchSuggestion.updateMany({ where: { id, status: ProductMatchSuggestionStatus.PENDING },
+        data: { status: ProductMatchSuggestionStatus.REJECTED } });
+      if (!changed.count) throw new ConflictException('Mapping suggestion is no longer pending');
+      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_REJECTED', entityType: 'ProductMatchSuggestion', entityId: id, reason });
+      return tx.productMatchSuggestion.findUniqueOrThrow({ where: { id } });
     });
-    await this.audit.write(this.prisma, {
-      actor,
-      action: "EXPERIENCE_MATCH_REJECTED",
-      entityType: "ProductMatchSuggestion",
-      entityId: id,
-    });
-    return row;
   }
 
   async decideSuggestion(actor: AuthUser, id: string, dto: DecideExperienceSuggestionDto) {
-    if (dto.decision === 'REJECT') return this.rejectSuggestion(actor, id);
+    requireApprovalReviewer(actor, 'PRODUCT_MATCH');
+    if (dto.decision === 'REJECT') return this.rejectSuggestion(actor, id, dto.reason);
     const masterId = await this.prisma.$transaction(async (tx: any) => {
       await tx.$queryRawUnsafe('SELECT "id" FROM "public"."ProductMatchSuggestion" WHERE "id" = $1 FOR UPDATE', id);
       const suggestion = await tx.productMatchSuggestion.findUnique({
@@ -1224,7 +1296,36 @@ export class ExperienceMatchingService {
       const source = suggestion.sourceProduct;
       const candidate = suggestion.candidateProduct;
       if (source.tenantId === candidate.tenantId) throw new ConflictException('A multi-supplier master requires products from different vendors');
-      if (source.experienceMasterId || candidate.experienceMasterId) throw new ConflictException('Both products must be unlinked before accepting this suggestion');
+      if ([source, candidate].some(product => product.isTestData || product.deletedAt || product.status === ProductStatus.ARCHIVED)
+        || !source.currentRevision || !candidate.currentRevision
+        || productMatchConfidence(source.currentRevision, candidate.currentRevision) < minimumMatchConfidence) {
+        throw new ConflictException('The products changed. Refresh the suggested matches before deciding.');
+      }
+      if (source.experienceMasterId && candidate.experienceMasterId) throw new ConflictException('Both products already have a master.');
+      const existing = source.experienceMasterId ? source : candidate.experienceMasterId ? candidate : null;
+      if (existing) {
+        const linkedProduct = existing.id === source.id ? candidate : source;
+        const existingMasterId = existing.experienceMasterId!;
+        await tx.$queryRaw`SELECT "id" FROM "ExperienceMaster" WHERE "id" = ${existingMasterId} FOR UPDATE`;
+        const current = await tx.product.findFirst({ where: {
+          id: existing.id, experienceMasterId: existingMasterId, currentRevisionId: existing.currentRevisionId, deletedAt: null, isTestData: false,
+        } });
+        if (!current) throw new ConflictException('The possible master changed. Refresh the suggested matches.');
+        const duplicate = await tx.product.findFirst({ where: { experienceMasterId: existingMasterId, tenantId: linkedProduct.tenantId, deletedAt: null }, select: { id: true } });
+        if (duplicate) throw new ConflictException('This vendor already has an offer for the master product.');
+        const linked = await tx.product.updateMany({ where: {
+          id: linkedProduct.id, experienceMasterId: null, currentRevisionId: linkedProduct.currentRevisionId,
+          status: { not: ProductStatus.ARCHIVED }, deletedAt: null, isTestData: false,
+        }, data: { experienceMasterId: existingMasterId } });
+        if (!linked.count) throw new ConflictException('The vendor product changed before it could be linked.');
+        await tx.experienceOfferPlacement.create({ data: { experienceMasterId: existingMasterId, productId: linkedProduct.id,
+          placementType: 'PREFERRED', priority: 0, reason: 'Accepted mapping suggestion' } });
+        await this.ensureMasterOptionsForProduct(tx, existingMasterId, linkedProduct.id);
+        await tx.productMatchSuggestion.update({ where: { id }, data: { status: ProductMatchSuggestionStatus.ACCEPTED, experienceMasterId: existingMasterId } });
+        await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_ACCEPTED', entityType: 'ProductMatchSuggestion', entityId: id,
+          afterState: { experienceMasterId: existingMasterId, productIds: [source.id, candidate.id] } });
+        return existingMasterId;
+      }
       const revision = source.currentRevision;
       if (!revision?.type || !revision.cityName || !revision.stateName || !revision.countryName) throw new ConflictException('Source product is missing required experience master identity fields');
       const master = await tx.experienceMaster.create({
@@ -1238,7 +1339,9 @@ export class ExperienceMatchingService {
         },
       });
       await ensurePublicIdentifier(tx, PublicEntity.MASTER_PRODUCT, master.id, await allocatePublicCode(tx, PublicEntity.MASTER_PRODUCT, 'MP-', 4));
-      const linked = await tx.product.updateMany({ where: { id: { in: [source.id, candidate.id] }, experienceMasterId: null }, data: { experienceMasterId: master.id } });
+      const linked = await tx.product.updateMany({ where: { experienceMasterId: null, deletedAt: null, isTestData: false, status: { not: ProductStatus.ARCHIVED },
+        OR: [source, candidate].map(product => ({ id: product.id, currentRevisionId: product.currentRevisionId })),
+      }, data: { experienceMasterId: master.id } });
       if (linked.count !== 2) throw new ConflictException('A product was linked while this mapping decision was being saved');
       await tx.experienceOfferPlacement.createMany({ data: [source.id, candidate.id].map((productId, index) => ({ experienceMasterId: master.id, productId, placementType: 'PREFERRED', priority: 0, reason: index === 0 ? 'Accepted mapping suggestion source' : 'Accepted mapping suggestion candidate' })) });
       await this.ensureMasterOptionsForProduct(tx, master.id, source.id);

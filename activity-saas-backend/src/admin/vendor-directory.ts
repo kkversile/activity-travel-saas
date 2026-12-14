@@ -1,0 +1,102 @@
+import type { PrismaService } from '../prisma/prisma.service';
+import { productionBookingWhere } from '../common/booking-reporting';
+import { publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
+import { referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
+import { summarizeVendorCommercialTerms } from './vendor-metrics';
+
+export async function readVendorDirectory(prisma: PrismaService, tenantId?: string, now = new Date()) {
+  const rows = await prisma.tenant.findMany({
+    where: { kind: 'VENDOR', ...(tenantId && { id: tenantId }) },
+    select: {
+      id: true, name: true, slug: true, createdAt: true,
+      vendorProfile: { select: {
+        legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, category: true,
+        accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true,
+        accountManager: { select: { fullName: true } },
+        verificationStatus: true, readinessScore: true,
+      } },
+      vendorOnboarding: { select: {
+        status: true, startedAt: true, phoneVerifiedAt: true, currentStep: true,
+        agreementSentAt: true, agreementAcceptedAt: true, agreementCountersignedAt: true,
+      } },
+      users: { where: { lastLoginAt: { not: null } }, take: 1, select: { lastLoginAt: true } },
+      vendorDocuments: { orderBy: { type: 'asc' }, select: {
+        type: true, currentStatus: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { expiresAt: true } },
+      } },
+      products: {
+        where: { status: 'LIVE', deletedAt: null, isTestData: false },
+        select: {
+          currentRevision: { select: { category: true } },
+          variants: {
+            where: { status: { not: 'ARCHIVED' }, archivedAt: null },
+            select: {
+              ratePlans: {
+                where: { status: 'ACTIVE' },
+                select: {
+                  commercialVersions: {
+                    where: {
+                      status: 'ACTIVE', effectiveFrom: { lte: now },
+                      OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+                    },
+                    orderBy: { versionNumber: 'desc' }, take: 1,
+                    select: { supplierModel: true, supplierCommissionPercent: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+  });
+  if (!rows.length) return [];
+  const ids = rows.map(row => row.id);
+  const [publicCodes, metrics, sales] = await Promise.all([
+    publicIdentifierMap(prisma, PublicEntity.VENDOR, ids),
+    referenceVendorMetrics(prisma, ids, now),
+    prisma.booking.groupBy({
+      by: ['vendorTenantId', 'currency'], orderBy: { currency: 'asc' },
+      where: { ...productionBookingWhere, vendorTenantId: { in: ids }, createdAt: { gte: new Date(now.getTime() - 30 * 86400000), lte: now } },
+      _count: { _all: true }, _sum: { amount: true },
+    }),
+  ]);
+  const byVendor = new Map<string, { currency: string; amount: string; count: number }[]>();
+  for (const row of sales) {
+    const values = byVendor.get(row.vendorTenantId) ?? [];
+    values.push({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0', count: row._count._all });
+    byVendor.set(row.vendorTenantId, values);
+  }
+  return rows.map(row => {
+    const onboarding = row.vendorOnboarding;
+    const verified = row.vendorProfile?.verificationStatus === 'VERIFIED';
+    const stage = row.products.length && verified ? 'LIVE'
+      : verified || onboarding?.agreementCountersignedAt ? 'FIRST_PRODUCTS'
+      : onboarding?.agreementSentAt || onboarding?.agreementAcceptedAt ? 'CONTRACT'
+      : row.vendorDocuments?.length || (onboarding?.currentStep ?? 0) >= 4 ? 'DOCUMENTS'
+      : onboarding?.startedAt || onboarding?.phoneVerifiedAt || row.users?.length ? 'REGISTERED' : 'LEAD';
+    const versions = row.products.flatMap(product => product.variants.flatMap(variant =>
+      variant.ratePlans.flatMap(plan => plan.commercialVersions.map(version => ({
+        supplierModel: version.supplierModel, supplierCommissionPercent: version.supplierCommissionPercent?.toString(),
+      })))));
+    const terms = summarizeVendorCommercialTerms(versions, {
+      supplierModel: row.vendorProfile?.defaultSupplierModel,
+      supplierCommissionPercent: row.vendorProfile?.defaultSupplierCommissionPercent?.toString(),
+    });
+    const categories = [...new Set(row.products.flatMap(product => product.currentRevision?.category ? [product.currentRevision.category] : []))];
+    const summary = {
+      id: row.id, name: row.name, slug: row.slug, createdAt: row.createdAt,
+      publicCode: publicCodes.get(row.id) ?? null, commercialModel: terms.model, commissionPercent: terms.commissionPercent,
+      commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage,
+      _count: { products: row.products.length }, sales30d: byVendor.get(row.id) ?? [],
+      acceptanceRate: metrics.get(row.id)?.acceptance ?? null, acceptanceDecisions: metrics.get(row.id)?.decisions ?? 0,
+      rating: metrics.get(row.id)?.rating ?? null, onboardingStatus: onboarding?.status ?? null,
+      agreementAcceptedAt: onboarding?.agreementAcceptedAt ?? null, agreementCountersignedAt: onboarding?.agreementCountersignedAt ?? null,
+      documents: (row.vendorDocuments || []).map(({ type, currentStatus, versions }) => ({ type, currentStatus, expiresAt: versions[0]?.expiresAt ?? null })),
+    };
+    if (!row.vendorProfile) return { ...summary, vendorProfile: null };
+    const { accountManager, ...profile } = row.vendorProfile;
+    return { ...summary, vendorProfile: { ...profile, accountManagerName: accountManager?.fullName || profile.accountManagerName } };
+  });
+}
+

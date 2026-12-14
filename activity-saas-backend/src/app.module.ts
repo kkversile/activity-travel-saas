@@ -36,6 +36,7 @@ import { VendorReviewsModule } from './vendor-reviews/vendor-reviews.module';
 import { AgentPortalModule } from './agent-portal/agent-portal.module';
 import { VendorOutletsModule } from './vendor-outlets/vendor-outlets.module';
 import { HealthService } from './health/health.service';
+import { VendorGrowthModule } from './vendor-growth/vendor-growth.module';
 
 function validateEnvironment(config: Record<string, unknown>) {
   const databaseUrl = String(config.DATABASE_URL ?? '');
@@ -84,7 +85,7 @@ function validateEnvironment(config: Record<string, unknown>) {
     VendorToolsModule,
     VendorReviewsModule,
     AgentPortalModule,
-    VendorOutletsModule,
+    VendorOutletsModule, VendorGrowthModule,
   ],
   controllers: [AppController],
   providers: [CorrelationIdMiddleware, HealthService],

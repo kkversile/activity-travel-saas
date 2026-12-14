@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
+import { StaffSignInService } from './staff-sign-in.service';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { ImpersonationService } from './impersonation.service';
@@ -17,7 +18,7 @@ import { ImpersonationService } from './impersonation.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtAuthGuard, ImpersonationService],
+  providers: [AuthService, StaffSignInService, JwtAuthGuard, ImpersonationService],
   exports: [JwtModule, JwtAuthGuard, ImpersonationService],
 })
 export class AuthModule {}
