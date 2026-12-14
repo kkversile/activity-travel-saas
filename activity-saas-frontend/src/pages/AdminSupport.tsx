@@ -52,6 +52,7 @@ function SupportMetrics({ data, paymentOnly }: { data: Summary; paymentOnly: boo
 export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly = false }: {
   canLogDispute: boolean; currentUserId?: string; paymentOnly?: boolean;
 }) {
+  const inbox = useRef<HTMLDivElement>(null);
   const drawer = useRef<HTMLDialogElement>(null);
   const requests = useRef(0);
   const [bookingId, setBookingId] = useState(() => new URLSearchParams(window.location.search).get('bookingId') || '');
@@ -157,15 +158,21 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     setDrawerNotice('');
   }
 
+  function replaceCaseLink(ticketId?: string) {
+    if (!inbox.current) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('action');
+    if (ticketId) url.searchParams.set('ticketId', ticketId);
+    else url.searchParams.delete('ticketId');
+    window.history.replaceState(window.history.state, '', url);
+  }
+
   function close() {
     if (busy) return;
     setTicket(undefined);
     setLogging(false);
     setDrawerError('');
-    const url = new URL(window.location.href);
-    url.searchParams.delete('action');
-    url.searchParams.delete('ticketId');
-    window.history.replaceState(window.history.state, '', url);
+    replaceCaseLink();
   }
 
   async function run(action: () => Promise<void>, reportError: (message: string) => void) {
@@ -204,10 +211,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
         method: 'POST', body: JSON.stringify({ subject, body, ...target }),
       });
       setReport(initialForm);
-      const url = new URL(window.location.href);
-      url.searchParams.delete('action');
-      url.searchParams.set('ticketId', next.id);
-      window.history.replaceState(window.history.state, '', url);
+      replaceCaseLink(next.id);
       select(next);
       refreshAdminNavigationCounts();
       if (next.alreadyOpen) setDrawerNotice('This booking already has an open dispute. Add any new information as a case note.');
@@ -225,7 +229,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   }
   const changed = ticket && (reply.trim() || status !== ticket.status || priority !== ticket.priority || assigneeId !== (ticket.assignee?.id || ''));
   const target = summary?.firstResponseTargetMinutes;
-  return <div className="admin-support">
+  return <div className="admin-support" ref={inbox}>
     <header className="admin-hero"><div><h2>{paymentOnly ? 'Payment support' : 'Support & disputes'}</h2>
       <p className="muted">{paymentOnly ? 'Payment requests from vendors and agents.' : 'Requests from vendors and agents, and guest disputes.'}</p></div>
       {canLogDispute && <button type="button" className="btn primary" disabled={busy} onClick={() => { setReport(initialForm); setLogging(true); }}>Log guest dispute</button>}
@@ -255,7 +259,9 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
           const overdue = target && minutes >= target && !row.firstResponseAt && row.status !== 'RESOLVED';
           return <tr key={row.id}>
             <td><button type="button" className="link-button" disabled={busy} onClick={() => void run(async () => {
-              select(await api.request<Detail>(path + '/' + row.id));
+              const detail = await api.request<Detail>(path + '/' + row.id);
+              replaceCaseLink(detail.id);
+              select(detail);
             }, setError)}>{row.subject}</button><small>{row.code}</small></td>
             <td>{row.source === 'DISPUTE' ? (row.bookingChannel ? `Guest · ${row.bookingChannel.replaceAll('_', ' ')}` : 'Guest') : row.tenant.name}</td>
             <td>{sourceLabels[row.source]}</td>
