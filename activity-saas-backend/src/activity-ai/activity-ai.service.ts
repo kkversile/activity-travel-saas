@@ -522,21 +522,30 @@ export class ActivityAiService {
       };
       if (field === 'summary' || field === 'description') {
         const isSummary = field === 'summary';
-        const retryPrompt = [request.system,
+        const hasExclusions = text.search(TICKET_EXCLUSION_WORDING) >= 0;
+        const hasTerms = hasExclusions || TICKET_INCLUSION_WORDING.test(text) || /\bvalid (?:for|until|on|from)\b/i.test(text);
+        const firstPrompt = hasTerms ? [request.system,
+          'Keep every supplied inclusion, exclusion and validity condition. Do not add a venue or infer one from the city and generic activity type. If the draft does not identify a specific venue, return NO_MATCH.',
+        ].join('\n\n') : request.system;
+        const retryPrompt = [firstPrompt,
           'The first attempt did not produce usable sourced copy. Search again. Look up the attraction named in the field without adding conflicting title, city or category terms.',
           isSummary
             ? 'Write one short sentence of 70-120 characters, include one citation, and omit explanatory text.'
             : 'Write a plain-text description of at least 100 characters using verified facts. Cite the venue background, keep the explicit booking terms supplied by the vendor, and omit explanatory text.',
         ].join('\n\n');
-        for (const system of [request.system, retryPrompt]) {
+        for (const system of [firstPrompt, retryPrompt]) {
           try {
             const result = await this.provider.generate({ ...request, system });
             const suggestion = responseText(result);
             if (result.webSources?.length && fitsListingCopy(field, suggestion) && !sameTitleWording(text, suggestion)) {
+              // A venue citation cannot establish what this vendor's ticket covers.
+              if (hasExclusions && suggestion.search(TICKET_EXCLUSION_WORDING) < 0) continue;
+              if (hasTerms && (quantities(text) !== quantities(suggestion) || !await this.isFaithfulEdit(text, suggestion))) continue;
               return { text: suggestion, sources: result.webSources };
             }
           } catch (error) {
             if (error instanceof GatewayTimeoutException || error instanceof WebSearchUnavailableException) break;
+            if (error instanceof InvalidDraftResponseException) continue;
             throw error;
           }
         }
