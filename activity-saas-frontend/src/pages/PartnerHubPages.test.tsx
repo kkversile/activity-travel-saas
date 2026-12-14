@@ -156,6 +156,25 @@ describe('Partner Hub promotions prototype parity', () => {
     expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({ promotionType: 'GROUP_DISCOUNT', discountAmount: 200, discountPercent: 0, draft: true, productIds: ['1'] });
   });
 
+  it('flags a checkout price below the quoted payout without calculating a replacement commission', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/vendor/promotions') return [] as never;
+      if (path === '/vendor/promotions/products') return [{ id: '1', experienceName: 'Tea walk', currency: 'INR' }] as never;
+      if (path === '/products/1/prices-availability') return { options: [{ ratePlans: [{ id: 'rp1', name: 'Morning',
+        versions: [{ status: 'ACTIVE', effectiveFrom: '2020-01-01', travellerPrices: [] }] }] }] } as never;
+      if (path === '/vendor/promotions/preview') return { currency: 'INR', standardPrice: '935', discountedPrice: '841.50',
+        commission: '0', vendorPayable: '850', standardVendorPayable: '850', promotionApplied: true } as never;
+      throw new Error('Unexpected request');
+    });
+    render(<PartnerPromotionsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ New promotion' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Tea walk' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('₹8.50 below the quoted payout');
+    expect(screen.getByText('₹841.50')).toBeVisible();
+    expect(screen.getByText('₹0')).toBeVisible();
+    expect(screen.getByText('₹850')).toBeVisible();
+  });
+
   it('shows compact promotion terms and respects expiry, draft and admin pause states', async () => {
     const base = { productId: 'p1', productName: 'Trek', active: true, promotionType: 'EARLY_BIRD',
       discountPercent: 10, conditionValue: 15, bookings: 6, sales: 21780, impactTrackingAvailable: true };

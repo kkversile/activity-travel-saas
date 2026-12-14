@@ -7,7 +7,7 @@ export const promotionTypes = [
   ['GROUP_DISCOUNT','Group discount','Discount bookings above a guest threshold.'],
 ];
 export const promotionMoney = (amount: number, currency = 'INR') =>
-  new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(amount);
+  new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 }).format(amount);
 export const fixedPromotion = (row: Promotion) => row.promotionType === 'FLAT_OFF' || (row.discountAmount != null && row.discountPercent === 0);
 
 const activityDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
