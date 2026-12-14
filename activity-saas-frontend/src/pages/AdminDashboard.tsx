@@ -15,9 +15,6 @@ type Health = { liveProducts?: number; revisedThisPeriod?: number; verifiedVendo
   activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; vendorAcceptance?: { rate: number | null; decisions: number } };
 type Summary = { periodLabel: string; market?: Market[]; queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
 
-const labels: Record<string, string> = {
-  SUPPLY: 'Supply', QC: 'QC / Content', OPERATIONS: 'Ops & Support', FINANCE: 'Finance', REVENUE: 'Revenue', AGENT_MANAGER: 'Agent manager',
-};
 const channelNames: Record<string, string> = {
   VOYA_AGENT: 'Agent portal', VENDOR_WEBSITE: 'Vendor website', VOYA_WEB: 'Website & app', VOYA_WEBSITE: 'Website & app', MMT: 'MakeMyTrip (API)',
   MAKE_MY_TRIP: 'MakeMyTrip (API)', MAKEMYTRIP: 'MakeMyTrip (API)',
@@ -63,7 +60,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
   const showHealth = overview.liveProducts != null || overview.verifiedVendors != null || overview.activeAgents != null || overview.averageQcHours != null || acceptance != null;
   return <section className="admin-overview">
     <div className="admin-hero">
-      <div><h2>Marketplace overview</h2><p className="muted">{periodLabel} · all channels · viewing as {labels[role] || role}</p></div>
+      <div><h2>Marketplace overview</h2><p className="muted">{periodLabel} · all channels · viewing as {role}</p></div>
       <div className="admin-dashboard-tools">
         {Boolean(data.market && data.market.length > 1) && <select aria-label="Currency" value={market?.currency} onChange={event => setCurrency(event.target.value)}>
           {data.market?.map(row => <option key={row.currency}>{row.currency}</option>)}

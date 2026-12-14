@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import type { AdminPage } from '../App';
 import { api } from '../api';
 import { actionAlerts, staffAlertsChanged, type AdminAlertNavigation, type OperationalAlert, type QueueSummary } from './adminAlerts';
@@ -8,11 +8,12 @@ type LookupRow = { id: string; entityType: string; publicCode: string; title: st
 type AlertRow = { id: string; title: string; workType: string; referenceId: string; readAt: string | null };
 type AlertResponse = { items: AlertRow[]; unread: number };
 
-export default function AdminTopbar({ title, role, name, canOpen, navigate, logout, queueSummary, mobileMenuOpen, onOpenMenu, mobileSearchOpen, onCloseSearch }: {
+export default function AdminTopbar({ title, role, name, canOpen, hrefFor, navigate, logout, queueSummary, mobileMenuOpen, onOpenMenu, mobileSearchOpen, onCloseSearch }: {
   title: string;
   role: string;
   name: string;
   canOpen: (page: AdminPage) => boolean;
+  hrefFor: (page: AdminPage, options?: AdminAlertNavigation) => string;
   navigate: (page: AdminPage, options?: AdminAlertNavigation) => void;
   queueSummary: QueueSummary | null;
   logout: () => void;
@@ -40,7 +41,8 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
   const alertsButton = useRef<HTMLButtonElement>(null);
   const profileButton = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const initials = name.trim().split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'V';
+  const nameParts = name.trim().split(/\s+/);
+  const initials = nameParts.map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'V';
   function close() {
     request.current++;
     setPanel(null);
@@ -128,6 +130,12 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
     event.preventDefault();
     if (query.trim()) void loadSearch();
   }
+  function follow(event: MouseEvent<HTMLAnchorElement>, page: AdminPage, options?: AdminAlertNavigation) {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    close();
+    navigate(page, options);
+  }
   const loadingOrError = busy ? <span>Loading…</span> : error ? <span role="alert">{error}</span> : null;
   return <header className="admin-reference-bar" ref={header}>
     <h1 className="sr-only">{title}</h1>
@@ -151,6 +159,7 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
     <span className="admin-toolbar-spacer" aria-hidden="true" />
     <button type="button" ref={alertsButton} className="admin-alerts-toggle" aria-label="Alerts"
       aria-describedby={totalAlerts > 0 ? 'admin-alerts-summary' : undefined} aria-expanded={panel === 'alerts'}
+      aria-controls={panel === 'alerts' ? 'admin-toolbar-alerts' : undefined}
       onClick={() => {
         onCloseSearch();
         const open = panel !== 'alerts';
@@ -161,35 +170,35 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
       {totalAlerts > 0 && <><span className="admin-alerts-count" aria-hidden="true">{totalAlerts > 99 ? '99+' : totalAlerts}</span>
         <span className="sr-only" id="admin-alerts-summary">{notificationAlerts.length} active {notificationAlerts.length === 1 ? 'alert' : 'alerts'}, {unread} unread staff {unread === 1 ? 'alert' : 'alerts'}</span></>}
     </button>
-    <button type="button" ref={profileButton} className="admin-profile-toggle" aria-label="Account menu" title={`${name} · ${role}`} aria-expanded={panel === 'profile'}
-      onClick={() => { onCloseSearch(); const open = panel !== 'profile'; close(); if (open) setPanel('profile'); }}>
-      <span className="admin-profile-avatar" aria-hidden="true">{initials}</span><span className="admin-profile-name">{name} · {role} ▾</span>
-    </button>
-    {panel === 'profile' && <section className="admin-bar-popover" aria-label="Account">
-      <strong>{name}</strong><span>{role}</span>
-      {canOpen('users') && <button type="button" onClick={() => { close(); navigate('users'); }}>Staff &amp; roles</button>}
-      {canOpen('settings') && <button type="button" onClick={() => { close(); navigate('settings'); }}>Settings</button>}
-      <button type="button" onClick={logout}>Sign out</button>
-    </section>}
-    {panel === 'alerts' && <section className="admin-bar-popover admin-alert-panel" aria-label="Alerts" aria-live="polite">
-      <strong>Alerts</strong>
-      {alertLoading && <span>Loading…</span>}
-      {alertError && <span role="status">Some alerts could not be refreshed.</span>}
-      {notificationAlerts.map(item => <button type="button" key={item.id} onClick={() => {
-        close();
-        navigate(item.page, item.options);
-      }}>{item.label}</button>)}
+    {panel === 'alerts' && <section id="admin-toolbar-alerts" className="admin-bar-popover admin-menu-popover" aria-label="Alerts" aria-live="polite">
+      {alertLoading && <span className="admin-menu-row">Loading…</span>}
+      {alertError && <span className="admin-menu-row" role="status">Some alerts could not be refreshed.</span>}
+      {notificationAlerts.map(item => <a className="admin-menu-row" key={item.id} href={hrefFor(item.page, item.options)}
+        onClick={event => follow(event, item.page, item.options)}><strong>{item.label}</strong></a>)}
       {canOpen('approvals') && alerts.length > 0 && <>
-        <strong className="admin-alert-group">Staff escalations</strong>
-        {alerts.map(item => <button type="button" key={item.id} onClick={() => {
-          close();
-          navigate('approvals', {
+        <span className="admin-menu-row admin-alert-group">Staff escalations</span>
+        {alerts.map(item => {
+          const options = {
             queueType: item.workType === 'COMMISSION_BOOST_HANDOFF' ? 'COMMISSION_BOOST' : item.workType,
             workItemId: item.referenceId,
-          });
-        }}>{item.title}{!item.readAt && <small>Unread</small>}</button>)}
+          };
+          return <a className="admin-menu-row" key={item.id} href={hrefFor('approvals', options)} onClick={event => follow(event, 'approvals', options)}>
+            <strong>{item.title}</strong>{!item.readAt && <small>Unread</small>}
+          </a>;
+        })}
       </>}
-      {!alertLoading && !alertError && notificationAlerts.length === 0 && alerts.length === 0 && <span>No active alerts.</span>}
+      {!alertLoading && !alertError && notificationAlerts.length === 0 && alerts.length === 0 && <span className="admin-menu-row">No active alerts.</span>}
+    </section>}
+    <button type="button" ref={profileButton} className="admin-profile-toggle" aria-label="Account menu" title={`${name} · ${role}`} aria-expanded={panel === 'profile'}
+      aria-controls={panel === 'profile' ? 'admin-toolbar-account' : undefined}
+      onClick={() => { onCloseSearch(); const open = panel !== 'profile'; close(); if (open) setPanel('profile'); }}>
+      <span className="admin-profile-avatar" aria-hidden="true">{initials}</span><span className="admin-profile-name">{nameParts[0]} · {role} ▾</span>
+    </button>
+    {panel === 'profile' && <section id="admin-toolbar-account" className="admin-bar-popover admin-menu-popover" aria-label="Account">
+      <div className="admin-menu-row"><strong>{name}</strong><small>{role}</small></div>
+      {canOpen('users') && <a className="admin-menu-row" href={hrefFor('users')} onClick={event => follow(event, 'users')}>Staff &amp; roles</a>}
+      {canOpen('settings') && <a className="admin-menu-row" href={hrefFor('settings')} onClick={event => follow(event, 'settings')}>Settings</a>}
+      <button type="button" className="admin-menu-row" onClick={logout}>Sign out</button>
     </section>}
   </header>;
 }
