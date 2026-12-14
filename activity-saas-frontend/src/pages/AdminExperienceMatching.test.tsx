@@ -18,7 +18,7 @@ const master = {
   selectionPolicy: 'CHEAPEST', products: [linkedProduct, { ...unlinkedProduct, id: 'product-existing-two', name: 'Harbour Kayak Sunset' }],
 };
 
-function mockApi(withPendingRules = false, insights: unknown[] = []) {
+function mockApi(withPendingRules = false, insights: unknown[] = [], rules: Record<string, unknown> = {}) {
   const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
     if (path.includes('/suggestions')) return [] as never;
     if (path.includes('/masters') && path.includes('/preview')) return { rulesStatus: 'ACTIVE', offers: [{ productId: 'product-linked', productVariantId: 'variant-1', productCode: 'P-LINKED', vendor: 'Supplier One', vendorId: 'vendor-one', offerName: 'Morning kayak', ratePlanCode: 'RP-1', price: 100, currency: 'INR', rating: 4.6, ratingAvailable: true, reliability: 97, reliabilityAvailable: true, connectionType: 'SUPPLIER_API', availableCapacity: 5, channelAvailable: true, score: 88, eligible: true, selected: true }], winnerProductId: 'product-linked', winnerRatePlanCode: 'RP-1' } as never;
@@ -41,6 +41,7 @@ function mockApi(withPendingRules = false, insights: unknown[] = []) {
         autoFailover: true, absorbPriceGap: 'NEVER', lockMinutes: 15,
         allocation: 'WINNER_TAKES_ALL',
       }, pendingUpdatedById: 'admin-maker' } : {}),
+      ...rules,
     } as never;
     return {} as never;
   });
@@ -50,6 +51,29 @@ function mockApi(withPendingRules = false, insights: unknown[] = []) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin experience offer mapping', () => {
+  it('shows the approved factors and identifies an inherited channel rule', async () => {
+    mockApi(true, [], {
+      scope: 'VOYA_AGENT', liveScope: 'GLOBAL', status: 'PENDING_APPROVAL',
+      objective: 'LOWEST_VENDOR_COST', factorBasis: 'ACCEPTANCE_AND_LIVE_SLOT', allocation: 'ROUND_ROBIN',
+      priceWeight: 40, ratingWeight: 25, reliabilityWeight: 20, inventoryWeight: 15, contractWeight: 0,
+    });
+    render(<AdminExperienceMatching />);
+    expect(await screen.findByText(/Global default rules apply to Travel agents/)).toBeVisible();
+    const summary = within(screen.getByRole('heading', { name: 'Who gets the booking' }).closest('section')!);
+    expect(summary.getByRole('meter', { name: 'Weight for Acceptance rate (90 days)' })).toHaveAttribute('value', '20');
+    expect(summary.getAllByRole('meter')).toHaveLength(4);
+    expect(summary.getByText(/The allocation rule can choose/)).toBeVisible();
+  });
+
+  it('keeps proposed weights out of the overview until an Admin approves them', async () => {
+    mockApi(true, [], { status: 'PENDING_APPROVAL', liveScope: null, liveStatus: 'UNCONFIGURED' });
+    render(<AdminExperienceMatching />);
+    expect(await screen.findByText(/There are no approved global scoring weights/)).toBeVisible();
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Selection rules' }));
+    expect(screen.getByText(/must approve this proposal before its scoring weights take effect/)).toBeVisible();
+  });
+
   it('shows confirmed backup recoveries by vendor and the approved margin floor', async () => {
     mockApi(false, [
       { vendorId: 'vendor-one', vendorName: 'Supplier One', mappedOffers: 1, winRate: 25, failoversHandled: 1, declines30d: 2, mainReasonWhenLosing: 'Guide unavailable' },

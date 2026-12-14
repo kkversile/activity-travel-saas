@@ -48,11 +48,25 @@ const factorBasisLabels = {
   ACCEPTANCE_AND_LIVE_SLOT: "Vendor acceptance and live slot availability",
 };
 type SelectionFactorBasis = keyof typeof factorBasisLabels;
+const selectionScopes = {
+  GLOBAL: "Global default",
+  VOYA_WEB: "Website & app",
+  VOYA_AGENT: "Travel agents",
+  VOYA_API: "API partners",
+};
+type SelectionScope = keyof typeof selectionScopes;
+const matchingSteps = [
+  "Vendor products",
+  "Matched into one master product",
+  "One listing on all channels",
+  "Best vendor chosen per booking",
+  "Backup vendor if the first declines",
+];
 type SelectionRules = {
   marginFloorPercent?: number;
   id?: string;
   updatedAt?: string;
-  scope: string;
+  scope: SelectionScope;
   objective: SelectionObjective;
   factorBasis?: SelectionFactorBasis;
   priceWeight: number;
@@ -68,7 +82,7 @@ type SelectionRules = {
   allocation: "WINNER_TAKES_ALL" | "SPLIT_70_30" | "ROUND_ROBIN";
   status: string;
   liveStatus?: string;
-  liveScope?: string | null;
+  liveScope?: SelectionScope | null;
   pendingConfiguration?: Partial<SelectionRules> | null;
   pendingUpdatedById?: string | null;
 };
@@ -178,9 +192,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   );
   const [ruleDraft, setRuleDraft] = useState<SelectionRules | null>(null);
   const [commissionRankDraft, setCommissionRankDraft] = useState("");
-  const [ruleScope, setRuleScope] = useState<
-    "GLOBAL" | "VOYA_WEB" | "VOYA_AGENT" | "VOYA_API"
-  >("GLOBAL");
+  const [ruleScope, setRuleScope] = useState<SelectionScope>("GLOBAL");
   const [previewMasterId, setPreviewMasterId] = useState("");
   const [previewOptionCode, setPreviewOptionCode] = useState("");
   const [previewDate, setPreviewDate] = useState(
@@ -541,50 +553,30 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   const previewShowsVendorCost = preview?.offers.some(offer => offer.vendorCost !== undefined);
   const draftUsesAcceptance = ruleDraft?.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT";
   const previewUsesAcceptance = preview?.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT";
+  const hasLiveRules = selectionRules?.liveScope != null || selectionRules?.status === "LIVE";
+  const liveUsesAcceptance = selectionRules?.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT";
+  const scopeLabel = selectionScopes[selectionRules?.scope ?? ruleScope];
+  const activeScopeLabel = selectionScopes[selectionRules?.liveScope ?? ruleScope];
 
   return (
-    <div className="experience-matching-page">
+    <div className={rulesOnly ? "experience-matching-page" : "experience-matching-page matching-overview"}>
       <div className="admin-hero">
         <div>
           <h2>Product matching</h2>
           <p className="muted">
-            One listing per experience on every channel. Vendors' rate plans are
-            mapped to master options, and the engine picks which vendor gets
-            each booking.
+            When two vendors sell the same experience, list it once and let the engine pick who fulfils each booking.
           </p>
         </div>
       </div>
       {rulesOnly && error && <ErrorBox error={error} />}
       {rulesOnly && notice && <div className="alert info">{notice}</div>}
       {!rulesOnly && <>
-      <Panel title="How it works">
-        <div className="matching-flow">
-          <span className="matching-flow-node">
-            <b>Vendor uploads activity</b>
-            <small>supplier offer</small>
-          </span>
-          <i>→</i>
-          <span className="matching-flow-node">
-            <b>Mapping</b>
-            <small>merge into a master option</small>
-          </span>
-          <i>→</i>
-          <span className="matching-flow-node">
-            <b>Master product</b>
-            <small>one listing on web, agents, API</small>
-          </span>
-          <i>→</i>
-          <span className="matching-flow-node">
-            <b>Selection</b>
-            <small>eligible offers scored</small>
-          </span>
-          <i>→</i>
-          <span className="matching-flow-node">
-            <b>Winner gets booking</b>
-            <small>backup takes over on failure</small>
-          </span>
-        </div>
-      </Panel>
+      <ol className="matching-flow" aria-label="How product matching works">
+        {matchingSteps.map((step, index) => <li key={step}>
+          {index > 0 && <span aria-hidden="true" className="matching-flow-arrow">→</span>}
+          <span className="matching-flow-node">{step}</span>
+        </li>)}
+      </ol>
       <div className="matching-kpis">
         <div className="matching-kpi">
           <span>Master products</span>
@@ -649,7 +641,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       {error && <ErrorBox error={error} />}
       {notice && <div className="alert info">{notice}</div>}
       <div className={activeTab === "map" ? "" : "admin-tab-panel-hidden"}>
-        <Panel title="Suggested matches">
+        <Panel title="Suggested matches" className="matching-suggestions-panel">
           <p className="muted">
             Suggestions compare product names, category, duration and location across vendors. A reviewer confirms each link.
           </p>
@@ -677,20 +669,28 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
             </div>
           )}
         </Panel>
-        {selectionRules && <Panel title="Who gets the booking">
-          <p className="muted">The engine scores eligible vendor offers using the live rules for {selectionRules.scope.replaceAll("_", " ")}.</p>
-          <p className="muted">When scores tie under Winner takes all, the vendor with fewer bookings placed today in India time ranks first.</p>
-          <div className="table-wrap"><table><thead><tr><th>Selection factor</th><th>Weight</th></tr></thead>
-            <tbody>{([
+        {selectionRules && <Panel title="Who gets the booking" className="matching-scoring-summary">
+          {hasLiveRules ? <>
+            <p className="muted">
+              {scopeLabel === activeScopeLabel ? `${activeScopeLabel} rules score eligible offers.` : `Global default rules apply to ${scopeLabel}.`}
+              {selectionRules.allocation === "WINNER_TAKES_ALL"
+                ? " The highest score ranks first. Ties go to the vendor with fewer bookings today in India time."
+                : " The allocation rule can choose among similarly scored vendors."}
+            </p>
+            <dl className="matching-score-weights">{([
               [objectiveLabels[selectionRules.objective], selectionRules.priceWeight],
               ["Vendor rating", selectionRules.ratingWeight],
-              [selectionRules.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT" ? "Acceptance rate (90 days)" : "Vendor reliability", selectionRules.reliabilityWeight],
-              [selectionRules.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT" ? "Has live availability for the slot" : "Supplier connection", selectionRules.inventoryWeight],
+              [liveUsesAcceptance ? "Acceptance rate (90 days)" : "Vendor reliability", selectionRules.reliabilityWeight],
+              [liveUsesAcceptance ? "Has live availability for the slot" : "Supplier connection", selectionRules.inventoryWeight],
               ["Contract terms", selectionRules.contractWeight],
-            ] as const).map(([label, weight]) => <tr key={label}><th scope="row">{label}</th>
-              <td><meter min={0} max={100} value={weight} aria-label={`Weight for ${label}`} /> {weight}%</td>
-            </tr>)}</tbody>
-          </table></div>
+            ] as const).filter(([, weight]) => weight > 0).map(([label, weight]) => <div key={label}>
+              <dt>{label}</dt>
+              <dd><meter min={0} max={100} value={weight} aria-label={`Weight for ${label}`} /><span>{weight}%</span></dd>
+            </div>)}</dl>
+          </> : <p className="muted">
+            {selectionRules.scope === "GLOBAL" ? "There are no approved global scoring weights." : `There are no approved scoring weights for ${scopeLabel}.`}
+            {" "}Open Selection rules to see the settings for this scope.
+          </p>}
         </Panel>}
       </div>
       <div className={activeTab === "master" ? "" : "admin-tab-panel-hidden"}>
@@ -1153,7 +1153,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       <div className={activeTab === "rules" ? "" : "admin-tab-panel-hidden"}>
         {selectionRules?.pendingConfiguration && (
           <Panel title="Selection-rule change awaiting approval">
-            <p className="muted">The current live rules remain active until a different Admin approves this proposal.</p>
+            <p className="muted">{hasLiveRules
+              ? "The current live rules remain active until a different Admin approves this proposal."
+              : "A different Admin must approve this proposal before its scoring weights take effect."}</p>
             <div className="table-wrap"><table><tbody>
               <tr><td>Objective</td><td>{objectiveLabels[selectionRules.pendingConfiguration.objective ?? "MARGIN"]}</td></tr>
               <tr><td>Factor inputs</td><td>{factorBasisLabels[selectionRules.pendingConfiguration.factorBasis ?? selectionRules.factorBasis ?? "OPERATIONAL_QUALITY"]}</td></tr>
@@ -1179,10 +1181,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                   void changeRuleScope(event.target.value as typeof ruleScope)
                 }
               >
-                <option value="GLOBAL">Global default</option>
-                <option value="VOYA_WEB">Website &amp; app</option>
-                <option value="VOYA_AGENT">Travel agents</option>
-                <option value="VOYA_API">API partners</option>
+                {Object.entries(selectionScopes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </p>
             {ruleScope !== "GLOBAL" && selectionRules?.liveScope === "GLOBAL" &&
@@ -1407,15 +1406,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                   <tbody>
                     <tr>
                       <td>
-                        <b>
-                          {ruleScope === "GLOBAL"
-                            ? "Global default"
-                            : ruleScope === "VOYA_WEB"
-                              ? "Website & app"
-                              : ruleScope === "VOYA_AGENT"
-                                ? "Travel agents"
-                                : "API partners"}
-                        </b>
+                        <b>{selectionScopes[ruleScope]}</b>
                       </td>
                       <td className="muted">
                         Persisted channel-specific scoring and failover settings
@@ -1424,7 +1415,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                         <span className="badge active">
                           {selectionRules?.status === "PENDING_APPROVAL"
                             ? "Pending approval"
-                            : selectionRules?.status || "Live"}
+                            : selectionRules?.status || "Loading"}
                         </span>
                       </td>
                     </tr>
