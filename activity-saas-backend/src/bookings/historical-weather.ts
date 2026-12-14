@@ -1,13 +1,15 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PaymentGatewayConfig, Prisma } from '@prisma/client';
-import { IsIn, IsInt, Min } from 'class-validator';
+import { Equals, IsIn, IsInt, IsString, Length, Min, ValidateIf } from 'class-validator';
 import { AuthUser } from '../common/auth.types';
 import { weatherChoice, capturedInFull } from './automatic-refund';
 import { simulationAvailable } from './payment-flow';
 
 export class ReconcileWeatherDto {
   @IsInt() @Min(1) expectedVersion!: number;
-  @IsIn(['SIMULATE','CAPTURED']) evidence!: 'SIMULATE' | 'CAPTURED';
+  @IsIn(['SIMULATE','CAPTURED','VERIFY_TEST']) evidence!: 'SIMULATE' | 'CAPTURED' | 'VERIFY_TEST';
+  @ValidateIf(dto=>dto.evidence==='VERIFY_TEST') @Equals(true) confirmTest?: boolean;
+  @ValidateIf(dto=>dto.evidence==='VERIFY_TEST') @IsString() @Length(10,300) verificationReason?: string;
 }
 
 export function requireDemoAdmin(user: AuthUser) {
@@ -81,10 +83,20 @@ export function inspectHistory(row: HistoricalRow, config: PaymentGatewayConfig 
   const version = economics.ratePlanCommercialVersion;
   const plan = json(version.sourcePayload), schedule = json(b.session?.scheduleTemplate.sourcePayload);
   const code = json(snapshot?.ratePlanSnapshot).ratePlanCode;
-  // A booking name, a QA prefix or a free-text reason alone cannot authorize a synthetic capture.
   if (b.mockPayment || !b.ratePlanId || version.ratePlanId!==b.ratePlanId || !b.session ||
-      b.session.scheduleTemplateId!==snapshot?.scheduleTemplateId || typeof code!=='string' || !code.startsWith('QA-') ||
-      plan.qaOnly!==true || schedule.qaOnly!==true || plan.testReference!==code || schedule.testReference!==code)
-    return blocked('No matching QA plan and schedule. Keep in manual review.');
-  return {evidence:'SIMULATE' as const,reason:'No original payment. The booked rate plan and schedule are verified QA fixtures.'};
+      b.session.scheduleTemplateId!==snapshot?.scheduleTemplateId || typeof code!=='string' || !code.trim())
+    return blocked('The original rate plan or schedule could not be verified.');
+  if (code.startsWith('QA-') && plan.qaOnly===true && schedule.qaOnly===true &&
+      plan.testReference===code && schedule.testReference===code)
+    return {evidence:'SIMULATE' as const,reason:'No original payment. The booked rate plan and schedule are verified QA fixtures.'};
+
+  // Earlier demo exercises used the ordinary catalogue. Do not override conflicting fixture markers.
+  const unmarked = [plan,schedule].every(source=>source.qaOnly==null && source.testReference==null);
+  const reservedEmail = /^[^@\s]+@(?:[a-z0-9-]+\.)+(?:invalid|test)$/i.test(b.customerEmail ?? '');
+  if (unmarked && !code.startsWith('QA-') && reservedEmail && /\b(?:QA|demo|test)\b/i.test(w.reason) &&
+      b.financialEvents.every(e=>e.settlementAllocations.length===0) &&
+      ['BOOKING_CONFIRMED','BOOKING_CANCELLED','REFUND_CREATED'].every(type=>
+        b.financialEvents.filter(e=>e.type===type).length===1))
+    return {evidence:'VERIFY_TEST' as const,reason:'The booking uses a reserved test email domain and the vendor marked the weather notice as a test. Super Admin verification is required.'};
+  return blocked('No matching QA plan and schedule. Keep in manual review.');
 }

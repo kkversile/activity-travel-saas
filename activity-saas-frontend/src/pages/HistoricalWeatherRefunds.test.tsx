@@ -26,3 +26,30 @@ it('shows the reason without a payment action for unverified cases',async()=>{
   expect(screen.getByText('Unverified')).toBeTruthy();
   expect(screen.queryByRole('button',{name:/Simulate historical|Queue verified/})).toBeNull();
 });
+
+it('requires fresh verification per booking and sends the trimmed reason for this case only',async()=>{
+  const row={...fixture,evidence:'VERIFY_TEST'};
+  const request=vi.spyOn(api,'request').mockResolvedValue([row,{...row,id:'second',bookingCode:'AG-other'}] as never);
+  const done=vi.fn();
+  render(<HistoricalWeatherRefunds onQueued={done}/>);
+  const buttons=await screen.findAllByRole('button',{name:'View details'});
+  fireEvent.click(buttons[0]);
+  const submit=()=>screen.getByRole('button',{name:/Verify test booking and automatically refund/}) as HTMLButtonElement;
+  expect(submit().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'  short     '}});
+  expect(submit().disabled).toBe(true);
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'QA weather exercise'}});
+  expect(submit().disabled).toBe(false);
+  fireEvent.click(buttons[1]);
+  expect(submit().disabled).toBe(true);
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'  Demo weather QA  '}});
+  expect(submit().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(submit());
+  await waitFor(()=>expect(done).toHaveBeenCalledWith('second'));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith('/admin/refunds/second/reconcile-weather',{
+    method:'POST',body:JSON.stringify({expectedVersion:1,evidence:'VERIFY_TEST',confirmTest:true,verificationReason:'Demo weather QA'})});
+});
