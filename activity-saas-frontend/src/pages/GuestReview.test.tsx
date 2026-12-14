@@ -37,11 +37,13 @@ describe('Verified reviews', () => {
     render(<AdminGuestReviews />);
     await screen.findByText('No pending reviews here.');
     fireEvent.click(screen.getByRole('button', { name: 'Reported' }));
+    const signal = vi.spyOn(Storage.prototype, 'setItem');
     const hide = await screen.findByRole('button', { name: 'Hide review' });
     expect(hide).toBeDisabled();
     fireEvent.change(screen.getByLabelText('Reason for decision'), { target: { value: 'Guest asked for removal' } });
     fireEvent.click(hide);
     expect(await screen.findByRole('status')).toHaveTextContent('Review hidden');
+    expect(signal).toHaveBeenCalledWith('voya:review-moderated', expect.stringMatching(/^\d+$/));
     expect(request).toHaveBeenCalledWith('/admin/guest-reviews/review', { method: 'PATCH', body: JSON.stringify({ status: 'HIDDEN', reason: 'Guest asked for removal' }) });
   });
   it('shows public reviews and replies only when supplied', () => {

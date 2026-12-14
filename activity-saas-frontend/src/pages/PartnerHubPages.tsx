@@ -27,10 +27,19 @@ function PageHeader({ eyebrow = '', title, description, action }: { eyebrow?: st
   return <header className="partner-page-header"><div>{eyebrow && <span className="partner-eyebrow">{eyebrow}</span>}<h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</header>;
 }
 
-export function PartnerDashboard({ onAddProduct, greetingName, businessName }: { onAddProduct?: () => void; greetingName?: string; businessName?: string }) {
+export function PartnerDashboard({ onAddProduct, greetingName, businessName, reviewRevision }: { reviewRevision?: number; onAddProduct?: () => void; greetingName?: string; businessName?: string }) {
   const [summary, setSummary] = useState<DashboardSummary | null>(null); const [trend, setTrend] = useState<Trend | null>(null); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [manifestDownloading, setManifestDownloading] = useState(false);
   const [termsDecisions, setTermsDecisions] = useState<SpecialTermsDecision[]>([]);
-  useEffect(() => { let active = true; Promise.all([api.request<DashboardSummary>('/dashboard/summary'), api.request<Trend>('/dashboard/bookings-trend')]).then(([s, t]) => { if (active) { setSummary(s); setTrend(t); } }).catch((e) => { if (active) setError(errorText(e)); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, []);
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.request<DashboardSummary>('/dashboard/summary'), api.request<Trend>('/dashboard/bookings-trend')])
+      .then(([data, bookings]) => {
+        if (active) { setSummary(data); setTrend(bookings); setError(''); }
+      })
+      .catch(e => { if (active) setError(errorText(e)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [reviewRevision]);
   useEffect(() => {
     let active = true;
     api.request<SpecialTermsDecision[]>('/vendor/special-terms/decisions')
@@ -60,11 +69,12 @@ export function PartnerDashboard({ onAddProduct, greetingName, businessName }: {
   const dashboardDescription = [dashboardDate, businessName].filter(Boolean).join(' · ');
   const earningsMonth = new Intl.DateTimeFormat('en', { month: 'short' }).format(now);
   if (loading) return <Loading text="Loading your business overview…" />;
-  if (error || !summary) return <><PageHeader eyebrow="" title={dashboardTitle} description={dashboardDescription} />{error && <ErrorBox error={error} />}</>;
+  if (!summary) return <><PageHeader eyebrow="" title={dashboardTitle} description={dashboardDescription} />{error && <ErrorBox error={error} />}</>;
   const days = trend?.days || []; const max = Math.max(1, ...days.map((day) => day.bookings)); const trendBookings = days.reduce((total, day) => total + day.bookings, 0); const trendGuests = days.reduce((total, day) => total + day.guests, 0);
   const actionCount = (summary.vendorActionRequiredBookings ?? 0) + summary.draftListings + (summary.qualityIssueCount ?? 0) + (summary.reviewsToReply ?? 0) + (summary.expiredDocuments ?? 0) + summary.documentsExpiring;
   const expiringDocumentName: Record<string, string> = { PUBLIC_LIABILITY_INSURANCE: 'Public liability insurance', GSTIN: 'GST registration', PAN: 'PAN document', TRADE_LICENSE: 'Trade licence', TOURISM_REGISTRATION: 'Tourism registration', VEHICLE_PERMIT: 'Vehicle permit', BOAT_LICENSE: 'Boat licence', ADVENTURE_WATER_SPORTS_LICENSE: 'Adventure or water sports licence', FSSAI_LICENSE: 'FSSAI licence' };
   return <div className="partner-dashboard-page"><PageHeader eyebrow="" title={dashboardTitle} description={dashboardDescription} action={<div className="partner-page-actions"><a className="btn" href={vendorHref('/vendor/bookings#redeem-voucher')}>Redeem voucher</a><a className="btn" href={vendorHref('/vendor/availability')}>Block dates</a><button className="btn primary" onClick={onAddProduct}>+ Add product</button></div>} />
+    {error && <ErrorBox error={error} />}
     {summary.nearestExpiringDocument && <a className="partner-note warning partner-expiry-note" href={vendorHref('/vendor/onboarding')}><strong>{expiringDocumentName[summary.nearestExpiringDocument.type] || summary.nearestExpiringDocument.type.replaceAll('_', ' ')} expires on {shortDate(summary.nearestExpiringDocument.expiresAt)}.</strong><span>Upload a renewed document in Business profile &amp; KYC.</span></a>}
     <div className="kpi-row four"><div className="kpi-card"><span>Guests today</span><strong>{summary.guestsToday}</strong><small>{summary.bookingsToday} bookings · {summary.todayDepartures.length} departures</small></div><div className="kpi-card attention"><span>Needs your action</span><strong>{actionCount}</strong><small>Bookings, listings, reviews and documents</small></div><div className="kpi-card"><span>You receive · {earningsMonth}</span><strong>{money(summary.vendorNetEarningsMtd)}</strong><small>{summary.vendorNetEarningsMtdChangePercent == null ? 'Vendor payable on confirmed and completed bookings · prior-period comparison unavailable' : `${summary.vendorNetEarningsMtdChangePercent > 0 ? '+' : ''}${summary.vendorNetEarningsMtdChangePercent.toFixed(0)}% vs same period last month`}</small></div><div className="kpi-card"><span>Next payout</span><strong>{summary.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{summary.nextPayout ? `Due ${shortDate(summary.nextPayout.dueDate)}${summary.nextPayout.heldAmount ? ` · ${money(summary.nextPayout.heldAmount, summary.nextPayout.currency)} on hold` : ''}${summary.payoutAccount?.masked ? ` · to ${[summary.payoutAccount.bankName, summary.payoutAccount.masked].filter(Boolean).join(' ')}` : ''}` : 'No payout scheduled'}</small></div></div>
     <div className="partner-page-grid partner-home-columns"><div className="partner-page-column">

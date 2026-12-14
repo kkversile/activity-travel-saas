@@ -31,6 +31,24 @@ describe('VendorReviewsService', () => {
     })).rejects.toBeInstanceOf(ConflictException);
   });
 
+  it('checks only published reviews in the permitted outlet and detects older removals and replies', async () => {
+    const updatedAt = new Date();
+    const aggregate = jest.fn()
+      .mockResolvedValueOnce({ _count: { _all: 6, vendorReply: 2 }, _max: { updatedAt } })
+      .mockResolvedValueOnce({ _count: { _all: 5, vendorReply: 2 }, _max: { updatedAt } })
+      .mockResolvedValueOnce({ _count: { _all: 5, vendorReply: 3 }, _max: { updatedAt } });
+    const resolve = jest.fn().mockResolvedValue({ outletIds: ['east'] });
+    const service = new VendorReviewsService({ vendorReview: { aggregate } } as any, {} as any, { resolve } as any);
+    const before = await service.revision(vendor, 'east');
+    const hidden = await service.revision(vendor, 'east');
+    expect(hidden).not.toEqual(before);
+    expect(await service.revision(vendor, 'east')).not.toEqual(hidden);
+    expect(resolve).toHaveBeenCalledWith(vendor, 'east', { aggregateRead: true });
+    expect(aggregate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1', status: 'PUBLISHED', product: { outletId: { in: ['east'] } } },
+    }));
+  });
+
   it('counts every scoped review for the tabs and scans all 90-day batches for ratings and topics', async () => {
     const row = { rating: 5, title: 'Valley views', comment: 'Valley views and a helpful guide!' };
     const findMany = jest.fn().mockResolvedValueOnce(Array.from({ length: 500 }, (_, i) => ({ ...row, id: String(i) })))
