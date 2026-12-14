@@ -267,6 +267,7 @@ export default function ApprovedBusinessProfile({ application }: { application: 
       </div>
       <div className="kyc-next">
         <b>Profile sections complete ({sections.length - incomplete.length}/{sections.length})</b>
+        {incomplete.length > 0 && <span className="kyc-hint">Still to complete</span>}
         {incomplete.map(section => <button type="button" key={section.id}
           onClick={() => document.getElementById('kyc-' + section.id)?.focus()}>{section.label}</button>)}
       </div>
@@ -325,7 +326,7 @@ export default function ApprovedBusinessProfile({ application }: { application: 
           return <div className="kyc-row" key={outlet.id}>
             <div><b>{outlet.name}{outlet.isDefault && ' (main)'}</b><span className="kyc-hint">{' · ' + (outlet.location || 'Location missing') + ' · ' + outlet.productCount + (outlet.productCount === 1 ? ' product' : ' products')}</span>
               {canEdit && <button className="kyc-link kyc-detail" disabled={!canAct} onClick={() => open({ locationFor: outlet })} aria-label={'Edit location for ' + outlet.name}>{outlet.location ? 'Edit location' : 'Add location'}</button>}
-              {canEdit && <span className="kyc-hint kyc-detail">{account ? 'Payout account · ' + account.accountNumberMasked : 'No payout account assigned'}</span>}
+              {canEdit && <span className="kyc-hint kyc-detail">{account ? 'Payout account · ' + (account.id !== bank?.id ? account.bankName + ' ' : '') + account.accountNumberMasked : 'No payout account assigned'}</span>}
             </div>
             <Status value={outlet.status} />
           </div>;
