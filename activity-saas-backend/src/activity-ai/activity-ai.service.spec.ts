@@ -58,6 +58,40 @@ describe('ActivityAiService', () => {
     expect(result.draft.Basic_Info[0]).toMatchObject({ type, sub_type: subType });
   });
 
+  it('preserves the selected spa taxonomy and comma-containing lists through generation, review and save', async () => {
+    const { service, provider } = generateHarness();
+    const info = ['Bring shoes, water and a hat.', 'Check the route, terrain and timing.'];
+    provider.generate.mockResolvedValueOnce({ content: {
+      Basic_Info: [{ sub_category: 'Tea', category: 'FOOD_DRINK' }],
+      Experience: [{ full_description: 'Estate walk', highlights: ['Garden walk', 'Cafe', 'CAFE.', 'x'.repeat(101)], important_information: info }],
+    } });
+    const result = await service.generate(actor, { activityName: 'Tea walks Estate', city: 'Chennai', state: 'Tamil Nadu', category: 'Wellness & spa' });
+    const highlights = ['Garden walk', 'Cafe', 'Located in Chennai, Tamil Nadu'];
+    expect(result.draft.Experience[0].highlights).toEqual(highlights);
+    const catalogue = {
+      createDraft: jest.fn().mockResolvedValue({ id: 'p1', revisions: [{ id: 'r1', status: 'DRAFT' }] }),
+      updateRevision: jest.fn(), get: jest.fn().mockResolvedValue({ variants: [] }), createVariant: jest.fn(),
+    };
+    const prisma = { product: { findFirst: jest.fn().mockResolvedValue(null) } };
+    const saver = new ActivityAiService({} as any, catalogue as any, prisma as any, provider);
+    await saver.saveDraft(actor, { generationId: result.generationId, draft: result.draft, acceptedChanges: [] });
+    const selection = { category: 'WELLNESS', subCategory: 'AYURVEDA_SPA' };
+    expect(catalogue.createDraft.mock.calls[0][1]).toMatchObject(selection);
+    expect(catalogue.updateRevision.mock.calls[0][2]).toMatchObject({ ...selection, highlights, importantInfo: info });
+  });
+
+  it('caps highlights and keeps existing wording if a refresh has insufficient evidence', async () => {
+    const { service, provider } = generateHarness();
+    const highlights = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'];
+    provider.generate.mockResolvedValueOnce({ content: { Experience: [{ highlights }] } });
+    const result = await service.generate(actor, { activityName: 'Garden walk' });
+    expect(result.draft.Experience[0].highlights).toEqual(highlights.slice(0, 6));
+    const refreshed = await service.generate(actor, { activityName: 'Garden walk', mode: 'REFRESH_DESCRIPTION', selectedFields: ['highlights'] });
+    expect(refreshed.draft.Experience[0]).not.toHaveProperty('highlights');
+    result.draft.Experience[0].highlights = ['One', 'Two'];
+    await expect(service.saveDraft(actor, { generationId: result.generationId, draft: result.draft, acceptedChanges: [] })).rejects.toThrow('3 to 6');
+  });
+
   it('returns useful conservative suggestions when the provider omits descriptive content', async () => {
     const catalogue = {};
     const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
@@ -67,11 +101,11 @@ describe('ActivityAiService', () => {
     const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Munnar Walk', city: 'Munnar', state: 'Kerala', country: 'India', category: 'Nature walk', vendorNotes: '' } as any);
     expect(result.draft.Basic_Info[0].short_description).toBe('Munnar Walk.');
     expect(result.draft.Experience[0].full_description).toBeTruthy();
-    expect(result.draft.Experience[0].highlights.length).toBeGreaterThanOrEqual(2);
+    expect(result.draft.Experience[0].highlights.length).toBeGreaterThanOrEqual(3);
     expect(result.draft.Options).toHaveLength(1);
     expect(result.draft.Options[0]).toEqual(expect.objectContaining({ option_code: 'STANDARD', option_name: 'Standard experience', product_key: expect.any(String) }));
     expect(result.draft.Experience[0]).toMatchObject({ things_to_carry: [], safety_measures: [] });
-    expect(result.provenance.promptVersion).toBe('v9-supplier-meeting-location');
+    expect(result.provenance.promptVersion).toBe('v10-wizard-highlights');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Basic_Info": [{ "type": "ACTIVITY", "sub_type": "", "short_description": ""');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Experience": [{ "full_description": "", "highlights": []');
     expect(provider.generate.mock.calls[0][0].system).toContain('at most 160 characters');
@@ -239,7 +273,7 @@ describe('ActivityAiService', () => {
     const config = { get: jest.fn().mockImplementation((_key: string, fallback?: string) => fallback) };
     const provider = { generate: jest.fn() };
     const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
-    const result = await service.saveDraft({ sub: 'u1', tenantId: 't1' } as any, { generationId: 'AI-1', provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' }, draft: { Basic_Info: [{ product_name: 'Walk', type: 'ACTIVITY', sub_type: 'Tour', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Confirmed description', highlights: ['Family activity'] }], Options: [{ option_code: 'STD', option_name: 'Standard' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/walk.jpg', description: 'A guided walk' }] }, acceptedChanges: [] }, 'outlet-1');
+    const result = await service.saveDraft({ sub: 'u1', tenantId: 't1' } as any, { generationId: 'AI-1', provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' }, draft: { Basic_Info: [{ product_name: 'Walk', type: 'ACTIVITY', sub_type: 'Tour', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Confirmed description', highlights: ['Family activity', 'Garden walk', 'Located in Munnar'] }], Options: [{ option_code: 'STD', option_name: 'Standard' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/walk.jpg', description: 'A guided walk' }] }, acceptedChanges: [] }, 'outlet-1');
     expect(result).toMatchObject({ stage: 'DRAFT_SAVED', productId: 'p1', duplicate: false }); expect(catalogue.createDraft).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ importMode: true, sourceImportKey: 'AI-AI-1' }), undefined, 'outlet-1'); expect(catalogue.updateRevision).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ description: 'Confirmed description', type: 'ACTIVITY', subType: 'GUIDED_TOUR', sourcePayload: expect.objectContaining({ ai: expect.objectContaining({ provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' } }) }) })); expect(catalogue.addMedia).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ kind: 'IMAGE', externalUrl: 'https://images.example.com/walk.jpg', description: 'A guided walk', rank: 1 })); expect(catalogue.createVariant).toHaveBeenCalledTimes(1);
   });
 

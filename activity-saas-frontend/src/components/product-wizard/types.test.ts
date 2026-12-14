@@ -33,6 +33,14 @@ describe('product listing copy', () => {
     expect(toRevisionForm(revision, null, true)).toMatchObject({ guideLanguages: '', guideIncluded: '' });
   });
 
+  it.each(['importantInfo', 'thingsToCarry', 'safetyMeasures', 'terms', 'howToRedeem', 'additionalInfo'] as const)(
+    'round-trips each %s item on a separate line without splitting sentences at commas', field => {
+      const items = ['First, check the venue.', 'Bring water, shoes and a hat.'];
+      const form = toRevisionForm({ ...baseRevision, [field]: items }, null, true);
+      expect(form[field]).toBe(items.join('\n'));
+      expect(splitListingLines(form[field])).toEqual(items);
+    });
+
   it('reopens each V2 list item on its own line and preserves commas inside items', () => {
     const revision = {
       ...baseRevision,

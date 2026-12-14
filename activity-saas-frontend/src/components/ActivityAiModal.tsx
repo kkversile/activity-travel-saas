@@ -4,6 +4,8 @@ import { ErrorBox } from './Ui';
 import { parseProductJson, type ImportIssue } from './product-import/productImport';
 import { ACTIVITY_AI_REVIEW_FIELDS as fields } from '../../../activity-saas-backend/src/common/activity-ai-review-fields';
 import { type ProductDestination } from '../../../activity-saas-backend/src/common/product-entry-contract';
+import { activityAiCategories } from '../../../activity-saas-backend/src/common/activity-ai-categories';
+import { draftIssue } from '../../../activity-saas-backend/src/common/listing-draft';
 import { productTypeCards } from './product-wizard/productTypeChoices';
 
 type Row = Record<string, any>;
@@ -16,21 +18,7 @@ const productTypes = productTypeCards.map(([, label, , type, subType]) => ({ lab
 const typeKey = (choice: ProductTypeChoice) => `${choice.type}/${choice.subType}`;
 const locationLabel = (destination: ProductDestination) => [destination.city, destination.state, destination.country].filter(Boolean).join(', ');
 
-const categoryOptions = [
-  'Adventure park',
-  'Amusement park',
-  'Water sports & activities',
-  'Trekking & hiking',
-  'Nature & wildlife',
-  'Sightseeing & guided tours',
-  'Cultural experiences',
-  'Family activities',
-  'Food & dining',
-  'Wellness & spa',
-  'Transfers',
-  'Attractions',
-  'Other',
-];
+const categoryOptions = Object.keys(activityAiCategories);
 
 function displayValue(value: unknown) { return Array.isArray(value) ? value.join('\n') : String(value || ''); }
 function listValue(value: string) { return value.split(/\n|\|/).map((item) => item.trim()).filter(Boolean); }
@@ -121,6 +109,7 @@ export default function ActivityAiModal({ onClose, onSaved }: { onClose: () => v
   }
 
   const selectedCount = Object.values(accepted).filter(Boolean).length + Object.values(acceptedOptions).filter(Boolean).length;
+  const highlightIssue = accepted.highlights && draftIssue('highlights', listValue(values.highlights || '').join('\n'));
   const hasDescription = Boolean(accepted.description && values.description?.trim()); const optionCount = result?.draft.Options?.length || 0;
   const verification = useMemo(() => result?.requiresVerification || [], [result]);
   const location = result?.draft.Basic_Info?.[0] || {};
@@ -229,13 +218,14 @@ export default function ActivityAiModal({ onClose, onSaved }: { onClose: () => v
           setRefreshFeedback(current => ({ ...current, [field.key]: '' }));
           setPhase('REVIEWING');
         }} placeholder={`Suggested ${field.label.toLowerCase()}`} />
+        {field.key === 'highlights' && highlightIssue && <small role="alert" className="field-error">{highlightIssue} Edit or regenerate the highlights, or uncheck them to continue without them.</small>}
         {refreshFeedback[field.key] && <small className="muted">{refreshFeedback[field.key]}</small>}
       </div>)}
       <div className="activity-ai-section"><h3>Meeting location</h3>{hasSupplierLocation ? <><p><b>Meeting point:</b> {location.meeting_point || 'Not provided'}</p><p><b>Address:</b> {location.address || 'Not provided'}</p>{location.latitude != null && location.longitude != null && <p><b>Coordinates:</b> {location.latitude}, {location.longitude}</p>}<p className="muted">Review the location from your supplier notes in the product wizard.</p></> : <p className="muted">Add the supplier’s meeting point in the product wizard.</p>}</div>
       <div className="activity-ai-section"><div className="activity-ai-section-heading"><h3>Suggested images</h3><span className="muted">Not included in the draft</span></div>{mediaSuggestions.length ? <><p className="muted">Review these image sources separately. Add a validated image asset in the main product wizard after confirming accuracy and usage rights.</p><div className="activity-ai-media-grid">{mediaSuggestions.map((media: Row, index: number) => <AiMediaPreview media={media} key={`${media.url}-${index}`} />)}</div></> : <p className="muted">No verified direct image URLs were found. Add images manually in the main product wizard after confirming supplier rights.</p>}</div>
       <div className="activity-ai-section"><div className="activity-ai-section-heading"><h3>Suggested options</h3><button className="btn small" onClick={acceptAllSuggestions}>Accept all</button></div>{optionCount ? result.draft.Options?.map((option, index) => <label className="activity-ai-option" key={`${option.option_code || 'option'}-${index}`}><input type="checkbox" checked={Boolean(acceptedOptions[index])} onChange={(e) => setAcceptedOptions((current) => ({ ...current, [index]: e.target.checked }))} /><span><b>{option.option_name || 'Suggested option'}</b><small>{option.description || 'Supplier must verify this option before selling.'}</small></span></label>) : <p>No options were suggested. Add a confirmed supplier option below.</p>}<div className="activity-ai-add-option"><label>Option code<input aria-label="Confirmed option code" value={newOptionCode} onChange={(e) => setNewOptionCode(e.target.value)} placeholder="STANDARD" /></label><label>Option name<input aria-label="Confirmed option name" value={newOptionName} onChange={(e) => setNewOptionName(e.target.value)} placeholder="Standard entry" /></label><button className="btn" onClick={addConfirmedOption} disabled={!newOptionCode.trim() || !newOptionName.trim()}>Add confirmed option</button></div></div>
       <div className="activity-ai-section"><h3>Next step in the product wizard</h3><p className="muted">AI does not enter commercial or operational data. After you save this review, the main wizard opens so you can complete meeting details, prices, rate plans, availability, fulfilment and final review.</p>{result.missingSupplierData.length > 0 && <p className="muted">Supplier confirmation still needed: {result.missingSupplierData.join(' · ')}</p>}{verification.length > 0 && <p className="muted">Verify in the wizard: {verification.join(' · ')}</p>}<button className="btn small" onClick={toggleImportPreview}>{previewOpen ? 'Hide draft structure preview' : 'Preview draft structure'}</button>{previewOpen && <div className="activity-ai-preview"><b>Existing import preview</b><p className="muted">This reuses the standard import parser. Commercial and operational sections stay empty here and are completed in the main wizard.</p>{previewIssues.length ? <ul>{previewIssues.map((issue, index) => <li key={`${issue.sheet}-${issue.row}-${index}`}>{issue.sheet}: {issue.message}</li>)}</ul> : <p>Draft structure is import-ready.</p>}</div>}</div>
-      <div className="activity-ai-actions"><span className="muted">{selectedCount} accepted</span><button className="btn" onClick={startOver} disabled={busy}>Start over</button><button className="btn" onClick={downloadDraft} disabled={busy}>Download JSON draft</button><button className="btn accent" disabled={busy || !hasDescription} onClick={() => void saveDraft()}>{phase === 'IMPORTING' ? 'Saving…' : phase === 'DRAFT_SAVED' ? 'Draft saved' : 'Save draft & open product wizard'}</button></div>
+      <div className="activity-ai-actions"><span className="muted">{selectedCount} accepted</span><button className="btn" onClick={startOver} disabled={busy}>Start over</button><button className="btn" onClick={downloadDraft} disabled={busy}>Download JSON draft</button><button className="btn accent" disabled={busy || !hasDescription || Boolean(highlightIssue)} onClick={() => void saveDraft()}>{phase === 'IMPORTING' ? 'Saving…' : phase === 'DRAFT_SAVED' ? 'Draft saved' : 'Save draft & open product wizard'}</button></div>
     </div>}
   </div></div>;
 }
