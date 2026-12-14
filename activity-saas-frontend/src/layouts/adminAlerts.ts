@@ -19,7 +19,8 @@ export type OperationalAlert = {
   section?: 'confirmation-due' | 'sync-errors';
 };
 
-export type QueueSummary = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
+type QueueCounts = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
+export type QueueSummary = QueueCounts & { mine?: QueueCounts };
 
 type AdminAlert = { id: string; label: string; page: AdminPage; options?: AdminAlertNavigation };
 

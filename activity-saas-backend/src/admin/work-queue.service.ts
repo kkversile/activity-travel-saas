@@ -13,7 +13,7 @@ import { commissionBoostTerms, commissionBoostVersionWhere, currentCommissionBoo
 import { ExperienceMatchingService } from '../experience-matching/experience-matching.service';
 import { canProposePlatformCoupon, canProposeVendorCommercial, canReviewApproval, requireApprovalReviewer, routedApprovalTypes, RoutedApprovalType } from '../common/work-queue-approval-roles';
 import { initialVendorReviewSelect, isInitialVendorReview, needsInitialCommissionReview, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
-import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifier } from '../common/public-identifiers';
+import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { financeStatementTitles, latestStatementExceptions } from '../finance/finance-statement.service';
 import { hasPermission } from '../common/permissions';
 import { readPlatformControls } from '../common/platform-controls';
@@ -97,6 +97,14 @@ type WorkAssignmentTarget = {
 };
 
 type AssignmentReviewer = Pick<AuthUser, 'role' | 'staffRole'> & { id: string };
+type QueueGroup = { type: string; count: number; overdue: number };
+
+function countQueueItem(groups: Map<string, QueueGroup>, type: string, overdue: boolean) {
+  const group = groups.get(type) ?? { type, count: 0, overdue: 0 };
+  group.count++;
+  if (overdue) group.overdue++;
+  groups.set(type, group);
+}
 
 function canAssignWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: WorkAssignmentTarget) {
   if (item.type === 'REFUND') return allowed(actor, item.type) && hasPermission(actor, 'refund.manage');
@@ -119,28 +127,36 @@ export class WorkQueueService {
 
   async summary(user: AuthUser) {
     const rows = await this.list(user, undefined, new Date(), true);
-    const groups = new Map<string, { type: string; count: number; overdue: number }>();
+    const groups = new Map<string, QueueGroup>();
+    const personalGroups = new Map<string, QueueGroup>();
     let overdue = 0;
+    let personalTotal = 0;
+    let personalOverdue = 0;
     for (const row of rows) {
-      const key = 'creditOnly' in row && row.creditOnly === true ? 'CREDIT_LIMIT' : row.type;
-      const group = groups.get(key) ?? { type: key, count: 0, overdue: 0 };
-      group.count++;
-      if (row.sla === 'OVERDUE') {
-        group.overdue++;
-        overdue++;
+      const key = 'creditOnly' in row && row.creditOnly ? 'CREDIT_LIMIT' : row.type;
+      const late = row.sla === 'OVERDUE';
+      countQueueItem(groups, key, late);
+      if (late) overdue++;
+      if (row.inMyQueue) {
+        const category = ('productReviewKind' in row && row.productReviewKind) || key;
+        countQueueItem(personalGroups, category, late);
+        personalTotal++;
+        if (late) personalOverdue++;
       }
-      groups.set(key, group);
     }
-    return { total: rows.length, overdue, types: Array.from(groups.values()) };
+    return {
+      total: rows.length, overdue, types: Array.from(groups.values()),
+      mine: { total: personalTotal, overdue: personalOverdue, types: Array.from(personalGroups.values()) },
+    };
   }
 
-  async list(user: AuthUser, type?: string, now = new Date(), forEscalation = false) {
+  async list(user: AuthUser, type?: string, now = new Date(), summaryOnly = false) {
     if (type && (!queueTypes.includes(type as typeof queueTypes[number]) || !allowed(user, type))) return [];
-    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === cancellationFinanceType || type === agentCreditStatementType || type === couponRedemptionReviewType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, forEscalation)).filter(row => allowedItem(user, row));
+    const ordinary = type && (type === 'COMMISSION_BOOST' || type === 'VENDOR_CHANNEL_REQUEST' || type === statementDifferenceType || type === cancellationFinanceType || type === agentCreditStatementType || type === couponRedemptionReviewType || routed(type)) ? [] : (await this.admin.approvals(type, user.sub, summaryOnly, null)).filter(row => allowedItem(user, row));
     const boostVersions = (!type || type === 'COMMISSION_BOOST') && allowed(user, 'COMMISSION_BOOST') ? await this.db.ratePlanCommercialVersion.findMany({
       where: commissionBoostVersionWhere,
       select: boostVersionSelect,
-      orderBy: { updatedAt: 'desc' }, take: forEscalation ? undefined : 100,
+      orderBy: { updatedAt: 'desc' },
     }) : [];
     const channelRequests = (!type || type === 'VENDOR_CHANNEL_REQUEST') && allowed(user, 'VENDOR_CHANNEL_REQUEST') ? await this.db.adminWorkItem.findMany({
       where: { type: 'VENDOR_CHANNEL_REQUEST', decidedAt: null }, select: { referenceId: true },
@@ -152,21 +168,21 @@ export class WorkQueueService {
     const requests = channelEvents.map(event => ({ id: event.id, type: 'VENDOR_CHANNEL_REQUEST', title: 'Channel change request',
       ownerName: event.tenant?.vendorProfile?.legalBusinessName || event.tenant?.name, updatedAt: event.createdAt,
       status: 'PENDING', publicCode: null, requestReason: event.reason }));
-    const routedItems = await this.routedItems(user, type, forEscalation);
+    const routedItems = await this.routedItems(user, type, summaryOnly);
     const statements = (!type || type === statementDifferenceType) && allowed(user, statementDifferenceType)
-      ? await latestStatementExceptions(this.db, forEscalation ? undefined : 100) : [];
+      ? await latestStatementExceptions(this.db) : [];
     const cancellationFinance = (!type || type === cancellationFinanceType) && allowed(user, cancellationFinanceType)
-      ? await readCancellationFinanceWork(this.db, hasPermission(user, 'financial.cancellation.resolve'), forEscalation ? undefined : 100) : [];
+      ? await readCancellationFinanceWork(this.db, hasPermission(user, 'financial.cancellation.resolve')) : [];
     const creditStatements = (!type || type === agentCreditStatementType) && allowed(user, agentCreditStatementType)
       ? await this.db.agentCreditStatement.findMany({
-        where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100,
+        where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' },
         select: { id: true, tenantId: true, reference: true, createdAt: true, submittedById: true,
           tenant: { select: { name: true, agentProfile: { select: { legalBusinessName: true } } } },
           submittedBy: { select: { fullName: true } } },
       }) : [];
     const couponRedemptions = (!type || type === couponRedemptionReviewType) && allowed(user, couponRedemptionReviewType)
       ? await this.db.platformCouponRedemption.findMany({
-        where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100,
+        where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' },
         select: { id: true, couponId: true, bookingReference: true, createdAt: true, reportedById: true,
           coupon: { select: { code: true } }, reportedBy: { select: { fullName: true } } },
       }) : [];
@@ -223,19 +239,20 @@ export class WorkQueueService {
       const item = { ...row, canDecide };
       const canAssign = !registeredItem?.decidedAt && canAssignWork(user, item);
       const assigneeId = registeredItem?.assigneeId ?? null;
+      const canClaim = Boolean(user.sub && !assigneeId && canAssign && item.canDecide !== false &&
+        eligibleAssignee({ ...user, id: user.sub }, item));
+      const inMyQueue = user.role === UserRole.SUPER_ADMIN || (assigneeId ? assigneeId === user.sub : canClaim);
       const handoffSent = 'commissionBoost' in row && row.commissionBoost.recipient?.id === assigneeId &&
         flagged.has(row.id + ':' + assigneeId);
       return [{ ...item, assigneeId, assigneeName: assigneeId ? names.get(assigneeId) : null, canAssign,
-        canClaim: Boolean(user.sub && !assigneeId && canAssign && item.canDecide !== false &&
-          eligibleAssignee({ ...user, id: user.sub }, item)),
+        canClaim, inMyQueue,
         handoffSent, ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
       }];
     }).sort((a, b) => b.ageMinutes / b.slaHours - a.ageMinutes / a.slaHours);
   }
 
-  private async routedItems(user: AuthUser, type?: string, forEscalation = false) {
+  private async routedItems(user: AuthUser, type: string | undefined, summaryOnly: boolean) {
     const show = (key: RoutedApprovalType) => (!type || type === key) && allowed(user, key);
-    const take = forEscalation ? undefined : 100;
     const staff = { select: { fullName: true, email: true } };
     const product = { select: { productCode: true, tenant: { select: { name: true } },
       currentRevision: { select: { productName: true, cityName: true, category: true } } } };
@@ -245,17 +262,17 @@ export class WorkQueueService {
           ...initialVendorReviewSelect, name: true,
           vendorProfile: { select: { legalBusinessName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, verificationStatus: true } },
         } } },
-        orderBy: { createdAt: 'asc' }, take }) : [],
+        orderBy: { createdAt: 'asc' } }) : [],
       show('PRICING_RULE') ? this.db.commercialRuleVersion.findMany({ where: { status: 'DRAFT', rule: { archivedAt: null } },
         include: { createdBy: staff, rule: { select: { name: true, code: true, kind: true, scopeType: true,
           product: { select: { currentRevision: { select: { productName: true } } } },
           vendorTenant: { select: { name: true } }, agentTenant: { select: { name: true } }, distributionChannel: { select: { name: true } } } } },
-        orderBy: { createdAt: 'asc' }, take }) : [],
-      show('PLATFORM_COUPON') ? this.db.platformCoupon.findMany({ where: { status: 'PENDING_APPROVAL' }, orderBy: { createdAt: 'asc' }, take }) : [],
+        orderBy: { createdAt: 'asc' } }) : [],
+      show('PLATFORM_COUPON') ? this.db.platformCoupon.findMany({ where: { status: 'PENDING_APPROVAL' }, orderBy: { createdAt: 'asc' } }) : [],
       show('PRODUCT_MATCH') ? this.db.productMatchSuggestion.findMany({
         where: { status: 'PENDING', sourceProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } },
           candidateProduct: { deletedAt: null, experienceMasterId: null, status: { not: 'ARCHIVED' } } },
-        include: { sourceProduct: product, candidateProduct: product }, orderBy: { createdAt: 'asc' }, take }) : [],
+        include: { sourceProduct: product, candidateProduct: product }, orderBy: { createdAt: 'asc' } }) : [],
     ]);
     const couponCreators = coupons.length ? await this.db.user.findMany({
       where: { id: { in: [...new Set(coupons.map(row => row.createdById))] } },
@@ -310,14 +327,16 @@ export class WorkQueueService {
       ...matches.map(row => make('PRODUCT_MATCH', row, 'Product match', { 'Vendor product': productLabel(row.sourceProduct),
         'Candidate': productLabel(row.candidateProduct), Similarity: row.confidence + '%' })),
     ];
-    if (rows.length && !forEscalation) {
+    if (rows.length && !summaryOnly) {
       await this.db.$transaction(async tx => {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
+        const codes = await publicIdentifierMap(tx, PublicEntity.APPROVAL, rows.map(row => row.type + ':' + row.id));
         for (const row of rows) {
           const key = row.type + ':' + row.id;
-          const existing = await tx.publicIdentifier.findUnique({ where: { entityType_entityId: { entityType: PublicEntity.APPROVAL, entityId: key } }, select: { publicCode: true } });
-          row.publicCode = existing?.publicCode ?? await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
-          if (!existing) await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, key, row.publicCode);
+          const existing: string | undefined = codes.get(key);
+          const publicCode = existing ?? await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
+          if (!existing) await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, key, publicCode);
+          row.publicCode = publicCode;
         }
       }, { timeout: 30000 });
     }

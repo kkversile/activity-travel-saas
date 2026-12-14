@@ -27,7 +27,7 @@ type Approval = {
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
   tierReview?: AgentTierReview | null;
   reviewState?: RefundReviewState | null;
-  assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean;
+  assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean; inMyQueue?: boolean;
   commissionBoost?: {
     agreement: number; offered: number; from: string; to?: string; weekdays: string[];
     status: string; ratePlanName: string; recipient: { id: string; fullName: string } | null;
@@ -37,6 +37,7 @@ type Approval = {
 };
 
 type QueueView = 'MINE' | 'OVERDUE' | 'ALL';
+const queuePageSize = 50;
 
 function queueLocation() {
   const params = new URLSearchParams(window.location.search);
@@ -160,6 +161,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       tab: 'pending' | 'failed' | 'payouts' | 'review' | 'reconciliation' }) => void;
 }) {
   const [rows, setRows] = useState<Approval[]>([]);
+  const [rowsShown, setRowsShown] = useState(queuePageSize);
   const [{ type, queueView, workItemId }, setQueue] = useState(queueLocation);
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
@@ -192,6 +194,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   useEffect(() => {
     function followQueueLink() {
       const selection = queueLocation();
+      setRowsShown(queuePageSize);
       setQueue(selection);
       setCouponReviewId(selection.couponReviewId);
     }
@@ -234,7 +237,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   function matchesQueue(row: Approval) {
     if (type && type !== queueTab(row) && !(type === 'PRODUCT' && row.type === 'PRODUCT')) return false;
     if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
-    if (queueView === 'MINE' && !canManageStaff) return row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true;
+    if (queueView === 'MINE') {
+      return row.inMyQueue ?? (canManageStaff || (row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true));
+    }
     return true;
   }
   const slaProgress = (row: Approval) => (row.ageMinutes ?? 0) / Math.max(1, (row.slaHours ?? 48) * 60);
@@ -250,6 +255,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     url.searchParams.delete('couponReview');
     url.searchParams.delete('workItemId');
     window.history.pushState(window.history.state, '', url);
+    setRowsShown(queuePageSize);
     setQueue(queueLocation());
     setCouponReviewId('');
   }
@@ -579,7 +585,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     <Panel title={`${visible.length} waiting`}>
       {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
         <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
-        <tbody>{visible.map(row => <tr key={row.type + ':' + row.id}>
+        <tbody>{visible.slice(0, rowsShown).map(row => <tr key={row.type + ':' + row.id}>
           <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
             {row.type === 'REFUND' && row.reviewState && <div><small>{refundReviewLabel(row.reviewState)}</small></div>}</td>
           <td>{queueLabels[queueTab(row)] || row.type}</td>
@@ -606,6 +612,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
           </div></td>
           <td><button type="button" className="btn small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
         </tr>)}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
+      {!loading && rowsShown < visible.length && <button type="button" className="btn small"
+        onClick={() => setRowsShown(count => count + queuePageSize)}>Show more work items</button>}
     </Panel>
     <StaffSlaAlerts onShowOverdue={() => selectQueue('OVERDUE')} onOpenFlaggedBoost={id => void openFlaggedBoost(id)} />
     {couponReviewId && <AdminPlatformCouponReview key={couponReviewId} id={couponReviewId} onClose={closeCouponReview}
