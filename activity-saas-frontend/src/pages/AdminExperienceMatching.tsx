@@ -21,6 +21,7 @@ type Suggestion = {
   id: string;
   confidence: number;
   fingerprint: string;
+  matchVersion?: string;
   existingMasterName?: string | null;
   source: Product;
   candidate: Product;
@@ -387,7 +388,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     await run(async () => {
       const master = await api.request<Master>(`/admin/mapping-suggestions/${suggestion.id}/decide`, {
         method: "POST",
-        body: JSON.stringify({ decision: "ACCEPT", canonicalName: suggestion.source.name }),
+        body: JSON.stringify({ decision: "ACCEPT", canonicalName: suggestion.source.name, matchVersion: suggestion.matchVersion }),
       });
       setNotice(
         `Linked ${suggestion.source.name} to ${master.canonicalName}.`,
@@ -395,11 +396,11 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     });
   }
 
-  async function reject(id: string) {
+  async function reject(suggestion: Suggestion) {
     await run(async () => {
-      await api.request(`/admin/mapping-suggestions/${id}/decide`, {
+      await api.request(`/admin/mapping-suggestions/${suggestion.id}/decide`, {
         method: "POST",
-        body: JSON.stringify({ decision: "REJECT" }),
+        body: JSON.stringify({ decision: "REJECT", matchVersion: suggestion.matchVersion }),
       });
     });
   }
@@ -653,7 +654,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     <button className="btn primary small" disabled={busy} onClick={() => void accept(item)}>
                       {item.existingMasterName ? "Link" : "Create master"}
                     </button>
-                    <button className="btn small" disabled={busy} onClick={() => void reject(item.id)}>Different</button>
+                    <button className="btn small" disabled={busy} onClick={() => void reject(item)}>Different</button>
                   </div></td>}
                 </tr>)}</tbody>
               </table>

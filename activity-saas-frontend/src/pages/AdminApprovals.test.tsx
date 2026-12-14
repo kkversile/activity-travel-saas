@@ -270,6 +270,31 @@ describe('Admin work queue', () => {
     expect(request).toHaveBeenCalledWith(path, { method: 'POST', body: JSON.stringify({ decision: 'reject', reason: 'Acceptance data is incomplete.' }) });
   });
 
+  it('reviews a suggested link to an existing master and sends the version being reviewed', async () => {
+    const row = {
+      id: 'matching-suggestion', title: 'Sunset Kayak Trip', type: 'PRODUCT_MATCH', status: 'PENDING',
+      updatedAt: '2026-12-14T00:00:00Z', canDecide: true,
+      details: { 'Possible master': 'Dona Paula Sunset Kayaking', Similarity: '98%' },
+      matchReview: { existingMasterName: 'Dona Paula Sunset Kayaking', version: 'a'.repeat(64) },
+    };
+    const path = '/admin/work-queue/PRODUCT_MATCH/matching-suggestion/decision';
+    const request = vi.spyOn(api, 'request').mockImplementation(async url => (
+      url === '/admin/work-queue' ? [row] : url === path ? { decided: true } : { items: [], unread: 0 }
+    ) as never);
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Sunset Kayak Trip' }));
+    const dialog = await screen.findByRole('dialog', { name: row.title });
+    expect(dialog.tagName).toBe('DIALOG');
+    const drawer = within(dialog);
+    expect(drawer.getByText('Dona Paula Sunset Kayaking')).toBeVisible();
+    expect(drawer.queryByRole('button', { name: 'Create master' })).not.toBeInTheDocument();
+    fireEvent.click(drawer.getByRole('button', { name: 'Link to master' }));
+    expect(await screen.findByText('Linked to Dona Paula Sunset Kayaking.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(path, {
+      method: 'POST', body: JSON.stringify({ decision: 'approve', matchVersion: row.matchReview.version }),
+    });
+  });
+
   it('flags a commission boost to the assigned Supply manager and opens the same notice from their alert', async () => {
     const row = { id: 'boost-version', type: 'COMMISSION_BOOST', title: 'Shared kayak', status: 'FYI',
       updatedAt: '2026-12-11T00:00:00Z', assigneeId: 'original', assigneeName: 'Revenue reviewer',

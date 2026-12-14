@@ -141,7 +141,8 @@ it('shows live weights and lets QC link a suggestion without access to agent acc
   const source = { id: 'source', name: 'Sunset kayak trip', destination: 'Panjim', vendor: { name: 'Vendor A' } };
   const candidate = { id: 'candidate', name: 'Kayak at sunset', destination: 'Panjim', vendor: { name: 'Vendor B' } };
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
-    if (path.endsWith('/suggestions')) return [{ id: 'suggestion', confidence: 92, source, candidate, existingMasterName: 'Sunset kayak experience' }] as never;
+    if (path.endsWith('/suggestions')) return [{ id: 'suggestion', confidence: 92, source, candidate, existingMasterName: 'Sunset kayak experience',
+      matchVersion: 'a'.repeat(64) }] as never;
     if (path.includes('/selection-rules')) return { scope: 'GLOBAL', status: 'LIVE', objective: 'MARGIN', priceWeight: 40, ratingWeight: 25,
       reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 5, lockMinutes: 15, allocation: 'WINNER_TAKES_ALL' } as never;
     if (path.endsWith('/decide')) return { canonicalName: 'Sunset kayak experience' } as never;
@@ -154,6 +155,8 @@ it('shows live weights and lets QC link a suggestion without access to agent acc
   expect(screen.getByRole('meter', { name: 'Weight for Our net margin' })).toHaveAttribute('value', '40');
   fireEvent.click(screen.getByRole('button', { name: 'Link' }));
   expect(await screen.findByText('Linked Sunset kayak trip to Sunset kayak experience.')).toBeVisible();
-  expect(request).toHaveBeenCalledWith('/admin/mapping-suggestions/suggestion/decide', expect.objectContaining({ method: 'POST' }));
+  expect(request).toHaveBeenCalledWith('/admin/mapping-suggestions/suggestion/decide', {
+    method: 'POST', body: JSON.stringify({ decision: 'ACCEPT', canonicalName: source.name, matchVersion: 'a'.repeat(64) }),
+  });
   expect(request).not.toHaveBeenCalledWith('/admin/agents');
 });

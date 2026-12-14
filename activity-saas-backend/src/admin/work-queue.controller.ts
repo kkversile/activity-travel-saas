@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { Body, Controller, Get, Header, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -15,6 +15,7 @@ import { AssignWorkDto, FlagCommissionBoostDto, StaffRoleDto, WorkQueueService }
 class WorkQueueDecisionDto {
   @IsIn(['approve', 'reject']) decision!: 'approve' | 'reject';
   @IsOptional() @IsString() @MaxLength(1000) reason?: string;
+  @IsOptional() @Matches(/^[a-f0-9]{64}$/) matchVersion?: string;
 }
 
 @Controller('admin/work-queue')
@@ -39,7 +40,7 @@ export class WorkQueueController {
   platformCouponReview(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.queue.platformCouponReview(user, id);
   }
-  @Post(':type/:id/decision') decideApproval(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: WorkQueueDecisionDto) { return this.queue.decideRoutedApproval(user, type, id, dto.decision, dto.reason); }
+  @Post(':type/:id/decision') decideApproval(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string, @Body() dto: WorkQueueDecisionDto) { return this.queue.decideRoutedApproval(user, type, id, dto.decision, dto.reason, dto.matchVersion); }
   @Post(':type/:id/claim') claim(@CurrentUser() user: AuthUser, @Param('type') type: string, @Param('id') id: string) {
     return this.queue.claim(user, type, id);
   }
