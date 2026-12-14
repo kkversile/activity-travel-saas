@@ -131,7 +131,7 @@
     scrollbar-color: auto;
     &::-webkit-scrollbar { width: var(--hub-scroll-size); }
     &::-webkit-scrollbar-track { background: var(--hub-track); }
-    &::-webkit-scrollbar-thumb { background: var(--hub-thumb); border-radius: 8px; }
+    &::-webkit-scrollbar-thumb { background: var(--hub-thumb); border: 0; border-radius: 8px; }
     &::-webkit-scrollbar-thumb:hover { background: var(--hub-thumb-hover); }
     @supports not selector(::-webkit-scrollbar) {
       scrollbar-width: thin;
