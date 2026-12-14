@@ -443,8 +443,41 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .channel-vendor-request textarea { width: 100%; resize: vertical; }
 .admin-shell .channel-health .status-actions { flex-wrap: wrap; }
 
-.booking-view-tabs { display: flex; flex-wrap: wrap; }
-.booking-view-count { display: inline-block; margin-left: .4rem; padding: 0 .35rem; border-radius: 1rem; background: #e4eeeb; color: #234a45; font-size: .8em; }
+.admin-shell .booking-view-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--voya-border);
+}
+.admin-shell .booking-view-tabs button {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--voya-muted);
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 500;
+  cursor: pointer;
+  margin-bottom: -1px;
+  padding: 9px 12px;
+}
+.admin-shell .booking-view-tabs button[aria-pressed="true"] {
+  color: var(--voya-primary);
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}
+.booking-view-count {
+  margin-left: 4px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--voya-raised);
+  color: var(--voya-text);
+  font-size: 11.5px;
+}
 
 .admin-shell .booking-toolbar {
   display: grid;
@@ -459,9 +492,18 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .booking-list-panel .panel-body { padding: 0; }
 .admin-shell .booking-list-panel .table-wrap { width: 100%; margin: 0; overflow: auto; }
 .admin-shell .booking-list-panel .experience-footer-actions { padding: .5rem .75rem; }
-.admin-shell .booking-list-panel td small { display: block; margin-top: .2rem; }
-.admin-shell .booking-list-panel th { text-transform: none; letter-spacing: normal; background: #fff; }
-.admin-shell .booking-list-panel .num { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-shell .booking-list-panel td { padding: 10px; vertical-align: top; font-size: 14px; }
+.admin-shell .booking-list-panel td small { display: block; font-size: 12.5px; }
+.admin-shell .booking-list-panel th {
+  padding: 8px 10px;
+  background: var(--voya-surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+.admin-shell .booking-list-panel .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .admin-booking-row { cursor: pointer; }
 .admin-booking-row:hover, .admin-booking-row:focus-within { background: var(--voya-raised); }
 .admin-booking-reference { color: var(--voya-text); font-weight: 700; white-space: nowrap; }
@@ -476,7 +518,6 @@ html[data-default-midnight] .admin-shell {
 .admin-booking-status.is-danger { color: var(--voya-error); background: var(--voya-error-soft); }
 .admin-booking-attention { color: var(--voya-warning); }
 .admin-booking-attention.is-urgent { color: var(--voya-error); }
-.admin-shell .booking-view-tabs button { background: transparent; box-shadow: none; }
 .admin-coupon-table .admin-coupon-budget { font-variant-numeric: tabular-nums; }
 .admin-coupon-table .coupon-limit-status { background: var(--warn-soft); color: var(--warn); }
 .admin-coupon-table td small { display: block; }
@@ -683,17 +724,77 @@ html[data-default-midnight] .admin-shell {
   position: sticky;
   z-index: 1;
   top: 0;
+  margin-bottom: 8px;
+  border-bottom: 0;
   background: var(--voya-surface, #fff);
 }
-.admin-booking-timeline .timeline-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: .25rem 1rem;
-  padding: .5rem 0;
-  border-bottom: 1px solid var(--voya-border, #dbe4e1);
+.admin-shell .admin-booking-close {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--voya-muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
 }
-.admin-booking-timeline .timeline-row small { display: block; color: var(--voya-muted, #466071); }
+.admin-shell .admin-booking-close:hover { background: var(--voya-raised); }
+.admin-shell .admin-booking-close:disabled { cursor: default; }
+.admin-booking-drawer .admin-booking-summary-meta { margin: 0 0 8px; font-size: 13px; }
+.admin-shell .admin-booking-drawer .admin-booking-alert {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--voya-warning-soft);
+  color: var(--voya-warning);
+  font-size: 14px;
+  font-weight: 600;
+}
+.admin-shell .admin-booking-drawer .admin-booking-alert.is-urgent {
+  background: var(--voya-error-soft);
+  color: var(--voya-error);
+}
+.admin-booking-drawer .booking-facts:not(.booking-money) {
+  grid-template-columns: min(34%, 140px) minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 14px;
+}
+.admin-booking-drawer .booking-facts:not(.booking-money) dd { text-align: start; }
+.admin-booking-drawer .booking-money {
+  gap: 0 12px;
+  padding: 6px 14px;
+  border: 1px solid var(--voya-border);
+  background: var(--voya-raised);
+  font-size: 14px;
+}
+.admin-booking-drawer .booking-money > :is(dt, dd) {
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--voya-border);
+}
+.admin-booking-drawer .booking-money > :nth-last-child(-n+2) {
+  border-bottom: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+.admin-booking-timeline ol { margin: 8px 0; padding: 0 0 0 4px; list-style: none; font-size: 14px; }
+.admin-booking-timeline li {
+  position: relative;
+  padding: 0 0 10px 16px;
+  border-left: 2px solid var(--voya-border);
+}
+.admin-booking-timeline li::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  left: -6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--voya-primary);
+}
+.admin-booking-timeline li :is(time, small) { display: block; color: var(--voya-muted); font-size: 12.5px; }
 .platform-settings-facts dd small { display: block; margin-top: .25rem; }
 .booking-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
 .booking-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }

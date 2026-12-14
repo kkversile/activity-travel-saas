@@ -336,8 +336,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
       <button className="btn" disabled={loading || exporting || pagination.total === 0} onClick={() => void exportAll()}>{exporting ? 'Exporting…' : 'Export'}</button>
     </div>
-    <div className="admin-tabs booking-view-tabs" aria-label="Booking views">{views.map(([key, label]) =>
-      <button key={key} aria-label={counts ? `${label} ${counts[key]}` : label} aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => changeView(key)}>
+    <div className="booking-view-tabs" role="group" aria-label="Booking views">{views.map(([key, label]) =>
+      <button type="button" key={key} aria-label={counts ? `${label} ${counts[key]}` : label} aria-pressed={view === key} onClick={() => changeView(key)}>
         {label}{counts && <span className="booking-view-count">{counts[key]}</span>}
       </button>)}</div>
     {dueSoon && <div className="toolbar" aria-label="Alert filter">
@@ -396,7 +396,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         const bounds = event.currentTarget.getBoundingClientRect();
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
-      <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="btn small" disabled={cancelBusy || manualBusy} onClick={closeBooking}>Close</button></div>
+      <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="admin-booking-close" aria-label="Close" disabled={cancelBusy || manualBusy} onClick={closeBooking}>×</button></div>
       {canOpenSupport && selected.attentionReasons?.includes('Open booking support ticket') && <div className="status-actions">
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>
       </div>}
@@ -417,13 +417,16 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
             <button type="submit" className="btn danger" disabled={manualBusy || !rejectionReason.trim()}>Confirm rejection</button>
           </form>}
         </section>}
-      <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}>
-        <div><b>{event.eventType === 'BOOKING_RESCHEDULE_APPROVED' && event.metadata?.staffAmendment ? 'Booking departure amended by staff'
-          : timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</b>
+      <section className="admin-booking-timeline" aria-label="Booking timeline">
+        <h4>Timeline</h4>
+        {selected.timeline.length > 0 && <ol>{selected.timeline.map((event, i) => <li key={i}>
+          <span>{event.eventType === 'BOOKING_RESCHEDULE_APPROVED' && event.metadata?.staffAmendment ? 'Booking departure amended by staff'
+            : timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</span>
+          <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time>
           {(event.eventType === 'BOOKING_FAILOVER_SELECTED' || event.eventType === 'CONFIRMATION_EXPIRED' || event.metadata?.staffAmendment === true) &&
-            event.reason && <small>{event.reason}</small>}</div>
-        <span>{new Date(event.createdAt).toLocaleString()}</span>
-      </div>)}</section>
+            event.reason && <small>{event.reason}</small>}
+        </li>)}</ol>}
+      </section>
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
         <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}
           bookingId={selected.id} onNoteSaved={note => saveBookingNote(selected.id, note)} />}

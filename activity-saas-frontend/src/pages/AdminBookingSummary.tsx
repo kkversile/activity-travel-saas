@@ -15,6 +15,7 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   const economics = booking.economicsSnapshot;
   const currency = economics?.currency || booking.currency;
   const status = bookingDisplayStatus(booking);
+  const channel = bookingDisplayChannel(booking);
   function amount(value: unknown, unit: string | undefined) {
     if (value == null || !unit) return '—';
     const n = Number(value);
@@ -44,15 +45,17 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   }
 
   return <>
-    <p>{booking.snapshot?.productSnapshot?.productName || booking.product?.productCode} · {bookingVisitLabel(booking)}</p>
+    <p className="admin-booking-summary-meta">
+      {[booking.snapshot?.productSnapshot?.productName || booking.product?.productCode, bookingVisitLabel(booking), channel].filter(Boolean).join(' · ')}
+    </p>
     <span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>
-    {booking.attentionReasons?.map(reason => <p className="alert" key={reason}>
+    {booking.attentionReasons?.map(reason => <p className={`admin-booking-alert${booking.hasOpenDispute || reason.startsWith('Partner voucher') ? ' is-urgent' : ''}`} key={reason}>
       {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(booking.confirmationDueAt) : reason}
     </p>)}
     <dl className="booking-facts">
       <dt>Vendor</dt><dd>{booking.vendorTenant?.name || '—'}</dd>
       <dt>Guest</dt><dd>{booking.customerName}{booking.customerPhone && ` · ${booking.customerPhone}`}</dd>
-      <dt>Channel</dt><dd>{bookingDisplayChannel(booking)}</dd>
+      <dt>Channel</dt><dd>{channel}</dd>
       {booking.hasOpenDispute && <><dt>Booking status</dt><dd>{bookingStatus(booking.status).label}</dd></>}
       <dt>Voucher</dt><dd>{booking.status === 'CANCELLED' ? 'Voucher voided' : booking.voucherCode || 'Voucher pending'}</dd>
     </dl>
