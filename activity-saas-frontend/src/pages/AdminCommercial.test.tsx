@@ -23,7 +23,7 @@ describe('Admin commercial page permissions', () => {
     fireEvent.click(await screen.findByRole('button', { name: /New rule/ }));
     const form = within(screen.getByRole('dialog', { name: 'New pricing rule' }));
     const applies = form.getByRole('combobox', { name: 'Applies to' });
-    const submit = form.getByRole('button', { name: 'Create draft version' });
+    const submit = form.getByRole('button', { name: 'Submit for approval' });
     fireEvent.change(form.getByLabelText('Code'), { target: { value: 'MUNNAR-ADVENTURE' } });
     fireEvent.change(form.getByLabelText('Name'), { target: { value: 'Munnar adventure pricing' } });
     fireEvent.change(form.getByLabelText('Reason'), { target: { value: 'Match regional rates.' } });
@@ -113,16 +113,16 @@ describe('Admin commercial page permissions', () => {
     fireEvent.change(form.getByLabelText('Name'), { target: { value: 'MakeMyTrip markup' } });
     fireEvent.change(form.getByLabelText('What does the rule change?'), { target: { value: 'CHANNEL_MARKUP' } });
     fireEvent.change(form.getByLabelText('Percentage'), { target: { value: '8' } });
-    expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
+    expect(form.getByRole('button', { name: 'Submit for approval' })).toBeDisabled();
     expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Website & app' })).not.toBeInTheDocument();
     expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Agent portal' })).not.toBeInTheDocument();
     fireEvent.change(form.getByLabelText('Sales channel'), { target: { value: 'mmt' } });
     const reason = form.getByLabelText('Reason');
-    expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
+    expect(form.getByRole('button', { name: 'Submit for approval' })).toBeDisabled();
     fireEvent.change(reason, { target: { value: '   ' } });
-    expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
+    expect(form.getByRole('button', { name: 'Submit for approval' })).toBeDisabled();
     fireEvent.change(reason, { target: { value: '  Cover partner distribution costs.  ' } });
-    fireEvent.click(form.getByRole('button', { name: 'Create draft version' }));
+    fireEvent.click(form.getByRole('button', { name: 'Submit for approval' }));
     const draft = request.mock.calls.find(([path]) => path === '/admin/commercial-rules/with-initial-version');
     expect(JSON.parse(String(draft?.[1]?.body))).toMatchObject({
       rule: { kind: 'CHANNEL_MARKUP', distributionChannelId: 'mmt' },

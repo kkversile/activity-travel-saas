@@ -267,7 +267,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
       </Panel>}
       <dialog className="admin-pricing-dialog" ref={ruleDialog} aria-label="New pricing rule" onClose={() => setRuleDialogOpen(false)}
         onCancel={e => { if (savingRule) e.preventDefault(); }}>
-      <Panel title="New pricing rule" action={<button type="button" className="btn small" disabled={savingRule} onClick={() => ruleDialog.current?.close()}>Close</button>}>
+      <Panel title="New pricing rule" action={<button type="button" className="btn small" aria-label="Close" disabled={savingRule} onClick={() => ruleDialog.current?.close()}>×</button>}>
         {ruleError && <ErrorBox error={ruleError} />}
         <div className="form-grid four">
           <Field label="Code">
@@ -338,17 +338,16 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         {kind === "TAX" && <p className="muted">This rule applies no tax.</p>}
         {kind === "PROMOTION" && <p className="muted">Voya funds the percentage discount before tax.</p>}
         {kind === "FOC" && <p className="muted">The supplier funds one free adult place for every ten qualifying adults.</p>}
-        <button
-          className="btn primary"
-          disabled={savingRule || !canSubmitRule}
-          onClick={() => void createRule()}
-        >
-          Create draft version
-        </button>
         <p className="muted">
           A different Finance reviewer or Super Admin must approve the draft.
         </p>
         {marginPolicy && <p className="muted">Voya bookings must meet the {marginPolicy.minimumPercent}% net margin floor.</p>}
+        <div className="admin-pricing-rule-actions">
+          <button type="button" className="btn primary" disabled={savingRule || !canSubmitRule} onClick={() => void createRule()}>
+            {savingRule ? 'Submitting…' : 'Submit for approval'}
+          </button>
+          <button type="button" className="btn" disabled={savingRule} onClick={() => ruleDialog.current?.close()}>Cancel</button>
+        </div>
       </Panel>
       </dialog>
       <Panel title="Vendor commission boosts" className="commission-boosts"

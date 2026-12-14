@@ -44,18 +44,22 @@ export default function AdminPricingScopePicker({ scope, selected, onSelect }: {
   const matches = current?.data?.options ?? [];
   const choices = selected && !matches.some(option => option.key === selected.key) ? [selected, ...matches] : matches;
   const label = ruleScopeLabels[scope];
-  return <>
+  const selectedLabel = selected ? [selected.name, selected.detail].filter(Boolean).join(' · ') : undefined;
+  return <div className="admin-pricing-scope-picker">
     <Field label={`Search ${label.toLowerCase()}`}>
       <input type="search" maxLength={200} value={search} onChange={event => setSearch(event.target.value)} />
     </Field>
-    <Field label={label} error={current?.error} hint={current?.data?.more ? 'Search to narrow the results.' : undefined}>
-      <select aria-label={label} value={selected?.key ?? ''} disabled={!choices.length}
-        onChange={event => onSelect(choices.find(option => option.key === event.target.value))}>
-        <option value="">{!current ? 'Loading choices…' : matches.length ? 'Select a match' : 'No matches'}</option>
-        {choices.map(option => <option key={option.key} value={option.key}>
-          {[option.name, option.detail].filter(Boolean).join(' · ')}
-        </option>)}
-      </select>
-    </Field>
-  </>;
+    <div>
+      <Field label={label} error={current?.error} hint={current?.data?.more ? 'Search to narrow the results.' : undefined}>
+        <select aria-label={label} title={selectedLabel} value={selected?.key ?? ''} disabled={!choices.length}
+          onChange={event => onSelect(choices.find(option => option.key === event.target.value))}>
+          <option value="">{!current ? 'Loading choices…' : matches.length ? 'Select a match' : 'No matches'}</option>
+          {choices.map(option => <option key={option.key} value={option.key}>
+            {[option.name, option.detail].filter(Boolean).join(' · ')}
+          </option>)}
+        </select>
+      </Field>
+      {selectedLabel && <small className="admin-pricing-selected-scope">{selectedLabel}</small>}
+    </div>
+  </div>;
 }
