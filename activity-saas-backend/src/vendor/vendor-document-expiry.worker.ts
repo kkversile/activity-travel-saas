@@ -6,6 +6,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { requiredVendorDocumentsForProduct } from './vendor-document-requirements';
 
+import { documentVersions, effectiveVersion, validCoverage } from './document-health';
+
 const AUTO_PAUSED = 'PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY';
 const AUTO_RESUMED = 'PRODUCT_AUTO_RESUMED_DOCUMENT_RENEWAL';
 const EXPIRY_REMINDERS = [30, 15, 3] as const;
@@ -59,11 +61,11 @@ export class VendorDocumentExpiryWorker {
       const startsAt = new Date(today); startsAt.setUTCDate(startsAt.getUTCDate() + days);
       const endsAt = new Date(startsAt); endsAt.setUTCDate(endsAt.getUTCDate() + 1);
       const documents = await this.prisma.vendorDocument.findMany({
-        where: { currentStatus: 'VERIFIED', versions: { some: { status: 'VERIFIED', expiresAt: { gte: startsAt, lt: endsAt } } } },
-        select: { id: true, tenantId: true, type: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { id: true, status: true, expiresAt: true } } },
+        where: { versions: { some: { status: 'VERIFIED', expiresAt: { gte: startsAt, lt: endsAt } } } },
+        select: { id: true, tenantId: true, type: true, versions: documentVersions },
       });
       for (const document of documents) {
-        const version = document.versions[0];
+        const version = effectiveVersion(document);
         const expiresAt = version?.expiresAt;
         if (!version || version.status !== 'VERIFIED' || !expiresAt || expiresAt < startsAt || expiresAt >= endsAt) continue;
         const eventType = `VENDOR_DOCUMENT_EXPIRY_REMINDER_${days}`;
@@ -92,7 +94,7 @@ export class VendorDocumentExpiryWorker {
       select: {
         id: true,
         vendorDocuments: {
-          select: { type: true, currentStatus: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { status: true, expiresAt: true } } },
+          select: { type: true, versions: documentVersions },
         },
         products: {
           where: { status: { in: [ProductStatus.LIVE, ProductStatus.SUSPENDED] }, deletedAt: null },
@@ -106,16 +108,14 @@ export class VendorDocumentExpiryWorker {
     for (const vendor of vendors) {
       const application = await this.prisma.vendorOnboardingApplication.findUnique({ where: { tenantId: vendor.id }, select: { supplementalData: true } });
       const supplemental = application?.supplementalData && typeof application.supplementalData === 'object' && !Array.isArray(application.supplementalData) ? application.supplementalData as Record<string, unknown> : {};
-      const documents = new Map<string, { valid: boolean; expiresAt: Date | null }>(vendor.vendorDocuments.map((document) => {
-        const latest = document.versions[0];
-        const valid = document.currentStatus === 'VERIFIED' && latest?.status === 'VERIFIED' && (!latest.expiresAt || latest.expiresAt > now);
-        return [document.type, { valid, expiresAt: latest?.expiresAt ?? null }] as const;
-      }));
-      const invalidFor = (product: typeof vendor.products[number]) => requiredVendorDocumentsForProduct(supplemental.categories, product.currentRevision).filter((type) => !documents.get(type)?.valid);
+      const validTypes = new Set<string>(vendor.vendorDocuments
+        .filter(document => validCoverage(document, now))
+        .map(document => document.type));
+      const invalidFor = (product: typeof vendor.products[number]) => requiredVendorDocumentsForProduct(supplemental.categories, product.currentRevision).filter((type) => !validTypes.has(type));
 
       const suspendedIds = vendor.products.filter((row) => row.status === ProductStatus.SUSPENDED).map((row) => row.id);
       const transitions = suspendedIds.length ? await this.prisma.auditLog.findMany({
-        where: { tenantId: vendor.id, entityType: 'Product', entityId: { in: suspendedIds }, action: { in: [AUTO_PAUSED, AUTO_RESUMED] } },
+        where: { tenantId: vendor.id, entityType: 'Product', entityId: { in: suspendedIds }, action: { in: [AUTO_PAUSED, AUTO_RESUMED, 'PRODUCT_DEACTIVATED', 'PRODUCT_REACTIVATED'] } },
         orderBy: { createdAt: 'desc' }, select: { entityId: true, action: true },
       }) : [];
       const latestTransition = new Map<string, string>();

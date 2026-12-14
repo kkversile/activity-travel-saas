@@ -135,7 +135,8 @@ function PartnerApp() {
     };
     refresh();
     window.addEventListener('voya:review-replied', refresh);
-    return () => { active = false; window.removeEventListener('voya:review-replied', refresh); };
+    window.addEventListener('voya:kyc-changed', refresh);
+    return () => { active = false; window.removeEventListener('voya:review-replied', refresh); window.removeEventListener('voya:kyc-changed', refresh); };
   }, [user?.id, activeOutletId, scopeReady, reviewRevision]);
 
   useEffect(() => { if (user?.role !== 'VENDOR' || user.mustChangePassword || user.partnerSupportPreview) return; if (routePath(window.location.pathname).startsWith('/site/')) return; const requested = vendorPageFromPath(window.location.pathname); if (!routePath(window.location.pathname).startsWith('/vendor/')) { window.history.replaceState({}, '', appPath(vendorPaths.dashboard)); setPage('dashboard'); return; } setPage(requested); const onPopState = () => setPage(vendorPageFromPath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, [user?.role, user?.mustChangePassword, user?.partnerSupportPreview]);
@@ -226,8 +227,8 @@ function PartnerApp() {
     const vendorName = profile?.displayName || profile?.legalBusinessName || user.fullName || 'Vendor';
     const statusLabel = onboardingStatus && onboardingStatus !== 'APPROVED' ? `ONBOARDING ${onboardingStatus}` : (profile?.verificationStatus || 'Vendor');
     const titles: Record<PartnerPage, [string, string]> = { agreement: ['Agreement', 'Commercial terms and distribution'], 'add-product': ['Add product', 'Create a new marketplace experience'], 'edit-product': ['Edit product', 'Update the selected marketplace experience'], 'bulk-upload': ['Bulk upload', 'Import and review multiple experiences'], promotions: ['Promotions', 'Create and manage time-bound offers'], reviews: ['Reviews', 'Guest feedback and replies'], website: ['My website', 'Booking website preview'], social: ['Social media', 'Post drafts'], help: ['Help & support', 'Support and quick answers'], reports: ['Reports', 'Operational and financial insights'], settings: ['Team & settings', 'Business profile and team access'], 'developer-notes': ['Developer notes', 'Internal implementation notes'] };
-    const vendorTitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Onboarding & Readiness' : page in titles ? titles[page as PartnerPage][0] : legacyPage.title;
-    const vendorSubtitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Vendor verification, documents and marketplace readiness' : page in titles ? titles[page as PartnerPage][1] : (page === 'dashboard' ? `Welcome back, ${vendorName}` : legacyPage.sub);
+    const vendorTitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Business profile & KYC' : page in titles ? titles[page as PartnerPage][0] : legacyPage.title;
+    const vendorSubtitle = page === 'onboarding' && onboardingStatus === 'APPROVED' ? 'Business details, contacts, payouts and licences' : page in titles ? titles[page as PartnerPage][1] : (page === 'dashboard' ? `Welcome back, ${vendorName}` : legacyPage.sub);
     const LegacyComponent = legacyPage.component;
     let content: ReactNode;
     const canViewAgreement = ['OWNER', 'FINANCE'].includes(user.organizationRole || '');

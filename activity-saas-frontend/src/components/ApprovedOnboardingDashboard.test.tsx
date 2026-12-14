@@ -37,7 +37,7 @@ describe('ApprovedOnboardingDashboard document renewal', () => {
       if (path === '/dashboard/summary') return { readinessScore: 90, liveListings: 1, listings: 1 } as never;
       if (path === '/products/listing?page=1&limit=100') return { items: [], summary: { live: 1, review: 0, draft: 0 } } as never;
       if (path === '/vendor/documents/publicLiabilityInsurance') return { id: 'version-2' } as never;
-      if (path === '/onboarding') return renewedApplication as never;
+      if (path === '/vendor/onboarding') return renewedApplication as never;
       throw new Error(`Unexpected request: ${path}`);
     });
 
@@ -54,7 +54,7 @@ describe('ApprovedOnboardingDashboard document renewal', () => {
     const body = uploadCall?.[1]?.body as FormData;
     expect(body.get('expiresAt')).toBe('2027-12-01');
     expect(body.get('file')).toBeInstanceOf(File);
-    expect(request).toHaveBeenCalledWith('/onboarding');
+    expect(request).toHaveBeenCalledWith('/vendor/onboarding');
     expect(within(row).getByText('Pending')).toBeInTheDocument();
   });
 });

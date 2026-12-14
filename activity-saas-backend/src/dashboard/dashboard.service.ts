@@ -5,6 +5,7 @@ import { settlementHeldAmount } from '../finance/settlement-hold-amount';
 import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
 import { SupplierPerformanceService } from '../quality/supplier-performance.service';
+import { documentHealth, documentVersions, effectiveVersion } from '../vendor/document-health';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 
 @Injectable()
@@ -26,7 +27,7 @@ export class DashboardService {
     const previousPeriodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, Math.min(now.getUTCDate(), previousMonthLastDay), now.getUTCHours(), now.getUTCMinutes(), now.getUTCSeconds(), now.getUTCMilliseconds()));
 
     const sevenDays = new Date(today); sevenDays.setUTCDate(sevenDays.getUTCDate() + 7);
-    const documentExpiryEnd = new Date(today); documentExpiryEnd.setUTCDate(documentExpiryEnd.getUTCDate() + 30);
+    const documentExpiryEnd = new Date(today); documentExpiryEnd.setUTCDate(documentExpiryEnd.getUTCDate() + 31);
     const monthlyVendorBookingFilter = {
       booking: {
         is: {
@@ -76,8 +77,8 @@ export class DashboardService {
       this.prisma.product.count({ where: { ...productWhere, status: ProductStatus.LIVE } }),
       this.prisma.product.count({ where: { ...productWhere, status: ProductStatus.DRAFT } }),
       this.prisma.productRevision.count({ where: { product: productWhere, status: 'REJECTED' } }),
-      this.prisma.vendorDocument.findMany({ where: { tenantId, currentStatus: 'VERIFIED' }, select: { type: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { status: true, expiresAt: true } } } }),
-      this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { tenant: { select: { vendorOnboarding: { select: { status: true } } } }, readinessScore: true, payoutAccountMasked: true, payoutBankName: true, payoutCurrency: true, verificationStatus: true } }),
+      this.prisma.vendorDocument.findMany({ where: { tenantId }, select: { type: true, versions: documentVersions } }),
+      this.prisma.vendorProfile.findUnique({ where: { tenantId }, select: { tenant: { select: { vendorOnboarding: { select: { status: true, gstStatus: true, supplementalData: true } }, products: { where: { deletedAt: null, status: { not: 'ARCHIVED' } }, select: { currentRevision: { select: { type: true, subType: true, category: true, subCategory: true } } } } } }, readinessScore: true, payoutAccountMasked: true, payoutBankName: true, payoutCurrency: true, verificationStatus: true } }),
       this.prisma.booking.findMany({
         where: bookingWhere,
         orderBy: { createdAt: 'desc' },
@@ -99,14 +100,18 @@ export class DashboardService {
       this.prisma.vendorReview.aggregate({ where: { tenantId, ...(outletScope.outletIds ? { product: { outletId: { in: outletScope.outletIds } } } : {}), status: 'PUBLISHED', reviewedAt: { gte: monthStart } }, _avg: { rating: true } }),
     ]);
 
-    const verifiedLatestDocuments = vendorDocuments.flatMap((document: any) => {
-      const latest = document.versions[0];
+    const application = profile?.tenant.vendorOnboarding;
+    const kyc = application?.status === 'APPROVED'
+      ? documentHealth(application, profile?.tenant.products || [], vendorDocuments, now)
+      : null;
+    const verifiedLatestDocuments = vendorDocuments.flatMap(document => {
+      const latest = effectiveVersion(document);
       return latest?.status === 'VERIFIED' && latest.expiresAt
         ? [{ type: document.type, expiresAt: latest.expiresAt }]
         : [];
     });
     const expiredDocuments = verifiedLatestDocuments.filter((document: any) => document.expiresAt < today);
-    const expiringDocuments = verifiedLatestDocuments.filter((document: any) => document.expiresAt >= today && document.expiresAt <= documentExpiryEnd)
+    const expiringDocuments = verifiedLatestDocuments.filter((document: any) => document.expiresAt >= today && document.expiresAt < documentExpiryEnd)
       .sort((a: any, b: any) => a.expiresAt.getTime() - b.expiresAt.getTime());
 
     const vendorNetEarningsMtd = Number(netVendorRevenue._sum.netVendorPayable ?? 0) + Number(baseVendorRevenue._sum.vendorPayable ?? 0);
@@ -133,6 +138,7 @@ export class DashboardService {
       liveListings,
       draftListings,
       rejectedListings,
+      kycAttention: kyc?.attention,
       expiredDocuments: expiredDocuments.length,
       documentsExpiring: expiringDocuments.length,
       nearestExpiringDocument: expiringDocuments[0] || null,

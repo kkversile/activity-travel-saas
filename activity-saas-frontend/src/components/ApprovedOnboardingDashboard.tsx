@@ -58,6 +58,7 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
   const [expiryDates, setExpiryDates] = useState<Record<string, string>>({});
   const [files, setFiles] = useState<Record<string, File | null>>({});
   const [uploading, setUploading] = useState('');
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [documentNotice, setDocumentNotice] = useState('');
   const [documentError, setDocumentError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -121,6 +122,16 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
   const agreementStatus = agreementComplete ? { label: 'Signed', tone: 'success' } : { label: 'Incomplete', tone: 'warning' };
   const attentionProducts = products.filter((item) => item.action === 'FIX').slice(0, 3);
 
+  async function refreshDocuments() {
+    try {
+      const refreshed = await api.request<VendorOnboardingApplication>('/vendor/onboarding');
+      setDocuments(refreshed.documents);
+      setRefreshFailed(false);
+    } catch {
+      setRefreshFailed(true);
+    }
+  }
+
   async function renewDocument(type: typeof renewalDocumentTypes[number]['type'], uploadKey: string) {
     const file = files[type];
     if (!file) { setDocumentError(`Choose a file for ${renewalDocumentTypes.find((item) => item.type === type)?.label || 'this document'}.`); return; }
@@ -130,8 +141,8 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
     try {
       const body = new FormData(); body.append('file', file); body.append('expiresAt', expiresAt);
       await api.request(`/vendor/documents/${uploadKey}`, { method: 'POST', body });
-      const refreshed = await api.request<VendorOnboardingApplication>('/onboarding');
-      setDocuments(refreshed.documents);
+      setExpiryDates(current => ({ ...current, [type]: '' }));
+      await refreshDocuments();
       setFiles((current) => ({ ...current, [type]: null }));
       setDocumentNotice(`${renewalDocumentTypes.find((item) => item.type === type)?.label || 'Document'} uploaded and pending verification.`);
     } catch (e) {
@@ -167,12 +178,13 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
 
     <section className="approved-panel approved-documents-panel">
       <div className="approved-panel-head"><div><h3>Licences &amp; insurance</h3><span>Upload renewals with their expiry date. Sales resume after Voya verifies the document.</span></div></div>
+      {refreshFailed && <div role="alert">Upload received. Status could not be refreshed. <button onClick={() => void refreshDocuments()}>Retry refresh</button></div>}
       {documentError && <div className="alert error" role="alert">{documentError}</div>}
       {documentNotice && <div className="alert success" role="status">{documentNotice}</div>}
       <div className="table-wrap"><table><thead><tr><th>Document</th><th>Status</th><th>Current expiry</th><th>New expiry</th><th>Renewal file</th><th /></tr></thead><tbody>
         {renewalDocumentTypes.map((item) => {
           const document = documents.find((row) => row.type === item.type);
-          const expiry = expiryDates[item.type] ?? document?.latestVersion?.expiresAt?.slice(0, 10) ?? '';
+          const expiry = document?.latestVersion?.expiresAt?.slice(0, 10) ?? '';
           const currentStatus = document?.latestVersion?.status || document?.currentStatus;
           const expiryTime = document?.latestVersion?.expiresAt ? new Date(document.latestVersion.expiresAt).getTime() : null;
           const statusLabel = currentStatus === 'VERIFIED' && expiryTime != null && expiryTime < Date.now() ? 'Expired' : humanStatus(currentStatus);
@@ -181,7 +193,7 @@ export default function ApprovedOnboardingDashboard({ application, onNavigate }:
             <td>{statusLabel}</td>
             <td>{expiry ? expiry.slice(0, 10) : 'Not recorded'}</td>
             <td><SharedDatePicker placeholder="Choose expiry date" clearable aria-label={`${item.label} new expiry date`} value={expiryDates[item.type] ?? ''} onChange={nextDate => setExpiryDates((current) => ({ ...current, [item.type]: nextDate }))} /></td>
-            <td><input type="file" aria-label={`${item.label} renewal file`} accept=".pdf,.jpg,.jpeg,.png" onChange={(event) => setFiles((current) => ({ ...current, [item.type]: event.target.files?.[0] || null }))} /></td>
+            <td><input key={files[item.type] === null ? "cleared" : "selected"} type="file" aria-label={`${item.label} renewal file`} accept=".pdf,.jpg,.jpeg,.png" onChange={(event) => setFiles((current) => ({ ...current, [item.type]: event.target.files?.[0] || null }))} /></td>
             <td><button className="btn small" disabled={uploading === item.type || !files[item.type] || !expiryDates[item.type]} onClick={() => void renewDocument(item.type, item.uploadKey)}>{uploading === item.type ? 'Uploading…' : 'Upload renewal'}</button></td>
           </tr>;
         })}

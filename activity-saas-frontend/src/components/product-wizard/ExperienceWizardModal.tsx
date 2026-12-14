@@ -202,10 +202,18 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   useEffect(() => { setActiveStep(unifiedInitialStep); if (product?.id) void reload(product.id); else { closeRef.current?.focus(); } }, [product?.id, unifiedInitialStep, preferredRevisionId]);
   useEffect(() => {
     if (adminContext) return;
-    void api.request<{defaultSupplierModel?: string; defaultSupplierCommissionPercent?: string | null; registrationMobile?: string; languages?: string[]}>('/vendor/profile').then(profile => {
+    void api.request<{defaultSupplierModel?: string; defaultSupplierCommissionPercent?: string | null; registrationMobile?: string; languages?: string[]; contactDefaults?: Partial<FulfilmentForm>}>('/vendor/profile').then(profile => {
       if (!product?.id) {
         setForm(current => ({ ...current, guideLanguages: current.guideLanguages || profile.languages?.join(', ') || '' }));
-        if (profile.registrationMobile) setFulfilment(current => ({ ...current, operationsContactPhone: current.operationsContactPhone || profile.registrationMobile! }));
+        const defaults = profile.contactDefaults;
+        setFulfilment(current => ({
+          ...current,
+          operationsContactName: current.operationsContactName || defaults?.operationsContactName || '',
+          operationsContactPhone: current.operationsContactPhone || defaults?.operationsContactPhone || profile.registrationMobile || '',
+          operationsContactEmail: current.operationsContactEmail || defaults?.operationsContactEmail || '',
+          emergencyContactName: current.emergencyContactName || defaults?.emergencyContactName || '',
+          emergencyContactPhone: current.emergencyContactPhone || defaults?.emergencyContactPhone || '',
+        }));
       }
       setAgreement(agreementOf(profile));
     }).catch(() => setAgreement(null));

@@ -36,7 +36,7 @@ describe('DashboardService', () => {
     const outletAccess = { resolve: jest.fn().mockResolvedValue({ tenantId: 'tenant-1', outletIds: ['outlet-1'], aggregate: false }) };
     const result = await new DashboardService(prisma, performance as any, outletAccess as any).summary(user);
 
-    expect(prisma.vendorDocument.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant-1', currentStatus: 'VERIFIED' } }));
+    expect(prisma.vendorDocument.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant-1' } }));
     expect(result.nextPayout).toMatchObject({ amount: 0, heldAmount: 150 });
     expect(result.readinessScore).toBe(expectedScore);
     expect(result.documentsExpiring).toBe(1);
