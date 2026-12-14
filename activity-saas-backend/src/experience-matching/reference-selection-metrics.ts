@@ -4,12 +4,11 @@ import type { PrismaService } from '../prisma/prisma.service';
 
 export type ReferenceVendorMetrics = { rating: number | null; acceptance: number | null; decisions: number };
 
-async function referenceVendorDecisions(prisma: Pick<PrismaService, '$queryRaw'>, now: Date, vendorIds?: string[]) {
-  const start = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+export function vendorConfirmationDecisionsSql(start: Date, end: Date, vendorIds?: string[]) {
   const vendors = vendorIds ? Prisma.join(vendorIds) : undefined;
   const bookingVendor = vendors ? Prisma.sql`AND b."vendorTenantId" IN (${vendors})` : Prisma.empty;
   const priorVendor = vendors ? Prisma.sql`AND e.metadata->>'fromVendorTenantId' IN (${vendors})` : Prisma.empty;
-  return prisma.$queryRaw<{ vendorId: string; accepted: number; decisions: number }[]>`
+  return Prisma.sql`
       WITH outcomes AS (
         SELECT b."vendorTenantId" AS "vendorId", b."confirmedAt" IS NOT NULL AS accepted,
           COALESCE(b."confirmedAt",
@@ -32,15 +31,23 @@ async function referenceVendorDecisions(prisma: Pick<PrismaService, '$queryRaw'>
             AND prior."eventType" IN ('VENDOR_REJECTED', 'VENDOR_API_FAILURE', 'CONFIRMATION_EXPIRED')
           ORDER BY prior."createdAt" DESC LIMIT 1
         ) previous ON e."fromStatus" IN ('VENDOR_REJECTED', 'CONFIRMATION_EXPIRED')
-        WHERE e."eventType" = 'BOOKING_FAILOVER_SELECTED' AND e."createdAt" >= ${start} AND e."createdAt" < ${now}
+        -- An earlier rejection or expiry belongs to its own date, even if reassignment happened later.
+        WHERE e."eventType" = 'BOOKING_FAILOVER_SELECTED' AND e."createdAt" >= ${start}
           AND e.metadata->>'fromVendorTenantId' IS NOT NULL AND b."recordType" = 'CANONICAL'
           AND ${productionBookingSql} ${priorVendor}
           AND (e."fromStatus" IN ('VENDOR_REJECTED', 'CONFIRMATION_EXPIRED')
             OR (e."fromStatus" = 'PENDING_VENDOR_CONFIRMATION' AND e.metadata->>'failureType' IN ('VENDOR_REJECTED', 'VENDOR_API_FAILURE', 'VENDOR_CONFIRMATION_TIMEOUT')))
       )
       SELECT "vendorId", COUNT(*) FILTER (WHERE accepted)::int AS accepted, COUNT(*)::int AS decisions
-      FROM outcomes WHERE "decidedAt" >= ${start} AND "decidedAt" < ${now} GROUP BY "vendorId"
+      FROM outcomes WHERE "decidedAt" >= ${start} AND "decidedAt" < ${end} GROUP BY "vendorId"
     `;
+}
+
+async function referenceVendorDecisions(prisma: Pick<PrismaService, '$queryRaw'>, now: Date, vendorIds?: string[]) {
+  const start = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+  return prisma.$queryRaw<{ vendorId: string; accepted: number; decisions: number }[]>(
+    vendorConfirmationDecisionsSql(start, now, vendorIds),
+  );
 }
 
 export async function referenceVendorAcceptance(prisma: Pick<PrismaService, '$queryRaw'>, now: Date) {
