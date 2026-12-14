@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote } from '../api';
 import { bookingVisitLabel, ErrorBox } from '../components/Ui';
-import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus } from './admin-booking-presentation';
+import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
 
 export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }: {
   booking: AdminBooking; canOperate: boolean; onNoteSaved: (note: AdminBookingNote) => void;
@@ -16,6 +16,7 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   const currency = economics?.currency || booking.currency;
   const status = bookingDisplayStatus(booking);
   const channel = bookingDisplayChannel(booking);
+  const testPayment = bookingTestPaymentLabel(booking);
   function amount(value: unknown, unit: string | undefined) {
     if (value == null || !unit) return '—';
     const n = Number(value);
@@ -61,6 +62,7 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
     </dl>
     <h4>Booked amounts</h4>
     <dl className="booking-facts booking-money">
+      {testPayment && <><dt>Payment</dt><dd>{testPayment}</dd></>}
       <dt>Customer paid</dt><dd>{amount(booking.amount, booking.currency)}</dd>
       <dt>Vendor payable</dt><dd>{amount(economics?.vendorPayable, currency)}</dd>
       {(booking.agentTenant || economics?.agentCommission != null) && <><dt>Agent commission</dt><dd>{amount(economics?.agentCommission, currency)}</dd></>}

@@ -178,6 +178,22 @@ describe('Admin bookings search and channels', () => {
     expect(request.mock.calls.some(([path]) => path === '/admin/bookings/booking-1/notes')).toBe(true);
   });
 
+  it('identifies simulated payments in the register, drawer and export', async () => {
+    const simulated = {
+      ...booking, mockPayment: true, paymentMethod: 'UPI', paymentStatus: 'REFUNDED',
+      timeline: [{ eventType: 'MOCK_PAYMENT_CAPTURED', createdAt: '2026-11-02T12:00:00.000Z' }],
+    };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
+      ? { items: [simulated], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : simulated) as never);
+    expect(adminBookingsCsv([simulated as never])).toContain('"Test payment · UPI · Refunded"');
+    render(<AdminBookings />);
+    expect(await screen.findByText('Test payment · UPI · Refunded')).toBeVisible();
+    fireEvent.click(screen.getByRole('link', { name: simulated.publicCode }));
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(drawer.getByText('Test payment · UPI · Refunded')).toBeVisible();
+    expect(drawer.getByText('Test payment captured')).toBeVisible();
+  });
+
   it('filters cancellations and shows a no-refund outcome without a pending voucher or current margin', async () => {
     const cancelled = { ...booking, status: 'CANCELLED', economicsSnapshot: { voyaRevenue: '120' }, cancellation: { initiator: 'AGENT', reasonCategory: 'CUSTOMER_REQUEST', reason: 'Guest request', cancellationCharge: '1000', refundEntitlement: '0', financialState: 'CANCELLED_NO_REFUND', refund: null } };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => (path.includes('?') ? { items: [cancelled], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } } : cancelled) as never);
@@ -202,7 +218,7 @@ describe('Admin bookings search and channels', () => {
       vendorTenant: { name: 'Supplier One' },
       currency: 'INR',
     } as any]);
-    expect(csv.split('\n')[0]).toBe('"Booking","Channel","Activity","Vendor","Date","Customer paid","Our margin","Currency","Status"');
+    expect(csv.split('\n')[0]).toBe('"Booking","Channel","Activity","Vendor","Date","Customer paid","Our margin","Currency","Status","Test payment"');
     expect(csv).toContain('"AG-26110001","Agents","Harbour Kayak","Supplier One"');
     expect(csv).toContain('"1000","125.00","INR","VENDOR_REJECTED"');
   });
