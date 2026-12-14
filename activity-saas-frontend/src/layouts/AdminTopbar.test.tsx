@@ -2,11 +2,27 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminTopbar from './AdminTopbar';
-import { staffAlertsChanged } from './adminAlerts';
+import { actionAlerts, staffAlertsChanged } from './adminAlerts';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin toolbar alerts', () => {
+  it('sends a single overdue product or pending payout to its record', () => {
+    const alerts = actionAlerts([], {
+      total: 4, overdue: 1, types: [{ type: 'PAYOUT', count: 3, overdue: 0 }],
+      reviewAlerts: {
+        overdueProducts: { count: 1, item: { id: 'revision-1', title: 'Harbour kayaking' } },
+        payoutApprovals: { count: 1, payoutId: 'payout-1' },
+      },
+    });
+    expect(alerts).toEqual([
+      { id: 'overdue-products', label: 'Harbour kayaking review is past SLA', page: 'approvals',
+        options: { queueType: 'PRODUCT', queueView: 'overdue', workItemId: 'revision-1' } },
+      { id: 'payouts', label: '1 payout is waiting for your approval', page: 'settlements',
+        options: { tab: 'payouts', section: 'second-approval', payoutId: 'payout-1' } },
+    ]);
+  });
+
   it('combines live alerts and unread escalations, filters destinations and opens the intended record', async () => {
     let unread = 1;
     vi.spyOn(api, 'request').mockImplementation(async path => {

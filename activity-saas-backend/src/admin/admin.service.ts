@@ -1272,7 +1272,7 @@ export class AdminService {
           : authorized ? 'Payout bank handoff ready' : 'Prepare payout release';
         const reference = payoutCodes.get(row.id);
         return { id: row.id, type: 'PAYOUT', title: `${task} · ${reference || ownerName}`, status: row.status,
-          amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName,
+          amount: Number(row.amount), currency: row.currency, ownerId: row.tenantId, ownerName, awaitingPayoutApproval: pendingApproval,
           requesterId: pendingApproval ? approval.requestedById : undefined,
           requesterName: pendingApproval ? approval.requestedBy.fullName : undefined,
           canDecide: pendingApproval ? approval.requestedById !== currentUserId : undefined,

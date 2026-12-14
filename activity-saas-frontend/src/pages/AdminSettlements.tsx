@@ -187,21 +187,40 @@ function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: {
   </div></div>;
 }
 
+function financeLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const requestedTab = params.get('tab');
+  const tab: Tab = requestedTab === 'wallets' || requestedTab === 'reconciliation' || requestedTab === 'payouts' ? requestedTab : 'batch';
+  return {
+    tab,
+    payoutId: params.get('payoutId'),
+    reviewScope: params.get('section') === 'second-approval' ? 'second-approval' as const : null,
+  };
+}
+
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
-  const [payoutId, setPayoutId] = useState(() => new URLSearchParams(window.location.search).get('payoutId'));
+  const [payoutId, setPayoutId] = useState(() => financeLocation().payoutId);
+  const [reviewScope, setReviewScope] = useState<'second-approval' | 'existing-evidence' | null>(() => financeLocation().reviewScope);
   const [linkedCancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
   const openedLiability = useRef(false);
   const [liabilityNotice, setLiabilityNotice] = useState('');
   const [weekReview, setWeekReview] = useState<{ mode: PayoutWeekMode; week: string }>();
   const [preparingWeek, setPreparingWeek] = useState(false);
   const [weekNotice, setWeekNotice] = useState('');
-  const [tab, setTab] = useState<Tab>(() => {
-    const section = new URLSearchParams(window.location.search).get('tab');
-    return section === 'wallets' || section === 'reconciliation' || section === 'payouts' ? section : 'batch';
-  });
-  const [reviewOnly, setReviewOnly] = useState(false); const [week, setWeek] = useState(''); const [readError, setReadError] = useState(''); const [rows, setRows] = useState<Batch[]>([]); const [invoices, setInvoices] = useState<CommissionInvoice[]>([]); const [invoiceBatchId, setInvoiceBatchId] = useState(''); const [vendors, setVendors] = useState<Vendor[]>([]); const [holds, setHolds] = useState<Hold[]>([]); const [events, setEvents] = useState<Event[]>([]); const [liabilities, setLiabilities] = useState<Liability[]>([]); const [payouts, setPayouts] = useState<Payout[]>([]); const [policies, setPolicies] = useState<any[]>([]); const [config, setConfig] = useState<any>(null); const [walletLedger, setWalletLedger] = useState<AgentWalletLedgerRow[]>([]); const [agentBalances, setAgentBalances] = useState<FinanceAgent[]>([]); const [walletCreditApprovals, setWalletCreditApprovals] = useState<WalletCreditApproval[]>([]); const [refundRows, setRefundRows] = useState<PrototypeRefund[]>([]); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<Tab>(() => financeLocation().tab);
+  const [week, setWeek] = useState(''); const [readError, setReadError] = useState(''); const [rows, setRows] = useState<Batch[]>([]); const [invoices, setInvoices] = useState<CommissionInvoice[]>([]); const [invoiceBatchId, setInvoiceBatchId] = useState(''); const [vendors, setVendors] = useState<Vendor[]>([]); const [holds, setHolds] = useState<Hold[]>([]); const [events, setEvents] = useState<Event[]>([]); const [liabilities, setLiabilities] = useState<Liability[]>([]); const [payouts, setPayouts] = useState<Payout[]>([]); const [policies, setPolicies] = useState<any[]>([]); const [config, setConfig] = useState<any>(null); const [walletLedger, setWalletLedger] = useState<AgentWalletLedgerRow[]>([]); const [agentBalances, setAgentBalances] = useState<FinanceAgent[]>([]); const [walletCreditApprovals, setWalletCreditApprovals] = useState<WalletCreditApproval[]>([]); const [refundRows, setRefundRows] = useState<PrototypeRefund[]>([]); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
   const [outletId, setOutletId] = useState(''); const [outlets, setOutlets] = useState<Array<{id: string; name: string; status: string}>>([]); const [vendorId, setVendorId] = useState(''); const [currency, setCurrency] = useState('INR'); const [preview, setPreview] = useState<any>(null); const [selectedSourceEventIds, setSelectedSourceEventIds] = useState<Set<string>>(new Set()); const [payoutAction, setPayoutAction] = useState<PayoutAction>(null); const [activePayout, setActivePayout] = useState<Payout | null>(null); const [activeLiability, setActiveLiability] = useState<Liability | null>(null); const [reasonAction, setReasonAction] = useState<FinanceReasonAction | null>(null);
   const [adjustmentOutletId, setAdjustmentOutletId] = useState(''); const [adjustmentOutlets, setAdjustmentOutlets] = useState<Array<{id: string; name: string}>>([]); const [holdScope, setHoldScope] = useState('VENDOR'); const [holdTarget, setHoldTarget] = useState(''); const [holdReason, setHoldReason] = useState(''); const [adjustment, setAdjustment] = useState({ vendorTenantId: '', bookingId: '', signedAmount: '-100.00', currency: 'INR', reason: '', reference: '' }); const [policy, setPolicy] = useState({ cycleMode: 'MANUAL', eligibilityTrigger: 'BOOKING_CONFIRMED', settlementDelayDays: '0', weeklyDay: '', active: false, reviewRequired: true });
+  useEffect(() => {
+    function followFinanceLink() {
+      const location = financeLocation();
+      setTab(location.tab);
+      setPayoutId(location.payoutId);
+      setReviewScope(location.reviewScope);
+    }
+    window.addEventListener('popstate', followFinanceLink);
+    return () => window.removeEventListener('popstate', followFinanceLink);
+  }, []);
   async function load() {
     setError('');
     try {
@@ -354,10 +373,11 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const refundsPending = refundRows.filter(row => row.status === 'PENDING');
   const credit = creditAgingTotals(agentBalances);
   const activeAgents = agentBalances.filter(agent => agent.agentProfile?.verificationStatus === 'APPROVED');
-  const reviewable = payouts.filter(payout => (!week || listedPayouts.has(payout.id)) && payout.status === 'READY_TO_RELEASE' &&
-    payout.canApproveRelease && payout.releaseApproval?.status === 'PENDING' && !payout.releaseApproval.authorization);
+  const awaitingApproval = payouts.filter(payout => payout.status === 'READY_TO_RELEASE' &&
+    payout.canApproveRelease && payout.releaseApproval?.status === 'PENDING');
+  const reviewable = awaitingApproval.filter(payout => (!week || listedPayouts.has(payout.id)) && !payout.releaseApproval?.authorization);
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
-  const payoutRows = reviewOnly ? reviewable : payouts;
+  const payoutRows = reviewScope === 'second-approval' ? awaitingApproval : reviewScope === 'existing-evidence' ? reviewable : payouts;
   function clearPayoutSelection() {
     if (!payoutId) return;
     const url = new URL(window.location.href);
@@ -365,7 +385,16 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     window.history.replaceState({}, '', url);
     setPayoutId(null);
   }
-  function selectTab(next: Tab) { clearPayoutSelection(); setReviewOnly(false); setTab(next); }
+  function selectTab(next: Tab) {
+    clearPayoutSelection();
+    if (reviewScope === 'second-approval') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('section');
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setReviewScope(null);
+    setTab(next);
+  }
   const visibleLiabilities = linkedCancellationId ? liabilities.filter(row => row.cancellationId === linkedCancellationId) : liabilities;
   const invoiceCandidates = rows.filter((row) => row.status === 'RECONCILED' && !row.commissionInvoice && !invoices.some((invoice) => invoice.settlementBatchId === row.id));
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
@@ -438,7 +467,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         <button className="btn primary" disabled={!approvalRows.length} onClick={() => openWeekReview('approve')}>Review as second approver ({approvalRows.length})</button>
         <button className="btn" disabled={!handoffRows.length} onClick={() => openWeekReview('handoff')}>Prepare approved handoff ({handoffRows.length})</button>
         {reviewable.length > 0 && <button className="btn" onClick={() => {
-          setReviewOnly(true); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]);
+          setReviewScope('existing-evidence'); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]);
         }}>Review existing bank evidence ({reviewable.length})</button>}
         <button className="btn" disabled={!ready.length} onClick={() => previewBankFile(ready, vendorDirectory)}>Preview bank file</button></div>
       <p className="muted">The preview uses masked bank details. Approved payouts can be downloaded together for the selected week.</p></>}
@@ -518,7 +547,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         : 'No vendor settlement adjustments are pending.'}</p>}
     </Panel>}
     {tab === 'batches' && <Panel title="Settlement batches"><div className="table-wrap"><table><thead><tr><th>Batch</th><th>Vendor</th><th>Net payable</th><th>Lines</th><th>Status</th><th>Action</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td className="mono">{r.publicCode || r.batchCode}<small>{r.publicCode ? r.batchCode : ''}</small></td><td>{vendors.find((v) => v.id === r.vendorTenantId)?.name || r.vendorTenantId.slice(0, 8)}</td><td>{money(r.netPayable, r.currency)}</td><td>{r.lineCount}</td><td><Badge value={r.status} /></td><td>{r.status === 'PAYOUT_BLOCKED' && <button className="btn small" disabled={busy} onClick={() => void run(() => post(`/admin/settlements/${r.id}/re-evaluate-payout-readiness`, {}))}>Re-evaluate payout readiness</button>}</td></tr>)}</tbody></table></div></Panel>}
-    {tab === 'payouts' && <Panel title={reviewOnly ? 'Waiting for your approval' : 'Payouts'}>
+    {tab === 'payouts' && <Panel title={reviewScope ? 'Waiting for your approval' : 'Payouts'}
+      action={reviewScope && <button type="button" className="btn small" onClick={() => selectTab('payouts')}>Show all payouts</button>}>
       <div className="table-wrap"><table>
         <thead><tr><th>Payout ID</th><th>Vendor</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead>
         <tbody>{payoutRows.map(payout => <tr className="payout-release-row" key={payout.id}>

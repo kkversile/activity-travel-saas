@@ -12,6 +12,7 @@ type OperationalAlert = {
   plural: string;
   page: 'bookings' | 'distribution' | 'vendors';
   vendorId?: string;
+  bookingId?: string;
   section?: 'confirmation-due' | 'sync-errors';
 };
 
@@ -20,7 +21,7 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
     (actor.role === 'SUPER_ADMIN' || !actor.staffRole || ['OPERATIONS', 'SUPPLY'].includes(actor.staffRole));
   const watchDocuments = hasPermission(actor, 'document.review') && hasPermission(actor, 'admin.vendor.directory');
   const [nearDue, docs, syncErrors] = await Promise.all([
-    watchBookings ? prisma.booking.count({ where: pendingConfirmationDueSoon(now) }) : 0,
+    watchBookings ? prisma.booking.findMany({ where: pendingConfirmationDueSoon(now), select: { id: true } }) : [],
     watchDocuments ? prisma.$queryRaw<Array<{ vendorId: string; name: string; count: number }>>`
       SELECT t.id AS "vendorId", COALESCE(NULLIF(vp."legalBusinessName", ''), t.name) AS name, COUNT(*)::int count
       FROM "VendorDocument" d JOIN "Tenant" t ON t.id=d."tenantId"
@@ -36,8 +37,9 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
   ]);
 
   const alerts: OperationalAlert[] = [];
-  if (nearDue) alerts.push({ count: nearDue, singular: 'booking is close to vendor confirmation expiry',
-    plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due' });
+  if (nearDue.length) alerts.push({ count: nearDue.length, singular: 'booking is close to vendor confirmation expiry',
+    plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due',
+    ...(nearDue.length === 1 && { bookingId: nearDue[0].id }) });
   if (syncErrors) alerts.push({ count: syncErrors, singular: 'feed sync error', plural: 'feed sync errors',
     page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors' }) });
   for (const doc of docs) {

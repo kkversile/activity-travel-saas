@@ -248,9 +248,9 @@ function PartnerApp() {
   return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={onPartnerSessionEnded} />{app}{passwordDialog}</> : <>{app}{passwordDialog}</>;
 }
 
-type AdminNavigationOptions = Omit<AdminAlertNavigation, 'section'> & {
+type AdminNavigationOptions = Omit<AdminAlertNavigation, 'section' | 'tab'> & {
   action?: 'create'; section?: AdminAlertNavigation['section'] | 'groups' | 'selection-weights';
-  payoutId?: string; refundId?: string; cancellationId?: string; tab?: 'payouts' | 'pending' | 'failed' | 'review' | 'reconciliation';
+  refundId?: string; cancellationId?: string; tab?: AdminAlertNavigation['tab'] | 'pending' | 'failed' | 'review' | 'reconciliation';
 };
 
 function AdminApp({ user, logout }: { user: User; logout: () => void }) {
