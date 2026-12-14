@@ -3,7 +3,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminPromotions from './AdminPromotions';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  history.replaceState({}, '', '/');
+  vi.restoreAllMocks();
+});
 
 it('submits the early-bird condition, chosen weekdays and inclusive activity dates', async () => {
   let saved = false;
@@ -87,4 +90,44 @@ it('loads products beyond the first catalogue page', async () => {
   fireEvent.click(form.getByRole('button', { name: 'Previous products' }));
   expect(await form.findByText('Page 4 of 5')).toBeVisible();
   expect(form.getByLabelText('Product')).toHaveValue('product-5');
+});
+
+it('keeps the coupon and the exact evidence in the URL without showing stale review controls', async () => {
+  const coupon = { id: 'coupon-1', code: 'FIRSTTRIP', name: 'First trip', discountType: 'FIXED', discountValue: 50,
+    status: 'ACTIVE', redeemedCount: 0, pendingRedemptions: 2 };
+  const first = { id: 'receipt-1', bookingReference: 'VY-100', sourceReference: 'First source receipt',
+    amount: '40', createdAt: '2026-12-01T00:00:00Z', status: 'PENDING', alreadyCounted: false,
+    reportedById: 'maker', reportedBy: { fullName: 'Revenue owner' } };
+  const second = { ...first, id: 'receipt-2', bookingReference: 'VY-200', sourceReference: 'Second source receipt' };
+  let finishSecond!: (value: typeof second) => void;
+  const waiting = new Promise<typeof second>(resolve => { finishSecond = resolve; });
+  const lookup = '/admin/platform-coupons/coupon-1/redemptions';
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/admin/platform-coupons') return [coupon] as never;
+    if (path === lookup + '?page=1') return { items: [first, second], page: 1, pageSize: 25, total: 2 } as never;
+    if (path === lookup + '/receipt-1') return first as never;
+    if (path === lookup + '/receipt-2') return waiting as never;
+    return [] as never;
+  });
+  history.replaceState({}, '', '/admin/promotions');
+  render(<AdminPromotions currentUserId="checker" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Redemptions for FIRSTTRIP' }));
+  expect(location.search).toBe('?couponId=coupon-1');
+  const dialog = within(screen.getByRole('dialog', { name: 'FIRSTTRIP redemptions' }));
+  fireEvent.click(await dialog.findByRole('button', { name: 'Open evidence for VY-100' }));
+  expect(await dialog.findByRole('button', { name: 'Verify redemption' })).toBeEnabled();
+  expect(location.search).toBe('?couponId=coupon-1&redemptionId=receipt-1');
+
+  history.pushState({}, '', '/admin/promotions?couponId=coupon-1&redemptionId=receipt-2');
+  fireEvent(window, new PopStateEvent('popstate'));
+  expect(dialog.getByText('Loading redemption evidence…')).toBeVisible();
+  expect(dialog.queryByText('First source receipt')).not.toBeInTheDocument();
+  expect(dialog.queryByRole('button', { name: 'Verify redemption' })).not.toBeInTheDocument();
+  finishSecond(second);
+  expect(await dialog.findByText('Second source receipt')).toBeVisible();
+  fireEvent.click(dialog.getByRole('button', { name: 'Back to redemptions' }));
+  expect(location.search).toBe('?couponId=coupon-1');
+  expect(await dialog.findByRole('button', { name: 'Open evidence for VY-200' })).toBeVisible();
+  fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
+  expect(location.search).toBe('');
 });
