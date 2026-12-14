@@ -1,0 +1,112 @@
+import { BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import sharp from 'sharp';
+import { PRODUCT_PHOTO_MIN_WIDTH, PRODUCT_PHOTO_MIN_HEIGHT } from '../common/product-photo';
+import { MAX_SUGGESTED_PHOTOS, PhotoSelection, SuggestedPhoto } from '../common/suggested-photos';
+
+const headers = { 'User-Agent': 'VoyaPhotoSearch/1.0 (https://demo.dhisoft.in/voya/)' };
+const maxBytes = 20 * 1024 * 1024;
+const maxPixels = 45_000_000;
+type Page = {
+  pageid: number; title: string; index?: number;
+  imageinfo?: Array<{
+    width: number; height: number; size: number; mime: string; sha1: string;
+    url: string; thumburl: string; descriptionurl: string;
+    extmetadata?: Record<string, { value: string }>;
+  }>;
+};
+type Candidate = SuggestedPhoto & { original: string };
+export type PreparedSuggestion = SuggestedPhoto & { buffer: Buffer };
+
+function candidate(page: Page): Candidate[] {
+  const file = page.imageinfo?.[0];
+  const license = file?.extmetadata?.LicenseShortName?.value;
+  if (!file || (license !== 'CC0' && license !== 'Public domain') ||
+      file.extmetadata?.AttributionRequired?.value !== 'false' ||
+      !/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\//.test(file.url) ||
+      !/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(file.thumburl) ||
+      !/^https:\/\/commons\.wikimedia\.org\/wiki\/File:/.test(file.descriptionurl) ||
+      !/^[a-f0-9]{40}$/.test(file.sha1) || !/^image\/(jpeg|png|webp)$/.test(file.mime) ||
+      file.width < PRODUCT_PHOTO_MIN_WIDTH || file.height < PRODUCT_PHOTO_MIN_HEIGHT ||
+      file.width * file.height > maxPixels || file.size > maxBytes ||
+      file.width / file.height > 2.56 || file.height / file.width > 1.7) return [];
+  const title = page.title.replace(/^File:/, '').replace(/\.[^.]+$/, '').replace(/_/g, ' ').slice(0, 140);
+  if (/logo|locator map|diagram|flag of|coat of arms|collage/i.test(title)) return [];
+  return [{ id: page.pageid + ':' + file.sha1, title, license, sourceUrl: file.descriptionurl,
+    original: file.url, previewUrl: file.thumburl, width: file.width, height: file.height }];
+}
+
+async function commons(params: Record<string, string>) {
+  const query = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2',
+    prop: 'imageinfo', iiprop: 'url|size|mime|sha1|extmetadata', iiurlwidth: '500',
+    iiextmetadatafilter: 'LicenseShortName|AttributionRequired', ...params });
+  const result = await fetch('https://commons.wikimedia.org/w/api.php?' + query, {
+    headers, redirect: 'error', signal: AbortSignal.timeout(9500),
+  });
+  if (!result.ok) throw new Error('Photo lookup unavailable');
+  const data = await result.json() as { query?: { pages: Page[] }; error?: unknown };
+  if (data.error) throw new Error('Photo lookup unavailable');
+  return (data.query?.pages || []).sort((a, b) => (a.index || 0) - (b.index || 0)).flatMap(candidate);
+}
+
+export async function searchPhotos(text: string, city = '') {
+  const clean = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, ' ').toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const terms = clean(text);
+  if (!terms.length) throw new BadRequestException('Enter an activity or place to search.');
+  const place = clean(city);
+  const keywords = terms.filter(t => !place.includes(t) && !/^(guided|tour|tours|walk|walking|the|and|with|a|in|visit|experience|day|trip|of|tickets?)$/.test(t));
+  const phrases = [...new Set([[...place, ...keywords].join(' ').trim(), [...place, ...keywords.slice(0, 1)].join(' ').trim(), terms.slice(0, 2).join(' ')].filter(Boolean))];
+  let succeeded = false;
+  for (const phrase of phrases.slice(0, 3)) {
+    try {
+      const matches = await commons({ generator: 'search', gsrnamespace: '6', gsrlimit: '30',
+        gsrsearch: phrase + ' filetype:bitmap incategory:CC-Zero|PD-self' });
+      succeeded = true;
+      const unique = new Map(matches.map(photo => [photo.id.split(':')[1], photo]));
+      const photos = Array.from(unique.values()).slice(0, 8).map(({ original, ...photo }) => photo);
+      if (photos.length) return { photos, matched: phrase };
+    } catch { /* Try a simpler query if the provider is busy. */ }
+  }
+  if (!succeeded) throw new ServiceUnavailableException('Photo search is busy. Try again or upload your own photos.');
+  return { photos: [], matched: '' };
+}
+
+async function prepare(photo: Candidate): Promise<PreparedSuggestion> {
+  const response = await fetch(photo.original, { headers, redirect: 'error', signal: AbortSignal.timeout(18000) });
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxBytes) throw new Error();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > maxBytes) throw new Error();
+    chunks.push(Buffer.from(chunk));
+  }
+  const bytes = Buffer.concat(chunks);
+  if (createHash('sha1').update(bytes).digest('hex') !== photo.id.split(':')[1]) throw new Error();
+  const buffer = await sharp(bytes, { limitInputPixels: maxPixels, failOn: 'error' }).rotate()
+    .resize(2560, 2560, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 89 }).toBuffer();
+  return { ...photo, buffer };
+}
+
+export async function prepareSelection(selection: PhotoSelection) {
+  const { ids, coverId, confirmed } = selection;
+  if (confirmed !== true || !Array.isArray(ids) || !ids.length || ids.length > MAX_SUGGESTED_PHOTOS ||
+      ids.some(id => typeof id !== 'string' || !/^\d{1,12}:[0-9a-f]{40}$/.test(id)) ||
+      new Set(ids.map(id => id.split(':')[1])).size !== ids.length || (coverId != null && !ids.includes(coverId))) {
+    throw new BadRequestException('Select up to five different photos and confirm their use.');
+  }
+  // Never accept a URL or license from the browser. Recheck the exact file revision on Commons.
+  try {
+    const pages = await commons({ pageids: ids.map(id => id.split(':')[0]).join('|') });
+    const photos: PreparedSuggestion[] = [];
+    for (const id of ids) {
+      const photo = pages.find(p => p.id === id);
+      if (!photo) throw new ConflictException('A selected photo changed or is no longer eligible. Search again.');
+      photos.push(await prepare(photo));
+    }
+    return photos;
+  } catch (error) {
+    if (error instanceof ConflictException) throw error;
+    throw new ServiceUnavailableException('Could not verify or download the selected photos. Retry or choose different photos.');
+  }
+}

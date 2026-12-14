@@ -109,9 +109,7 @@ describe('ActivityAiService', () => {
     expect(provider.generate.mock.calls[0][0].system).toContain('"Basic_Info": [{ "type": "ACTIVITY", "sub_type": "", "short_description": ""');
     expect(provider.generate.mock.calls[0][0].system).toContain('"Experience": [{ "full_description": "", "highlights": []');
     expect(provider.generate.mock.calls[0][0].system).toContain('at most 160 characters');
-    expect(provider.generate.mock.calls[0][0].system).toContain('exact Google Maps listing');
-    expect(provider.generate.mock.calls[0][0].system).toContain('direct HTTPS image asset URL');
-    expect(provider.generate.mock.calls[0][0].system).toContain('!6shttps:%2F%2Flh3.googleusercontent.com');
+    expect(provider.generate.mock.calls[0][0].system).toContain('photo_query');
     expect(JSON.parse(provider.generate.mock.calls[0][0].user)).toEqual({ activityName: 'Munnar Walk', city: 'Munnar', state: 'Kerala', country: 'India', category: 'Nature walk', research: { query: 'Munnar Walk', sources: [], imageCandidates: [] } });
     await service.generate({ sub: 'u2', tenantId: 't1' } as any, { activityName: 'Munnar Walk', vendorNotes: 'Supplier-confirmed tea garden route.' } as any);
     expect(JSON.parse(provider.generate.mock.calls[1][0].user)).toEqual({ activityName: 'Munnar Walk', vendorNotes: 'Supplier-confirmed tea garden route.', research: { query: 'Munnar Walk', sources: [], imageCandidates: [] } });
@@ -198,72 +196,15 @@ describe('ActivityAiService', () => {
     for (const field of ['address', 'meeting_point', 'latitude', 'longitude']) expect(basic).not.toHaveProperty(field);
   });
 
-  it('filters Google placeholder avatars and uses reviewable images from an AI-retrieved source page', async () => {
-    const catalogue = {};
-    const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
-    const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => key === 'AI_ACTIVITY_ENABLED' ? 'true' : fallback) };
-    const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: {
-      Basic_Info: [{ product_name: 'Gokarna Ocean Adventures', city: 'Gokarna', state: 'Karnataka', country: 'India' }],
-      Experience: [{ full_description: 'Boat rides and water sports.', additional_information: ['https://gokarnaoceanadventures.com/'] }],
-      Options: [{ option_code: 'STANDARD', option_name: 'Standard experience' }],
-      Media: [{ kind: 'IMAGE', url: 'https://lh3.googleusercontent.com/ogw/default-user=s83', source_url: 'https://www.google.com/maps/', requires_review: true }],
-    } }) };
-    const fetchMock = jest.spyOn(globalThis as any, 'fetch')
-      .mockResolvedValueOnce({ ok: true, text: async () => 'https://lh3.googleusercontent.com/ogw/default-user=s83' } as any)
-      .mockResolvedValueOnce({ ok: true, text: async () => '' } as any)
-      .mockResolvedValueOnce({ ok: true, text: async () => '<img src="/images/photos/boat.webp"><img src="/images/brand/logo.webp">' } as any);
-    const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
-    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Gokarna Ocean Adventures', city: 'Gokarna', state: 'Karnataka', country: 'India', category: 'Water sports' } as any);
-    expect(result.draft.Media).toEqual([expect.objectContaining({
-      kind: 'IMAGE',
-      url: 'https://gokarnaoceanadventures.com/images/photos/boat.webp',
-      source_url: 'https://gokarnaoceanadventures.com/',
-      requires_review: true,
-    })]);
-    expect(result.draft.Media.some((media: any) => media.url.includes('default-user'))).toBe(false);
-  });
-
-  it('decodes direct Google Maps photo assets embedded as percent-encoded !6s URLs', async () => {
-    const catalogue = {};
-    const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
-    const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => key === 'AI_ACTIVITY_ENABLED' ? 'true' : fallback) };
-    const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: {
-      Basic_Info: [{ product_name: 'Munnar Adventure Park', city: 'Munnar', state: 'Kerala', country: 'India' }],
-      Experience: [{ full_description: 'An adventure park.' }],
-      Options: [{ option_code: 'STANDARD', option_name: 'Standard experience' }],
-    } }) };
-    const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({
-      ok: true,
-      text: async () => '!6shttps:%2F%2Flh3.googleusercontent.com%2Fphoto%2Fs1200%3Dw1200-h800-k-no!7i1200!8i800',
-    } as any);
-    const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
-    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Munnar Adventure Park', city: 'Munnar', state: 'Kerala', country: 'India', category: 'Adventure park' } as any);
-    expect(result.draft.Media).toEqual([expect.objectContaining({
-      kind: 'IMAGE',
-      url: 'https://lh3.googleusercontent.com/photo/s1200=w1200-h800-k-no',
-      source_url: expect.stringContaining('google.com/maps/search'),
-      requires_review: true,
-    })]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('uses a Maps photo embedded in an AI-returned listing URL when Google HTML is unavailable', async () => {
-    const catalogue = {};
-    const prisma = { auditLog: { count: jest.fn().mockResolvedValue(0), create: jest.fn().mockResolvedValue({ id: "evt-test-1" }) } };
-    const config = { get: jest.fn().mockImplementation((key: string, fallback?: string) => key === 'AI_ACTIVITY_ENABLED' ? 'true' : fallback) };
-    const mapsUrl = 'https://www.google.com/maps/place/Munnar+Adventure/data=!6shttps:%2F%2Flh3.googleusercontent.com%2Fphoto%2Fs1200%3Dw1200-h800-k-no!7i1200!8i800';
-    const provider = { generate: jest.fn().mockResolvedValue({ model: 'mock', content: {
-      Basic_Info: [{ product_name: 'Munnar Adventure Park', city: 'Munnar', state: 'Kerala', country: 'India' }],
-      Experience: [{ full_description: 'An adventure park.', additional_information: [mapsUrl] }],
-      Options: [{ option_code: 'STANDARD', option_name: 'Standard experience' }],
-    } }) };
-    const fetchMock = jest.spyOn(globalThis as any, 'fetch').mockResolvedValue({ ok: false } as any);
-    const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
-    const result = await service.generate({ sub: 'u1', tenantId: 't1' } as any, { activityName: 'Munnar Adventure Park', city: 'Munnar', state: 'Kerala', country: 'India', category: 'Adventure park' } as any);
-    expect(result.draft.Media).toEqual([expect.objectContaining({
-      url: 'https://lh3.googleusercontent.com/photo/s1200=w1200-h800-k-no',
-      source_url: mapsUrl,
-    })]);
+  it('keeps unlicensed web results separate from import and never scrapes Maps', async () => {
+    const { service, provider } = generateHarness();
+    const web = { url: 'https://example.com/garden.jpg', description: 'Garden' };
+    provider.generate.mockResolvedValueOnce({ content: { photo_query: 'tea garden', Media: [
+      web, { url: 'https://lh3.googleusercontent.com/photo', source_url: 'https://www.google.com/maps/' },
+    ] } });
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const result = await service.generate(actor, { activityName: 'Garden walk' });
+    expect(result).toMatchObject({ photoQuery: 'tea garden', draft: { Media: [expect.objectContaining(web)] } });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -274,7 +215,7 @@ describe('ActivityAiService', () => {
     const provider = { generate: jest.fn() };
     const service = new ActivityAiService(config as any, catalogue as any, prisma as any, provider as any);
     const result = await service.saveDraft({ sub: 'u1', tenantId: 't1' } as any, { generationId: 'AI-1', provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' }, draft: { Basic_Info: [{ product_name: 'Walk', type: 'ACTIVITY', sub_type: 'Tour', city: 'Munnar', state: 'Kerala', country: 'India', short_description: 'Draft' }], Experience: [{ full_description: 'Confirmed description', highlights: ['Family activity', 'Garden walk', 'Located in Munnar'] }], Options: [{ option_code: 'STD', option_name: 'Standard' }], Media: [{ kind: 'IMAGE', url: 'https://images.example.com/walk.jpg', description: 'A guided walk' }] }, acceptedChanges: [] }, 'outlet-1');
-    expect(result).toMatchObject({ stage: 'DRAFT_SAVED', productId: 'p1', duplicate: false }); expect(catalogue.createDraft).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ importMode: true, sourceImportKey: 'AI-AI-1' }), undefined, 'outlet-1'); expect(catalogue.updateRevision).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ description: 'Confirmed description', type: 'ACTIVITY', subType: 'GUIDED_TOUR', sourcePayload: expect.objectContaining({ ai: expect.objectContaining({ provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' } }) }) })); expect(catalogue.addMedia).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ kind: 'IMAGE', externalUrl: 'https://images.example.com/walk.jpg', description: 'A guided walk', rank: 1 })); expect(catalogue.createVariant).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ stage: 'DRAFT_SAVED', productId: 'p1', duplicate: false }); expect(catalogue.createDraft).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ importMode: true, sourceImportKey: 'AI-AI-1' }), undefined, 'outlet-1'); expect(catalogue.updateRevision).toHaveBeenCalledWith(expect.anything(), 'r1', expect.objectContaining({ description: 'Confirmed description', type: 'ACTIVITY', subType: 'GUIDED_TOUR', sourcePayload: expect.objectContaining({ ai: expect.objectContaining({ provenance: { webSearchUsed: true, promptVersion: 'v5-google-maps-photo-assets' } }) }) })); expect(catalogue.addMedia).not.toHaveBeenCalled(); expect(catalogue.createVariant).toHaveBeenCalledTimes(1);
   });
 
   it('passes a complete supplier payload through the canonical JSON importer', async () => {

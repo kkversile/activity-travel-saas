@@ -30,14 +30,15 @@ Return one JSON object using this exact layout and key casing. Each of Basic_Inf
   "Basic_Info": [{ "type": "ACTIVITY", "sub_type": "", "short_description": "", "address": "", "meeting_point": "" }],
   "Experience": [{ "full_description": "", "highlights": [], "important_information": [], "things_to_carry": [], "safety_measures": [], "terms": [], "how_to_redeem": [], "additional_information": [] }],
   "Options": [{ "option_code": "STANDARD", "option_name": "Standard experience", "description": "" }],
+  "photo_query": "",
   "Media": []
 }
 
 - Include distinct, supported highlights. Use terms and redemption instructions only if the supplier provided them.
 - Suggest a type and subtype that describe what the guest books. Valid types and their subtypes: ${PRODUCT_CODES}. VOYA supplies the product name and canonical destination.
 - Suggest confirmed options if supplied. Otherwise use the single neutral standard option shown above and mark it for supplier confirmation. Leave prices, capacity, schedules and booking setup to the supplier.
-- Preserve the exact source URL, including the complete URL of any exact Google Maps listing used, in additional_information.
-- Return up to five images in Media only from verified research, each as { "kind": "IMAGE", "url": "...", "source_url": "...", "description": "...", "requires_review": true }. The url must be a direct HTTPS image asset URL. For a retrieved Maps URL with a literal embedded asset such as !6shttps:%2F%2Flh3.googleusercontent.com, decode just that asset and retain the complete Maps listing as source_url. Never use a page URL, guessed URL or reconstructed thumbnail as an image. Return an empty Media array when no image asset is verified.`;
+- Set photo_query to one or two concrete search words for the subject or named attraction. Use the supplied name and category. VOYA adds the city. Do not include personal details or supplier notes.
+- Suggest direct HTTPS image URLs from verified web sources for reference only. Never extract Google Maps photo URLs or include links in additional_information. Leave Media empty if unsure.`;
 
 export const REFRESH_SYSTEM_PROMPT = `${WRITING_GUIDANCE}
 

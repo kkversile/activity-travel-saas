@@ -1,3 +1,5 @@
+import { prepareSelection, type PreparedSuggestion } from '../activity-ai/photo-search';
+import type { PhotoSelection } from '../common/suggested-photos';
 import { vendorGuestQuestions } from '../common/guest-question-presets';
 import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-editor-rules';
 import { groupGuestRule } from '../common/vendor-group-pricing';
@@ -7153,6 +7155,68 @@ export class CatalogueService {
     await this.notifyAdminRevisionEdited(revisionId, user);
     return media;
   }
+  async importSuggestedPhotos(user: AuthUser, revisionId: string, selection: PhotoSelection, prepared?: PreparedSuggestion[]) {
+    const tenantId = await this.tenantForRevision(user, revisionId);
+    const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, product: { tenantId } } });
+    if (!revision) throw new NotFoundException('Product revision not found');
+    this.assertMutableRevision(revision);
+    const photos = prepared ?? await prepareSelection(selection);
+    const staged: Array<{ photo: PreparedSuggestion; storageKey: string; sizeBytes: number }> = [];
+    const used = new Set<string>();
+    let committed = false;
+    try {
+      for (const photo of photos) {
+        this.validateMediaFile(photo, 'IMAGE', true);
+        const saved = await this.storage.save(photo.buffer, FilePurpose.PRODUCT_MEDIA, '.jpg');
+        staged.push({ photo, ...saved });
+      }
+      const result = await this.prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT "id" FROM "ProductRevision" WHERE "id" = ${revisionId} FOR UPDATE`;
+        const current = await tx.productRevision.findFirst({ where: { id: revisionId, productId: revision.productId } });
+        if (!current) throw new NotFoundException('Product revision not found');
+        this.assertMutableRevision(current);
+        const gallery = await tx.productMedia.findMany({
+          where: { revisionId, archivedAt: null, rank: { lt: ILLUSTRATION_RANK } }, orderBy: [{ rank: 'asc' }, { id: 'asc' }],
+        });
+        const added: string[] = [];
+        let cover: string | undefined;
+        for (const { photo, storageKey, sizeBytes } of staged) {
+          let media = gallery.find(m => m.sourceUrl === photo.sourceUrl);
+          if (!media) {
+            const asset = await tx.fileAsset.create({ data: {
+              tenantId, storageKey, sizeBytes, originalName: photo.title + '.jpg', mimeType: 'image/jpeg',
+              visibility: FileVisibility.PUBLIC, purpose: FilePurpose.PRODUCT_MEDIA,
+              entityType: 'ProductRevision', entityId: revisionId, createdById: user.sub,
+            } });
+            media = await tx.productMedia.create({ data: {
+              revisionId, kind: 'IMAGE', fileAssetId: asset.id, sourceType: 'WIKIMEDIA_COMMONS',
+              sourceUrl: photo.sourceUrl, rightsStatus: 'VENDOR_REVIEWED',
+              rightsNote: photo.license + ' · Wikimedia Commons', description: photo.title, seoTitle: photo.title,
+              rank: gallery.length + 1,
+            } });
+            used.add(storageKey);
+            added.push(media.id);
+            gallery.push(media);
+          }
+          if (photo.id === selection.coverId) cover = media.id;
+        }
+        // Leave existing media in place unless the vendor explicitly chooses a new cover.
+        if (cover) gallery.unshift(...gallery.splice(gallery.findIndex(m => m.id === cover), 1));
+        for (const [i, media] of gallery.entries()) {
+          if (media.rank !== i + 1) await tx.productMedia.update({ where: { id: media.id }, data: { rank: i + 1 } });
+        }
+        await this.audit.write(tx, { actor: user, tenantId, action: 'PRODUCT_MEDIA_UPLOADED',
+          entityType: 'ProductRevision', entityId: revisionId,
+          afterState: { revisionId, added, cover, confirmed: true, sources: selection.ids } });
+        return { added: added.length, cover };
+      });
+      committed = true;
+      return result;
+    } finally {
+      await Promise.allSettled(staged.filter(s => !committed || !used.has(s.storageKey)).map(s => this.storage.remove(s.storageKey)));
+    }
+  }
+
   async uploadMedia(
     user: AuthUser,
     revisionId: string,
