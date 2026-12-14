@@ -162,10 +162,10 @@ export default function PartnerAgreement() {
   const terms: [string, string][] = [
     ['Effective from', agreement.effectiveFrom ? formatDate(agreement.effectiveFrom) : 'Not recorded'],
     ['Renewal', renewal || 'Not recorded'],
-    ...(commission ? [['Commission is charged on', 'The selling price after vendor-funded discounts'] as [string, string]] : []),
+    ...(commission ? [['Commission is charged on', 'The price guests pay after vendor-funded discounts'] as [string, string]] : []),
     ['Rate parity', agreement.rateParity || 'See your agreement or contact Supply'],
     ['If you cancel a confirmed booking', agreement.vendorCancellation || 'Refund or reschedule depends on the booking’s policy and channel'],
-    ['Booking acceptance window', 'Set by the rate plan for on-request bookings'],
+    ['Booking acceptance window', 'Set by the on-request rate plan'],
   ];
 
   return <div className="vendor-agreement">
@@ -173,9 +173,10 @@ export default function PartnerAgreement() {
       <div><h1>Agreement</h1><p>Your commercial terms with Voya. Set at contracting by {agreement.manager || 'your supply manager'}.</p></div>
       <button className="btn agreement-download" type="button" disabled={downloading || !agreement.documentAvailable}
         onClick={() => void download()}
+        aria-label={!downloading && agreement.documentKind === 'draft' ? 'Download draft agreement' : undefined}
         aria-describedby={agreement.documentAvailable ? undefined : 'agreement-document-status'}
         title={agreement.documentAvailable ? undefined : 'No signed agreement is on file'}>
-        {downloading ? 'Downloading…' : agreement.documentKind === 'draft' ? 'Download draft agreement' : 'Download agreement'}
+        {downloading ? 'Downloading…' : agreement.documentKind === 'draft' ? 'Download draft' : 'Download agreement'}
       </button>
     </header>
     {!agreement.documentAvailable && <span className="sr-only" id="agreement-document-status">No signed agreement is on file.</span>}
@@ -185,7 +186,7 @@ export default function PartnerAgreement() {
         <small>{commission ? 'You set guest prices; Voya keeps a commission' : net ? 'You set the net rate you receive' : 'Contact Supply for your terms'}</small></div>
       <div className="agreement-card agreement-kpi"><span>Commission</span>
         <strong>{commission && agreement.commissionPercent != null ? Number(agreement.commissionPercent) + '%' : '—'}</strong>
-        <small>{commission ? 'Of the selling price after vendor-funded discounts' : net ? 'Your agreement uses net rates' : 'No commission rate on file'}</small></div>
+        <small>{commission ? 'Of the price guests pay after vendor-funded discounts, on commissionable rate plans' : net ? 'Your agreement uses net rates' : 'No commission rate on file'}</small></div>
       <div className="agreement-card agreement-kpi"><span>Payout cycle</span><strong>{payoutName(payout)}</strong><small>{payoutCaption}</small></div>
     </div>
 
@@ -196,7 +197,7 @@ export default function PartnerAgreement() {
     </section>
 
     <section className="agreement-card agreement-section">
-      <h2>Where your products are sold <span className="agreement-heading-note">Set by Voya</span></h2>
+      <h2>Where your products are sold <span className="agreement-heading-note">Set by Voya · availability varies by product</span></h2>
       <dl className="agreement-terms">{agreement.channels.map(channel => <div key={channel.key}>
         <dt>{channel.name}<small>{channel.status === 'On'
           ? channelDescriptions[channel.key] + ' · ' + channel.products + (channel.products === 1 ? ' eligible product' : ' eligible products')
@@ -204,7 +205,7 @@ export default function PartnerAgreement() {
         <dd><Status value={channel.status} /></dd>
       </div>)}</dl>
       <p className="agreement-hint">{commission
-        ? 'For the same selling price and vendor-funded discount, your payout is the same across channels. Voya funds eligible agent discounts and commissions from its share.'
+        ? 'For the same selling price and vendor-funded discount, you receive the same payout on every channel. Voya funds eligible agent discounts and agent commissions from its share of each booking.'
         : net ? 'You receive your agreed net rate. Channel prices are subject to your MRP.' : 'Voya manages the channels available to your business.'}
         {agreement.canRequest && !pending && !formOpen && <> <button ref={requestButton} className="agreement-link" type="button"
           onClick={() => { setNotice(''); setFormOpen(true); }}>Ask to change channels</button></>}
@@ -237,7 +238,7 @@ export default function PartnerAgreement() {
           <td>{boostWindow(boost)}</td><td><Status value={boost.status} /></td>
         </tr>)}</tbody>
       </table></div> : <p className="agreement-hint">{commission ? 'No commission boosts on your live rate plans.' : 'Boosts are available for commissioned rate plans.'}</p>}
-      {(commission || agreement.boosts.length > 0) && <p className="agreement-hint">Higher commission can improve your rate plan’s ranking and reduce the agent’s buy price. To change your base commission, talk to your supply manager.</p>}
+      {(commission || agreement.boosts.length > 0) && <p className="agreement-hint">Higher commission can improve ranking and lower the agent’s buy price. Boosts only increase the agreed rate. Ask your supply manager to change that rate.</p>}
     </section>
   </div>;
 }
