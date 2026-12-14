@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { TimePicker } from './TimePicker';
 import { supportsPickerPopover, usePickerPopover } from './usePickerPopover';
 import './date-picker.css';
@@ -82,7 +82,9 @@ export function SharedDatePicker({
 
   usePickerPopover(open, setOpen, triggerRef, rootRef, panelRef);
 
-  function close() {
+  function close(event?: MouseEvent<HTMLButtonElement>) {
+    // Once the clicked calendar button is removed, a wrapping label can activate the trigger again.
+    event?.preventDefault();
     setOpen(false);
     triggerRef.current?.focus({ preventScroll: true });
   }
@@ -126,11 +128,11 @@ export function SharedDatePicker({
   const tabDay = [focusedDay, selected && toIso(selected), toIso(today)].find(key =>
     key && visibleDays.some(date => key === toIso(date))) || (visibleDays[0] && toIso(visibleDays[0]));
 
-  function choose(date: Date) {
+  function choose(event: MouseEvent<HTMLButtonElement>, date: Date) {
     if (monthOnly ? !allowsMonth(date) : !inBounds(date)) return;
     const next = toIso(date);
     change(monthOnly ? next.slice(0, 7) : includeTime ? next + 'T' + (value.slice(11, 16) || '00:00') : next);
-    close();
+    close(event);
   }
 
   function moveDay(event: KeyboardEvent, date: Date) {
@@ -202,7 +204,7 @@ export function SharedDatePicker({
           const item = civilDate(displayedYear, index, 1);
           const active = toIso(item).slice(0, 7) === value;
           return <button key={text} type="button" className={active ? 'is-selected' : ''} aria-pressed={active}
-            disabled={!allowsMonth(item)} onClick={() => choose(item)}>{text}</button>;
+            disabled={!allowsMonth(item)} onClick={event => choose(event, item)}>{text}</button>;
         })}
       </div> : <>
         <div className="shared-date-picker-heading">
@@ -225,7 +227,7 @@ export function SharedDatePicker({
               aria-pressed={active} aria-current={key === toIso(today) ? 'date' : undefined}
               aria-description={fullDate.format(date)}
               disabled={blocked} tabIndex={key === tabDay ? 0 : -1} onKeyDown={event => moveDay(event, date)}
-              onClick={() => choose(date)}>{date.getDate()}</button>;
+              onClick={event => choose(event, date)}>{date.getDate()}</button>;
           })}
         </div>
       </>}
@@ -234,7 +236,7 @@ export function SharedDatePicker({
           onChange={time => change(toIso(clampDate(selected || month)) + 'T' + (time || '00:00'))} />
       </div>}
       {clearable && !required && value && <button className="link-button shared-date-picker-clear"
-        type="button" onClick={() => { change(''); close(); }}>Clear {monthOnly ? 'month' : 'date'}</button>}
+        type="button" onClick={event => { change(''); close(event); }}>Clear {monthOnly ? 'month' : 'date'}</button>}
     </div>}
   </div>;
 }
