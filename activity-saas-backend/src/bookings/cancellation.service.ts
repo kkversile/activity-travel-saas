@@ -1,4 +1,4 @@
-import { historicalInclude, inspectHistory, ReconcileWeatherDto, requireDemoAdmin } from './historical-weather';
+import { scriptedRefund, qaPartial, qaWeather, historicalInclude, inspectHistory, ReconcileWeatherDto, requireDemoAdmin } from './historical-weather';
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
 import { zonedTimeToUtc } from '../schedules/schedule-utils';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
@@ -206,7 +206,7 @@ export class CancellationService {
         if (config && weatherEnabled(updated, config) &&
             capturedInFull(updated, await tx.paymentOrder.findUnique({ where: { bookingId } })) &&
             booking.economicsSnapshot?.vendorPayable != null) {
-          await this.recordWeatherAdjustment(tx, booking, cancellation.id, weatherOffer.id, now);
+          await this.recordRefundAdjustment(tx, booking, cancellation.id, weatherOffer.id, now);
           await this.queueAutomatic(tx, updated, refundRecord.id, weatherChoice, config, now);
         }
       }
@@ -228,28 +228,29 @@ export class CancellationService {
   }
 
   // Reverse the vendor entitlement, never the higher agent-facing price.
-  private async recordWeatherAdjustment(tx: Prisma.TransactionClient, booking: any,
-      cancellationId: string, offerId: string, now: Date) {
+  private async recordRefundAdjustment(tx: Prisma.TransactionClient, booking: any,
+      cancellationId: string, offerId: string | null, now: Date, final = new Prisma.Decimal(0)) {
     const original = new Prisma.Decimal(booking.economicsSnapshot.vendorPayable);
-    const delta = original.negated();
+    const delta = final.sub(original);
     const settled = await tx.settlementEventAllocation.findFirst({
       where: { status: 'SETTLED', financialEvent: { bookingId: booking.id, type: 'BOOKING_CONFIRMED' } },
       select: { id: true },
     });
-    const reference = (settled ? 'WEATHER_RECOVERY:' : 'WEATHER_REVERSAL:') + offerId;
-    const reason = settled ? 'Weather refund after vendor settlement. Recovery due.' : 'Full weather refund. Vendor payable reversed.';
+    const reference = final.gt(0) ? 'QA_PARTIAL_REVERSAL:'+cancellationId :
+      (settled ? 'WEATHER_RECOVERY:' : 'WEATHER_REVERSAL:') + (offerId ?? cancellationId);
+    const reason = final.gt(0) ? 'Partial cancellation. Vendor share retained proportionally.' : settled ? 'Weather refund after vendor settlement. Recovery due.' : 'Full weather refund. Vendor payable reversed.';
     const event = await tx.financialEvent.create({ data: {
       eventKey: 'cancellation-vendor-adjustment:' + cancellationId, bookingId: booking.id,
       vendorTenantId: booking.vendorTenantId, outletId: booking.outletId, agentTenantId: booking.agentTenantId,
       cancellationId, type: 'VENDOR_ADJUSTMENT', status: 'POSTED', currency: booking.currency,
       amount: delta, vendorAmount: delta, reason, reference, occurredAt: now,
       components: { adjustmentKind:'CANCELLATION_VENDOR_LIABILITY', originalVendorPayable: original.toString(),
-        finalVendorPayable:'0', signedDelta:delta.toString(), economicsSnapshotId:booking.economicsSnapshot.id,
+        finalVendorPayable:final.toString(), signedDelta:delta.toString(), economicsSnapshotId:booking.economicsSnapshot.id,
         settledAllocationId:settled?.id ?? null, weatherOfferId:offerId },
     }});
     const resolution = await tx.cancellationVendorSettlementResolution.create({ data: {
       bookingId:booking.id, cancellationId, vendorTenantId:booking.vendorTenantId,
-      originalVendorPayable:original, finalVendorPayable:0, vendorAdjustmentAmount:delta,
+      originalVendorPayable:original, finalVendorPayable:final.toNumber(), vendorAdjustmentAmount:delta,
       financialEventId:event.id, reference, reason, resolvedById:'SYSTEM_AUTO_REFUND',
     }});
     await this.audit.write(tx, { action:'CANCELLATION_VENDOR_SETTLEMENT_RESOLVED',
@@ -301,8 +302,10 @@ export class CancellationService {
     const [config, rows] = await Promise.all([
       this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}}),
       this.prisma.refund.findMany({
-        where:{status:'PENDING',autoReason:null,cancellation:{reasonCategory:'WEATHER'},
-          booking:{channel:'VOYA_AGENT',weatherReschedules:{some:{sourceCategory:null,status:'REFUNDED',refundAllowed:true}}}},
+        where:{status:'PENDING',autoReason:null,booking:{channel:'VOYA_AGENT'},OR:[
+          {cancellation:{reasonCategory:'WEATHER'},booking:{weatherReschedules:{some:{sourceCategory:null,status:'REFUNDED',refundAllowed:true}}}},
+          {cancellation:{reasonCategory:{in:['CUSTOMER_REQUEST','WEATHER']}},booking:{idempotencyKey:{startsWith:'voya-new-qa-'}}},
+        ]},
         include:historicalInclude, orderBy:{requestedAt:'asc'},
       }),
     ]);
@@ -317,7 +320,10 @@ export class CancellationService {
         await this.hasWeatherWalletEntry(this.prisma,row.booking,row.id,bookingCode,refundCode);
       return {
         id:row.id, version:row.version, bookingCode, refundCode, amount:row.amount.toString(), currency:row.currency,
-        payment:row.booking.paymentOrder?.state ?? 'Missing', weatherReason:row.booking.weatherReschedules[0]?.reason,
+        payment:row.booking.paymentOrder?.state ?? 'Missing', weatherReason:row.booking.weatherReschedules[0]?.reason ?? row.cancellation.reason,
+        bookingAmount:row.booking.amount.toString(), charge:row.cancellation.cancellationCharge?.toString(),
+        ...('script' in check && check.script && {scenario:check.script.autoReason,
+          finalVendor:check.script.finalVendor.toString(), retained:check.script.retained.toString()}),
         vendorAmount:row.booking.economicsSnapshot?.vendorPayable.toString(),
         ...(wallet ? {evidence:'BLOCKED',reason:'Wallet evidence needs Finance review.'} : check),
       };
@@ -339,6 +345,7 @@ export class CancellationService {
         throw new ConflictException('Refund changed. Refresh historical refunds.');
       const now = new Date();
       let reference = b.paymentOrder?.events.find(e=>e.state==='CAPTURED')?.reference;
+      const script='script' in check ? check.script : undefined;
       const verifying=check.evidence==='VERIFY_TEST';
       const reason=verifying && typeof input.verificationReason==='string' ? input.verificationReason.trim() : '';
       if (verifying && (input.confirmTest!==true || reason.length<10 || reason.length>300))
@@ -349,28 +356,32 @@ export class CancellationService {
         if (await this.hasWeatherWalletEntry(tx,b,id,bookingCode,refundCode))
           throw new ConflictException('Wallet evidence needs Finance review.');
         const order = await tx.paymentOrder.create({data:{
-          requestKey:'historical-weather:'+id, source:'QA_WEATHER_RECONCILIATION:'+id, provider:gatewayId,
+          requestKey:'historical-weather:'+id, source:script ? script.autoReason+':'+id : 'QA_WEATHER_RECONCILIATION:'+id, provider:gatewayId,
           agentTenantId:b.agentTenantId!, vendorTenantId:b.vendorTenantId, outletId:b.outletId!,
-          title:'Historical weather simulation · '+(bookingCode || b.bookingCode), mode:b.bookingMode!,
-          amount:row.amount, vendorNet:b.economicsSnapshot!.vendorPayable, state:'OPEN',
+          title:(script?.autoReason===qaPartial?'Historical partial simulation · ':'Historical weather simulation · ')+(bookingCode || b.bookingCode), mode:b.bookingMode!,
+          amount:b.amount, vendorNet:b.economicsSnapshot!.vendorPayable, state:'OPEN',
           trigger:config.trigger, cycle:config.cycle, weekday:config.weekday, slaMinutes:0,
         }});
         const receipt = await postGatewayResult(tx,order,'CAPTURE',user.sub,'HISTORICAL_SIMULATION',b.id);
         reference = receipt.reference;
         await tx.booking.update({where:{id:b.id},data:{mockPayment:true,version:{increment:1}}});
       }
-      // Retain the original choice and timestamps. Only a gateway receipt can complete this offer now.
-      await tx.bookingWeatherReschedule.update({where:{id:offer.id},data:{
-        sourceCategory:'WEATHER',status:'REFUND_REQUESTED',
-      }});
-      await this.recordWeatherAdjustment(tx,b,row.cancellationId,offer.id,now);
+      if (!script) {
+        await tx.bookingWeatherReschedule.update({where:{id:offer.id},data:{
+          sourceCategory:'WEATHER',status:'REFUND_REQUESTED',
+        }});
+      }
+      await this.recordRefundAdjustment(tx,b,row.cancellationId,offer?.id ?? null,now,script?.finalVendor);
       await tx.refund.update({where:{id},data:{version:{increment:1}}});
-      await this.queueAutomatic(tx,b,id,weatherChoice,config,now);
-      const metadata = {refundId:id,bookingId:b.id,offerId:offer.id,previousOfferStatus:offer.status,
-        previousCategory:offer.sourceCategory, evidence:check.evidence, reference, amount:row.amount.toString()};
-      await tx.bookingEvent.create({data:{bookingId:b.id,eventType:'DEMO_WEATHER_REFUND_RECONCILED',
+      await this.queueAutomatic(tx,b,id,script?.autoReason ?? weatherChoice,config,now);
+      const action=script?'DEMO_QA_REFUND_RECONCILED':'DEMO_WEATHER_REFUND_RECONCILED';
+      const metadata = {refundId:id,bookingId:b.id,evidence:check.evidence,reference,amount:row.amount.toString(),
+        ...(script ? {scenario:script.autoReason, captured:b.amount.toString(), finalVendor:script.finalVendor.toString(),
+          voyaRetained:script.retained.toString(),charge:row.cancellation.cancellationCharge!.toString()} :
+          {offerId:offer.id,previousOfferStatus:offer.status,previousCategory:offer.sourceCategory})};
+      await tx.bookingEvent.create({data:{bookingId:b.id,eventType:action,
         actorUserId:user.sub,actorRole:user.role,metadata}});
-      await this.audit.write(tx,{actor:user,action:'DEMO_WEATHER_REFUND_RECONCILED',tenantId:b.vendorTenantId,
+      await this.audit.write(tx,{actor:user,action,tenantId:b.vendorTenantId,
         entityType:'Refund',entityId:id,metadata,
         ...(verifying && {reason, beforeState:{mockPayment:false}, afterState:{mockPayment:true,confirmedTest:true}})});
       return {id, status:'PENDING', evidence:check.evidence};
@@ -632,7 +643,8 @@ export class CancellationService {
         return updated;
       }
       const confirmed = action === 'CONFIRM';
-      if (automatic && (!refund.booking.mockPayment || !refund.cancellation.cancellationCharge?.eq(0)
+      const scripted=automatic && (refund.autoReason===qaPartial || refund.autoReason===qaWeather);
+      if (automatic && (!refund.booking.mockPayment || (refund.autoReason!==qaPartial && !refund.cancellation.cancellationCharge?.eq(0))
           || !refund.cancellation.refundEntitlement?.eq(refund.amount) || refund.cancellation.financialState !== 'REFUND_PENDING'
           || refund.reviewDecision || refund.externalReference)) throw new ConflictException('Refund eligibility changed');
       if(refund.booking.mockPayment) {
@@ -650,8 +662,25 @@ export class CancellationService {
             }});
           }
         }
-        if (automatic && !validAutomaticRefund(refund, refund.booking, order, verified)) throw new ConflictException('Payment linkage changed');
-        const result=await postGatewayResult(tx,order,confirmed?'REFUND':'FAIL_REFUND',user?.sub ?? 'SYSTEM_AUTO_REFUND',order.method);
+        if (scripted) {
+          const row=await tx.refund.findUniqueOrThrow({where:{id},include:historicalInclude});
+          const proof=scriptedRefund(row);
+          const receipt=row.booking.paymentOrder?.events;
+          const settlement=row.cancellation.vendorSettlementResolution;
+          if (!proof || proof.autoReason!==row.autoReason || row.booking.status!=='CANCELLED' ||
+              row.booking.channel!=='VOYA_AGENT' || row.booking.recordType!=='CANONICAL' || row.currency!=='INR' ||
+              row.booking.currency!=='INR' || row.booking.redemption || row.booking.refunds.length!==1 ||
+              row.booking.vouchers.some(v=>v.status!=='VOID') || !settlement?.finalVendorPayable.eq(proof.finalVendor) ||
+              !capturedInFull(row.booking,order) || order.vendorTenantId!==row.booking.vendorTenantId ||
+              order.outletId!==row.booking.outletId || order.source!==proof.autoReason+':'+id ||
+              order.method!=='HISTORICAL_SIMULATION' || receipt?.length!==1 || receipt[0].action!=='CAPTURE' ||
+              receipt[0].state!=='CAPTURED' || receipt[0].method!==order.method ||
+              receipt[0].version!==order.version || !receipt[0].amount?.eq(order.amount) ||
+              receipt[0].receipt?.outcome!=='CAPTURED' || receipt[0].receipt.eventId!==receipt[0].reference)
+            throw new ConflictException('Historical payment or cancellation evidence changed');
+          note=proof.autoReason===qaPartial?'Automatic partial refund':'Automatic full weather refund';
+        } else if (automatic && !validAutomaticRefund(refund, refund.booking, order, verified)) throw new ConflictException('Payment linkage changed');
+        const result=await postGatewayResult(tx,order,confirmed?'REFUND':'FAIL_REFUND',user?.sub ?? 'SYSTEM_AUTO_REFUND',order.method,undefined,refund.amount);
         if(confirmed){value=result.reference;funder=RefundFunder.VOYA}
       }
       const updated = await tx.refund.update({ where: { id }, data: confirmed ? { status: RefundStatus.CONFIRMED, externalReference: value, confirmedAt: now, confirmedById: user?.sub, funder, ...(automatic ? {nextAttemptAt:null, failureReason:null, autoAttempts:{increment:1}} : {}), version: { increment: 1 } } : { status: RefundStatus.FAILED, failureReason: value, failedAt: now, version: { increment: 1 } } });

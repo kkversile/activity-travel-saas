@@ -53,3 +53,19 @@ it('requires fresh verification per booking and sends the trimmed reason for thi
   expect(request).toHaveBeenLastCalledWith('/admin/refunds/second/reconcile-weather',{
     method:'POST',body:JSON.stringify({expectedVersion:1,evidence:'VERIFY_TEST',confirmTest:true,verificationReason:'Demo weather QA'})});
 });
+
+it('keeps partial and direct full policy previews separate',async()=>{
+  const base={...fixture,evidence:'VERIFY_TEST',bookingAmount:'935'};
+  vi.spyOn(api,'request').mockResolvedValue([
+    {...base,scenario:'QA_CUSTOMER_PARTIAL',amount:'467.5',charge:'467.5',finalVendor:'425',retained:'42.5'},
+    {...base,id:'second',scenario:'QA_WEATHER_FULL',charge:'0',finalVendor:'0'}
+  ] as never);
+  render(<HistoricalWeatherRefunds onQueued={vi.fn()}/>);
+  const actions=await screen.findAllByRole('button',{name:'View details'});
+  fireEvent.click(actions[0]);
+  expect(screen.getByText(/Voya retains/).textContent).toMatch(/425.*42.50/);
+  expect(screen.getByRole('button',{name:/automatically refund.*467.50/})).toBeTruthy();
+  fireEvent.click(actions[1]);
+  expect(screen.queryByText(/Voya retains|Guest chose/)).toBeNull();
+  expect(screen.getByRole('button',{name:/automatically refund.*935/})).toBeTruthy();
+});

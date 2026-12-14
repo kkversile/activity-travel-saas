@@ -200,7 +200,7 @@ type Payment = {
   code?: string;
   amount: string;
   reservation?: { cancellation?: { refund?: { status: string; amount: string } } };
-  events: { createdAt: string; state: string; reference: string; method: string }[];
+  events: { amount?:string|null; createdAt: string; state: string; reference: string; method: string }[];
 };
 export function PaymentHistory() {
   const [rows, setRows] = useState<Payment[]>([]);
@@ -240,9 +240,9 @@ export function PaymentHistory() {
                   <td>{e.method.replaceAll('_', ' ')}</td>
                   <td>
                     {money(
-                      e.state.includes('REFUND')
+                      e.amount ?? (e.state.includes('REFUND')
                         ? (row.reservation?.cancellation?.refund?.amount ?? row.amount)
-                        : row.amount,
+                        : row.amount),
                       'INR',
                     )}
                   </td>

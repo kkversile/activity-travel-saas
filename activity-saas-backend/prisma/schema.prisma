@@ -4595,6 +4595,7 @@ model PaymentOrder {
 }
 
 model PaymentTransaction {
+  amount Decimal? @db.Decimal(14, 2)
   id String @id @default(uuid())
   orderId String
   order PaymentOrder @relation(fields:[orderId],references:[id])

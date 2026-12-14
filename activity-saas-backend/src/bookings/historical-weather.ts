@@ -21,13 +21,13 @@ export function requireDemoAdmin(user: AuthUser) {
 export const historicalInclude = {
   cancellation: {include:{vendorSettlementResolution:true}},
   booking: {include:{
-    weatherReschedules:{where:{refundAllowed:true, status:'REFUNDED',sourceCategory:null}},
+    weatherReschedules:true,
     paymentOrder:{include:{events:{include:{receipt:true}}}},
     session:{select:{scheduleTemplateId:true,scheduleTemplate:{select:{sourcePayload:true}}}},
-    operationalSnapshot:{select:{ratePlanSnapshot:true,cancellationPolicySnapshot:true,scheduleTemplateId:true}},
+    operationalSnapshot:{select:{ratePlanSnapshot:true,cancellationPolicyFingerprint:true,cancellationPolicySnapshot:true,scheduleTemplateId:true}},
     economicsSnapshot:{include:{ratePlanCommercialVersion:{select:{ratePlanId:true,sourcePayload:true}}}},
     events:{select:{eventType:true,actorUserId:true,actorRole:true,metadata:true,reason:true}},
-    financialEvents:{select:{type:true,refundId:true,settlementAllocations:{select:{status:true}}}},
+    financialEvents:{select:{type:true,refundId:true,amount:true,status:true,settlementAllocations:{select:{status:true}}}},
     redemption:{select:{id:true}}, vouchers:{select:{status:true}},
     refunds:{select:{id:true}},
   }},
@@ -37,13 +37,50 @@ export type HistoricalRow = Prisma.RefundGetPayload<{include:typeof historicalIn
 const json = (v: Prisma.JsonValue | undefined) =>
   v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 
+// Match the two checkout exercises in scripts/verify-voya-new-sale.cjs. Neither used a reschedule offer.
+export const qaPartial = 'QA_CUSTOMER_PARTIAL';
+export const qaWeather = 'QA_WEATHER_FULL';
+export function scriptedRefund(row: HistoricalRow) {
+  const b=row.booking, c=row.cancellation, snapshot=b.operationalSnapshot, economics=b.economicsSnapshot;
+  const partial=c.reasonCategory==='CUSTOMER_REQUEST';
+  const kind=partial?'partial':'weather';
+  const decision=json(c.calculationSnapshot), rule=json(c.matchedPolicyRule);
+  const policy=json(Array.isArray(snapshot?.cancellationPolicySnapshot)?snapshot.cancellationPolicySnapshot[0]:null);
+  const charge=c.cancellationCharge;
+  if (b.idempotencyKey!=='voya-new-qa-'+b.productId+'-'+kind || b.customerEmail!=='qa@example.invalid' ||
+      b.customerName!=='QA guest' || b.weatherReschedules.length!==0 || decision.weatherOfferId!=null ||
+      !b.ratePlanId || !b.session || !snapshot || !economics || b.session.scheduleTemplateId!==snapshot.scheduleTemplateId ||
+      economics.ratePlanCommercialVersion.ratePlanId!==b.ratePlanId || economics.vendorPayable.gt(b.amount) ||
+      !c.policyFingerprint || c.policyFingerprint!==snapshot.cancellationPolicyFingerprint ||
+      c.reason!=='Voya New synthetic '+kind+' refund' || c.bookingId!==b.id || !c.initiatedByUserId ||
+      c.initiatedByUserId!==row.createdById || c.initiator!==(partial?'AGENT':'VENDOR') ||
+      c.initiatedByTenantId!==(partial?b.agentTenantId:b.vendorTenantId) ||
+      !b.events.some(e=>e.eventType===(partial?'AGENT_CANCELLED':'VENDOR_CANCELLED') &&
+        e.actorRole===(partial?'TRAVEL_AGENT':'VENDOR') && e.actorUserId===c.initiatedByUserId && e.reason===c.reason) ||
+      !charge || !row.amount.gt(0) || !charge.add(row.amount).eq(b.amount) ||
+      !c.refundEntitlement?.eq(row.amount) || !c.bookingAmount.eq(b.amount) || !economics.finalAmount.eq(b.amount))
+    return null;
+  if (partial) {
+    if (c.idempotencyKey!=='voya-new-refund-'+b.id || c.daysBeforeService!==1 ||
+        decision.policyFingerprint!==c.policyFingerprint || rule.refundPct!==50 ||
+        rule.chargeType!=='PERCENTAGE' || rule.chargeValue!==50 || !charge.eq(row.amount) ||
+        !Array.isArray(policy.rules) || !policy.rules.some(v=>{
+          const r=json(v); return r.unit==='days' && r.value===1 && r.refundPct===50;
+        })) return null;
+  } else if (c.reasonCategory!=='WEATHER' || policy.weather!=='FULL_REFUND' ||
+      decision.policy!=='FULL_REFUND' || rule.refundPct!==100 || !charge.eq(0)) return null;
+  const finalVendor= economics.vendorPayable.mul(charge).div(b.amount).toDecimalPlaces(2,Prisma.Decimal.ROUND_HALF_UP);
+  return {autoReason:partial?qaPartial:qaWeather,finalVendor,retained:charge.sub(finalVendor)};
+}
+
 export function inspectHistory(row: HistoricalRow, config: PaymentGatewayConfig | null) {
   const b = row.booking, c = row.cancellation, w = b.weatherReschedules[0], order = b.paymentOrder;
   const snapshot = b.operationalSnapshot, economics = b.economicsSnapshot;
   const decision = json(c.calculationSnapshot);
   const policy = json(Array.isArray(snapshot?.cancellationPolicySnapshot) ? snapshot.cancellationPolicySnapshot[0] : null);
   const blocked = (reason:string) => ({evidence:'BLOCKED' as const,reason});
-  if (!config?.enabled || !config.autoWeather) return blocked('Automatic weather refunds are disabled.');
+  if (!config?.enabled || (c.reasonCategory==='WEATHER' && !config.autoWeather))
+    return blocked('The test gateway or automatic weather refunds are disabled.');
   if (row.status !== 'PENDING' || row.autoReason || row.nextAttemptAt || row.autoAttempts || row.reviewDecision ||
       row.reviewedById || row.reviewedAt || row.externalReference || row.confirmedAt || row.confirmedById ||
       row.websiteAttemptedAt || row.failedAt || row.failureReason || row.funder || b.refunds.length !== 1 ||
@@ -53,11 +90,23 @@ export function inspectHistory(row: HistoricalRow, config: PaymentGatewayConfig 
       b.recordType !== 'CANONICAL' || !['INSTANT','VENDOR_CONFIRMATION'].includes(b.bookingMode ?? '') ||
       !b.confirmedAt || b.redemption || b.vouchers.some(v=>v.status !== 'VOID') ||
       b.currency !== 'INR' || c.currency !== 'INR' || row.currency !== 'INR' || economics?.currency !== 'INR' ||
-      !row.amount.gt(0) || !row.amount.eq(b.amount) || !c.bookingAmount.eq(row.amount) ||
-      !economics.finalAmount.eq(row.amount) || economics.vendorPayable.lt(0) ||
-      !c.cancellationCharge?.eq(0) || !c.refundEntitlement?.eq(row.amount))
+      !row.amount.gt(0) || !c.bookingAmount.eq(b.amount) || !economics.finalAmount.eq(b.amount) ||
+      economics.vendorPayable.lt(0) || !c.refundEntitlement?.eq(row.amount))
     return blocked('Booking, amount or voucher needs review.');
-  if (!w || b.weatherReschedules.length !== 1 || w.sourceCategory != null || !w.refundAllowed || w.status !== 'REFUNDED' ||
+  if (!w) {
+    const script=scriptedRefund(row);
+    const ledger=b.financialEvents;
+    if (!script || order || b.mockPayment || ledger.length!==3 || ledger.some(e=>e.settlementAllocations.length) ||
+        !ledger.some(e=>e.type==='BOOKING_CONFIRMED' && e.status==='POSTED' && e.amount?.eq(b.amount)) ||
+        !ledger.some(e=>e.type==='BOOKING_CANCELLED' && e.status==='POSTED' && e.amount?.eq(c.cancellationCharge!)) ||
+        !ledger.some(e=>e.type==='REFUND_CREATED' && e.status==='PENDING' && e.refundId===row.id && e.amount?.eq(row.amount)))
+      return blocked('The original QA cancellation, payment or settlement needs review.');
+    return {evidence:'VERIFY_TEST' as const,script,reason:script.autoReason===qaPartial
+      ? 'Verified QA booking. The agent cancelled under the original 50% refund policy.'
+      : 'Verified QA booking. The vendor cancelled under the original full weather refund policy.'};
+  }
+  if (!row.amount.eq(b.amount) || !c.cancellationCharge?.eq(0)) return blocked('Expected a full weather refund.');
+  if (b.weatherReschedules.length !== 1 || w.sourceCategory != null || !w.refundAllowed || w.status !== 'REFUNDED' ||
       !w.resolvedAt || !w.resolvedById || w.replacementSessionId || w.originalSessionId !== b.sessionId ||
       c.bookingId !== b.id || c.initiator !== 'VENDOR' || c.reasonCategory !== 'WEATHER' ||
       c.initiatedByUserId !== w.openedById || c.initiatedByTenantId !== b.vendorTenantId ||
