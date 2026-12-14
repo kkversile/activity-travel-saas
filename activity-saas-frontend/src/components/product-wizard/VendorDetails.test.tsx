@@ -91,11 +91,13 @@ describe('Details & photos', () => {
     await waitFor(() => expect(request.mock.calls.some(([path,opts]) => path.endsWith('/accept') &&
       String(opts?.body).includes('"confirmed":true'))).toBe(true));
   });
-  it('places the six listing fields before photos and keeps optional details together below', async () => {
+  it('places the title and six listing fields before photos and keeps optional details together below', async () => {
     await openDetails();
     expect(screen.getByRole('heading', { name: 'Details & photos' })).toBeVisible();
     expect(screen.queryByText('Content & itinerary')).not.toBeInTheDocument();
-    const [summary, ...areas] = screen.getAllByRole('textbox').filter(control => !control.closest('details'));
+    const [title, summary, ...areas] = screen.getAllByRole('textbox').filter(control => !control.closest('details'));
+    expect(title).toHaveAccessibleName('Activity title *');
+    expect(title).toHaveAttribute('maxlength', '80');
     expect(summary).toHaveAttribute('type', 'text');
     expect(areas.map(area => area.getAttribute('rows'))).toEqual(['5', '4', '4', '3', '3']);
     expect(areas[4]).toHaveAccessibleName('Know before you go');
@@ -137,6 +139,25 @@ describe('Details & photos', () => {
     expect(input).toHaveValue(text);
   });
 
+  it('sends the title once and applies a reviewed retry only on approval', async () => {
+    const request = await openDetails();
+    const input = screen.getByLabelText(/^Activity title/);
+    const button = screen.getByRole('button', { name: 'Improve Activity title with AI' });
+    request.mockResolvedValueOnce({ text: 'Visit the museum', draftAttempts: 2 });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Reworded from your title only/)).toBeVisible();
+    const calls = request.mock.calls.filter(([url]) => url === '/activity-ai/rewrite');
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ field: 'title', text: 'Museum visit', tone: 'professional' });
+    expect(input).toHaveValue('Museum visit');
+    fireEvent.click(screen.getByText('Use suggestion'));
+    expect(input).toHaveValue('Visit the museum');
+    request.mockResolvedValueOnce({ text: 'Visit the museum', draftAttempts: 2 });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Your title is unchanged/)).toBeVisible();
+    expect(screen.queryByText('Use suggestion')).toBeNull();
+  });
+
   it('keeps the original full description when both draft edits fail validation', async () => {
     const text = 'Admission includes access to the park. Meals and transport are not included. The ticket is valid for one day.';
     const request = await openDetails({ description: text });
@@ -161,7 +182,7 @@ describe('Details & photos', () => {
 
   it('applies AI suggestions and saves accessibility and overnight choices with the listing', async () => {
     const request = await openDetails();
-    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(5);
+    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(6);
     fireEvent.change(screen.getByLabelText('AI tone for Short summary'), { target: { value: 'casual' } });
     fireEvent.click(screen.getByRole('button', { name: 'Improve Short summary with AI' }));
     fireEvent.click(await screen.findByText('Use suggestion'));
@@ -297,7 +318,7 @@ describe('Details & photos', () => {
     expect(screen.getByRole('heading', { name: 'Details & photos' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Choose photos' })).toBeEnabled();
     expect(advancedPanel()).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(5);
+    expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(6);
     expect(request).toHaveBeenCalledWith('/admin/activity-content-settings');
     fireEvent.click(screen.getByRole('button', { name: 'Improve Short summary with AI' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('/activity-ai/rewrite?vendorId=vendor', expect.objectContaining({ method: 'POST' })));

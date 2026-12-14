@@ -434,8 +434,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
   }
   function singleSectionErrors(step: WizardStep) {
     const errors: FieldErrors = {};
+    if (step === 1 || step === 2) errors.productName = titleIssue(form.productName);
     if (step === 1) {
-      errors.productName = titleIssue(form.productName);
       if (!form.category || !form.subType) errors.category = 'Choose a category.';
       if (form.subCategories.length < 1 || form.subCategories.length > 3) errors.subCategories = 'Choose one to three sub-categories.';
       if (!form.countryName) errors.countryName = 'Choose a country.';

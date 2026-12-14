@@ -33,7 +33,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
         body: JSON.stringify({ field, text: value, ...(researchedList ? {} : { tone }), ...(context ? { context } : {}) }),
       });
       if (field === 'title' && sameTitleWording(value, response.text)) {
-        setError('Add a detail about the experience to get a more specific title suggestion.');
+        setError('No suitable rewrite after two attempts. Your title is unchanged. Add a specific detail for another suggestion.');
       } else if (field === 'description' && response.sourceBasis === 'draft' && response.text === value.trim()) {
         setError('No suitable rewrite after two attempts. Your full description is unchanged.');
       } else if (response.text === value.trim() && !response.sources?.length) {
@@ -68,7 +68,8 @@ export default function ListingRewrite({ field, label, value, context, onApply }
       {suggestion.sources?.length ? <ul className="voya-rewrite-sources" aria-label="Web sources">
         {suggestion.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}
       </ul> : null}
-      <small>{suggestion.sourceBasis === 'draft' && !suggestion.sources?.length
+      <small>{field === 'title' ? 'Reworded from your title only. Check the details before using it.' :
+        suggestion.sourceBasis === 'draft' && !suggestion.sources?.length
         ? 'Reworded from your draft only. Web verification was unavailable. Check the details before using it.' :
         suggestion.sourceBasis === 'draft' ? 'These terms come from your draft. The web sources provide context.' :
         field === 'inclusion' || field === 'exclusion' ? 'Check that each item matches the ticket you sell.' :
