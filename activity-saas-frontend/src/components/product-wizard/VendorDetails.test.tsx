@@ -137,6 +137,18 @@ describe('Details & photos', () => {
     expect(input).toHaveValue(text);
   });
 
+  it('keeps an unchanged ticket list without offering a duplicate suggestion', async () => {
+    const request = await openDetails();
+    const input = screen.getByLabelText(/^What's not included/);
+    const text = 'Meals and drinks\nRound-trip transportation';
+    fireEvent.change(input, { target: { value: text } });
+    request.mockResolvedValueOnce({ text, sourceBasis: 'draft', draftAttempts: 2 });
+    fireEvent.click(screen.getByRole('button', { name: "Improve What's not included with AI" }));
+    expect(await screen.findByText(/No change suggested after two attempts/)).toBeVisible();
+    expect(screen.queryByText('Use suggestion')).toBeNull();
+    expect(input).toHaveValue(text);
+  });
+
   it('applies AI suggestions and saves accessibility and overnight choices with the listing', async () => {
     const request = await openDetails();
     expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(5);

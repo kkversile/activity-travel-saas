@@ -605,6 +605,22 @@ describe('ActivityAiService', () => {
     expect(provider.generate).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['highlights', 'Family rides\nShaded picnic areas\nLakeside walking paths'],
+    ['inclusion', 'One-day park admission\nAccess to family rides'],
+    ['exclusion', 'Meals and drinks\nRound-trip transportation'],
+  ] as const)('retries unchanged %s once and reports a no-op if the valid list is still identical', async (field, text) => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockResolvedValue({ content: { text } });
+    await expect(service.rewrite(actor, { field, text })).resolves.toEqual({
+      text, sourceBasis: 'draft', researchAttempts: 2, draftAttempts: 2,
+    });
+    expect(provider.generate).toHaveBeenCalledTimes(4);
+    expect(provider.generate).toHaveBeenLastCalledWith(expect.objectContaining({
+      allowWebSearch: false, system: expect.stringContaining('Rephrase at least one line'),
+    }));
+  });
+
   it('researches exclusion wording without adding items or using the old tone preference', async () => {
     const config = { get: jest.fn((key: string, fallback?: string) => ({
       AI_LISTING_REWRITE_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',
