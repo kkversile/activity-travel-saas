@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminBookings, { adminBookingsCsv } from './AdminBookings';
 
-afterEach(() => vi.restoreAllMocks());
+const registerUrl = window.location.href;
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.history.replaceState(null, '', registerUrl);
+});
 
 const booking = {
   id: 'booking-1', bookingCode: 'VY-INT-1', publicCode: 'AG-26110001',
@@ -21,7 +25,7 @@ describe('Admin bookings search and channels', () => {
       items: [booking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
     } as never);
     render(<AdminBookings />);
-    await screen.findByRole('button', { name: 'View' });
+    await screen.findByRole('link', { name: booking.publicCode });
     try {
       window.history.pushState(null, '', '/admin/bookings?section=confirmation-due');
       fireEvent(window, new PopStateEvent('popstate'));
@@ -44,7 +48,7 @@ describe('Admin bookings search and channels', () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) =>
       (path.includes('?') ? { items: [expired], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : expired) as never);
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
     const timeline = within(await screen.findByRole('region', { name: 'Booking timeline' }));
     expect(timeline.getByText('Vendor confirmation reminder sent')).toBeVisible();
     expect(timeline.getByText('Booking confirmation expired')).toBeVisible();
@@ -62,7 +66,7 @@ describe('Admin bookings search and channels', () => {
       return pending as never;
     });
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
     const drawer = within(await screen.findByRole('dialog'));
     fireEvent.click(drawer.getByRole('button', { name: 'Call vendor' }));
     expect(await drawer.findByRole('link', { name: 'Dial +919000000001' })).toHaveAttribute('href', 'tel:+919000000001');
@@ -83,7 +87,7 @@ describe('Admin bookings search and channels', () => {
     vi.spyOn(api, 'request').mockImplementation(async (path: string) =>
       (path.includes('?') ? { items: [detail], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : detail) as never);
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
     const drawer = within(await screen.findByRole('dialog'));
     expect(drawer.getByRole('link', { name: 'Open refund request' }))
       .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=pending');
@@ -105,6 +109,43 @@ describe('Admin bookings search and channels', () => {
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('view=UPCOMING') && path.includes('vendorTenantId=v') && path.includes('channel=MakeMyTrip'))).toBe(true));
   });
 
+  it('opens a disputed booking from its row and retains the real booking status in the drawer', async () => {
+    const disputed = { ...booking, hasOpenDispute: true, status: 'CONFIRMED', channel: 'VOYA_AGENT',
+      agentTenant: { name: 'Yatra Trails' }, attentionReasons: ['Open booking support ticket'] };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
+      ? { items: [disputed], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : disputed) as never);
+    render(<AdminBookings canOpenSupport />);
+    const link = await screen.findByRole('link', { name: booking.publicCode });
+    expect(link).toHaveAttribute('href', expect.stringContaining('bookingId=booking-1'));
+    expect(screen.getByText('Agent · Yatra Trails')).toBeVisible();
+    expect(screen.getByText('Disputed')).toBeVisible();
+    fireEvent.click(screen.getByText('Harbour Kayak'));
+    const dialog = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    expect(new URLSearchParams(location.search).get('bookingId')).toBe(booking.id);
+    expect(dialog.getByText('Confirmed')).toBeVisible();
+    expect(dialog.getByRole('link', { name: 'Open support requests' })).toHaveAttribute('href', '/admin/support?bookingId=booking-1');
+  });
+
+  it('requires and records the rejection reason from inside the booking drawer', async () => {
+    let row = { ...booking, status: 'PENDING_MANUAL_REVIEW' };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.includes('?')) return { items: [row], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
+      if (path.endsWith('/manual-reject')) row = { ...row, status: 'MANUAL_REJECTED' };
+      return row as never;
+    });
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Manual reject' }));
+    const reject = dialog.getByRole('button', { name: 'Confirm rejection' });
+    expect(reject).toBeDisabled();
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Rejection reason' }), { target: { value: 'Supplier closed' } });
+    fireEvent.click(reject);
+    expect(await dialog.findByText('Booking rejected.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/manual-reject',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Supplier closed' }) }));
+  });
+
   it('opens the money breakdown and saves a staff note on the selected booking', async () => {
     const detail = { ...booking, economicsSnapshot: { currency: 'INR', vendorPayable: '850', agentCommission: '25', voyaRevenue: '125' }, notes: [] };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
@@ -113,7 +154,7 @@ describe('Admin bookings search and channels', () => {
       return detail as never;
     });
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('₹850.00')).toBeInTheDocument();
     expect(dialog.getByText('₹25.00')).toBeInTheDocument();
@@ -133,12 +174,13 @@ describe('Admin bookings search and channels', () => {
     fireEvent.change(await screen.findByRole('combobox', { name: 'Booking status' }), { target: { value: 'CANCELLED' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('status=CANCELLED'))).toBe(true));
     const table = await screen.findByRole('table');
-    expect(within(table).getByText('Voucher voided')).toBeInTheDocument();
+    expect(within(table).getByText('Cancelled')).toBeInTheDocument();
     expect(within(table).queryByText(/120.00/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('link', { name: booking.publicCode }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByRole('status')).toHaveTextContent('CANCELLED NO REFUND');
     expect(dialog.getByText('No refund is due under the booked cancellation policy.')).toBeInTheDocument();
+    expect(dialog.getByText('Voucher voided')).toBeInTheDocument();
     expect(dialog.queryByText(/Voucher pending/)).not.toBeInTheDocument();
   });
 
@@ -168,7 +210,7 @@ describe('Admin bookings search and channels', () => {
       items: [booking], pagination: { page: 1, limit: 25, total: 51, totalPages: 3 },
     } as never);
     render(<AdminBookings />);
-    expect(await screen.findByRole('cell', { name: 'Agents' })).toBeInTheDocument();
+    expect(await screen.findByRole('cell', { name: 'Agent portal' })).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Booking ID, voucher code, guest, phone'), { target: { value: 'Asha' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'AGENT' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('q=Asha') && String(path).includes('channelType=INTERNAL_MARKETPLACE') && String(path).includes('limit=25'))).toBe(true));
@@ -189,8 +231,8 @@ describe('Admin bookings search and channels', () => {
     render(<AdminBookings />);
     fireEvent.change(await screen.findByRole('combobox', { name: 'Channel' }), { target: { value: 'API' } });
     await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('channelType=PARTNER_API'))).toBe(true));
-    expect(screen.getByRole('cell', { name: /API/ })).toBeInTheDocument();
-    expect(screen.getByText('APP-0003 · Blue Travel OTA')).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: /Blue Travel OTA/ })).toBeInTheDocument();
+    expect(screen.getByText('APP-0003')).toBeInTheDocument();
   });
 
   it('queries both rejection statuses and requests subsequent pages from the server', async () => {
@@ -212,8 +254,14 @@ describe('Admin bookings search and channels', () => {
       return pendingBooking as never;
     });
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Manual confirm' }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/manual-confirm', expect.objectContaining({ method: 'POST' })));
+    const reference = await screen.findByRole('link', { name: booking.publicCode });
+    expect(screen.queryByRole('button', { name: 'Manual confirm' })).not.toBeInTheDocument();
+    fireEvent.click(reference);
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Manual confirm' }));
+    expect(await dialog.findByText('Booking confirmed.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/manual-confirm', expect.objectContaining({ method: 'POST' }));
+    expect(dialog.queryByRole('button', { name: 'Manual confirm' })).not.toBeInTheDocument();
   });
 
   it('previews and records an administrator cancellation, then refreshes the booking as pending finance review', async () => {
@@ -231,7 +279,7 @@ describe('Admin bookings search and channels', () => {
       return current as never;
     });
     render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByRole('button', { name: 'Preview cancellation' }));
     expect(await dialog.findByText(/Eligible · CANCELLED PENDING FINANCIAL/)).toBeInTheDocument();

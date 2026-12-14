@@ -5,13 +5,13 @@ import AdminBookingReschedule from './AdminBookingReschedule';
 import AdminBookingVendorContact from './AdminBookingVendorContact';
 import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
 import AdminBookingSummary from './AdminBookingSummary';
-import { bookingVisitLabel } from "../components/Ui";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
-import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components/Ui';
+import { ErrorBox, Loading, Panel, money } from '../components/Ui';
+import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus } from './admin-booking-presentation';
 
-const queues = [['ALL', 'All'], ['PENDING_MANUAL_REVIEW', 'Manual Review'], ['PENDING_VENDOR_CONFIRMATION', 'Vendor Pending'], ['CONFIRMED', 'Confirmed'], ['REDEEMED', 'Redeemed'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['REJECTED', 'Rejected'], ['CONFIRMATION_EXPIRED', 'Expired'], ['LEGACY', 'Legacy']] as const;
+const queues = ['ALL', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION', 'CONFIRMED', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'CONFIRMATION_EXPIRED', 'LEGACY'] as const;
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
 const channels = [['ALL', 'All channels'], ['WEBSITE', 'Website & app'], ['AGENT', 'Agent portal'], ['API', 'API partners']] as const;
 const timelineLabels: Record<string, string> = {
@@ -57,6 +57,17 @@ function refundReviewPath(booking: AdminBooking) {
   return tab ? import.meta.env.BASE_URL + 'admin/refunds?' + new URLSearchParams({ bookingId: booking.id, tab }) : null;
 }
 
+function bookingHref(id: string | null) {
+  const url = new URL(window.location.href);
+  if (id) url.searchParams.set('bookingId', id);
+  else url.searchParams.delete('bookingId');
+  return url.pathname + url.search + url.hash;
+}
+
+function continueInDrawer(event: MouseEvent<HTMLElement>) {
+  return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
 export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false }: { canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
   const [dueSoon, setDueSoon] = useState(() => new URLSearchParams(location.search).get('section') === 'confirmation-due');
@@ -70,7 +81,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0 });
-  const [selected, setSelected] = useState<AdminBooking | null>(null);
+  const [bookingId, setBookingId] = useState(() => new URLSearchParams(location.search).get('bookingId'));
+  const [detail, setSelected] = useState<AdminBooking | null>(null);
+  const [detailError, setDetailError] = useState('');
+  const [detailAttempt, setDetailAttempt] = useState(0);
+  const selected = detail?.id === bookingId ? detail : null;
   const bookingDialog = useRef<HTMLDialogElement>(null);
   const bookingOpen = selected !== null;
   const [cancelPreview, setCancelPreview] = useState<any | null>(null);
@@ -79,6 +94,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualError, setManualError] = useState('');
+  const [manualNotice, setManualNotice] = useState('');
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectionReason, setRejectionReason] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -91,9 +111,22 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }, [bookingOpen]);
 
   function closeBooking() {
-    if (cancelBusy) return;
-    bookingDialog.current?.close();
-    setSelected(null);
+    if (cancelBusy || manualBusy) return;
+    if (window.history.state?.adminBookingDrawer === bookingId) {
+      window.history.back();
+      return;
+    }
+    window.history.replaceState(window.history.state, '', bookingHref(null));
+    setBookingId(null);
+  }
+
+  function selectBooking(id: string) {
+    if (bookingId === id) {
+      if (detailError) setDetailAttempt(attempt => attempt + 1);
+      return;
+    }
+    window.history.pushState({ ...window.history.state, adminBookingDrawer: id }, '', bookingHref(id));
+    setBookingId(id);
   }
 
   function bookingParams(page: number, limit: number) {
@@ -185,21 +218,33 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     }
   }
 
-  async function decide(id: string, action: 'confirm' | 'reject') {
-    const reason = action === 'reject' ? window.prompt('Rejection reason') : '';
-    if (action === 'reject' && !reason?.trim()) return;
+  async function decide(action: 'confirm' | 'reject') {
+    if (!selected || manualBusy || cancelBusy || manualNotice) return;
+    const id = selected.id;
+    const reason = rejectionReason.trim();
+    if (action === 'reject' && !reason) return;
+    setManualBusy(true);
+    setManualError('');
+    const isCurrent = () => new URLSearchParams(location.search).get('bookingId') === id;
     try {
       const endpointAction = action === 'confirm' ? 'manual-confirm' : 'manual-reject';
       await api.request(`/admin/bookings/${id}/${endpointAction}`, { method: 'POST', body: action === 'reject' ? JSON.stringify({ reason }) : undefined });
-      refreshAdminNavigationCounts();
-      await load();
+      if (isCurrent()) {
+        setManualNotice(action === 'confirm' ? 'Booking confirmed.' : 'Booking rejected.');
+        setRejecting(false);
+        setRejectionReason('');
+        setCancelPreview(null);
+      }
+      await refreshBooking(id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setManualError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setManualBusy(false);
     }
   }
 
   async function previewCancellation() {
-    if (!selected) return;
+    if (!selected || manualBusy || cancelBusy) return;
     setCancelBusy(true);
     setCancelError('');
     setCancelNotice('');
@@ -215,7 +260,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }
 
   async function cancelAsAdmin() {
-    if (!selected || !cancelPreview?.eligible || !cancelReason.trim()) return;
+    if (!selected || manualBusy || cancelBusy || !cancelPreview?.eligible || !cancelReason.trim()) return;
     setCancelBusy(true);
     setCancelError('');
     setCancelNotice('');
@@ -226,7 +271,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       });
       refreshAdminNavigationCounts();
       const updated = await api.request<AdminBooking>(`/admin/bookings/${selected.id}`);
-      setSelected(updated);
+      setSelected(current => current?.id === updated.id ? updated : current);
       setCancelPreview(null);
       setCancelReason('');
       setCancelNotice('Booking cancelled. Finance must resolve the customer charge and refund before recording refund completion.');
@@ -238,29 +283,37 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     }
   }
 
-  async function openBooking(id: string) {
-    try {
-      const detail = await api.request<AdminBooking>(`/admin/bookings/${id}`);
-      setCancelPreview(null);
-      setCancelReason('');
-      setCancelCategory('OTHER');
-      setCancelError('');
-      setCancelNotice('');
-      setSelected(detail);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-  }
-
   useEffect(() => {
-    function openLinkedBooking() {
-      const linkedId = new URLSearchParams(window.location.search).get('bookingId');
-      if (linkedId) void openBooking(linkedId);
+    function followBooking() {
+      setBookingId(new URLSearchParams(location.search).get('bookingId'));
     }
-    openLinkedBooking();
-    window.addEventListener('popstate', openLinkedBooking);
-    return () => window.removeEventListener('popstate', openLinkedBooking);
+    window.addEventListener('popstate', followBooking);
+    return () => window.removeEventListener('popstate', followBooking);
   }, []);
 
-  async function refreshAfterReschedule(id: string) {
+  useEffect(() => {
+    setSelected(null);
+    setDetailError('');
+    if (!bookingId) return;
+    setCancelPreview(null);
+    setCancelReason('');
+    setCancelCategory('OTHER');
+    setCancelError('');
+    setCancelNotice('');
+    setManualError('');
+    setManualNotice('');
+    setRejecting(false);
+    setRejectionReason('');
+    const request = new AbortController();
+    api.request<AdminBooking>(`/admin/bookings/${encodeURIComponent(bookingId)}`, { signal: request.signal }).then(booking => {
+      if (!request.signal.aborted) setSelected(booking);
+    }).catch(e => {
+      if (!request.signal.aborted) setDetailError(e instanceof Error ? e.message : String(e));
+    });
+    return () => request.abort();
+  }, [bookingId, detailAttempt]);
+
+  async function refreshBooking(id: string) {
     refreshAdminNavigationCounts();
     try {
       const detail = await api.request<AdminBooking>(`/admin/bookings/${id}`);
@@ -279,7 +332,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
 
   const refundReview = selected && canOpenRefunds ? refundReviewPath(selected) : null;
   const pages = Math.max(1, pagination.totalPages);
-  return <>{error && <ErrorBox error={error} />}
+  return <>{error && <ErrorBox error={error} />}{detailError && <ErrorBox error={detailError} />}
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
       <button className="btn" disabled={loading || exporting || pagination.total === 0} onClick={() => void exportAll()}>{exporting ? 'Exporting…' : 'Export'}</button>
     </div>
@@ -301,26 +354,39 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         <option value="">All vendors</option>{options?.vendors.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
       <select aria-label="Booking status" value={queue} onChange={e => { setQueue(e.target.value); setPage(1); }}>
-        {queues.map(([key, label]) => <option key={key} value={key}>{key === 'ALL' ? 'All statuses' : label}</option>)}
+        {queues.map(key => <option key={key} value={key}>{key === 'ALL' ? 'All statuses'
+          : key === 'LEGACY' ? 'Legacy records' : bookingStatus(key).label}</option>)}
       </select>
     </div>
     {loading ? <Loading /> : <Panel className="booking-list-panel">
-      <div className="table-wrap"><table><thead><tr><th>Booking</th><th>Channel</th><th>Activity · vendor</th><th>Activity date</th><th>Customer paid</th><th>Voya margin</th><th>Status</th><th /></tr></thead><tbody>
-        {rows.map((row) => <tr key={row.id}>
-          <td className="mono">{row.publicCode || row.bookingCode}<small>{row.status === 'CANCELLED' ? 'Voucher voided' : row.voucherCode || 'Voucher pending'}</small></td>
-          <td>{channelLabel(row)}{row.snapshot?.channelSnapshot?.publicCode && <small>{row.snapshot.channelSnapshot.publicCode}{row.snapshot.channelSnapshot.name ? ` · ${row.snapshot.channelSnapshot.name}` : ''}</small>}</td>
-          <td><b>{row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy'}</b><small>{row.vendorTenant?.name || '—'}</small></td>
-          <td>{bookingVisitLabel(row)}</td>
-          <td>{money(row.amount || 0)} {row.currency || ''}</td>
-          <td>{row.status === 'CANCELLED' || row.economicsSnapshot?.voyaRevenue == null ? '—' : money(Number(row.economicsSnapshot.voyaRevenue))}</td>
-          <td><Badge value={row.status} />{row.attentionReasons?.map(reason => {
-            const request = row.rescheduleRequest;
-            return <small key={reason}>{reason === 'Reschedule request pending' && request?.status === 'PENDING'
-              ? `Reschedule request · ${rescheduleDayLabel(request.originalSession)} → ${rescheduleDayLabel(request.requestedSession)}`
-              : reason}</small>;
-          })}</td>
-          <td><button className="btn small" onClick={() => void openBooking(row.id)}>View</button>{canOperate && row.status === 'PENDING_MANUAL_REVIEW' && <><button className="btn accent small" onClick={() => void decide(row.id, 'confirm')}>Manual confirm</button><button className="btn small" onClick={() => void decide(row.id, 'reject')}>Manual reject</button></>}</td>
-        </tr>)}
+      <div className="table-wrap"><table><thead><tr><th scope="col">Booking</th><th scope="col">Channel</th><th scope="col">Product · vendor</th><th scope="col">Activity date</th><th scope="col" className="num">Customer paid</th><th scope="col" className="num">Voya margin</th><th scope="col">Status</th></tr></thead><tbody>
+        {rows.map(row => {
+          const status = bookingDisplayStatus(row);
+          const source = row.snapshot?.channelSnapshot;
+          return <tr className="admin-booking-row" key={row.id} onClick={event => {
+            if (continueInDrawer(event) && !(event.target as HTMLElement).closest('a') && !window.getSelection()?.toString()) selectBooking(row.id);
+          }}>
+            <td><a className="admin-booking-reference" href={bookingHref(row.id)} onClick={event => {
+              if (!continueInDrawer(event)) return;
+              event.preventDefault();
+              selectBooking(row.id);
+            }}>{row.publicCode || row.bookingCode}</a></td>
+            <td>{bookingDisplayChannel(row)}{source?.publicCode && <small>{source.publicCode}</small>}</td>
+            <td>{row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy booking'}<small>{row.vendorTenant?.name || '—'}</small></td>
+            <td>{bookingRegisterDate(row)}</td>
+            <td className="num">{row.amount == null ? '—' : money(row.amount, row.currency)}</td>
+            <td className="num">{row.status === 'CANCELLED' || row.economicsSnapshot?.voyaRevenue == null ? '—'
+              : money(Number(row.economicsSnapshot.voyaRevenue), row.economicsSnapshot.currency || row.currency)}</td>
+            <td><span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>{row.attentionReasons?.map(reason => {
+              const request = row.rescheduleRequest;
+              return <small className={`admin-booking-attention${row.hasOpenDispute || reason.startsWith('Voucher') || reason.startsWith('Partner voucher') ? ' is-urgent' : ''}`} key={reason}>
+                {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(row.confirmationDueAt)
+                : reason === 'Reschedule request pending' && request?.status === 'PENDING'
+                ? `Reschedule request · ${rescheduleDayLabel(request.originalSession)} → ${rescheduleDayLabel(request.requestedSession)}`
+                : reason}</small>;
+            })}</td>
+          </tr>;
+        })}
       </tbody></table>{!rows.length && <div className="empty">No bookings match these filters.</div>}</div>
       <div className="experience-footer-actions"><small>Page {page} of {pages} · {pagination.total} results</small><button className="btn" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button><button className="btn" disabled={page >= pagination.totalPages} onClick={() => setPage((current) => current + 1)}>Next</button></div>
     </Panel>}
@@ -330,11 +396,27 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         const bounds = event.currentTarget.getBoundingClientRect();
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
-      <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="btn small" disabled={cancelBusy} onClick={closeBooking}>Close</button></div>
+      <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="btn small" disabled={cancelBusy || manualBusy} onClick={closeBooking}>Close</button></div>
       {canOpenSupport && selected.attentionReasons?.includes('Open booking support ticket') && <div className="status-actions">
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>
       </div>}
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
+      {manualNotice && <p className="alert success" role="status">{manualNotice}</p>}
+      {manualError && <ErrorBox error={manualError} />}
+      {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_MANUAL_REVIEW' && !manualNotice &&
+        <section aria-label="Manual booking review">
+          <h4>Review booking</h4>
+          <div className="status-actions">
+            <button type="button" className="btn primary" disabled={manualBusy || cancelBusy} onClick={() => void decide('confirm')}>Manual confirm</button>
+            <button type="button" className="btn" disabled={manualBusy || cancelBusy} aria-expanded={rejecting}
+              onClick={() => setRejecting(current => !current)}>Manual reject</button>
+          </div>
+          {rejecting && <form onSubmit={event => { event.preventDefault(); void decide('reject'); }}>
+            <label className="field"><span>Rejection reason</span><textarea required disabled={manualBusy} value={rejectionReason}
+              onChange={event => setRejectionReason(event.target.value)} /></label>
+            <button type="submit" className="btn danger" disabled={manualBusy || !rejectionReason.trim()}>Confirm rejection</button>
+          </form>}
+        </section>}
       <section className="admin-booking-timeline" aria-label="Booking timeline"><h4>Timeline</h4>{selected.timeline.map((event, i) => <div className="timeline-row" key={i}>
         <div><b>{event.eventType === 'BOOKING_RESCHEDULE_APPROVED' && event.metadata?.staffAmendment ? 'Booking departure amended by staff'
           : timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</b>
@@ -354,7 +436,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
             const id = selected.id;
             setSelected(current => current?.id === id ? { ...current, rescheduleRequest: request, serviceDate: request.requestedSession.serviceDate, voucherCode: null } : current);
             setCancelPreview(null);
-            void refreshAfterReschedule(id);
+            void refreshBooking(id);
           }} />}
       {selected.rescheduleRequest && <AdminBookingReschedule key={selected.rescheduleRequest.id}
         bookingId={selected.id} request={selected.rescheduleRequest} amount={selected.amount} currency={selected.currency}
@@ -363,7 +445,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           const id = selected.id;
           setSelected(current => current?.id === id ? { ...current, rescheduleRequest: request } : current);
           setCancelPreview(null);
-          void refreshAfterReschedule(id);
+          void refreshBooking(id);
         }} />}
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
       <AdminBookingBackup key={selected.id + ':' + (selected.vendorTenant?.id || '')} id={selected.id}
@@ -378,6 +460,6 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       && (['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
         || ['MMT', 'MAKEMYTRIP', 'API'].includes(String(selected.channel || '').toUpperCase()))
       && <AdminPartnerVoucher key={selected.id} bookingId={selected.id} />}
-    {cancelError && <ErrorBox error={cancelError} />}{selected.cancellation && <section><h4>Cancellation</h4><p>{selected.cancellation.initiator} · {selected.cancellation.reasonCategory.replaceAll('_', ' ')}</p><p>{selected.cancellation.reason}</p>{selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p> : <p>Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)} · Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)}</p>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p>{selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}<p className="muted">Booking amount and original margin are retained for reference. Cancellation settlement is handled separately in Finance.</p>{selected.economicsSnapshot?.voyaRevenue != null && <p>Original booking margin: {money(Number(selected.economicsSnapshot.voyaRevenue), selected.currency)}</p>}</section>}{canOperate && !selected.cancellation && selected.recordType === 'CANONICAL' && ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'].includes(selected.status) && <section aria-label="Administrator cancellation"><h4>Cancel booking</h4><p className="muted">Admin cancellation releases the booking and voids its voucher. Finance reviews the refund separately; this step does not choose or issue a refund.</p>{cancelPreview ? <><p role="status">{cancelPreview.eligible ? `Eligible · ${cancelPreview.financialState?.replaceAll('_', ' ') || 'financial review required'}` : `Not eligible · ${(cancelPreview.reasonCodes || []).join(', ')}`}</p>{cancelPreview.eligible && <><label className="field"><span>Reason category</span><select value={cancelCategory} onChange={(e) => setCancelCategory(e.target.value)}><option value="CUSTOMER_REQUEST">Customer request</option><option value="VENDOR_OPERATIONAL">Vendor operational</option><option value="WEATHER">Weather</option><option value="SAFETY">Safety</option><option value="FORCE_MAJEURE">Force majeure</option><option value="DUPLICATE">Duplicate booking</option><option value="OTHER">Other</option></select></label><label className="field"><span>Reason</span><textarea required value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} /></label><button className="btn danger" disabled={cancelBusy || !cancelReason.trim()} onClick={() => void cancelAsAdmin()}>{cancelBusy ? 'Cancelling…' : 'Confirm admin cancellation'}</button></>}</> : <button className="btn" disabled={cancelBusy} onClick={() => void previewCancellation()}>{cancelBusy ? 'Checking…' : 'Preview cancellation'}</button>}</section>}</dialog>}
+    {cancelError && <ErrorBox error={cancelError} />}{selected.cancellation && <section><h4>Cancellation</h4><p>{selected.cancellation.initiator} · {selected.cancellation.reasonCategory.replaceAll('_', ' ')}</p><p>{selected.cancellation.reason}</p>{selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p> : <p>Cancellation charge: {money(selected.cancellation.cancellationCharge, selected.currency)} · Refund entitlement: {money(selected.cancellation.refundEntitlement, selected.currency)}</p>}<p role="status">Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}{selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}</p>{selected.cancellation.financialState === 'CANCELLED_NO_REFUND' && <p>No refund is due under the booked cancellation policy.</p>}<p className="muted">Booking amount and original margin are retained for reference. Cancellation settlement is handled separately in Finance.</p>{selected.economicsSnapshot?.voyaRevenue != null && <p>Original booking margin: {money(Number(selected.economicsSnapshot.voyaRevenue), selected.currency)}</p>}</section>}{canOperate && !selected.cancellation && selected.recordType === 'CANONICAL' && ['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION', 'PENDING_MANUAL_REVIEW'].includes(selected.status) && <section aria-label="Administrator cancellation"><h4>Cancel booking</h4><p className="muted">Admin cancellation releases the booking and voids its voucher. Finance reviews the refund separately; this step does not choose or issue a refund.</p>{cancelPreview ? <><p role="status">{cancelPreview.eligible ? `Eligible · ${cancelPreview.financialState?.replaceAll('_', ' ') || 'financial review required'}` : `Not eligible · ${(cancelPreview.reasonCodes || []).join(', ')}`}</p>{cancelPreview.eligible && <><label className="field"><span>Reason category</span><select value={cancelCategory} onChange={(e) => setCancelCategory(e.target.value)}><option value="CUSTOMER_REQUEST">Customer request</option><option value="VENDOR_OPERATIONAL">Vendor operational</option><option value="WEATHER">Weather</option><option value="SAFETY">Safety</option><option value="FORCE_MAJEURE">Force majeure</option><option value="DUPLICATE">Duplicate booking</option><option value="OTHER">Other</option></select></label><label className="field"><span>Reason</span><textarea required value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} /></label><button className="btn danger" disabled={cancelBusy || manualBusy || !cancelReason.trim()} onClick={() => void cancelAsAdmin()}>{cancelBusy ? 'Cancelling…' : 'Confirm admin cancellation'}</button></>}</> : <button className="btn" disabled={cancelBusy || manualBusy} onClick={() => void previewCancellation()}>{cancelBusy ? 'Checking…' : 'Preview cancellation'}</button>}</section>}</dialog>}
   </>;
 }

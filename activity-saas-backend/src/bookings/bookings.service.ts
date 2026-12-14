@@ -793,11 +793,12 @@ export class BookingsService {
     const total = values[countViews.indexOf(view)];
     const counts = query.counts ? Object.fromEntries(countViews.map((key, i) => [key, values[i]])) : undefined;
     const filterOptions = query.filterOptions ? await this.adminBookingFilterOptions() : undefined;
-    const [bookingCodes, productCodes, ratePlanCodes, channelCodes] = await Promise.all([
+    const [bookingCodes, productCodes, ratePlanCodes, channelCodes, disputes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.id)),
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((row: any) => row.product?.id).filter((value: unknown): value is string => Boolean(value))),
       publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, rows.map((row: any) => row.ratePlan?.id).filter((value: unknown): value is string => Boolean(value))),
       publicIdentifierMap(this.prisma, PublicEntity.DISTRIBUTION_CHANNEL, rows.map((row: any) => row.distributionChannelId || row.operationalSnapshot?.channelSnapshot?.id).filter((value: unknown): value is string => Boolean(value))),
+      query.view ? this.openDisputedBookingIds(rows.map(row => row.id)) : undefined,
     ]);
     rows.forEach((row: any) => {
       row.publicCode = bookingCodes.get(row.id) || null;
@@ -811,10 +812,18 @@ export class BookingsService {
       counts, filterOptions,
       items: rows.map((row: any) => ({
         ...this.projection.forAdmin(row),
-        ...(query.view && { attentionReasons: row.adminAttention?.reasons ?? [] }),
+        ...(query.view && { attentionReasons: row.adminAttention?.reasons ?? [], hasOpenDispute: disputes?.has(row.id) ?? false }),
       })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
+  }
+  private async openDisputedBookingIds(bookingIds: string[]) {
+    if (!bookingIds.length) return new Set<string>();
+    const tickets = await this.prisma.vendorSupportTicket.findMany({
+      where: { bookingId: { in: bookingIds }, source: 'DISPUTE', status: { not: 'RESOLVED' } },
+      distinct: ['bookingId'], select: { bookingId: true },
+    });
+    return new Set(tickets.flatMap(ticket => ticket.bookingId ? [ticket.bookingId] : []));
   }
   private async adminBookingFilterOptions() {
     const [vendors, channels] = await Promise.all([
@@ -828,7 +837,7 @@ export class BookingsService {
       where: { id }, include: { ...bookingInclude, adminAttention: { select: { reasons: true } } },
     });
     if (!row) throw new NotFoundException('Booking not found');
-    const [bookingCodes, productCodes, planCodes, notes] = await Promise.all([
+    const [bookingCodes, productCodes, planCodes, notes, disputes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [id]),
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, row.product ? [row.product.id] : []),
       publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, row.ratePlan ? [row.ratePlan.id] : []),
@@ -836,11 +845,12 @@ export class BookingsService {
         where: { action: 'ADMIN_BOOKING_NOTE', entityType: 'Booking', entityId: id },
         select: { id: true, createdAt: true, reason: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
+      this.openDisputedBookingIds([id]),
     ]);
     const booking = { ...row, publicCode: bookingCodes.get(id) ?? null,
       product: row.product && { ...row.product, publicCode: productCodes.get(row.product.id) ?? null },
       ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
-    return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [], notes };
+    return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [], hasOpenDispute: disputes.has(id), notes };
   }
 
   async adminVendorContact(id: string) {

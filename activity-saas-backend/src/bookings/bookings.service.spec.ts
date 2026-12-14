@@ -275,6 +275,29 @@ describe('BookingsService admin booking search parity', () => {
     expect(prisma.booking.count.mock.calls[4][0].where).toEqual({ vendorTenantId: 'vendor' });
   });
 
+  it('distinguishes open guest disputes from other booking states in the Admin register', async () => {
+    const prisma: any = {
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      booking: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'disputed', status: 'CONFIRMED' }, { id: 'other', status: 'CONFIRMED' }]),
+        count: jest.fn().mockResolvedValue(2),
+      },
+      vendorSupportTicket: { findMany: jest.fn().mockResolvedValue([{ bookingId: 'disputed' }]) },
+      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+    };
+    const service = new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+      { forAdmin: (row: any) => row } as any);
+    const result = await service.adminList({ view: 'ALL' });
+    expect(prisma.vendorSupportTicket.findMany).toHaveBeenCalledWith({
+      where: { bookingId: { in: ['disputed', 'other'] }, source: 'DISPUTE', status: { not: 'RESOLVED' } },
+      distinct: ['bookingId'], select: { bookingId: true },
+    });
+    expect(result.items).toMatchObject([
+      { id: 'disputed', status: 'CONFIRMED', hasOpenDispute: true },
+      { id: 'other', status: 'CONFIRMED', hasOpenDispute: false },
+    ]);
+  });
+
   it('includes manual and vendor rejections in the combined rejected queue', async () => {
     const prisma: any = {
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },

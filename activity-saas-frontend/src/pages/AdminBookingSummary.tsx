@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote } from '../api';
-import { Badge, bookingVisitLabel, ErrorBox } from '../components/Ui';
+import { bookingVisitLabel, ErrorBox } from '../components/Ui';
+import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus } from './admin-booking-presentation';
 
 export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }: {
   booking: AdminBooking; canOperate: boolean; onNoteSaved: (note: AdminBookingNote) => void;
@@ -13,6 +14,7 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   const requestId = useRef('');
   const economics = booking.economicsSnapshot;
   const currency = economics?.currency || booking.currency;
+  const status = bookingDisplayStatus(booking);
   function amount(value: unknown, unit: string | undefined) {
     if (value == null || !unit) return '—';
     const n = Number(value);
@@ -43,13 +45,15 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
 
   return <>
     <p>{booking.snapshot?.productSnapshot?.productName || booking.product?.productCode} · {bookingVisitLabel(booking)}</p>
-    <Badge value={booking.status} />
-    {booking.attentionReasons?.map(reason => <p className="alert" key={reason}>{reason}</p>)}
+    <span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>
+    {booking.attentionReasons?.map(reason => <p className="alert" key={reason}>
+      {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(booking.confirmationDueAt) : reason}
+    </p>)}
     <dl className="booking-facts">
       <dt>Vendor</dt><dd>{booking.vendorTenant?.name || '—'}</dd>
       <dt>Guest</dt><dd>{booking.customerName}{booking.customerPhone && ` · ${booking.customerPhone}`}</dd>
-      <dt>Channel</dt><dd>{booking.snapshot?.channelSnapshot?.name || booking.channel || '—'}</dd>
-      <dt>Booking reference</dt><dd>{booking.bookingCode}</dd>
+      <dt>Channel</dt><dd>{bookingDisplayChannel(booking)}</dd>
+      {booking.hasOpenDispute && <><dt>Booking status</dt><dd>{bookingStatus(booking.status).label}</dd></>}
       <dt>Voucher</dt><dd>{booking.status === 'CANCELLED' ? 'Voucher voided' : booking.voucherCode || 'Voucher pending'}</dd>
     </dl>
     <h4>Booked amounts</h4>
