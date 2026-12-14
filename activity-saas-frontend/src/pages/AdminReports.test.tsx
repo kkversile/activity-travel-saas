@@ -66,6 +66,37 @@ it('schedules weekly delivery, edits the attachment format, and pauses it', asyn
   expect(request).toHaveBeenCalledWith('/admin/report-schedules/agents/pause', { method: 'PATCH' });
 });
 
+it('refreshes the recorded delivery outcome without changing the schedule or a draft format', async () => {
+  const attempt = '2026-12-14T03:30:00.000Z';
+  const nextRunAt = '2026-12-21T03:30:00.000Z';
+  let reads = 0;
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+    if (options?.method) throw new Error('The delivery check must be read-only.');
+    if (path === '/admin/reports') return [{ id: 'payouts', name: 'Payouts' }] as never;
+    if (++reads === 2) throw new Error('Status temporarily unavailable.');
+    return { deliveryAvailable: true, items: [{
+      reportId: 'payouts', enabled: true, format: 'CSV', nextRunAt, lastRunAt: attempt,
+      lastStatus: reads === 1 ? 'FAILED' : 'SENT',
+    }] } as never;
+  });
+  render(<AdminReports />);
+  const manage = await screen.findByRole('button', { name: 'Manage schedule for Payouts' });
+  await vi.waitFor(() => expect(manage).toBeEnabled());
+  fireEvent.click(manage);
+  const dialog = within(screen.getByRole('dialog'));
+  const format = dialog.getByLabelText('Attachment format');
+  expect(dialog.getByText(/Delivery failed/)).toBeVisible();
+  fireEvent.change(format, { target: { value: 'XLSX' } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Refresh delivery status' }));
+  expect(await dialog.findByRole('alert')).toHaveTextContent('Status temporarily unavailable.');
+  fireEvent.click(await dialog.findByRole('button', { name: 'Refresh delivery status' }));
+  expect(await dialog.findByText(/Accepted by the mail server/)).toBeVisible();
+  expect(dialog.getByText(/14 Dec 2026/)).toHaveAttribute('datetime', attempt);
+  expect(format).toHaveValue('XLSX');
+  expect(dialog.queryByRole('alert')).not.toBeInTheDocument();
+  expect(request.mock.calls.some(([, options]) => options?.method)).toBe(false);
+});
+
 it('downloads the current supply gaps even with an incomplete custom date range', async () => {
   const request = vi.spyOn(api, 'request').mockImplementation(async path => {
     if (path === '/admin/reports') return [{ id: 'supply', name: 'Supply coverage', description: 'Current supply gaps' }] as never;
