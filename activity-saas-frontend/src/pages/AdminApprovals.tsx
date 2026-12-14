@@ -528,6 +528,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       }
       if (row.type === 'AGENT_TIER_DEFAULTS') setQueueNotice(decision === 'approve' ? 'Agent tier defaults approved.' : 'Agent tier defaults rejected.');
       if (row.type === 'PRICING_RULE') setQueueNotice(decision === 'approve' ? 'Pricing rule approved.' : 'Pricing rule rejected.');
+      if (row.type === 'SELECTION_RULE') setQueueNotice(decision === 'approve' ? 'Selection weights approved.' : 'Selection weights rejected.');
       window.dispatchEvent(new Event('voya:approvals-changed'));
       await load();
     } catch (e) {
@@ -543,7 +544,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const decisionContent = decisionRow && <>
     <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
     {vendorCommercialId ? <p className="muted">{[decisionRow.ownerName, decisionRow.publicCode, decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
-      : agentReviewId || tierReviewId || pricingReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : agentReviewId || tierReviewId || pricingReviewId || decisionRow.type === 'SELECTION_RULE' ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
       : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
     {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
     {!vendorCommercialId && decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}

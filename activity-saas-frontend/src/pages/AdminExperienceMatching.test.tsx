@@ -40,7 +40,7 @@ function mockApi(withPendingRules = false, insights: unknown[] = [], rules: Reco
         reliabilityWeight: 20, inventoryWeight: 20, contractWeight: 20,
         autoFailover: true, absorbPriceGap: 'NEVER', lockMinutes: 15,
         allocation: 'WINNER_TAKES_ALL',
-      }, pendingUpdatedById: 'admin-maker' } : {}),
+      }, pendingReviewId: 'review-selection-1' } : {}),
       ...rules,
     } as never;
     return {} as never;
@@ -88,12 +88,12 @@ describe('Admin experience offer mapping', () => {
     expect(screen.getByText(/Net margin meets the 6.25% floor/)).toBeVisible();
   });
 
-  it('exposes maker-checker approval to normal Admins and submits it through the approval API', async () => {
-    const request = mockApi(true);
+  it('opens the exact selection proposal in Work queue for independent review', async () => {
+    mockApi(true);
     render(<AdminExperienceMatching canApprove />);
     fireEvent.click(screen.getByRole('tab', { name: 'Selection rules' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve and publish proposal' }));
-    await waitFor(() => expect(request.mock.calls.some(([path, init]) => String(path).endsWith('/selection-rules/approve') && init?.method === 'POST')).toBe(true));
+    const link = await screen.findByRole('link', { name: 'Review in Work queue' });
+    expect(link.getAttribute('href')).toMatch(/admin\/approvals\?type=SELECTION_RULE&workItemId=review-selection-1$/);
   });
 
   it('shows measured rating, reliability, and persisted connection signals in the supplier selection preview', async () => {
