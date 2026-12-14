@@ -153,6 +153,12 @@ function PromotionProductField({ selected, onSelect }: { selected?: Product; onS
   </div>;
 }
 
+function couponLedgerLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('couponId');
+  return id ? { id, recordId: params.get('redemptionId') } : null;
+}
+
 export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true, currentUserId = '' }: {
   showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean; canOpenCouponQueue?: boolean; currentUserId?: string;
 } = {}) {
@@ -166,11 +172,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   const [pauseReason, setPauseReason] = useState('');
   const [pauseError, setPauseError] = useState('');
   const [notice, setNotice] = useState<PromotionNotice>();
-  const [couponLedger, setCouponLedger] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get('couponId');
-    return id ? { id, recordId: params.get('redemptionId') } : null;
-  });
+  const [couponLedger, setCouponLedger] = useState(couponLedgerLocation);
   const ledgerCoupon = coupons.find(row => row.id === couponLedger?.id);
   const pauseDialog = useRef<HTMLDialogElement>(null);
   const receipt = useRef<HTMLDivElement>(null);
@@ -193,6 +195,22 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
     finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const followLink = () => setCouponLedger(couponLedgerLocation());
+    window.addEventListener('popstate', followLink);
+    return () => window.removeEventListener('popstate', followLink);
+  }, []);
+
+  function openCouponLedger(id: string | null, recordId: string | null = null) {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set('couponId', id);
+    else url.searchParams.delete('couponId');
+    if (id && recordId) url.searchParams.set('redemptionId', recordId);
+    else url.searchParams.delete('redemptionId');
+    window.history.replaceState(window.history.state, '', url);
+    setCouponLedger(id ? { id, recordId } : null);
+  }
+
   useEffect(() => {
     if (couponFormOpen) couponStart.current?.focus();
   }, [couponFormOpen]);
@@ -382,7 +400,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
                 {row.status === 'REJECTED' && row.decisionReason && <small>{row.decisionReason}</small>}
                 <div className="status-actions promotion-row-actions">
                 {['ACTIVE', 'PAUSED'].includes(row.status) && <button className="btn small" type="button"
-                  aria-label={`Redemptions for ${row.code}`} onClick={() => setCouponLedger({ id: row.id, recordId: null })}>
+                  aria-label={`Redemptions for ${row.code}`} onClick={() => openCouponLedger(row.id)}>
                   Redemptions{Boolean(row.pendingRedemptions) && ` (${row.pendingRedemptions} to review)`}
                 </button>}
                 {canOpenCouponQueue && row.status === 'PENDING_APPROVAL' && <a className="btn small"
@@ -397,9 +415,10 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
         {!coupons.length && <div className="empty">No platform coupons found.</div>}
       </div>}
     </Panel>
-    {ledgerCoupon && <AdminCouponRedemptions key={ledgerCoupon.id} coupon={ledgerCoupon} initialRecordId={couponLedger?.recordId}
+    {ledgerCoupon && <AdminCouponRedemptions key={ledgerCoupon.id} coupon={ledgerCoupon} recordId={couponLedger?.recordId}
       canReport={canProposeCoupon} canReview={canManageCoupon} currentUserId={currentUserId}
-      onClose={() => setCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
+      onRecordChange={recordId => openCouponLedger(ledgerCoupon.id, recordId)}
+      onClose={() => openCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
     {showVendorPromotions && <Panel title="Vendor promotions" className="admin-promotion-panel" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
       {vendorFormOpen && canEditVendorPromotions && <form className="form-grid four" aria-label="New vendor promotion" onSubmit={event => void createPromotion(event)}>
         <PromotionProductField selected={promotionProduct} onSelect={setPromotionProduct} />

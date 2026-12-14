@@ -13,21 +13,23 @@ const status = { PENDING: 'Awaiting review', APPROVED: 'Verified', REJECTED: 'Re
 const recordDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
-export default function AdminCouponRedemptions({ coupon, initialRecordId, canReport, canReview, currentUserId, onClose, refreshCoupons }: {
-  coupon: { id: string; code: string; redemptionsWithoutAmount?: number }; initialRecordId?: string | null; canReport: boolean; canReview: boolean;
-  currentUserId: string; onClose: () => void; refreshCoupons: () => Promise<void>;
+export default function AdminCouponRedemptions({ coupon, recordId, canReport, canReview, currentUserId, onClose, onRecordChange, refreshCoupons }: {
+  coupon: { id: string; code: string; redemptionsWithoutAmount?: number }; recordId?: string | null; canReport: boolean; canReview: boolean;
+  currentUserId: string; onClose: () => void; onRecordChange: (id: string | null) => void; refreshCoupons: () => Promise<void>;
 }) {
   const path = '/admin/platform-coupons/' + coupon.id + '/redemptions';
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<{ key: string; id: string } | null>(null);
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<Page>();
-  const [selected, setSelected] = useState<Redemption>();
+  const [detail, setDetail] = useState<Redemption>();
+  const [detailError, setDetailError] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const selected = detail?.id === recordId ? detail : undefined;
 
   useEffect(() => {
     const element = dialog.current;
@@ -43,12 +45,16 @@ export default function AdminCouponRedemptions({ coupon, initialRecordId, canRep
   }, [path, page]);
 
   useEffect(() => {
-    if (!initialRecordId) return;
+    setDetail(undefined);
+    setDetailError('');
+    setReason('');
+    setError('');
+    if (!recordId) return;
     let live = true;
-    api.request<Redemption>(path + '/' + encodeURIComponent(initialRecordId)).then(data => { if (live) setSelected(data); })
-      .catch(cause => { if (live) setError(message(cause)); });
+    api.request<Redemption>(path + '/' + encodeURIComponent(recordId)).then(data => { if (live) setDetail(data); })
+      .catch(cause => { if (live) setDetailError(message(cause)); });
     return () => { live = false; };
-  }, [path, initialRecordId]);
+  }, [path, recordId]);
 
   async function reload() {
     await Promise.all([api.request<Page>(path + '?page=' + page).then(setRecords), refreshCoupons()]);
@@ -84,9 +90,10 @@ export default function AdminCouponRedemptions({ coupon, initialRecordId, canRep
       await api.request(path + '/' + selected.id + '/review', { method: 'POST', body: JSON.stringify({
         decision, ...(decision === 'REJECTED' ? { reason: reason.trim() } : {}),
       }) });
-      setSelected(undefined);
-      setReason('');
-      setNotice(decision === 'APPROVED' ? 'Redemption verified. Coupon spend has been updated.' : 'Redemption evidence rejected.');
+      if (dialog.current && new URLSearchParams(window.location.search).get('redemptionId') === selected.id) {
+        onRecordChange(null);
+        setNotice(decision === 'APPROVED' ? 'Redemption verified. Coupon spend has been updated.' : 'Redemption evidence rejected.');
+      }
       await reload();
     } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
@@ -118,12 +125,15 @@ export default function AdminCouponRedemptions({ coupon, initialRecordId, canRep
         {reviewAllowed && <Field label="Reason if rejecting"><textarea rows={2} maxLength={500} value={reason}
           onChange={event => setReason(event.target.value)} /></Field>}
         <div className="modal-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => { setSelected(undefined); setReason(''); setError(''); }}>Back to redemptions</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => onRecordChange(null)}>Back to redemptions</button>
           {reviewAllowed && <>
             <button type="button" className="btn" disabled={busy || !reason.trim()} onClick={() => void decide('REJECTED')}>Reject evidence</button>
             <button type="button" className="btn primary" disabled={busy} onClick={() => void decide('APPROVED')}>Verify redemption</button>
           </>}
         </div>
+      </> : recordId ? <>
+        {detailError ? <ErrorBox error={detailError} /> : <Loading text="Loading redemption evidence…" />}
+        <button type="button" className="btn" disabled={busy} onClick={() => onRecordChange(null)}>Back to redemptions</button>
       </> : <>
         {canReport && <div><button type="button" className="btn small" aria-expanded={formOpen}
           onClick={() => setFormOpen(!formOpen)}>{formOpen ? 'Close evidence form' : 'Record redemption evidence'}</button></div>}
@@ -145,7 +155,7 @@ export default function AdminCouponRedemptions({ coupon, initialRecordId, canRep
               <td>{recordDate.format(new Date(row.createdAt))}<small>{row.reportedBy.fullName}</small></td>
               <td><Badge value={status[row.status]} /></td>
               <td><button type="button" className="btn small" aria-label={`Open evidence for ${row.bookingReference}`}
-                onClick={() => { setSelected(row); setError(''); setNotice(''); }}>{row.status === 'PENDING' && canReview ? 'Review' : 'View'}</button></td>
+                onClick={() => { setNotice(''); onRecordChange(row.id); }}>{row.status === 'PENDING' && canReview ? 'Review' : 'View'}</button></td>
             </tr>)}</tbody>
           </table></div>
           {records.total > records.pageSize && <div className="modal-actions" aria-label="Redemption pages">
