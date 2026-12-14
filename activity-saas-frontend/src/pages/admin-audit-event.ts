@@ -78,6 +78,8 @@ const labels: Record<string, string> = {
   AGENT_CREDIT_STATEMENT_REJECTED: 'Rejected agent credit statement',
   COMMERCIAL_RULE_CREATED: 'Created commercial rule',
   COMMERCIAL_RULE_VERSION_CREATED: 'Drafted commercial rule',
+  COMMERCIAL_RULE_VERSION_ACTIVATED: 'Approved commercial rule',
+  COMMERCIAL_RULE_VERSION_REJECTED: 'Rejected commercial rule',
   STAFF_INVITED: 'Invited staff member',
   STAFF_ROLE_CHANGED: 'Changed staff role',
   ADMIN_WORK_CLAIMED: 'Assigned work to self',

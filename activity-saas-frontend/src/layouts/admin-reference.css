@@ -426,6 +426,7 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .pricing-rule-card.pending { border-style: dashed; }
 .admin-shell .pricing-rule-card-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .admin-shell .pricing-rule-card p { margin: 5px 0; }
+.admin-shell .pricing-rule-reason { overflow-wrap: anywhere; }
 .admin-shell .pricing-rule-card .waiting-for-approval { color: var(--voya-warning); background: var(--voya-warning-soft); }
 .admin-shell .pricing-rule-card summary, .admin-shell .admin-agent-groups > summary { cursor: pointer; }
 .admin-shell .pricing-rule-card details { margin-top: 8px; }

@@ -2517,6 +2517,7 @@ model CommercialRuleVersion {
   priority      Int                         @default(0)
   stackingMode  CommercialStackingMode      @default(EXCLUSIVE)
   config        Json                        @default("{}")
+  proposalReason String?
   createdById   String
   createdBy     User                        @relation("CommercialRuleVersionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   activatedById String?

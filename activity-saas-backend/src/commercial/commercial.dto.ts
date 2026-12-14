@@ -10,7 +10,14 @@ export class CreateCommercialVersionDto {
 }
 export class UpdateCommercialVersionDto extends PartialType(CreateCommercialVersionDto) {}
 export class CreateCommercialRuleDto { @IsString() code!: string; @IsString() name!: string; @IsEnum(CommercialRuleKind) kind!: CommercialRuleKind; @IsEnum(CommercialScopeType) scopeType!: CommercialScopeType; @IsOptional() @IsString() vendorTenantId?: string; @IsOptional() @IsString() productId?: string; @IsOptional() @IsString() variantId?: string; @IsOptional() @IsString() ratePlanId?: string; @IsOptional() @IsString() agentGroupId?: string; @IsOptional() @IsString() agentTenantId?: string; @IsOptional() @IsString() distributionChannelId?: string; }
-export class CreateCommercialRuleVersionDto { @IsDateString() effectiveFrom!: string; @IsOptional() @IsDateString() effectiveTo?: string; @Type(() => Number) @IsInt() priority = 0; @IsOptional() @IsEnum(CommercialStackingMode) stackingMode?: CommercialStackingMode; @IsObject() config!: Record<string, unknown>; }
+export class CreateCommercialRuleVersionDto {
+  @IsDateString() effectiveFrom!: string;
+  @IsOptional() @IsDateString() effectiveTo?: string;
+  @Type(() => Number) @IsInt() priority = 0;
+  @IsOptional() @IsEnum(CommercialStackingMode) stackingMode?: CommercialStackingMode;
+  @IsObject() config!: Record<string, unknown>;
+  @IsOptional() @IsString() @MaxLength(1000) proposalReason?: string;
+}
 export class CreateCommercialRuleWithVersionDto { @ValidateNested() @Type(() => CreateCommercialRuleDto) rule!: CreateCommercialRuleDto; @ValidateNested() @Type(() => CreateCommercialRuleVersionDto) version!: CreateCommercialRuleVersionDto; }
 export class CreateAgentGroupDto { @IsString() code!: string; @IsString() name!: string; }
 export class AgentGroupMemberDto { @IsString() agentTenantId!: string; }
