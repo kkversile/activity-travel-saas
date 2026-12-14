@@ -54,7 +54,8 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
   const overview = data.health ?? {};
   const acceptance = overview.vendorAcceptance;
   const queue = data.queue;
-  const queueTypes = queue?.types ?? [];
+  const mine = queue?.mine;
+  const queueTypes = mine?.types ?? [];
   const periodLabel = data.periodLabel || 'last 30 days';
   const alerts = actionAlerts(data.alerts ?? [], queue).filter(alert => canNavigate(alert.page));
   const showHealth = overview.liveProducts != null || overview.verifiedVendors != null || overview.activeAgents != null || overview.averageQcHours != null || acceptance != null;
@@ -82,7 +83,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
             {market.disputes != null ? ' · ' + market.disputes + (market.disputes === 1 ? ' open dispute' : ' open disputes') : ''}</small></div>
       </>}
       {!market && overview.liveProducts != null && <div className="kpi-card"><span>Live products</span><strong>{overview.liveProducts}</strong><small>{overview.revisedThisPeriod} current revisions reviewed in this period</small></div>}
-      <div className="kpi-card queue-total"><span>Work queue</span><strong>{queue?.total ?? '—'}</strong><small>{queue?.overdue ?? 0} past SLA</small></div>
+      <div className="kpi-card queue-total"><span>My queue</span><strong>{mine?.total ?? '—'}</strong><small>{mine ? `${mine.overdue} past SLA` : 'Queue count unavailable'}</small></div>
     </div>
     <div className="overview-columns">
       {market && <div className="overview-stack">
@@ -112,12 +113,12 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
         </table></div>{!market.vendors.length && <p className="muted">No vendor bookings in this period.</p>}</section>
       </div>}
       <div className="overview-stack">
-        <section className="overview-card"><div className="overview-card-heading"><h3>Work queue</h3>
-          {canNavigate('approvals') && <button className="link-button" aria-label="Open all work items" onClick={() => onNavigate('approvals', { queueView: 'all' })}>Open</button>}</div>
+        <section className="overview-card"><div className="overview-card-heading"><h3>My queue</h3>
+          {canNavigate('approvals') && <button className="link-button" aria-label="Open personal work items" onClick={() => onNavigate('approvals', { queueView: 'mine' })}>Open</button>}</div>
           {queueTypes.length ? <dl>{queueTypes.map(group => <div key={group.type}>
-            <dt><button className="link-button" onClick={() => onNavigate('approvals', { queueType: group.type })}>{queueLabels[group.type] || group.type.replaceAll('_', ' ')}</button></dt>
+            <dt><button className="link-button" onClick={() => onNavigate('approvals', { queueType: group.type, queueView: 'mine' })}>{queueLabels[group.type] || group.type.replaceAll('_', ' ')}</button></dt>
             <dd>{group.count}{group.overdue > 0 && <small className="queue-sla overdue">{group.overdue} overdue</small>}</dd>
-          </div>)}</dl> : <p className="muted">No work items waiting.</p>}
+          </div>)}</dl> : <p className="muted">{mine ? 'No work items waiting.' : 'Queue count unavailable.'}</p>}
         </section>
         <section className="overview-card"><h3>Alerts</h3>
           {alerts.map(({ id, label, page, options }) => <div className={options?.section === 'sync-errors' ? 'overview-alert sync-alert' : 'overview-alert'} key={id}>

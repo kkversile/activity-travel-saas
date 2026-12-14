@@ -183,7 +183,7 @@ body:has(.admin-shell){overflow-x:clip;overflow-y:visible}
 .admin-shell .admin-nav .admin-nav-count { background: #ffb547; color: #321c00; }
 .admin-shell .admin-nav button:hover { color: white; background: #ffffff12; }
 .admin-shell .admin-nav button.active { color: #06231f; background: #4fc2b1; font-weight: 600; }
-.admin-shell .admin-nav button > [aria-hidden] { width: 1.25em; flex: none; text-align: center; }
+.admin-shell .admin-nav button > [aria-hidden]:first-child { width: 1.25em; flex: none; text-align: center; }
 .admin-shell .admin-sidebar .sidebar-foot,
 .admin-shell .admin-sidebar .admin-signout { background: var(--admin-sidebar-bg); color: var(--admin-sidebar-ink); }
 .admin-shell .admin-sidebar .sidebar-foot b { color: white; }

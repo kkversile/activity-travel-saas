@@ -1167,7 +1167,7 @@ export class AdminService {
   navigationCounts(actor: AuthUser) {
     return readAdminNavigationCounts(this.prisma, actor);
   }
-  async approvals(type?: string, currentUserId?: string, forEscalation = false) {
+  async approvals(type?: string, currentUserId?: string, forEscalation = false, limit = forEscalation ? null : 100) {
     const normalized = type?.trim().toUpperCase();
     const [vendors, products, agents, refunds, payouts, walletCredits, agentCommercialChanges, agentTierChanges] = await Promise.all([
       normalized && normalized !== 'VENDOR' ? [] : this.prisma.vendorProfile.findMany({
@@ -1182,7 +1182,7 @@ export class AdminService {
           } } } },
         },
       }),
-      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, currentRevision: { select: { status: true } }, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'PRODUCT' ? [] : this.prisma.productRevision.findMany({ where: { status: ProductRevisionStatus.UNDER_REVIEW, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } }, select: { id: true, productId: true, productName: true, submittedAt: true, updatedAt: true, createdById: true, product: { select: { tenantId: true, currentRevision: { select: { status: true } }, tenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: { updatedAt: 'asc' }, take: limit ?? undefined }),
       normalized && normalized !== 'AGENT' ? [] : this.prisma.agentProfile.findMany({
         where: { verificationStatus: AgentVerificationStatus.PENDING },
         select: {
@@ -1198,7 +1198,7 @@ export class AdminService {
         select: { id: true, bookingId: true, amount: true, currency: true, status: true, requestedAt: true, failedAt: true, updatedAt: true,
           reviewDecision: true, reviewedAt: true, createdById: true, cancellation: { select: { initiatedByUserId: true } },
           booking: { select: { bookingCode: true, channel: true } } },
-        orderBy: { requestedAt: 'asc' }, take: forEscalation ? undefined : 100,
+        orderBy: { requestedAt: 'asc' }, take: limit ?? undefined,
       }),
       normalized && normalized !== 'PAYOUT' ? [] : this.prisma.payout.findMany({
         where: { recordType: PayoutRecordType.CANONICAL,
@@ -1211,11 +1211,11 @@ export class AdminService {
             requestedBy: { select: { fullName: true } },
           } },
         },
-        orderBy: { dueDate: 'asc' }, take: forEscalation ? undefined : 100,
+        orderBy: { dueDate: 'asc' }, take: limit ?? undefined,
       }),
-      normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
-      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
-      normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: forEscalation ? undefined : 100 }),
+      normalized && normalized !== 'AGENT_WALLET_CREDIT' ? [] : this.prisma.agentWalletCreditApprovalRequest.findMany({ where: { status: AgentWalletCreditApprovalStatus.PENDING }, include: { agentTenant: { select: { id: true, name: true } }, requestedBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: limit ?? undefined }),
+      normalized && normalized !== 'AGENT_COMMERCIAL' ? [] : this.prisma.agentCommercialChangeRequest.findMany({ where: { status: AgentCommercialChangeStatus.PENDING }, include: { tenant: { select: { id: true, name: true, agentCommercialProfile: true } }, createdBy: { select: { id: true, fullName: true, email: true } } }, orderBy: { createdAt: 'asc' }, take: limit ?? undefined }),
+      normalized && normalized !== 'AGENT_TIER_DEFAULTS' ? [] : this.prisma.globalSetting.findMany({ where: { tenantId: null, key: AGENT_TIERS_PENDING_SETTING_KEY }, orderBy: { createdAt: 'asc' }, take: limit ?? undefined }),
     ]);
     const refundRequesterIds = refunds.map(row => row.createdById ?? row.cancellation?.initiatedByUserId)
       .filter((value): value is string => Boolean(value));
@@ -1297,17 +1297,20 @@ export class AdminService {
       })),
     ].sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
     if (forEscalation || !(this.prisma as any).publicIdentifier) return items.map((item) => ({ ...item, publicCode: null }));
+    if (!items.length) return [];
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('public-identifiers:APPROVAL'))::text AS locked`;
-      const itemsWithCodes = await Promise.all(items.map(async (item) => {
+      const codes = await publicIdentifierMap(tx, PublicEntity.APPROVAL, items.map(item => `${item.type}:${item.id}`));
+      const itemsWithCodes = [];
+      for (const item of items) {
         const identifierId = `${item.type}:${item.id}`;
-        const existing = await tx.publicIdentifier.findUnique({ where: { entityType_entityId: { entityType: PublicEntity.APPROVAL, entityId: identifierId } }, select: { publicCode: true } });
-        const publicCode = existing?.publicCode || await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
+        const existing: string | undefined = codes.get(identifierId);
+        const publicCode = existing ?? await allocatePublicCode(tx, PublicEntity.APPROVAL, 'APR-', 6);
         if (!existing) await ensurePublicIdentifier(tx, PublicEntity.APPROVAL, identifierId, publicCode);
-        return { ...item, publicCode };
-      }));
+        itemsWithCodes.push({ ...item, publicCode });
+      }
       return itemsWithCodes;
-    });
+    }, { timeout: 30000 });
   }
   productVendors(vendorId?: string) {
     return this.prisma.tenant.findMany({
