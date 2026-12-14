@@ -262,7 +262,7 @@ describe('Admin work queue', () => {
     expect(drawer.getByText(/From Neha Kapoor/)).toBeVisible();
     expect(drawer.getByText('Our net margin 40%')).toBeVisible();
     expect(drawer.getByText('Lowest net cost to Voya 40%')).toBeVisible();
-    const reject = drawer.getByRole('button', { name: 'Reject', exact: true });
+    const reject = drawer.getByRole('button', { name: 'Reject' });
     expect(reject).toBeDisabled();
     fireEvent.change(drawer.getByLabelText('Review notes (required to reject)'), { target: { value: 'Acceptance data is incomplete.' } });
     fireEvent.click(reject);
