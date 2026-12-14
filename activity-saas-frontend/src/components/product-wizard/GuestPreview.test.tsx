@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../../api';
 import { emptyFulfilmentForm, emptyRevisionForm, type WizardSnapshot } from './types';
+import { PlanComparison } from './PlanComparison';
 import GuestPreview from './GuestPreview';
 import ReviewSubmitStep from './ReviewSubmitStep';
 
@@ -52,4 +53,42 @@ it('routes a targeted SAARC error and blocks confirmation until ready', async ()
   expect(fix).toHaveBeenCalledWith(issue);
   expect(screen.getByLabelText(/I confirm that/)).toBeDisabled();
   expect(screen.getByText('80%')).toBeVisible();
+});
+
+it('selects a day, limits tickets by stock and uses a read-only quote for extras', async () => {
+  const month = new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}).slice(0,7);
+  const sessions = ['Available','Blackout','Sold out','Available'].map((status,i) => ({
+    choice:String(i+1), date:month+'-0'+(i+1), name:'Morning', start:'09:00', available:2, unit:'PERSON', status }));
+  const request = vi.spyOn(api,'request').mockImplementation(async path => {
+    const query = new URLSearchParams(path.split('?')[1]);
+    const basket = JSON.parse(query.get('basket') || 'null');
+    return { sessions, selected:query.get('choice') || '1', prices:[{ticket:'ADULT',amount:'100',currency:'INR'}],
+      extras:[{id:'tea',name:'Tea',price:'20'}], estimate:basket && {subtotal:'200',total:basket.addOns.length?'220':'200',currency:'INR'} } as never;
+  });
+  render(<GuestPreview snapshot={snapshot} form={emptyRevisionForm} close={vi.fn()}/>);
+  expect(await screen.findByRole('button',{name:/Blackout/})).toBeDisabled();
+  expect(screen.getByRole('button',{name:/Sold out/})).toBeDisabled();
+  fireEvent.click(screen.getAllByRole('button',{name:/Available/})[1]);
+  const adult = await screen.findByRole('button',{name:'Add Adult'});
+  fireEvent.click(adult); fireEvent.click(adult);
+  expect(adult).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Add Tea'}));
+  expect(await screen.findByText('₹220')).toBeVisible();
+  expect(request.mock.calls.at(-1)?.[0]).toContain('choice=4&basket=');
+  expect(request.mock.calls.every(([,init]) => !init?.method)).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'Next month'}));
+  expect(screen.queryByText('₹220')).toBeNull();
+});
+
+it('compares supplier and public prices and edits the selected variant', () => {
+  const edit = vi.fn();
+  render(<PlanComparison form={emptyRevisionForm} edit={edit} plans={['RP-01','RP-02'].map(code => ({
+    code, name:'Tour', id:code+'-id', departures:['12:00'], periods:[], date:'2027-01-01',
+    prices:[{ticket:'ADULT',net:'950',amount:'1045',mrp:'1250',currency:'INR'}]
+  }))}/>);
+  fireEvent.click(screen.getByText(/Compare rate plans/));
+  const table = within(screen.getByRole('table',{ name:'RP-02 prices' }));
+  for (const amount of ['₹950','₹1,045','₹1,250']) expect(table.getByText(amount)).toBeVisible();
+  fireEvent.click(screen.getByText('Edit RP-02'));
+  expect(edit).toHaveBeenCalledWith('RP-02-id');
 });

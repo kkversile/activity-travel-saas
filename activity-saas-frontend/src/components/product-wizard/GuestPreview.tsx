@@ -5,9 +5,10 @@ import { amendmentSummary } from '../../../../activity-saas-backend/src/common/a
 import { dateLabel } from './vendorCalendar';
 import './vendor-review.css';
 
-type Departure = { choice: string; name: string; duration?: number; start?: string; end?: string; date: string };
-type Price = { ticket: string; band?: string; amount: string | null; mrp?: string; currency: string };
-type Preview = { sessions: Departure[]; selected?: string; prices: Price[]; cancellation?: string; amendments?: string };
+import { GuestCalendar, GuestBasket, type GuestData } from './GuestSimulation';
+
+type Departure = { status?: string; available?: number; unit?: string; choice: string; name: string; duration?: number; start?: string; end?: string; date: string };
+type Preview = GuestData & { sessions: Departure[]; selected?: string; cancellation?: string; amendments?: string };
 const categories: Record<string,string> = { indian: 'Indian', foreign: 'Foreign (non-SAARC)', saarc: 'SAARC (excluding India)' };
 const ticketName: Record<string,string> = { ADULT: 'Adult', CHILD: 'Child', SENIOR: 'Senior citizen', INFANT: 'Infant', GROUP: 'Group' };
 const price = (amount: string, currency: string) => new Intl.NumberFormat('en-IN', {
@@ -23,6 +24,8 @@ export default function GuestPreview({ form, snapshot, close }: {
   form: RevisionForm; snapshot: WizardSnapshot; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [month, setMonth] = useState(() => new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Kolkata'}).slice(0,7));
+  const [day, setDay] = useState('');
   const [selection, select] = useState('');
   const [band, setBand] = useState<string>();
   const [data, setData] = useState<Preview>();
@@ -39,25 +42,28 @@ export default function GuestPreview({ form, snapshot, close }: {
     if (node.showModal) node.showModal(); else node.setAttribute('open','');
     return () => node.close?.();
   }, []);
+  const endpoint = '/products/' + product + '/revisions/' + revision + '/guest-preview?month=' + month;
   useEffect(() => {
     let live = true;
     setFailed(false);
-    if (product && revision) api.request<Preview>('/products/' + product + '/revisions/' + revision +
-      '/guest-preview' + (selection ? '?choice=' + encodeURIComponent(selection) : ''))
+    if (product && revision) api.request<Preview>(endpoint + (selection ? '&choice=' + encodeURIComponent(selection) : ''))
       .then(value => {
         if (!live) return;
         if (!Array.isArray(value?.sessions)) { setFailed(true); return; }
         const sessions = [...value.sessions].sort((a,b) =>
           a.date.localeCompare(b.date) || (a.start ?? '').localeCompare(b.start ?? '') || a.name.localeCompare(b.name));
         setData({ ...value, sessions });
-        if (!selection && sessions.length && sessions[0].choice !== value.selected) select(sessions[0].choice);
+        const first = sessions.find(item => !item.status || item.status === 'Available');
+        if (!selection && first && first.choice !== value.selected) select(first.choice);
         setBand(previous => value.prices.some(item => item.band === previous) ? previous : value.prices[0]?.band);
       }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [product, revision, selection]);
+  }, [product, revision, selection, endpoint]);
   const active = selection || data?.selected;
   const ready = data && active === data.selected && !failed;
   const session = data?.sessions.find(item => item.choice === active);
+  const date = day || session?.date || data?.sessions[0]?.date;
+  const departures = data?.sessions.filter(item => item.date === date) ?? [];
   const bands = [...new Set(data?.prices.flatMap(item => item.band ? [item.band] : []))];
   const changes = ready && (data.amendments || (form.amendmentPolicy ? amendmentSummary({ mode: form.amendmentPolicy }) : ''));
   const text = [
@@ -82,36 +88,38 @@ export default function GuestPreview({ form, snapshot, close }: {
           <h2>{form.productName}</h2>
           <small>{[form.cityName, form.stateName, session?.duration && session.duration + ' min'].filter(Boolean).join(' · ')}</small>
           <p>{form.shortDescription}</p>
+          {text.map(([label,value]) => typeof label === 'string' && value && <details key={label}>
+            <summary>{label}</summary><p>{value}</p></details>)}
         </div>
         <section aria-label="Session and ticket prices">
+          <GuestCalendar month={month} date={date} sessions={data?.sessions || []}
+            onMonth={value => { setData(undefined); setMonth(value); select(''); setDay(''); }}
+            onDate={value => {
+              setDay(value);
+              const option = data?.sessions.find(item => item.date === value && item.status === 'Available');
+              if (option) select(option.choice);
+            }} />
           <h3>Choose a session</h3>
           {data && data.sessions.length > 0 && <>
-            <small>Next available date for each saved departure</small>
-            <div className="gp-choices">{data.sessions.map(item =>
-              <button type="button" key={item.choice} aria-pressed={active === item.choice} onClick={() => select(item.choice)}>
+            <div className="gp-choices">{departures.map(item =>
+              <button type="button" key={item.choice} disabled={!!item.status && item.status !== 'Available'} aria-pressed={active === item.choice} onClick={() => select(item.choice)}>
                 {item.name}<br/>{dateLabel(item.date)} {time(item.start)}{item.end && ' – ' + time(item.end)}
+                {item.status && <><br/>{item.status === 'Available' ? item.available + (item.unit === 'UNIT' ? ' units' : item.unit === 'BOOKING' ? ' groups' : ' spots') + ' available' : item.status}</>}
               </button>)}</div>
           </>}
           <div aria-live="polite">
             {failed ? <p role="alert">Could not load sessions. Reopen the preview to retry.</p> : !ready ? <p>Loading public prices…</p> :
-              !session ? <p>No upcoming sessions with available capacity.</p> : <>
+              !session ? <p>No available departures this month. Try another month.</p> : <>
                 {!!bands.length && <><h3>Visitor category</h3><div className="gp-choices">{bands.map(item =>
                   <button key={item} type="button" aria-pressed={band === item} onClick={() => setBand(item)}>{categories[item]}</button>)}</div></>}
                 <h3>Ticket prices</h3>
                 {!data.prices.length && <p>Public prices are unavailable for this session.</p>}
-                {data.prices.filter(row => row.band === band).map(row =>
-                  <div className="gp-ticket" key={row.ticket}><span>{ticketName[row.ticket] || row.ticket}</span>
-                    <div>{row.amount != null && <b>{price(row.amount,row.currency)}</b>}
-                    {row.mrp != null && <small>MRP {price(row.mrp,row.currency)}</small>}
-                    {row.amount == null && <small>Selling price unavailable</small>}</div>
-                  </div>)}
-                <small>Prices reflect the saved session. Final totals depend on the booking.</small>
+                <GuestBasket key={active + '-' + band} endpoint={endpoint + '&choice=' + encodeURIComponent(session.choice)}
+                  session={session} band={band} data={data} price={price} names={ticketName} />
               </>}
           </div>
         </section>
       </div>
-      {text.map(([label,value]) => typeof label === 'string' && value && <details key={label}>
-        <summary>{label}</summary><p>{value}</p></details>)}
     </div>
   </dialog>;
 }

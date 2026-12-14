@@ -78,8 +78,13 @@ export class CatalogueController {
   @Post('products/:productId/prices-availability/preview') @ApiBody({ description: 'Validates the simplified prices and availability editor without writing catalogue records.', schema: { type: 'object', example: { options: [{ variantId: 'OPTION_ID', pricingUnit: 'PER_PERSON', effectiveFrom: '2026-10-26', effectiveTo: '2027-10-26', travellerPrices: [{ travellerType: 'ADULT', amount: '1200' }], availability: { operatingModel: 'MULTIPLE_SLOTS', timezone: 'Asia/Kolkata', operatingDays: ['MON', 'TUE', 'WED', 'THU', 'FRI'], capacityUnit: 'PERSON', defaultCapacity: 12, slots: [{ slotCode: '10:00', startTime: '10:00', endTime: '12:00' }] } }] } } }) @Permissions('product.view') previewActivityPricesAvailability(@CurrentUser() user: AuthUser, @Param('productId') id: string, @Body() dto: ActivityPricesAvailabilityDto) { return this.service.previewActivityPricesAvailability(user, id, dto); }
   @Get('products/:productId/revisions/:revisionId/guest-preview') @Permissions('product.view')
   guestPreview(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string,
-    @Query('choice') choice?: string) {
-    return this.service.guestPreview(user, productId, revisionId, choice);
+    @Query('choice') choice?: string, @Query('month') month?: string, @Query('basket') basket?: string) {
+    return this.service.guestPreview(user, productId, revisionId, choice, month, basket);
+  }
+
+  @Get('products/:productId/revisions/:revisionId/plan-comparison') @Permissions('product.view')
+  comparePlans(@CurrentUser() user: AuthUser, @Param('productId') productId: string, @Param('revisionId') revisionId: string) {
+    return this.service.guestPreview(user, productId, revisionId, undefined, undefined, undefined, true);
   }
 
   @Get('products/:productId/revisions/:revisionId/listing-prices') @Permissions('product.view')

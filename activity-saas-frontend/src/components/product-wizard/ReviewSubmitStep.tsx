@@ -1,3 +1,4 @@
+import { PlanComparison, scheduleSummary, type PlanSummary } from './PlanComparison';
 import type { VisitorIssue } from '../../../../activity-saas-backend/src/common/visitor-rates';
 import { listingKeys } from '../../../../activity-saas-backend/src/common/listing-draft';
 import './vendor-review.css';
@@ -84,8 +85,10 @@ export function submissionHints(check: ReviewCheck, dirty: boolean, fulfilment: 
   return hints.length ? [...new Set(hints)] : ['Check the items in Review & submit and select Refresh readiness.'];
 }
 
-export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, dirty, onConfirm, onPriceFix, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReviewCheck, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { confirmed?: boolean; dirty?: boolean; onConfirm?: (checked: boolean) => void;
-  onPriceFix?: (issue: VisitorIssue) => void; onNavigate: (step: WizardStep, needsFix?: boolean) => void; onReviewCheck?: (check: ReviewCheck) => void; savedRevisionTick?: number }) {
+export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, dirty, onConfirm, onPriceFix, onEditPlan, locked, singleProduct, editorV2, adminContext, agreement, savedRevisionTick, onNavigate, onReviewCheck, fulfilment, onFulfilmentChange, onSaveDraft, onRefresh }: WizardStepProps & { confirmed?: boolean; dirty?: boolean; onConfirm?: (checked: boolean) => void;
+  onEditPlan?: (id:string) => void; onPriceFix?: (issue: VisitorIssue) => void; onNavigate: (step: WizardStep, needsFix?: boolean) => void; onReviewCheck?: (check: ReviewCheck) => void; savedRevisionTick?: number }) {
+  const [comparison,setComparison] = useState<PlanSummary[]>([]);
+  const [comparisonFailed,setComparisonFailed] = useState(false);
   const [data, setData] = useState<ProductReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -102,6 +105,13 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
     if (!snapshot.product) return;
     const sequence = ++loadSequence.current;
     setLoading(true);
+    setComparison([]);
+    setComparisonFailed(false);
+    if (editorV2 && !adminContext && snapshot.revision && snapshot.variants.length) {
+      void api.request<{plans:PlanSummary[]}>('/products/' + snapshot.product.id + '/revisions/' + snapshot.revision.id + '/plan-comparison')
+        .then(result => { if (sequence === loadSequence.current && Array.isArray(result.plans)) setComparison(result.plans); })
+        .catch(() => { if (sequence === loadSequence.current) setComparisonFailed(true); });
+    }
     onReviewCheck?.('checking');
     setLoadError('');
     try {
@@ -136,11 +146,15 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
   const details = data?.sections.availability.details;
   const progress = data ? groups.filter(group => group.keys.every(key => data.sections[key].ready)).length : 0;
   const summaries: Partial<Record<WizardStep, string>> = {
-    1: [revisionForm?.productName, revisionForm?.cityName, revisionForm?.stateName].filter(Boolean).join(' · '),
+    1: [revisionForm?.productName, revisionForm?.cityName, revisionForm?.stateName, revisionForm?.category,
+      revisionForm?.guestEligibility?.minAge && 'Ages ' + revisionForm.guestEligibility.minAge + '+'].filter(Boolean).join(' · '),
     2: [listingKeys.filter(key => revisionForm?.[key]?.trim()).length + ' of 6 fields filled', (photos.length - ai) + (photos.length - ai === 1 ? ' original photo' : ' original photos'), ai + (ai === 1 ? ' AI illustration' : ' AI illustrations'),
       revisionForm?.listingReview?.fields.length ? (revisionForm.listingReview.verifiedAt ? 'AI content verified' : 'AI review pending') : ''].filter(Boolean).join(' · '),
-    4: plans.map(v => v.variantCode + ' ' + v.name).join(' · '),
-    6: details?.slotCount != null ? details.slotCount + ' scheduled slots · ' + details.blackoutCount + ' blackout dates' : '',
+    4: [plans.map(v => v.variantCode + ' ' + v.name).join(' · '),
+      comparison.length && comparison.reduce((sum,p) => sum+p.departures.length,0) + ' timed departures',
+      comparison.some(p => p.prices?.some(row => row.band)) && [...new Set(comparison.flatMap(p => p.prices?.map(row => row.band) || []).filter(Boolean))].join(', '),
+      revisionForm?.addOns?.length && revisionForm.addOns.length + ' optional extras'].filter(Boolean).join(' · '),
+    6: [scheduleSummary(comparison), details?.slotCount != null && details.slotCount + ' scheduled slots · ' + details.blackoutCount + ' blackout dates'].filter(Boolean).join(' · '),
     7: [revisionForm?.cancellationPreset, revisionForm?.amendmentPolicy].filter(Boolean).map(text => text!.replaceAll('_',' ').toLowerCase()).join(' · '),
   };
   const focusFulfilment = () => {
@@ -186,6 +200,8 @@ export default function ReviewSubmitStep({ snapshot, revisionForm, confirmed, di
                   <progress value={progress} max={groups.length} aria-label="Product readiness" />
                   <span>{Math.round(progress / groups.length * 100)}%</span>
                 </div>}
+                {comparisonFailed && <p role="alert">Could not load the rate comparison. Refresh readiness to retry.</p>}
+                {!!comparison.length && revisionForm && <PlanComparison plans={comparison} form={revisionForm} edit={locked ? undefined : onEditPlan} />}
                 <div className="review-checklist">
                   {singleProduct ? groups.map(group => {
                     const codes = distinctReasons(group.keys.flatMap(key => data.sections[key].reasonCodes).filter(code => !code.startsWith('FULFILMENT_')));

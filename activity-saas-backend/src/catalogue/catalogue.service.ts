@@ -5,7 +5,9 @@ import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../co
 import { validMeetingPin } from '../common/single-product-qc';
 import { exceedsTicketMrp } from '../commercial/rate-plan-calendar-pricing';
 import { applyDueVendorCommercialChange } from '../commercial/vendor-commercial-schedule';
-import { normalizeProductAddOns } from '../common/product-add-ons';
+import { CutoffService } from '../eligibility/cutoff.service';
+import { ticketAgeBands, ageAssignedTicketBands } from '../common/vendor-editor-rules';
+import { availableProductAddOns, normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
 import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from './product-listing-content';
 import { productQcChecks } from './product-qc-checklist';
@@ -1135,47 +1137,94 @@ export class CatalogueService {
     };
   }
 
-  async guestPreview(user: AuthUser, productId: string, revisionId: string, choice?: string) {
+  async guestPreview(user: AuthUser, productId: string, revisionId: string, choice?: string,
+    month?: string, basket?: string, comparison = false) {
+    if (comparison && user.role !== UserRole.VENDOR) throw new ForbiddenException();
     await this.product(user, productId);
     const revision = await this.prisma.productRevision.findFirst({ where: { id: revisionId, productId },
       select: { sourcePayload: true } });
     if (!revision) throw new NotFoundException('Product revision not found');
+    if (month !== undefined && (typeof month !== 'string' || !/^20\d\d-(0[1-9]|1[012])$/.test(month)))
+      throw new BadRequestException('Choose a calendar month.');
+    const today = startOfToday();
+    const first = month ? new Date(month + '-01T00:00:00Z') : today;
+    const next = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 1));
+    const now = new Date();
+    const eligibility = guestEligibilityOf(revision.sourcePayload);
+    const extras = availableProductAddOns(revision.sourcePayload);
+    const cutoff = new CutoffService();
     const variants = await this.prisma.productVariant.findMany({
       where: { productId, revisionId, status: 'ACTIVE', archivedAt: null }, orderBy: { variantCode: 'asc' },
       include: {
-        ratePlans: { where: { status: 'ACTIVE' }, include: { commercialVersions: {
+        ticketTypes: true,
+        ratePlans: { where: { status: 'ACTIVE' }, include: { travellerRules: true, commercialVersions: {
           where: { status: { in: ['DRAFT','ACTIVE'] } }, orderBy: { versionNumber: 'desc' }, include: { travellerPrices: true },
         } } },
         schedules: { where: { status: 'ACTIVE', archivedAt: null }, include: {
           ratePlanMappings: { where: { active: true } },
-          sessions: { where: { archivedAt: null, status: 'OPEN', serviceDate: { gte: startOfToday() },
-            OR: [{ startsAt: null }, { startsAt: { gt: new Date() } }] },
-            orderBy: [{ serviceDate: 'asc' }, { localStartTime: 'asc' }], take: 120,
-            include: { inventoryState: true, slotTemplate: { select: { slotCode: true } } } },
+          sessions: { where: { archivedAt: null, status: month ? { not: 'ARCHIVED' } : 'OPEN',
+            serviceDate: { gte: first > today ? first : today, ...(month && { lt: next }) },
+            OR: [{ startsAt: null }, { startsAt: { gt: now } }] },
+            orderBy: [{ serviceDate: 'asc' }, { localStartTime: 'asc' }], ...(!month && { take: 120 }),
+            select: { id: true, serviceDate: true, startsAt: true, status: true, localStartTime: true, localEndTime: true,
+              inventoryState: true, slotTemplate: { select: { slotCode: true } } } },
         } },
       },
     });
-    // One upcoming example per departure. The client can only select a session in this revision.
-    const options = variants.flatMap(variant => variant.ratePlans.flatMap(plan =>
-      variant.schedules.filter(schedule => schedule.ratePlanMappings.some(link => link.ratePlanId === plan.id)).flatMap(schedule => {
+    const iso = (day: Date) => day.toISOString().slice(0,10);
+    const options = variants.flatMap(variant => variant.ratePlans.flatMap(plan => {
+      const agePlan = { ...plan, variant };
+      const assigned = ageAssignedTicketBands(agePlan).length > 0;
+      const ages = ticketAgeBands(agePlan);
+      const rules = (plan.travellerRules ?? []).map(({ type, minCount, maxCount }) =>
+        ({ type, minCount: assigned && type === 'ADULT' ? 0 : minCount, maxCount }));
+      return variant.schedules.filter(schedule => schedule.ratePlanMappings.some(link => link.ratePlanId === plan.id)).flatMap(schedule => {
         const seen = new Set<string>();
         return schedule.sessions.flatMap(session => {
           const stock = session.inventoryState;
           const slotCode = session.slotTemplate?.slotCode;
           const slot = slotCode || session.localStartTime || 'day';
-          if (seen.has(slot) || !stock || stock.totalCapacity <= stock.blockedCapacity + stock.heldCapacity + stock.confirmedCapacity) return [];
+          const date = iso(session.serviceDate);
+          if ((plan.validFrom && date < iso(plan.validFrom)) || (plan.validTo && date > iso(plan.validTo))) return [];
+          const available = stock ? Math.max(0, stock.totalCapacity - stock.blockedCapacity - stock.heldCapacity - stock.confirmedCapacity) : 0;
+          const late = (session.startsAt || plan.dateLevelCutoffTime) && !cutoff.evaluate({ ...session, scheduleTemplate: schedule },
+            plan.cutOffMinutes, plan.dateLevelCutoffTime, now).eligible;
+          const status = session.status === 'BLACKOUT' ? 'Blackout' :
+            (session.status === 'CLOSED' || late) ? 'Closed' : available ? 'Available' : 'Sold out';
+          if (!month && (seen.has(slot) || status !== 'Available')) return [];
           seen.add(slot);
+          const limits = { available, unit: schedule.capacityUnit, min: plan.minPax, max: plan.maxPax,
+            adults: assigned ? 0 : Math.max(plan.adultRequired ? 1 : 0, plan.minAdultRequired),
+            minAge: eligibility?.minAge, maxAge: eligibility?.maxAge, ages, rules };
           return [{ choice: plan.id + '.' + session.id, name: variant.name, duration: variant.durationMinutes,
-            date: session.serviceDate.toISOString().slice(0,10), start: session.localStartTime, end: session.localEndTime,
-            plan, input: { ratePlanId: plan.id, serviceDate: session.serviceDate, scheduleTemplateId: schedule.id, slotCode } }];
+            date, start: session.localStartTime, end: session.localEndTime, status, limits, variantId: variant.id,
+            plan, input: { ratePlanId: plan.id, activityStartsAt: session.startsAt, serviceDate: session.serviceDate, scheduleTemplateId: schedule.id, slotCode } }];
         });
-      })));
-    const selected = choice ? options.find(item => item.choice === choice) : options[0];
-    const sessions = options.map(({ choice, name, duration, date, start, end }) => ({ choice, name, duration, date, start, end }));
+      });
+    })).sort((a,b) => a.date.localeCompare(b.date) || (a.start ?? '').localeCompare(b.start ?? ''));
+    type Option = typeof options[number];
+    const quote = (item: Option) => this.commercial!.guestListingPrices(item.input, item.plan.commercialVersions,
+      eligibility?.minAge, { productId, limits: item.limits, extras, basket, comparison });
+    if (comparison) {
+      // Only this vendor-only route may project supplier amounts.
+      const plans = [];
+      for (const variant of variants) {
+        const entries = options.filter(item => item.variantId === variant.id);
+        const example = entries[0];
+        const sample = example && this.commercial ? await quote(example) : undefined;
+        plans.push({ id: variant.id, code: variant.variantCode, name: variant.name, duration: variant.durationMinutes,
+          minAge: eligibility?.minAge, date: example?.date, start: example?.start, ...sample,
+          departures: [...new Set(entries.map(e => e.start).filter(Boolean))],
+          periods: variant.schedules.map(s => ({ from: iso(s.effectiveFrom), to: s.effectiveTo && iso(s.effectiveTo), days: s.operatingDays })) });
+      }
+      return { plans };
+    }
+    const selected = options.find(item => item.status === 'Available' && (!choice || item.choice === choice));
+    const sessions = options.map(({ choice, name, duration, date, start, end, limits, status }) => ({
+      choice, name, duration, date, start, end, ...(month && { status, available: limits.available, unit: limits.unit }) }));
     if (!selected || !this.commercial) return { sessions, prices: [] };
-    const preview = await this.commercial.guestListingPrices(selected.input, selected.plan.commercialVersions,
-      guestEligibilityOf(revision.sourcePayload)?.minAge);
-    return { sessions, selected: selected.choice, ...preview };
+    const preview = await quote(selected);
+    return { sessions, selected: selected.choice, ...preview, extras, limits: selected.limits };
   }
 
   async listingPreviewPrice(user: AuthUser, productId: string, revisionId: string) {

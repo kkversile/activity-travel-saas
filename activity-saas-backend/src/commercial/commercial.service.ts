@@ -1,3 +1,5 @@
+import { eligibleTicket, previewBasket, type PreviewLimits } from '../catalogue/preview-basket';
+import type { ProductAddOn } from '../common/product-add-ons';
 import { agentPromotion } from './agent-promotion';
 import { pickupOffer, type PickupOption } from '../common/pickup-options';
 import { vendorConfirmationMinutes } from '../common/vendor-editor-rules';
@@ -247,8 +249,9 @@ export class CommercialService {
     return selected;
   }
 
-  async guestListingPrices(input: { ratePlanId: string; serviceDate: Date; slotCode?: string; scheduleTemplateId: string },
-    versions: any[], minimumAge = 0) {
+  async guestListingPrices(input: { activityStartsAt?: Date | null; ratePlanId: string; serviceDate: Date; slotCode?: string; scheduleTemplateId: string },
+    versions: any[], minimumAge = 0,
+    context?: { productId: string; limits: PreviewLimits; extras: ProductAddOn[]; basket?: string; comparison?: boolean }) {
     const day = input.serviceDate;
     const applicable = versions.filter(version => {
       const source = version.sourcePayload || {};
@@ -272,19 +275,35 @@ export class CommercialService {
       (rows[0]?.saarc != null ? ['indian','foreign','saarc'] as const : ['indian','foreign'] as const)) : [undefined];
     const perPerson = version.pricingUnit === 'PER_PERSON';
     const tickets: string[] = perPerson ? version.travellerPrices.map((row: any) => row.travellerType)
-      .filter((key: string) => key !== 'INFANT' || minimumAge < 3) : ['GROUP'];
+      .filter((key: string) => (key !== 'INFANT' || minimumAge < 3) && (!context || eligibleTicket(key, context.limits))) : ['GROUP'];
     const rules = await this.resolveRules({ ratePlanId: input.ratePlanId, serviceDate: day.toISOString(), channel: 'VOYA_AGENT' } as QuoteDto);
+    const singleRules = [...rules];
+    if (context) await this.appendVendorPromotion(singleRules, context.productId,
+      { ...input, travellers: perPerson ? [{travellerType: tickets[0], quantity: 1}] : [] }, this.prisma, loadQuoteData, true);
     const prices = Array.from(categories).flatMap(band => tickets.map(ticket => {
       const row = rows.find(item => item.travellerType === ticket);
       const mrp = band && row?.categoryMrp ? row.categoryMrp[band] : payload.ticketMrp?.[ticket];
       const result = this.calculator.calculate({ ...input, channel: 'VOYA_AGENT', units: 1, agentFacingRequired: false,
         travellers: perPerson ? [{ travellerType: ticket, quantity: 1 }] : [],
         visitorCategory: band?.toUpperCase() as 'INDIAN' | 'FOREIGN' | 'SAARC' | undefined, visitorEligibilityVerified: true,
-      }, version, rules);
+      }, version, singleRules);
       // Project public amounts only. Never fall back to supplier costs on an incomplete quote.
-      return { ticket, band, currency: version.currency, amount: result.ready ? result.finalAmount : null,
+      const net = version.supplierModel === 'NET_RATE' ? (band ? row?.[band] : perPerson ?
+        version.travellerPrices.find((t: any) => t.travellerType === ticket)?.amount : version.supplierBaseAmount) : undefined;
+      return { ticket, band, ...(context?.comparison && net != null ? { net: String(net) } : {}), currency: version.currency, amount: result.ready ? result.finalAmount : null,
         mrp: mrp != null && Number.isFinite(Number(mrp)) ? String(mrp) : undefined };
     }));
+    if (context?.basket) {
+      const { issue, ...items } = previewBasket(context.basket, context.limits, context.extras, tickets, categories);
+      if (issue) return { prices, cancellation, amendments, issue };
+      await this.appendVendorPromotion(rules, context.productId, { ...input, travellers: items.travellers }, this.prisma, loadQuoteData, true);
+      const quote = this.calculator.calculate({ ...input, channel: 'VOYA_AGENT', agentFacingRequired: false,
+        visitorEligibilityVerified: true, ...items }, version, rules);
+      const subtotal = (quote.calculationOutputs as { ticketAmount?: string })?.ticketAmount ?? quote.finalAmount;
+      return { prices, cancellation, amendments, ...(quote.ready ?
+        { estimate: { total: quote.finalAmount, subtotal, currency: version.currency, savings: quote.promotionAmount } } :
+        { issue: 'No price is available for this selection.' }) };
+    }
     return { prices, cancellation, amendments };
   }
 
@@ -443,7 +462,7 @@ export class CommercialService {
       .sort((a, b) => a.channel.localeCompare(b.channel));
   }
 
-  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient, read: QuoteRead = loadQuoteData) {
+  private async appendVendorPromotion(rules: Array<{ rule: any; config: any }>, productId: string, input: { serviceDate: Date; activityStartsAt?: Date | null; travellers: Array<{ travellerType: string; quantity: number }> }, client: PrismaService | Prisma.TransactionClient, read: QuoteRead = loadQuoteData, readOnly = false) {
     const db = client as any;
     if (typeof db.promotion?.findFirst !== 'function') return;
     const now = new Date();
@@ -471,7 +490,7 @@ export class CommercialService {
     if (rules.some((item) => item.rule.kind === 'PROMOTION') && !promotion.stackWithPlatform) return;
     if (promotion.maxDiscountedBookings != null) {
       if (typeof db.$queryRaw !== 'function') return;
-      await db.$queryRaw`SELECT "id" FROM "Promotion" WHERE "id" = ${promotion.id} FOR UPDATE`;
+      if (!readOnly) await db.$queryRaw`SELECT "id" FROM "Promotion" WHERE "id" = ${promotion.id} FOR UPDATE`;
       const rows = await db.$queryRaw<Array<{ count: bigint | number }>>`SELECT COUNT(*)::bigint AS "count" FROM "BookingEconomicsSnapshot" WHERE "promotionContext"->>'vendorPromotionId' = ${promotion.id}`;
       if (Number(rows[0]?.count || 0) >= Number(promotion.maxDiscountedBookings)) return;
     }

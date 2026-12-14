@@ -199,6 +199,30 @@ describe('catalogue hierarchy and revision state machine', () => {
   it('publishes a ready draft directly only when a Super Admin selected that approval mode', async () => { const s = service(); const directDraft = { ...revision, sourcePayload: { admin: { approvalMode: 'PUBLISH_DIRECTLY' } }, product: { id: 'p1', currentRevisionId: null } }; s.prisma.productRevision.findFirst.mockResolvedValue({ product: { tenantId: 't1' } }); s.tx.productRevision.findFirst.mockResolvedValueOnce(directDraft).mockResolvedValueOnce(null); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...directDraft, status: ProductRevisionStatus.PUBLISHED }); await expect(s.service.submitRevision(admin, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.PUBLISHED }); expect(s.tx.$queryRaw).toHaveBeenCalledTimes(1); expect(s.tx.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { currentRevisionId: 'r1', status: ProductStatus.LIVE } }); expect(s.audit.write).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'PRODUCT_REVISION_DIRECTLY_PUBLISHED' })); expect(s.outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_PUBLISHED', aggregateType: 'Product', aggregateId: 'p1' })); });
   it('routes a normal Admin draft through QC even if its metadata requests direct publication', async () => { const s = service(); const normalAdmin = { ...admin, role: UserRole.ADMIN }; const directDraft = { ...revision, sourcePayload: { admin: { approvalMode: 'PUBLISH_DIRECTLY' } }, product: { id: 'p1', currentRevisionId: null } }; s.prisma.productRevision.findFirst.mockResolvedValue({ product: { tenantId: 't1' } }); s.tx.productRevision.findFirst.mockResolvedValue(directDraft); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...directDraft, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.submitRevision(normalAdmin, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.UNDER_REVIEW }); expect(s.tx.$queryRaw).not.toHaveBeenCalled(); expect(s.outbox.enqueue).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: 'PRODUCT_SUBMITTED', aggregateType: 'ProductRevision' })); });
   it('does not turn a committed submission into a failure when email delivery is unavailable', async () => { const s = service(); (s.service as any).catalogueEmail = { notifySubmitted: jest.fn().mockRejectedValue(new Error('Email delivery is not configured')) }; s.tx.productRevision.findFirst.mockResolvedValue(revision); s.tx.productRevision.updateMany.mockResolvedValue({ count: 1 }); s.tx.productRevision.findUniqueOrThrow.mockResolvedValue({ ...revision, status: ProductRevisionStatus.UNDER_REVIEW }); await expect(s.service.submitRevision(vendor, 'r1')).resolves.toMatchObject({ status: ProductRevisionStatus.UNDER_REVIEW }); });
+  it('keeps closed sessions in the calendar and limits supplier comparisons to vendors', async () => {
+    const s = service();
+    jest.spyOn(s.service, 'product').mockResolvedValue({ id:'p' } as any);
+    s.prisma.productRevision.findFirst.mockResolvedValue({ sourcePayload:{} });
+    const quote = jest.fn().mockResolvedValue({prices:[]});
+    Object.assign(s.service,{ commercial:{ guestListingPrices:quote } });
+    const session = { serviceDate:new Date('2030-01-05'), inventoryState:{
+      totalCapacity:5, blockedCapacity:1, heldCapacity:1, confirmedCapacity:1 } };
+    s.prisma.productVariant.findMany.mockResolvedValue([{ id:'v', name:'Day trip',
+      ratePlans:[{ id:'rp', travellerRules:[], commercialVersions:[] }],
+      schedules:[{ id:'s',effectiveFrom:new Date('2030-01-01'), ratePlanMappings:[{ratePlanId:'rp'}],
+        sessions:[{ ...session, id:'blocked', status:'BLACKOUT' },{ ...session, id:'open', status:'OPEN' },
+          { ...session, id:'sold', status:'OPEN', inventoryState:{...session.inventoryState,confirmedCapacity:3} }] }] }]);
+    const result = await s.service.guestPreview(vendor,'p','r',undefined,'2030-01');
+    expect(result.sessions).toMatchObject([{status:'Blackout'},{status:'Available',available:2},{status:'Sold out'}]);
+    expect(result).toMatchObject({selected:'rp.open'});
+    expect(quote).toHaveBeenCalledTimes(1);
+    await s.service.guestPreview(vendor,'p','r','rp.blocked','2030-01');
+    expect(quote).toHaveBeenCalledTimes(1);
+    await expect(s.service.guestPreview(vendor,'p','r',undefined,'2030-15')).rejects.toThrow();
+    await expect(s.service.guestPreview({...vendor,role:'TRAVEL_AGENT'} as any,'p','r',undefined,undefined,undefined,true)).rejects.toThrow();
+    expect((await s.service.guestPreview(vendor,'p','r',undefined,undefined,undefined,true)).plans).toHaveLength(1);
+  });
+
   it('limits the guest preview to mapped departures with inventory and never returns private rates', async () => {
     const s = service();
     jest.spyOn(s.service, 'product').mockResolvedValue({ id: 'p1' } as any);

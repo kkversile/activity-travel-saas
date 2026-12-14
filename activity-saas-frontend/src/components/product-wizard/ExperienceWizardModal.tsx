@@ -594,6 +594,9 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
             <div><b>Guest listing preview</b><p>Review what guests will see before you submit.</p></div>{previewControl}
           </div>}
           {shows(9) && <ReviewSubmitStep {...stepProps} confirmed={confirmed} onConfirm={setConfirmed} dirty={dirty}
+            onEditPlan={async id => {
+              if (await selectStep(3)) { setPriceIssue(undefined); setRatePlanFocus(id); }
+            }}
             onPriceFix={async issue => {
               if (await selectStep(3)) { setRatePlanFocus(issue.variantId); setPriceIssue(issue); }
             }} savedRevisionTick={savedRevisionTick} onReviewCheck={setReviewCheck} onNavigate={async (field, needsFix) => {
