@@ -85,7 +85,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
       {!market && overview.liveProducts != null && <div className="kpi-card"><span>Live products</span><strong>{overview.liveProducts}</strong><small>{overview.revisedThisPeriod} current revisions reviewed in this period</small></div>}
       <div className="kpi-card queue-total"><span>My queue</span><strong>{mine?.total ?? '—'}</strong><small>{mine ? `${mine.overdue} past SLA` : 'Queue count unavailable'}</small></div>
     </div>
-    <div className="overview-columns">
+    <div className={market ? 'overview-columns' : 'overview-columns overview-columns-single'}>
       {market && <div className="overview-stack">
         <section className="overview-card"><div className="overview-card-heading"><h3>GMV per day</h3>
           {dateRange && <small className="muted">{dateRange}</small>}</div>

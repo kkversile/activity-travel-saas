@@ -134,6 +134,7 @@ html[data-default-midnight] .admin-shell {
 .admin-overview .kpi-card span { font-size: 14px; text-transform: none; letter-spacing: normal; }
 .admin-overview .queue-total { background: var(--voya-warning-soft); color: var(--voya-warning); }
 .overview-columns { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; gap: 14px; margin-top: 14px; }
+.overview-columns-single { grid-template-columns: minmax(0, 1fr); }
 .overview-stack { display: grid; min-width: 0; gap: 14px; }
 .overview-card { min-width: 0; color: var(--voya-text); }
 .overview-card h3 { margin: 0 0 12px; font-size: 18px; }

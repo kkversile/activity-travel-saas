@@ -4,7 +4,9 @@ export type AdminAlertNavigation = {
   q?: string;
   vendorId?: string;
   bookingId?: string;
-  section?: 'confirmation-due' | 'sync-errors';
+  section?: 'confirmation-due' | 'sync-errors' | 'second-approval';
+  tab?: 'payouts';
+  payoutId?: string;
   queueType?: string;
   queueView?: 'mine' | 'all' | 'overdue';
   workItemId?: string;
@@ -16,30 +18,41 @@ export type OperationalAlert = {
   plural: string;
   page: 'bookings' | 'distribution' | 'vendors';
   vendorId?: string;
+  bookingId?: string;
   section?: 'confirmation-due' | 'sync-errors';
 };
 
 type QueueCounts = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
-export type QueueSummary = QueueCounts & { mine?: QueueCounts };
+export type QueueSummary = QueueCounts & {
+  mine?: QueueCounts;
+  reviewAlerts?: {
+    overdueProducts: { count: number; item: { id: string; title: string } | null };
+    payoutApprovals: { count: number; payoutId: string | null };
+  };
+};
 
 type AdminAlert = { id: string; label: string; page: AdminPage; options?: AdminAlertNavigation };
 
 export function actionAlerts(operational: OperationalAlert[], queue: QueueSummary | null | undefined) {
-  const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, section }) => ({
-    id: page + (vendorId || ''), label: `${count} ${count === 1 ? singular : plural}`, page, options: { vendorId, section },
+  const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, section }) => ({
+    id: page + (vendorId || ''), label: `${count} ${count === 1 ? singular : plural}`, page,
+    options: { vendorId, section, ...(bookingId && { bookingId }) },
   }));
-  const productReviews = queue?.types?.find(group => group.type === 'PRODUCT')?.overdue ?? 0;
+  const overdue = queue?.reviewAlerts?.overdueProducts;
+  const productReviews = overdue?.count ?? queue?.types?.find(group => group.type === 'PRODUCT')?.overdue ?? 0;
   if (productReviews > 0) {
+    const item = overdue?.item;
     alerts.push({
-      id: 'overdue-products', label: `${productReviews} ${productReviews === 1 ? 'product review is' : 'product reviews are'} past SLA`,
-      page: 'approvals', options: { queueType: 'PRODUCT', queueView: 'overdue' },
+      id: 'overdue-products', label: item ? item.title + ' review is past SLA'
+        : `${productReviews} ${productReviews === 1 ? 'product review is' : 'product reviews are'} past SLA`,
+      page: 'approvals', options: { queueType: 'PRODUCT', queueView: 'overdue', ...(item && { workItemId: item.id }) },
     });
   }
-  const payouts = queue?.types?.find(group => group.type === 'PAYOUT')?.count ?? 0;
-  if (payouts > 0) {
+  const payouts = queue?.reviewAlerts?.payoutApprovals;
+  if (payouts?.count) {
     alerts.push({
-      id: 'payouts', label: `${payouts} ${payouts === 1 ? 'payout is' : 'payouts are'} waiting for release review`,
-      page: 'approvals', options: { queueType: 'PAYOUT' },
+      id: 'payouts', label: `${payouts.count} ${payouts.count === 1 ? 'payout is' : 'payouts are'} waiting for your approval`,
+      page: 'settlements', options: { tab: 'payouts', section: 'second-approval', ...(payouts.payoutId && { payoutId: payouts.payoutId }) },
     });
   }
   return alerts;

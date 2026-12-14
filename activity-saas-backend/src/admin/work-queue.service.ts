@@ -129,6 +129,10 @@ export class WorkQueueService {
     const rows = await this.list(user, undefined, new Date(), true);
     const groups = new Map<string, QueueGroup>();
     const personalGroups = new Map<string, QueueGroup>();
+    const overdueProducts = rows.filter(row => row.type === 'PRODUCT' && row.sla === 'OVERDUE');
+    const payoutApprovals = hasPermission(user, 'payout.release.approve')
+      ? rows.filter(row => row.type === 'PAYOUT' && 'awaitingPayoutApproval' in row && row.awaitingPayoutApproval && row.canDecide)
+      : [];
     let overdue = 0;
     let personalTotal = 0;
     let personalOverdue = 0;
@@ -147,6 +151,12 @@ export class WorkQueueService {
     return {
       total: rows.length, overdue, types: Array.from(groups.values()),
       mine: { total: personalTotal, overdue: personalOverdue, types: Array.from(personalGroups.values()) },
+      reviewAlerts: {
+        overdueProducts: { count: overdueProducts.length,
+          item: overdueProducts.length === 1 ? { id: overdueProducts[0].id, title: overdueProducts[0].title } : null },
+        payoutApprovals: { count: payoutApprovals.length,
+          payoutId: payoutApprovals.length === 1 ? payoutApprovals[0].id : null },
+      },
     };
   }
 
