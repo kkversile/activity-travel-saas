@@ -33,7 +33,7 @@ export function period(name: string, now = new Date()) {
 
 export type Export = { id: string; name: string; type: string; format: string; createdAt: string; status: string; downloadUrl: string;
   fromDate?: string; toDate?: string; slot?: string; rowCount?: number; error?: string | null };
-export type Schedule = { id: string; reportName: string; reportType: string; frequency: string; weekday: string; coverage: string;
+export type Schedule = { teamKey?:string|null; id: string; reportName: string; reportType: string; frequency: string; weekday: string; coverage: string;
   channel: string; recipient: string; runTime: string; format: string; slot?: string; status: string; nextRun: string; available: boolean };
 export type Delivery = { items: Schedule[]; deliveryAvailable: boolean; whatsappAvailable: boolean;
   staff: { id:string; fullName:string; connected:boolean }[] };

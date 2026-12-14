@@ -121,6 +121,9 @@ export class GuestReviewsService {
       if (input.status === 'PUBLISHED' && row.booking && row.booking.status !== 'COMPLETED') throw new ConflictException('Booking is not completed.');
       await tx.vendorReview.update({ where: { id }, data: { status: input.status, moderatedAt: new Date(),
         moderationNote: reason, reportedAt: null, reportReason: null } });
+      if (input.status === 'PUBLISHED' && row.status === 'PENDING') {
+        await tx.outboxEvent.create({data:{tenantId:row.tenantId,eventType:'VENDOR_NEW_GUEST_REVIEW',aggregateType:'VendorReview',aggregateId:id,payload:{}}});
+      }
       await this.audit.write(tx, { actor, tenantId: row.tenantId, action: 'GUEST_REVIEW_MODERATED', entityType: 'VendorReview',
         entityId: id, beforeState: { status: row.status, report: row.reportReason }, afterState: { status: input.status, reason } });
       return { status: input.status };

@@ -42,8 +42,12 @@ export class VendorToolsController {
   @Patch('team/members/:id') @Permissions('vendor.team.manage') updateTeamMember(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.service.updateTeamMember(user, id, body); }
   @Post('team/invitations') @Permissions('vendor.team.manage') inviteTeamMember(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>) { return this.service.inviteTeamMember(user, body); }
   @Patch('team/invitations/:id') @Permissions('vendor.team.manage') updateTeamInvitation(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.service.updateTeamInvitation(user, id, body); }
-  @Get('notification-preferences') @Permissions('product.view') getNotificationPreferences(@CurrentUser() user: AuthUser) { return this.service.getNotificationPreferences(user); }
-  @Patch('notification-preferences') @Permissions('product.edit') updateNotificationPreferences(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>) { return this.service.updateNotificationPreferences(user, body); }
+  @Get('booking-settings') @Permissions('vendor.profile.view')
+  settings(@CurrentUser() user: AuthUser) { return this.service.bookingSettings(user); }
+  @Patch('booking-settings') @Permissions('vendor.team.manage')
+  saveSettings(@CurrentUser() user: AuthUser, @Body() body: Record<string,unknown>) { return this.service.saveBookingSettings(user,body); }
+  @Get('notification-preferences') @Permissions('vendor.profile.view') getNotificationPreferences(@CurrentUser() user: AuthUser) { return this.service.getNotificationPreferences(user); }
+  @Patch('notification-preferences') @Permissions('vendor.team.manage') updateNotificationPreferences(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>) { return this.service.updateNotificationPreferences(user, body); }
   @Get('promotions/products') @Permissions('product.view')
   promotionProducts(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
     return this.service.promotionProducts(user, outletId);

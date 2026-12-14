@@ -485,6 +485,10 @@ export class BookingsService {
         } else {
           await this.addEvent(tx, updated, updated.status === BookingStatus.PENDING_VENDOR_CONFIRMATION
             ? 'BOOKING_PENDING_VENDOR_CONFIRMATION' : 'BOOKING_PENDING_MANUAL_REVIEW', BookingStatus.NEW, updated.status, user);
+          if (updated.status === BookingStatus.PENDING_VENDOR_CONFIRMATION && !qaOverride && !(quote as any).qaOnlyTestFixture) {
+            await this.outbox.enqueue(tx,{tenantId:updated.vendorTenantId,eventType:'VENDOR_ACCEPTANCE_REQUESTED',
+              aggregateType:'Booking',aggregateId:updated.id,payload:{}});
+          }
           await this.scheduleVendorReminder(tx, updated, now, Boolean((quote as any).qaOnlyTestFixture));
         }
         await this.audit.write(tx, { actor: user, tenantId: agentTenantId, action: 'BOOKING_CREATED', entityType: 'Booking', entityId: booking.id, metadata: { bookingMode: updated.bookingMode, status: updated.status, qaOnlyTestFixture: !!qaOverride } }); await this.outbox.enqueue(tx, { tenantId: agentTenantId, eventType: 'BOOKING_CREATED', aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode, status: updated.status, bookingMode: updated.bookingMode, ...(qaOverride ? { qaOnlyTestFixture: true } : {}) } }); if (updated.status === BookingStatus.CONFIRMED) await this.outbox.enqueue(tx, { tenantId: agentTenantId, eventType: 'BOOKING_CONFIRMED', aggregateType: 'Booking', aggregateId: booking.id, payload: { bookingCode: booking.bookingCode, ...(qaOverride ? { qaOnlyTestFixture: true } : {}) } });

@@ -1,6 +1,9 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 
 export const bookingNotificationTypes = {
+  VENDOR_NEW_GUEST_REVIEW: 'New guest review',
+  VENDOR_CHECKIN_TOMORROW: 'Guest check-in reminder',
+  VENDOR_ACCEPTANCE_REQUESTED: 'Booking needs acceptance',
   BOOKING_CONFIRMED: 'Booking confirmed',
   BOOKING_CONFIRMED_AFTER_FAILOVER: 'Booking confirmed after reassignment',
   BOOKING_CANCELLED_AGENT: 'Booking cancelled by an agent',

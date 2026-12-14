@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, Post, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { SetMetadata, BadRequestException, Body, Controller, Get, Headers, Param, Post, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { FulfilmentEvidenceKind, UserRole } from '@prisma/client';
@@ -19,6 +19,7 @@ const uploadOptions = { limits: { fileSize: 10 * 1024 * 1024 }, fileFilter: (_re
 export class VendorFulfilmentController {
   constructor(private readonly service: FulfilmentService) {}
   @Get() @Permissions('fulfilment.view.vendor') list(@CurrentUser() user: AuthUser, @Query() query: FulfilmentQueryDto) { return this.service.vendorList(user, query); }
+  @SetMetadata('voya.checkIn', true)
   @Get('voucher-lookup/:code') @Permissions('manifest.checkin') lookupVoucher(@CurrentUser() user: AuthUser, @Param('code') code: string) { return this.service.lookupVendorVoucher(user, code); }
   @Get(':bookingId') @Permissions('fulfilment.view.vendor') detail(@CurrentUser() user: AuthUser, @Param('bookingId') id: string) { return this.service.vendorDetail(user, id); }
   @Post(':bookingId/evidence/pnr') @Permissions('fulfilment.edit.vendor') pnr(@CurrentUser() user: AuthUser, @Param('bookingId') id: string, @Body() dto: ReferenceEvidenceDto) { return this.service.addReference(user, id, FulfilmentEvidenceKind.PNR_REFERENCE, dto); }
@@ -47,9 +48,14 @@ export class AdminFulfilmentController {
 
 @Controller('vendor/manifest') @ApiTags('Vendor Manifest') @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard) @Roles(UserRole.VENDOR)
 export class ManifestController {
+  @SetMetadata('voya.checkIn', true)
+  @Get('today') @Permissions('manifest.view')
+  today(@CurrentUser() user: AuthUser) { return this.service.todayGuests(user); }
+
   constructor(private readonly service: FulfilmentService) {}
   @Get() @Permissions('manifest.view') manifest(@CurrentUser() user: AuthUser, @Query('serviceDate') serviceDate: string, @Query() filters: any) { if (!serviceDate) throw new BadRequestException('serviceDate is required'); return this.service.manifest(user, serviceDate, filters); }
   @Get('export.csv') @Permissions('manifest.view') async csv(@CurrentUser() user: AuthUser, @Query('serviceDate') serviceDate: string, @Query() filters: any, @Res() response: Response) { if (!serviceDate) throw new BadRequestException('serviceDate is required'); response.setHeader('Content-Type', 'text/csv; charset=utf-8'); response.setHeader('Content-Disposition', `attachment; filename="manifest-${serviceDate}.csv"`); response.send(await this.service.manifestCsv(user, serviceDate, filters)); }
+  @SetMetadata('voya.checkIn', true)
   @Post('bookings/:id/check-in') @Permissions('manifest.checkin') checkIn(@CurrentUser() user: AuthUser, @Param('id') id: string, @Headers('x-check-in-note') note?: string) { return this.service.checkIn(user, id, note); }
   @Post('bookings/:id/complete') @Permissions('manifest.checkin') complete(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: CompleteBookingDto) { return this.service.complete(user, id, dto); }
 }

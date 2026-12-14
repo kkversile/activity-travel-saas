@@ -1,3 +1,4 @@
+import { staffEmailReady, syncGuestLists } from '../vendor-tools/team-settings';
 import { readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -250,8 +251,10 @@ export class AuthService {
       const created = await this.prisma.$transaction(async (tx) => {
         const locked = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."VendorTeamInvitation" WHERE "tokenHash" = $1 FOR UPDATE`, tokenHash);
         if (!locked[0]) throw new BadRequestException('Invitation is invalid or expired.');
-        const invitation = await tx.vendorTeamInvitation.findFirst({ where: { id: locked[0].id, email, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { kind: true } }, outletAssignments: { select: { outletId: true } } } });
-        if (!invitation) throw new BadRequestException('Invitation is invalid, expired, or belongs to a different email address.');
+        const invitation = await tx.vendorTeamInvitation.findFirst({ where: { id: locked[0].id, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { kind: true } }, outletAssignments: { select: { outletId: true } } } });
+        if (!invitation || (invitation.mobile
+          ? invitation.mobile !== String(dto.mobile || '').replace(/[ ()-]/g,'').replace(/^([6-9]\d{9})$/, '+91$1')
+          : invitation.email !== email)) throw new BadRequestException('Invitation is invalid, expired, or belongs to a different contact.');
         const role = invitation.tenant?.kind === TenantKind.TRAVEL_AGENT ? UserRole.TRAVEL_AGENT : UserRole.VENDOR;
         const user = await tx.user.create({ data: { tenantId: invitation.tenantId, email, passwordHash, fullName: dto.fullName, role, organizationRole: invitation.role } });
         if (role === UserRole.VENDOR && invitation.role !== OrganizationRole.OWNER) {
@@ -265,6 +268,7 @@ export class AuthService {
           if (activeOutlets.length !== outletIds.length) throw new BadRequestException('An invited outlet is no longer active. Ask the owner for a new invitation.');
           await tx.userOutletAccess.createMany({ data: outletIds.map((outletId) => ({ tenantId: invitation.tenantId, userId: user.id, outletId, active: true })), skipDuplicates: true });
         }
+        if (role===UserRole.VENDOR && invitation.role==='CHECK_IN') await syncGuestLists(tx,invitation.tenantId,staffEmailReady());
         await ensurePublicIdentifier(tx, PublicEntity.USER, user.id, await allocatePublicCode(tx, PublicEntity.USER, 'VU-', 5));
         await tx.vendorTeamInvitation.update({ where: { id: invitation.id }, data: { status: 'ACCEPTED', acceptedAt: new Date(), tokenHash: null } });
         return user;
@@ -292,7 +296,7 @@ export class AuthService {
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const invitation = await this.prisma.vendorTeamInvitation.findFirst({ where: { tokenHash, status: 'INVITED', expiresAt: { gt: new Date() } }, include: { tenant: { select: { name: true, kind: true } }, outletAssignments: { include: { outlet: { select: { id: true, outletCode: true, name: true } } } } } });
     if (!invitation) throw new BadRequestException('Invitation is invalid or expired.');
-    return { email: invitation.email, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
+    return { email: invitation.mobile ? '' : invitation.email, mobileInvite: !!invitation.mobile, fullName: invitation.fullName, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
   }
 
   private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, staffFactorVersion?: number, demoStaff = false) {

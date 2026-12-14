@@ -21,6 +21,7 @@ export function nextRun(schedule: Pick<ReportSchedule, 'frequency'|'weekday'|'ru
 // Date-only service days in Postgres are independent of the scheduler process timezone.
 export function coverageDates(schedule: Pick<ReportSchedule,'frequency'|'coverage'>, run: Date) {
   const date = Date.parse(indiaDay(run));
+  if (schedule.coverage === 'TODAY') return {from:indiaDay(run),to:indiaDay(run)};
   if (schedule.coverage === 'NEXT_DAY') {
     const tomorrow = dayString(new Date(date + day));
     return { from: tomorrow, to: tomorrow };
