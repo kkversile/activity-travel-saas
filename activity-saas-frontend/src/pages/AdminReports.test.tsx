@@ -11,11 +11,13 @@ vi.mock('xlsx', () => ({
 
 afterEach(() => vi.restoreAllMocks());
 
-it('schedules weekly delivery in the selected format and pauses it', async () => {
+it('schedules weekly delivery, edits the attachment format, and pauses it', async () => {
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
     if (path === '/admin/reports') return [{ id: 'agents', name: 'Agent performance', description: 'Agency booking totals' }] as never;
     if (path === '/admin/report-schedules') return { deliveryAvailable: true, items: [] } as never;
-    if (options?.method === 'PUT') return { reportId: 'agents', enabled: true, format: 'CSV', nextRunAt: '2026-12-14T03:30:00Z' } as never;
+    if (options?.method === 'PUT') return {
+      reportId: 'agents', enabled: true, format: JSON.parse(String(options.body)).format, nextRunAt: '2026-12-14T03:30:00Z',
+    } as never;
     return { enabled: false } as never;
   });
   render(<AdminReports />);
@@ -26,9 +28,23 @@ it('schedules weekly delivery in the selected format and pauses it', async () =>
   const dialog = within(screen.getByRole('dialog'));
   expect(dialog.getByText(/previous Monday through Sunday/)).toBeVisible();
   fireEvent.click(dialog.getByRole('button', { name: 'Schedule weekly email' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Pause Agent performance' }));
-  expect(await screen.findByText('Weekly delivery paused for Agent performance.')).toBeVisible();
   expect(request).toHaveBeenCalledWith('/admin/report-schedules/agents', { method: 'PUT', body: '{"format":"CSV"}' });
+
+  const manage = await screen.findByRole('button', { name: 'Manage schedule for Agent performance' });
+  fireEvent.click(manage);
+  const edit = within(screen.getByRole('dialog'));
+  expect(edit.getByLabelText('Attachment format')).toHaveValue('CSV');
+  expect(edit.getByText(/Next delivery/)).toBeVisible();
+  expect(edit.getByRole('button', { name: 'Save attachment format' })).toBeDisabled();
+  fireEvent.change(edit.getByLabelText('Attachment format'), { target: { value: 'XLSX' } });
+  fireEvent.click(edit.getByRole('button', { name: 'Save attachment format' }));
+  expect(await screen.findByText(/Weekly delivery updated for Agent performance/)).toBeVisible();
+  expect(request).toHaveBeenCalledWith('/admin/report-schedules/agents', { method: 'PUT', body: '{"format":"XLSX"}' });
+  expect(screen.getByLabelText('Download format')).toHaveValue('csv');
+
+  fireEvent.click(manage);
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pause weekly email' }));
+  expect(await screen.findByText('Weekly delivery paused for Agent performance.')).toBeVisible();
   expect(request).toHaveBeenCalledWith('/admin/report-schedules/agents/pause', { method: 'PATCH' });
 });
 

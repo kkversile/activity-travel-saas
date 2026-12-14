@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { AdminReportScheduleFormat, UserRole } from '@prisma/client';
+import { AdminReportSchedule, AdminReportScheduleFormat, UserRole } from '@prisma/client';
 import ExcelJS from 'exceljs';
 import nodemailer from 'nodemailer';
 import { AuthUser } from '../common/auth.types';
@@ -43,12 +43,19 @@ export class AdminReportSchedulesService {
   async enable(user: AuthUser, reportId: string, format: AdminReportScheduleFormat) {
     if (!this.reports.list(user).some(report => report.id === reportId)) throw new ForbiddenException('Report access is required.');
     if (!this.smtp()) throw new ServiceUnavailableException('Report email delivery is unavailable.');
-    const nextRunAt = nextWeeklyRun(new Date());
-    return this.prisma.adminReportSchedule.upsert({
-      where: { userId_reportId: { userId: user.sub, reportId } },
-      create: { userId: user.sub, reportId, format, nextRunAt },
-      update: { enabled: true, format, nextRunAt },
-    });
+    const now = new Date();
+    const [schedule] = await this.prisma.$queryRaw<AdminReportSchedule[]>`
+      INSERT INTO "AdminReportSchedule" AS schedule
+        ("userId", "reportId", "format", "nextRunAt", "updatedAt")
+      VALUES (${user.sub}, ${reportId}, ${format}::"AdminReportScheduleFormat", ${nextWeeklyRun(now)}, ${now})
+      ON CONFLICT ("userId", "reportId") DO UPDATE SET
+        "format" = EXCLUDED."format",
+        "enabled" = TRUE,
+        "nextRunAt" = CASE WHEN schedule."enabled" THEN schedule."nextRunAt" ELSE EXCLUDED."nextRunAt" END,
+        "updatedAt" = EXCLUDED."updatedAt"
+      RETURNING *
+    `;
+    return schedule;
   }
 
   async pause(user: AuthUser, reportId: string) {

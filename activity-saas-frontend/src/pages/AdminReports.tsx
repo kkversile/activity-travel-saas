@@ -4,7 +4,8 @@ import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
 
 type Report = { id: string; name: string; description: string };
-type Schedule = { reportId: string; format: 'CSV' | 'XLSX'; enabled: boolean; nextRunAt: string; lastRunAt?: string; lastStatus?: string };
+type ScheduleFormat = 'CSV' | 'XLSX';
+type Schedule = { reportId: string; format: ScheduleFormat; enabled: boolean; nextRunAt: string; lastRunAt?: string; lastStatus?: string };
 type ScheduleState = { deliveryAvailable: boolean; items: Schedule[] };
 const scheduleTime = (value: string) => new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
@@ -27,15 +28,17 @@ export default function AdminReports() {
   const [reports, setReports] = useState<Report[]>();
   const [period, setPeriod] = useState<Period>('Last 30 days');
   const [custom, setCustom] = useState(() => dates('Last 30 days'));
-  const [format, setFormat] = useState('xlsx');
+  const [format, setFormat] = useState<'csv' | 'xlsx'>('xlsx');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [schedules, setSchedules] = useState<ScheduleState>();
   const [scheduleFor, setScheduleFor] = useState<Report>();
+  const [scheduleFormat, setScheduleFormat] = useState<ScheduleFormat>('XLSX');
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
   const scheduleDialog = useRef<HTMLDialogElement>(null);
+  const editingSchedule = schedules?.items.find(row => row.reportId === scheduleFor?.id && row.enabled);
   useEffect(() => {
     if (scheduleFor && !scheduleDialog.current?.open) scheduleDialog.current?.showModal();
   }, [scheduleFor]);
@@ -56,9 +59,10 @@ export default function AdminReports() {
     setScheduleBusy(true); setScheduleError(''); setMessage('');
     try {
       if (enable) {
-        const item = await api.request<Schedule>(path, { method: 'PUT', body: JSON.stringify({ format: format.toUpperCase() }) });
+        const item = await api.request<Schedule>(path, { method: 'PUT', body: JSON.stringify({ format: scheduleFormat }) });
         setSchedules(current => current && { ...current, items: [...current.items.filter(row => row.reportId !== item.reportId), item] });
-        setMessage(`${report.name} will be emailed weekly. Next delivery ${scheduleTime(item.nextRunAt)} IST.`);
+        const status = editingSchedule ? 'Weekly delivery updated for ' + report.name : report.name + ' will be emailed weekly';
+        setMessage(`${status}. Next delivery ${scheduleTime(item.nextRunAt)} IST.`);
       } else {
         await api.request(path + '/pause', { method: 'PATCH' });
         setSchedules(current => current && { ...current, items: current.items.map(row => row.reportId === report.id ? { ...row, enabled: false } : row) });
@@ -94,7 +98,7 @@ export default function AdminReports() {
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, sheet, 'Report');
       const suffix = currentCoverage ? data.asOf?.slice(0, 10) || iso(new Date()) : range.from + '_' + range.to;
-      XLSX.writeFile(workbook, `voya-${report.id}-${suffix}.${format}`, { bookType: format === 'csv' ? 'csv' : 'xlsx' });
+      XLSX.writeFile(workbook, `voya-${report.id}-${suffix}.${format}`, { bookType: format });
       if (currentCoverage && data.gapCount !== undefined) {
         const gap = data.gapCount === 1 ? 'gap' : 'gaps';
         setMessage(`${report.name} downloaded with ${data.gapCount} supply ${gap} across ${data.rows.length} city and category pairs.`);
@@ -112,7 +116,7 @@ export default function AdminReports() {
       <select aria-label="Reporting period" value={period} onChange={e => setPeriod(e.target.value as Period)}>{periods.map(p => <option key={p}>{p}</option>)}</select>
       {period === 'Custom' && <><label>From <SharedDatePicker ariaLabel="From" placeholder="From" clearable value={custom.from} onChange={nextDate => setCustom({ ...custom, from: nextDate })} /></label>
         <label>To <SharedDatePicker ariaLabel="To" placeholder="To" clearable value={custom.to} onChange={nextDate => setCustom({ ...custom, to: nextDate })} /></label></>}
-      <select aria-label="Download format" value={format} onChange={e => setFormat(e.target.value)}><option value="xlsx">Excel</option><option value="csv">CSV</option></select>
+      <select aria-label="Download format" value={format} onChange={e => setFormat(e.target.value as typeof format)}><option value="xlsx">Excel</option><option value="csv">CSV</option></select>
     </div>
     {error && <ErrorBox error={error} />}
     <div className="admin-report-announcement" role="status">{message && <p>{message}</p>}</div>
@@ -125,22 +129,29 @@ export default function AdminReports() {
         {schedule?.lastStatus === 'FAILED' && <small>Last weekly delivery failed.</small>}
         <div className="row-actions">
           <button type="button" className="btn small" disabled={Boolean(busy)} aria-label={'Download '+report.name} onClick={() => void download(report)}>{busy === report.id ? 'Preparing…' : 'Download'}</button>
-          <button type="button" className="btn small" aria-label={(schedule?.enabled ? 'Pause ' : 'Schedule ') + report.name}
+          <button type="button" className="btn small" aria-label={(schedule?.enabled ? 'Manage schedule for ' : 'Schedule ') + report.name}
             disabled={scheduleBusy || (!schedule?.enabled && !schedules?.deliveryAvailable)}
-            onClick={() => { setScheduleError(''); if (schedule?.enabled) void changeSchedule(report, false); else setScheduleFor(report); }}>
-            {schedule?.enabled ? 'Pause' : 'Schedule'}
+            onClick={() => { setScheduleError(''); setScheduleFormat(schedule?.format ?? (format === 'csv' ? 'CSV' : 'XLSX')); setScheduleFor(report); }}>
+            {schedule?.enabled ? 'Manage schedule' : 'Schedule'}
           </button>
         </div>
       </article>;
     })}</div>}
     {scheduleFor && <dialog ref={scheduleDialog} className="modal-card admin-report-schedule-dialog" aria-labelledby="admin-report-schedule-title"
       onCancel={event => { event.preventDefault(); if (!scheduleBusy) setScheduleFor(undefined); }}>
-      <div className="modal-head"><h3 id="admin-report-schedule-title">Schedule {scheduleFor.name}</h3></div>
-      <div className="modal-body"><p>Email a {format === 'csv' ? 'CSV' : 'spreadsheet'} to your Admin account every Monday at 9:00 am IST.
+      <div className="modal-head"><h3 id="admin-report-schedule-title">{editingSchedule ? 'Manage schedule for' : 'Schedule'} {scheduleFor.name}</h3></div>
+      <div className="modal-body"><p>Reports are emailed to your Admin account every Monday at 9:00 am IST.
         {scheduleFor.id === 'supply' ? ' Each delivery shows live supply at the time it is sent.' : ' Each delivery covers the previous Monday through Sunday (UTC).'}</p>
+        {editingSchedule && <p>Next delivery {scheduleTime(editingSchedule.nextRunAt)} IST.</p>}
+        <label>Attachment format
+          <select value={scheduleFormat} disabled={scheduleBusy || !schedules?.deliveryAvailable}
+            onChange={e => setScheduleFormat(e.target.value as ScheduleFormat)}><option value="XLSX">Excel</option><option value="CSV">CSV</option></select>
+        </label>
         {scheduleError && <ErrorBox error={scheduleError} />}</div>
       <div className="modal-foot"><button className="btn" autoFocus disabled={scheduleBusy} onClick={() => setScheduleFor(undefined)}>Cancel</button>
-        <button className="btn primary" disabled={scheduleBusy} onClick={() => void changeSchedule(scheduleFor, true)}>{scheduleBusy ? 'Saving…' : 'Schedule weekly email'}</button></div>
+        {editingSchedule && <button className="btn" disabled={scheduleBusy} onClick={() => void changeSchedule(scheduleFor, false)}>Pause weekly email</button>}
+        <button className="btn primary" disabled={scheduleBusy || !schedules?.deliveryAvailable || editingSchedule?.format === scheduleFormat}
+          onClick={() => void changeSchedule(scheduleFor, true)}>{editingSchedule ? 'Save attachment format' : 'Schedule weekly email'}</button></div>
     </dialog>}
     {reports?.length === 0 && !error && <p>No reports are available for your role.</p>}
   </section>;
