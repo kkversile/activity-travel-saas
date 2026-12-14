@@ -5,7 +5,7 @@ export type AdminAlertNavigation = {
   vendorId?: string;
   bookingId?: string;
   refundId?: string;
-  section?: 'confirmation-due' | 'sync-errors' | 'second-approval' | 'automatic-refunds';
+  section?: OperationalAlert['section'] | 'second-approval';
   tab?: 'payouts' | 'failed';
   payoutId?: string;
   queueType?: string;
@@ -21,7 +21,7 @@ export type OperationalAlert = {
   vendorId?: string;
   bookingId?: string;
   refundId?: string;
-  section?: 'confirmation-due' | 'sync-errors' | 'automatic-refunds';
+  section?: 'confirmation-due' | 'sync-errors' | 'automatic-refunds' | 'expiring-documents';
   tab?: 'failed';
 };
 

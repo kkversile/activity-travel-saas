@@ -26,7 +26,7 @@ const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
 export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVendor, onQueueLoaded }: {
   role: string; canNavigate: (page: AdminPage) => boolean;
   onNavigate: (page: AdminPage, options?: AdminAlertNavigation) => void;
-  onOpenVendor: (vendorId: string) => void; onQueueLoaded: (queue: QueueSummary | null) => void;
+  onOpenVendor: (vendorId: string, section?: 'expiring-documents') => void; onQueueLoaded: (queue: QueueSummary | null) => void;
 }) {
   const [data, setData] = useState<Summary | null>(null);
   const [period, setPeriod] = useState<'30d' | 'month' | 'fy'>('30d');
@@ -123,7 +123,9 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
         <section className="overview-card"><h3>Alerts</h3>
           {alerts.map(({ id, label, page, options }) => <div className={options?.section === 'sync-errors' ? 'overview-alert sync-alert' : 'overview-alert'} key={id}>
             <span>{label}</span>
-            <button className="btn small" onClick={() => options?.vendorId ? onOpenVendor(options.vendorId) : onNavigate(page, options)}>Open</button>
+            <button className="btn small" onClick={() => options?.vendorId
+              ? onOpenVendor(options.vendorId, options.section === 'expiring-documents' ? options.section : undefined)
+              : onNavigate(page, options)}>Open</button>
           </div>)}
           {!alerts.length && <p className="muted">No active operational alerts.</p>}
         </section>

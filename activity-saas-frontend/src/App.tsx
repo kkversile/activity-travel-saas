@@ -294,7 +294,9 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   const safePage = (requested: AdminPage): AdminPage => requested === 'support' && !canUseSupport ? 'approvals' : allowed && !allowed.includes(requested) && !contextualPages[requested] ? 'approvals' :
     (requested === 'users' || requested === 'settings') && !canManageUsers ? 'dashboard' : requested;
   const canOpenVendorOnDashboard = safePage('vendors') === 'vendors' && user.staffRole !== 'REVENUE';
-  const [dashboardVendorId, setDashboardVendorId] = useState(() => new URLSearchParams(window.location.search).get('vendorId'));
+  const [dashboardSearch, setDashboardSearch] = useState(window.location.search);
+  const dashboardParams = new URLSearchParams(dashboardSearch);
+  const dashboardVendorId = dashboardParams.get('vendorId');
   const [linkedPageSearch, setLinkedPageSearch] = useState(window.location.search);
   const [page, setPage] = useState<AdminPage>(() => safePage(adminPageForRole(window.location.pathname, user.role))); const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null);
   const [navigationCounts, setNavigationCounts] = useState<{ scope: string; counts: AdminNavigationCounts }>();
@@ -317,7 +319,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
       setPage(next);
       setMobileMenuOpen(false);
       setMobileSearchOpen(false);
-      setDashboardVendorId(next === 'dashboard' ? new URLSearchParams(window.location.search).get('vendorId') : null);
+      setDashboardSearch(next === 'dashboard' ? window.location.search : '');
       setLinkedPageSearch(next === 'refunds' || next === 'support' ? window.location.search : '');
     }
     syncPage();
@@ -411,17 +413,19 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
       window.dispatchEvent(new PopStateEvent('popstate'));
     }
   }
-  function openDashboardVendor(vendorId: string) {
+  function openDashboardVendor(vendorId: string, section?: 'expiring-documents') {
     if (!canOpenVendorOnDashboard) {
-      navigate('vendors', { vendorId });
+      navigate('vendors', { vendorId, section });
       return;
     }
     const url = new URL(window.location.href);
-    if (url.searchParams.get('vendorId') === vendorId) return;
     url.searchParams.set('vendorId', vendorId);
+    if (section) url.searchParams.set('section', section);
+    else if (url.searchParams.get('section') === 'expiring-documents') url.searchParams.delete('section');
+    if (url.search === window.location.search) return;
     if (dashboardVendorId) window.history.replaceState(window.history.state, '', url);
     else window.history.pushState({ ...window.history.state, dashboardVendorDrawer: true }, '', url);
-    setDashboardVendorId(vendorId);
+    setDashboardSearch(url.search);
   }
   function closeDashboardVendor() {
     if (window.history.state?.dashboardVendorDrawer) {
@@ -430,8 +434,9 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     }
     const url = new URL(window.location.href);
     url.searchParams.delete('vendorId');
+    if (url.searchParams.get('section') === 'expiring-documents') url.searchParams.delete('section');
     window.history.replaceState(window.history.state, '', url);
-    setDashboardVendorId(null);
+    setDashboardSearch(url.search);
   }
   const vendorActions = {
     canManageAgreement: canManageUsers || user.staffRole === 'SUPPLY',
@@ -459,7 +464,8 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
   const canReviewProducts = canManageUsers || !user.staffRole || user.staffRole === 'QC';
   const content = page === 'reports' ? <AdminReports /> : page === 'catalogue' ? <AdminCatalogue canEditMapping={user.role === 'SUPER_ADMIN' || !user.staffRole} canManageDestinations={canManageUsers} canManageSignup={canManageSignup} initialSignup={legacySignupPath() || new URLSearchParams(window.location.search).get('tab') === 'vendor-sign-up'} openLocations={safePage('locations') === 'locations' ? () => navigate('locations') : undefined} /> : page === 'locations' ? <AdminLocations /> : page === 'guestReviews' ? <AdminGuestReviews /> : page === 'support' ? <AdminSupport key={linkedPageSearch} canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} currentUserId={user.id || user.sub} paymentOnly={financeStaff} /> : page === 'dashboard' ? <><AdminDashboard role={roleLabel} canNavigate={target => safePage(target) === target} onNavigate={navigate} onOpenVendor={openDashboardVendor} onQueueLoaded={setQueueSummary} />
     {canOpenVendorOnDashboard && dashboardVendorId && <Suspense fallback={<Loading text="Opening vendor…" />}>
-      <AdminVendors key={dashboardVendorId} {...vendorActions} dashboardDrawer={{ vendorId: dashboardVendorId, onClose: closeDashboardVendor }} />
+      <AdminVendors key={dashboardVendorId} {...vendorActions} dashboardDrawer={{ vendorId: dashboardVendorId,
+        showExpiringDocuments: dashboardParams.get('section') === 'expiring-documents', onClose: closeDashboardVendor }} />
     </Suspense>}</> : page === 'approvals' ? <AdminApprovals onNavigate={navigate} currentUserId={user.id || user.sub} canManageStaff={canManageUsers} hideLegacyTerms={Boolean(user.staffRole)} /> : page === 'agents' ? <AdminAgents canResetPassword={canManageUsers} canManageGroups={user.role === 'SUPER_ADMIN' || !user.staffRole} canManage={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'AGENT_MANAGER'} canImpersonate={canManageUsers || user.staffRole === 'OPERATIONS' || user.staffRole === 'AGENT_MANAGER'} /> : page === 'vendors' ? (user.staffRole === 'REVENUE' ? <AdminVendorVerification /> : <AdminVendors {...vendorActions} />) : page === 'products' ? <AdminProducts canEdit={canEditProducts} canPause={canReviewProducts} canOpenDistribution={safePage('distribution') === 'distribution'} canPublishDirectly={canManageUsers} canReview={canReviewProducts} canManageChannels={canManageUsers || !user.staffRole} createAction={canEditProducts && <AdminProductCreatePanel canPublishDirectly={canManageUsers} canManageMargins={canManageUsers || !user.staffRole} initialVendorId={new URLSearchParams(window.location.search).get('vendorId') || undefined} openOnLoad={new URLSearchParams(window.location.search).get('action') === 'create'} onCreated={() => window.dispatchEvent(new PopStateEvent('popstate'))} />} /> : page === 'matching' ? <AdminExperienceMatching rulesOnly={user.role === 'ADMIN' && user.staffRole === 'REVENUE'} canReadAgents={user.role === 'SUPER_ADMIN' || !user.staffRole} canApprove={user.role === 'SUPER_ADMIN' || user.staffRole === 'QC'} /> : page === 'commercial' ? (user.staffRole === 'SUPPLY' ? <AdminPricingRulesView /> : <AdminCommercial onOpenVendorVerification={user.staffRole === 'REVENUE' ? () => navigate('vendors') : undefined} onOpenSelectionWeights={safePage('matching') === 'matching' ? () => navigate('matching', { section: 'selection-weights' }) : undefined} onManageAgentGroups={user.role === 'SUPER_ADMIN' || !user.staffRole ? () => navigate('agents', { section: 'groups' }) : undefined} canApprove={user.role === 'SUPER_ADMIN'} canManageGuardrails={user.role === 'SUPER_ADMIN'} currentUserId={user.id || user.sub || ''} />) : page === 'bookings' ? <AdminBookings canOperate={user.role === 'SUPER_ADMIN' || !user.staffRole || user.staffRole === 'OPERATIONS'} canLogDispute={canManageUsers || user.staffRole === 'OPERATIONS'} canOpenRefunds={safePage('refunds') === 'refunds'} canOpenSupport={canUseSupport} /> : page === 'promotions' ? <AdminPromotions currentUserId={user.id || user.sub || ''} canOpenCouponQueue={user.staffRole !== 'FINANCE'} showVendorPromotions={user.staffRole !== 'AGENT_MANAGER' && user.staffRole !== 'FINANCE'} canEditVendorPromotions={user.role === 'SUPER_ADMIN' || !user.staffRole || ['SUPPLY', 'QC'].includes(user.staffRole)} canProposeCoupon={user.role === 'SUPER_ADMIN' || ['REVENUE', 'AGENT_MANAGER'].includes(user.staffRole || '')} canManageCoupon={user.role === 'SUPER_ADMIN'} /> : page === 'settlements' ? <><div className="admin-hero">
       <div><h2>Payouts &amp; finance</h2><p className="muted">Vendor payouts, refunds, agent wallets and tax. Payout releases require a second approver.</p></div>
       {financeStaff && <div className="status-actions">

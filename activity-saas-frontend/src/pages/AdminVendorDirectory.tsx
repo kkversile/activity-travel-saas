@@ -24,7 +24,7 @@ export type VendorDirectoryRow = {
   commercialModel?: string | null; commissionPercent?: string | number | null; commissionVaries?: boolean;
   _count?: { products: number }; categories?: string[]; sales30d?: { currency: string; amount: string; count: number }[];
   acceptanceRate?: number | null; acceptanceDecisions?: number; rating?: number | null;
-  documents?: { type: string; currentStatus: string; expiresAt: string | null }[];
+  documents?: { type: string; currentStatus: string; expiresAt: string | null; expiringCoverageAt?: string | null }[];
 };
 export type VendorOverview = VendorDirectoryRow & {
   bankVerificationStatus: string | null;
@@ -150,12 +150,15 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
 }
 
 export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, onProposeChange,
-  onChangeStatus, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError }: {
+  onChangeStatus, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError, showExpiringDocuments }: {
   vendor: VendorOverview | null; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
   canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; onProposeChange?: () => void;
-  onChangeStatus?: () => void; pendingAction: string; detailError: string;
+  onChangeStatus?: () => void; pendingAction: string; detailError: string; showExpiringDocuments?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const expiring = (vendor?.documents ?? []).flatMap(({ type, expiringCoverageAt }) =>
+    expiringCoverageAt ? [{ type, expiresAt: expiringCoverageAt }] : [])
+    .sort((first, second) => first.expiresAt.localeCompare(second.expiresAt));
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
@@ -170,6 +173,12 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
       <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button></header>
     {!vendor ? detailError ? <div className="alert error" role="alert">{detailError}</div> : <p role="status">Opening vendor…</p> : <>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
+    {showExpiringDocuments && <section aria-labelledby="vendor-document-expiry-title">
+      <h4 id="vendor-document-expiry-title">Documents expiring within 30 days</h4>
+      {expiring.length ? <dl className="vendor-overview-facts">{expiring.map(document => <div key={document.type}>
+        <dt>{words(document.type)}</dt><dd><time dateTime={document.expiresAt}>Expires {displayDate(document.expiresAt)}</time></dd>
+      </div>)}</dl> : <p>No verified documents are currently due to expire within 30 days.</p>}
+    </section>}
     {status(vendor) === 'Suspended' && vendor.suspensionReason &&
       <p className="alert error"><strong>Suspension reason</strong><br /><span>{vendor.suspensionReason}</span></p>}
     {detailError && <div className="alert error" role="alert">{detailError}</div>}

@@ -3,8 +3,10 @@ import { productionBookingWhere } from '../common/booking-reporting';
 import { publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
 import { referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import { summarizeVendorCommercialTerms } from './vendor-metrics';
+import { expiringCoverageAt, vendorDocumentExpiryDeadline } from './vendor-document-expiry-window';
 
 export async function readVendorDirectory(prisma: PrismaService, tenantId?: string, now = new Date()) {
+  const expiryDeadline = vendorDocumentExpiryDeadline(now);
   const rows = await prisma.tenant.findMany({
     where: { kind: 'VENDOR', ...(tenantId && { id: tenantId }) },
     select: {
@@ -21,7 +23,8 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       } },
       users: { where: { lastLoginAt: { not: null } }, take: 1, select: { lastLoginAt: true } },
       vendorDocuments: { orderBy: { type: 'asc' }, select: {
-        type: true, currentStatus: true, versions: { orderBy: { versionNumber: 'desc' }, take: 1, select: { expiresAt: true } },
+        type: true, currentStatus: true,
+        versions: { orderBy: { versionNumber: 'desc' }, take: tenantId ? undefined : 1, select: { expiresAt: true, status: true } },
       } },
       products: {
         where: { status: 'LIVE', deletedAt: null, isTestData: false },
@@ -92,7 +95,12 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       acceptanceRate: metrics.get(row.id)?.acceptance ?? null, acceptanceDecisions: metrics.get(row.id)?.decisions ?? 0,
       rating: metrics.get(row.id)?.rating ?? null, onboardingStatus: onboarding?.status ?? null,
       agreementAcceptedAt: onboarding?.agreementAcceptedAt ?? null, agreementCountersignedAt: onboarding?.agreementCountersignedAt ?? null,
-      documents: (row.vendorDocuments || []).map(({ type, currentStatus, versions }) => ({ type, currentStatus, expiresAt: versions[0]?.expiresAt ?? null })),
+      documents: (row.vendorDocuments || []).map(({ type, currentStatus, versions }) => {
+        const version = versions[0];
+        const expiresAt = version?.expiresAt ?? null;
+        return { type, currentStatus, expiresAt,
+          ...(tenantId && { expiringCoverageAt: expiringCoverageAt({ type, versions }, now, expiryDeadline) }) };
+      }),
     };
     if (!row.vendorProfile) return { ...summary, vendorProfile: null };
     const { accountManager, ...profile } = row.vendorProfile;

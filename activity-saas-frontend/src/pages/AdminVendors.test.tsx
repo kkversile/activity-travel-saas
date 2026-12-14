@@ -54,6 +54,33 @@ describe('Admin vendor list', () => {
     }
   });
 
+  it('opens just the expiring documents in the alert section of an already linked vendor', async () => {
+    const originalUrl = location.href;
+    vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/vendors' ? [vendorRow] : {
+      ...vendorOverview, documents: [
+        { type: 'TRADE_LICENSE', currentStatus: 'PENDING', expiresAt: '2027-12-31T00:00:00Z', expiringCoverageAt: '2026-12-31T00:00:00Z' },
+        { type: 'TOURISM_REGISTRATION', currentStatus: 'PENDING', expiresAt: '2026-12-31T00:00:00Z', expiringCoverageAt: null },
+      ],
+    }) as never);
+    try {
+      history.replaceState({}, '', '/admin/vendors?vendorId=vendor-1');
+      render(<AdminVendors />);
+      await screen.findByRole('dialog', { name: 'Coastal Adventures' });
+      expect(screen.queryByRole('region', { name: 'Documents expiring within 30 days' })).not.toBeInTheDocument();
+
+      history.pushState({}, '', '/admin/vendors?vendorId=vendor-1&section=expiring-documents');
+      fireEvent(window, new PopStateEvent('popstate'));
+      const panel = within(await screen.findByRole('region', { name: 'Documents expiring within 30 days' }));
+      expect(panel.getByText('TRADE LICENSE')).toBeVisible();
+      expect(panel.queryByText('TOURISM REGISTRATION')).not.toBeInTheDocument();
+      expect(panel.getByText('Expires 31 Dec 2026')).toHaveAttribute('datetime', '2026-12-31T00:00:00Z');
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(location.search).toBe('');
+    } finally {
+      history.replaceState({}, '', originalUrl);
+    }
+  });
+
   it('creates a categorized vendor with a Supply manager and retries email without creating a second account', async () => {
     let attempts = 0;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {
