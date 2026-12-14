@@ -24,6 +24,7 @@ function mockBooking(deadline = row.confirmationDueAt) {
     return {
       items: [item],
       pagination: { page: 1, total: 1, totalPages: 1, limit: 25 },
+      outletActions: accepted ? 2 : 3,
       counts: { ACTION: accepted ? 0 : 1, UPCOMING: 26 },
       products: [{ id: 'p', name: 'Walk' }],
     } as never;
@@ -32,9 +33,11 @@ function mockBooking(deadline = row.confirmationDueAt) {
 
 it('opens a row, confirms it and refreshes the action counter', async () => {
   const spy = mockBooking();
-  render(<Bookings />);
+  const onActions = vi.fn();
+  render(<Bookings onActions={onActions} />);
   const action = await screen.findByRole('button', { name: 'Needs action 1' });
   expect(screen.getByRole('button', { name: 'Upcoming 26' })).toHaveAttribute('aria-pressed', 'true');
+  expect(onActions).toHaveBeenLastCalledWith(3);
   fireEvent.click(action);
   fireEvent.click(await screen.findByText('Test guest'));
   const dialog = within(await screen.findByRole('dialog'));
@@ -42,6 +45,7 @@ it('opens a row, confirms it and refreshes the action counter', async () => {
   expect(await screen.findByText('QA-10 confirmed.')).toBeVisible();
   expect(spy).toHaveBeenCalledWith('/vendor/bookings/book/confirm', { method: 'POST' });
   expect(await screen.findByRole('button', { name: 'Needs action 0' })).toBeVisible();
+  expect(onActions).toHaveBeenLastCalledWith(2);
 });
 it('blocks decisions after the deadline while waiting for the scheduled sweep', async () => {
   mockBooking('2020-12-19T00:00:00Z');

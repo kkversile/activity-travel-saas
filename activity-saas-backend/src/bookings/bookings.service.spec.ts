@@ -178,7 +178,7 @@ describe('BookingsService vendor booking search parity', () => {
   });
 
   it('counts all six vendor queues across pages while keeping the outlet and product scope', async () => {
-    const counts = [7, 5, 42, 9, 4, 55];
+    const counts = [7, 5, 42, 9, 4, 55, 12];
     const prisma: any = {
       booking: { count: jest.fn(async () => counts.shift()), findMany: jest.fn().mockResolvedValue([]) },
       product: { findMany: jest.fn().mockResolvedValue([{ id: 'p', currentRevision: { productName: 'Tea walk' } }]) },
@@ -189,12 +189,15 @@ describe('BookingsService vendor booking search parity', () => {
       page: 2, queue: 'UPCOMING', counts: '1', filterOptions: '1', q: 'Tea', productId: 'p', from: '2026-12-14',
     });
     expect(response).toMatchObject({
-      pagination: { total: 42, totalPages: 2 }, counts: { ACTION: 7, TODAY: 5, UPCOMING: 42, PAST: 9, CANCELLED: 4, ALL: 55 },
+      outletActions: 12, pagination: { total: 42, totalPages: 2 }, counts: { ACTION: 7, TODAY: 5, UPCOMING: 42, PAST: 9, CANCELLED: 4, ALL: 55 },
       products: [{ id: 'p', name: 'Tea walk' }],
     });
     const scope = { vendorTenantId: 'vendor-1', outletId: { in: ['outlet-1'] } };
     expect(prisma.product.findMany.mock.calls[0][0].where.bookings.some).toEqual(scope);
-    for (const [{ where }] of prisma.booking.count.mock.calls) {
+    expect(prisma.booking.count.mock.calls[6][0].where).toEqual({
+      ...scope, status: 'PENDING_VENDOR_CONFIRMATION', recordType: 'CANONICAL',
+    });
+    for (const [{ where }] of prisma.booking.count.mock.calls.slice(0,6)) {
       expect(where.AND?.[0] ?? where).toMatchObject({ ...scope, productId: 'p', serviceDate: { gte: new Date('2026-12-14') } });
     }
     const query = prisma.booking.findMany.mock.calls[0][0];

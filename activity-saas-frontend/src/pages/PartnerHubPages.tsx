@@ -107,8 +107,8 @@ export function PartnerDashboard({ onAddProduct, greetingName, businessName, rev
 export function PartnerProductsPage({ onEditRoute, onBulkUploadRoute, onAddProductRoute }: { onEditRoute?: (id: string) => void; onBulkUploadRoute?: () => void; onAddProductRoute?: () => void }) { return <Suspense fallback={<Loading />}><Products onEditRoute={onEditRoute} onBulkUploadRoute={onBulkUploadRoute} onAddProductRoute={onAddProductRoute} /></Suspense>; }
 export function PartnerEditProductPage({ productId, onDone, onChanged }: { productId: string; onDone: () => void; onChanged: () => void }) { return <Suspense fallback={<Loading />}><ProductBuilder key={productId} product={{ id: productId } as Product} fullPage onDone={onDone} onChanged={onChanged} /></Suspense>; }
 export function PartnerAddProductPage({ onDone, onChanged }: { onDone: () => void; onChanged: () => void }) { return <Suspense fallback={<Loading />}><ProductBuilder fullPage onDone={onDone} onChanged={onChanged} /></Suspense>; }
-export function PartnerBookingsPage({ onOpenGuestList }: { onOpenGuestList?: () => void }) {
-  return <Suspense fallback={<Loading />}><Bookings onOpenGuestList={onOpenGuestList} /></Suspense>;
+export function PartnerBookingsPage({ onOpenGuestList, onActions }: { onOpenGuestList?: () => void; onActions?: (count: number) => void }) {
+  return <Suspense fallback={<Loading />}><Bookings onActions={onActions} onOpenGuestList={onOpenGuestList} /></Suspense>;
 }
 export function PartnerPaymentsPage() { return <Suspense fallback={<Loading />}><Payouts /></Suspense>; }
 export function PartnerOnboardingPage({ onNavigate, onStatusChange }: { onNavigate?: (page: 'products') => void; onStatusChange?: (status: string) => void }) { return <Suspense fallback={<Loading />}><Onboarding onNavigate={onNavigate} onStatusChange={onStatusChange} /></Suspense>; }

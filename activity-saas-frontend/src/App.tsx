@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import './release-v2.css';
 import { Dashboard, Onboarding, Products, Inventory, Bookings, Payouts, Performance, AdminDashboard, AdminVendors, AdminProducts, AdminProductCreatePanel, AdminExperienceMatching, AdminReview, AdminCommercial, AdminEligibility, AdminBookings, AdminRefunds, FulfilmentCentre, AdminFulfilment, AdminSettlements, AdminQuality, AdminDemand, Opportunities, AdminDistribution, AdminUsers, AdminAgents, AdminBuyBox, AdminSettings, AdminAuditLog, AdminPromotions, AdminApprovals, AdminDeveloperNotes, VendorBuyBox, AgentProductView, AgentBookings, DeveloperNotesPage, PartnerAddProductPage, PartnerBookingsPage, PartnerBulkUploadPage, PartnerDashboard, PartnerEditProductPage, PartnerOnboardingPage, PartnerPaymentsPage, PartnerProductsPage, PartnerPromotionsPage, PartnerAgreementPage, PartnerReportsPage, PartnerSettingsPage, AgentDashboardPage, AgentFinancePage, AgentReportsPage, AgentSettingsPage, AgentMarketplace } from './lazyPages';
 import { Loading } from './components/Ui';
@@ -73,6 +73,9 @@ export default function App() {
 
 function PartnerApp() {
     const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+  const syncBookingCount = useCallback((bookings: number) => {
+    setHubCounts(current => current.bookings === bookings ? current : { ...current, bookings });
+  }, []);
   const reviewRevision = useReviewRevision(
     scopeReady && user?.role === 'VENDOR' && user.organizationRole !== 'FINANCE' && !user.partnerSupportPreview,
     activeOutletId,
@@ -234,7 +237,7 @@ function PartnerApp() {
     else if (['reviews', 'availability', 'website', 'social'].includes(page) && !canViewCatalogue) content = <div className="alert info" role="status">Your workspace role does not have access to this page.</div>;
     else if (page === 'products') content = <PartnerProductsPage onEditRoute={openVendorProduct} onBulkUploadRoute={() => navigateVendor('bulk-upload')} onAddProductRoute={() => navigateVendor('add-product')} />;
     else if (page === 'edit-product') content = <PartnerEditProductPage productId={vendorProductIdFromPath(window.location.pathname) || ''} onDone={() => navigateVendor('products')} onChanged={() => undefined} />;
-    else if (page === 'bookings') content = <PartnerBookingsPage onOpenGuestList={(!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)) ? () => navigateVendor('fulfilment') : undefined} />;
+    else if (page === 'bookings') content = <PartnerBookingsPage onActions={syncBookingCount} onOpenGuestList={(!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)) ? () => navigateVendor('fulfilment') : undefined} />;
     else if (page === 'payouts') content = <PartnerPaymentsPage />;
     else if (page === 'onboarding') content = <PartnerOnboardingPage onNavigate={() => navigateVendor('products')} onStatusChange={setOnboardingStatus} />;
     else if (page === 'add-product') content = addProductOutlets.some(outlet => outlet.id === activeOutletId)
