@@ -68,8 +68,9 @@ export class AdminSupportController {
   @Get() list(@CurrentUser() user: AuthUser,
     @Query('status', new ParseEnumPipe(VendorSupportStatus, { optional: true })) status?: VendorSupportStatus,
     @Query('before') before?: string, @Query('beforeId') beforeId?: string,
-    @Query('bookingId', new ParseUUIDPipe({ optional: true })) bookingId?: string, @Query('q') search?: string) {
-    return this.service.list(user, true, status, before, beforeId, bookingId, search);
+    @Query('bookingId', new ParseUUIDPipe({ optional: true })) bookingId?: string, @Query('q') search?: string,
+    @Query('firstResponse') firstResponse?: string) {
+    return this.service.list(user, true, status, before, beforeId, bookingId, search, firstResponse === 'overdue');
   }
   @Get('summary') summary(@CurrentUser() user: AuthUser) { return this.service.summary(user); }
   @Post('disputes') dispute(@CurrentUser() user: AuthUser, @Body() body: LogGuestDispute) { return this.service.logDispute(user, body); }
