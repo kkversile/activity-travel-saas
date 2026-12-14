@@ -921,7 +921,7 @@ html[data-default-midnight] .admin-shell {
 .finance-flow li[data-state="attention"] { background: var(--warn-soft); }
 .finance-flow li :is(span, small) { display: block; padding-inline-start: 18px; }
 .finance-flow li small { color: var(--voya-muted); }
-.finance-batch-register td small { display: block; margin-top: 3px; }
+.finance-batch-register td small, .finance-holds td small { display: block; margin-top: 3px; }
 .admin-finance .admin-finance-operations-label { margin-top: 22px; }
 .finance-tax-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 12px 0; }
 

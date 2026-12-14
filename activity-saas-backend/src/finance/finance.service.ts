@@ -1073,28 +1073,41 @@ export class FinanceService {
   async createHold(user: AuthUser, dto: SettlementHoldDto) {
     const reason = dto.reason?.trim();
     if (!reason) throw new ConflictException("SETTLEMENT_HOLD_REASON_REQUIRED");
+    const bookingReference = dto.bookingReference?.trim();
     const populated = [
       dto.vendorTenantId,
       dto.bookingId,
+      bookingReference,
       dto.financialEventId,
     ].filter(Boolean);
     if (
       dto.scope === SettlementHoldScope.VENDOR
         ? populated.length !== 1 || !dto.vendorTenantId
         : dto.scope === SettlementHoldScope.BOOKING
-          ? populated.length !== 1 || !dto.bookingId
+          ? populated.length !== 1 || !(dto.bookingId || bookingReference)
           : populated.length !== 1 || !dto.financialEventId
     )
       throw new ConflictException("SETTLEMENT_HOLD_SCOPE_SHAPE_INVALID");
     return this.prisma.$transaction(
       async (tx) => {
         let vendorTenantId = dto.vendorTenantId;
-        if (dto.bookingId) {
-          const booking = await tx.booking.findUnique({
-            where: { id: dto.bookingId },
-            select: { vendorTenantId: true },
+        let bookingId = dto.bookingId;
+        if (bookingId || bookingReference) {
+          const externalId = bookingReference ? await tx.publicIdentifier.findUnique({
+            where: { publicCode: bookingReference.toUpperCase() },
+            select: { entityType: true, entityId: true },
+          }) : null;
+          const id = bookingId ?? (externalId?.entityType === PublicEntity.BOOKING ? externalId.entityId : null);
+          const select = { id: true, vendorTenantId: true } as const;
+          let booking = await tx.booking.findUnique({
+            where: id ? { id } : { bookingCode: bookingReference!.toUpperCase() },
+            select,
           });
+          if (!booking && bookingReference && !id) {
+            booking = await tx.booking.findUnique({ where: { id: bookingReference }, select });
+          }
           if (!booking) throw new NotFoundException("Booking not found");
+          bookingId = booking.id;
           vendorTenantId = booking.vendorTenantId;
         }
         if (dto.financialEventId) {
@@ -1110,7 +1123,7 @@ export class FinanceService {
           data: {
             scope: dto.scope,
             vendorTenantId: vendorTenantId!,
-            bookingId: dto.bookingId ?? null,
+            bookingId: bookingId ?? null,
             financialEventId: dto.financialEventId ?? null,
             reason,
             reference: dto.reference?.trim() || null,
@@ -2065,11 +2078,69 @@ export class FinanceService {
       });
     }
   }
-  holds() {
-    return this.prisma.settlementHold.findMany({
+  async holds() {
+    const bookingSelect = { id: true, bookingCode: true } as const;
+    const holds = await this.prisma.settlementHold.findMany({
       where: { status: SettlementHoldStatus.ACTIVE },
-      orderBy: { createdAt: "desc" },
-      take: 200,
+      include: {
+        vendorTenant: { select: { name: true } },
+        booking: { select: bookingSelect },
+        financialEvent: { select: { reference: true, type: true, booking: { select: bookingSelect } } },
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+    });
+    if (!holds.length) return [];
+    const bookingIds = holds.flatMap(({ booking, financialEvent }) => {
+      const target = booking ?? financialEvent?.booking;
+      return target ? [target.id] : [];
+    });
+    const [bookingCodes, creators, batches] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.BOOKING, bookingIds),
+      this.prisma.user.findMany({
+        where: { id: { in: [...new Set(holds.map(row => row.createdById))] } },
+        select: { id: true, fullName: true },
+      }),
+      this.prisma.settlementBatch.findMany({
+        where: {
+          vendorTenantId: { in: [...new Set(holds.map(row => row.vendorTenantId))] },
+          status: { in: [SettlementBatchStatus.READY_FOR_PAYOUT, SettlementBatchStatus.PAYOUT_BLOCKED] },
+        },
+        select: {
+          vendorTenantId: true,
+          currency: true,
+          lines: {
+            select: {
+              bookingId: true,
+              netVendorPayable: true,
+              allocations: { select: { financialEventId: true, financialEvent: { select: { amount: true, vendorAmount: true } } } },
+            },
+          },
+        },
+      }),
+    ]);
+    const creatorNames = new Map(creators.map(row => [row.id, row.fullName]));
+    const batchesByVendor = new Map<string, typeof batches>();
+    for (const batch of batches) {
+      const list = batchesByVendor.get(batch.vendorTenantId) ?? [];
+      list.push(batch);
+      batchesByVendor.set(batch.vendorTenantId, list);
+    }
+    return holds.map(({ vendorTenant, booking, financialEvent, ...hold }) => {
+      const target = booking ?? financialEvent?.booking;
+      const amounts = new Map<string, Prisma.Decimal>();
+      for (const batch of batchesByVendor.get(hold.vendorTenantId) ?? []) {
+        const amount = settlementHeldAmount(batch, [hold]);
+        if (amount.gt(0)) amounts.set(batch.currency, (amounts.get(batch.currency) ?? this.zero()).plus(amount));
+      }
+      return {
+        ...hold,
+        vendorName: vendorTenant.name,
+        booking: target ? { id: target.id, reference: bookingCodes.get(target.id) ?? target.bookingCode } : null,
+        eventLabel: financialEvent?.reference || financialEvent?.type || null,
+        createdByName: creatorNames.get(hold.createdById) ?? null,
+        openBatchAmounts: [...amounts].sort(([left], [right]) => left.localeCompare(right))
+          .map(([currency, amount]) => ({ currency, amount: amount.toFixed(2) })),
+      };
     });
   }
   batch(id: string) {
