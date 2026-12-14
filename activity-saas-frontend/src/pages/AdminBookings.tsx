@@ -8,6 +8,7 @@ import AdminBookingSummary from './AdminBookingSummary';
 import { bookingVisitLabel } from "../components/Ui";
 import { useEffect, useRef, useState } from 'react';
 import { api, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
+import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Loading, Panel, shortDate, money } from '../components/Ui';
 
 const queues = [['ALL', 'All'], ['PENDING_MANUAL_REVIEW', 'Manual Review'], ['PENDING_VENDOR_CONFIRMATION', 'Vendor Pending'], ['CONFIRMED', 'Confirmed'], ['REDEEMED', 'Redeemed'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['REJECTED', 'Rejected'], ['CONFIRMATION_EXPIRED', 'Expired'], ['LEGACY', 'Legacy']] as const;
@@ -159,6 +160,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     try {
       const endpointAction = action === 'confirm' ? 'manual-confirm' : 'manual-reject';
       await api.request(`/admin/bookings/${id}/${endpointAction}`, { method: 'POST', body: action === 'reject' ? JSON.stringify({ reason }) : undefined });
+      refreshAdminNavigationCounts();
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -191,6 +193,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         method: 'POST',
         body: JSON.stringify({ reasonCategory: cancelCategory, reason: cancelReason.trim() }),
       });
+      refreshAdminNavigationCounts();
       const updated = await api.request<AdminBooking>(`/admin/bookings/${selected.id}`);
       setSelected(updated);
       setCancelPreview(null);
@@ -227,6 +230,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }, []);
 
   async function refreshAfterReschedule(id: string) {
+    refreshAdminNavigationCounts();
     try {
       const detail = await api.request<AdminBooking>(`/admin/bookings/${id}`);
       setSelected(current => current?.id === id ? detail : current);
@@ -332,6 +336,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           setSelected(current => current?.id === updated.id ? { ...updated, notes: current.notes } : current);
           setCancelPreview(null);
           setCancelNotice('Booking reassigned to the backup vendor.');
+          refreshAdminNavigationCounts();
           void load();
         }} />}
     {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'

@@ -34,14 +34,20 @@ const staffFields = {
   assignee: { select: { id: true, fullName: true } },
 } satisfies Prisma.VendorSupportTicketSelect;
 
-function staffScope(actor: Staff): Prisma.VendorSupportTicketWhereInput {
+export function supportStaffScope(actor: Staff): Prisma.VendorSupportTicketWhereInput | null {
   if (actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' && actor.staffRole === 'OPERATIONS') return {};
   if (actor.role === 'ADMIN') {
     if (actor.staffRole === 'SUPPLY') return { source: 'VENDOR' };
     if (actor.staffRole === 'AGENT_MANAGER') return { source: 'AGENT' };
     if (actor.staffRole === 'FINANCE') return { topic: 'PAYMENT' };
   }
-  throw new ForbiddenException('Support access requires an assigned staff role.');
+  return null;
+}
+
+function staffScope(actor: Staff): Prisma.VendorSupportTicketWhereInput {
+  const scope = supportStaffScope(actor);
+  if (!scope) throw new ForbiddenException('Support access requires an assigned staff role.');
+  return scope;
 }
 
 function ticketScope(actor: AuthUser, staff: boolean): Prisma.VendorSupportTicketWhereInput {

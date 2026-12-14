@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
+import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SupportMessages, supportStatusLabels, type SupportMessage, type SupportSource, type SupportStatus } from './PartnerSupport';
 
@@ -147,6 +148,7 @@ export default function AdminSupport({ canLogDispute, currentUserId }: { canLogD
         }),
       });
       select(next);
+      refreshAdminNavigationCounts();
       await Promise.all([load(), refreshSummary()]);
     }, setDrawerError);
   }
@@ -157,6 +159,7 @@ export default function AdminSupport({ canLogDispute, currentUserId }: { canLogD
       const next = await api.request<Detail & { alreadyOpen: boolean }>(path + '/disputes', { method: 'POST', body: JSON.stringify(report) });
       setReport(initialForm);
       select(next);
+      refreshAdminNavigationCounts();
       if (next.alreadyOpen) setDrawerNotice('This booking already has an open dispute. Add any new information as a case note.');
       await Promise.all([load(), refreshSummary()]);
     }, setDrawerError);
