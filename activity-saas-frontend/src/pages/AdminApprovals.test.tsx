@@ -212,6 +212,40 @@ describe('Admin work queue', () => {
     });
   });
 
+  it('reviews a pricing rule in a drawer with its submitter and effective time', async () => {
+    const row = {
+      id: 'price-v2', title: 'Seasonal Voya margin', type: 'PRICING_RULE', status: 'PENDING',
+      publicCode: 'APR-0148', requesterName: 'Neha Kapoor', canDecide: true, updatedAt: '2026-12-14T00:00:00Z',
+      details: { Version: '2', Starts: '2 Jan 2027, 10:00 am IST', 'Proposal reason': 'Cover the seasonal operating cost.' },
+    };
+    const decisionPath = '/admin/work-queue/PRICING_RULE/price-v2/decision';
+    let pending = true;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return (pending ? [row] : []) as never;
+      if (path === decisionPath) { pending = false; return { decided: true } as never; }
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    const open = await screen.findByRole('button', { name: 'Review Seasonal Voya margin' });
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('dialog', { name: row.title });
+    expect(dialog.tagName).toBe('DIALOG');
+    const drawer = within(dialog);
+    expect(drawer.getByText(/APR-0148.*From Neha Kapoor/)).toBeVisible();
+    expect(drawer.getByText(row.details.Starts)).toBeVisible();
+    expect(drawer.getByText(row.details['Proposal reason'])).toBeVisible();
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog', { name: row.title })).not.toBeInTheDocument();
+    fireEvent.click(open);
+    fireEvent.change(screen.getByLabelText('Review notes (required to reject)'), { target: { value: 'Checked the contract.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText('Pricing rule approved.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(decisionPath, {
+      method: 'POST', body: JSON.stringify({ decision: 'approve', reason: 'Checked the contract.' }),
+    });
+  });
+
   it('flags a commission boost to the assigned Supply manager and opens the same notice from their alert', async () => {
     const row = { id: 'boost-version', type: 'COMMISSION_BOOST', title: 'Shared kayak', status: 'FYI',
       updatedAt: '2026-12-11T00:00:00Z', assigneeId: 'original', assigneeName: 'Revenue reviewer',
