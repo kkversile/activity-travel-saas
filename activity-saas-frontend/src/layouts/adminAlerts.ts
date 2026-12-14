@@ -35,7 +35,7 @@ type AdminAlert = { id: string; label: string; page: AdminPage; options?: AdminA
 
 export function actionAlerts(operational: OperationalAlert[], queue: QueueSummary | null | undefined) {
   const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, section }) => ({
-    id: page + (vendorId || ''), label: `${count} ${count === 1 ? singular : plural}`, page,
+    id: [page, vendorId || singular].join(':'), label: `${count} ${count === 1 ? singular : plural}`, page,
     options: { vendorId, section, ...(bookingId && { bookingId }) },
   }));
   const overdue = queue?.reviewAlerts?.overdueProducts;

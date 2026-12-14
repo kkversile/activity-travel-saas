@@ -40,6 +40,7 @@ function money(amounts: Money) {
 }
 function status(channel: Channel) {
   if (!channel.active) return 'Disabled';
+  if (channel.syncErrors && channel.categoryIssues) return `${channel.syncErrors + channel.categoryIssues} channel issues`;
   if (channel.syncErrors) return `${channel.syncErrors} feed errors`;
   if (channel.categoryIssues) return `${channel.categoryIssues} category mapping ${channel.categoryIssues === 1 ? 'issue' : 'issues'}`;
   if (channel.type !== 'DIRECT' && !channel.contracted) return 'No active contract';

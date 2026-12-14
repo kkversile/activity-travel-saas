@@ -5,9 +5,11 @@ import { readAdminNavigationCounts } from './admin-navigation-counts';
 describe('Admin sidebar queue counts', () => {
   const booking = { count: jest.fn().mockResolvedValue(4) };
   const distributionProjectionFailure = { count: jest.fn().mockResolvedValue(3) };
+  const activityCategory = { findMany: jest.fn().mockResolvedValue([]) };
+  const productChannelMapping = { findMany: jest.fn().mockResolvedValue([]) };
   const vendorSupportTicket = { count: jest.fn().mockResolvedValue(2) };
   const queryRaw = jest.fn().mockResolvedValue([{ total: 1 }]);
-  const prisma = { booking, distributionProjectionFailure, vendorSupportTicket, $queryRaw: queryRaw } as unknown as PrismaService;
+  const prisma = { booking, distributionProjectionFailure, activityCategory, productChannelMapping, vendorSupportTicket, $queryRaw: queryRaw } as unknown as PrismaService;
   const admin = { sub: 'admin', email: 'admin@example.test', role: 'ADMIN', tenantId: null } satisfies AuthUser;
 
   beforeEach(() => jest.clearAllMocks());
@@ -35,6 +37,15 @@ describe('Admin sidebar queue counts', () => {
     expect(distributionProjectionFailure.count).not.toHaveBeenCalled();
     expect(booking.count).not.toHaveBeenCalled();
     expect(vendorSupportTicket.count).not.toHaveBeenCalled();
+  });
+
+  it('includes listings needing a category mapping in the channel count', async () => {
+    activityCategory.findMany.mockResolvedValueOnce([{ id: 'category', code: 'ADVENTURE', name: 'Adventure', mmtCategoryCode: null, active: true }]);
+    productChannelMapping.findMany.mockResolvedValueOnce([{ productId: 'p', channelId: 'mmt', product: {
+      productCode: 'P-01', currentRevision: { productName: 'Rock climb', category: '  Adventure ' },
+      tenant: { name: 'Local operator', vendorProfile: null },
+    } }]);
+    expect(await readAdminNavigationCounts(prisma, admin)).toEqual({ bookings: 4, distribution: 4 });
   });
 
   it('skips all operational counts for QC', async () => {

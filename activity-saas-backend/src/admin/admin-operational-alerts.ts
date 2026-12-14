@@ -2,7 +2,7 @@ import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
 import { pendingConfirmationDueSoon } from '../bookings/admin-booking-views';
 import type { PrismaService } from '../prisma/prisma.service';
-import { countFeedErrors } from './admin-navigation-counts';
+import { readDistributionIssueCounts } from './admin-navigation-counts';
 
 const documentExpiryWindow = 30 * 24 * 60 * 60 * 1000;
 
@@ -20,7 +20,7 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
   const watchBookings = hasPermission(actor, 'admin.booking.read') &&
     (actor.role === 'SUPER_ADMIN' || !actor.staffRole || ['OPERATIONS', 'SUPPLY'].includes(actor.staffRole));
   const watchDocuments = hasPermission(actor, 'document.review') && hasPermission(actor, 'admin.vendor.directory');
-  const [nearDue, docs, syncErrors] = await Promise.all([
+  const [nearDue, docs, distribution] = await Promise.all([
     watchBookings ? prisma.booking.findMany({ where: pendingConfirmationDueSoon(now), select: { id: true } }) : [],
     watchDocuments ? prisma.$queryRaw<Array<{ vendorId: string; name: string; count: number }>>`
       SELECT t.id AS "vendorId", COALESCE(NULLIF(vp."legalBusinessName", ''), t.name) AS name, COUNT(*)::int count
@@ -33,14 +33,17 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
       WHERE current_version.status='VERIFIED' AND current_version."expiresAt" BETWEEN ${now} AND ${new Date(now.getTime() + documentExpiryWindow)}
       GROUP BY t.id, t.name, vp."legalBusinessName" ORDER BY name, t.id
     ` : [],
-    countFeedErrors(prisma, actor),
+    readDistributionIssueCounts(prisma, actor, now),
   ]);
 
   const alerts: OperationalAlert[] = [];
   if (nearDue.length) alerts.push({ count: nearDue.length, singular: 'booking is close to vendor confirmation expiry',
     plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due',
     ...(nearDue.length === 1 && { bookingId: nearDue[0].id }) });
-  if (syncErrors) alerts.push({ count: syncErrors, singular: 'feed sync error', plural: 'feed sync errors',
+  if (distribution?.feedErrors) alerts.push({ count: distribution.feedErrors, singular: 'feed sync error', plural: 'feed sync errors',
+    page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors' }) });
+  if (distribution?.categoryIssues) alerts.push({ count: distribution.categoryIssues, singular: 'MakeMyTrip listing needs a category mapping',
+    plural: 'MakeMyTrip listings need a category mapping',
     page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors' }) });
   for (const doc of docs) {
     alerts.push({ count: doc.count, singular: `document for ${doc.name} expires within 30 days`,

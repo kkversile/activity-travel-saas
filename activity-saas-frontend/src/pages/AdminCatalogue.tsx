@@ -5,6 +5,7 @@ import { useDestinationCatalogue } from '../components/product-wizard/Destinatio
 import { editorCategories, type Taxonomy } from '../components/product-wizard/editorChoices';
 import { destinationCityToken, indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../../../activity-saas-backend/src/common/product-entry-contract';
 import AdminTaxonomyReview, { type CatalogueReviewTarget } from './AdminTaxonomyReview';
+import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 
 type CatalogueCategory = Omit<Taxonomy, 'subcategories'> & {
   mmtCategoryCode: string | null; active?: boolean;
@@ -137,6 +138,7 @@ function CategoryMapping({ category, canEdit, openMapping, onSaved }: {
         method: 'PATCH', body: JSON.stringify({ code: draft.trim(), previousCode: category.mmtCategoryCode }),
       });
       onSaved(saved.mmtCategoryCode, saved.refreshedListings ?? 0);
+      refreshAdminNavigationCounts();
       setEditing(false);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save the mapping.'); }
     finally { setBusy(false); }
