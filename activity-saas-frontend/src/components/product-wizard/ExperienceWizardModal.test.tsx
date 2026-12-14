@@ -127,6 +127,7 @@ describe('activity location', () => {
     const draft: ProductRevision = {
       ...revision('location-draft', 'DRAFT'), productName: 'Munnar Museum Visit',
       type: 'ACTIVITY', subType: 'ATTRACTION', address, lat: 10.0896, lon: 77.0647,
+      countryName: 'India', stateName: 'Kerala', cityName: 'Munnar',
     };
     const product: Product = { id: 'location-product', tenantId: 'vendor', productCode: 'PRD-LOCATION', status: 'DRAFT', revisions: [draft], variants: [] };
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {
