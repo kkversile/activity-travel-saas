@@ -1,3 +1,4 @@
+import { helpLink } from '../vendorHelp';
 import { savedPickupDetails } from '../../../activity-saas-backend/src/common/booking-pickup';
 import BookingAddOnLines from '../components/BookingAddOnLines';
 import { bookingVisitLabel } from '../components/Ui';
@@ -944,6 +945,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
             </ol>
             {!selected.timeline.length && <small>No events recorded.</small>}
           </div>
+          <a className="btn small" href={helpLink(selected.publicCode || selected.bookingCode)}>Raise a request</a>
           {selected.recordType === 'CANONICAL' && (
             <footer>
               {['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION'].includes(selected.status) && (

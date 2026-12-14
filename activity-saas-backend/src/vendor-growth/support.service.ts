@@ -10,6 +10,7 @@ import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { VENDOR_WEBSITE_CHANNEL } from './growth-providers';
+import { contactFields, contactKey } from '../common/supply-contact';
 import { readPlatformControls } from '../common/platform-controls';
 
 export const supportTopics = ['BOOKING', 'PAYMENT', 'PRODUCT', 'AGREEMENT', 'TECHNICAL'] as const;
@@ -71,6 +72,37 @@ function text(input: TicketInput) {
 @Injectable()
 export class SupportService {
   constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly outlets: VendorOutletAccessService) {}
+
+  async vendorHelp(actor: AuthUser) {
+    const tenantId = requireTenant(actor);
+    const financial = actor.organizationRole === 'OWNER' || actor.organizationRole === 'FINANCE';
+    const [profile, { sla }, payout] = await Promise.all([
+      this.db.vendorProfile.findUnique({ where: { tenantId }, select: { accountManagerName: true,
+        accountManager: { select: { id: true, fullName: true, active: true, role: true, staffRole: true } } } }),
+      readPlatformControls(this.db),
+      financial ? this.db.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId },
+        select: { active: true, cycleMode: true, weeklyDay: true, settlementDelayDays: true } }) : null,
+    ]);
+    const assigned = profile?.accountManager;
+    const manager = assigned?.active && assigned.role === 'ADMIN' && assigned.staffRole === 'SUPPLY' ? assigned : null;
+    const teamKey = contactKey('');
+    const managerKey = contactKey(manager?.id ?? '');
+    const rows = await this.db.globalSetting.findMany({
+      where: { id: { in: manager ? [managerKey, teamKey] : [teamKey] } }, select: { id: true, value: true },
+    });
+    const contact = (id: string) => {
+      const { phone, whatsapp, email, hours } = contactFields(rows.find(row => row.id === id)?.value);
+      return { phone, whatsapp, email, hours };
+    };
+    const direct = contact(managerKey);
+    const useDirect = Boolean(manager && (direct.phone || direct.whatsapp || direct.email));
+    return {
+      manager: manager?.fullName || (!assigned && profile?.accountManagerName) || null,
+      contact: useDirect ? direct : contact(teamKey), teamContact: !useDirect,
+      qcHours: sla.qcHours, responseHours: sla.supportFirstResponseHours,
+      payout: payout?.active ? payout : null,
+    };
+  }
 
   async list(actor: AuthUser, staff: boolean, status?: VendorSupportStatus, before?: string, beforeId?: string, bookingId?: string, searchInput?: string) {
     const scope = ticketScope(actor, staff);

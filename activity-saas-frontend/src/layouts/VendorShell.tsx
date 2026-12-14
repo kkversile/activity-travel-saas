@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { api } from '../api';
+import { VendorHelpContext, type HelpInfo } from '../vendorHelp';
 import type { VendorOutlet } from '../api';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -39,6 +41,16 @@ export default function VendorShell({
   activeKey, navItems, vendorName, vendorLocation, statusLabel, onboardingStatus,
   onNavigate, onSignOut, onChangePassword, outlets = [], outletAccess, activeOutletId = null, onOutletChange, children,
 }: Props) {
+  const showHelp = navItems.some(item => item.key === 'help');
+  const [help, setHelp] = useState<HelpInfo>();
+  useEffect(() => {
+    if (!showHelp) return;
+    let active = true;
+    api.request<HelpInfo>('/vendor/support/tickets/help').then(value => {
+      if (active) setHelp(value);
+    }).catch(() => { if (active) setHelp(undefined); });
+    return () => { active = false; };
+  }, [showHelp, activeKey === 'help']);
   const [menuOpen, setMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const drawer = useRef<HTMLDialogElement>(null);
@@ -108,8 +120,10 @@ export default function VendorShell({
           </div>;
         })}
       </nav>
-      {navItems.some(item => item.key === 'help') && <button type="button" className="partner-sidebar-help" onClick={() => go('help')}>
-        <b>Need help?</b>Help &amp; support
+      {showHelp && <button type="button" className="partner-sidebar-help" style={{ overflowWrap: 'anywhere' }} onClick={() => go('help')}>
+        <b>Need help?</b>{help?.manager ? help.manager + ', your supply manager' : 'Voya Supply team'}
+        <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{help?.teamContact && help.manager && help.contact.phone && 'Team · '}
+          {help?.contact.phone || 'Help & support'}</span>
       </button>}
     </>;
   }
@@ -167,12 +181,13 @@ export default function VendorShell({
         <div className="partner-topbar-popover" id="partner-account-menu" popover="auto">
           <b>{vendorName}</b><p>{[vendorLocation, statusLabel].filter(Boolean).join(' · ')}</p>
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('settings')}>Team &amp; settings</button>
+          {showHelp && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('help')}>Help &amp; support</button>}
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={onChangePassword}>Change password</button>
           <button type="button" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
       {awaitingApproval && onboardingStatus && <div className="partner-status-banner" role="status">{statusLabel}</div>}
-      <div className="partner-content" id="partner-page-content" tabIndex={-1}>{children}</div>
+      <div className="partner-content" id="partner-page-content" tabIndex={-1}><VendorHelpContext.Provider value={help}>{children}</VendorHelpContext.Provider></div>
     </main>
   </div>;
 }

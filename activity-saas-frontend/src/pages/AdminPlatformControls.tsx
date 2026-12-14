@@ -157,6 +157,7 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
         </dl>
         <button type="button" className="btn small" onClick={onEditTemplates}>Edit templates</button>
       </Panel>
+      <SupplyContacts />
       <Panel title="Data">
         <dl className="platform-settings-facts">
           <Fact label="Test products">{data.testProducts} flagged</Fact>
@@ -168,3 +169,55 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
   </div>;
 }
 
+
+type SupplyContact = { manager: { id: string; fullName: string; email?: string };
+  phone: string; whatsapp: string; email: string; hours: string; version: number };
+
+function SupplyContacts() {
+  const [rows, setRows] = useState<SupplyContact[]>([]);
+  const [draft, setDraft] = useState<SupplyContact>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const endpoint = '/admin/settings/supply-contacts';
+  async function edit() {
+    setBusy(true); setError(''); setSaved(false);
+    try {
+      const contacts = await api.request<SupplyContact[]>(endpoint);
+      setRows(contacts); setDraft(contacts[0]);
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!draft || busy) return;
+    setBusy(true); setError('');
+    const { manager, ...fields } = draft;
+    try {
+      await api.request(endpoint, { method: 'PATCH', body: JSON.stringify({ managerId: manager.id, ...fields }) });
+      setSaved(true); setDraft(undefined);
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <Panel title="Vendor support contacts">
+    <p>Publish business details for an assigned supply manager. Vendors without a direct contact see the team details.</p>
+    {error && <ErrorBox error={error} />}
+    {saved && <p role="status">Support contact saved.</p>}
+    {!draft ? <button className="btn small" disabled={busy} onClick={edit}>Manage support contacts</button> :
+      <form onSubmit={save}>
+        <label className="field">Contact<select disabled={busy} value={draft.manager.id} onChange={event => {
+          setDraft(rows.find(row => row.manager.id === event.target.value)); setError('');
+        }}>{rows.map(({ manager }) => <option key={manager.id} value={manager.id}>{manager.fullName}{manager.email && ' · ' + manager.email}</option>)}</select></label>
+        {(['phone', 'whatsapp', 'email', 'hours'] as const).map(key => {
+          const number = key === 'phone' || key === 'whatsapp';
+          return <label className="field" key={key}>{{ phone: 'Call', whatsapp: 'WhatsApp', email: 'Business email', hours: 'Working hours and time zone' }[key]}
+            <input value={draft[key]} disabled={busy} type={number ? 'tel' : key === 'email' ? 'email' : 'text'}
+              maxLength={number ? 16 : key === 'hours' ? 100 : 254} pattern={number ? '[+][1-9][0-9]{6,14}' : undefined}
+              placeholder={number ? '+ followed by country code and number' : undefined}
+              onChange={event => setDraft({ ...draft, [key]: event.target.value })} /></label>;
+        })}
+        <div className="status-actions"><button type="button" className="btn" disabled={busy} onClick={() => { setDraft(undefined); setError(''); }}>Cancel</button>
+          <button className="btn primary" disabled={busy}>Save support contact</button></div>
+      </form>}
+  </Panel>;
+}

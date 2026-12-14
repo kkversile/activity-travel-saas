@@ -1,0 +1,50 @@
+.vendor-help {
+  display: grid;
+  grid-template-columns: minmax(0,1.6fr) minmax(0,1fr);
+  gap: 16px;
+  align-items: start;
+}
+.vendor-help :is(.support-workspace,.partner-page-column,.panel-body,.partner-growth-fields > label) { min-width: 0; }
+.vendor-help .partner-page-column { display: grid; gap: 16px; }
+.vendor-reference-shell .vendor-help .panel-body { padding: 0; overflow-wrap: anywhere; }
+.vendor-help .help-identity { display:flex; align-items:center; gap:12px; }
+.vendor-help .help-identity small { display:block; color:var(--voya-muted); }
+.vendor-help .help-manager dl { display:grid; grid-template-columns:80px minmax(0,1fr); gap:8px; }
+.vendor-help .help-manager dd { margin:0; }
+.vendor-help .help-manager dt { color:var(--voya-muted); }
+.vendor-help a:not(.btn),.vendor-help .help-code { color:var(--voya-primary); text-decoration: underline; text-underline-offset: 3px; }
+.vendor-reference-shell .vendor-help form.partner-growth-fields { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.vendor-help form.partner-growth-fields > :nth-child(n+3),.vendor-help .help-dialog form.partner-growth-fields > * { grid-column:1 / -1; }
+.vendor-help form.partner-growth-fields > button { justify-self:start; width:auto; }
+.vendor-reference-shell .vendor-help label.partner-growth-fields { display:flex; align-items:center; gap:10px; margin:10px 0; }
+.vendor-help label.partner-growth-fields select { width:auto; min-width:0; max-width:80%; }
+.vendor-help .panel-body > h3 { font-size:16px; margin:20px 0 8px; }
+.vendor-help .help-history { overflow-x:auto; }
+.vendor-reference-shell .vendor-help .help-history table { width:100%; min-width: 480px; border-collapse:collapse; font-size:13px; }
+.vendor-help .help-history :is(th,td) { padding:10px 6px; text-align:left; white-space:normal; border-bottom:1px solid var(--voya-border); }
+.vendor-help .help-history th { color:var(--voya-muted); }
+.vendor-help .help-history tr > :nth-child(2) { min-width:110px; }
+.vendor-help .help-history tbody tr { cursor:pointer; }
+.vendor-help .help-history tbody tr:hover { background:rgb(10 155 130 / 6%); }
+.vendor-help .help-code { background:none; border:0; padding:0; font:inherit; font-weight:600; cursor:pointer; }
+.vendor-help .help-status { display:inline-block; padding:3px 8px; border-radius:16px; font-size:12px; font-weight:600; color:#815212; background:#fff1d4; }
+.vendor-help .help-status.RESOLVED { color:#126343; background:#daf7eb; }
+.vendor-help .help-status.INVESTIGATING { color:#254b7e; background:#e6efff; }
+.vendor-help .help-dialog { width:min(600px,94vw); max-height:90dvh; border:0; padding:0; border-radius:16px; color:inherit; overscroll-behavior:contain; }
+.vendor-help .help-dialog::backdrop { background:rgb(4 30 34 / 58%); }
+.vendor-help .help-dialog .panel { margin:0; overflow-wrap:anywhere; }
+.vendor-help .help-dialog .support-messages { max-height:35dvh; overflow:auto; }
+.vendor-help .help-dialog .support-staff { border-inline-start:3px solid var(--voya-primary); padding-inline-start:12px; }
+@media (max-width:1100px) {
+  .vendor-help { grid-template-columns:minmax(0,1fr); }
+  .vendor-help .partner-page-column { display:contents; }
+  .vendor-help .help-manager { order:-1; }
+}
+@media (max-width:600px) {
+  .vendor-reference-shell .vendor-help form.partner-growth-fields { grid-template-columns:minmax(0,1fr); }
+}
+.vendor-help .help-identity .partner-avatar {
+  display:grid; flex:none; width:40px; height:40px; place-items:center;
+  border-radius:50%; font-weight:700; background:#d9f5ee; color:#135b51;
+}
+.vendor-help .help-history time { white-space:nowrap; }

@@ -46,3 +46,35 @@ describe('Admin support inbox search', () => {
     }));
   });
 });
+
+describe('Vendor help', () => {
+  const actor: AuthUser = { ...staff, role: 'VENDOR', organizationRole: 'OWNER', tenantId: 'tenant-a' };
+  const manager = { id: 'alice', role: 'ADMIN', active: true, staffRole: 'SUPPLY', fullName: 'Alice Clark' };
+  function setup(assigned: typeof manager | null) {
+    const db = {
+      vendorProfile: { findUnique: jest.fn().mockResolvedValue({ accountManager: assigned }) },
+      vendorSettlementPolicy: { findUnique: jest.fn().mockResolvedValue({ active: true, cycleMode: 'WEEKLY', weeklyDay: 4 }) },
+      globalSetting: {
+        findUnique: jest.fn().mockResolvedValue({ value: { sla: { qcHours: 36, supportFirstResponseHours: 5 } } }),
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'vendor.help.alice', value: { email: 'manager@example.org', private: 'hidden' } },
+          { id: 'vendor.help.team', value: { email: 'team@example.org' } },
+        ]),
+      },
+    };
+    return { db, service: new SupportService(db as never, {} as never, {} as never) };
+  }
+  it('uses only published fields for the assigned manager and reads the tenant cycle and live targets', async () => {
+    const { db, service } = setup(manager);
+    const result = await service.vendorHelp(actor);
+    expect(db.vendorProfile.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: 'tenant-a' } }));
+    expect(result).toMatchObject({ manager: 'Alice Clark', qcHours: 36, responseHours: 5, payout: { weeklyDay: 4 } });
+    expect(result.contact).toEqual({ email: 'manager@example.org', phone: '', whatsapp: '', hours: '' });
+  });
+  it.each([null, { ...manager, active: false }])('restricts team fallback and financial fields', async assigned => {
+    const { db, service } = setup(assigned);
+    const result = await service.vendorHelp({ ...actor, organizationRole: 'OPERATIONS' });
+    expect(result).toMatchObject({ manager: null, teamContact: true, contact: { email: 'team@example.org' }, payout: null });
+    expect(db.vendorSettlementPolicy.findUnique).not.toHaveBeenCalled();
+  });
+});
