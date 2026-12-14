@@ -49,6 +49,7 @@ const factorBasisLabels = {
 };
 type SelectionFactorBasis = keyof typeof factorBasisLabels;
 type SelectionRules = {
+  marginFloorPercent?: number;
   id?: string;
   updatedAt?: string;
   scope: string;
@@ -529,7 +530,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     (master) =>
       new Set(master.products.map((product) => product.vendor.id)).size > 1,
   ).length;
-  const failovers30d = insights.reduce(
+  const savedByBackup30d = insights.reduce(
     (total, item) => total + item.failoversHandled,
     0,
   );
@@ -601,9 +602,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
           <small>waiting for content team</small>
         </div>
         <div className="matching-kpi">
-          <span>Failovers · 30 days</span>
-          <b>{failovers30d}</b>
-          <small>bookings saved by a backup vendor</small>
+          <span>Saved by backup · 30 days</span>
+          <b>{savedByBackup30d}</b>
+          <small>bookings confirmed with a replacement vendor</small>
         </div>
       </div>
       <div
@@ -767,7 +768,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                       : "No eligible winner"}
                   </b>
                 </div>
-                {preview.provisional && <p className="muted">This result is provisional. Select an approved agent to evaluate agent commission and confirm the {preview.marginFloorPercent ?? 4}% net-margin floor.</p>}
+                {preview.provisional && <p className="muted">This result is provisional. Select an approved agent to evaluate agent commission and check {preview.marginFloorPercent == null ? "the approved net-margin floor" : `the ${preview.marginFloorPercent}% net-margin floor`}.</p>}
                 {preview.bookingTieBreakApplied && <p role="status" className="muted">The winning vendor had fewer bookings today than an equally ranked vendor.</p>}
                 {preview.vendorCostComparable === false && preview.offers.some(offer => offer.eligible || offer.provisionalEligible) &&
                   <p role="status" className="muted">The cost factor needs a supplier amount in the same currency for every eligible offer. The score uses the other available factors.</p>}
@@ -1309,7 +1310,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                 <li>✓ Available for the date, slot and number of guests</li>
                 <li>✓ Allowed on this channel, inside booking cut-off</li>
                 <li>✓ Vendor active, documents valid, not on payout hold</li>
-                <li>✓ Net margin at or above the 4% floor for this channel</li>
+                <li>✓ Net margin meets {selectionRules?.marginFloorPercent == null
+                  ? 'the approved floor' : `the ${selectionRules.marginFloorPercent}% floor`} for this channel</li>
               </ul>
             </Panel>
             <Panel title="Failover & allocation">
@@ -1436,8 +1438,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       {!rulesOnly && <div className={activeTab === "insights" ? "" : "admin-tab-panel-hidden"}>
         <Panel title="Vendor win rates">
           <p className="muted">
-            Live booking outcomes are calculated from mapped products and
-            booking events recorded during the last 30 days.
+            Win rate is each vendor’s share of confirmed matched bookings in the last 30 days.
           </p>
           {insights.length ? (
             <div className="table-wrap">
@@ -1447,8 +1448,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     <th>Vendor</th>
                     <th>Mapped offers</th>
                     <th>Win rate</th>
-                    <th>Main reason when losing</th>
-                    <th>Failovers handled</th>
+                    <th>Most frequent decline reason</th>
+                    <th>Saved by backup</th>
                     <th>Declines · 30 days</th>
                   </tr>
                 </thead>
