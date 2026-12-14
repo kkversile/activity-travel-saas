@@ -4,7 +4,7 @@
 .rp-line { justify-content:space-between; }
 .vendor-reference-shell .rp .rp-filters { align-items:end; }
 .vendor-reference-shell .rp .rp-filters>select { width:auto; max-width:100%; margin:0; height:39px; min-height:0; padding-block:6px; font-size:14px; }
-.vendor-reference-shell .rp .rp-filters>label { display:grid; width:175px; gap:4px; font-size:13px; margin:0; }
+.vendor-reference-shell .rp .rp-filters>.rp-date { display:grid; width:175px; gap:4px; font-size:13px; margin:0; }
 .rp-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
 .vendor-reference-shell .rp :is(.rp-box,.rp-dialog) { padding:16px; min-width:0; background:var(--voya-surface); color:var(--voya-surface-text); border:1px solid var(--voya-border); border-radius:14px; overflow-wrap:anywhere; }
 .vendor-reference-shell .rp .rp-card { display:flex; flex-direction:column; gap:6px; scroll-margin-top:88px; }
@@ -27,16 +27,16 @@
 .vendor-reference-shell .rp .rp-warn { background:var(--voya-warning-soft); color:var(--voya-warning); font-size:13px; }
 .vendor-reference-shell .rp .rp-dialog { width:min(510px,94vw); margin:auto; max-height:90dvh; padding:22px; }
 .rp-dialog::backdrop { background:rgba(8,19,28,.64); }
-.rp-dialog fieldset,.rp-fields,.rp-dialog label,.rp-dialog[open] { display:grid; gap:14px; }
+.rp-dialog fieldset,.rp-fields,.rp-date,.rp-dialog label,.rp-dialog[open] { display:grid; gap:14px; }
 .rp-dialog fieldset { margin:0; padding:0; border:0; min-width:0; }
 .rp-fields { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
-.vendor-reference-shell .rp .rp-dialog label { min-width:0; font-size:14px; gap:5px; margin:0; }
+.vendor-reference-shell .rp .rp-date,.vendor-reference-shell .rp .rp-dialog label { min-width:0; font-size:14px; gap:5px; margin:0; }
 .vendor-reference-shell .rp .rp-dialog label.rp-check { display:flex; align-items:center; gap:8px; }
 .vendor-reference-shell .rp .rp-check input { height:17px; width:17px; margin:0; accent-color:var(--voya-primary); }
 @container (max-width:900px) { .rp-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @container (max-width:460px) {
   .rp-grid,.rp-fields { grid-template-columns:minmax(0,1fr); }
-  .vendor-reference-shell .rp .rp-filters>label { width:100%; }
+  .vendor-reference-shell .rp .rp-filters>.rp-date { width:100%; }
   .vendor-reference-shell .rp .rp-table table { display:block; min-width:0; }
   .rp .rp-table thead { display:none; }
   .rp .rp-table :is(tbody,tr) { display:grid; gap:5px; }
