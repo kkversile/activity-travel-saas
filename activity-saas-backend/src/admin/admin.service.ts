@@ -31,7 +31,7 @@ import { summarizeVendorCommercialTerms, summarizeVendorMetrics } from './vendor
 import { assertVendorOnboardingDocumentsApproved, vendorOnboardingReviewStatuses } from './vendor-onboarding-approval';
 import { hasUnapprovedInitialCommission, initialCommissionReviewLimit, initialVendorReviewSelect, isInitialVendorReview, lockVendorReview, needsInitialCommissionReview, pendingVendorCommercialSelect, vendorCommercialReviewNeedsSuperAdmin } from './vendor-onboarding-commercials';
 import { OnboardingEmailService } from '../onboarding/onboarding-email.service';
-import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY, RegistrationOfferType } from '../common/registration-offer-types';
+import { catalogueRegistrationOptions, normalizeRegistrationOfferTypes, REGISTRATION_OFFER_TYPES_SETTING_KEY } from '../common/registration-offer-types';
 import type { AgentApplicationDecisionDto, AgentApplicationReviewDto, CreateAdminDto, CreatePlatformCouponDto, InviteStaffDto, VendorAccountManagerDto } from './governance.dto';
 import { STAFF_ROLES, StaffRole } from '../common/staff-roles';
 import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './admin-staff';
@@ -162,50 +162,30 @@ export class AdminService {
 
   async registrationOfferTypes(db: Pick<Prisma.TransactionClient, 'globalSetting' | 'activityCategory'> = this.prisma) {
     const setting = await db.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { value: true, updatedAt: true } });
-    return { items: await catalogueRegistrationOptions(db, setting?.value), updatedAt: setting?.updatedAt || null };
-  }
-
-  private async changeRegistrationOfferTypes(actor: AuthUser, action: string, mutate: (items: RegistrationOfferType[]) => RegistrationOfferType[]) {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(1836020834, 1)::text`;
-      const currentSetting = await tx.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { id: true, value: true } });
-      const before = await catalogueRegistrationOptions(tx, currentSetting?.value);
-      const after = normalizeRegistrationOfferTypes(mutate(before));
-      const duplicateLabel = after.find((item, index) => after.findIndex((other) => other.label.toLocaleLowerCase() === item.label.toLocaleLowerCase()) !== index);
-      if (duplicateLabel) throw new ConflictException('An offer type with this name already exists');
-      const visibleIds = new Set(before.map(item => item.id));
-      const dormant = Array.isArray(currentSetting?.value)
-        ? normalizeRegistrationOfferTypes(currentSetting.value).filter(item => !visibleIds.has(item.id)) : [];
-      const stored = [...after, ...dormant] as Prisma.InputJsonValue;
-      const saved = currentSetting
-        ? await tx.globalSetting.update({ where: { id: currentSetting.id }, data: { value: stored, adminId: actor.sub }, select: { id: true, updatedAt: true } })
-        : await tx.globalSetting.create({ data: { tenantId: null, adminId: actor.sub, key: REGISTRATION_OFFER_TYPES_SETTING_KEY, value: stored }, select: { id: true, updatedAt: true } });
-      await this.audit.write(tx, { actor, action, entityType: 'GlobalSetting', entityId: saved.id, beforeState: before, afterState: after });
-      return { items: after, updatedAt: saved.updatedAt };
-    });
-  }
-
-  createRegistrationOfferType(actor: AuthUser, input: { label: string; status?: boolean; sortOrder?: number }) {
-    const label = input.label.trim();
-    if (label.length < 2 || label.length > 80) throw new BadRequestException('Offer type name must be between 2 and 80 characters');
-    return this.changeRegistrationOfferTypes(actor, 'REGISTRATION_OFFER_TYPE_CREATED', (items) => [...items, { id: randomUUID(), label, status: input.status ?? true, sortOrder: input.sortOrder ?? (Math.max(0, ...items.map((item) => item.sortOrder)) + 10) }]);
+    const options = await catalogueRegistrationOptions(db, setting?.value);
+    return { items: options.filter(item => item.active), updatedAt: setting?.updatedAt || null };
   }
 
   updateRegistrationOfferType(actor: AuthUser, id: string, input: { label?: string; status?: boolean; sortOrder?: number }) {
-    if (input.label !== undefined && (input.label.trim().length < 2 || input.label.trim().length > 80)) throw new BadRequestException('Offer type name must be between 2 and 80 characters');
-    return this.changeRegistrationOfferTypes(actor, 'REGISTRATION_OFFER_TYPE_UPDATED', (items) => {
-      if (!items.some((item) => item.id === id)) throw new NotFoundException('Registration offer type not found');
-      const category = items.find(item => item.id === id && item.categoryId);
-      if (category && input.label !== undefined && input.label.trim() !== category.label) throw new BadRequestException('The category name comes from the product catalogue.');
-      return items.map((item) => item.id === id ? { ...item, ...(input.label !== undefined ? { label: input.label.trim() } : {}), ...(input.status !== undefined ? { status: input.status } : {}), ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}) } : item);
-    });
-  }
-
-  deleteRegistrationOfferType(actor: AuthUser, id: string) {
-    return this.changeRegistrationOfferTypes(actor, 'REGISTRATION_OFFER_TYPE_DELETED', (items) => {
-      if (!items.some((item) => item.id === id)) throw new NotFoundException('Registration offer type not found');
-      if (items.some(item => item.id === id && item.categoryId)) return items.map(item => item.id === id ? { ...item, status: false } : item);
-      return items.filter((item) => item.id !== id);
+    return this.prisma.$transaction(async (tx) => {
+      await lockActivityTaxonomy(tx, true);
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(1836020834, 1)::text`;
+      const currentSetting = await tx.globalSetting.findFirst({ where: { tenantId: null, key: REGISTRATION_OFFER_TYPES_SETTING_KEY }, select: { id: true, value: true } });
+      const before = await catalogueRegistrationOptions(tx, currentSetting?.value);
+      const category = before.find(item => item.id === id && item.active);
+      if (!category) throw new NotFoundException('An active Catalogue category is required.');
+      if (input.label !== undefined && input.label.trim() !== category.label) throw new BadRequestException('The category name comes from the product catalogue.');
+      const updated = { ...category, status: input.status ?? category.status, sortOrder: input.sortOrder ?? category.sortOrder };
+      const after = before.map(item => item.id === id ? updated : item)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label));
+      const catalogueIds = new Set(before.map(item => item.id));
+      const dormant = normalizeRegistrationOfferTypes(currentSetting?.value).filter(item => !catalogueIds.has(item.id));
+      const stored = [...after.map(({ active, ...item }) => item), ...dormant] as Prisma.InputJsonValue;
+      const saved = currentSetting
+        ? await tx.globalSetting.update({ where: { id: currentSetting.id }, data: { value: stored, adminId: actor.sub }, select: { id: true, updatedAt: true } })
+        : await tx.globalSetting.create({ data: { tenantId: null, adminId: actor.sub, key: REGISTRATION_OFFER_TYPES_SETTING_KEY, value: stored }, select: { id: true, updatedAt: true } });
+      await this.audit.write(tx, { actor, action: 'REGISTRATION_OFFER_TYPE_UPDATED', entityType: 'GlobalSetting', entityId: saved.id, beforeState: before, afterState: after });
+      return { items: after.filter(item => item.active), updatedAt: saved.updatedAt };
     });
   }
 

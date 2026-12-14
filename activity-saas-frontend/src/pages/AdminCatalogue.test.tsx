@@ -5,6 +5,28 @@ import AdminCatalogue from './AdminCatalogue';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it('opens the Catalogue sign-up guide and changes eligibility from the category row', async () => {
+  const category = { id: 'adventure', code: 'ADVENTURE', name: 'Adventure', subcategories: [] };
+  const option = { id: category.id, categoryId: category.id, status: true };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/vendor/activity-categories') return [category] as never;
+    if (path === '/admin/registration-offer-types') return { items: [option] } as never;
+    if (path === '/admin/registration-offer-types/adventure') return { items: [{ ...option, status: false }] } as never;
+    return { categories: {}, destinations: [] } as never;
+  });
+
+  render(<AdminCatalogue initialSignup canManageSignup canManageDestinations={false} canEditMapping={false} />);
+  expect(screen.getByText('Vendor sign-up and owner invitations use the Categories list.')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Choose categories for sign-up' }));
+  const name = 'Show Adventure at sign-up';
+  const toggle = await screen.findByRole('switch', { name, checked: true });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(screen.getByRole('switch', { name, checked: false })).toBeEnabled());
+  expect(request).toHaveBeenCalledWith('/admin/registration-offer-types/adventure', {
+    method: 'PATCH', body: JSON.stringify({ status: false }),
+  });
+});
+
 it('shows a retired guide language in the review and restores the shared choice', async () => {
   let active = false;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
