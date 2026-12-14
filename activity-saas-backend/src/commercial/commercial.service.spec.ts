@@ -92,6 +92,15 @@ describe('CommercialService transaction client seam', () => {
     expect(rules[0].config).toMatchObject({ discountType: 'PERCENT', value: '15', funder: 'SUPPLIER', vendorPromotionId: 'promo-1' });
   });
 
+  it.each(['EARLY_BIRD', 'GROUP_DISCOUNT'])('skips a legacy %s promotion with no booking condition', async promotionType => {
+    const service = Object.create(CommercialService.prototype) as any;
+    const rules: any[] = [];
+    await service.appendVendorPromotion(rules, 'p1', { serviceDate: new Date(), travellers: [{ quantity: 4 }] }, {
+      promotion: { findFirst: jest.fn().mockResolvedValue({ id: 'legacy', promotionType, conditionValue: null, discountPercent: 10 }) },
+    });
+    expect(rules).toHaveLength(0);
+  });
+
   it('preserves fixed discounts for eligible group offers', async () => {
     const service = Object.create(CommercialService.prototype) as any;
     const promotion = { id: 'group', promotionType: 'GROUP_DISCOUNT', discountPercent: '0', discountAmount: '200',

@@ -1,9 +1,9 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
-import { DateTimePicker } from '../components/DateTimePicker';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
+import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import AdminCouponRedemptions from './AdminCouponRedemptions';
+import { promotionDates, promotionTypes } from './vendorPromotion';
 
 type Product = { id: string; name: string; productCode: string; vendor: { name: string } };
 type Promotion = {
@@ -56,6 +56,11 @@ const couponMoney = new Intl.NumberFormat('en-IN', { style: 'currency', currency
 const couponMoneyWithPaise = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 });
 const couponDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
 const weekdayNames: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed', THU: 'Thu', FRI: 'Fri', SAT: 'Sat', SUN: 'Sun' };
+const conditionLabels: Record<string, string> = {
+  EARLY_BIRD: 'Minimum days ahead', LAST_MINUTE: 'Maximum hours before departure', GROUP_DISCOUNT: 'Minimum guests',
+};
+const initialPromotion = { productId: '', name: '', type: 'PERCENTAGE_OFF', discount: '', condition: '', startsAt: '', endsAt: '',
+  weekdays: [] as string[] };
 
 function formatCouponBudget(value?: string) {
   const amount = Number(value ?? 0);
@@ -105,7 +110,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   const [couponFormOpen, setCouponFormOpen] = useState(false);
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
   const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<Product[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
-  const [productId, setProductId] = useState(''); const [name, setName] = useState(''); const [discount, setDiscount] = useState(''); const [startsAt, setStartsAt] = useState(''); const [endsAt, setEndsAt] = useState('');
+  const [promotion, setPromotion] = useState(initialPromotion);
   const [coupon, setCoupon] = useState(initialCoupon); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true);
   const [pauseTarget, setPauseTarget] = useState<Promotion>();
   const [pauseReason, setPauseReason] = useState('');
@@ -122,6 +127,10 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   const couponStart = useRef<HTMLInputElement>(null);
   const updateCoupon = <K extends keyof typeof initialCoupon,>(field: K, value: (typeof initialCoupon)[K]) =>
     setCoupon(current => ({ ...current, [field]: value }));
+  const updatePromotionForm = <K extends keyof typeof initialPromotion,>(field: K, value: (typeof initialPromotion)[K]) =>
+    setPromotion(current => ({ ...current, [field]: value }));
+  const fixedPromotion = promotion.type === 'FLAT_OFF';
+  const conditionLabel = conditionLabels[promotion.type];
   async function load() { setLoading(true); setError(''); try { const [nextRows, nextProducts, nextCoupons] = await Promise.all([showVendorPromotions ? api.request<Promotion[]>('/admin/promotions') : Promise.resolve([]), showVendorPromotions && canEditVendorPromotions ? api.request<ProductResponse>('/admin/products?limit=100') : Promise.resolve({ items: [] }), api.request<Coupon[]>('/admin/platform-coupons')]); setRows(nextRows); setProducts(nextProducts.items); setCoupons(nextCoupons); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); } }
   useEffect(() => { void load(); }, []);
   useEffect(() => {
@@ -130,7 +139,38 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   useEffect(() => {
     if (notice && 'coupon' in notice) receipt.current?.focus();
   }, [notice]);
-  async function createPromotion() { setBusy(true); setError(''); try { await api.request('/admin/promotions', { method: 'POST', body: JSON.stringify({ productId, name, promotionType: 'PERCENTAGE_OFF', discountPercent: Number(discount), startsAt: new Date(startsAt).toISOString(), endsAt: new Date(endsAt).toISOString(), validWeekdays: [] }) }); setName(''); setDiscount(''); setStartsAt(''); setEndsAt(''); setVendorFormOpen(false); await load(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } }
+  async function createPromotion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !canEditVendorPromotions) return;
+    const { productId, name, type, discount, condition, startsAt, endsAt, weekdays } = promotion;
+    if (!startsAt || !endsAt || endsAt < startsAt) {
+      setError('Choose the first and last activity dates in order.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice(undefined);
+    try {
+      const created = await api.request<{ publicCode: string }>('/admin/promotions', {
+        method: 'POST',
+        body: JSON.stringify({
+          productId, name: name.trim(), promotionType: type,
+          discountPercent: fixedPromotion ? undefined : Number(discount),
+          discountAmount: fixedPromotion ? Number(discount) : undefined,
+          conditionValue: conditionLabel ? Number(condition) : undefined,
+          startsAt, endsAt, validWeekdays: weekdays,
+        }),
+      });
+      setNotice({ message: `${name.trim()} (${created.publicCode}) created.` });
+      setPromotion(initialPromotion);
+      setVendorFormOpen(false);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function createCoupon(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || !canProposeCoupon) return;
@@ -300,7 +340,36 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       canReport={canProposeCoupon} canReview={canManageCoupon} currentUserId={currentUserId}
       onClose={() => setCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
     {showVendorPromotions && <Panel title="Vendor promotions" className="admin-promotion-panel" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
-      {vendorFormOpen && canEditVendorPromotions && <div className="form-grid five"><label className="field"><span>Product</span><select aria-label="Product" value={productId} onChange={(e) => setProductId(e.target.value)}><option value="">Select product</option>{products.map((item) => <option key={item.id} value={item.id}>{item.vendor.name} · {item.name || item.productCode}</option>)}</select></label><label className="field"><span>Name</span><input value={name} onChange={(e) => setName(e.target.value)} /></label><label className="field"><span>Discount %</span><input type="number" min="1" max="100" value={discount} onChange={(e) => setDiscount(e.target.value)} /></label><DateTimePicker label="Starts" required value={startsAt} onChange={setStartsAt} /><DateTimePicker label="Ends" required value={endsAt} onChange={setEndsAt} /><button className="btn primary" disabled={busy || !productId || !name.trim() || !discount || !startsAt || !endsAt} onClick={() => void createPromotion()}>Create</button></div>}{loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th scope="col">Promotion</th><th scope="col">Vendor</th><th scope="col">Discount</th><th scope="col" className="num">Bookings</th><th scope="col">Status</th><th scope="col" aria-label="Actions" /></tr></thead>
+      {vendorFormOpen && canEditVendorPromotions && <form className="form-grid four" aria-label="New vendor promotion" onSubmit={event => void createPromotion(event)}>
+        <label className="field"><span>Product</span><select required value={promotion.productId} onChange={e => updatePromotionForm('productId', e.target.value)}>
+          <option value="">Select product</option>
+          {products.map(item => <option key={item.id} value={item.id}>{item.vendor.name} · {item.name || item.productCode}</option>)}
+        </select></label>
+        <label className="field"><span>Name</span><input required value={promotion.name} onChange={e => updatePromotionForm('name', e.target.value)} /></label>
+        <label className="field"><span>Promotion type</span><select value={promotion.type} onChange={e =>
+          setPromotion(current => ({ ...current, type: e.target.value, condition: '' }))}>
+          {promotionTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+        <label className="field"><span>{fixedPromotion ? 'Amount off' : 'Discount %'}</span>
+          <input type="number" required min="0.01" max={fixedPromotion ? undefined : 100} step="0.01"
+            value={promotion.discount} onChange={e => updatePromotionForm('discount', e.target.value)} />
+        </label>
+        {conditionLabel && <label className="field"><span>{conditionLabel}</span><input type="number" min={1} step={1} required
+          value={promotion.condition} onChange={e => updatePromotionForm('condition', e.target.value)} /></label>}
+        <Field label="First activity date"><SharedDatePicker ariaLabel="First activity date" required
+          value={promotion.startsAt} onChange={value => updatePromotionForm('startsAt', value)} /></Field>
+        <Field label="Last activity date"><SharedDatePicker ariaLabel="Last activity date" required min={promotion.startsAt}
+          value={promotion.endsAt} onChange={value => updatePromotionForm('endsAt', value)} /></Field>
+        <fieldset className="admin-promotion-weekdays">
+          <legend>Activity weekdays (any day if none selected)</legend>
+          {Object.entries(weekdayNames).map(([code, label]) => <label key={code}><input type="checkbox" value={code}
+            checked={promotion.weekdays.includes(code)} onChange={e => setPromotion(current => ({ ...current,
+              weekdays: e.target.checked ? [...current.weekdays, code] : current.weekdays.filter(day => day !== code),
+            }))} /> {label}</label>)}
+        </fieldset>
+        <div><button type="submit" className="btn primary" disabled={busy || !promotion.name.trim() || !promotion.startsAt || !promotion.endsAt}>Create promotion</button></div>
+      </form>}
+      {loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th scope="col">Promotion</th><th scope="col">Vendor</th><th scope="col">Discount</th><th scope="col" className="num">Bookings</th><th scope="col">Status</th><th scope="col" aria-label="Actions" /></tr></thead>
         <tbody>{rows.map((row) => {
           const status = offerStatus(row.draft ? 'Draft' : row.active ? 'Live' : row.adminPauseReason ? 'Paused by Voya' : 'Paused', row.bookingStartsAt ?? null, row.endsAt);
           const displayStatus = status !== 'Draft' && row.bookingEndsAt && Date.parse(row.bookingEndsAt) < Date.now() ? 'Ended' : status;
@@ -309,7 +378,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               {row.publicCode && <button className="btn small" aria-label={`Copy ${row.publicCode}`} onClick={() => void navigator.clipboard.writeText(row.publicCode!)}>{row.publicCode} · Copy</button>}
             </td>
             <td>{row.vendorName}</td><td>{vendorDiscount(row)}
-              <small>{row.startsAt && row.endsAt ? `${couponDate.format(new Date(row.startsAt))} – ${couponDate.format(new Date(row.endsAt))}` : 'Dates not set'}</small></td>
+              <small>{promotionDates(row)}</small></td>
             <td className="num">{row.bookings.toLocaleString('en-IN')}</td><td><Badge value={displayStatus} />{row.adminPauseReason && <small>{row.adminPauseReason}</small>}</td>
             <td>{canEditVendorPromotions && !row.draft && displayStatus !== 'Ended' && <button className="btn small" disabled={busy} onClick={() => row.active ? openPause(row) : void updatePromotion(row, true)}>{row.active ? 'Pause' : 'Resume'}</button>}</td>
           </tr>;

@@ -12,7 +12,7 @@ export const fixedPromotion = (row: Promotion) => row.promotionType === 'FLAT_OF
 
 const activityDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-export function promotionDates({ startsAt, endsAt }: Promotion) {
+export function promotionDates({ startsAt, endsAt }: Pick<Promotion, 'startsAt' | 'endsAt'>) {
   if (!startsAt || !endsAt) return 'Dates not set';
   const start = new Date(startsAt);
   const end = new Date(endsAt);

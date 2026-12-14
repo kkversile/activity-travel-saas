@@ -316,11 +316,50 @@ export class AdminService {
   }
 
   async createPromotion(actor: AuthUser, input: Record<string, unknown>) {
-    const productId = String(input.productId || ''); const name = String(input.name || '').trim(); const promotionType = String(input.promotionType || 'PERCENTAGE_OFF').toUpperCase(); const discountPercent = Number(input.discountPercent || 0); const discountAmount = input.discountAmount == null || input.discountAmount === '' ? null : Number(input.discountAmount); const startsAt = new Date(String(input.startsAt || '')); const endsAt = new Date(String(input.endsAt || '')); const validWeekdays = Array.isArray(input.validWeekdays) ? input.validWeekdays.map(String) : [];
-    if (!productId || !name || !['PERCENTAGE_OFF', 'FLAT_OFF', 'EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType) || (promotionType === 'FLAT_OFF' ? (!Number.isFinite(discountAmount) || (discountAmount as number) <= 0) : (!Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100)) || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt || validWeekdays.some((day) => !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(day))) throw new ConflictException('Provide a valid promotion type, discount, date window and weekdays.');
-    const product = await this.prisma.product.findUnique({ where: { id: productId }, select: { id: true, tenantId: true } }); if (!product) throw new NotFoundException('Product not found.');
-    const overlap = await this.prisma.promotion.findFirst({ where: { productId, active: true, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } }); if (overlap) throw new ConflictException('An active promotion already overlaps this product and date window.');
-    return this.prisma.$transaction(async (tx) => { const row = await tx.promotion.create({ data: { productId, name, promotionType, discountPercent: promotionType === 'FLAT_OFF' ? 0 : discountPercent, discountAmount, startsAt, endsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: String(input.fundingOwner || 'SUPPLIER'), maxDiscountedBookings: input.maxDiscountedBookings ? Number(input.maxDiscountedBookings) : undefined } }); const publicCode = await allocatePublicCode(tx, PublicEntity.PROMOTION, 'PRM-', 4); await ensurePublicIdentifier(tx, PublicEntity.PROMOTION, row.id, publicCode); await this.audit.write(tx, { actor, tenantId: product.tenantId, action: 'ADMIN_PROMOTION_CREATED', entityType: 'Promotion', entityId: row.id, afterState: { publicCode, productId, name, promotionType, discountPercent, discountAmount, startsAt, endsAt } }); return { ...row, publicCode }; });
+    const productId = String(input.productId || '');
+    const name = String(input.name || '').trim();
+    const promotionType = String(input.promotionType || 'PERCENTAGE_OFF').toUpperCase();
+    const conditional = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotionType);
+    const conditionValue = conditional ? Number(input.conditionValue) : null;
+    const discountPercent = Number(input.discountPercent || 0);
+    const discountAmount = input.discountAmount == null || input.discountAmount === '' ? null : Number(input.discountAmount);
+    const fixed = promotionType === 'FLAT_OFF' || (conditional && discountAmount != null && discountPercent === 0);
+    const discountValue = fixed ? discountAmount : discountPercent;
+    const startsAt = new Date(String(input.startsAt || ''));
+    const endsAtInput = String(input.endsAt || '');
+    const endsAt = new Date(endsAtInput);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(endsAtInput)) endsAt.setUTCHours(23, 59, 59, 999);
+    const validWeekdays = Array.isArray(input.validWeekdays) ? [...new Set(input.validWeekdays.map(String))] : [];
+    const maxDiscountedBookings = input.maxDiscountedBookings == null || input.maxDiscountedBookings === ''
+      ? null : Number(input.maxDiscountedBookings);
+    if (!productId || !name || (!conditional && !['PERCENTAGE_OFF', 'FLAT_OFF'].includes(promotionType)) ||
+        discountValue == null || !Number.isFinite(discountValue) || discountValue <= 0 || (!fixed && discountValue > 100) ||
+        !(endsAt > startsAt) || validWeekdays.some(day => !['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].includes(day))) {
+      throw new ConflictException('Provide a valid promotion type, discount, activity dates and weekdays.');
+    }
+    if (conditional && (conditionValue == null || !Number.isInteger(conditionValue) || conditionValue < 1 || conditionValue > 2_147_483_647)) {
+      throw new BadRequestException('Enter a positive whole number for the booking condition.');
+    }
+    if (maxDiscountedBookings != null && (!Number.isInteger(maxDiscountedBookings) || maxDiscountedBookings < 1 || maxDiscountedBookings > 2_147_483_647)) {
+      throw new BadRequestException('Enter a positive whole number for the discounted booking limit.');
+    }
+    const terms = { productId, name, promotionType, discountPercent: fixed ? 0 : discountPercent,
+      discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, validWeekdays,
+      stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: String(input.fundingOwner || 'SUPPLIER'), maxDiscountedBookings };
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${productId} FOR UPDATE`;
+      const product = await tx.product.findFirst({ where: { id: productId, deletedAt: null }, select: { tenantId: true } });
+      if (!product) throw new NotFoundException('Product not found.');
+      const overlap = await tx.promotion.findFirst({ where: { productId, active: true, draft: false,
+        startsAt: { lte: endsAt }, endsAt: { gte: startsAt } }, select: { id: true } });
+      if (overlap) throw new ConflictException('An active promotion already overlaps this product and activity dates.');
+      const row = await tx.promotion.create({ data: terms });
+      const publicCode = await allocatePublicCode(tx, PublicEntity.PROMOTION, 'PRM-', 4);
+      await ensurePublicIdentifier(tx, PublicEntity.PROMOTION, row.id, publicCode);
+      await this.audit.write(tx, { actor, tenantId: product.tenantId, action: 'ADMIN_PROMOTION_CREATED',
+        entityType: 'Promotion', entityId: row.id, afterState: { publicCode, ...terms } });
+      return { ...row, publicCode };
+    });
   }
 
   async updatePromotion(actor: AuthUser, id: string, input: Record<string, unknown>) {
@@ -343,9 +382,10 @@ export class AdminService {
         throw new ConflictException('Only current or scheduled promotions can be paused or resumed.');
       }
       if (active && existing.startsAt && existing.endsAt) {
+        await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${existing.productId} FOR UPDATE`;
         const overlaps = await tx.promotion.findFirst({
           where: { id: { not: id }, productId: existing.productId, active: true, draft: false,
-            startsAt: { lt: existing.endsAt }, endsAt: { gt: existing.startsAt } },
+            startsAt: { lte: existing.endsAt }, endsAt: { gte: existing.startsAt } },
           select: { id: true },
         });
         if (overlaps) throw new ConflictException('An active promotion already overlaps this product and activity window.');
