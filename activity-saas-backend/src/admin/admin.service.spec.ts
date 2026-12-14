@@ -289,6 +289,30 @@ describe('AdminService governance', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  it('saves a conditional vendor promotion and includes the last activity day', async () => {
+    const tx = {
+      $queryRaw: jest.fn(),
+      product: { findFirst: jest.fn().mockResolvedValue({ tenantId: 'vendor-1' }) },
+      promotion: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn(({ data }) => ({ id: 'promo-1', ...data })) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]), upsert: jest.fn(({ create }) => create) },
+      publicIdentifierSequence: { upsert: jest.fn().mockResolvedValue({ lastValue: 1 }) },
+    };
+    const audit = { write: jest.fn() };
+    const service = new AdminService({ $transaction: (run: any) => run(tx) } as any, audit as any, {} as any);
+    const input = { productId: 'product-1', name: 'Early bird', promotionType: 'EARLY_BIRD', discountPercent: 10,
+      startsAt: '2027-01-04', endsAt: '2027-01-04', validWeekdays: ['MON', 'TUE'] };
+    await expect(service.createPromotion(actor, input)).rejects.toThrow('booking condition');
+    expect(tx.promotion.create).not.toHaveBeenCalled();
+    const endsAt = new Date('2027-01-04T23:59:59.999Z');
+    await expect(service.createPromotion(actor, { ...input, conditionValue: 15 })).resolves.toMatchObject({
+      publicCode: 'PRM-0001', conditionValue: 15, validWeekdays: ['MON', 'TUE'], endsAt,
+    });
+    expect(tx.promotion.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ startsAt: { lte: endsAt } }) }));
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({
+      action: 'ADMIN_PROMOTION_CREATED', afterState: expect.objectContaining({ conditionValue: 15, validWeekdays: ['MON', 'TUE'] }),
+    }));
+  });
+
   it('returns stored promotion and coupon public IDs on Admin list endpoints', async () => {
     const promotion = { id: 'promotion-uuid', productId: 'product-1', name: 'Early bird', promotionType: 'EARLY_BIRD', discountPercent: '10', discountAmount: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-15'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-GA-0001', currentRevision: { productName: 'Goa tour' }, tenant: { id: 'vendor-1', name: 'Vendor', vendorProfile: null } } };
     const coupon = { id: 'coupon-uuid', code: 'GOAFEST', redeemedCount: 3 };

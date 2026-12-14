@@ -477,7 +477,7 @@ export class CommercialService {
     if (typeof db.promotion?.findFirst !== 'function') return;
     const now = new Date();
     const promotion: any = await read('promotion:' + productId + ':' + input.serviceDate.toISOString(), () =>
-      db.promotion.findFirst({ where: { productId, active: true, startsAt: { lte: input.serviceDate }, endsAt: { gte: input.serviceDate },
+      db.promotion.findFirst({ where: { productId, active: true, draft: false, startsAt: { lte: input.serviceDate }, endsAt: { gte: input.serviceDate },
         OR: [{ bookingStartsAt: null }, { bookingStartsAt: { lte: now } }], AND: [{ OR: [{ bookingEndsAt: null }, { bookingEndsAt: { gte: now } }] }] },
       orderBy: { createdAt: 'asc' } }));
     if (!promotion) return;
@@ -486,16 +486,19 @@ export class CommercialService {
       const weekdayCode = ({ MON: 'MON', TUE: 'TUE', WED: 'WED', THU: 'THU', FRI: 'FRI', SAT: 'SAT', SUN: 'SUN' } as Record<string, string>)[weekday];
       if (!promotion.validWeekdays.includes(weekdayCode)) return;
     }
+    const condition = Number(promotion.conditionValue);
+    if (['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(promotion.promotionType) &&
+        (!Number.isInteger(condition) || condition < 1)) return;
     if (promotion.promotionType === 'EARLY_BIRD') {
       const target = input.activityStartsAt ? new Date(input.activityStartsAt) : new Date(input.serviceDate);
       const leadDays = Math.floor((Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate()) - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / 86400000);
-      if (leadDays < Number(promotion.conditionValue || 0)) return;
+      if (leadDays < condition) return;
     } else if (promotion.promotionType === 'LAST_MINUTE') {
       const hoursUntilStart = input.activityStartsAt ? (new Date(input.activityStartsAt).getTime() - now.getTime()) / 3600000 : Number.POSITIVE_INFINITY;
-      if (!promotion.conditionValue || hoursUntilStart < 0 || hoursUntilStart > Number(promotion.conditionValue)) return;
+      if (hoursUntilStart < 0 || hoursUntilStart > condition) return;
     } else if (promotion.promotionType === 'GROUP_DISCOUNT') {
       const pax = input.travellers.reduce((total, traveller) => total + Number(traveller.quantity || 0), 0);
-      if (pax < Number(promotion.conditionValue || 0)) return;
+      if (pax < condition) return;
     }
     if (rules.some((item) => item.rule.kind === 'PROMOTION') && !promotion.stackWithPlatform) return;
     if (promotion.maxDiscountedBookings != null) {
