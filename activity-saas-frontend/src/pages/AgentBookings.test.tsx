@@ -93,7 +93,8 @@ describe('Agent cancellation and refund details', () => {
     fireEvent.click(dialog.getByRole('checkbox'));
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm cancellation' }));
     await dialog.findByText(refund === '0' ? 'Cancellation recorded.' : 'Cancellation recorded. Your refund will be processed automatically.');
-    await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(financialState.replaceAll('_', ' ')));
+    await waitFor(() => expect(dialog.getByText(/^Financial status:/)).toHaveTextContent(financialState.replaceAll('_', ' ')));
+    if (refund !== '0') expect(dialog.getByText('Automatic refund in progress')).toBeInTheDocument();
     if (refund === '0') expect(dialog.getByText('No refund is due under the booked cancellation policy.')).toBeInTheDocument();
     expect(request.mock.calls.filter(([path]) => path.endsWith('/cancellation'))).toHaveLength(1);
   });
