@@ -1,7 +1,7 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
-import { downloadFinanceCsv } from '../components/FinanceTaxReports';
+import { downloadCsv } from '../downloadCsv';
 import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import { creditStatementDate, money, type AgentCreditAccount } from './admin-agent-data';
 
@@ -159,7 +159,7 @@ function AgencyStatements({ agency, currentUserId, refreshAccounts, initialState
       <Field label="Balance without due dates (₹)"><input name="undatedBalance" type="number" min="0" step=".01" required
         defaultValue={Number(agency.creditAging?.undatedBalance ?? agency.agentCommercialProfile?.creditOutstanding) > 0 ? '' : '0'} /></Field>
       <Field label="Invoice CSV"><input name="invoices" type="file" accept=".csv,text/csv" required /></Field>
-      <button className="btn small" type="button" onClick={() => downloadFinanceCsv('voya-agent-credit-statement.csv', [columns])}>Download invoice CSV template</button>
+      <button className="btn small" type="button" onClick={() => downloadCsv('voya-agent-credit-statement.csv', [columns])}>Download invoice CSV template</button>
       <button className="btn primary" disabled={busy}>Submit statement for review</button>
     </form>}
     {!rows ? !error && <Loading /> : rows.length ? <div className="table-wrap"><table aria-label="Credit statement history">
