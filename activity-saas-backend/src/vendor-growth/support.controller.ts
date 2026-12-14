@@ -22,7 +22,8 @@ export class ReportBookingIssue {
   @IsString() @MinLength(3) @MaxLength(4000) body!: string;
 }
 class LogGuestDispute extends ReportBookingIssue {
-  @IsString() @MinLength(1) @MaxLength(45) bookingCode!: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(45) bookingCode?: string;
+  @IsOptional() @IsUUID() bookingId?: string;
 }
 class StaffSupportUpdate {
   @IsOptional() @IsString() @MaxLength(4000) body?: string;

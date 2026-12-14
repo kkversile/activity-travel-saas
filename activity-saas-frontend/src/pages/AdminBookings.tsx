@@ -68,7 +68,9 @@ function continueInDrawer(event: MouseEvent<HTMLElement>) {
   return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
-export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false }: { canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean }) {
+export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false, canLogDispute = false }: {
+  canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean; canLogDispute?: boolean;
+}) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
   const [dueSoon, setDueSoon] = useState(() => new URLSearchParams(location.search).get('section') === 'confirmation-due');
   const [view, setView] = useState<BookingView>(() => dueSoon || new URLSearchParams(location.search).get('view') === 'all' ? 'ALL' : 'ATTENTION');
@@ -397,9 +399,13 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
       <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="admin-drawer-close" aria-label="Close" disabled={cancelBusy || manualBusy} onClick={closeBooking}>×</button></div>
-      {canOpenSupport && selected.attentionReasons?.includes('Open booking support ticket') && <div className="status-actions">
-        <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>
-      </div>}
+      {canOpenSupport && (selected.attentionReasons?.includes('Open booking support ticket') || canLogDispute && selected.recordType === 'CANONICAL') &&
+        <div className="status-actions">
+          {selected.attentionReasons?.includes('Open booking support ticket') &&
+            <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>}
+          {canLogDispute && selected.recordType === 'CANONICAL' && !selected.hasOpenDispute &&
+            <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id, action: 'log-dispute' })}>Log guest dispute</a>}
+        </div>}
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
       {manualNotice && <p className="alert success" role="status">{manualNotice}</p>}
       {manualError && <ErrorBox error={manualError} />}

@@ -12,14 +12,19 @@ const tabs: Array<[Tab, string]> = [['review', 'Pending financial review'], ['pe
 const decimalPattern = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 function minorUnits(value: string) { const [whole, fraction = ''] = value.split('.'); return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0')); }
 
-export default function AdminRefunds({ canResolve = true, canManageRefunds = true }: {
-  canResolve?: boolean; canManageRefunds?: boolean;
+export default function AdminRefunds({ canResolve = true, canManageRefunds = true, canOpenSupport = false }: {
+  canResolve?: boolean; canManageRefunds?: boolean; canOpenSupport?: boolean;
 } = {}) {
   const [bookingId] = useState(() => new URLSearchParams(window.location.search).get('bookingId'));
   const [cancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
   const openedCancellation = useRef(false);
   const [refundReviewId, setRefundReviewId] = useState<string>();
   const [refundId] = useState(() => new URLSearchParams(window.location.search).get('refundId'));
+  const [requestedRefundReview] = useState(() => new URLSearchParams(window.location.search).get('openReview') === '1');
+  const [supportTicketId] = useState(() => new URLSearchParams(window.location.search).get('supportTicketId'));
+  const openedRefundReview = useRef(false);
+  const supportCaseHref = canOpenSupport && bookingId && supportTicketId
+    ? import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId, ticketId: supportTicketId }) : undefined;
 
   const [tab, setTab] = useState<Tab>(() => {
     const requested = new URLSearchParams(window.location.search).get('tab');
@@ -50,6 +55,12 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
       }
       const selectedRefunds = refundId ? refundRows.filter(row => row.id === refundId) : refundRows;
       setRefunds(selectedRefunds);
+      const requested = requestedRefundReview && refundId && selectedRefunds.find(row => row.id === refundId);
+      if (requested && !openedRefundReview.current && requested.status === 'PENDING' &&
+        (requested.reviewState === 'AWAITING_REVIEW' || requested.reviewState === 'REJECTED')) {
+        openedRefundReview.current = true;
+        setRefundReviewId(requested.id);
+      }
       if ((refundId || bookingId && !reviewRows.length) && selectedRefunds.length === 1) {
         const status = selectedRefunds[0].status;
         setTab(status === 'PENDING' ? (selectedRefunds[0].reviewState === 'REJECTED' ? 'rejected' : 'pending')
@@ -95,6 +106,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
   const scopedCode = reviews[0]?.publicCode || reviews[0]?.bookingCode || refunds[0]?.booking.publicCode || refunds[0]?.booking.bookingCode;
   return <><h2>Cancellation &amp; refunds</h2>
     {(bookingId || refundId) && <div className="toolbar"><span>{scopedCode ? `Booking ${scopedCode}` : refundId ? 'Selected refund' : 'Selected booking'}</span>
+      {supportCaseHref && <a className="btn small" href={supportCaseHref}>Back to support case</a>}
       <a className="btn" href={import.meta.env.BASE_URL + 'admin/refunds'}>Show all bookings</a></div>}{notice && <div className="alert success" role="status">{notice}</div>}{error && !resolution && !activeRefund && !failedRefund && <ErrorBox error={error} />}<div className="toolbar"><div className="chips">{tabs.map(([value, label]) => <button key={value} onClick={() => setTab(value)} aria-pressed={tab === value} className={`chip ${tab === value ? 'active' : ''}`}>{label}</button>)}</div></div>{tab === 'review' ? <Panel title="Pending financial review"><div className="table-wrap"><table><thead><tr><th>Booking</th><th>Vendor</th><th>Agent</th><th>Initiator</th><th>Reason</th><th>Booking amount</th><th>Action</th></tr></thead><tbody>{reviews.map((row) => <tr key={row.cancellationId}><td className="mono">{row.publicCode || row.bookingCode}</td><td>{row.vendor?.name || '—'}</td><td>{row.agent?.name || '—'}</td><td>{row.initiator}</td><td>{row.reasonCategory}<br /><small>{row.reason}</small></td><td>{money(row.bookingAmount)} {row.currency}</td><td>{canResolve ? <button className="btn accent small" onClick={() => openResolution(row)}>Resolve financial</button> : <span className="muted">Pending financial review</span>}</td></tr>)}</tbody></table></div>{!reviews.length && <div className="empty">No cancellations require financial review.</div>}</Panel> : <Panel title={tabs.find(([value]) => value === tab)?.[1]}>
       <div className="table-wrap"><table><thead><tr>
         <th>Booking</th><th>Customer</th><th>Amount</th><th>Status</th><th>Refund paid by</th><th>Failure/reference</th><th>Action</th>
@@ -120,7 +132,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
         </tr>;
       })}</tbody></table></div>{!visibleRefunds.length && <div className="empty">No refunds in this queue.</div>}
     </Panel>}{resolution && <div className="modal-backdrop"><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" aria-label="Resolve financial outcome" onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>Resolve financial outcome</h3><button className="btn small" disabled={busy} onClick={() => setResolution(null)}>Close</button></div>{error && <ErrorBox error={error} />}<p><b>{resolution.publicCode || resolution.bookingCode}</b> · Booking amount {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}</p><label className="field"><span>Cancellation charge</span><input inputMode="decimal" value={charge} onChange={(e) => setCharge(e.target.value)} /></label><label className="field"><span>Refund entitlement</span><input inputMode="decimal" value={entitlement} onChange={(e) => setEntitlement(e.target.value)} /></label><p className="muted">Charge + refund must equal {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}.</p><label className="field"><span>Resolution reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label><button className="btn accent" disabled={busy || !decimalPattern.test(charge) || !decimalPattern.test(entitlement) || !reason.trim()} onClick={() => void resolve()}>{busy ? 'Saving…' : 'Save financial resolution'}</button></div></div>}
-    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId}
+    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} supportCaseHref={supportCaseHref}
       onClose={() => setRefundReviewId(undefined)} onDecision={decision => {
         setRefundReviewId(undefined);
         setTab(decision === 'APPROVED' ? 'pending' : 'rejected');

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma, SupportPriority, SupportSource, VendorSupportStatus } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
+import { refundReviewState } from '../bookings/refund-review';
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
 import { publicIdentifier, PublicEntity } from '../common/public-identifiers';
@@ -134,16 +135,25 @@ export class SupportService {
       }),
       row.bookingId ? this.db.booking.findUnique({
         where: { id: row.bookingId }, select: { id: true, channel: true, bookingCode: true,
-          cancellation: { select: { financialState: true, refund: { select: { status: true } } } },
+          cancellation: { select: { id: true, financialState: true, refund: { select: { id: true, status: true, reviewDecision: true } } } },
         },
       }) : null,
     ]);
     const code = booking && await publicIdentifier(this.db, PublicEntity.BOOKING, booking.id);
-    const refundStatus = booking?.cancellation?.refund?.status;
-    const refundTab = booking?.cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL' ? 'review'
-      : refundStatus === 'PENDING' ? 'pending' : refundStatus === 'FAILED' ? 'failed' : refundStatus === 'CONFIRMED' ? 'refunded' : null;
+    const cancellation = booking?.cancellation;
+    const refund = cancellation?.refund;
+    const review = refund && booking ? refundReviewState({ ...refund, booking }) : null;
+    const refundTab = cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL' ? 'review'
+      : refund?.status === 'PENDING' ? (review === 'REJECTED' ? 'rejected' : 'pending')
+        : refund?.status === 'FAILED' ? 'failed' : refund?.status === 'CONFIRMED' ? 'refunded' : null;
+    const canSeeRefund = hasPermission(actor, 'refund.view');
     const linkedBooking = booking ? { id: booking.id, code: code || booking.bookingCode, channel: booking.channel,
-      canOpen: hasPermission(actor, 'admin.booking.read'), refundTab: hasPermission(actor, 'refund.view') ? refundTab : null } : null;
+      canOpen: hasPermission(actor, 'admin.booking.read'),
+      refundTab: canSeeRefund ? refundTab : null,
+      cancellationId: canSeeRefund && refundTab === 'review' ? cancellation?.id : null,
+      refundId: canSeeRefund && refundTab !== 'review' ? refund?.id ?? null : null,
+      openRefundApproval: canSeeRefund && (refundTab === 'pending' && review === 'AWAITING_REVIEW' || refundTab === 'rejected'),
+    } : null;
     return { ...row, booking: linkedBooking,
       assignees: candidates.filter(person => canHandle(person, row)).map(({ id, fullName }) => ({ id, fullName })) };
   }
@@ -183,11 +193,14 @@ export class SupportService {
     return this.detail(actor, false, ticket.id);
   }
 
-  async logDispute(actor: AuthUser, input: TicketInput & { bookingCode: string }) {
+  async logDispute(actor: AuthUser, input: TicketInput & { bookingId?: string }) {
     if (actor.role !== 'SUPER_ADMIN' && (actor.role !== 'ADMIN' || actor.staffRole !== 'OPERATIONS')) {
       throw new ForbiddenException('Only Operations can log a guest dispute.');
     }
-    const dispute = await this.openDispute(await this.bookingWhere(input.bookingCode), input, actor);
+    const bookingCode = input.bookingCode?.trim();
+    if (Boolean(input.bookingId) === Boolean(bookingCode)) throw new BadRequestException('Choose a booking or enter its reference.');
+    const where = bookingCode ? await this.bookingWhere(bookingCode) : { id: input.bookingId, recordType: 'CANONICAL' as const };
+    const dispute = await this.openDispute(where, input, actor);
     return { ...await this.detail(actor, true, dispute.id), alreadyOpen: dispute.alreadyOpen };
   }
 
