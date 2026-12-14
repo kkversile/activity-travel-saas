@@ -100,10 +100,12 @@ function quantities(value: string) {
 // A transfer with unspecified direction must not become a pickup, drop-off or round trip.
 // Allow minor copy edits, but keep the complete route, endpoints and conditions intact.
 const TRANSPORT_TERM = /\b(?:transport(?:ation)?|transfers?|pick[ -]?ups?|drop[ -]?offs?|shuttles?|round[ -]?trip|one[ -]?way|two[ -]?way)\b/i;
-const TRANSPORT_GUIDANCE = 'Keep transport and transfer lines verbatim, including directions, endpoints and conditions. Never infer a pickup or drop-off. Edit another item if possible. Keep grouped items together.';
+const MEAL_TERM = /\b(?:meals?|food|snacks?|breakfasts?|lunch(?:es)?|dinners?|drinks?|beverages?|refreshments?)\b/i;
+const TICKET_EDIT_GUIDANCE = 'Keep transport and transfer lines verbatim, including directions, endpoints and conditions. Never infer a pickup or drop-off. Keep grouped items together. Preserve meal types and qualifiers exactly. Meals, snacks and food have different scopes. For a light edit, drinks can be rephrased as beverages without changing the rest of that line.';
 
-function transportWording(line: string) {
+function ticketWording(line: string) {
   return line.toLowerCase().replace(/\btransportation\b/g, 'transport')
+    .replace(/\bbeverage(s?)\b/g, 'drink$1').replace(/\s+&\s+/g, ' and ')
     .replace(/\b(pick|drop|round|one|two)[ -](up|off|trip|way)\b/g, '$1$2')
     .replace(/\s+/g, ' ').replace(/[.]$/, '').trim();
 }
@@ -118,8 +120,8 @@ function validList(field: ListField, entries: string[], original: string[]) {
   }
   return entries.length === original.length && entries.every((line, i) => {
     if (quantities(line) !== quantities(original[i])) return false;
-    if ((TRANSPORT_TERM.test(original[i]) || TRANSPORT_TERM.test(line)) &&
-        transportWording(original[i]) !== transportWording(line)) return false;
+    if ([original[i], line].some(item => TRANSPORT_TERM.test(item) || MEAL_TERM.test(item)) &&
+        ticketWording(original[i]) !== ticketWording(line)) return false;
     const stripped = line.replace(TICKET_EXCLUSION_WORDING, '');
     return field === 'inclusion' ? stripped === line :
       !TICKET_INCLUSION_WORDING.test(stripped) && EXCLUSION_CHARGE_WORDING.test(line) === EXCLUSION_CHARGE_WORDING.test(original[i]);
@@ -155,7 +157,7 @@ function draftGuidance(field: ResearchedListingField, retry: boolean) {
   const second = retry ? 'The first draft edit did not produce a usable change. Rephrase at least one line by changing its grammatical structure, for example by expanding a compound noun into a short phrase. Leave other lines alone if already clear. Preserve every qualifier and the original order. Return the original only if no faithful alternative is possible. ' : '';
   return format + second + (field === 'highlights'
     ? 'Use only the supplied highlights. Write 3–6 distinct factual noun phrases, each up to 100 characters. Avoid invitations or promotional wording.'
-    : 'Edit only the ticket ' + field + 's. Preserve every item in the same order and on its own line. Never combine or split items. Keep the distinction between excluded, optional and separately charged items. ' + TRANSPORT_GUIDANCE);
+    : 'Edit only the ticket ' + field + 's. Preserve every item in the same order and on its own line. Never combine or split items. Keep the distinction between excluded, optional and separately charged items. ' + TICKET_EDIT_GUIDANCE);
 }
 
 function fitsListingCopy(field: CopyField, value: string) {
@@ -496,7 +498,7 @@ export class ActivityAiService {
           LISTING_RESEARCH_PROMPT,
           ...(!researchedList ? [LISTING_FIELD_SUBJECT_GUIDANCE] : []),
           LISTING_RESEARCH_GUIDANCE[field],
-          ...(ticketList ? [TRANSPORT_GUIDANCE] : []),
+          ...(ticketList ? [TICKET_EDIT_GUIDANCE] : []),
           LISTING_TONE_GUIDANCE[researchedList ? 'professional' : tone],
         ].join('\n\n'),
         user: JSON.stringify({ task: `research-listing-${field}`, ...(researchedList ? { items } : { text }), context: {
