@@ -19,30 +19,15 @@ const firstHttpsUrl = (value: unknown) => {
   const match = text(value).match(/https:\/\/[^\s\])}"']+/i);
   return match?.[0]?.replace(/[.,;]+$/g, '') || '';
 };
-const decoded = (value: unknown) => {
-  let result = text(value);
-  for (let index = 0; index < 2; index += 1) {
-    try {
-      const next = decodeURIComponent(result);
-      if (next === result) break;
-      result = next;
-    } catch {
-      break;
-    }
-  }
-  return result;
-};
-const embeddedGoogleImageUrl = (value: unknown) => {
-  const match = decoded(value).match(/https:\/\/(?:lh\d+\.googleusercontent\.com|[^/\s"'<>!]+\.ggpht\.com)\/[^\s"'<>!]+/i);
-  return match?.[0]?.replace(/[.,;)\]}]+$/g, '') || '';
-};
-const isGoogleMapsPage = (value: string) => {
-  try { return /(^|\.)google\.[^/]+$/i.test(new URL(value).hostname) && new URL(value).pathname.includes('/maps'); } catch { return false; }
+const googlePhoto = (url: string) => {
+  try { return /(^|\.)(googleusercontent\.com|ggpht\.com|gstatic\.com|google\.[a-z.]+)$/i.test(new URL(url).hostname); }
+  catch { return false; }
 };
 function normalizeMedia(row: Row) {
   const candidate = firstText(row, ['url', 'external_url', 'externalUrl', 'image_url', 'imageUrl']);
   const sourceCandidate = firstText(row, ['source_url', 'sourceUrl', 'page_url', 'pageUrl']);
-  const url = embeddedGoogleImageUrl(candidate) || embeddedGoogleImageUrl(sourceCandidate) || (isGoogleMapsPage(candidate) ? '' : candidate);
+  if (googlePhoto(candidate) || googlePhoto(sourceCandidate) || /favicon|logo|avatar|placeholder|default-user/i.test(candidate)) return null;
+  const url = candidate;
   const sourceUrl = firstHttpsUrl(sourceCandidate) || firstHttpsUrl(candidate);
   if (!isSafeHttpsUrl(url)) return null;
   return {
@@ -61,7 +46,7 @@ export function sanitizeDraft(raw: Record<string, unknown>) {
   const basic = asArray(raw.Basic_Info)[0] as Row || {}; const experience = asArray(raw.Experience)[0] as Row || {};
   const productKey = text(basic.product_key) || `AI-${Date.now()}`; const safeBasic = { ...normalizeBasic(basic), product_key: productKey }; const safeExperience = { ...normalizeExperience(experience), product_key: productKey };
   const options = asArray(raw.Options).map((row, index) => ({ ...normalizeOption((row || {}) as Row, index), product_key: productKey }));
-  const mediaRows = [...asArray(raw.Media), ...asArray(experience.additional_information).map((source) => ({ source_url: text(source), description: 'Google Maps photo suggestion' }))];
+  const mediaRows = asArray(raw.Media);
   const media = mediaRows.map((row) => normalizeMedia((row || {}) as Row)).filter(Boolean).filter((item, index, items) => items.findIndex((candidate) => candidate?.url === item?.url) === index).slice(0, 8);
   return { Basic_Info: [safeBasic], Experience: [safeExperience], Options: options, Rate_Plans: [], Availability: [], Media: media, Booking_Questions: [], Fulfilment: [] };
 }

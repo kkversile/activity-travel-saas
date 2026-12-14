@@ -1,3 +1,4 @@
+import SuggestedPhotos from './SuggestedPhotos';
 import IllustrationPicker from './IllustrationPicker';
 import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
 import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT } from './prepareProductPhoto';
@@ -321,6 +322,10 @@ export function MediaSection({ form, revision, locked, editorV2, onRefresh, onEr
         <span className="experience-pill">{orderedMedia.length} assets</span>
       </div>}
     </div>
+    {editorV2 && form && !locked && <SuggestedPhotos key={revision.id} title={form.productName} city={form.cityName}
+      disabled={busy} manual={{ revisionId: revision.id, hasCover: !!firstPhotoId, refresh: onRefresh,
+        sources: orderedMedia.flatMap(media => media.sourceUrl ? [media.sourceUrl] : []),
+        onBusy: value => { setBusy(value); onUploadBusyChange?.(value); } }} />}
     {editorV2 && !locked ? <>
       <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
         accept={PRODUCT_PHOTO_ACCEPT} onChange={event => selectBatch(event.target.files)} />
