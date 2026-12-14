@@ -23,7 +23,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const [agents, setAgents] = useState<TravelAgent[]>([]);
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
   const [tiers, setTiers] = useState<AgentTier[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(() => new URLSearchParams(location.search).get('agentId'));
   const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -50,8 +50,10 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   useEffect(() => { void load(); }, []);
   useEffect(() => {
     function followLink() {
-      const query = new URLSearchParams(location.search).get('q');
+      const params = new URLSearchParams(location.search);
+      const query = params.get('q');
       if (query != null) { setQ(query); setTab('All'); }
+      setSelectedId(params.get('agentId'));
     }
     window.addEventListener('popstate', followLink);
     return () => window.removeEventListener('popstate', followLink);
@@ -119,6 +121,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     const body = {
       amount: Number(form.get('amount')), reason: String(form.get('reason')).trim(),
       reference: String(form.get('reference')).trim() || undefined,
+      paymentMethod: String(form.get('paymentMethod')),
     };
     setSaving(true); setError(''); setNotice('');
     try {
@@ -153,9 +156,16 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     || tab === 'Application' && agentStatus(agent) === 'Documents requested')
     && [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode,
       ...(agent.users ?? []).map(user => user.email)].some(value => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
+  function selectAgent(id: string | null) {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set('agentId', id);
+    else url.searchParams.delete('agentId');
+    window.history.replaceState(window.history.state, '', url);
+    setSelectedId(id);
+  }
   function openAgent(agent: TravelAgent) {
     setAgencyAction(null); setResetPassword(''); setResettingId(null);
-    setError(''); setNotice(''); setSelectedId(agent.id);
+    setError(''); setNotice(''); selectAgent(agent.id);
   }
   return <div className="admin-travel-agents">
     {!selected && error && <ErrorBox error={error} />}
@@ -214,7 +224,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
         <tbody>{savedTiers.map(tier => <tr key={tier.name}><td><b>{tier.name}</b></td><td>{tier.threshold}</td><td>{tier.commissionPercent}%</td><td>{money(tier.creditLimit)}</td><td>{tier.creditDays}</td></tr>)}</tbody></table></div>}
       {canManageGroups && <AdminAgentGroups agents={agents} />}
     </Panel>
-    {selected && <AgentDetails key={selected.id} agent={selected} busy={drawerBusy} onClose={() => setSelectedId(null)}>
+    {selected && <AgentDetails key={selected.id} agent={selected} busy={drawerBusy} onClose={() => selectAgent(null)}>
       {error && <ErrorBox error={error} />}{notice && <p role="status">{notice}</p>}
       {canManage && selected.agentProfile?.verificationStatus && <button type="button" className="btn small"
         onClick={() => setApplicationTenantId(selected.id)}>
@@ -234,6 +244,13 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
         <p>A different Admin must approve the request before the wallet balance changes.</p>
         <fieldset disabled={drawerBusy}>
           <label className="field"><span>Manual wallet credit (₹)</span><input required name="amount" min="0.01" step="0.01" type="number" /></label>
+          <div className="field"><label htmlFor="agent-wallet-payment-method">Payment method</label>
+            <select id="agent-wallet-payment-method" name="paymentMethod" defaultValue="MANUAL">
+              <option value="MANUAL">Manual adjustment</option><option value="UPI">UPI</option>
+              <option value="NEFT">NEFT</option><option value="IMPS">IMPS</option>
+              <option value="BANK_TRANSFER">Bank transfer</option><option value="CHEQUE">Cheque</option>
+            </select>
+          </div>
           <label className="field"><span>Reason</span><input required name="reason" /></label>
           <label className="field"><span>Reference</span><input name="reference" placeholder="UTR / approval" /></label>
           <button className="btn primary">{saving ? 'Submitting…' : 'Request credit approval'}</button>
@@ -273,7 +290,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     {applicationTenantId && <AgentApplicationReview key={applicationTenantId} tenantId={applicationTenantId}
       onClose={() => setApplicationTenantId(undefined)} onDecided={message => {
         setApplicationTenantId(undefined);
-        setSelectedId(null);
+        selectAgent(null);
         setNotice(message);
         window.dispatchEvent(new Event('voya:approvals-changed'));
         void load();

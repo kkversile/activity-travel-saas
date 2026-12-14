@@ -2,6 +2,13 @@ import type { ImpersonationTarget } from '../api';
 
 export type AgentTier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
 
+export const agentKycChecks = [
+  ['gstinVerified', 'GSTIN valid'],
+  ['panMatches', 'PAN matches company'],
+  ['membershipVerified', 'IATA / TAAI membership (optional)'],
+  ['directorKycVerified', 'Director KYC'],
+] as const;
+
 export type CreditAging = {
   overdue: string; oldestDaysOverdue: number | null; undatedBalance: string; statementDate: string | null;
   paid: number; paidOnTime: number;

@@ -1,14 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, ErrorBox, Loading } from '../components/Ui';
-import { money } from './admin-agent-data';
-
-const checks = [
-  ['gstinVerified', 'GSTIN valid'],
-  ['panMatches', 'PAN matches company'],
-  ['membershipVerified', 'IATA / TAAI membership (optional)'],
-  ['directorKycVerified', 'Director KYC'],
-] as const;
+import { agentKycChecks, money } from './admin-agent-data';
 const emptyEvidence = { gstinVerified: false, panMatches: false, membershipVerified: false, directorKycVerified: false, reference: '' };
 type Evidence = typeof emptyEvidence;
 type Decision = 'APPROVE' | 'REQUEST_DOCUMENTS' | 'REJECT';
@@ -107,7 +100,7 @@ export default function AgentApplicationReview({ tenantId, onClose, onDecided }:
       {application.applicationResponse && <p><strong>Agency response</strong><br /><span>{application.applicationResponse}</span></p>}
       <fieldset disabled={busy || !application.canReview}>
         <legend>KYC checklist</legend>
-        {checks.map(([key, label]) => <label key={key} className="wizard-check">
+        {agentKycChecks.map(([key, label]) => <label key={key} className="wizard-check">
           <input type="checkbox" checked={evidence[key]} onChange={event => setEvidence({ ...evidence, [key]: event.target.checked })} />
           {label}
         </label>)}

@@ -876,8 +876,8 @@ export class AdminController {
   }
   @Get("agent-wallet-ledger")
   @Permissions("agent.governance.view")
-  agentWalletLedger() {
-    return this.service.agentWalletLedger();
+  agentWalletLedger(@Query("agentTenantId") agentTenantId?: string, @Query("entryId") entryId?: string) {
+    return this.service.agentWalletLedger(agentTenantId, entryId);
   }
   @Get("agents/:tenantId/application-review")
   @Permissions("agent.governance.view")

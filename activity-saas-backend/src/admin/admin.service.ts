@@ -845,18 +845,44 @@ export class AdminService {
   }
 
   async agentActivity(actor: AuthUser, tenantId: string) {
+    const canViewGovernance = hasPermission(actor, 'agent.governance.view');
     const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId, kind: TenantKind.TRAVEL_AGENT }, select: { id: true } });
     if (!tenant) throw new NotFoundException('Travel agent not found');
-    const [ledger, bookings] = await Promise.all([
+    const [ledger, bookings, profile] = await Promise.all([
       this.prisma.agentWalletLedger.findMany({ where: { agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
-        select: { id: true, createdAt: true, entryType: true, amount: true, balanceAfter: true, paymentMethod: true } }),
+        select: { id: true, createdAt: true, entryType: true, amount: true, balanceAfter: true, paymentMethod: true,
+          ...(canViewGovernance && { reference: true }) } }),
       hasPermission(actor, 'booking.view.admin') ? this.prisma.booking.findMany({
         where: { ...productionBookingWhere, agentTenantId: tenantId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 5,
         select: { id: true, bookingCode: true, serviceDate: true, status: true, amount: true, currency: true },
       }) : null,
+      canViewGovernance ? this.prisma.agentProfile.findUnique({
+        where: { tenantId }, select: { applicationEvidence: true, reviewedBy: { select: { fullName: true } } },
+      }) : null,
     ]);
-    const codes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, bookings?.map(row => row.id) ?? []);
-    return { ledger, bookings: bookings?.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })) ?? null };
+    const [bookingCodes, ledgerCodes] = await Promise.all([
+      publicIdentifierMap(this.prisma, PublicEntity.BOOKING, bookings?.map(row => row.id) ?? []),
+      canViewGovernance ? publicIdentifierMap(this.prisma, PublicEntity.WALLET_LEDGER, ledger.map(row => row.id)) : null,
+    ]);
+    const evidence = profile?.applicationEvidence;
+    const recordedEvidence = evidence && typeof evidence === 'object' && !Array.isArray(evidence) ? evidence : null;
+    return {
+      ledger: ledgerCodes ? ledger.map(row => ({ ...row, publicCode: ledgerCodes.get(row.id) ?? null })) : ledger,
+      bookings: bookings?.map(row => ({ ...row, publicCode: bookingCodes.get(row.id) ?? null })) ?? null,
+      ...(canViewGovernance && {
+        canOpenWalletLedger: hasPermission(actor, 'settlement.view'),
+        verification: profile ? {
+          reviewerName: profile.reviewedBy?.fullName ?? null,
+          checks: recordedEvidence ? {
+            gstinVerified: typeof recordedEvidence.gstinVerified === 'boolean' ? recordedEvidence.gstinVerified : null,
+            panMatches: typeof recordedEvidence.panMatches === 'boolean' ? recordedEvidence.panMatches : null,
+            membershipVerified: typeof recordedEvidence.membershipVerified === 'boolean' ? recordedEvidence.membershipVerified : null,
+            directorKycVerified: typeof recordedEvidence.directorKycVerified === 'boolean' ? recordedEvidence.directorKycVerified : null,
+            reference: typeof recordedEvidence.reference === 'string' && recordedEvidence.reference.trim() ? recordedEvidence.reference : null,
+          } : null,
+        } : null,
+      }),
+    };
   }
 
   async updateAgentCommercials(actor: AuthUser, tenantId: string, input: { tier?: string; commissionPercent?: number; creditLimit?: number; creditDays?: number; markupAllowedPercent?: number; reason: string }) {
@@ -1004,10 +1030,11 @@ export class AdminService {
     });
   }
 
-  async agentWalletLedger() {
+  async agentWalletLedger(agentTenantId?: string, entryId?: string) {
     const rows = await this.prisma.agentWalletLedger.findMany({
+      where: { ...(agentTenantId && { agentTenantId }), ...(entryId && { id: entryId }) },
       include: { agentTenant: { select: { id: true, name: true } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       take: 200,
     });
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.WALLET_LEDGER, rows.map((row) => row.id));
