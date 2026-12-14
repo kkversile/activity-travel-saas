@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
-import AdminSettlements from './AdminSettlements';
+import AdminSettlements, { type Payout } from './AdminSettlements';
 
 afterEach(() => {
   window.history.replaceState({}, '', '/');
@@ -72,6 +72,82 @@ describe('Finance configuration role controls', () => {
 });
 
 describe('Finance payout bank verification mapping', () => {
+  it('shows recorded payout progress for the selected week and opens the exact review from the register', async () => {
+    const bank = { bankName: 'Demo Bank', accountNumberMasked: '••••1234' };
+    const maker = { fullName: 'Farhan Ali', email: 'maker@example.test' };
+    const reviewer = { fullName: 'Nisha Rao', email: 'reviewer@example.test' };
+    const pending = {
+      id: 'pending', publicCode: 'PO-001', tenantId: 'vendor-1', amount: '250', currency: 'INR',
+      status: 'READY_TO_RELEASE', bankVerifiedForRelease: true, authorizationCurrent: true, canApproveRelease: true,
+      beneficiarySnapshot: bank, releaseApproval: {
+        id: 'pending-review', status: 'PENDING', requestedById: 'maker', requestedBy: maker, authorization: {},
+      },
+    };
+    const handoff = {
+      ...pending, id: 'handoff', publicCode: 'PO-002', releaseApproval: {
+        ...pending.releaseApproval, id: 'handoff-review', status: 'APPROVED', reviewedBy: reviewer,
+        handoffAt: '2031-03-11T10:00:00Z',
+      },
+    };
+    const recorded = {
+      ...pending, id: 'recorded', publicCode: 'PO-003', status: 'RELEASED', authorizationCurrent: null,
+      releaseApproval: {
+        ...pending.releaseApproval, id: 'legacy-review', status: 'APPROVED', authorization: null,
+        reviewedBy: reviewer, externalReference: 'DEMO-UTR',
+      },
+    };
+    const stale = {
+      ...handoff, id: 'stale', publicCode: 'PO-004', authorizationCurrent: false, bankVerifiedForRelease: false,
+      releaseApproval: { ...handoff.releaseApproval, id: 'stale-review' },
+    };
+    let approvals: Payout[] = [pending, handoff, recorded, stale];
+    const batches = approvals.map(payout => ({
+      id: 'batch-' + payout.id, batchCode: 'Batch ' + payout.id, vendorTenantId: payout.tenantId,
+      currency: 'INR', netPayable: payout.amount, status: payout.id === 'recorded' ? 'RELEASED' : 'READY_FOR_PAYOUT',
+      lines: [], outletId: 'outlet-1', payout: {
+        ...payout, dueDate: payout.id === 'stale' ? '2031-03-18' : '2031-03-11',
+      },
+    }));
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/settlements') return batches as never;
+      if (path === '/admin/finance/vendors') return [{ id: 'vendor-1', name: 'River Trails' }] as never;
+      if (path === '/admin/payouts') return approvals as never;
+      if (path === '/admin/payout-release-requests/pending-review/approve') {
+        approvals = [{ ...pending, releaseApproval: { ...pending.releaseApproval, status: 'APPROVED', reviewedBy: reviewer } }, handoff, recorded, stale];
+        return {} as never;
+      }
+      return [] as never;
+    });
+
+    render(<AdminSettlements financeStaff />);
+    const week = await screen.findByRole('combobox', { name: 'Payout week' });
+    const workflow = within(screen.getByRole('list', { name: 'Payout workflow' }));
+    fireEvent.change(week, { target: { value: '2031-03-17' } });
+    expect(workflow.getByText('1 payout needs a fresh review')).toBeVisible();
+    expect(workflow.getByText('0 prepared')).toBeVisible();
+    expect(screen.getByText('Excluded until verified')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Preview bank file' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Review payout PO-004' }));
+    const staleReview = within(screen.getByRole('dialog', { name: 'Review payout PO-004' }));
+    expect(staleReview.getByRole('button', { name: 'Download handoff again' })).toBeDisabled();
+    expect(staleReview.getByRole('status')).toHaveTextContent('Payout details changed');
+    fireEvent.click(staleReview.getByRole('button', { name: 'Close' }));
+
+    fireEvent.change(week, { target: { value: '2031-03-10' } });
+    expect(workflow.getByText('3 submitted')).toBeVisible();
+    expect(workflow.getByText('Prepared by Farhan Ali')).toBeVisible();
+    expect(workflow.getByText('2 approved · 1 awaiting approval')).toBeVisible();
+    expect(workflow.getByText('Checked by Nisha Rao')).toBeVisible();
+    expect(workflow.getByText('1 prepared')).toBeVisible();
+    expect(workflow.getByText('1 recorded · 1 awaiting reference')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Review payout PO-001' }));
+    const pendingReview = within(screen.getByRole('dialog', { name: 'Review payout PO-001' }));
+    fireEvent.click(pendingReview.getByRole('button', { name: 'Approve bank handoff' }));
+    await waitFor(() => expect(workflow.getByText('3 approved · 0 awaiting approval')).toBeVisible());
+    expect(request).toHaveBeenCalledWith('/admin/payout-release-requests/pending-review/approve', expect.objectContaining({ method: 'POST' }));
+    expect(screen.getByRole('dialog', { name: 'Review payout PO-001' })).toBeVisible();
+  });
+
   it('opens a linked payout exception and preserves its role-specific controls', async () => {
     window.history.replaceState({}, '', '/admin/settlements?tab=payouts&payoutId=target');
     const other = { id: 'other', publicCode: 'PO-001', amount: '5500', status: 'READY_TO_RELEASE',

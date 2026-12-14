@@ -915,6 +915,11 @@ html[data-default-midnight] .admin-shell {
 .admin-finance .queue-filters { margin: 14px 0; }
 .finance-flow { display: flex; flex-wrap: wrap; gap: 8px; list-style-position: inside; margin: 12px 0; padding: 0; }
 .finance-flow li { padding: 5px 10px; border: 1px solid var(--voya-border); border-radius: 6px; background: var(--voya-surface); }
+.finance-flow li[data-state="recorded"] { background: var(--good-soft); }
+.finance-flow li[data-state="attention"] { background: var(--warn-soft); }
+.finance-flow li :is(span, small) { display: block; padding-inline-start: 18px; }
+.finance-flow li small { color: var(--voya-muted); }
+.finance-batch-register td small { display: block; margin-top: 3px; }
 .admin-finance .admin-finance-operations-label { margin-top: 22px; }
 .finance-tax-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 12px 0; }
 
