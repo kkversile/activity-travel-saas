@@ -1,3 +1,4 @@
+import { adminProductTabs, type AdminProductTab } from './governance.dto';
 import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from '../catalogue/product-listing-content';
 import { AGENT_TIERS_SETTING_KEY, readAgentTierDefaults } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
@@ -1428,51 +1429,85 @@ export class AdminService {
     return { cities: values('city'), categories: values('category') };
   }
 
-  async products(query: { search?: string; vendorId?: string; status?: string; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false) {
+  async products(query: { search?: string; vendorId?: string; status?: string; tab?: AdminProductTab; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
-    const where: any = { tenant: { kind: TenantKind.VENDOR }, deletedAt: null, AND: [] };
-    if (query.vendorId) where.tenantId = query.vendorId;
-    if (query.hideTestData === 'true') where.isTestData = false;
-    if (search) {
-      const publicMatches = await this.prisma.publicIdentifier.findMany({ where: { entityType: PublicEntity.PRODUCT, publicCode: { contains: search, mode: 'insensitive' } }, select: { entityId: true } });
-      where.AND.push({ OR: [
-      { productCode: { contains: search, mode: 'insensitive' } },
-      { tenant: { name: { contains: search, mode: 'insensitive' } } },
-      { tenant: { vendorProfile: { legalBusinessName: { contains: search, mode: 'insensitive' } } } },
-      { currentRevision: { productName: { contains: search, mode: 'insensitive' } } },
-      { revisions: { some: { productName: { contains: search, mode: 'insensitive' } } } },
-      ...(publicMatches.length ? [{ id: { in: publicMatches.map((row) => row.entityId) } }] : []),
-      ] });
-    }
-    if (query.city || query.category || query.status === 'NEEDS_CHANGES') {
-      const matching = await this.prisma.$queryRaw<Array<{ id: string }>>`
-        SELECT p.id ${this.productFilterSource()}
-        ${query.city ? Prisma.sql`AND display."cityName" = ${query.city}` : Prisma.empty}
-        ${query.category ? Prisma.sql`AND display.category = ${query.category}` : Prisma.empty}
-        ${query.status === 'NEEDS_CHANGES' ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED' AND working."versionNumber" >= display."versionNumber"` : Prisma.empty}`;
-      where.AND.push({ id: { in: matching.map(product => product.id) } });
-    }
-    if (query.type) where.AND.push({ currentRevision: { type: query.type } });
-    if (query.status === 'LIVE') where.AND.push({ status: 'LIVE', currentRevision: { status: ProductRevisionStatus.PUBLISHED } });
-    if (query.status === 'SUSPENDED' || query.status === 'ARCHIVED') where.AND.push({ status: query.status });
-    if (query.status === 'UNDER_REVIEW') where.AND.push({ status: { not: ProductStatus.LIVE }, revisions: { some: { status: ProductRevisionStatus.UNDER_REVIEW } } });
-    if (query.status === 'CHANGES_PENDING') where.AND.push({ status: ProductStatus.LIVE, revisions: { some: { status: ProductRevisionStatus.UNDER_REVIEW } } });
-    if (query.status === 'DRAFT') where.AND.push({ OR: [{ status: 'DRAFT' }, { revisions: { some: { status: ProductRevisionStatus.DRAFT } } }] });
-    if (!query.status) where.AND.push({ OR: [{ status: { in: [ProductStatus.DRAFT, ProductStatus.LIVE, ProductStatus.SUSPENDED, ProductStatus.ARCHIVED] } }, { revisions: { some: { status: { in: [ProductRevisionStatus.DRAFT, ProductRevisionStatus.UNDER_REVIEW, ProductRevisionStatus.REJECTED] } } } }] });
-    const revisionSelect = { ...listingRevisionSelect, channels: true, sourcePayload: true };
-    const [total, rows] = await this.prisma.$transaction([
-      this.prisma.product.count({ where }),
-      this.prisma.product.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit, select: {
-        id: true, productCode: true, currency: true, status: true, updatedAt: true, isTestData: true, outlet: { select: { status: true } },
-        _count: { select: { bookings: { where: { ...productionBookingWhere, createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
-        tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true } } } },
-        currentRevision: { select: revisionSelect },
-        revisions: { ...listingCandidates, select: revisionSelect },
-        variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, select: { id: true, ratePlans: { where: { status: 'ACTIVE' }, select: { id: true, basePrice: true, currency: true, commercialVersions: { where: { status: 'ACTIVE' }, orderBy: { versionNumber: 'desc' }, take: 1, select: { supplierBaseAmount: true, supplierCommissionPercent: true, travellerPrices: { select: { amount: true } } } } } } } },
-      } }),
-    ]);
+    const revisionSelect = { ...listingRevisionSelect, channels: true, sourcePayload: true, submittedAt: true, rejectionReason: true };
+    const { total, rows, statusCounts } = await this.prisma.$transaction(async tx => {
+      const conditions: Prisma.ProductWhereInput[] = [];
+      const base: Prisma.ProductWhereInput = { tenant: { kind: TenantKind.VENDOR }, deletedAt: null, tenantId: query.vendorId || undefined,
+        isTestData: query.hideTestData === 'true' ? false : undefined };
+      if (search) {
+        const publicMatches = await tx.publicIdentifier.findMany({ where: { entityType: PublicEntity.PRODUCT, publicCode: { contains: search, mode: 'insensitive' } }, select: { entityId: true } });
+        conditions.push({ OR: [
+          { productCode: { contains: search, mode: 'insensitive' } },
+          { tenant: { name: { contains: search, mode: 'insensitive' } } },
+          { tenant: { vendorProfile: { legalBusinessName: { contains: search, mode: 'insensitive' } } } },
+          { currentRevision: { productName: { contains: search, mode: 'insensitive' } } },
+          { revisions: { some: { productName: { contains: search, mode: 'insensitive' } } } },
+          ...(publicMatches.length ? [{ id: { in: publicMatches.map(row => row.entityId) } }] : []),
+        ] });
+      }
+      const legacyNeedsChanges = !query.tab && query.status === 'NEEDS_CHANGES';
+      if (query.city || query.category || legacyNeedsChanges) {
+        const matching = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT p.id ${this.productFilterSource()}
+          ${query.city ? Prisma.sql`AND display."cityName" = ${query.city}` : Prisma.empty}
+          ${query.category ? Prisma.sql`AND display.category = ${query.category}` : Prisma.empty}
+          ${legacyNeedsChanges ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED' AND working."versionNumber" >= display."versionNumber"` : Prisma.empty}
+        `;
+        conditions.push({ id: { in: matching.map(product => product.id) } });
+      }
+      if (query.type) conditions.push({ currentRevision: { type: query.type as Prisma.EnumProductTypeFilter['equals'] } });
+      const all: Prisma.ProductWhereInput = { OR: [
+        { status: { in: ['DRAFT', 'LIVE', 'SUSPENDED', 'ARCHIVED'] } },
+        { revisions: { some: { status: { in: ['DRAFT', 'UNDER_REVIEW', 'REJECTED'] } } } },
+      ] };
+      const stepWhere = (status: Prisma.ProductWhereInput) => ({ ...base, AND: [...conditions, status] });
+      let counts: Record<AdminProductTab, number> | undefined;
+      let where: Prisma.ProductWhereInput;
+      if (query.tab) {
+        const latest = await tx.$queryRaw<Array<{ id: string; status: ProductRevisionStatus }>>`
+          SELECT p.id, working.status ${this.productFilterSource()}
+          AND p.status IN ('DRAFT', 'LIVE') AND working.status IN ('UNDER_REVIEW', 'REJECTED')
+          AND working."versionNumber" >= display."versionNumber"
+          ${query.vendorId ? Prisma.sql`AND p."tenantId" = ${query.vendorId}` : Prisma.empty}
+          ${query.hideTestData === 'true' ? Prisma.sql`AND NOT p."isTestData"` : Prisma.empty}
+        `;
+        const filters: Record<AdminProductTab, Prisma.ProductWhereInput> = {
+          ALL: all, LIVE: { status: 'LIVE', id: { notIn: latest.map(item => item.id) } },
+          IN_QC: { id: { in: latest.filter(item => item.status === 'UNDER_REVIEW').map(item => item.id) } },
+          NEEDS_CHANGES: { id: { in: latest.filter(item => item.status === 'REJECTED').map(item => item.id) } },
+          PAUSED: { status: 'SUSPENDED' },
+        };
+        counts = Object.fromEntries(await Promise.all(adminProductTabs.map(async tab =>
+          [tab, await tx.product.count({ where: stepWhere(filters[tab]) })] as const))) as Record<AdminProductTab, number>;
+        where = stepWhere(filters[query.tab]);
+      } else {
+        const legacyFilters: Record<string, Prisma.ProductWhereInput> = {
+          LIVE: { status: 'LIVE', currentRevision: { status: 'PUBLISHED' } },
+          SUSPENDED: { status: 'SUSPENDED' }, ARCHIVED: { status: 'ARCHIVED' },
+          UNDER_REVIEW: { status: { not: 'LIVE' }, revisions: { some: { status: 'UNDER_REVIEW' } } },
+          CHANGES_PENDING: { status: 'LIVE', revisions: { some: { status: 'UNDER_REVIEW' } } },
+          DRAFT: { OR: [{ status: 'DRAFT' }, { revisions: { some: { status: 'DRAFT' } } }] },
+        };
+        const legacy = query.status && Object.hasOwn(legacyFilters, query.status) ? legacyFilters[query.status] : {};
+        where = stepWhere(query.status ? legacy : all);
+      }
+      const [total, rows] = await Promise.all([
+        query.tab && counts ? counts[query.tab] : tx.product.count({ where }),
+        tx.product.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip: (page - 1) * limit, take: limit, select: {
+          id: true, productCode: true, currency: true, status: true, updatedAt: true, isTestData: true, outlet: { select: { status: true } },
+          _count: { select: { bookings: { where: { ...productionBookingWhere, createdAt: { gte: new Date(Date.now() - 30 * 86400000) } } } } },
+          tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true, verificationStatus: true, operatingCity: true } } } },
+          currentRevision: { select: revisionSelect },
+          revisions: { ...listingCandidates, select: revisionSelect },
+          variants: { where: { status: { not: 'ARCHIVED' }, archivedAt: null }, select: { id: true, ratePlans: { where: { status: 'ACTIVE' }, select: { id: true, basePrice: true, currency: true, commercialVersions: { where: { status: 'ACTIVE' }, orderBy: { versionNumber: 'desc' }, take: 1, select: { supplierBaseAmount: true, supplierCommissionPercent: true, travellerPrices: { select: { amount: true } } } } } } } },
+        } }),
+      ]);
+      return { total, rows, statusCounts: counts };
+    }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
     const productFeeds = includeFeedStatus ? await readProductFeedStatuses(this.prisma, rows) : [];
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map((product: any) => product.id));
     const items = await Promise.all(rows.map(async (product) => {
@@ -1490,9 +1525,27 @@ export class AdminService {
       const contentScore = productContentScore(revision).score;
       const feeds = productFeeds.filter(feed => feed.productId === product.id)
         .map(({ id, code, name, state, error }) => ({ id, code, name, state, error }));
-      return { ...(includeFeedStatus ? { feeds } : {}), id: product.id, isTestData: product.isTestData, productCode: product.productCode, publicCode: publicCodes.get(product.id) || null, productStatus: product.status, workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null, name: revision?.productName || product.productCode, bookings30d: product._count.bookings, category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null, destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '), channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore, vendor: { id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name, verificationStatus: product.tenant.vendorProfile?.verificationStatus || null }, optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt, distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null };
+      return {
+        ...(includeFeedStatus ? { feeds } : {}),
+        id: product.id, isTestData: product.isTestData, productCode: product.productCode,
+        publicCode: publicCodes.get(product.id) || null, productStatus: product.status,
+        workingRevisionId: workingRevision?.id || null, workingRevisionStatus: workingRevision?.status || null,
+        workingSubmittedAt: workingRevision?.status === 'UNDER_REVIEW' ? workingRevision.submittedAt ?? workingRevision.updatedAt : null,
+        workingRejectionReason: workingRevision?.status === 'REJECTED' ? workingRevision.rejectionReason : null,
+        name: revision?.productName || product.productCode, bookings30d: product._count.bookings,
+        category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null,
+        destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '),
+        channels, sellPrice, sellCurrency: plans[0]?.currency || product.currency, netMargin, contentScore,
+        vendorCity: product.tenant.vendorProfile?.operatingCity ?? null,
+        vendor: {
+          id: product.tenant.id, name: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name,
+          verificationStatus: product.tenant.vendorProfile?.verificationStatus || null,
+        },
+        optionCount: product.variants.length, ratePlanCount: plans.length, updatedAt: product.updatedAt,
+        distribution: this.distributionReadiness ? await this.distributionReadiness.evaluate(product.id) : null,
+      };
     }));
-    return { items, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
+    return { items, ...(statusCounts && { statusCounts }), pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) } };
   }
   async globalLookup(query: string, canManageUsers = false, actor?: AuthUser) {
     const term = query?.trim();

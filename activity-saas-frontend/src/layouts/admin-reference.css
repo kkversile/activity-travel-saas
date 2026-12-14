@@ -239,7 +239,35 @@ html[data-default-midnight] .admin-shell {
 .admin-report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 12px; }
 .admin-report-grid .overview-card { display: flex; flex-direction: column; align-items: flex-start; }
 .admin-report-grid .overview-card p { flex: 1; margin: 0 0 14px; }
+.admin-shell .admin-products-page { min-width: 0; gap: 12px; }
+.admin-shell .admin-products-heading { margin-bottom: 0; align-items: center; flex-wrap: wrap; }
+.admin-products-heading p { margin: 4px 0 0; }
+.admin-products-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-shell .admin-products-page .admin-products-filters { background: transparent; border: 0; }
+.admin-products-tabs button span {
+  display: inline-block; padding: 0 6px; margin-left: 5px; border-radius: 999px;
+  background: var(--voya-raised); color: var(--voya-muted); font-size: .82em; font-variant-numeric: tabular-nums;
+}
+.admin-products-filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.admin-shell .admin-products-filter-row > input { flex: 1 1 240px; min-width: 0; }
 .admin-shell .admin-products-filter-row > select { width: auto; max-width: 100%; }
+.admin-shell .admin-products-filter-row > :is(input, select) { background: var(--voya-surface); }
+.admin-products-filter-row > .check-row { flex: 0 0 auto; white-space: nowrap; }
+.admin-shell .admin-products-table .table-wrap { margin: 0; }
+.admin-shell .admin-products-table table { min-width: 790px; }
+.admin-shell .admin-products-table th {
+  background: var(--voya-surface); letter-spacing: normal; text-transform: none; font-size: 12px;
+}
+.admin-shell .admin-products-table :is(th, td) { padding: 9px 10px; vertical-align: top; }
+.admin-shell .admin-products-table .product-number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.admin-products-table .admin-product-name { padding: 0; color: inherit; font-weight: 700; text-align: left; }
+.admin-product-status small { max-width: 24ch; overflow-wrap: anywhere; }
+.admin-product-status[data-product-status="In QC"] > .badge { background: light-dark(#e6effc, #273b52); color: light-dark(#254b76, #c3daf5); }
+.admin-product-status[data-product-status="Needs changes"] > .badge { background: var(--warn-soft); color: var(--warn); }
+.admin-product-status details { margin-top: 4px; }
+.admin-product-status summary { cursor: pointer; color: var(--voya-muted); font-size: 11px; }
+.admin-product-row-actions { display: flex; flex-wrap: wrap; align-items: start; gap: 4px; margin-top: 6px; }
+.admin-product-row-actions .btn { white-space: normal; text-align: left; }
 
 .admin-shell .price-calculator-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
 .admin-shell .admin-price-calculator .price-calculator-body { grid-template-columns: minmax(0, 1fr); gap: 10px; }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
@@ -12,6 +12,9 @@ type AdminProduct = {
   isTestData?: boolean;
   workingRevisionId?: string | null;
   workingRevisionStatus?: string | null;
+  workingSubmittedAt?: string | null;
+  workingRejectionReason?: string | null;
+  vendorCity?: string | null;
   name: string;
   type?: string | null;
   subCategory?: string | null;
@@ -32,6 +35,7 @@ type AdminProduct = {
 };
 type ProductResponse = {
   items: AdminProduct[];
+  statusCounts?: Record<ProductTab, number>;
   pagination: {
     page: number;
     limit: number;
@@ -45,32 +49,43 @@ type ProductAction = {
   name: string;
 };
 
-const statusLabel = (product: AdminProduct) =>
-  product.workingRevisionStatus === "REJECTED" && ["DRAFT", "LIVE"].includes(product.productStatus)
-    ? "Needs changes"
-    : product.workingRevisionStatus === "UNDER_REVIEW"
-    ? product.productStatus === "LIVE"
-      ? "Changes pending"
-      : "In QC"
-    : product.productStatus === "LIVE"
-      ? "Live"
-      : product.productStatus === "SUSPENDED"
-        ? "Suspended"
-        : product.productStatus === "ARCHIVED"
-          ? "Archived"
-          : "Draft";
+const productTabs = [["ALL", "All"], ["LIVE", "Live"], ["IN_QC", "In QC"],
+  ["NEEDS_CHANGES", "Needs changes"], ["PAUSED", "Paused"]] as const;
+type ProductTab = typeof productTabs[number][0];
+const productPageSize = 25;
+
+function statusLabel(product: AdminProduct) {
+  if (product.productStatus === "SUSPENDED") return "Paused";
+  if (product.productStatus === "ARCHIVED") return "Archived";
+  if (product.workingRevisionStatus === "REJECTED") return "Needs changes";
+  if (product.workingRevisionStatus === "UNDER_REVIEW") return product.productStatus === "LIVE" ? "Changes pending" : "In QC";
+  return product.productStatus === "LIVE" ? "Live" : "Draft";
+}
+
+function reviewAge(value: string | null | undefined) {
+  if (!value) return null;
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return null;
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (minutes < 1) return "Just submitted";
+  if (minutes < 60) return `In QC ${minutes} m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `In QC ${hours} h` : `In QC ${Math.floor(hours / 24)} d`;
+}
 
 const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
-export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false }: {
+export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false,
+  canEdit = false, canPause = false, createAction }: {
   canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean;
+  canEdit?: boolean; canPause?: boolean; createAction?: ReactNode;
 }) {
   const [data, setData] = useState<ProductResponse | null>(null);
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") || "");
   const [vendorId, setVendorId] = useState(
     () => new URLSearchParams(window.location.search).get("vendorId") || "",
   );
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<ProductTab>("ALL");
   const [city, setCity] = useState("");
   const [category, setCategory] = useState("");
   const [hideTestData, setHideTestData] = useState(() => new URLSearchParams(location.search).get('qa') !== 'include');
@@ -157,15 +172,14 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   }, [refreshKey, hideTestData]);
   useEffect(() => {
     let active = true;
+    setLoading(true);
     const timer = window.setTimeout(() => {
-      setLoading(true);
       setError("");
-      const params = new URLSearchParams({ page: String(page), limit: "25", hideTestData: String(hideTestData) });
+      const params = new URLSearchParams({ page: String(page), limit: String(productPageSize), hideTestData: String(hideTestData), tab: status });
       if (search.trim()) params.set("search", search.trim());
       if (city) params.set("city", city);
       if (category) params.set("category", category);
       if (vendorId) params.set("vendorId", vendorId);
-      if (status) params.set("status", status);
       api
         .request<ProductResponse>(`/admin/products?${params}`)
         .then(result => { if (active) setData(result); })
@@ -174,7 +188,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
   }, [search, vendorId, status, city, category, page, refreshKey, hideTestData]);
-  const updateFilter = (setter: (value: string) => void, value: string) => {
+  const updateFilter = <T extends string>(setter: (value: T) => void, value: T) => {
     setter(value);
     setPage(1);
   };
@@ -212,16 +226,21 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
         API_PARTNERS: "API partners",
       }) as Record<string, string>
     )[channel] || channel.replaceAll("_", " ");
+  const pageOffset = data ? (data.pagination.page - 1) * (data.pagination.limit || productPageSize) : 0;
   return (
     <div className="admin-products-page">
+      <div className="admin-hero admin-products-heading">
+        <div><h2>Products</h2><p className="muted">All activities from all vendors, with channel status and margin.</p></div>
+        <div className="admin-products-actions">
+          {canManageChannels && <button className="btn" disabled={loading || !selectable.some(product => selected.includes(product.id))}
+            onClick={() => { setFeedResults([]); setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
+            Push to channels{selected.length > 0 && ` (${selected.length})`}
+          </button>}
+          {createAction}
+        </div>
+      </div>
       {error && <ErrorBox error={error} />}{notice && <div className="alert success" role="status">{notice}</div>}
       {filterError && <ErrorBox error={filterError} />}
-      {canManageChannels && <div className="admin-dashboard-tools">
-        <button className="btn" disabled={loading || !selectable.some(product => selected.includes(product.id))}
-          onClick={() => { setFeedResults([]); setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
-          Push to channels{selected.length > 0 && ` (${selected.length})`}
-        </button>
-      </div>}
       {feedResults.length > 0 && <section className="overview-card" aria-label="Channel push results"><h3>Channel push results</h3><ul>{feedResults.map(row =>
         <li key={row.productId}><strong>{row.name}</strong> · {row.reason ?? `Published to ${row.channels.join(", ")}`}</li>)}</ul></section>}
       {submission && <dialog ref={pushDialog} className="modal-card product-feed-dialog" aria-label="Push to channels" onCancel={event => { event.preventDefault(); if (!pushing) setSubmission(null); }}>
@@ -233,33 +252,20 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
           <button className="btn primary" disabled={pushing} onClick={() => void pushToChannels()}>{pushing ? "Publishing…" : "Publish updates"}</button></div>
       </dialog>}
       <section className="admin-products-filters" aria-label="Activity filters">
+        <div className="catalogue-tabs admin-products-tabs" role="group" aria-label="Filter activities by status">
+          {productTabs.map(([value, label]) => {
+            const count = data?.statusCounts?.[value];
+            return <button key={value} type="button" aria-pressed={status === value} aria-description={count == null ? undefined : `${count} ${count === 1 ? 'product' : 'products'}`}
+              onClick={() => updateFilter(setStatus, value)}>{label}{count != null && <span aria-hidden="true">{count}</span>}</button>;
+          })}
+        </div>
         <div className="admin-products-filter-row">
           <input
             aria-label="Search activity, vendor or code"
             value={search}
             onChange={(e) => updateFilter(setSearch, e.target.value)}
-            placeholder="Search activity, vendor or code"
+            placeholder="Search product, vendor, code"
           />
-          <div className="chips" role="group" aria-label="Filter activities by status">
-            {[
-              ["", "All"],
-              ["LIVE", "Live"],
-              ["UNDER_REVIEW", "In QC"],
-              ["NEEDS_CHANGES", "Needs changes"],
-              ["CHANGES_PENDING", "Changes pending"],
-              ["SUSPENDED", "Paused"],
-            ].map(([value, label]) => (
-              <button
-                key={value || "all"}
-                type="button"
-                className={`chip ${status === value ? "active" : ""}`}
-                aria-pressed={status === value}
-                onClick={() => updateFilter(setStatus, value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
           <select aria-label="City" value={city} onChange={e => updateFilter(setCity, e.target.value)}>
             <option value="">All cities</option>
             {options.cities.map(value => <option key={value}>{value}</option>)}
@@ -275,12 +281,9 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
               Clear vendor filter
             </button>
           )}
-          <span className="muted admin-products-count">
-            Showing {data?.items.length || 0} of {data?.pagination.total || 0}
-          </span>
         </div>
       </section>
-      <section className="panel admin-products-table" aria-live="polite">
+      <section className="panel admin-products-table" aria-live="polite" aria-busy={loading}>
         {loading && !data ? (
           <Loading text="Loading products…" />
         ) : data?.items.length ? (
@@ -294,12 +297,11 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                   <th>Product</th>
                   <th>Vendor</th>
                   <th>Live on</th>
-                  <th>Sell price</th>
-                  <th>Net margin</th>
-                  <th>Bookings 30 d</th>
-                  <th>Content</th>
+                  <th className="product-number">Sell price</th>
+                  <th className="product-number">Margin</th>
+                  <th className="product-number">Bookings 30 d</th>
+                  <th className="product-number">Content</th>
                   <th>Status</th>
-                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -307,23 +309,27 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                   const underReview =
                     product.workingRevisionStatus === "UNDER_REVIEW";
                   const live = product.productStatus === "LIVE" && !underReview;
+                  const label = statusLabel(product);
+                  const reviewId = canReview && underReview ? product.workingRevisionId : null;
+                  const age = underReview ? reviewAge(product.workingSubmittedAt) : null;
+                  const canActivateAgent = canManageChannels && live && !product.isTestData;
+                  const canDeactivate = canPause && live;
                   return (
                     <tr key={product.id}>
                       {canManageChannels && <td><input type="checkbox" aria-label={`Select ${product.name} for channel push`}
                         disabled={loading || product.productStatus !== "LIVE" || product.isTestData} checked={selected.includes(product.id)}
                         onChange={event => setSelected(current => event.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /></td>}
                       <td>
-                        <b>{product.name}</b>{product.isTestData && <small>Test data</small>}
+                        <button type="button" className="link-button admin-product-name" aria-label={`View ${product.name}`}
+                          onClick={() => { setViewingVendorName(product.vendor.name); setViewingRevisionId(product.workingRevisionStatus === "DRAFT" || underReview ? product.workingRevisionId || null : null); setViewingProductId(product.id); }}>
+                          {product.name}
+                        </button>{product.isTestData && <small>Test data</small>}
                         <small className="mono">{[product.publicCode || product.productCode, product.category?.replaceAll("_", " "), product.subCategory].filter(Boolean).join(" · ")}</small>
-                        <small>
-                          {product.destination || "Destination not set"}
-                        </small>
                       </td>
                       <td>
                         <b>{product.vendor.name}</b>
                         <small>
-                          {product.vendor.verificationStatus ||
-                            "Verification pending"}
+                          {product.vendorCity || product.destination || '—'}
                         </small>
                       </td>
                       <td>
@@ -341,7 +347,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                           {!product.feeds?.length && !product.channels?.length && <span className="muted">No channels selected</span>}
                         </div>
                       </td>
-                      <td>
+                      <td className="product-number">
                         {product.sellPrice != null
                           ? new Intl.NumberFormat("en-IN", {
                               style: "currency",
@@ -350,55 +356,39 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                             }).format(product.sellPrice)
                           : "—"}
                       </td>
-                      <td>
+                      <td className="product-number">
                         {product.netMargin != null
                           ? `${product.netMargin.toFixed(1)}%`
                           : "—"}
                       </td>
-                      <td>
+                      <td className="product-number">
                         {product.bookings30d ?? "—"}
                       </td>
-                      <td>
+                      <td className="product-number">
                         {product.contentScore != null
                           ? `${product.contentScore}%`
                           : "—"}
                       </td>
-                      <td>
-                        <Badge value={statusLabel(product)} />
-                      </td>
-                      <td>
-                        <div className="status-actions product-row-actions">
-                          <button
-                            className="btn small"
-                            onClick={() => { setViewingVendorName(product.vendor.name); setViewingRevisionId(product.workingRevisionStatus === "DRAFT" || product.workingRevisionStatus === "UNDER_REVIEW" ? product.workingRevisionId || null : null); setViewingProductId(product.id); }}
-                          >
-                            View
-                          </button>
-                          <button
-                            className="btn small"
-                            onClick={() => setEditingProductId(product.id)}
-                          >
-                            Edit
-                          </button>
-                          {canReview && underReview && product.workingRevisionId && <button className="btn small primary"
-                            onClick={() => setReviewing({ id: product.workingRevisionId!, name: product.name, code: product.publicCode || product.productCode })}>
-                            Review
-                          </button>}
-                          {canManageChannels && <button className="btn small" onClick={() => setTestDataDecision(product)}>
-                            {product.isTestData ? "Clear test flag" : "Mark as test data"}
-                          </button>}
-                          {canManageChannels && live && !product.isTestData && <button className="btn small" disabled={agentSalesBusy !== null} onClick={() => void enableAgentSales(product)}>{agentSalesBusy === product.id ? "Enabling…" : "Enable agent sales"}</button>}
-                          {live && (
-                            <button
-                              className="btn small"
-                              onClick={() =>
-                                setConfirmAction(actionForRow("deactivate", product))
-                              }
-                            >
-                              Deactivate
-                            </button>
-                          )}
-                        </div>
+                      <td className="admin-product-status" data-product-status={label}>
+                        <Badge value={label} />
+                        {age && <small>{age}</small>}
+                        {label === "Needs changes" && product.workingRejectionReason && <small>{product.workingRejectionReason}</small>}
+                        {(canEdit || reviewId || canManageChannels || canDeactivate) && <details name="admin-product-actions">
+                          <summary aria-label={`Actions for ${product.name}`}>Actions</summary>
+                          <div className="admin-product-row-actions" onClick={event => {
+                            if ((event.target as HTMLElement).closest('button:not([data-keep-open])')) event.currentTarget.closest('details')?.removeAttribute('open');
+                          }}>
+                            {canEdit && <button type="button" className="btn small" onClick={() => setEditingProductId(product.id)}>Edit</button>}
+                            {reviewId && <button type="button" className="btn small primary"
+                              onClick={() => setReviewing({ id: reviewId, name: product.name, code: product.publicCode || product.productCode })}>Review</button>}
+                            {canManageChannels && <button type="button" className="btn small" onClick={() => setTestDataDecision(product)}>
+                              {product.isTestData ? "Clear test flag" : "Mark as test data"}
+                            </button>}
+                            {canActivateAgent && <button type="button" className="btn small" data-keep-open disabled={agentSalesBusy !== null}
+                              onClick={() => void enableAgentSales(product)}>{agentSalesBusy === product.id ? "Enabling…" : "Enable agent sales"}</button>}
+                            {canDeactivate && <button type="button" className="btn small" onClick={() => setConfirmAction(actionForRow("deactivate", product))}>Deactivate</button>}
+                          </div>
+                        </details>}
                       </td>
                     </tr>
                   );
@@ -408,7 +398,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
           </div>
         ) : (
           <div className="empty">
-            {search || vendorId || status || city || category
+            {search || vendorId || status !== "ALL" || city || category
               ? "No products match these filters."
               : "No products found."}
           </div>
@@ -416,7 +406,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
         {data && (
           <div className="products-pagination">
             <span>
-              Page {data.pagination.page} of {data.pagination.totalPages}
+              Showing {data.items.length ? `${pageOffset + 1}–${pageOffset + data.items.length}` : 0} of {data.pagination.total}
             </span>
             <div>
               <button
