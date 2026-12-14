@@ -284,10 +284,21 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     } finally { setBusyId(''); }
   }
   async function acknowledge(row: Approval) {
-    const action = row.type === 'VENDOR_CHANNEL_REQUEST' ? 'vendor-channel-request' : 'commission-boost';
     setBusyId(row.id);
-    try { await api.request('/admin/work-queue/' + action + '/' + row.id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
+    try { await api.request('/admin/work-queue/commission-boost/' + row.id + '/acknowledge', { method: 'POST' }); setDecisionRow(undefined); await load(); }
     catch (error) { setError((error as Error).message); }
+    finally { setBusyId(''); }
+  }
+  async function resolveChannel(row: Approval, outcome: 'CHANGED' | 'DECLINED') {
+    setBusyId(row.id);
+    setError('');
+    try {
+      await api.request('/admin/work-queue/vendor-channel-request/' + row.id + '/outcome', {
+        method: 'POST', body: JSON.stringify({ outcome, reply: reviewReason.trim() }),
+      });
+      setDecisionRow(undefined);
+      await load();
+    } catch (error) { setError((error as Error).message); }
     finally { setBusyId(''); }
   }
   async function flagBoost(row: Approval) {
@@ -572,8 +583,15 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     {canDecide === false && <p>{(vendorTerms?.data?.superOnly ?? decisionRow.superOnly) ? 'A different Super Admin must review this change.' : vendorCommercialId ? 'A different Revenue reviewer must review this change.' : 'A different, authorized staff member must review this item.'}</p>}
     {usesReviewNotes(decisionRow.type) && canDecide !== false && (!vendorCommercialId || vendorTerms?.data) && <label className="field"><span>Review notes (required to reject)</span><textarea value={reviewReason} maxLength={agentReviewId || tierReviewId ? 500 : 1000} onChange={event => setReviewReason(event.target.value)} /></label>}
     {error && <ErrorBox error={error} />}
-    <div className="modal-actions">{['COMMISSION_BOOST', 'VENDOR_CHANNEL_REQUEST'].includes(decisionRow.type)
-      ? <><button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>{decisionRow.type === 'VENDOR_CHANNEL_REQUEST' ? 'Mark reviewed' : 'Acknowledge'}</button>
+    {decisionRow.type === 'VENDOR_CHANNEL_REQUEST' && <>
+      <p className="muted">Confirm that the changes have been applied in Distribution before marking the request complete.</p>
+      <label className="field"><span>Reply to vendor</span><textarea value={reviewReason} maxLength={1000} onChange={event => setReviewReason(event.target.value)} /></label>
+    </>}
+    <div className="modal-actions">{decisionRow.type === 'VENDOR_CHANNEL_REQUEST'
+      ? <><button type="button" className="btn primary" disabled={Boolean(busyId) || !reviewReason.trim()} onClick={() => void resolveChannel(decisionRow, 'CHANGED')}>Mark completed</button>
+        <button type="button" className="btn" disabled={Boolean(busyId) || !reviewReason.trim()} onClick={() => void resolveChannel(decisionRow, 'DECLINED')}>Decline</button></>
+      : decisionRow.type === 'COMMISSION_BOOST'
+      ? <><button type="button" className="btn primary" disabled={Boolean(busyId)} onClick={() => void acknowledge(decisionRow)}>Acknowledge</button>
         {decisionRow.type === 'COMMISSION_BOOST' && <button type="button" className="btn"
           disabled={Boolean(busyId) || !decisionRow.commissionBoost?.recipient || decisionRow.handoffSent}
           onClick={() => void flagBoost(decisionRow)}>Flag to supply manager</button>}</>

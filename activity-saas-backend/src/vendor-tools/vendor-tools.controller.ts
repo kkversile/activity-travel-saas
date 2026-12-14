@@ -21,6 +21,15 @@ import { SaveActivityLocationDto } from './saved-activity-location.dto';
 export class VendorToolsController {
   constructor(private readonly service: VendorToolsService, private readonly agreement: VendorAgreementService) {}
   @Get('agreement') getAgreement(@CurrentUser() user: AuthUser) { return this.agreement.read(user); }
+  @Get('agreement.pdf')
+  async downloadAgreement(@CurrentUser() user: AuthUser, @Res() response: Response) {
+    const document = await this.agreement.download(user);
+    return response.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${document.filename}"`,
+      'Cache-Control': 'private, no-store',
+    }).send(document.body);
+  }
   @Post('agreement/channel-request') @Permissions('vendor.profile.edit') requestChannelChange(@CurrentUser() user: AuthUser, @Body() body: { reason?: string }) { return this.agreement.requestChange(user, body?.reason); }
   @Get('activity-categories') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions('product.view') listActivityCategories() { return this.service.listActivityCategories(); }
   @Get('locations/search') @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN) @Permissions('product.view')

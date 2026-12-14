@@ -6,6 +6,12 @@ import { VendorOutletsModule } from '../vendor-outlets/vendor-outlets.module';
 
 import { AuditModule } from '../audit/audit.module';
 import { VendorAgreementService } from './vendor-agreement.service';
+import { DistributionModule } from '../distribution/distribution.module';
+import { OnboardingModule } from '../onboarding/onboarding.module';
+import { VendorAgreementAdminController } from './vendor-agreement-admin.controller';
+import { VendorAgreementRecordService } from './vendor-agreement-record.service';
 
-@Module({ imports: [AuthModule, VendorOutletsModule, AuditModule], controllers: [VendorToolsController], providers: [VendorToolsService, VendorAgreementService] })
+@Module({ imports: [AuthModule, VendorOutletsModule, AuditModule, DistributionModule, OnboardingModule],
+  controllers: [VendorToolsController, VendorAgreementAdminController],
+  providers: [VendorToolsService, VendorAgreementService, VendorAgreementRecordService] })
 export class VendorToolsModule {}

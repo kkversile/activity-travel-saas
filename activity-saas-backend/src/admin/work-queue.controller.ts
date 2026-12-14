@@ -18,6 +18,11 @@ class WorkQueueDecisionDto {
   @IsOptional() @Matches(/^[a-f0-9]{64}$/) matchVersion?: string;
 }
 
+class ChannelRequestOutcomeDto {
+  @IsIn(['CHANGED', 'DECLINED']) outcome!: 'CHANGED' | 'DECLINED';
+  @IsString() @MaxLength(1000) reply!: string;
+}
+
 @Controller('admin/work-queue')
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
@@ -48,6 +53,9 @@ export class WorkQueueController {
     return this.queue.assign(user, type, id, dto.assigneeId, dto.expectedAssigneeId);
   }
   @Post('vendor-channel-request/:id/acknowledge') acknowledgeChannel(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeChannelRequest(user, id); }
+  @Post('vendor-channel-request/:id/outcome') resolveChannel(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ChannelRequestOutcomeDto) {
+    return this.queue.acknowledgeChannelRequest(user, id, dto);
+  }
   @Post('commission-boost/:id/acknowledge') acknowledge(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.acknowledgeBoost(user, id); }
   @Get('commission-boost/:id/history') boostHistory(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.queue.commissionBoostHistory(user, id);
