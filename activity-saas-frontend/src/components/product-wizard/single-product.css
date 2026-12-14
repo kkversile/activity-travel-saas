@@ -487,6 +487,8 @@
 .vendor-calendar-skip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
 .vendor-calendar-skip p { margin: .25rem 0 0; color: var(--muted); }
 .vendor-subcategories, .vendor-languages { border: 0; padding: 0; margin: 0; min-width: 0; }
+.guide-language-other { margin-top: .5rem; }
+.guide-language-other input { min-width: 0; }
 
 .voya-experience-ux .vendor-editor-v2 :is(input, select, textarea, button)[aria-invalid="true"],
 .vendor-editor-v2 [data-invalid-field="true"] :is(.product-tags, .inline-fields > input) {
