@@ -1,5 +1,5 @@
 /* Authenticated Partner Hub follows the vendor reference palette and layout. */
-/* Promotions and Reviews inherit the platform palette, including custom colours. */
+/* Promotions, Reviews and Bookings inherit the platform palette, including custom colours. */
 .vendor-reference-shell.partner-app-shell:where(:not(.partner-configured-shell)) {
   --partner-side: light-dark(#0d3f39, #0a1c19);
   --voya-page: light-dark(#eef5f3, #0d1514);

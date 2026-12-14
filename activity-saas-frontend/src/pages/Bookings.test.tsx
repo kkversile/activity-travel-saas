@@ -10,10 +10,12 @@ describe('vendor bookings prototype parity', () => {
     const row = { id: 'supplier-cancel', bookingCode: 'VY-1', recordType: 'CANONICAL', status: 'CONFIRMED', serviceDate: '2026-11-22', currency: 'INR', travellers: [], timeline: [], economics: { vendorPayable: '2400' } };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path.includes('/page?')) return { items: [row], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
+      if (path.endsWith('/supplier-cancel')) return row as never;
       if (path.endsWith('/preview')) return { eligible: true, financialState: 'CANCELLED_PENDING_FINANCIAL' } as never;
       return {} as never;
     });
     render(<Bookings />);
+    fireEvent.click(await screen.findByRole('button',{name:'View VY-1'}));
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel service' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Cancel service' }));
     expect(dialog.getByRole('status')).toHaveTextContent('No refund amount has been decided yet');
@@ -34,7 +36,7 @@ describe('vendor bookings prototype parity', () => {
     render(<Bookings />);
     const table = await screen.findByRole('table');
     expect(within(table).queryByText(/2,400/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View BK-CANCELLED' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('Original vendor amount:')).toBeInTheDocument();
     expect(dialog.getByRole('status')).toHaveTextContent('REFUNDED');
@@ -66,8 +68,9 @@ describe('vendor bookings prototype parity', () => {
     expect(within(row).getByText('3')).toBeInTheDocument();
     expect(within(row).getByText('₹2,450.00')).toBeInTheDocument();
     expect(within(row).getByText('Private boat')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Redeemed' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Cancelled' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'More filters'}));
+    expect(screen.getByRole('option', { name: 'Redeemed' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Cancelled/ })).toBeInTheDocument();
   });
 
   it('collects a rejection reason in the page dialog and persists it through the booking API', async () => {
@@ -78,11 +81,13 @@ describe('vendor bookings prototype parity', () => {
     };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path.startsWith('/vendor/bookings/page?')) return { items: [booking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
+      if (path.endsWith('/booking-pending'))return booking as never;
       if (path === '/vendor/bookings/booking-pending/reject') return {} as never;
       throw new Error(`Unexpected request: ${path}`);
     });
 
     render(<Bookings />);
+    fireEvent.click(await screen.findByRole('button',{name:'View TA-BK-PENDING'}));
     fireEvent.click(await screen.findByRole('button', { name: 'Reject' }));
     const dialog = await screen.findByRole('dialog', { name: 'Reject booking' });
     fireEvent.change(within(dialog).getByLabelText('Rejection reason'), { target: { value: 'Unsafe sea conditions' } });
@@ -100,9 +105,10 @@ describe('vendor bookings prototype parity', () => {
     render(<Bookings />);
     await screen.findByRole('table');
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=2&limit=25'));
-    fireEvent.click(screen.getByRole('button', { name: /^Confirmed$/ }));
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=1&limit=25&status=CONFIRMED'));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=2&limit=25&counts=1&filterOptions=1&queue=UPCOMING'));
+    fireEvent.click(screen.getByRole('button',{name:'More filters'}));
+    fireEvent.change(screen.getByLabelText('Booking status'),{target:{value:'CONFIRMED'}});
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=1&limit=25&counts=1&filterOptions=1&queue=ALL&status=CONFIRMED'));
     expect(screen.getByText('Page 1 of 2 · 30 results')).toBeInTheDocument();
   });
 });

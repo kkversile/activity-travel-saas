@@ -1,3 +1,4 @@
+import { vendorQueues, type VendorQueue } from './vendor-booking-queues';
 import { adminBookingViews, type AdminBookingView } from './admin-booking-views';
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, TravellerType } from '@prisma/client';
 import { AddOnSelectionsDto } from '../common/add-on-selections.dto';
@@ -50,6 +51,8 @@ export class BookingCreateDto extends BookingPreviewDto {
 }
 
 export class BookingListQueryDto {
+  @IsOptional() @IsIn([...vendorQueues]) queue?: VendorQueue;
+  @IsOptional() @IsUUID() productId?: string;
   @IsOptional() @IsIn([...adminBookingViews]) view?: AdminBookingView;
   @IsOptional() @IsIn(['1']) counts?: string;
   @IsOptional() @IsIn(['1']) filterOptions?: string;

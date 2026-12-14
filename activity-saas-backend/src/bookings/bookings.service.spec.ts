@@ -177,6 +177,35 @@ describe('BookingsService vendor booking search parity', () => {
     expect(result).toEqual({ items: [row], pagination: { page: 3, limit: 25, total: 61, totalPages: 3 } });
   });
 
+  it('counts all six vendor queues across pages while keeping the outlet and product scope', async () => {
+    const counts = [7, 5, 42, 9, 4, 55];
+    const prisma: any = {
+      booking: { count: jest.fn(async () => counts.shift()), findMany: jest.fn().mockResolvedValue([]) },
+      product: { findMany: jest.fn().mockResolvedValue([{ id: 'p', currentRevision: { productName: 'Tea walk' } }]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = withOutletAccess(new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any));
+    const response = await service.vendorPage({ role: 'VENDOR', tenantId: 'vendor-1' } as any, {
+      page: 2, queue: 'UPCOMING', counts: '1', filterOptions: '1', q: 'Tea', productId: 'p', from: '2026-12-14',
+    });
+    expect(response).toMatchObject({
+      pagination: { total: 42, totalPages: 2 }, counts: { ACTION: 7, TODAY: 5, UPCOMING: 42, PAST: 9, CANCELLED: 4, ALL: 55 },
+      products: [{ id: 'p', name: 'Tea walk' }],
+    });
+    const scope = { vendorTenantId: 'vendor-1', outletId: { in: ['outlet-1'] } };
+    expect(prisma.product.findMany.mock.calls[0][0].where.bookings.some).toEqual(scope);
+    for (const [{ where }] of prisma.booking.count.mock.calls) {
+      expect(where.AND?.[0] ?? where).toMatchObject({ ...scope, productId: 'p', serviceDate: { gte: new Date('2026-12-14') } });
+    }
+    const query = prisma.booking.findMany.mock.calls[0][0];
+    expect(query.skip).toBe(25);
+    expect(query.where).toEqual(prisma.booking.count.mock.calls[2][0].where);
+    expect(query.where.AND[0].OR).toEqual(expect.arrayContaining([
+      { agentTenant: { name: { contains: 'Tea', mode: 'insensitive' } } },
+      { productRevision: { productName: { contains: 'Tea', mode: 'insensitive' } } },
+    ]));
+  });
+
   it('exports every matching page instead of stopping at the first hundred bookings', async () => {
     const service = new BookingsService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     const row = (id: number) => ({ bookingCode: `BK-${id}`, snapshot: { productSnapshot: { productName: 'Trek' } }, serviceDate: '2026-11-04', agent: { name: 'Agent' }, status: 'CONFIRMED', travellers: [], amount: 100, currency: 'INR' });
