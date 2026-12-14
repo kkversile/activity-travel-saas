@@ -1431,7 +1431,7 @@ export class AdminService {
     return { cities: values('city'), categories: values('category') };
   }
 
-  async products(query: { search?: string; vendorId?: string; status?: string; tab?: AdminProductTab; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false, includeMargin = false) {
+  async products(query: { search?: string; vendorId?: string; status?: string; tab?: AdminProductTab; type?: string; city?: string; category?: string; hideTestData?: string; page?: number; limit?: number }, includeFeedStatus = false, includeMargin = false, includeBoosts = false) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const search = query.search?.trim();
@@ -1520,11 +1520,21 @@ export class AdminService {
         .filter(variant => variant.status === 'ACTIVE' && (variant.revisionId === null || variant.revisionId === revision?.id))
         .flatMap(variant => variant.ratePlans.map(plan => plan.id)),
     }));
-    const [productFeeds, publicCodes, quotesByProduct] = await Promise.all([
+    const productByPlan = new Map(productPlans.flatMap(product => product.planIds.map(id => [id, product.id] as const)));
+    const [productFeeds, publicCodes, quotesByProduct, boosts] = await Promise.all([
       includeFeedStatus ? readProductFeedStatuses(this.prisma, rows) : [],
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map(product => product.id)),
       this.commercial ? readAdminProductQuotes(this.prisma, this.commercial, productPlans, includeMargin) : null,
+      includeBoosts && this.commercial && productByPlan.size ? this.commercial.commissionBoosts([...productByPlan.keys()]) : [],
     ]);
+    const boostsByProduct = new Map<string, typeof boosts>();
+    for (const boost of boosts) {
+      const productId = productByPlan.get(boost.ratePlanId);
+      if (!productId) continue;
+      const productBoosts = boostsByProduct.get(productId) ?? [];
+      productBoosts.push(boost);
+      boostsByProduct.set(productId, productBoosts);
+    }
     const items = await Promise.all(listings.map(async ({ product, revision }) => {
       const latest = product.revisions[0];
       const workingRevision = latest && (!product.currentRevision || latest.versionNumber >= product.currentRevision.versionNumber) ? latest : product.currentRevision;
@@ -1546,7 +1556,7 @@ export class AdminService {
         name: revision?.productName || product.productCode, bookings30d: product._count.bookings,
         category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null,
         destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '),
-        channels, priceQuotes, sellPrice: singleQuote?.amount ?? null, sellCurrency: singleQuote?.currency ?? product.currency,
+        channels, priceQuotes, commissionBoosts: boostsByProduct.get(product.id) ?? [], sellPrice: singleQuote?.amount ?? null, sellCurrency: singleQuote?.currency ?? product.currency,
         netMargin: singleQuote?.marginPercent ?? null, contentScore,
         vendorCity: product.tenant.vendorProfile?.operatingCity ?? null,
         vendor: {

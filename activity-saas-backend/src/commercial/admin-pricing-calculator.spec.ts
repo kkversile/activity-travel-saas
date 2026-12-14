@@ -18,12 +18,13 @@ describe('Admin pricing calculator', () => {
     const from = '2090-01-01';
     const version = { id: 'v', effectiveFrom: new Date(from), effectiveTo: new Date('2090-02-01'),
       supplierCommissionPercent: 12, sourcePayload: { commissionBoost: { percent: 16, from: '2089-12-01', to: '2090-03-05', weekdays: ['MON'] } },
-      ratePlan: { id: 'rp', name: 'Adult', variant: { product: { productCode: 'P01', currentRevision: null, tenant: { name: 'River tours' } } } } };
+      ratePlan: { id: 'rp', name: 'Adult', validFrom: new Date('2089-12-01'), validTo: new Date('2090-01-21'), variant: { name: 'Tandem', product: { productCode: 'P01', currentRevision: null, tenant: { name: 'River tours' } } } } };
     const prisma = { ratePlanCommercialVersion: { findMany: jest.fn().mockResolvedValue([
       version, { ...version, supplierCommissionPercent: 18 }, { ...version, effectiveTo: new Date('2080-01-01') },
     ]) } };
     const service = new CommercialService(prisma as unknown as PrismaService, {} as never, {} as never, {} as never);
-    expect(await service.commissionBoosts()).toEqual([{ id: 'v', ratePlanId: 'rp', product: 'P01', vendor: 'River tours', plan: 'Adult', agreement: 12, offered: 16, from, to: '2090-02-01', weekdays: ['MON'], status: 'Scheduled' }]);
+    expect(await service.commissionBoosts(['rp'])).toEqual([{ id: 'v', ratePlanId: 'rp', product: 'P01', vendor: 'River tours', plan: 'Adult', option: 'Tandem', agreement: 12, offered: 16, from, to: '2090-01-20', weekdays: ['MON'], status: 'Scheduled' }]);
+    expect(prisma.ratePlanCommercialVersion.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ratePlanId: { in: ['rp'] } }) }));
   });
 
   it('estimates the difference Voya keeps for the selected offer, accounting for the agent discount', async () => {

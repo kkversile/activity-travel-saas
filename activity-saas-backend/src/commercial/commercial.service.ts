@@ -501,22 +501,25 @@ export class CommercialService {
     if (specialTermsId) result.calculationInputs = { ...(result.calculationInputs as Record<string, unknown>), specialTermsId };
   }
 
-  async commissionBoosts() {
+  async commissionBoosts(ratePlanIds?: string[]) {
     const versions = await this.prisma.ratePlanCommercialVersion.findMany({
-      where: commissionBoostVersionWhere,
+      where: { ...commissionBoostVersionWhere, ratePlanId: ratePlanIds ? { in: ratePlanIds } : undefined },
       select: { id: true, sourcePayload: true, supplierCommissionPercent: true, effectiveFrom: true, effectiveTo: true,
-        ratePlan: { select: { id: true, name: true, variant: { select: { name: true, product: {
+        ratePlan: { select: { id: true, name: true, validFrom: true, validTo: true, variant: { select: { name: true, product: {
           select: { productCode: true, currentRevision: { select: { productName: true } }, tenant: { select: { name: true } } },
         } } } } } },
       orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
     });
     const now = new Date();
     return versions.flatMap(version => {
-      const boost = currentCommissionBoost(version, now);
+      const { ratePlan } = version;
+      const effectiveFrom = new Date(Math.max(+version.effectiveFrom, +ratePlan.validFrom));
+      const effectiveTo = new Date(Math.min(version.effectiveTo ? +version.effectiveTo : Infinity, +ratePlan.validTo));
+      const boost = currentCommissionBoost({ ...version, effectiveFrom, effectiveTo }, now);
       if (!boost) return [];
-      const { product } = version.ratePlan.variant;
+      const { product } = ratePlan.variant;
       return [{ id: version.id, vendor: product.tenant.name, product: product.currentRevision?.productName || product.productCode,
-        ratePlanId: version.ratePlan.id, plan: version.ratePlan.name, ...boost }];
+        ratePlanId: ratePlan.id, plan: ratePlan.name, option: ratePlan.variant.name, ...boost }];
     });
   }
 
