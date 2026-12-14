@@ -321,7 +321,8 @@ export class WorkQueueService {
           .map(([key, value]) => [key[0].toUpperCase() + key.slice(1).replace(/[A-Z]/g, c => ' ' + c.toLowerCase()), String(value).replaceAll('_', ' ')]));
         return make('PRICING_RULE', row, row.rule.name, { Rule: row.rule.code + ' · ' + name, Version: String(row.versionNumber),
           Scope: row.rule.product?.currentRevision?.productName || row.rule.vendorTenant?.name || row.rule.agentTenant?.name || row.rule.distributionChannel?.name || row.rule.scopeType.replaceAll('_', ' '),
-          'Starts': date(row.effectiveFrom), 'Ends': date(row.effectiveTo), ...configDetails },
+          'Starts': date(row.effectiveFrom), 'Ends': date(row.effectiveTo), ...configDetails,
+          ...(row.proposalReason ? { 'Proposal reason': row.proposalReason } : {}) },
           { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email });
       }),
       ...coupons.map(row => make('PLATFORM_COUPON', row, row.name, { Code: row.code,
@@ -364,7 +365,7 @@ export class WorkQueueService {
       const change = await this.admin.reviewVendorCommercialChange(user, request.tenantId, id, decision === 'approve' ? 'APPROVED' : 'REJECTED', reason);
       return { decided: true, scheduled: change.status === 'APPROVED' && change.effectiveAt != null && change.appliedAt == null };
     } else if (type === 'PRICING_RULE') {
-      if (decision === 'approve') await this.commercial.activateRuleVersion(user, id);
+      if (decision === 'approve') await this.commercial.activateRuleVersion(user, id, reason || undefined);
       else await this.commercial.rejectRuleVersion(user, id, reason);
     } else if (type === 'PLATFORM_COUPON') {
       await this.admin.decidePlatformCoupon(user, id, decision === 'approve' ? 'APPROVE' : 'REJECT', reason);

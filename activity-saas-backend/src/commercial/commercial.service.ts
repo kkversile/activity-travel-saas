@@ -739,14 +739,20 @@ export class CommercialService {
     const effectiveFrom = new Date(dto.version.effectiveFrom);
     const effectiveTo = dto.version.effectiveTo ? new Date(dto.version.effectiveTo) : null;
     if (effectiveTo && effectiveTo <= effectiveFrom) throw new ConflictException('effectiveTo must be after effectiveFrom');
+    const proposalReason = dto.version.proposalReason?.trim() || null;
     const scopeFields: any = { vendorTenantId: dto.rule.vendorTenantId, productId: dto.rule.productId, variantId: dto.rule.variantId, ratePlanId: dto.rule.ratePlanId, agentGroupId: dto.rule.agentGroupId, agentTenantId: dto.rule.agentTenantId };
     return this.prisma.$transaction(async (tx) => {
       const rule = await tx.commercialRule.create({ data: { code: dto.rule.code, name: dto.rule.name, kind: dto.rule.kind, scopeType: dto.rule.scopeType, ...scopeFields, distributionChannelId: dto.rule.distributionChannelId, createdById: user.sub } });
       await ensurePublicIdentifier(tx, PublicEntity.COMMERCIAL_RULE, rule.id, await allocatePublicCode(tx, PublicEntity.COMMERCIAL_RULE, 'RULE-', 4));
-      const version = await tx.commercialRuleVersion.create({ data: { ruleId: rule.id, versionNumber: 1, effectiveFrom, effectiveTo, priority: dto.version.priority, stackingMode: dto.version.stackingMode || CommercialStackingMode.EXCLUSIVE, config: dto.version.config as Prisma.InputJsonValue, createdById: user.sub } });
+      const version = await tx.commercialRuleVersion.create({ data: {
+        ruleId: rule.id, versionNumber: 1, effectiveFrom, effectiveTo, priority: dto.version.priority,
+        stackingMode: dto.version.stackingMode || CommercialStackingMode.EXCLUSIVE,
+        config: dto.version.config as Prisma.InputJsonValue, proposalReason, createdById: user.sub,
+      } });
       await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_CREATED', entityType: 'CommercialRule', entityId: rule.id, afterState: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType, initialVersionId: version.id } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_CREATED', aggregateType: 'CommercialRule', aggregateId: rule.id, payload: { code: rule.code, kind: rule.kind, scopeType: rule.scopeType, initialVersionId: version.id } });
-      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_CREATED', entityType: 'CommercialRuleVersion', entityId: version.id, afterState: { ruleId: rule.id, versionNumber: 1 } });
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_CREATED', entityType: 'CommercialRuleVersion',
+        entityId: version.id, reason: proposalReason ?? undefined, afterState: { ruleId: rule.id, versionNumber: 1 } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_VERSION_CREATED', aggregateType: 'CommercialRuleVersion', aggregateId: version.id, payload: { ruleId: rule.id, versionNumber: 1 } });
       return { rule, version };
     }).catch((error) => {
@@ -759,19 +765,24 @@ export class CommercialService {
     validateRuleConfig(rule.kind, dto.config as any);
     if (dto.stackingMode === CommercialStackingMode.STACKABLE && rule.kind !== CommercialRuleKind.PROMOTION) throw new ConflictException({ code: 'STACKING_NOT_SUPPORTED_FOR_RULE_KIND', message: `STACKABLE is supported only for PROMOTION rules` });
     const from = new Date(dto.effectiveFrom); const to = dto.effectiveTo ? new Date(dto.effectiveTo) : null; if (to && to <= from) throw new ConflictException('effectiveTo must be after effectiveFrom');
+    const proposalReason = dto.proposalReason?.trim() || null;
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "CommercialRule" WHERE "id" = ${ruleId} FOR UPDATE`;
       const lockedRule = await tx.commercialRule.findUniqueOrThrow({ where: { id: ruleId } });
       if (lockedRule.archivedAt) throw new ConflictException({ code: 'COMMERCIAL_RULE_ARCHIVED', message: 'Archived commercial rules cannot receive new versions' });
       if (dto.stackingMode === CommercialStackingMode.STACKABLE && lockedRule.kind !== CommercialRuleKind.PROMOTION) throw new ConflictException({ code: 'STACKING_NOT_SUPPORTED_FOR_RULE_KIND', message: `STACKABLE is supported only for PROMOTION rules` });
       const latest = await tx.commercialRuleVersion.findFirst({ where: { ruleId }, orderBy: { versionNumber: 'desc' }, select: { versionNumber: true } });
-      const created = await tx.commercialRuleVersion.create({ data: { ruleId, versionNumber: (latest?.versionNumber || 0) + 1, effectiveFrom: from, effectiveTo: to, priority: dto.priority, stackingMode: dto.stackingMode, config: dto.config as Prisma.InputJsonValue, createdById: user.sub } });
-      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_CREATED', entityType: 'CommercialRuleVersion', entityId: created.id, afterState: { ruleId, versionNumber: created.versionNumber } });
+      const created = await tx.commercialRuleVersion.create({ data: {
+        ruleId, versionNumber: (latest?.versionNumber || 0) + 1, effectiveFrom: from, effectiveTo: to, priority: dto.priority,
+        stackingMode: dto.stackingMode, config: dto.config as Prisma.InputJsonValue, proposalReason, createdById: user.sub,
+      } });
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_CREATED', entityType: 'CommercialRuleVersion',
+        entityId: created.id, reason: proposalReason ?? undefined, afterState: { ruleId, versionNumber: created.versionNumber } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_VERSION_CREATED', aggregateType: 'CommercialRuleVersion', aggregateId: created.id, payload: { ruleId, versionNumber: created.versionNumber } });
       return created;
     }).catch((error) => { if (error?.code === 'P2002') throw new ConflictException('Commercial rule version number was allocated concurrently; retry'); throw error; });
   }
-  async activateRuleVersion(user: AuthUser, id: string) {
+  async activateRuleVersion(user: AuthUser, id: string, reason?: string) {
     requireApprovalReviewer(user, 'PRICING_RULE');
     const version = await this.prisma.commercialRuleVersion.findUnique({ where: { id }, include: { rule: true } }); if (!version) throw new NotFoundException('Commercial rule version not found');
     if (version.status !== CommercialRuleVersionStatus.DRAFT) throw new ConflictException('Only draft rule versions can be activated');
@@ -788,7 +799,9 @@ export class CommercialService {
       const activated = await tx.commercialRuleVersion.updateMany({ where: { id, status: CommercialRuleVersionStatus.DRAFT }, data: { status: CommercialRuleVersionStatus.ACTIVE, activatedById: user.sub } });
       if (activated.count !== 1) throw new ConflictException('Rule version was activated concurrently; reload and retry');
       const active = await tx.commercialRuleVersion.findUniqueOrThrow({ where: { id } });
-      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_ACTIVATED', entityType: 'CommercialRuleVersion', entityId: id, afterState: { ruleId: candidate.ruleId, previousVersionId: overlapping[0]?.id, previousEffectiveTo: overlapping[0]?.effectiveTo, newVersionId: id, cutoverAt: new Date().toISOString() } });
+      await this.audit.write(tx, { actor: user, action: 'COMMERCIAL_RULE_VERSION_ACTIVATED', entityType: 'CommercialRuleVersion',
+        entityId: id, reason, afterState: { ruleId: candidate.ruleId, previousVersionId: overlapping[0]?.id,
+          previousEffectiveTo: overlapping[0]?.effectiveTo, newVersionId: id, cutoverAt: new Date().toISOString() } });
       await this.outbox.enqueue(tx, { eventType: 'COMMERCIAL_RULE_VERSION_ACTIVATED', aggregateType: 'CommercialRuleVersion', aggregateId: id, payload: { ruleId: candidate.ruleId, versionNumber: active.versionNumber } });
       return active;
     });

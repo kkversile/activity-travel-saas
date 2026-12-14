@@ -43,10 +43,16 @@ describe('Admin commercial page permissions', () => {
     expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Website & app' })).not.toBeInTheDocument();
     expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Agent portal' })).not.toBeInTheDocument();
     fireEvent.change(form.getByLabelText('Sales channel'), { target: { value: 'mmt' } });
+    const reason = form.getByLabelText('Reason');
+    expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
+    fireEvent.change(reason, { target: { value: '   ' } });
+    expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
+    fireEvent.change(reason, { target: { value: '  Cover partner distribution costs.  ' } });
     fireEvent.click(form.getByRole('button', { name: 'Create draft version' }));
     const draft = request.mock.calls.find(([path]) => path === '/admin/commercial-rules/with-initial-version');
     expect(JSON.parse(String(draft?.[1]?.body))).toMatchObject({
-      rule: { kind: 'CHANNEL_MARKUP', distributionChannelId: 'mmt' }, version: { config: { percent: '8' } },
+      rule: { kind: 'CHANNEL_MARKUP', distributionChannelId: 'mmt' },
+      version: { config: { percent: '8' }, proposalReason: 'Cover partner distribution costs.' },
     });
   });
 
@@ -62,7 +68,8 @@ describe('Admin commercial page permissions', () => {
         distributionChannel: { name: 'Website & app' },
         versions: [
           { id: 'version-2', versionNumber: 2, status: 'DRAFT', effectiveFrom: '2030-11-02T00:00:00.000Z', priority: 0,
-            config: { model: 'MARKUP_PERCENT', percent: '12.5' }, createdById: 'admin-1', createdBy: { fullName: 'Demo proposer' } },
+            config: { model: 'MARKUP_PERCENT', percent: '12.5' }, proposalReason: 'Cover the seasonal operating cost.',
+            createdById: 'admin-1', createdBy: { fullName: 'Demo proposer' } },
           { id: 'version-1', versionNumber: 1, status: 'ACTIVE', effectiveFrom: '2020-09-01T00:00:00.000Z', priority: 0,
             config: { model: 'MARKUP_FIXED', fixedAmount: '75' }, createdBy: { fullName: 'Demo proposer' }, activatedBy: { fullName: 'Demo reviewer' } },
         ],
@@ -78,6 +85,8 @@ describe('Admin commercial page permissions', () => {
     expect(screen.getByText(/Product · Kayaking · Website & app · Add 12.5%/)).toBeVisible();
     expect(screen.getByText(/Approved by Demo reviewer/)).toBeVisible();
     expect(screen.getByText('Waiting for approval')).toBeVisible();
+    expect(within(screen.getByText('Waiting for approval').closest('article')!).getByText('Cover the seasonal operating cost.')).toBeVisible();
+    expect(within(screen.getByText(/Approved by Demo reviewer/).closest('article')!).queryByText('Reason')).not.toBeInTheDocument();
     expect(screen.getByText('A different reviewer must approve your proposal.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Approve & activate' })).not.toBeInTheDocument();
     expect(screen.queryByText('Commercial guardrails')).not.toBeInTheDocument();

@@ -49,6 +49,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const [loading, setLoading] = useState(true);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const [proposalReason, setProposalReason] = useState("");
   const [kind, setKind] = useState<RuleKind>("VOYA_REVENUE");
   const [scopeType, setScopeType] = useState<RuleScope>("GLOBAL");
   const [channels, setChannels] = useState<PriceChannel[]>([]);
@@ -72,7 +73,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
   const toInstant = effectiveTo ? new Date(effectiveTo + '+05:30') : null;
   const validDates = Number.isFinite(fromInstant.valueOf()) && (!toInstant || toInstant > fromInstant);
   const validAmount = !hasAmount || (/^\d+(\.\d{1,4})?$/.test(value) && (!percentModel || Number(value) <= 100));
-  const canSubmitRule = Boolean(code.trim() && name.trim() && (scopeType === 'GLOBAL' || scopeId.trim()) &&
+  const canSubmitRule = Boolean(code.trim() && name.trim() && proposalReason.trim() && (scopeType === 'GLOBAL' || scopeId.trim()) &&
     (kind !== 'CHANNEL_MARKUP' || ruleChannels.some(channel => channel.id === ruleChannel)) && validDates && validAmount && Number.isInteger(Number(priority)));
 
   function selectRuleKind(next: RuleKind) {
@@ -180,13 +181,14 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
         body: JSON.stringify({
           rule: { code: code.trim(), name: name.trim(), kind, scopeType, ...scopeBody(), distributionChannelId: ruleChannel || undefined },
           version: { effectiveFrom: fromInstant.toISOString(), effectiveTo: toInstant?.toISOString(),
-            config: config(), priority: Number(priority), stackingMode: "EXCLUSIVE" },
+            config: config(), priority: Number(priority), stackingMode: "EXCLUSIVE", proposalReason: proposalReason.trim() },
         }),
       });
       ruleDialog.current?.close();
       setNotice("Pricing rule submitted. A different Finance reviewer or Super Admin must approve it.");
       setCode("");
       setName("");
+      setProposalReason("");
       setScopeId(""); setRuleChannel("");
       await load();
     } catch (e) {
@@ -335,6 +337,10 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
             />
           </Field>
         </div>
+        <Field label="Reason">
+          <input required maxLength={1000} placeholder="Why this rule" value={proposalReason}
+            onChange={e => setProposalReason(e.target.value)} />
+        </Field>
         {!validDates && <p role="alert">Choose a start date and time. The end must be later than the start.</p>}
         {kind === "CHANNEL_MARKUP" && <p className="muted">{ruleChannels.length
           ? 'The markup adds to the price on this channel. The vendor payable stays based on the agreement.'

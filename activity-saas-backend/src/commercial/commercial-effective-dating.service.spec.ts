@@ -59,9 +59,12 @@ describe('CommercialService effective-dated cutover', () => {
     const audit = jest.fn();
     const prisma: any = { commercialRuleVersion: { findUnique: jest.fn().mockResolvedValue(candidate) }, $transaction: jest.fn((callback: any) => callback(tx)) };
     const service = new CommercialService(prisma, { write: audit } as any, { enqueue: jest.fn() } as any, {} as any);
-    await service.activateRuleVersion(ruleReviewer, candidate.id);
+    await service.activateRuleVersion(ruleReviewer, candidate.id, 'Confirmed the supplier agreement.');
     expect(tx.commercialRuleVersion.update).toHaveBeenCalledWith({ where: { id: 'rv1' }, data: { effectiveTo: new Date('2026-10-01') } });
-    expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ afterState: expect.objectContaining({ previousVersionId: 'rv1', previousEffectiveTo: null, newVersionId: 'rv2', cutoverAt: expect.any(String) }) }));
+    expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      actor: ruleReviewer, reason: 'Confirmed the supplier agreement.',
+      afterState: expect.objectContaining({ previousVersionId: 'rv1', previousEffectiveTo: null, newVersionId: 'rv2', cutoverAt: expect.any(String) }),
+    }));
     const history = [{ ...old, effectiveTo: new Date('2026-10-01') }, candidate];
     expect((selectEffectiveVersion(history as any, new Date('2026-09-15')) as any)?.id).toBe('rv1');
     expect((selectEffectiveVersion(history as any, new Date('2026-10-15')) as any)?.id).toBe('rv2');

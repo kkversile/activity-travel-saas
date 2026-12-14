@@ -12,6 +12,7 @@ type Version = {
   effectiveTo?: string | null;
   priority: number;
   config: Record<string, unknown>;
+  proposalReason?: string | null;
   createdById?: string;
   createdBy?: RuleActor | null;
   activatedBy?: RuleActor | null;
@@ -169,6 +170,7 @@ export default function AdminPricingRules({ rules, canApprove = false, currentUs
                 `From ${dateTime.format(new Date(version.effectiveFrom))}`,
                 version.effectiveTo ? `Ends ${dateTime.format(new Date(version.effectiveTo))} IST` : 'IST · no end date'].filter(Boolean).join(' · ')}
             </p>
+            {version.proposalReason && <p className="pricing-rule-reason"><b>Reason</b> {version.proposalReason}</p>}
             {draft && <p className="muted">{maker
               ? 'A different reviewer must approve your proposal.'
               : 'A Finance reviewer or Super Admin must approve this proposal.'}</p>}
