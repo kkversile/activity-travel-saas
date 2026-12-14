@@ -171,6 +171,7 @@ html[data-default-midnight] .admin-shell {
 .admin-catalogue .catalogue-languages { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .catalogue-languages li { background: var(--voya-raised); border: 1px solid var(--voya-border); border-radius: 16px; padding: 5px 12px; }
 .admin-catalogue .catalogue-languages small,
+.admin-catalogue .table-wrap td > small,
 .admin-catalogue details li small { display: block; color: var(--voya-muted); }
 .admin-audit-page { min-width: 0; }
 .admin-audit-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }

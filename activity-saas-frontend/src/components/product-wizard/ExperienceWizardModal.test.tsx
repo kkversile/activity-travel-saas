@@ -57,6 +57,28 @@ it.each(['WITH_GUIDE', 'WITHOUT_GUIDE'])('edits staff languages without changing
   expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ guideIncluded, guideLanguages: ['English', 'French', 'Swahili'] });
 });
 
+it('omits a retired default language when saving a draft with no saved language choices', async () => {
+  const draft = { ...revision('retired-default', 'DRAFT'), productName: 'Museum visit',
+    type: 'ACTIVITY', subType: 'ATTRACTION', guideLanguages: [] } as ProductRevision;
+  const product: Product = { id: 'default-guide', tenantId: 'vendor', productCode: 'GUIDE', status: 'DRAFT', revisions: [draft], variants: [] };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/product-entry/reference') return { destinations: [], guideLanguages: ['English'], retiredGuideLanguages: ['hindi'] } as never;
+    if (path === '/products/default-guide') return product as never;
+    if (path.endsWith('/booking-questions') || path.endsWith('/activity-categories')) return [] as never;
+    if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    return {} as never;
+  });
+  render(<ExperienceWizardModal product={product} fullPage onDone={vi.fn()} onChanged={vi.fn()} />);
+  const languages = within(await screen.findByRole('group', { name: 'Languages your staff or guide speak' }));
+  expect(languages.queryByRole('button', { name: 'Hindi' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save draft' })[0]);
+  expect(await screen.findByText('Draft saved successfully.')).toBeInTheDocument();
+  const patch = request.mock.calls.find(([path]) => path === '/product-revisions/retired-default');
+  expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({
+    guideLanguages: ['English'], sourcePayload: { prototype: { guideLanguages: 'English' } },
+  });
+});
+
 it.each([
   ['', true], ['?editor=classic', true], ['?editor=v2', true], ['', false],
 ])('uses the five vendor steps for a saved draft (query %s, full page %s)', async (search, fullPage) => {
@@ -105,6 +127,7 @@ describe('activity location', () => {
     const draft: ProductRevision = {
       ...revision('location-draft', 'DRAFT'), productName: 'Munnar Museum Visit',
       type: 'ACTIVITY', subType: 'ATTRACTION', address, lat: 10.0896, lon: 77.0647,
+      countryName: 'India', stateName: 'Kerala', cityName: 'Munnar',
     };
     const product: Product = { id: 'location-product', tenantId: 'vendor', productCode: 'PRD-LOCATION', status: 'DRAFT', revisions: [draft], variants: [] };
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {
@@ -532,7 +555,7 @@ describe('activity location', () => {
     const activityAddress = await screen.findByRole('textbox', { name: /^Location$/ });
     expect(activityAddress).toHaveValue(address);
     fireEvent.change(activityAddress, { target: { value: 'New museum entrance' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Use entered address' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use entered address' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
     expect(screen.getByRole('spinbutton', { name: 'Latitude' })).toHaveValue(null);
     expect(screen.getByRole('spinbutton', { name: 'Longitude' })).toHaveValue(null);

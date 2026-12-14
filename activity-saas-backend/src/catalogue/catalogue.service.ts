@@ -26,7 +26,8 @@ import { randomUUID } from "crypto";
 import { importMediaIssues, importOptionBookingDefaults, importProductCurrency, isImportDate, isMoneyAmount, MONEY_AMOUNT_GUIDANCE, normalizeImportChoices } from "../common/product-import-contract";
 import { destinationIssue, resolveProductDestination, PRODUCT_IMPORT_REQUIRED_FIELDS } from '../common/product-entry-contract';
 import { ProductDestinationsService } from './product-destinations.service';
-import { lockActivityTaxonomy, protectTaxonomySelection } from '../common/activity-taxonomy-lock';
+import { lockActivityTaxonomy, protectTaxonomySelection, type TaxonomySelection } from '../common/activity-taxonomy-lock';
+import { assertProductReferencesAvailable, type ProductReferences } from '../common/catalogue-reference-availability';
 import { fingerprint } from "../bookings/booking-fingerprint";
 import { ACTIVITY_CONTENT_SETTINGS_KEY, defaultActivityContentSettings, normalizeActivityContentSettings } from "../common/activity-content-settings";
 import {
@@ -468,6 +469,14 @@ export class CatalogueService {
     @Optional() private readonly outletAccess?: VendorOutletAccessService,
     @Optional() private readonly productDestinations?: ProductDestinationsService,
   ) {}
+
+  private async protectCatalogueSelection(tx: Prisma.TransactionClient, input: ProductReferences & TaxonomySelection,
+    previous?: ProductReferences & TaxonomySelection) {
+    if (!this.productDestinations) return;
+    await lockActivityTaxonomy(tx);
+    await protectTaxonomySelection(tx, input, previous, true);
+    await assertProductReferencesAvailable(tx, input, previous);
+  }
 
   /** Validate supplied/changed fields; incomplete drafts and unchanged legacy values remain supported. */
   private async normalizeEntry<T extends Record<string, any>>(input: T, previous?: Record<string, any>): Promise<T> {
@@ -1524,7 +1533,7 @@ export class CatalogueService {
     };
     const created = await this.prisma
       .$transaction(async (tx) => {
-        if (this.productDestinations) await protectTaxonomySelection(tx, initialRevision);
+        await this.protectCatalogueSelection(tx, initialRevision);
         const product = await tx.product.create({
           data: {
             tenantId,
@@ -1691,7 +1700,7 @@ export class CatalogueService {
     const productCode = `PRD-${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`;
     const draftSourcePayload = sourcePayloadForRole(user.role, dto.sourcePayload);
     const created = await this.prisma.$transaction(async (tx) => {
-      if (this.productDestinations) await protectTaxonomySelection(tx, { ...dto, sourcePayload: draftSourcePayload });
+      await this.protectCatalogueSelection(tx, { ...dto, sourcePayload: draftSourcePayload });
       const product = await tx.product.create({
         data: {
           tenantId,
@@ -3537,7 +3546,7 @@ export class CatalogueService {
       if (!current) throw new NotFoundException("Product revision not found");
       this.assertMutableRevision(current);
       dto = await this.normalizeEntry(dto, current);
-      if (this.productDestinations) await protectTaxonomySelection(tx, dto, current);
+      await this.protectCatalogueSelection(tx, dto, current);
       const { itineraryStops, ...fields } = dto;
       const updateData = this.data(user.role, fields) as Prisma.ProductRevisionUpdateInput;
       // Omission preserves existing rows. An explicitly empty itinerary clears them.

@@ -8,7 +8,7 @@ export function lockActivityTaxonomy(db: Prisma.TransactionClient, exclusive = f
     : db.$queryRaw`SELECT pg_advisory_xact_lock_shared(184723, 4)::text`;
 }
 
-type TaxonomySelection = { category?: string | null; subCategory?: string | null; sourcePayload?: unknown };
+export type TaxonomySelection = { category?: string | null; subCategory?: string | null; sourcePayload?: unknown };
 
 function tagValues(selection: TaxonomySelection | undefined) {
   const prototype = (selection?.sourcePayload as { prototype?: { subCategories?: unknown } } | null)?.prototype;
@@ -16,7 +16,7 @@ function tagValues(selection: TaxonomySelection | undefined) {
   return [...(selection?.subCategory?.split(/[,|]/) ?? []), ...structured];
 }
 
-export async function protectTaxonomySelection(db: Prisma.TransactionClient, input: TaxonomySelection, previous?: TaxonomySelection) {
+export async function protectTaxonomySelection(db: Prisma.TransactionClient, input: TaxonomySelection, previous?: TaxonomySelection, locked = false) {
   if (input.category === undefined && input.subCategory === undefined && input.sourcePayload === undefined) return;
   const selection = {
     category: input.category === undefined ? previous?.category : input.category,
@@ -24,7 +24,7 @@ export async function protectTaxonomySelection(db: Prisma.TransactionClient, inp
     sourcePayload: input.sourcePayload === undefined ? previous?.sourcePayload : input.sourcePayload,
   };
   if (!selection.category) return;
-  await lockActivityTaxonomy(db);
+  if (!locked) await lockActivityTaxonomy(db);
   const categories = await db.activityCategory.findMany({ select: {
     code: true, name: true, active: true, subcategories: { select: { code: true, name: true, active: true } },
   } });

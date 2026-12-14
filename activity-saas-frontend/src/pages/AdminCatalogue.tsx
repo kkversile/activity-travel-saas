@@ -5,7 +5,7 @@ import ProductDestinationSettings from '../components/ProductDestinationSettings
 import { useDestinationCatalogue } from '../components/product-wizard/DestinationPicker';
 import { editorCategories, type Taxonomy } from '../components/product-wizard/editorChoices';
 import { destinationCityToken, indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../../../activity-saas-backend/src/common/product-entry-contract';
-import AdminTaxonomyReview, { type TaxonomyTarget } from './AdminTaxonomyReview';
+import AdminTaxonomyReview, { type CatalogueReviewTarget } from './AdminTaxonomyReview';
 
 type CatalogueCategory = Omit<Taxonomy, 'subcategories'> & {
   mmtCategoryCode: string | null; active?: boolean;
@@ -19,30 +19,72 @@ type Usage = {
 };
 const liveProductCount = (count: number) => `${count} live ${count === 1 ? 'product' : 'products'}`;
 
-function DestinationList({ canAdd, usage, openLocations }: { canAdd: boolean; usage: Usage | null; openLocations?: () => void }) {
+type ReviewOptions = {
+  includeRetired: boolean; setIncludeRetired: (value: boolean) => void; revision: number;
+  onReview: (target: CatalogueReviewTarget) => void;
+};
+type ReferenceChoice = { key: string; name: string; active: boolean; place?: ProductDestination };
+
+function useReferenceOptions(kind: 'destination' | 'language', includeRetired: boolean, revision: number) {
+  const [items, setItems] = useState<ReferenceChoice[]>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    setError('');
+    setItems(undefined);
+    if (!includeRetired) return;
+    let current = true;
+    void api.request<ReferenceChoice[]>('/product-entry/availability/' + kind)
+      .then(result => {
+        if (!Array.isArray(result)) throw new Error('Catalogue availability could not be loaded.');
+        if (current) setItems(result);
+      })
+      .catch(error => { if (current) setError((error as Error).message); });
+    return () => { current = false; };
+  }, [kind, includeRetired, revision]);
+  return { items: includeRetired ? items : undefined, error };
+}
+
+function IncludeRetired({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+  return <label className="wizard-check"><input type="checkbox" checked={checked}
+    onChange={event => onChange(event.target.checked)} /> Include retired entries</label>;
+}
+
+function DestinationList({ canAdd, usage, openLocations, includeRetired, setIncludeRetired, revision, onReview }:
+  ReviewOptions & { canAdd: boolean; usage: Usage | null; openLocations?: () => void }) {
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(false);
-  const [revision, setRevision] = useState(0);
-  const catalogue = useDestinationCatalogue(revision);
+  const [localRevision, setLocalRevision] = useState(0);
+  const catalogue = useDestinationCatalogue(revision + localRevision);
+  const options = useReferenceOptions('destination', includeRetired, revision + localRevision);
   const counts = new Map(usage?.destinations.map(p => [productDestinationKey(p), p]));
   const search = destinationCityToken(query);
-  if (editing) return <><button className="btn" onClick={() => { setEditing(false); setRevision(revision + 1); }}>Back to destinations</button><ProductDestinationSettings /></>;
+  const choices = options.items ?? [...indexProductDestinations(catalogue.destinations)]
+    .map(([key, place]) => ({ key, place, name: place.city, active: true }));
+  if (editing) return <><button className="btn" onClick={() => { setEditing(false); setLocalRevision(value => value + 1); }}>Back to destinations</button><ProductDestinationSettings /></>;
   return <div>
     <div className="catalogue-destination-tools"><input aria-label="Search city" placeholder="Search city" value={query} onChange={e => setQuery(e.target.value)} />
       {canAdd && <button className="btn primary" onClick={() => setEditing(true)}>Add destination</button>}
-      {openLocations && <button className="btn" onClick={openLocations}>Locations</button>}</div>
+      {openLocations && <button className="btn" onClick={openLocations}>Locations</button>}
+      <IncludeRetired checked={includeRetired} onChange={setIncludeRetired} /></div>
     {catalogue.error && <p role="alert">{catalogue.error}</p>}
+    {options.error && <p role="alert">{options.error}</p>}
     <p className="muted">Vendors include verified operators registered in the city and verified operators with live products there.</p>
     <div className="table-wrap"><table><thead><tr><th>City</th><th>State</th><th>Country</th><th>Live products</th><th>Vendors</th></tr></thead><tbody>
-      {[...indexProductDestinations(catalogue.destinations)].filter(([, place]) => destinationCityToken(place.city).includes(search)).map(([key, place]) => <tr key={key}>
-        <td>{place.city}</td><td>{place.state}</td><td>{place.country}</td><td>{usage ? counts.get(key)?.products ?? 0 : '—'}</td><td>{usage ? counts.get(key)?.vendors ?? 0 : '—'}</td></tr>)}
+      {choices.filter(choice => destinationCityToken(choice.name).includes(search)).map(({ key, place, active }) => place && <tr key={key}>
+        <td>{place.city}{!active && <small>Retired</small>}
+          <button type="button" className="link-button catalogue-usage-link" aria-label={`Check usage of ${place.city}, ${place.state}, ${place.country}`}
+            onClick={() => onReview({ kind: 'destination', key, name: place.city })}>Check usage</button></td>
+        <td>{place.state}</td><td>{place.country}</td><td>{usage ? counts.get(key)?.products ?? 0 : '—'}</td><td>{usage ? counts.get(key)?.vendors ?? 0 : '—'}</td></tr>)}
     </tbody></table></div>
   </div>;
 }
 
-function LanguageList({ canAdd, usage }: { canAdd: boolean; usage?: Record<string, number> }) {
-  const [revision, setRevision] = useState(0);
-  const { guideLanguages, error, loading } = useDestinationCatalogue(revision);
+function LanguageList({ canAdd, usage, includeRetired, setIncludeRetired, revision, onReview }:
+  ReviewOptions & { canAdd: boolean; usage?: Record<string, number> }) {
+  const [localRevision, setLocalRevision] = useState(0);
+  const { guideLanguages, error, loading } = useDestinationCatalogue(revision + localRevision);
+  const options = useReferenceOptions('language', includeRetired, revision + localRevision);
+  const choices = options.items ?? guideLanguages.map(name => ({ key: locationToken(name), name, active: true }));
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -52,16 +94,21 @@ function LanguageList({ canAdd, usage }: { canAdd: boolean; usage?: Record<strin
     try {
       const result = await api.request<{ added: boolean }>('/product-entry/guide-languages', { method: 'POST', body: JSON.stringify({ name }) });
       setFeedback(result.added ? 'Language added.' : 'This language is already available.');
-      setRevision(value => value + 1);
+      setLocalRevision(value => value + 1);
       setName('');
       setEditing(false);
     } catch (cause) { setFeedback(cause instanceof Error ? cause.message : 'Could not save the language.'); }
     finally { setBusy(false); }
   }
-  return <><p className="muted">Guide languages appear in this order in the product editor.</p>
+  return <><div className="catalogue-destination-tools"><p className="muted">Guide languages appear in this order in the product editor.</p>
+    <IncludeRetired checked={includeRetired} onChange={setIncludeRetired} /></div>
     {error && <p role="alert">The latest guide languages could not be loaded.</p>}
-    <ul className="catalogue-languages">{guideLanguages.map(language => <li key={language}>{language}
-      {usage && <small>{liveProductCount(usage[locationToken(language)] ?? 0)}</small>}
+    {options.error && <p role="alert">{options.error}</p>}
+    <ul className="catalogue-languages">{choices.map(({ key, name, active }) => <li key={key}>{name}
+      {!active && <small>Retired</small>}
+      {usage && <small>{liveProductCount(usage[key] ?? 0)}</small>}
+      <button type="button" className="link-button catalogue-usage-link" aria-label={`Check usage of ${name}`}
+        onClick={() => onReview({ kind: 'language', key, name })}>Check usage</button>
     </li>)}</ul>
     {canAdd && (editing ? <form onSubmit={event => { event.preventDefault(); void save(); }}>
       <label>Language name <input required maxLength={64} autoFocus disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
@@ -118,7 +165,8 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
   const [error, setError] = useState('');
   const [includeRetired, setIncludeRetired] = useState(false);
   const [taxonomyRevision, setTaxonomyRevision] = useState(0);
-  const [taxonomyTarget, setTaxonomyTarget] = useState<TaxonomyTarget>();
+  const [reviewTarget, setReviewTarget] = useState<CatalogueReviewTarget>();
+  const reviewOptions = { includeRetired, setIncludeRetired, revision: taxonomyRevision, onReview: setReviewTarget };
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -160,28 +208,27 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
     <div className="queue-filters" role="group" aria-label="Catalogue sections">{tabs.map(name => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {error && <p role="alert">{error}</p>}
     {signupError && <p role="alert">{signupError}</p>}
-    {tab === 'Categories' && mappingNotice && <div className="alert success" role="status">{mappingNotice}</div>}
+    {mappingNotice && <div className="alert success" role="status">{mappingNotice}</div>}
     {tab === 'Categories' && mapCategory && !loading && !error && !categories.some(category => category.id === mapCategory) &&
       <p role="alert">This category is no longer available for mapping.</p>}
     {tab === 'Vendor sign-up' ? <div className="overview-card"><p>Vendor sign-up uses the product categories selected in Catalogue setup.</p>
       <button className="btn" onClick={() => setTab('Categories')}>Choose categories for sign-up</button>
       <details><summary>Manage registration options and display order</summary><AdminRegistrationOfferTypes /></details></div> : <div className="overview-card">
-      {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} openLocations={openLocations} /> :
-        tab === 'Languages' ? <LanguageList canAdd={canManageDestinations} usage={usage?.languages} /> :
-        <><label className="wizard-check"><input type="checkbox" checked={includeRetired}
-          onChange={event => setIncludeRetired(event.target.checked)} /> Include retired entries</label>
+      {tab === 'Destinations' ? <DestinationList {...reviewOptions} usage={usage} canAdd={canManageDestinations} openLocations={openLocations} /> :
+        tab === 'Languages' ? <LanguageList {...reviewOptions} canAdd={canManageDestinations} usage={usage?.languages} /> :
+        <><IncludeRetired checked={includeRetired} onChange={setIncludeRetired} />
         {loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No product categories to display.</p> :
         <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
           {categories.map(category => {
             const option = options.find(item => item.categoryId === category.id);
             return <tr key={category.id}><td>{category.name}{category.active === false && <small>Retired</small>}
               <button type="button" className="link-button catalogue-usage-link" aria-label={`Check usage of ${category.name}`}
-                onClick={() => setTaxonomyTarget({ categoryId: category.id, name: category.name })}>Check usage</button></td>
+                onClick={() => setReviewTarget({ categoryId: category.id, name: category.name })}>Check usage</button></td>
               <td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}
                 {sub.active === false && <small>Retired</small>}
                 {usage?.subcategories && <small>{liveProductCount(usage.subcategories[sub.id] ?? 0)}</small>}
                 <button type="button" className="link-button catalogue-usage-link" aria-label={`Check usage of ${sub.name}`}
-                  onClick={() => setTaxonomyTarget({ categoryId: category.id, subcategoryId: sub.id, name: sub.name })}>Check usage</button>
+                  onClick={() => setReviewTarget({ categoryId: category.id, subcategoryId: sub.id, name: sub.name })}>Check usage</button>
               </li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td>
               {canManageSignup && <td><input type="checkbox" role="switch" aria-label={`Show ${category.name} at sign-up`} checked={option?.status ?? false} disabled={!option || signupBusy || category.active === false} onChange={() => { if (option) void changeSignup(option); }} /></td>}
               <CategoryMapping category={category} canEdit={canEditMapping && category.active !== false} openMapping={category.id === mapCategory} onSaved={(code, refreshedListings) => {
@@ -194,10 +241,10 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
           })}
         </tbody></table></div>}</>}
     </div>}
-    {taxonomyTarget && <AdminTaxonomyReview target={taxonomyTarget} canManage={canManageDestinations}
-      onClose={() => setTaxonomyTarget(undefined)} onSaved={active => {
-        setMappingNotice(`${taxonomyTarget.name} ${active ? 'restored' : 'retired'}.`);
-        setTaxonomyTarget(undefined);
+    {reviewTarget && <AdminTaxonomyReview target={reviewTarget} canManage={canManageDestinations}
+      onClose={() => setReviewTarget(undefined)} onSaved={active => {
+        setMappingNotice(`${reviewTarget.name} ${active ? 'restored' : 'retired'}.`);
+        setReviewTarget(undefined);
         setIncludeRetired(true);
         setTaxonomyRevision(value => value + 1);
       }} />}
