@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
-import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
+import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, refundPaymentLabel, refundVendorRecoveryLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
 import { staffAlertsChanged } from '../layouts/adminAlerts';
 
 type CancellationRow = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendor?: { name: string } | null; agent?: { name: string } | null; initiator: string; reasonCategory: string; reason: string; bookingAmount: string; currency: string; cancellationCharge: string; refundEntitlement: string; financialState: string; cancelledAt: string };
-type RefundRow = RefundCompletionRow & { publicCode?: string | null; status: 'PENDING' | 'CONFIRMED' | 'FAILED'; testData?: boolean; failureReason?: string | null; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { id: string; financialState: string; reason: string } };
+type RefundRow = RefundCompletionRow & { publicCode?: string | null; status: 'PENDING' | 'CONFIRMED' | 'FAILED'; failureReason?: string | null; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { id: string; financialState: string; reason: string } };
 type Tab = 'review' | 'pending' | 'rejected' | 'failed' | 'refunded';
 
 const tabs: Array<[Tab, string]> = [['review', 'Pending financial review'], ['pending', 'Pending refunds'], ['rejected', 'Rejected reviews'], ['failed', 'Failed refunds'], ['refunded', 'Refunded']];
@@ -135,15 +135,16 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
     {tab === 'review' ? <Panel title="Pending financial review"><div className="table-wrap"><table><thead><tr><th>Booking</th><th>Vendor</th><th>Agent</th><th>Initiator</th><th>Reason</th><th>Booking amount</th><th>Action</th></tr></thead><tbody>{reviews.map((row) => <tr key={row.cancellationId}><td className="mono">{row.publicCode || row.bookingCode}</td><td>{row.vendor?.name || '—'}</td><td>{row.agent?.name || '—'}</td><td>{row.initiator}</td><td>{row.reasonCategory}<br /><small>{row.reason}</small></td><td>{money(row.bookingAmount)} {row.currency}</td><td>{canResolve ? <button className="btn accent small" onClick={() => openResolution(row)}>Resolve financial</button> : <span className="muted">Pending financial review</span>}</td></tr>)}</tbody></table></div>{!reviews.length && <div className="empty">No cancellations require financial review.</div>}</Panel>
       : <Panel title={automaticFailures ? 'Failed automatic refunds' : tabs.find(([value]) => value === tab)?.[1]}>
       <div className="table-wrap"><table><thead><tr>
-        <th>Booking</th><th>Customer</th><th>Amount</th><th>Status</th><th>Refund paid by</th><th>Failure/reference</th><th>Action</th>
+        <th>Booking</th><th>Customer</th><th>Amount</th><th>Status</th><th>Refund paid by</th><th>Recorded vendor recovery</th><th>Failure/reference</th><th>Action</th>
       </tr></thead><tbody>{visibleRefunds.map(row => {
         const needsReview = row.reviewState === 'AWAITING_REVIEW' || row.reviewState === 'REJECTED';
+        const paymentLabel = refundPaymentLabel(row);
         return <tr key={row.id}>
           <td className="mono"><div>{row.booking.publicCode || row.booking.bookingCode}</div>{row.publicCode && <small>{row.publicCode}</small>}
-            {row.booking.mockPayment ? <small>Test payment</small> : row.testData && <small>QA booking</small>}</td>
+            {paymentLabel && <small>{paymentLabel}</small>}</td>
           <td>{row.booking.customerName}</td><td>{money(row.amount, row.currency)}</td>
           <td><div>{row.status}</div>{row.reviewState && <small>{refundReviewLabel(row.reviewState)}</small>}</td>
-          <td>{refundFunderLabel(row)}</td><td>{row.failureReason || row.externalReference || '—'}</td>
+          <td>{refundFunderLabel(row)}</td><td>{refundVendorRecoveryLabel(row)}</td><td>{row.failureReason || row.externalReference || '—'}</td>
           <td>
             {needsReview && <button className="btn small" disabled={busy} onClick={() => setRefundReviewId(row.id)}>Review refund</button>}
             {canManageRefunds && row.status === 'PENDING' && !row.autoReason && !needsReview && <>

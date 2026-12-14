@@ -7,6 +7,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Finance refund evidence', () => {
+  it('links to the exact manual failure with the recorded recovery in view', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=refunds');
+    vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/refunds' ? [{
+      id: 'refund-1', publicCode: 'RF-001', amount: '4800', currency: 'INR', status: 'FAILED',
+      booking: { id: 'booking-1', bookingCode: 'VY-001', customerName: 'Guest' },
+      cancellation: { reason: 'Vendor no-show', vendorSettlementResolution: { vendorAdjustmentAmount: '-4080' } },
+    }] : []) as never);
+    render(<AdminSettlements financeStaff />);
+    const row = within(await screen.findByRole('row', { name: /RF-001/ }));
+    expect(row.getByText(/4,080/)).toBeVisible();
+    expect(row.getByRole('link', { name: 'Open failed refund' })).toHaveAttribute(
+      'href', '/admin/refunds?refundId=refund-1&tab=failed&bookingId=booking-1',
+    );
+    expect(row.queryByRole('button', { name: 'Record completion' })).not.toBeInTheDocument();
+  });
   it('opens the linked cancellation for Finance with its vendor amounts and read-only access', async () => {
     window.history.replaceState({}, '', '/admin/settlements?tab=reconciliation&cancellationId=selected');
     const data = { vendor: { name: 'Coastal Adventures' }, currency: 'INR', vendorPayable: '4080',

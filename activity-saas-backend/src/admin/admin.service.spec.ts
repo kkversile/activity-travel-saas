@@ -82,7 +82,11 @@ describe('AdminService governance', () => {
       id: 'refund-1', ownerId: 'booking-1', title: 'Failed refund · VY-PUBLIC', status: 'FAILED', amount: 4800, updatedAt,
     }]);
     expect(prisma.refund.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { status: { in: ['PENDING', 'FAILED'] }, OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }] },
+      where: {
+        status: { in: ['PENDING', 'FAILED'] },
+        OR: [{ reviewDecision: null }, { reviewDecision: 'APPROVED' }],
+        AND: [{ OR: [{ autoReason: null }, { status: 'FAILED' }] }],
+      },
     }));
   });
 

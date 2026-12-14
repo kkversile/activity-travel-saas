@@ -16,6 +16,8 @@ export type RefundCompletionRow = {
   autoAttempts?: number;
   autoRetryLimit?: number;
   nextAttemptAt?: string | null;
+  historicalSimulation?: boolean;
+  testData?: boolean;
   id: string;
   status: string;
   amount: string | number;
@@ -31,6 +33,20 @@ export type RefundEvidence = { externalReference: string; note: string; funder?:
 
 export function refundFunderLabel(row: RefundCompletionRow) {
   return row.status === 'CONFIRMED' ? (row.funder ? refundFunders[row.funder] : 'Unrecorded') : '—';
+}
+
+export function refundPaymentLabel(row: RefundCompletionRow) {
+  if (row.historicalSimulation) return 'Historical simulation';
+  if (row.booking.mockPayment) return 'Test payment';
+  return row.testData ? 'QA booking' : '';
+}
+
+export function refundVendorRecoveryLabel(row: RefundCompletionRow) {
+  const resolution = row.cancellation?.vendorSettlementResolution;
+  if (resolution?.vendorAdjustmentAmount == null) return 'Unrecorded';
+  const amount = money(-Number(resolution.vendorAdjustmentAmount), row.currency);
+  if (row.autoReason !== 'WEATHER_REFUND_CHOSEN') return amount;
+  return (resolution.reference?.startsWith('WEATHER_RECOVERY:') ? 'Due ' : 'Reversed ') + amount;
 }
 
 export function canRecordRefundFunder(row: RefundCompletionRow) {
