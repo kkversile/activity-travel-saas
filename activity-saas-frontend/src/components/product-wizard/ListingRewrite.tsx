@@ -55,7 +55,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
         {Object.entries(listingRewriteToneLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>}
       <button type="button" className="link-button" disabled={busy || !canImprove} aria-label={'Improve ' + label + ' with AI'} onClick={() => void improve()}>
-        {busy ? (researchedList ? 'Searching the web…' : 'Improving…') : 'Improve with AI'}
+        {busy ? 'Improving…' : 'Improve with AI'}
       </button>
     </div>
     {error && <small role="status">{error}</small>}
@@ -64,7 +64,7 @@ export default function ListingRewrite({ field, label, value, context, onApply }
       {suggestion.sources?.length ? <ul className="voya-rewrite-sources" aria-label="Web sources">
         {suggestion.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a></li>)}
       </ul> : null}
-      <small>{suggestion.sourceBasis === 'draft' && (field === 'summary' || field === 'description')
+      <small>{suggestion.sourceBasis === 'draft' && !suggestion.sources?.length
         ? 'Reworded from your draft only. Web verification was unavailable. Check the details before using it.' :
         suggestion.sourceBasis === 'draft' ? 'These terms come from your draft. The web sources provide context.' :
         field === 'inclusion' || field === 'exclusion' ? 'Check that each item matches the ticket you sell.' :
