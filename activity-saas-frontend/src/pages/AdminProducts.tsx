@@ -91,17 +91,20 @@ function quoteDescription(quote: ProductPriceQuote) {
     quote.channel.code === "VOYA_AGENT" ? "Before agent-specific terms" : null].filter(Boolean).join(" · ");
 }
 
-const boostDate = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+const boostDate = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", day: "numeric", month: "short" });
+const fullBoostDate = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", dateStyle: "medium" });
 
 function ProductBoost({ boost }: { boost: ProductCommissionBoost }) {
   const weekdays = boost.weekdays.length === 2 && boost.weekdays.includes("SAT") && boost.weekdays.includes("SUN")
     ? "Weekends" : boost.weekdays.map(day => day[0] + day.slice(1).toLowerCase()).join(", ");
-  const start = boostDate.format(new Date(boost.from));
-  const window = boost.to ? start + " – " + boostDate.format(new Date(boost.to)) : "From " + start;
+  const start = new Date(boost.from);
+  const end = boost.to ? new Date(boost.to) : null;
+  const format = (formatter: Intl.DateTimeFormat) => end
+    ? formatter.format(start) + " – " + formatter.format(end) : "From " + formatter.format(start);
   const optionAndPlan = boost.option === boost.plan ? boost.option : boost.option + " · " + boost.plan;
-  return <div className="admin-product-boost" title={boost.status + " · " + optionAndPlan}>
+  return <div className="admin-product-boost" title={[boost.status, optionAndPlan, format(fullBoostDate)].join(" · ")}>
     <span><span aria-hidden="true">★ </span>{boost.status === "Scheduled" && "Scheduled "}boost {boost.offered}% · {boost.option}</span>
-    <small>{[weekdays, window].filter(Boolean).join(" · ")}</small>
+    <small>{[weekdays, format(boostDate)].filter(Boolean).join(" · ")}</small>
   </div>;
 }
 

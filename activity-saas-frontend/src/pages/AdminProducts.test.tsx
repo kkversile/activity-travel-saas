@@ -183,7 +183,7 @@ it('keeps each currency paired with its margin, including losses and rates witho
   expect(kayak.getByText('0.0%').parentElement).toHaveTextContent('USD');
   expect(kayak.getByText('Rate preview')).toBeVisible();
   expect(kayak.getByText('Scheduled boost 20% · Tandem')).toBeVisible();
-  expect(kayak.getByText(/Weekends · 24 Dec 2026 – 1 Jan 2027/)).toBeVisible();
+  expect(kayak.getByText(/Weekends · 24 Dec – 1 Jan/)).toBeVisible();
   expect(kayak.getByText('₹1,095.50').parentElement).toHaveAttribute('title', 'Standard · Website & App · 2026-12-21 · 2 × adult');
   const boat = within(screen.getByRole('row', { name: /Boat tour/ }));
   expect(boat.getByText('₹599')).toBeVisible();
