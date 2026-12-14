@@ -85,6 +85,16 @@ html[data-default-midnight] .admin-shell {
 }
 .admin-bar-popover button { text-align: left; }
 .admin-bar-popover small { display: block; }
+.admin-alert-panel button {
+  padding: 7px 9px;
+  border: 1px solid var(--voya-border);
+  border-radius: 7px;
+  background: var(--voya-surface);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.admin-alert-panel button:hover { background: var(--voya-raised); }
+.admin-alert-panel .admin-alert-group { margin-top: 5px; }
 .admin-bar-search .admin-bar-popover { inset: calc(100% + 6px) 0 auto; width: 100%; }
 @media (width > 900px) {
   .admin-bar-search { flex: 1; min-width: 128px; max-width: 420px; }

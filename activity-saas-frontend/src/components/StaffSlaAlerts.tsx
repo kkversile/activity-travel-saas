@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox } from './Ui';
+import { staffAlertsChanged } from '../layouts/adminAlerts';
 
 type Alert = { id: string; title: string; workType: string; referenceId: string; createdAt: string; workingMinutes: number; readAt?: string | null };
 
@@ -25,7 +26,11 @@ export default function StaffSlaAlerts({ onShowOverdue, onOpenFlaggedBoost }: {
   async function read(id?: string) {
     setBusy(true);
     setError('');
-    try { await api.request('/admin/work-queue/alerts/' + (id ? id + '/' : '') + 'read', { method: 'PATCH' }); await refresh(); }
+    try {
+      await api.request('/admin/work-queue/alerts/' + (id ? id + '/' : '') + 'read', { method: 'PATCH' });
+      window.dispatchEvent(new Event(staffAlertsChanged));
+      await refresh();
+    }
     catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }

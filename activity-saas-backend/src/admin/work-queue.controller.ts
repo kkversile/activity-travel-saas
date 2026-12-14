@@ -25,7 +25,7 @@ export class WorkQueueController {
   constructor(private readonly queue: WorkQueueService, private readonly catalogue: CatalogueService) {}
   @Get() list(@CurrentUser() user: AuthUser, @Query('type') type?: string) { return this.queue.list(user, type); }
   @Get('summary') summary(@CurrentUser() user: AuthUser) { return this.queue.summary(user); }
-  @Get('alerts') alerts(@CurrentUser() user: AuthUser) { return this.queue.alerts(user); }
+  @Get('alerts') @Header('Cache-Control', 'private, no-store') alerts(@CurrentUser() user: AuthUser) { return this.queue.alerts(user); }
   @Patch('alerts/read') readAll(@CurrentUser() user: AuthUser) { return this.queue.readAlerts(user); }
   @Patch('alerts/:id/read') readAlert(@CurrentUser() user: AuthUser, @Param('id') id: string) { return this.queue.readAlerts(user, id); }
   @Get('staff') staff() { return this.queue.staff(); }

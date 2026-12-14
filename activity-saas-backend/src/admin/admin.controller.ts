@@ -62,7 +62,7 @@ import {
   BookingReassignDto,
   PartnerVoucherResendDto,
   BookingNoteDto,
-  BookingListQueryDto,
+  AdminBookingListQueryDto,
 } from "../bookings/booking.dto";
 import { BookingExpiryService } from "../bookings/booking-expiry.service";
 import { BookingsService } from "../bookings/bookings.service";
@@ -222,7 +222,7 @@ export class AdminController {
   @ApiQuery({ name: "limit", required: false, type: Number, minimum: 1, maximum: 100, default: 25 })
   @ApiOkResponse({ description: "A page of matching bookings and pagination metadata.", schema: { type: "object", required: ["items", "pagination"], properties: { items: { type: "array", items: { type: "object", additionalProperties: true } }, pagination: { type: "object", required: ["page", "limit", "total", "totalPages"], properties: { page: { type: "integer" }, limit: { type: "integer" }, total: { type: "integer" }, totalPages: { type: "integer" } } } } } })
   @Permissions("admin.booking.read") bookingsList(
-    @Query() query: BookingListQueryDto,
+    @Query() query: AdminBookingListQueryDto,
   ) {
     return this.bookings.adminList(query);
   }
@@ -362,6 +362,10 @@ export class AdminController {
   ) {
     const [overview, queue] = await Promise.all([this.service.dashboard(user, period), this.workQueue.summary(user)]);
     return { ...overview, queue, approvals: { total: queue.total } };
+  }
+  @Get("operational-alerts") @Permissions("admin.dashboard.view") @Header("Cache-Control", "private, no-store")
+  operationalAlerts(@CurrentUser() user: AuthUser) {
+    return this.service.operationalAlerts(user);
   }
   @Get("navigation-counts") @Permissions("admin.dashboard.view") @Header("Cache-Control", "private, no-store")
   navigationCounts(@CurrentUser() user: AuthUser) {

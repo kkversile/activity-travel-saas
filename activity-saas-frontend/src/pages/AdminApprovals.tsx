@@ -40,11 +40,12 @@ type QueueView = 'MINE' | 'OVERDUE' | 'ALL';
 
 function queueLocation() {
   const params = new URLSearchParams(window.location.search);
+  const workItemId = params.get('workItemId');
   const couponReviewId = params.get('couponReview') || '';
   const type = params.get('type') || (couponReviewId ? 'PLATFORM_COUPON' : '');
   const view = params.get('view');
   const queueView: QueueView = view === 'overdue' ? 'OVERDUE' : view === 'mine' ? 'MINE' : view === 'all' || type ? 'ALL' : 'MINE';
-  return { type, queueView, couponReviewId };
+  return { type, queueView, couponReviewId, workItemId };
 }
 
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.productReviewKind || row.type;
@@ -158,7 +159,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     { bookingId?: string; refundId?: string; payoutId?: string; tab: 'pending' | 'failed' | 'payouts' }) => void;
 }) {
   const [rows, setRows] = useState<Approval[]>([]);
-  const [{ type, queueView }, setQueue] = useState(queueLocation);
+  const [{ type, queueView, workItemId }, setQueue] = useState(queueLocation);
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
@@ -246,6 +247,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (view === defaultView) url.searchParams.delete('view');
     else url.searchParams.set('view', view.toLowerCase());
     url.searchParams.delete('couponReview');
+    url.searchParams.delete('workItemId');
     window.history.pushState(window.history.state, '', url);
     setQueue(queueLocation());
     setCouponReviewId('');
@@ -454,6 +456,32 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     }
     setReviewReason(''); setDecisionRow(row);
   };
+
+  const openedItem = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (loading) return;
+    if (!workItemId) {
+      openedItem.current = undefined;
+      return;
+    }
+    const key = `${type}:${workItemId}`;
+    if (openedItem.current === key) return;
+    openedItem.current = key;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('workItemId');
+    window.history.replaceState(window.history.state, '', url);
+    setQueue(queueLocation());
+    setQueueNotice('');
+    const target = rows.find(row => row.id === workItemId && row.type === type);
+    if (target?.creditOnly) {
+      url.searchParams.set('type', 'CREDIT_LIMIT');
+      window.history.replaceState(window.history.state, '', url);
+      setQueue(queueLocation());
+    }
+    if (target) openTarget(target);
+    else if (type === 'COMMISSION_BOOST') void openFlaggedBoost(workItemId);
+    else setQueueNotice('The item from this alert is no longer in your work queue.');
+  }, [workItemId, type, loading, rows]);
 
   async function decide(row: Approval, decision: 'approve' | 'reject') {
     if (busyId) return;

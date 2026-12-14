@@ -417,7 +417,8 @@ export class WorkQueueService {
   }
 
   async alerts(user: AuthUser) {
-    const where = { recipientId: user.sub };
+    const workTypes = [...queueTypes.filter(type => allowed(user, type))];
+    const where = { recipientId: user.sub, workType: { in: allowed(user, 'COMMISSION_BOOST') ? [...workTypes, boostHandoffType] : workTypes } };
     const [items, unread] = await Promise.all([
       this.db.staffSlaAlert.findMany({ where, orderBy: [{ readAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'desc' }, { id: 'asc' }], take: 100 }),
       this.db.staffSlaAlert.count({ where: { ...where, readAt: null } }),

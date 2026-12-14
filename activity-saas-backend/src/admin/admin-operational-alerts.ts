@@ -1,0 +1,48 @@
+import type { AuthUser } from '../common/auth.types';
+import { hasPermission } from '../common/permissions';
+import { pendingConfirmationDueSoon } from '../bookings/admin-booking-views';
+import type { PrismaService } from '../prisma/prisma.service';
+import { countFeedErrors } from './admin-navigation-counts';
+
+const documentExpiryWindow = 30 * 24 * 60 * 60 * 1000;
+
+type OperationalAlert = {
+  count: number;
+  singular: string;
+  plural: string;
+  page: 'bookings' | 'distribution' | 'vendors';
+  vendorId?: string;
+  section?: 'confirmation-due' | 'sync-errors';
+};
+
+export async function readAdminOperationalAlerts(prisma: PrismaService, actor: AuthUser, now = new Date()) {
+  const watchBookings = hasPermission(actor, 'admin.booking.read') &&
+    (actor.role === 'SUPER_ADMIN' || !actor.staffRole || ['OPERATIONS', 'SUPPLY'].includes(actor.staffRole));
+  const watchDocuments = hasPermission(actor, 'document.review') && hasPermission(actor, 'admin.vendor.directory');
+  const [nearDue, docs, syncErrors] = await Promise.all([
+    watchBookings ? prisma.booking.count({ where: pendingConfirmationDueSoon(now) }) : 0,
+    watchDocuments ? prisma.$queryRaw<Array<{ vendorId: string; name: string; count: number }>>`
+      SELECT t.id AS "vendorId", COALESCE(NULLIF(vp."legalBusinessName", ''), t.name) AS name, COUNT(*)::int count
+      FROM "VendorDocument" d JOIN "Tenant" t ON t.id=d."tenantId"
+      LEFT JOIN "VendorProfile" vp ON vp."tenantId" = t.id
+      JOIN LATERAL (
+        SELECT v."expiresAt", v.status FROM "VendorDocumentVersion" v
+        WHERE v."vendorDocumentId"=d.id ORDER BY v."versionNumber" DESC LIMIT 1
+      ) current_version ON true
+      WHERE current_version.status='VERIFIED' AND current_version."expiresAt" BETWEEN ${now} AND ${new Date(now.getTime() + documentExpiryWindow)}
+      GROUP BY t.id, t.name, vp."legalBusinessName" ORDER BY name, t.id
+    ` : [],
+    countFeedErrors(prisma, actor),
+  ]);
+
+  const alerts: OperationalAlert[] = [];
+  if (nearDue) alerts.push({ count: nearDue, singular: 'booking is close to vendor confirmation expiry',
+    plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due' });
+  if (syncErrors) alerts.push({ count: syncErrors, singular: 'feed sync error', plural: 'feed sync errors',
+    page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors' }) });
+  for (const doc of docs) {
+    alerts.push({ count: doc.count, singular: `document for ${doc.name} expires within 30 days`,
+      plural: `documents for ${doc.name} expire within 30 days`, page: 'vendors', vendorId: doc.vendorId });
+  }
+  return alerts;
+}

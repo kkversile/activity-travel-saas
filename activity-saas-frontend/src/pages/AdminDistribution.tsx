@@ -18,12 +18,13 @@ type ProductFeed = {
 };
 
 export default function AdminDistribution({ managing = true }: { managing?: boolean }) {
-  const [scope] = useState<ChannelProductScope | undefined>(() => {
-    const query = new URLSearchParams(window.location.search);
+  const [queryString, setQueryString] = useState(window.location.search);
+  const scope = useMemo<ChannelProductScope | undefined>(() => {
+    const query = new URLSearchParams(queryString);
     const productId = query.get('productId');
     const channelId = query.get('channelId');
     if (productId && channelId) return { productId, channelId };
-  });
+  }, [queryString]);
   const [productFeed, setProductFeed] = useState<ProductFeed>();
   const [productFeedError, setProductFeedError] = useState('');
   const [health, setHealth] = useState<ChannelHealth>();
@@ -47,12 +48,31 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     if (!contractForm.channelId && c[0]) setContractForm(old => ({ ...old, channelId: c[0].id }));
     if (!credentialForm.channelId && c[0]) setCredentialForm(old => ({ ...old, channelId: c[0].id }));
   };
-  useEffect(() => { load().catch((e) => setError((e as Error).message)); }, []);
   useEffect(() => {
-    if (health && tab === 'Overview' && new URLSearchParams(window.location.search).get('section') === 'sync-errors') {
+    function followLink() {
+      setQueryString(window.location.search);
+      if (new URLSearchParams(window.location.search).get('section') === 'sync-errors') setTab('Overview');
+    }
+    window.addEventListener('popstate', followLink);
+    return () => window.removeEventListener('popstate', followLink);
+  }, []);
+  useEffect(() => { load().catch((e) => setError((e as Error).message)); }, [scope?.productId, scope?.channelId]);
+  useEffect(() => {
+    if (health && tab === 'Overview' && new URLSearchParams(queryString).get('section') === 'sync-errors') {
       document.getElementById('sync-errors')?.scrollIntoView({ block: 'start' });
     }
-  }, [health, tab]);
+  }, [health, tab, queryString]);
+  function selectTab(next: Tab) {
+    if (next !== 'Overview') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('section') === 'sync-errors') {
+        url.searchParams.delete('section');
+        window.history.replaceState(window.history.state, '', url);
+        setQueryString(url.search);
+      }
+    }
+    setTab(next);
+  }
   const run = async (action: () => Promise<void>) => {
     try { setBusy(true); setError(''); await action(); await load(); return true; }
     catch (e) { setError((e as Error).message); return false; }
@@ -113,7 +133,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
   </>;
   if (error && !overview) return <ErrorBox error={error} />; if (!overview) return <Loading text="Loading distribution control tower..." />;
   const products = workspace.products || []; const variants = workspace.variants || []; const rates = workspace.rates || [];
-  return <><div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Where products are sold, their health, and partner API access.</p></div></div>{error && <ErrorBox error={error} />}<div className="actions">{tabs.filter(item => managing || !['Event Feed','Readiness Inspector'].includes(item)).map((item) => <button key={item} className={tab === item ? 'btn primary' : 'btn'} onClick={() => setTab(item)}>{item}</button>)}</div>
+  return <><div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Where products are sold, their health, and partner API access.</p></div></div>{error && <ErrorBox error={error} />}<div className="actions">{tabs.filter(item => managing || !['Event Feed','Readiness Inspector'].includes(item)).map((item) => <button key={item} className={tab === item ? 'btn primary' : 'btn'} onClick={() => selectTab(item)}>{item}</button>)}</div>
     {tab === 'Overview' && health && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy} feedback={feedback} onProject={project} onPartner={newPartner} onAskVendor={askVendor} />}
     {tab === 'Overview' && <details><summary>Mapping totals</summary><p>{overview.activeChannels} active channels · {overview.activeContracts} active contracts · {overview.mappedProducts} product mappings · {overview.mappedVariants} option mappings · {overview.mappedRatePlans} rate-plan mappings</p></details>}
     {tab !== 'Overview' && <fieldset className="distribution-controls" disabled={!managing}>

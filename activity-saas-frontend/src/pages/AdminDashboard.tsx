@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { queueLabels } from './admin-work-queue-labels';
+import { actionAlerts, type AdminAlertNavigation, type OperationalAlert, type QueueSummary } from '../layouts/adminAlerts';
+import type { AdminPage } from '../App';
 
-type Destination = 'vendors' | 'agents' | 'products' | 'bookings' | 'approvals' | 'distribution';
-type Navigation = { q?: string; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; section?: 'sync-errors' };
 type Market = {
   currency: string; gmv: number; bookings: number; cancelled: number; disputes?: number;
   netRevenue?: number | null; revenueRecorded?: number; changePercent: number | null;
@@ -11,11 +11,9 @@ type Market = {
   channels: { channel: string; count: number; value: number }[];
   vendors: { id: string; name: string; city?: string | null; value: number; bookings: number; rating?: number | null; acceptance?: number | null; decisions?: number }[];
 };
-type Queue = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
 type Health = { liveProducts?: number; revisedThisPeriod?: number; verifiedVendors?: number; vendorOnboarding?: number;
   activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; vendorAcceptance?: { rate: number | null; decisions: number } };
-type Alert = { count: number; singular: string; plural: string; page: Destination; q?: string; vendorId?: string; section?: 'sync-errors' };
-type Summary = { periodLabel: string; market?: Market[]; queue: Queue; health: Health; alerts?: Alert[] };
+type Summary = { periodLabel: string; market?: Market[]; queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
 
 const labels: Record<string, string> = {
   SUPPLY: 'Supply', QC: 'QC / Content', OPERATIONS: 'Ops & Support', FINANCE: 'Finance', REVENUE: 'Revenue', AGENT_MANAGER: 'Agent manager',
@@ -29,8 +27,9 @@ const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'sho
 const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
 
 export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVendor, onQueueLoaded }: {
-  role: string; canNavigate: (page: Destination) => boolean;
-  onNavigate: (page: Destination, options?: Navigation) => void; onOpenVendor: (vendorId: string) => void; onQueueLoaded: (count: number) => void;
+  role: string; canNavigate: (page: AdminPage) => boolean;
+  onNavigate: (page: AdminPage, options?: AdminAlertNavigation) => void;
+  onOpenVendor: (vendorId: string) => void; onQueueLoaded: (queue: QueueSummary | null) => void;
 }) {
   const [data, setData] = useState<Summary | null>(null);
   const [period, setPeriod] = useState<'30d' | 'month' | 'fy'>('30d');
@@ -43,7 +42,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
     api.request<Summary>(`/admin/dashboard?period=${period}`).then(result => {
       if (!active) return;
       setData(result);
-      onQueueLoaded(result.queue?.total ?? 0);
+      onQueueLoaded(result.queue ?? null);
     }).catch((e: Error) => { if (active) setError(e.message); });
     return () => { active = false; };
   }, [period, onQueueLoaded]);
@@ -60,7 +59,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
   const queue = data.queue;
   const queueTypes = queue?.types ?? [];
   const periodLabel = data.periodLabel || 'last 30 days';
-  const alerts = (data.alerts ?? []).filter(alert => canNavigate(alert.page));
+  const alerts = actionAlerts(data.alerts ?? [], queue).filter(alert => canNavigate(alert.page));
   const showHealth = overview.liveProducts != null || overview.verifiedVendors != null || overview.activeAgents != null || overview.averageQcHours != null || acceptance != null;
   return <section className="admin-overview">
     <div className="admin-hero">
@@ -124,20 +123,11 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
           </div>)}</dl> : <p className="muted">No work items waiting.</p>}
         </section>
         <section className="overview-card"><h3>Alerts</h3>
-          {alerts.map(alert => <div className={alert.section === 'sync-errors' ? 'overview-alert sync-alert' : 'overview-alert'} key={alert.page + (alert.vendorId ?? alert.q ?? '')}>
-            <span>{alert.count} {alert.count === 1 ? alert.singular : alert.plural}</span>
-            <button className="btn small" onClick={() => alert.vendorId ? onOpenVendor(alert.vendorId) : onNavigate(alert.page, { q: alert.q, section: alert.section })}>Open</button>
+          {alerts.map(({ id, label, page, options }) => <div className={options?.section === 'sync-errors' ? 'overview-alert sync-alert' : 'overview-alert'} key={id}>
+            <span>{label}</span>
+            <button className="btn small" onClick={() => options?.vendorId ? onOpenVendor(options.vendorId) : onNavigate(page, options)}>Open</button>
           </div>)}
-          {queueTypes.filter(group => group.overdue > 0 && group.type === 'PRODUCT').map(group => <div className="overview-alert" key={group.type}>
-            <span>{group.overdue} {group.overdue === 1 ? 'product review is' : 'product reviews are'} past SLA</span>
-            <button className="btn small" onClick={() => onNavigate('approvals', { queueType: group.type, queueView: 'overdue' })}>Open</button>
-          </div>)}
-          {queueTypes.filter(group => group.type === 'PAYOUT').map(group => <div className="overview-alert" key={group.type}>
-            <span>{group.count} {group.count === 1 ? 'payout is' : 'payouts are'} waiting for release review</span>
-            <button className="btn small" onClick={() => onNavigate('approvals', { queueType: group.type })}>Open</button>
-          </div>)}
-          {!alerts.length && !queueTypes.some(group => group.type === 'PAYOUT' || group.type === 'PRODUCT' && group.overdue > 0) &&
-            <p className="muted">No active operational alerts.</p>}
+          {!alerts.length && <p className="muted">No active operational alerts.</p>}
         </section>
         {showHealth && <section className="overview-card"><h3>Supply health</h3><dl>
           {overview.liveProducts != null && <div><dt>Live products</dt><dd>{overview.liveProducts}</dd></div>}

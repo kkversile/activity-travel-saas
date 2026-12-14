@@ -68,6 +68,10 @@ export class BookingListQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
 }
 
+export class AdminBookingListQueryDto extends BookingListQueryDto {
+  @IsOptional() @IsIn(['1']) confirmationDueSoon?: string;
+}
+
 export class BookingNoteDto {
   @IsString() @MaxLength(2000) note!: string;
   @IsUUID() requestId!: string;
