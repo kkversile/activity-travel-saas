@@ -109,12 +109,22 @@ describe('Admin bookings search and channels', () => {
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('view=UPCOMING') && path.includes('vendorTenantId=v') && path.includes('channel=MakeMyTrip'))).toBe(true));
   });
 
+  it('starts a guest dispute with the exact booking selected', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
+      ? { items: [booking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : booking) as never);
+    render(<AdminBookings canOpenSupport canLogDispute />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    expect(drawer.getByRole('link', { name: 'Log guest dispute' }))
+      .toHaveAttribute('href', '/admin/support?bookingId=booking-1&action=log-dispute');
+  });
+
   it('opens a disputed booking from its row and retains the real booking status in the drawer', async () => {
     const disputed = { ...booking, hasOpenDispute: true, status: 'CONFIRMED', channel: 'VOYA_AGENT',
       agentTenant: { name: 'Yatra Trails' }, attentionReasons: ['Open booking support ticket'] };
     vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
       ? { items: [disputed], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : disputed) as never);
-    render(<AdminBookings canOpenSupport />);
+    render(<AdminBookings canOpenSupport canLogDispute />);
     const link = await screen.findByRole('link', { name: booking.publicCode });
     expect(link).toHaveAttribute('href', expect.stringContaining('bookingId=booking-1'));
     expect(screen.getByText('Agent · Yatra Trails')).toBeVisible();
@@ -123,6 +133,7 @@ describe('Admin bookings search and channels', () => {
     const dialog = within(await screen.findByRole('dialog', { name: booking.publicCode }));
     expect(new URLSearchParams(location.search).get('bookingId')).toBe(booking.id);
     expect(dialog.getByText('Confirmed')).toBeVisible();
+    expect(dialog.queryByRole('link', { name: 'Log guest dispute' })).not.toBeInTheDocument();
     expect(dialog.getByRole('link', { name: 'Open support requests' })).toHaveAttribute('href', '/admin/support?bookingId=booking-1');
   });
 

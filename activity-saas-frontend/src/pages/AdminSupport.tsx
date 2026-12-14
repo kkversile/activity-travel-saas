@@ -12,9 +12,13 @@ type Ticket = {
   tenant: { name: string }; assignee: StaffMember | null;
   bookingChannel?: string;
 };
+type CaseBooking = {
+  id: string; code: string; channel: string; canOpen: boolean; refundTab: string | null;
+  cancellationId?: string | null; refundId?: string | null; openRefundApproval?: boolean;
+};
 type Detail = Ticket & {
   assignees: StaffMember[]; messages: SupportMessage[];
-  booking: { id: string; code: string; channel: string; canOpen: boolean; refundTab: string | null } | null;
+  booking: CaseBooking | null;
 };
 type Summary = {
   firstResponseMinutes: number | null; firstResponseTargetMinutes: number;
@@ -51,6 +55,8 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   const drawer = useRef<HTMLDialogElement>(null);
   const requests = useRef(0);
   const [bookingId, setBookingId] = useState(() => new URLSearchParams(window.location.search).get('bookingId') || '');
+  const [initialTicketId] = useState(() => new URLSearchParams(window.location.search).get('ticketId'));
+  const [scopedBookingCode, setScopedBookingCode] = useState('');
   const [tickets, setTickets] = useState<Ticket[]>();
   const [summary, setSummary] = useState<Summary>();
   const [ticket, setTicket] = useState<Detail>();
@@ -61,7 +67,8 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   const [status, setStatus] = useState<SupportStatus>('OPEN');
   const [assigneeId, setAssigneeId] = useState('');
   const [recordFirstResponse, setRecordFirstResponse] = useState(false);
-  const [logging, setLogging] = useState(false);
+  const [logging, setLogging] = useState(() => canLogDispute && Boolean(bookingId) &&
+    new URLSearchParams(window.location.search).get('action') === 'log-dispute');
   const [report, setReport] = useState(initialForm);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -106,6 +113,30 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   }, [filter, bookingId]);
   useEffect(() => { void refreshSummary(); }, []);
   useEffect(() => {
+    if (!initialTicketId || logging) return;
+    let active = true;
+    setBusy(true);
+    api.request<Detail>(path + '/' + encodeURIComponent(initialTicketId)).then(row => {
+      if (!active) return;
+      if (bookingId && row.booking?.id !== bookingId) { setError('This case belongs to a different booking.'); return; }
+      select(row);
+    }).catch(cause => { if (active) setError((cause as Error).message); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [initialTicketId]);
+  useEffect(() => {
+    if (!logging || !bookingId) return;
+    let active = true;
+    setScopedBookingCode('');
+    api.request<{ publicCode?: string | null; bookingCode: string; recordType: string }>('/admin/bookings/' + encodeURIComponent(bookingId))
+      .then(row => {
+        if (!active) return;
+        if (row.recordType !== 'CANONICAL') { setDrawerError('Choose a canonical booking to log a dispute here.'); return; }
+        setScopedBookingCode(row.publicCode || row.bookingCode);
+      }).catch(cause => { if (active) setDrawerError((cause as Error).message); });
+    return () => { active = false; };
+  }, [logging, bookingId]);
+  useEffect(() => {
     const dialog = drawer.current;
     if (open && dialog && !dialog.open) dialog.showModal();
     return () => { if (dialog?.open) dialog.close(); };
@@ -127,6 +158,10 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     setTicket(undefined);
     setLogging(false);
     setDrawerError('');
+    const url = new URL(window.location.href);
+    url.searchParams.delete('action');
+    url.searchParams.delete('ticketId');
+    window.history.replaceState(window.history.state, '', url);
   }
 
   async function run(action: () => Promise<void>, reportError: (message: string) => void) {
@@ -157,9 +192,18 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
 
   function submitDispute(event: FormEvent) {
     event.preventDefault();
+    if (bookingId && !scopedBookingCode) return;
     void run(async () => {
-      const next = await api.request<Detail & { alreadyOpen: boolean }>(path + '/disputes', { method: 'POST', body: JSON.stringify(report) });
+      const { subject, body, bookingCode } = report;
+      const target = bookingId ? { bookingId } : { bookingCode };
+      const next = await api.request<Detail & { alreadyOpen: boolean }>(path + '/disputes', {
+        method: 'POST', body: JSON.stringify({ subject, body, ...target }),
+      });
       setReport(initialForm);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('action');
+      url.searchParams.set('ticketId', next.id);
+      window.history.replaceState(window.history.state, '', url);
       select(next);
       refreshAdminNavigationCounts();
       if (next.alreadyOpen) setDrawerNotice('This booking already has an open dispute. Add any new information as a case note.');
@@ -168,7 +212,13 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   }
 
   const bookingPath = (id: string) => import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: id });
-  const refundPath = (id: string, tab: string) => import.meta.env.BASE_URL + 'admin/refunds?' + new URLSearchParams({ bookingId: id, tab });
+  function refundPath(booking: CaseBooking, ticketId: string, tab: string) {
+    const search = new URLSearchParams({ bookingId: booking.id, tab, supportTicketId: ticketId });
+    if (booking.cancellationId) search.set('cancellationId', booking.cancellationId);
+    if (booking.refundId) search.set('refundId', booking.refundId);
+    if (booking.openRefundApproval) search.set('openReview', '1');
+    return import.meta.env.BASE_URL + 'admin/refunds?' + search;
+  }
   const changed = ticket && (reply.trim() || status !== ticket.status || priority !== ticket.priority || assigneeId !== (ticket.assignee?.id || ''));
   const target = summary?.firstResponseTargetMinutes;
   return <div className="admin-support">
@@ -178,10 +228,12 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     </header>
     <div className="admin-support-filters"><label className="field"><span>Status</span><select aria-label="Filter by status" value={filter} disabled={busy} onChange={event => setFilter(event.target.value)}>
       <option value="">All statuses</option>{Object.entries(supportStatusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select></label>{bookingId && <button type="button" className="btn small" onClick={() => {
+    </select></label>{bookingId && <button type="button" className="btn small" disabled={busy} onClick={() => {
       const url = new URL(window.location.href);
       url.searchParams.delete('bookingId');
-      window.history.replaceState({}, '', url);
+      url.searchParams.delete('action');
+      url.searchParams.delete('ticketId');
+      window.history.replaceState(window.history.state, '', url);
       setBookingId('');
     }}>Clear booking filter</button>}</div>
     {error && <ErrorBox error={error} />}
@@ -218,16 +270,19 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
       {drawerError && <ErrorBox error={drawerError} />}
       {drawerNotice && <p role="status">{drawerNotice}</p>}
       {logging && <form className="partner-growth-fields" onSubmit={submitDispute}>
-        <label>Booking reference<input required maxLength={45} value={report.bookingCode} onChange={event => setReport({ ...report, bookingCode: event.target.value })} /></label>
+        {bookingId ? <label>Booking reference<input readOnly value={scopedBookingCode} placeholder={drawerError ? "Booking unavailable" : "Loading booking reference…"} /></label>
+          : <label>Booking reference<input required maxLength={45} value={report.bookingCode} onChange={event => setReport({ ...report, bookingCode: event.target.value })} /></label>}
         <label>Subject<input required minLength={3} maxLength={120} value={report.subject} onChange={event => setReport({ ...report, subject: event.target.value })} /></label>
         <label>What did the guest report?<textarea required minLength={3} maxLength={4000} rows={5} value={report.body} onChange={event => setReport({ ...report, body: event.target.value })} /></label>
-        <button className="btn primary" disabled={busy}>Log dispute</button>
+        <button className="btn primary" disabled={busy || Boolean(bookingId && !scopedBookingCode)}>Log dispute</button>
       </form>}
       {ticket && <>
         <p className="muted">{ticket.code} · {sourceLabels[ticket.source]} · {ticket.source === 'DISPUTE' ? ticket.booking?.channel.replaceAll('_', ' ') || 'Guest' : ticket.tenant.name}</p>
         {ticket.booking && <div className="status-actions">
           {ticket.booking.canOpen ? <a className="btn small" href={bookingPath(ticket.booking.id)}>Open booking {ticket.booking.code}</a> : <span>Booking {ticket.booking.code}</span>}
-          {ticket.booking.refundTab && <a className="btn small" href={refundPath(ticket.booking.id, ticket.booking.refundTab)}>Open refund record</a>}
+          {ticket.booking.refundTab && <a className="btn small" href={refundPath(ticket.booking, ticket.id, ticket.booking.refundTab)}>
+            {ticket.booking.openRefundApproval ? 'Open refund approval' : ticket.booking.refundTab === 'review' ? 'Open cancellation review' : 'Open refund record'}
+          </a>}
         </div>}
         <SupportMessages messages={ticket.messages} source={ticket.source} />
         <form className="partner-growth-fields" onSubmit={submitUpdate}>

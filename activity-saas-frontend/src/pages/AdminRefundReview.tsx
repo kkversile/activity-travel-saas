@@ -15,8 +15,8 @@ export const refundReviewLabel = (state: RefundReviewState | null | undefined) =
   state === 'AWAITING_REVIEW' ? 'Awaiting Finance approval' : state === 'APPROVED' ? 'Approved' :
     state === 'REJECTED' ? 'Review rejected' : state === 'CHANNEL_MANAGED' ? 'Vendor website' : '';
 
-export default function AdminRefundReview({ refundId, onClose, onDecision }: {
-  refundId: string; onClose: () => void; onDecision: (decision: Decision) => void;
+export default function AdminRefundReview({ refundId, supportCaseHref, onClose, onDecision }: {
+  refundId: string; supportCaseHref?: string; onClose: () => void; onDecision: (decision: Decision) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState<Review>();
@@ -56,7 +56,11 @@ export default function AdminRefundReview({ refundId, onClose, onDecision }: {
   return <dialog ref={dialogRef} className="admin-refund-drawer" aria-labelledby="refund-review-heading"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="modal-head"><h3 id="refund-review-heading">Review refund</h3>
-      <button type="button" className="btn small" disabled={busy} onClick={onClose}>Close</button></div>
+      <div className="row-actions">
+        {supportCaseHref && !busy && <a className="btn small" href={supportCaseHref}>Back to support case</a>}
+        <button type="button" className="btn small" disabled={busy} onClick={onClose}>Close</button>
+      </div>
+    </div>
     {error && <><ErrorBox error={error} /><button type="button" className="btn small" disabled={busy}
       onClick={() => setReload(value => value + 1)}>Reload review</button></>}
     {!review && !error && <Loading text="Loading refund evidence…" />}

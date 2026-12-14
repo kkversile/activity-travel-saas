@@ -8,6 +8,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Admin refund queues', () => {
+  it('opens the exact approval from Support with a return link and no Operations approval action', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending&openReview=1&supportTicketId=case-1');
+    const shared = { amount: '4800', currency: 'INR', status: 'PENDING', reviewState: 'AWAITING_REVIEW',
+      booking: { bookingCode: 'VY-001', customerName: 'Sample guest' },
+      cancellation: { id: 'cancel-1', financialState: 'REFUND_PENDING', reason: 'Vendor no-show' } };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.endsWith('/refund-2/review')) return { bookingCode: 'VY-001', refundCode: 'RF-002', canDecide: false,
+        amount: '4800', currency: 'INR', bookingAmount: '4800', cancellationCharge: '0', reasonCategory: 'OTHER',
+        reviewState: 'AWAITING_REVIEW', reason: 'Vendor no-show', vendor: 'Sea Breeze Water Sports' } as never;
+      return (path.startsWith('/admin/refunds?') ? [{ ...shared, id: 'refund-1' }, { ...shared, id: 'refund-2' }] : []) as never;
+    });
+    render(<AdminRefunds canOpenSupport canResolve={false} canManageRefunds={false} />);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Review refund' }));
+    expect(await dialog.findByText(/RF-002/)).toBeVisible();
+    expect(dialog.getByRole('link', { name: 'Back to support case' }))
+      .toHaveAttribute('href', '/admin/support?bookingId=booking-1&ticketId=case-1');
+    expect(dialog.queryByRole('button', { name: 'Approve refund' })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-2/review');
+  });
+
   it('shows exactly the linked refund and opens its current status', async () => {
     window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending');
     const shared = { amount: '4800', currency: 'INR', status: 'FAILED',
