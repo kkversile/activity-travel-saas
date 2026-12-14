@@ -374,8 +374,8 @@ describe('ActivityAiService', () => {
       requireWebSearch: true,
     }));
     expect(provider.generate).toHaveBeenCalledTimes(1);
-    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not reword the full description');
-    expect(provider.generate).toHaveBeenCalledTimes(5);
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not reword the full description after two attempts');
+    expect(provider.generate).toHaveBeenCalledTimes(7);
   });
 
   it.each([
@@ -406,21 +406,24 @@ describe('ActivityAiService', () => {
     expect(JSON.parse(review.user)).toEqual({ original: text, proposed: edited });
   });
 
-  it('retries a rejected summary from the original without repeating research or charging another quota unit', async () => {
+  it.each(['summary', 'description'] as const)('retries a rejected %s edit without repeating research or charging another quota unit', async field => {
     const config = { get: (key: string, fallback?: string) => ({
       AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'true', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1',
     }[key] ?? fallback) };
-    const text = 'Enjoy park rides. Lunch is not included.';
-    const revised = 'Enjoy the park rides. Lunch is excluded.';
+    const extra = field === 'description'
+      ? '\n\nTake a walk through the park with your family before returning to the entrance to meet the rest of your group. Transport is not included.'
+      : '';
+    const text = 'Enjoy park rides. Lunch is not included.' + extra;
+    const revised = 'Enjoy the park rides. Lunch is excluded.' + extra;
     const provider = { generate: jest.fn()
       .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
       .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
-      .mockResolvedValueOnce({ content: { text: 'Enjoy park rides with lunch included.' } })
+      .mockResolvedValueOnce({ content: { text: 'Enjoy park rides with lunch included.' + extra } })
       .mockResolvedValueOnce({ content: { faithful: false } })
       .mockResolvedValueOnce({ content: { text: revised } })
       .mockResolvedValueOnce({ content: { faithful: true } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider);
-    const input = { field: 'summary', tone: 'casual', text } as const;
+    const input = { field, tone: 'casual', text } as const;
     await expect(service.rewrite(actor, input)).resolves.toEqual({ text: revised, sourceBasis: 'draft', draftAttempts: 2 });
     const requests = provider.generate.mock.calls.map(([request]) => request);
     expect(requests.filter(r => r.requireWebSearch)).toHaveLength(2);
@@ -428,6 +431,10 @@ describe('ActivityAiService', () => {
     expect(requests[4].user).toBe(requests[2].user);
     expect(requests[4].system).toContain('conversational');
     expect(requests[4].system).toContain('Try a different sentence structure');
+    if (field === 'description') {
+      expect(requests[4].system).toContain('100–10,000 characters');
+      expect(requests[4].system).not.toContain('20–160');
+    }
     expect(JSON.parse(requests[5].user)).toEqual({ original: text, proposed: revised });
     await expect(service.rewrite(actor, input)).rejects.toThrow('Daily AI generation limit');
     expect(provider.generate).toHaveBeenCalledTimes(6);
@@ -462,12 +469,22 @@ describe('ActivityAiService', () => {
     expect(provider.generate).toHaveBeenCalledTimes(5);
   });
 
-  it('retries a timed-out edit once but stops on a provider rate limit', async () => {
+  it('rejects a changed price on the second description attempt after a short first edit', async () => {
+    const { provider, service } = generateHarness();
+    const text = 'Enjoy a day at the park for ₹500 with access to the rides and activities. Meals and transport are not included.';
+    provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
+      .mockResolvedValueOnce({ content: { text: 'Enjoy a day at the park for ₹500.' } })
+      .mockResolvedValueOnce({ content: { text: text.replace('500', '300') } });
+    await expect(service.rewrite(actor, { field: 'description', text })).rejects.toThrow('full description after two attempts');
+    expect(provider.generate).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['summary', 'description'] as const)('retries a timed-out %s edit once but stops on a provider rate limit', async field => {
     const { provider, service } = generateHarness();
     provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
       .mockRejectedValueOnce(new GatewayTimeoutException())
       .mockRejectedValueOnce(new BadGatewayException('Rate limited'));
-    await expect(service.rewrite(actor, { field: 'summary', text: 'A family day at the theme park.' }))
+    await expect(service.rewrite(actor, { field, text: 'A family day at the theme park.' }))
       .rejects.toThrow('Rate limited');
     expect(provider.generate).toHaveBeenCalledTimes(3);
   });

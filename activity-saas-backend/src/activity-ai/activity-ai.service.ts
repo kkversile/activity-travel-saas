@@ -323,7 +323,7 @@ export class ActivityAiService {
 
   private async editDraftCopy(field: CopyField, text: string, tone: ListingRewriteTone) {
     // Retry only the draft edit, inside the same vendor request and quota charge.
-    const attempts = field === 'summary' ? 2 : 1;
+    const attempts = 2;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
         const candidate = await this.tryDraftEdit(field, text, tone, attempt > 1);
@@ -333,8 +333,8 @@ export class ActivityAiService {
         if (!retryable || attempt === attempts) throw error;
       }
     }
-    const label = field === 'summary' ? 'short summary after two attempts' : 'full description';
-    throw new BadRequestException('Could not reword the ' + label + ' while preserving your details. Add a specific detail about the experience and try again.');
+    const label = field === 'summary' ? 'short summary' : 'full description';
+    throw new BadRequestException('Could not reword the ' + label + ' after two attempts while preserving your details. Add a specific detail about the experience and try again.');
   }
 
   private async tryDraftEdit(field: CopyField, text: string, tone: ListingRewriteTone, retry: boolean) {
@@ -346,7 +346,9 @@ export class ActivityAiService {
         isSummary ? 'Write a one-line short summary of 20–160 characters.' :
           'Write a full description of 100–10,000 characters. Use short paragraphs where helpful.',
         'Edit only the supplied text. Keep numbers and currencies exactly as written. Never invent details to meet the length limit. If necessary, return the original.',
-        ...(retry ? ['Try a different sentence structure. Make a small, clear edit to the original wording. Keep every qualifier and exclusion, remove repetition and stay within 20–160 characters on one line.'] : []),
+        ...(retry ? ['Try a different sentence structure. Make a small, clear edit to the original wording. Keep every qualifier and exclusion. ' +
+          (isSummary ? 'Remove repetition and stay within 20–160 characters on one line.' :
+            'Keep the sequence of events and all booking conditions. Use natural paragraphs and stay within 100–10,000 characters.')] : []),
         'Return exactly one JSON object shaped like {"text":"the rewritten wording"}.',
       ].join('\n\n'),
       user: JSON.stringify({ task: 'rewrite-listing-field', field, text }),
