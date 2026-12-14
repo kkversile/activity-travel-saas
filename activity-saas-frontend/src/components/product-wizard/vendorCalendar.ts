@@ -18,9 +18,8 @@ export const iso = (day: Date) => day.toISOString().slice(0, 10);
 export const dateOnly = (value: string) => value.slice(0, 10);
 export const inclusiveEnd = (value: string) => iso(new Date(Date.parse(dateOnly(value)) - 86400000));
 const fullDate = new Intl.DateTimeFormat('en-IN', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-const shortDate = new Intl.DateTimeFormat('en-IN', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 export const dayName = (value: string) => fullDate.format(new Date(value + 'T00:00:00Z'));
-export const dateLabel = (value: string) => shortDate.format(new Date(value + 'T00:00:00Z'));
+export const dateLabel = (value: string) => value.slice(8, 10) + '-' + value.slice(5, 7) + '-' + value.slice(2, 4);
 export const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
 export const ticketTitle = (key: string, basis?: string) => key === 'GROUP'
   ? basis === 'PER_UNIT' ? 'Unit' : basis ? 'Group' : 'Base'

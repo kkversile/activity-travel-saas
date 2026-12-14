@@ -12,6 +12,7 @@ type SharedDatePickerProps = {
   required?: boolean;
   clearable?: boolean;
   monthOnly?: boolean;
+  shortYear?: boolean;
   placeholder?: string;
   id?: string;
   name?: string;
@@ -51,7 +52,7 @@ const monthStart = (date: Date, offset = 0) => civilDate(date.getFullYear(), dat
 const monthEnd = (date: Date) => civilDate(date.getFullYear(), date.getMonth() + 1, 0);
 
 export function SharedDatePicker({
-  value: controlledValue, onChange, min, max, disabled = false, required, clearable, monthOnly, name,
+  value: controlledValue, onChange, min, max, disabled = false, required, clearable, monthOnly, shortYear, name,
   placeholder = 'Select date', id, ariaLabel, ariaInvalid, includeTime = false,
   'aria-label': ariaName, 'aria-invalid': invalid, 'aria-describedby': describedBy, 'aria-labelledby': labelledBy,
 }: SharedDatePickerProps) {
@@ -145,7 +146,7 @@ export function SharedDatePicker({
   }
 
   const labelDate = selected ? monthOnly ? MONTHS[selected.getMonth()] + ' ' + selected.getFullYear()
-    : pad(selected.getDate()) + '-' + pad(selected.getMonth() + 1) + '-' + String(selected.getFullYear()).padStart(4, '0') : '';
+    : pad(selected.getDate()) + '-' + pad(selected.getMonth() + 1) + '-' + String(selected.getFullYear()).padStart(4, '0').slice(shortYear ? -2 : 0) : '';
   const constraintMessage = !selected && required ? (monthOnly ? 'Choose a month.' : 'Choose a date.')
     : selected && !(monthOnly ? allowsMonth(selected) : inBounds(selected)) ? 'Choose a date within the allowed period.' : '';
   const showError = validationShown && Boolean(constraintMessage);

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type ProductRevision } from '../../api';
 import { MediaSection } from './ExperienceStep';
+import * as photoTools from './prepareProductPhoto';
 
 const revision = { id: 'draft-media', media: [] } as unknown as ProductRevision;
 beforeEach(() => {
@@ -22,7 +23,34 @@ function renderMedia() {
   return { input, refresh };
 }
 describe('Activity photo upload', () => {
+  it('fits common wide originals without stretching and crops from the selected edge', () => {
+    const frame = photoTools.photoFrame(1599, 899);
+    expect(frame).toMatchObject({ width: 1779, height: 1000, enlarged: true });
+    expect(photoTools.photoFrame(1599, 899, 100)).toMatchObject({ x: 250.5, width: 1500, height: 1000 });
+    expect(photoTools.photoFrame(4000, 3000)).toMatchObject({ width: 2560, height: 1920 });
+    expect(() => photoTools.photoFrame(600, 400)).toThrow(/larger original/);
+  });
+  it('asks for review before enlarging a dropped photo and uploads only the approved crop', async () => {
+    const source = new File(['source'], 'wide.jpg', { type: 'image/jpeg' });
+    const crop = new File(['crop'], 'crop.jpg', { type: 'image/jpeg' });
+    const prepare = vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async (file, position) => ({
+      file: position == null ? file : crop, naturalWidth: 1599, naturalHeight: 899, width: 1779, height: 1000, enlarged: true,
+    }));
+    const request = vi.spyOn(api, 'request').mockResolvedValue({} as never);
+    render(<MediaSection revision={revision} locked={false} editorV2 onRefresh={vi.fn()} onError={vi.fn()} />);
+    fireEvent.drop(screen.getByRole('button', { name: 'Choose photos' }), { dataTransfer: { files: [source] } });
+    fireEvent.click(await screen.findByText('Crop'));
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '80' } });
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Crop & upload'));
+    await screen.findByText('1 uploaded.');
+    expect(prepare).toHaveBeenLastCalledWith(source, 80);
+    expect((request.mock.calls[0][1]?.body as FormData).get('file')).toBe(crop);
+  });
   it('uploads a selection immediately and retries only the failed photo with the same upload ID', async () => {
+    vi.spyOn(photoTools, 'prepareProductPhoto').mockImplementation(async file => ({
+      file, naturalWidth: 1800, naturalHeight: 1200, width: 1800, height: 1200, enlarged: false,
+    }));
     const request = vi.spyOn(api, 'request').mockResolvedValueOnce({} as never)
       .mockRejectedValueOnce(new Error('Upload interrupted')).mockResolvedValueOnce({} as never);
     const refresh = vi.fn().mockResolvedValue(undefined);

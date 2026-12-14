@@ -1,3 +1,5 @@
+import PhotoAdjustment, { ReplacePhoto, type PreparedPhoto } from './PhotoAdjustment';
+import { prepareProductPhoto, PRODUCT_PHOTO_ACCEPT } from './prepareProductPhoto';
 import VendorItineraryField from './VendorItineraryField';
 import { loadItinerary } from './vendorItinerary';
 import { useInlineValidation, type FieldErrors } from './inline-validation';
@@ -147,7 +149,9 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
   const [url, setUrl] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  const [batch, setBatch] = useState<Array<{ id: string; file: File; error?: string }>>([]);
+  type UploadItem = { id: string; file: File; error?: string; preview?: PreparedPhoto; ready?: File; crop?: number };
+  const [batch, setBatch] = useState<UploadItem[]>([]);
+  const [reviewPhotos, setReviewPhotos] = useState(false);
   const [batchStatus, setBatchStatus] = useState('');
   const [dragActive, setDragActive] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -190,34 +194,49 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
     void uploadBatch(selected);
   }
 
-  async function uploadBatch(items: typeof batch) {
-    if (locked || busy || uploadInFlight.current) return;
+  function dismissPhoto(id: string) {
+    setBatch(entries => entries.filter(entry => entry.id !== id));
+    setBatchStatus('');
+  }
+  function replacePhoto(id: string, file: File) {
+    void uploadBatch([{ id: crypto.randomUUID(), file }], id);
+  }
+  async function uploadBatch(items: UploadItem[], replaceId?: string) {
+    if (locked || busy || uploadInFlight.current || !items.length) return;
     uploadInFlight.current = true;
     setBusy(true);
     onUploadBusyChange?.(true);
     setMediaError('');
-    setBatch([]);
-    setBatchStatus(items.length === 1 ? 'Uploading 1 photo…' : `Uploading ${items.length} photos…`);
+    const pending = batch.filter(entry => entry.id !== replaceId && !items.some(item => item.id === entry.id));
+    setBatchStatus(items.length === 1 ? 'Preparing 1 photo…' : `Preparing ${items.length} photos…`);
     try {
       let uploaded = 0;
-      const failed: typeof batch = [];
       for (const item of items) {
-        if (item.file.size > 30 * 1024 * 1024) {
-          failed.push({ ...item, error: 'Choose a file up to 30 MB.' });
-          continue;
-        }
-        const body = new FormData();
-        body.append('file', item.file);
-        body.append('uploadId', item.id);
-        body.append('kind', 'IMAGE');
-        body.append('description', item.file.name.replace(/\.[^.]+$/, ''));
+        let ready = item.ready;
         try {
+          if (!ready) {
+            const photo = await prepareProductPhoto(item.file, item.crop);
+            if (item.crop == null && (photo.enlarged || reviewPhotos)) {
+              pending.push({ ...item, preview: photo, error: undefined });
+              continue;
+            }
+            ready = photo.file;
+          }
+          const body = new FormData();
+          body.append('file', ready);
+          body.append('uploadId', item.id);
+          body.append('kind', 'IMAGE');
+          body.append('description', item.file.name.replace(/\.[^.]+$/, ''));
           await api.request(`/product-revisions/${revision.id}/media/upload`, { method: 'POST', body });
           uploaded++;
-        } catch (error) { failed.push({ ...item, error: (error as Error).message }); }
+        } catch (error) {
+          pending.push({ ...item, ready, preview: undefined, error: (error as Error).message });
+        }
       }
-      setBatch(failed);
-      setBatchStatus(`${uploaded} uploaded${failed.length ? ` · ${failed.length} need attention` : ''}.`);
+      setBatch(pending);
+      const failed = pending.filter(item => item.error).length;
+      const review = pending.length - failed;
+      setBatchStatus([`${uploaded} uploaded`, failed && `${failed} need attention`, review && `${review} to review`].filter(Boolean).join(' · ') + '.');
       if (uploaded) await onRefresh();
     } catch (error) { setMediaError((error as Error).message); }
     finally {
@@ -299,7 +318,9 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
     </div>
     {editorV2 && !locked ? <>
       <input ref={uploadInputRef} type="file" multiple hidden aria-label="Photo files" disabled={busy}
-        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" onChange={event => selectBatch(event.target.files)} />
+        accept={PRODUCT_PHOTO_ACCEPT} onChange={event => selectBatch(event.target.files)} />
+      <label className="wizard-check photo-review-choice"><input type="checkbox" checked={reviewPhotos} disabled={busy}
+        onChange={event => setReviewPhotos(event.target.checked)} /> Preview and crop before uploading</label>
       <button type="button" className={`product-photo-picker${dragActive ? ' is-dragging' : ''}`} disabled={busy}
         aria-labelledby="photo-upload-label" aria-invalid={coverError ? true : undefined} aria-describedby={"photo-upload-hint photo-upload-requirements" + (coverError ? " photo-cover-error" : "")} onClick={() => uploadInputRef.current?.click()}
         onDragOver={event => {
@@ -321,7 +342,7 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
       </button>
       {coverError && <small className="field-error" role="alert" id="photo-cover-error">{coverError}</small>}
       <p className="experience-help" id="photo-upload-requirements">
-        JPEG, PNG, WebP, HEIC or HEIF · at least 1500 × 1000 px · up to 30 MB each. Use photos of the actual experience without watermarks.
+        JPEG, PNG, WebP, HEIC or HEIF · up to 30 MB each. Use original photos without watermarks. We optimise uploads and offer adjustments for photos just below 1500 × 1000 px.
       </p>
     </> : !editorV2 && <div className="experience-notice"><b>Image requirements:</b> JPEG, PNG or WebP · 1500 × 1000 px minimum · 1–10 MB per image. No watermarks or generic destination shots.</div>}
     {!firstPhotoId && !editorV2 && <p id="photo-step-next-hint" className="experience-step-requirement" role="note">Add at least one qualifying image to enable Next.</p>}
@@ -330,15 +351,18 @@ export function MediaSection({ revision, locked, editorV2, onRefresh, onError, o
     {fileDetails && <p className="media-selected-detail" role="status">{fileDetails}</p>}
     {batchStatus && <p className="media-selected-detail" role="status">{batchStatus}</p>}
     {batch.length > 0 && <div className="product-photo-failures">
-      <ul className="staff-sla-list">{batch.map(item => <li key={item.id}>
-        <div><b>{item.file.name}</b><small className="field-error">{item.error}</small></div>
-        <button type="button" className="btn small" disabled={busy} onClick={() => {
-          setBatch(entries => entries.filter(entry => entry.id !== item.id));
-          setBatchStatus('');
-        }} aria-label={`Dismiss upload error for ${item.file.name}`}>Dismiss</button>
-      </li>)}</ul>
-      {batch.some(item => item.file.size <= 30 * 1024 * 1024) && <button type="button" className="btn small" disabled={busy || locked}
-        onClick={() => void uploadBatch(batch)}>Retry failed uploads</button>}
+      {batch.map(item => item.preview
+        ? <PhotoAdjustment key={item.id} photo={item.preview} disabled={busy || locked}
+            onApply={crop => void uploadBatch([{ ...item, crop, ready: crop == null ? item.preview?.file : undefined }])}
+            onReplace={file => replacePhoto(item.id, file)} onDismiss={() => dismissPhoto(item.id)} />
+        : <fieldset key={item.id} disabled={busy || locked} className="photo-actions photo-failure">
+            <div><b>{item.file.name}</b><small className="field-error">{item.error}</small></div>
+            <ReplacePhoto onReplace={file => replacePhoto(item.id, file)} />
+            <button type="button" className="btn small" onClick={() => dismissPhoto(item.id)}
+              aria-label={`Dismiss upload error for ${item.file.name}`}>Dismiss</button>
+          </fieldset>)}
+      {batch.some(item => item.ready) && <button type="button" className="btn small" disabled={busy || locked}
+        onClick={() => void uploadBatch(batch.filter(item => item.ready))}>Retry failed uploads</button>}
     </div>}
     <div className={`media-preview-grid${editorV2 ? ' product-photo-grid' : ''}`}>
       {orderedMedia.map((media, index) => {
