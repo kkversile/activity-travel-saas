@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminExperienceMatching from './AdminExperienceMatching';
@@ -18,7 +18,7 @@ const master = {
   selectionPolicy: 'CHEAPEST', products: [linkedProduct, { ...unlinkedProduct, id: 'product-existing-two', name: 'Harbour Kayak Sunset' }],
 };
 
-function mockApi(withPendingRules = false) {
+function mockApi(withPendingRules = false, insights: unknown[] = []) {
   const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
     if (path.includes('/suggestions')) return [] as never;
     if (path.includes('/masters') && path.includes('/preview')) return { rulesStatus: 'ACTIVE', offers: [{ productId: 'product-linked', productVariantId: 'variant-1', productCode: 'P-LINKED', vendor: 'Supplier One', vendorId: 'vendor-one', offerName: 'Morning kayak', ratePlanCode: 'RP-1', price: 100, currency: 'INR', rating: 4.6, ratingAvailable: true, reliability: 97, reliabilityAvailable: true, connectionType: 'SUPPLIER_API', availableCapacity: 5, channelAvailable: true, score: 88, eligible: true, selected: true }], winnerProductId: 'product-linked', winnerRatePlanCode: 'RP-1' } as never;
@@ -27,12 +27,14 @@ function mockApi(withPendingRules = false) {
       items: [linkedProduct, unlinkedProduct],
       pagination: { page: Number(new URL(`http://localhost${path}`).searchParams.get('page') || 1), limit: 25, total: 2, totalPages: 1 },
     } as never;
-    if (path === '/admin/vendors' || path === '/admin/agents' || path.endsWith('/insights')) return [] as never;
+    if (path.endsWith('/insights')) return insights as never;
+    if (path === '/admin/vendors' || path === '/admin/agents') return [] as never;
     if (path.includes('/selection-rules')) return {
       id: 'rule-one', scope: 'GLOBAL', objective: 'MARGIN', priceWeight: 20,
       ratingWeight: 20, reliabilityWeight: 20, inventoryWeight: 20,
       contractWeight: 20, autoFailover: true, absorbPriceGap: 'NEVER',
       lockMinutes: 15, allocation: 'WINNER_TAKES_ALL', status: 'ACTIVE',
+      marginFloorPercent: 6.25,
       ...(withPendingRules ? { pendingConfiguration: {
         objective: 'MARGIN', priceWeight: 20, ratingWeight: 20,
         reliabilityWeight: 20, inventoryWeight: 20, contractWeight: 20,
@@ -48,6 +50,20 @@ function mockApi(withPendingRules = false) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin experience offer mapping', () => {
+  it('shows confirmed backup recoveries by vendor and the approved margin floor', async () => {
+    mockApi(false, [
+      { vendorId: 'vendor-one', vendorName: 'Supplier One', mappedOffers: 1, winRate: 25, failoversHandled: 1, declines30d: 2, mainReasonWhenLosing: 'Guide unavailable' },
+      { vendorId: 'vendor-two', vendorName: 'Supplier Two', mappedOffers: 2, winRate: 75, failoversHandled: 2, declines30d: 0, mainReasonWhenLosing: 'No recorded decline reason' },
+    ]);
+    render(<AdminExperienceMatching />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Vendor win rates' }));
+    expect(await screen.findByRole('columnheader', { name: 'Saved by backup' })).toBeVisible();
+    expect(within(screen.getByText('Saved by backup · 30 days').parentElement!).getByText('3')).toBeVisible();
+    expect(within(screen.getByRole('row', { name: /Supplier One/ })).getAllByRole('cell').at(-2)).toHaveTextContent(/^1$/);
+    fireEvent.click(screen.getByRole('tab', { name: 'Selection rules' }));
+    expect(screen.getByText(/Net margin meets the 6.25% floor/)).toBeVisible();
+  });
+
   it('exposes maker-checker approval to normal Admins and submits it through the approval API', async () => {
     const request = mockApi(true);
     render(<AdminExperienceMatching canApprove />);

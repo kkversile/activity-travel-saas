@@ -31,6 +31,7 @@ import { minimumComparableVendorCost, quotedVendorCost, scoreSelectionOffer, sel
 import { tiedVendors, usesDailyBookingTieBreak, vendorBookingsToday } from './selection-booking-ties';
 import { referenceVendorMetrics } from './reference-selection-metrics';
 import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
+import { matchingBookingOutcomes } from './matching-booking-outcomes';
 import {
   CreateExperienceMasterDto,
   DecideExperienceSuggestionDto,
@@ -149,6 +150,7 @@ export class ExperienceMatchingService {
       ? await this.prisma.experienceSelectionRuleSet.findUnique({ where: { scope: 'GLOBAL', status: 'LIVE' } })
       : null;
     const configuration = selectionConfiguration(live ?? defaultSelectionConfiguration);
+    const marginPolicy = await readPlatformMarginPolicy(this.prisma);
     return {
       ...row,
       ...configuration,
@@ -157,6 +159,7 @@ export class ExperienceMatchingService {
       liveStatus: live?.status ?? 'UNCONFIGURED',
       status: row?.pendingConfiguration ? 'PENDING_APPROVAL' : live?.scope === scope ? 'LIVE' : live ? 'INHERITED' : 'UNCONFIGURED',
       commissionRankWeightEffectivePercent: configuration.commissionRankWeightPercent ?? defaultCommissionRankWeightPercent(),
+      marginFloorPercent: marginPolicy.minimumPercent,
       publicCode: row ? await publicIdentifier(this.prisma, PublicEntity.SELECTION_RULE_SET, row.id) : null,
       weights: {
         price: configuration.priceWeight,
@@ -941,121 +944,37 @@ export class ExperienceMatchingService {
     return { ...result, sourceMasterOptionId: sourceOption.id, targetMasterOptionId: targetOption.id };
   }
 
-  async insights() {
-    const from = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const masters: any[] = await this.prisma.experienceMaster.findMany({
-      include: {
-        products: {
-          select: {
-            id: true,
-            tenantId: true,
-            tenant: {
-              select: {
-                id: true,
-                name: true,
-                vendorProfile: { select: { displayName: true, legalBusinessName: true } },
-              },
-            },
-          },
-        },
-      },
-    });
-    const productIds = masters.flatMap((master) =>
-      master.products.map((product: any) => product.id),
-    );
-    if (!productIds.length) return [];
-    const [bookings, events] = await Promise.all([
-      this.prisma.booking.findMany({
-        where: { productId: { in: productIds }, createdAt: { gte: from } },
-        select: { productId: true, vendorTenantId: true, status: true },
+  async insights(now = new Date()) {
+    const [products, outcomes] = await Promise.all([
+      this.prisma.product.groupBy({
+        by: ['tenantId'],
+        where: { experienceMasterId: { not: null }, deletedAt: null, isTestData: false, tenant: { kind: 'VENDOR' } },
+        _count: { _all: true },
       }),
-      this.prisma.bookingEvent.findMany({
-        where: {
-          createdAt: { gte: from },
-          booking: { productId: { in: productIds } },
-        },
-        select: {
-          eventType: true,
-          reason: true,
-          metadata: true,
-          booking: { select: { productId: true, vendorTenantId: true } },
-        },
-      }),
+      matchingBookingOutcomes(this.prisma, now),
     ]);
-    const vendorMap = new Map<
-      string,
-      {
-        vendorId: string;
-        vendorName: string;
-        mappedOffers: number;
-        won: number;
-        declines: number;
-        failovers: number;
-        reasons: string[];
-      }
-    >();
-    for (const master of masters)
-      for (const product of master.products) {
-        const vendorId = product.tenantId;
-        const vendorName =
-          product.tenant.vendorProfile?.displayName ||
-          product.tenant.vendorProfile?.legalBusinessName ||
-          product.tenant.name;
-        const current = vendorMap.get(vendorId) || {
-          vendorId,
-          vendorName,
-          mappedOffers: 0,
-          won: 0,
-          declines: 0,
-          failovers: 0,
-          reasons: [],
-        };
-        current.mappedOffers += 1;
-        vendorMap.set(vendorId, current);
-      }
-    const mappedProductIds = new Set(productIds);
-    for (const booking of bookings) {
-      const current = vendorMap.get(booking.vendorTenantId);
-      if (current && mappedProductIds.has(booking.productId)) current.won += 1;
-    }
-    for (const event of events) {
-      const current = vendorMap.get(event.booking.vendorTenantId);
-      if (!current) continue;
-      if (
-        event.eventType === "VENDOR_REJECTED" ||
-        event.eventType === "VENDOR_DECLINED"
-      ) {
-        current.declines += 1;
-        if (event.reason?.trim()) current.reasons.push(event.reason.trim());
-      }
-      if (
-        event.eventType.toUpperCase().includes("FAILOVER") ||
-        (event.metadata &&
-          JSON.stringify(event.metadata).toUpperCase().includes("FAILOVER"))
-      )
-        current.failovers += 1;
-    }
-    const totalWon = bookings.length;
-    return Array.from(vendorMap.values())
-      .map((vendor) => ({
-        vendorId: vendor.vendorId,
-        vendorName: vendor.vendorName,
-        mappedOffers: vendor.mappedOffers,
-        bookings30d: vendor.won,
-        winRate: totalWon ? Math.round((vendor.won / totalWon) * 100) : null,
-        mainReasonWhenLosing:
-          vendor.reasons[0] ||
-          (vendor.won === 0 && totalWon > 0
-            ? "Price, availability or confirmation"
-            : "No recorded loss reason"),
-        failoversHandled: vendor.failovers,
-        declines30d: vendor.declines,
-      }))
-      .sort(
-        (a, b) =>
-          b.mappedOffers - a.mappedOffers ||
-          (b.winRate ?? -1) - (a.winRate ?? -1),
-      );
+    const offers = new Map(products.map(row => [row.tenantId, row._count._all]));
+    const results = new Map(outcomes.map(row => [row.vendorId, row]));
+    const ids = [...new Set([...offers.keys(), ...results.keys()])];
+    if (!ids.length) return [];
+    const vendors = await this.prisma.tenant.findMany({
+      where: { id: { in: ids }, kind: 'VENDOR' },
+      select: { id: true, name: true, vendorProfile: { select: { displayName: true, legalBusinessName: true } } },
+    });
+    const names = new Map(vendors.map(row => [row.id, row.vendorProfile?.displayName || row.vendorProfile?.legalBusinessName || row.name]));
+    const totalWon = outcomes.reduce((sum, row) => sum + row.confirmed, 0);
+    return ids.map(vendorId => {
+      const outcome = results.get(vendorId);
+      const bookings30d = outcome?.confirmed ?? 0;
+      return {
+        vendorId, vendorName: names.get(vendorId) ?? 'Former vendor', mappedOffers: offers.get(vendorId) ?? 0,
+        bookings30d, winRate: totalWon ? Math.round(bookings30d / totalWon * 100) : null,
+        mainReasonWhenLosing: outcome?.declineReason ?? 'No recorded decline reason',
+        failoversHandled: outcome?.saved ?? 0,
+        declines30d: outcome?.declined ?? 0,
+      };
+    }).sort((a, b) => b.mappedOffers - a.mappedOffers || (b.winRate ?? -1) - (a.winRate ?? -1) ||
+      a.vendorName.localeCompare(b.vendorName) || a.vendorId.localeCompare(b.vendorId));
   }
 
   async createMaster(actor: AuthUser, dto: CreateExperienceMasterDto) {
