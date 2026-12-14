@@ -16,6 +16,17 @@ type ProductPriceQuote = {
   travellers: Array<{ travellerType: string; quantity: number }>;
 };
 
+type ProductCommissionBoost = {
+  id: string;
+  option: string;
+  plan: string;
+  offered: number;
+  from: string;
+  to?: string;
+  weekdays: string[];
+  status: string;
+};
+
 type AdminProduct = {
   id: string;
   productCode: string;
@@ -34,6 +45,7 @@ type AdminProduct = {
   channels?: string[];
   feeds?: Array<{ id: string; code: string; name: string; state: string; error: string | null }>;
   priceQuotes?: ProductPriceQuote[];
+  commissionBoosts?: ProductCommissionBoost[];
   sellPrice?: number | null;
   sellCurrency?: string | null;
   netMargin?: number | null;
@@ -77,6 +89,20 @@ function quoteDescription(quote: ProductPriceQuote) {
   return [quote.ratePlanName, quote.channel.name,
     quote.openDated ? "Open dated" : quote.serviceDate, ...guests,
     quote.channel.code === "VOYA_AGENT" ? "Before agent-specific terms" : null].filter(Boolean).join(" · ");
+}
+
+const boostDate = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+
+function ProductBoost({ boost }: { boost: ProductCommissionBoost }) {
+  const weekdays = boost.weekdays.length === 2 && boost.weekdays.includes("SAT") && boost.weekdays.includes("SUN")
+    ? "Weekends" : boost.weekdays.map(day => day[0] + day.slice(1).toLowerCase()).join(", ");
+  const start = boostDate.format(new Date(boost.from));
+  const window = boost.to ? start + " – " + boostDate.format(new Date(boost.to)) : "From " + start;
+  const optionAndPlan = boost.option === boost.plan ? boost.option : boost.option + " · " + boost.plan;
+  return <div className="admin-product-boost" title={boost.status + " · " + optionAndPlan}>
+    <span><span aria-hidden="true">★ </span>{boost.status === "Scheduled" && "Scheduled "}boost {boost.offered}% · {boost.option}</span>
+    <small>{[weekdays, window].filter(Boolean).join(" · ")}</small>
+  </div>;
 }
 
 function statusLabel(product: AdminProduct) {
@@ -387,6 +413,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                             <small>{quote.currency}</small>
                           </div>
                         )) : product.netMargin != null ? `${product.netMargin.toFixed(1)}%` : "—"}
+                        {product.commissionBoosts?.map(boost => <ProductBoost key={boost.id} boost={boost} />)}
                       </td>
                       <td className="product-number">
                         {product.bookings30d ?? "—"}

@@ -23,7 +23,8 @@ export function currentCommissionBoost(version: CommissionVersion, now = new Dat
   const offered = Number(boost?.percent);
   if (!boost || !(offered > agreement && offered <= 40)) return null;
   const from = [version.effectiveFrom.toISOString().slice(0, 10), boost.from].filter(Boolean).sort().pop()!;
-  const to = [version.effectiveTo?.toISOString().slice(0, 10), boost.to].filter(Boolean).sort()[0];
+  const lastEffectiveDay = version.effectiveTo ? new Date(+version.effectiveTo - 1).toISOString().slice(0, 10) : undefined;
+  const to = [lastEffectiveDay, boost.to].filter(Boolean).sort()[0];
   if (to && (to < today || to < from)) return null;
   return { agreement, offered, from, to, weekdays: Array.isArray(boost.weekdays) ? boost.weekdays : [],
     status: from > today ? 'Scheduled' : 'In effect' };
