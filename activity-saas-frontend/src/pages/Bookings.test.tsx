@@ -57,7 +57,7 @@ describe('vendor bookings prototype parity', () => {
 
     render(<Bookings />);
     expect(await screen.findByRole('heading', { name: 'Bookings' })).toBeInTheDocument();
-    expect(screen.getByText('Every booking for your products. Accept on-request bookings before the timer runs out.')).toBeInTheDocument();
+    expect(screen.getByText('Every booking for your products. Accept on-request bookings before they expire.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Export' })).toHaveAttribute('title', 'Download the current booking results as CSV');
     const table = await screen.findByRole('table');
     for (const column of ['Booking', 'Activity date', 'Product · option', 'Lead guest', 'Guests', 'You receive', 'Status']) {
@@ -68,8 +68,8 @@ describe('vendor bookings prototype parity', () => {
     expect(within(row).getByText('3')).toBeInTheDocument();
     expect(within(row).getByText('₹2,450.00')).toBeInTheDocument();
     expect(within(row).getByText('Private boat')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button',{name:'More filters'}));
-    expect(screen.getByRole('option', { name: 'Redeemed' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More filters' })).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Product' })).toHaveValue('');
     expect(screen.getByRole('button', { name: /^Cancelled/ })).toBeInTheDocument();
   });
 
@@ -88,10 +88,12 @@ describe('vendor bookings prototype parity', () => {
 
     render(<Bookings />);
     fireEvent.click(await screen.findByRole('button',{name:'View TA-BK-PENDING'}));
-    fireEvent.click(await screen.findByRole('button', { name: 'Reject' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Reject booking' });
-    fireEvent.change(within(dialog).getByLabelText('Rejection reason'), { target: { value: 'Unsafe sea conditions' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Reject booking' }));
+    expect(await screen.findByRole('button', { name: 'Accept booking' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Cancel service' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /^Decline$/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Decline booking' });
+    fireEvent.change(within(dialog).getByLabelText('Reason for declining'), { target: { value: 'Unsafe sea conditions' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Decline booking' }));
 
     await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/booking-pending/reject', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Unsafe sea conditions' }) })));
   });
@@ -106,9 +108,8 @@ describe('vendor bookings prototype parity', () => {
     await screen.findByRole('table');
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=2&limit=25&counts=1&filterOptions=1&queue=UPCOMING'));
-    fireEvent.click(screen.getByRole('button',{name:'More filters'}));
-    fireEvent.change(screen.getByLabelText('Booking status'),{target:{value:'CONFIRMED'}});
-    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=1&limit=25&counts=1&filterOptions=1&queue=ALL&status=CONFIRMED'));
+    fireEvent.click(screen.getByRole('button', { name: /^Needs action/ }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/page?page=1&limit=25&counts=1&filterOptions=1&queue=ACTION'));
     expect(screen.getByText('Page 1 of 2 · 30 results')).toBeInTheDocument();
   });
 });

@@ -1,4 +1,3 @@
-import { helpLink } from '../vendorHelp';
 import { PromotionDialog, PromotionResults, type PromotionSummary } from './PromotionDialog';
 import { type Promotion, promotionDates, promotionDiscount, promotionMoney, promotionStatus, promotionTypes } from './vendorPromotion';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -14,10 +13,6 @@ const downloadProductImportTemplate = (blank=false) => import('../components/pro
 const downloadRateUpdateImportTemplate = () => import('../components/product-import/ProductImportModal').then((module) => module.downloadRateUpdateImportTemplate());
 
 
-type Departure = { id: string; bookingCode: string; serviceDate: string; time: string; pax: number; status: string; product: string; option: string; meetingPoint: string; manifestUrl: string };
-type DashboardSummary = { bookingsToday: number; guestsToday: number; nextSevenDays: number; guestsNextSevenDays?: number; vendorNetEarningsMtd: number; vendorNetEarningsMtdChangePercent?: number | null; nextPayout: { amount: number; heldAmount?: number; dueDate: string; currency?: string } | null; payoutAccount?: { masked: string | null; bankName: string | null; currency: string | null; verificationStatus: string }; pendingBookings: number; cancellationRate: number; listings: number; liveListings: number; draftListings: number; rejectedListings: number; expiredDocuments?: number; documentsExpiring: number; nearestExpiringDocument?: { type: string; expiresAt: string } | null; responseTimeMinutes: number | null; readinessScore: number; vendorActionRequiredBookings?: number; manualReviewPendingBookings?: number; legacyPendingBookings?: number; qualityIssueCount?: number; reviewsToReply?: number; averageReviewRatingMtd?: number | null; recentBookings: Array<Record<string, any>>; upcomingDepartures: Array<Record<string, any>>; todayDepartures: Departure[] };
-type Trend = { days: Array<{ date: string; bookings: number; guests: number; revenue: number }> };
-type SpecialTermsDecision = { id: string; productId: string; productName: string; optionName: string; decision: 'APPROVED' | 'REJECTED'; decisionComment: string; decidedAt: string };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const VENDOR_BASE = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
 const vendorHref = (path: string) => `${VENDOR_BASE}${path}`;
@@ -26,89 +21,13 @@ function PageHeader({ eyebrow = '', title, description, action }: { eyebrow?: st
   return <header className="partner-page-header"><div>{eyebrow && <span className="partner-eyebrow">{eyebrow}</span>}<h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</header>;
 }
 
-export function PartnerDashboard({ onAddProduct, greetingName, businessName, reviewRevision }: { reviewRevision?: number; onAddProduct?: () => void; greetingName?: string; businessName?: string }) {
-  const [summary, setSummary] = useState<DashboardSummary | null>(null); const [trend, setTrend] = useState<Trend | null>(null); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [manifestDownloading, setManifestDownloading] = useState(false);
-  const [termsDecisions, setTermsDecisions] = useState<SpecialTermsDecision[]>([]);
-  useEffect(() => {
-    let active = true;
-    Promise.all([api.request<DashboardSummary>('/dashboard/summary'), api.request<Trend>('/dashboard/bookings-trend')])
-      .then(([data, bookings]) => {
-        if (active) { setSummary(data); setTrend(bookings); setError(''); }
-      })
-      .catch(e => { if (active) setError(errorText(e)); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [reviewRevision]);
-  useEffect(() => {
-    let active = true;
-    api.request<SpecialTermsDecision[]>('/vendor/special-terms/decisions')
-      .then(rows => { if (active && Array.isArray(rows)) setTermsDecisions(rows); }).catch(() => undefined);
-    return () => { active = false; };
-  }, []);
-  async function downloadManifest(departure: Departure) {
-    setManifestDownloading(true);
-    setError('');
-    try {
-      const blob = await api.blob(departure.manifestUrl.replace(/^\/api/, ''));
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `manifest-${departure.serviceDate}.csv`;
-      anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setManifestDownloading(false);
-    }
-  }
-  const now = new Date(); const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 17 ? 'Good afternoon' : 'Good evening';
-  const dashboardTitle = `${greeting}, ${(greetingName || 'there').trim().split(/\s+/)[0]}`;
-  const dashboardDate = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' }).format(now);
-  const dashboardDescription = [dashboardDate, businessName].filter(Boolean).join(' · ');
-  const earningsMonth = new Intl.DateTimeFormat('en', { month: 'short' }).format(now);
-  if (loading) return <Loading text="Loading your business overview…" />;
-  if (!summary) return <><PageHeader eyebrow="" title={dashboardTitle} description={dashboardDescription} />{error && <ErrorBox error={error} />}</>;
-  const days = trend?.days || []; const max = Math.max(1, ...days.map((day) => day.bookings)); const trendBookings = days.reduce((total, day) => total + day.bookings, 0); const trendGuests = days.reduce((total, day) => total + day.guests, 0);
-  const actionCount = (summary.vendorActionRequiredBookings ?? 0) + summary.draftListings + (summary.qualityIssueCount ?? 0) + (summary.reviewsToReply ?? 0) + (summary.expiredDocuments ?? 0) + summary.documentsExpiring;
-  const expiringDocumentName: Record<string, string> = { PUBLIC_LIABILITY_INSURANCE: 'Public liability insurance', GSTIN: 'GST registration', PAN: 'PAN document', TRADE_LICENSE: 'Trade licence', TOURISM_REGISTRATION: 'Tourism registration', VEHICLE_PERMIT: 'Vehicle permit', BOAT_LICENSE: 'Boat licence', ADVENTURE_WATER_SPORTS_LICENSE: 'Adventure or water sports licence', FSSAI_LICENSE: 'FSSAI licence' };
-  return <div className="partner-dashboard-page"><PageHeader eyebrow="" title={dashboardTitle} description={dashboardDescription} action={<div className="partner-page-actions"><a className="btn" href={vendorHref('/vendor/bookings#redeem-voucher')}>Redeem voucher</a><a className="btn" href={vendorHref('/vendor/availability' + (api.activeOutletId ? '?outletId=' + encodeURIComponent(api.activeOutletId) : '') + '#block-dates')}>Block dates</a><button className="btn primary" onClick={onAddProduct}>+ Add product</button></div>} />
-    {error && <ErrorBox error={error} />}
-    {summary.nearestExpiringDocument && <a className="partner-note warning partner-expiry-note" href={vendorHref('/vendor/onboarding')}><strong>{expiringDocumentName[summary.nearestExpiringDocument.type] || summary.nearestExpiringDocument.type.replaceAll('_', ' ')} expires on {shortDate(summary.nearestExpiringDocument.expiresAt)}.</strong><span>Upload a renewed document in Business profile &amp; KYC.</span></a>}
-    <div className="kpi-row four"><div className="kpi-card"><span>Guests today</span><strong>{summary.guestsToday}</strong><small>{summary.bookingsToday} bookings · {summary.todayDepartures.length} departures</small></div><div className="kpi-card attention"><span>Needs your action</span><strong>{actionCount}</strong><small>Bookings, listings, reviews and documents</small></div><div className="kpi-card"><span>You receive · {earningsMonth}</span><strong>{money(summary.vendorNetEarningsMtd)}</strong><small>{summary.vendorNetEarningsMtdChangePercent == null ? 'Vendor payable on confirmed and completed bookings · prior-period comparison unavailable' : `${summary.vendorNetEarningsMtdChangePercent > 0 ? '+' : ''}${summary.vendorNetEarningsMtdChangePercent.toFixed(0)}% vs same period last month`}</small></div><div className="kpi-card"><span>Next payout</span><strong>{summary.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{summary.nextPayout ? `Due ${shortDate(summary.nextPayout.dueDate)}${summary.nextPayout.heldAmount ? ` · ${money(summary.nextPayout.heldAmount, summary.nextPayout.currency)} on hold` : ''}${summary.payoutAccount?.masked ? ` · to ${[summary.payoutAccount.bankName, summary.payoutAccount.masked].filter(Boolean).join(' ')}` : ''}` : 'No payout scheduled'}</small></div></div>
-    <div className="partner-page-grid partner-home-columns"><div className="partner-page-column">
-<Panel title="Today’s departures" action={summary.todayDepartures[0] ? <button className="btn small" disabled={manifestDownloading} onClick={() => void downloadManifest(summary.todayDepartures[0])}>{manifestDownloading ? 'Downloading…' : 'Download manifest'}</button> : undefined}><div className="table-wrap"><table><thead><tr><th>Time</th><th>Product</th><th className="r">Guests</th><th>Status</th></tr></thead><tbody>{summary.todayDepartures.map((row) => <tr key={row.id}><td className="mono">{row.time || '—'}</td><td><b>{row.product}</b><div className="muted">{row.meetingPoint || row.option || '—'}</div></td><td className="r">{row.pax}</td><td><Badge value={row.status} /></td></tr>)}</tbody></table></div>{!summary.todayDepartures.length && <div className="empty">No departures scheduled for today.</div>}</Panel>
-      <Panel title="Bookings, last 14 days"><div className="partner-trend-legend">By booking date · {trendBookings} bookings · {trendGuests} guests</div><div className="partner-trend-chart" aria-label="Daily booking trend">{days.map((day) => <div key={day.date} title={`${shortDate(day.date)}: ${day.bookings} bookings`}><i style={{ height: `${Math.max(day.bookings ? 8 : 2, day.bookings / max * 100)}%` }} /><small>{new Date(`${day.date}T00:00:00`).getDate()}</small></div>)}</div>{days.length > 1 && <small>{shortDate(days[0].date)} – {shortDate(days[days.length - 1].date)}</small>}</Panel>
-</div><div className="partner-page-column">
-<Panel title="Needs your action"><div className="partner-task-list">
-      {(summary.vendorActionRequiredBookings || 0) > 0 && <a className="partner-task urgent" href={vendorHref('/vendor/bookings')}><b>{summary.vendorActionRequiredBookings} bookings waiting for you to accept</b><span>Review and respond before the confirmation deadline.</span></a>}
-      {(summary.manualReviewPendingBookings || 0) > 0 && <a className="partner-task" href={vendorHref('/vendor/bookings')}><b>{summary.manualReviewPendingBookings} bookings awaiting platform review</b><span>Track these bookings while the operations team completes its review.</span></a>}
-      {(summary.legacyPendingBookings || 0) > 0 && <a className="partner-task" href={vendorHref('/vendor/bookings')}><b>{summary.legacyPendingBookings} bookings still pending confirmation</b><span>Open bookings to check their latest status.</span></a>}
-      {(summary.expiredDocuments || 0) > 0 && <a className="partner-task urgent" href={vendorHref('/vendor/onboarding')}><b>{summary.expiredDocuments} verified documents expired</b><span>Upload renewed documents in Business profile &amp; KYC. Products pause until required insurance is verified again.</span></a>}
-      {summary.documentsExpiring > 0 && <a className="partner-task warning" href={vendorHref('/vendor/onboarding')}><b>{summary.documentsExpiring} verified documents nearing expiry</b><span>Upload renewed documents in Business profile &amp; KYC.</span></a>}
-      {summary.draftListings > 0 && <a className="partner-task warning" href={vendorHref('/vendor/products')}><b>{summary.draftListings} product drafts need attention</b><span>Continue editing and submit completed products for review.</span></a>}
-      {(summary.reviewsToReply || 0) > 0 && <a className="partner-task" href={vendorHref('/vendor/reviews')}><b>{summary.reviewsToReply} new reviews to reply to</b><span>{summary.averageReviewRatingMtd == null ? 'Review recent guest feedback.' : `Average rating this month: ${summary.averageReviewRatingMtd.toFixed(1)}`}</span></a>}
-      {(summary.qualityIssueCount || 0) > 0 && <a className="partner-task warning" href={vendorHref('/vendor/products')}><b>{summary.qualityIssueCount} product quality items need attention</b><span>Review product feedback and update the affected listings.</span></a>}
-      {!summary.vendorActionRequiredBookings && !summary.manualReviewPendingBookings && !summary.legacyPendingBookings && !summary.expiredDocuments && !summary.documentsExpiring && !summary.draftListings && !summary.reviewsToReply && !summary.qualityIssueCount && <div className="partner-empty-inline"><b>All caught up</b><span>There are no urgent tasks right now.</span></div>}
-    </div></Panel>
-    <a className="btn" href={helpLink()}>Raise a request</a>
-</div></div>
-    <div className="partner-dashboard-grid"><Panel title="Products"><p><b>{summary.liveListings}</b> live · <b>{summary.draftListings}</b> drafts · <b>{summary.rejectedListings}</b> need changes</p><button className="btn" onClick={onAddProduct}>Create a product</button></Panel><Panel title="Account health"><p><b>{summary.guestsNextSevenDays ?? summary.nextSevenDays}</b> <span>{summary.guestsNextSevenDays == null ? 'bookings coming up' : 'guests booked'}</span> · next 7 days</p><p>Profile readiness <b>{summary.readinessScore}%</b></p><p>{summary.pendingBookings} bookings need attention · {summary.documentsExpiring} documents nearing expiry</p><p>{summary.qualityIssueCount || 0} open quality items</p></Panel></div>
-    {termsDecisions.length > 0 && <Panel title="Recent special terms decisions"><div className="partner-task-list">
-      {termsDecisions.map(row => <a key={row.id} className="partner-task"
-        href={vendorHref(`/vendor/products/${encodeURIComponent(row.productId)}/edit`)}>
-        <b>{row.productName} · {row.optionName} <Badge value={row.decision} /></b>
-        <span>{shortDate(row.decidedAt)} · {row.decisionComment}</span>
-      </a>)}
-    </div></Panel>}
-  </div>;
-}
+export { default as PartnerDashboard } from './PartnerDashboard';
 
 export function PartnerProductsPage({ onEditRoute, onBulkUploadRoute, onAddProductRoute }: { onEditRoute?: (id: string) => void; onBulkUploadRoute?: () => void; onAddProductRoute?: () => void }) { return <Suspense fallback={<Loading />}><Products onEditRoute={onEditRoute} onBulkUploadRoute={onBulkUploadRoute} onAddProductRoute={onAddProductRoute} /></Suspense>; }
 export function PartnerEditProductPage({ productId, onDone, onChanged }: { productId: string; onDone: () => void; onChanged: () => void }) { return <Suspense fallback={<Loading />}><ProductBuilder key={productId} product={{ id: productId } as Product} fullPage onDone={onDone} onChanged={onChanged} /></Suspense>; }
 export function PartnerAddProductPage({ onDone, onChanged }: { onDone: () => void; onChanged: () => void }) { return <Suspense fallback={<Loading />}><ProductBuilder fullPage onDone={onDone} onChanged={onChanged} /></Suspense>; }
-export function PartnerBookingsPage({ onOpenGuestList, onActions }: { onOpenGuestList?: () => void; onActions?: (count: number) => void }) {
-  return <Suspense fallback={<Loading />}><Bookings onActions={onActions} onOpenGuestList={onOpenGuestList} /></Suspense>;
+export function PartnerBookingsPage({ onActions }: { onActions?: (count: number) => void }) {
+  return <Suspense fallback={<Loading />}><Bookings onActions={onActions} /></Suspense>;
 }
 export function PartnerPaymentsPage() { return <Suspense fallback={<Loading />}><Payouts /></Suspense>; }
 export function PartnerOnboardingPage({ onNavigate, onStatusChange }: { onNavigate?: (page: 'products') => void; onStatusChange?: (status: string) => void }) { return <Suspense fallback={<Loading />}><Onboarding onNavigate={onNavigate} onStatusChange={onStatusChange} /></Suspense>; }

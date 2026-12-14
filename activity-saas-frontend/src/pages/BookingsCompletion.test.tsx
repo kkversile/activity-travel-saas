@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import Bookings from './Bookings';
@@ -30,9 +30,6 @@ describe('Vendor completion workflow', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Complete service' })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/vendor/manifest/bookings/booking-1/complete', expect.objectContaining({ body: JSON.stringify({ reason: 'Walk delivered' }) }));
-    fireEvent.click(screen.getByRole('button',{name:'More filters'}));
-    fireEvent.change(screen.getByLabelText('Booking status'),{target:{value:'COMPLETED'}});
-    await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('status=COMPLETED'))).toBe(true));
   });
   it('requires a reason if the booking has no scheduled end time', async () => {
     const row = { ...booking, snapshot: { ...booking.snapshot, sessionSnapshot: {} } };

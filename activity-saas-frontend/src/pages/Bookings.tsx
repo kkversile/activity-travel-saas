@@ -23,6 +23,9 @@ import {
   type Queue,
 } from './vendor-booking-views';
 import './vendor-bookings.css';
+import RedeemVoucher from '../components/RedeemVoucher';
+
+const compactDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 
 function BookingStatus({ row }: { row: VendorBooking }) {
   return (
@@ -39,21 +42,21 @@ type BookingActionDialog = {
   reasonCategory: string;
   preview?: any;
 };
-export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestList?: () => void; onActions?: (count: number) => void }) {
-  const initialSearch = new URLSearchParams(window.location.search).get('q') || '';
+export default function Bookings({ onActions }: { onActions?: (count: number) => void }) {
+  const route = new URLSearchParams(window.location.search);
+  const initialSearch = route.get('q') || '';
+  const initialQueue = queues.find(([key]) => key === route.get('queue'))?.[0];
   const [voucherPreview, setVoucherPreview] = useState<{ id: string; originalName: string; mimeType: string } | null>(null);
   const [completion, setCompletion] = useState<VendorBooking | null>(null);
   const [completionReason, setCompletionReason] = useState('');
   const [completionError, setCompletionError] = useState('');
   const [completionBusy, setCompletionBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const [voucherError, setVoucherError] = useState('');
-  const voucherDialog = useRef<HTMLDialogElement>(null);
-  const voucherTrigger = useRef<HTMLButtonElement>(null);
   const [rows, setRows] = useState<VendorBooking[]>([]);
-  const [filter, setFilter] = useState<Queue>(initialSearch ? 'ALL' : 'UPCOMING');
+  const [filter, setFilter] = useState<Queue>(initialQueue ?? (initialSearch ? 'ALL' : 'UPCOMING'));
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0 });
+  const linkedBooking = useRef(route.get('booking'));
   const [selected, setSelected] = useState<VendorBooking | null>(null);
   const [actionDialog, setActionDialog] = useState<BookingActionDialog | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -63,26 +66,12 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
   const [search, setSearch] = useState(initialSearch);
   const [counts, setCounts] = useState<Partial<Record<Queue, number>>>({});
   const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
-  const [extra, setExtra] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [revision, refresh] = useReducer((n) => n + 1, 0);
   const requestId = useRef(0);
   const detailsId = useRef(0);
   const drawer = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const [voucherCode, setVoucherCode] = useState('');
-  const [voucherResult, setVoucherResult] = useState<{
-    bookingId: string;
-    bookingCode: string;
-    status: string;
-    serviceDate: string;
-    guestName: string | null;
-    productName: string;
-    redeemed: boolean;
-  } | null>(null);
-  const [voucherBusy, setVoucherBusy] = useState(false);
-  const voucherRequest = useRef(0);
-
   function apply(changes: Partial<Filters>, queue = filter) {
     setQuery((prev) => ({ ...prev, search, ...changes }));
     setFilter(queue);
@@ -184,7 +173,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
     return () => { active = false; window.clearInterval(timer); };
   }, [selected?.id, selected?.status, selected?.cancellation?.refund?.status]);
 
-  async function openDetails(row: VendorBooking, button: HTMLButtonElement) {
+  async function openDetails(row: VendorBooking, button: HTMLButtonElement | null) {
     const seq = ++detailsId.current;
     trigger.current = button;
     setError('');
@@ -197,13 +186,12 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
     }
   }
   useEffect(() => {
-    if (!loading && window.location.hash === '#redeem-voucher') {
-      voucherDialog.current?.showModal();
-      const url = new URL(window.location.href);
-      url.hash = '';
-      window.history.replaceState({}, '', url);
-    }
-  }, [loading]);
+    const row = rows.find(item => item.id === linkedBooking.current);
+    if (!row) return;
+    linkedBooking.current = null;
+    void openDetails(row, null);
+  }, [rows]);
+
   async function confirmBooking(row: VendorBooking) {
     if (actionBusy) return;
     setActionBusy(true);
@@ -305,40 +293,6 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
       setError(e instanceof Error ? e.message : String(e));
     }
   }
-  async function checkVoucher() {
-    const code = voucherCode.trim();
-    if (!code || voucherBusy) return;
-    const seq = ++voucherRequest.current;
-    setVoucherBusy(true);
-    setVoucherError('');
-    setVoucherResult(null);
-    try {
-      const result = await api.request<NonNullable<typeof voucherResult>>(
-        '/vendor/fulfilment/voucher-lookup/' + encodeURIComponent(code),
-      );
-      if (seq === voucherRequest.current) setVoucherResult(result);
-    } catch (e) {
-      if (seq === voucherRequest.current) setVoucherError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setVoucherBusy(false);
-    }
-  }
-  async function redeemVoucher() {
-    if (!voucherResult || voucherBusy || voucherResult.redeemed || voucherResult.status !== 'CONFIRMED') return;
-    setVoucherBusy(true);
-    setVoucherError('');
-    try {
-      await api.request(`/vendor/manifest/bookings/${voucherResult.bookingId}/check-in`, { method: 'POST' });
-      setVoucherResult((current) =>
-        current?.bookingId === voucherResult.bookingId ? { ...current, redeemed: true, status: 'REDEEMED' } : current,
-      );
-      refresh();
-    } catch (e) {
-      setVoucherError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setVoucherBusy(false);
-    }
-  }
   async function openCompletion(row: VendorBooking) {
     setCompletionError('');
     setCompletionReason('');
@@ -359,9 +313,6 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
         method: 'POST',
         body: JSON.stringify(completionReason.trim() ? { reason: completionReason.trim() } : {}),
       });
-      setVoucherResult((current) =>
-        current?.bookingId === completion.id ? { ...current, status: 'COMPLETED', redeemed: true } : current,
-      );
       setCompletion(null);
       refresh();
       setNotice('Booking completed.');
@@ -383,14 +334,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
     <header className="partner-page-header">
       <div>
         <h1>Bookings</h1>
-        <p>Every booking for your products. Accept on-request bookings before the timer runs out.</p>
+        <p>Every booking for your products. Accept on-request bookings before they expire.</p>
       </div>
       <div className="partner-page-actions">
-        {onOpenGuestList && (
-          <button type="button" className="btn" onClick={onOpenGuestList}>
-            Day’s guest list
-          </button>
-        )}
         <button
           type="button"
           className="btn"
@@ -399,14 +345,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
         >
           Export
         </button>
-        <button
-          type="button"
-          className="btn primary"
-          ref={voucherTrigger}
-          onClick={() => voucherDialog.current?.showModal()}
-        >
-          Redeem voucher
-        </button>
+        <RedeemVoucher primary openFromHash onRedeemed={refresh} />
       </div>
     </header>
   );
@@ -422,85 +361,6 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
           {notice}
         </div>
       )}
-      <dialog
-        ref={voucherDialog}
-        className="partner-voucher-dialog"
-        aria-labelledby="voucher-dialog-title"
-        onClose={() => {
-          ++voucherRequest.current;
-          setVoucherCode('');
-          setVoucherResult(null);
-          setVoucherError('');
-          voucherTrigger.current?.focus();
-        }}
-      >
-        <header className="partner-voucher-dialog-header">
-          <h2 id="voucher-dialog-title">Redeem voucher</h2>
-          <button
-            type="button"
-            className="btn small"
-            aria-label="Close voucher lookup"
-            onClick={() => voucherDialog.current?.close()}
-          >
-            ×
-          </button>
-        </header>
-        {voucherError && (
-          <div className="alert error" role="alert">
-            {voucherError}
-          </div>
-        )}
-        <p className="muted">
-          Enter the code printed on the guest’s voucher. Check the booking details before confirming check-in.
-        </p>
-        <div className="booking-voucher-lookup">
-          <label htmlFor="vb-voucher">Voucher code</label>
-          <input
-            id="vb-voucher"
-            disabled={voucherBusy}
-            aria-label="Voucher code"
-            value={voucherCode}
-            onChange={(event) => {
-              setVoucherResult(null);
-              setVoucherError('');
-              setVoucherCode(event.target.value);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') void checkVoucher();
-            }}
-            placeholder="Enter voucher code"
-          />
-          <button
-            type="button"
-            className="btn accent"
-            disabled={voucherBusy || !voucherCode.trim()}
-            onClick={() => void checkVoucher()}
-          >
-            {voucherBusy ? 'Checking…' : 'Check code'}
-          </button>
-        </div>
-        {voucherResult && (
-          <div className="booking-voucher-result" role="status">
-            <div>
-              <b>{voucherResult.productName}</b>
-              <span>
-                {voucherResult.bookingCode} · {bookingVisitLabel(voucherResult)} · {voucherResult.guestName || 'Guest'}
-              </span>
-            </div>
-            {voucherResult.status === 'COMPLETED' ? (
-              <Badge value="COMPLETED" />
-            ) : voucherResult.redeemed ? (
-              <Badge value="REDEEMED" />
-            ) : voucherResult.status === 'CONFIRMED' ? (
-              <button type="button" className="btn accent small" disabled={voucherBusy} onClick={() => void redeemVoucher()}>
-                Confirm check-in
-              </button>
-            ) : (
-              <Badge value={voucherResult.status} />
-            )}
-          </div>
-        )}
-      </dialog>
       <nav className="vb-tabs" aria-label="Booking views">
         {queues.map(([value, label]) => (
           <button type="button" key={value} aria-pressed={value === filter} onClick={() => apply({}, value)}>
@@ -532,7 +392,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
           max={query.to || undefined}
           clearable
           onChange={(from) => apply({ from: from || '' })}
-          placeholder="From"
+          placeholder="dd-mm-yyyy"
           ariaLabel="Service date from"
         />
         <SharedDatePicker
@@ -540,55 +400,15 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
           min={query.from || undefined}
           clearable
           onChange={(to) => apply({ to: to || '' })}
-          placeholder="To"
+          placeholder="dd-mm-yyyy"
           ariaLabel="Service date to"
         />
-        <button className="btn" aria-expanded={extra} onClick={() => setExtra(!extra)}>
-          More filters{query.status ? ' · 1' : ''}
-        </button>
       </div>
-      {(extra || Object.values(query).some(Boolean)) && (
-        <div className="vb-more">
-          {extra && (
-            <select
-              aria-label="Booking status"
-              value={query.status}
-              onChange={(e) => apply({ status: e.target.value }, 'ALL')}
-            >
-              <option value="">All statuses</option>
-              {Object.entries(statuses).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-              <option value="REJECTED">Rejected / Expired</option>
-              <option value="LEGACY">Legacy</option>
-            </select>
-          )}
-          {!extra && query.status && (
-            <span>
-              {statuses[query.status as keyof typeof statuses] ||
-                (query.status === 'LEGACY' ? 'Legacy' : 'Rejected / Expired')}
-            </span>
-          )}
-          {Object.values(query).some(Boolean) && (
-            <button
-              className="btn small"
-              onClick={() => {
-                setSearch('');
-                apply(initialFilters);
-              }}
-            >
-              Clear filters
-            </button>
-          )}
-        </div>
-      )}
       {loading && !rows.length ? (
         <Loading />
       ) : (
         <>
-          <div className="vb-list" aria-busy={loading}>
+          <div className="vb-list" role="region" aria-label="Booking results" tabIndex={0} aria-busy={loading}>
             <table aria-label="Bookings">
               <thead>
                 <tr>
@@ -617,7 +437,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                       }}
                     >
                       <td>
-                        {bookingVisitLabel(row)}
+                        <strong>{row.serviceDate ? compactDate.format(new Date(row.serviceDate)) : bookingVisitLabel(row)}</strong>
                         <small>{row.snapshot?.sessionSnapshot?.localStartTime}</small>
                       </td>
                       <td>
@@ -640,11 +460,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                         <small>{row.customerPhone}</small>
                       </td>
                       <td className="vb-num">
-                        <span className="vb-mobile">Guests </span>
                         {guestCount(row) || '—'}
                       </td>
                       <td className="vb-num">
-                        <span className="vb-mobile">You receive </span>
                         {row.status === 'WEATHER_RESCHEDULING' ? 'On hold' :
                           row.finalVendorPayable!=null ? money(row.finalVendorPayable,row.currency) :
                           row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' ? money(0,row.currency) :
@@ -658,11 +476,12 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                     </tr>
                   );
                 })}
+                {!rows.length && !error && <tr className="vb-empty"><td colSpan={7}>No bookings here.</td></tr>}
               </tbody>
             </table>
           </div>
-          {!rows.length && !error && <div className="empty">No bookings in this queue.</div>}
-          <div className="vb-footer">
+          <p className="vb-hint">Click a row for guest contact, pickup, tickets, payout and actions.</p>
+          {pagination.totalPages > 1 && <div className="vb-footer">
             <small>
               Page {page} of {Math.max(1, pagination.totalPages)} · {pagination.total} results
             </small>
@@ -678,7 +497,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 Next
               </button>
             </div>
-          </div>
+          </div>}
         </>
       )}
       {actionDialog && (
@@ -691,7 +510,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-head">
-              <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Reject booking' : 'Cancel service'}</h3>
+              <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Decline booking' : 'Cancel service'}</h3>
               <button type="button" className="btn small" disabled={actionBusy} onClick={() => setActionDialog(null)}>
                 Close
               </button>
@@ -750,7 +569,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
               </label>
             )}
             <label className="field">
-              <span>{actionDialog.action === 'reject' ? 'Rejection reason' : 'Supplier cancellation reason'}</span>
+              <span>{actionDialog.action === 'reject' ? 'Reason for declining' : 'Supplier cancellation reason'}</span>
               <textarea
                 autoFocus
                 required
@@ -769,7 +588,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 disabled={actionBusy || !actionDialog.reason.trim()}
                 onClick={() => void submitBookingAction()}
               >
-                {actionBusy ? 'Saving…' : actionDialog.action === 'reject' ? 'Reject booking' : 'Confirm cancellation'}
+                {actionBusy ? 'Saving…' : actionDialog.action === 'reject' ? 'Decline booking' : 'Confirm cancellation'}
               </button>
             </div>
           </div>
@@ -947,10 +766,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
             </ol>
             {!selected.timeline.length && <small>No events recorded.</small>}
           </div>
-          <a className="btn small" href={helpLink(selected.publicCode || selected.bookingCode)}>Raise a request</a>
-          {selected.recordType === 'CANONICAL' && (
-            <footer>
-              {['CONFIRMED', 'PENDING_VENDOR_CONFIRMATION'].includes(selected.status) && (
+          <footer>
+            {selected.recordType === 'CANONICAL' && <>
+              {selected.status === 'CONFIRMED' && (
                 <button
                   className="btn small"
                   disabled={actionBusy || deadlinePassed}
@@ -962,7 +780,14 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
               {selected.status === 'PENDING_VENDOR_CONFIRMATION' && (
                 <>
                   <button
-                    className="btn"
+                    className="btn primary"
+                    disabled={actionBusy || deadlinePassed}
+                    onClick={() => void confirmBooking(selected)}
+                  >
+                    Accept booking
+                  </button>
+                  <button
+                    className="btn vb-decline"
                     disabled={actionBusy || deadlinePassed}
                     onClick={() => {
                       setSelected(null);
@@ -973,14 +798,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                             'Finance will review the full refund.') + ' Your payout will be zero.' : undefined });
                     }}
                   >
-                    Reject
-                  </button>
-                  <button
-                    className="btn primary"
-                    disabled={actionBusy || deadlinePassed}
-                    onClick={() => void confirmBooking(selected)}
-                  >
-                    Confirm
+                    Decline
                   </button>
                 </>
               )}
@@ -1000,8 +818,9 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                   Complete service
                 </button>
               )}
-            </footer>
-          )}
+            </>}
+            <a className="btn" href={helpLink(selected.publicCode || selected.bookingCode)}>Report a problem</a>
+          </footer>
         </dialog>
       )}
       {completion && (

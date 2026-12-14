@@ -235,7 +235,7 @@ function PartnerApp() {
     const canViewCatalogue = user.organizationRole !== 'FINANCE';
     const canEditInventory = ['OWNER', 'CATALOGUE'].includes(user.organizationRole || '');
     const workspace = [user.tenantId, user.id || user.sub || user.email].join(':');
-    if (page === 'dashboard') content = <PartnerDashboard reviewRevision={reviewRevision} greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} />;
+    if (page === 'dashboard') content = <PartnerDashboard reviewRevision={reviewRevision} greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} canViewManifest={!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)} canViewSocial={canViewCatalogue} />;
     else if (page === 'availability' && canViewCatalogue) content = <PartnerAvailabilityPage key={workspace} readOnly={Boolean(user.isImpersonating)} canEditInventory={canEditInventory} />;
     else if (page === 'reviews' && canViewCatalogue) content = <PartnerReviewsPage reviewRevision={reviewRevision} readOnly={Boolean(user.isImpersonating)} />;
     else if (page === 'website' && canViewCatalogue) content = <PartnerWebsitePage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} name={vendorName} />;
@@ -244,7 +244,7 @@ function PartnerApp() {
     else if (['reviews', 'availability', 'website', 'social'].includes(page) && !canViewCatalogue) content = <div className="alert info" role="status">Your workspace role does not have access to this page.</div>;
     else if (page === 'products') content = <PartnerProductsPage onEditRoute={openVendorProduct} onBulkUploadRoute={() => navigateVendor('bulk-upload')} onAddProductRoute={() => navigateVendor('add-product')} />;
     else if (page === 'edit-product') content = <PartnerEditProductPage productId={vendorProductIdFromPath(window.location.pathname) || ''} onDone={() => navigateVendor('products')} onChanged={() => undefined} />;
-    else if (page === 'bookings') content = <PartnerBookingsPage onActions={syncBookingCount} onOpenGuestList={(!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)) ? () => navigateVendor('fulfilment') : undefined} />;
+    else if (page === 'bookings') content = <PartnerBookingsPage onActions={syncBookingCount} />;
     else if (page === 'payouts') content = <PartnerPaymentsPage />;
     else if (page === 'onboarding') content = <PartnerOnboardingPage onNavigate={() => navigateVendor('products')} onStatusChange={setOnboardingStatus} />;
     else if (page === 'add-product') content = addProductOutlets.some(outlet => outlet.id === activeOutletId)

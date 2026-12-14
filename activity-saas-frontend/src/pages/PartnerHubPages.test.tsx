@@ -34,17 +34,17 @@ describe('Partner Hub dashboard', () => {
         cancellationRate: 0, listings: 1, liveListings: 1, draftListings: 0, rejectedListings: 0, expiredDocuments: 1, documentsExpiring: 0,
         responseTimeMinutes: null, readinessScore: 80, vendorActionRequiredBookings: 0, recentBookings: [], upcomingDepartures: [], todayDepartures: [],
       } as never;
-      if (path === '/dashboard/bookings-trend') return { days: [] } as never;
+      if (path === '/dashboard/bookings-trend?dateBy=booking') return { days: [] } as never;
       throw new Error(`Unexpected request: ${path}`);
     });
 
     render(<PartnerDashboard />);
 
-    const expiredTask = await screen.findByRole('link', { name: /1 verified documents expired/ });
+    const expiredTask = await screen.findByRole('link', { name: /1 verified document expired/ });
     expect(expiredTask).toHaveAttribute('href', '/vendor/onboarding');
   });
 
-  it('shows backend booking and product quality counts instead of a false caught-up state', async () => {
+  it('shows vendor tasks and excludes bookings already with platform operations', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path === '/dashboard/summary') return {
         bookingsToday: 0, guestsToday: 0, nextSevenDays: 0, vendorNetEarningsMtd: 0, nextPayout: null, pendingBookings: 3,
@@ -52,16 +52,16 @@ describe('Partner Hub dashboard', () => {
         responseTimeMinutes: null, readinessScore: 100, vendorActionRequiredBookings: 0, manualReviewPendingBookings: 2,
         legacyPendingBookings: 1, qualityIssueCount: 1, reviewsToReply: 0, recentBookings: [], upcomingDepartures: [], todayDepartures: [],
       } as never;
-      if (path === '/dashboard/bookings-trend') return { days: [] } as never;
+      if (path === '/dashboard/bookings-trend?dateBy=booking') return { days: [] } as never;
       throw new Error(`Unexpected request: ${path}`);
     });
 
     render(<PartnerDashboard />);
 
-    expect(await screen.findByRole('link', { name: /2 bookings awaiting platform review/ })).toHaveAttribute('href', '/vendor/bookings');
-    expect(screen.getByRole('link', { name: /1 bookings still pending confirmation/ })).toHaveAttribute('href', '/vendor/bookings');
-    expect(screen.getByRole('link', { name: /1 product quality items need attention/ })).toHaveAttribute('href', '/vendor/products');
+    expect(await screen.findByRole('link', { name: /1 product quality item needs attention/ }))
+      .toHaveAttribute('href', '/vendor/products');
     expect(screen.queryByText('All caught up')).not.toBeInTheDocument();
+    expect(screen.queryByText(/awaiting platform review/)).not.toBeInTheDocument();
   });
 
   it('renders canonical departures with a manifest action and booking trend', async () => {
@@ -71,9 +71,13 @@ describe('Partner Hub dashboard', () => {
         cancellationRate: 0, listings: 1, liveListings: 1, draftListings: 0, rejectedListings: 0, documentsExpiring: 0,
         responseTimeMinutes: null, readinessScore: 100, vendorActionRequiredBookings: 0, manualReviewPendingBookings: 0,
         legacyPendingBookings: 0, qualityIssueCount: 0, reviewsToReply: 3, averageReviewRatingMtd: 4.6, recentBookings: [], upcomingDepartures: [],
-        todayDepartures: [{ id: 'b1', bookingCode: 'VOYA-1', serviceDate: '2026-10-31', time: '09:00', pax: 4, status: 'CONFIRMED', product: 'Tea walk', option: 'Shared', meetingPoint: 'Main gate', manifestUrl: '/api/vendor/manifest/export.csv?serviceDate=2026-10-31' }],
+        todayDepartures: [
+          { id: 'b1', sessionId: 'slot-1', serviceDate: '2026-10-31', time: '09:00', pax: 3, status: 'CONFIRMED', product: 'Tea walk', option: 'Shared', capacity: 10, manifestUrl: '/api/vendor/manifest/export.csv?serviceDate=2026-10-31&sessionId=slot-1' },
+          { id: 'b2', sessionId: 'slot-1', serviceDate: '2026-10-31', time: '09:00', pax: 1, status: 'REDEEMED', product: 'Tea walk', option: 'Shared', capacity: 10, manifestUrl: '/api/vendor/manifest/export.csv?serviceDate=2026-10-31&sessionId=slot-1' },
+        ],
       } as never;
-      if (path === '/dashboard/bookings-trend') return { days: [{ date: '2026-10-31', bookings: 1, guests: 4, revenue: 1200 }] } as never;
+      if (path === '/vendor/manifest?serviceDate=2026-10-31&sessionId=slot-1') return { sessions: [] } as never;
+      if (path === '/dashboard/bookings-trend?dateBy=booking') return { days: [{ date: '2026-10-31', bookings: 1, guests: 4, revenue: 1200 }] } as never;
       throw new Error(`Unexpected request: ${path}`);
     });
 
@@ -83,19 +87,19 @@ describe('Partner Hub dashboard', () => {
     expect(screen.getByRole('heading', { name: /Savio$/ })).toBeInTheDocument();
     expect(screen.getByText(/Goa Coastal Excursions LLP/)).toBeInTheDocument();
     expect(screen.getByText(/You receive ·/)).toBeInTheDocument();
-    expect(screen.getByText('+12% vs same period last month')).toBeInTheDocument();
-    expect(screen.getByText('9')).toBeInTheDocument();
-    expect(screen.getByText('guests booked')).toBeInTheDocument();
+    expect(screen.getByText('Shared · 4 guests of 10 · 1 checked in')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('max', '10');
+    expect(screen.getByRole('heading', { name: 'Your supply manager' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /3 new reviews to reply to/ })).toHaveAttribute('href', '/vendor/reviews');
-    expect(screen.getByText('Average rating this month: 4.6')).toBeInTheDocument();
     expect(screen.getByText('Today’s departures')).toBeInTheDocument();
     const manifestDownload = vi.spyOn(api, 'blob').mockResolvedValue(new Blob(['bookingCode\nVOYA-1']));
     vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:manifest'), revokeObjectURL: vi.fn() });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    fireEvent.click(screen.getByRole('button', { name: 'Download manifest' }));
-    await waitFor(() => expect(manifestDownload).toHaveBeenCalledWith('/vendor/manifest/export.csv?serviceDate=2026-10-31'));
+    fireEvent.click(screen.getByRole('button', { name: 'Guest list' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Export CSV' }));
+    await waitFor(() => expect(manifestDownload).toHaveBeenCalledWith('/vendor/manifest/export.csv?serviceDate=2026-10-31&sessionId=slot-1'));
     expect(screen.getByText('Bookings, last 14 days')).toBeInTheDocument();
-    expect(screen.getByTitle('31 Oct 2026: 1 bookings')).toBeInTheDocument();
+    expect(screen.getByTitle('31 Oct 2026: 1 booking')).toBeInTheDocument();
   });
 });
 

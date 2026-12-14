@@ -18,12 +18,12 @@ export const statuses = {
   COMPLETED: 'Completed',
   CANCELLED: 'Cancelled',
   PENDING_MANUAL_REVIEW: 'Pending review',
-  VENDOR_REJECTED: 'Rejected',
+  VENDOR_REJECTED: 'Declined',
   MANUAL_REJECTED: 'Declined',
   CONFIRMATION_EXPIRED: 'Expired',
   NO_SHOW: 'No-show',
 };
-export const initialFilters = { search: '', from: '', to: '', productId: '', status: '' };
+export const initialFilters = { search: '', from: '', to: '', productId: '' };
 export type Filters = typeof initialFilters;
 export function bookingParams(query: Filters, queue: Queue, page?: number) {
   const params = new URLSearchParams();
@@ -38,9 +38,6 @@ export function bookingParams(query: Filters, queue: Queue, page?: number) {
   if (query.productId) params.set('productId', query.productId);
   if (query.from) params.set('from', query.from);
   if (query.to) params.set('to', query.to);
-  if (query.status === 'LEGACY') params.set('recordType', 'LEGACY');
-  else if (query.status === 'REJECTED') params.set('statusGroup', 'REJECTED');
-  else if (query.status) params.set('status', query.status);
   return params;
 }
 export function readable(value: string) {
