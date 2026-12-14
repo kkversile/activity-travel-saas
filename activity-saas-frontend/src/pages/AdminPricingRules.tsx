@@ -132,8 +132,9 @@ function versionStatus(version: Version, now: number) {
   return 'Active';
 }
 
-export default function AdminPricingRules({ rules, canApprove = false, currentUserId, onActivate, onArchive }: {
+export default function AdminPricingRules({ rules, minimumMarginPercent, canApprove = false, currentUserId, onActivate, onArchive }: {
   rules: PricingRule[];
+  minimumMarginPercent?: number;
   canApprove?: boolean;
   currentUserId?: string;
   onActivate?: (id: string) => void;
@@ -155,7 +156,12 @@ export default function AdminPricingRules({ rules, canApprove = false, currentUs
       if (!selected.length && index !== 0) return null;
       return <div key={title}>
         <h3>{title}</h3>
-        {!selected.length && <p className="empty">No active pricing rules.</p>}
+        {index === 0 && minimumMarginPercent != null && <article className="pricing-rule-card">
+          <div className="pricing-rule-card-heading"><b>Floor guardrail</b><Badge value="Guardrail" /></div>
+          <p>Voya bookings require at least {minimumMarginPercent}% net margin.</p>
+          <p className="muted">System · Always</p>
+        </article>}
+        {!selected.length && minimumMarginPercent == null && <p className="empty">No active pricing rules.</p>}
         {selected.map(({ rule, version, status }) => {
           const draft = version.status === 'DRAFT';
           const maker = version.createdById === currentUserId;

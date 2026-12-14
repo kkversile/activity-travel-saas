@@ -5,7 +5,8 @@ import { SharedDatePicker } from '../components/SharedDatePicker';
 
 type Plan = { id: string; name: string; code: string; option: string; product: string; validFrom: string; validTo: string };
 export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API'; supportsChannelMarkup?: boolean };
-type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[] };
+export type PriceMarginPolicy = { minimumPercent: number; websiteGatewayFeePercent: number };
+type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[]; marginPolicy: PriceMarginPolicy };
 export type BoostScenario = { id: string; ratePlanId: string; plan: string; product: string; from: string; to?: string; weekdays: string[] };
 export type SavedBoostEstimate = { total: string; currency: string; expectedBookings: number; date: string; channel: string };
 type BoostEstimate =
@@ -18,10 +19,13 @@ type Quote = {
   tax: { amount: string }; promotionFundingBreakdown?: Record<string, string>; reasonCodes: string[];
   appliedRules: unknown[]; calculationOutputs: Record<string, unknown>; commercialEligibility: string;
   commissionBoostEstimate?: BoostEstimate;
+  marginGuardrail?: PriceMarginPolicy & { status: 'PASS' | 'FAIL' | 'UNVERIFIED' | 'NOT_APPLICABLE';
+    netAmount: number | null; netPercent: number | null; feeAmount: number | null };
 };
 const localDateTime = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const knownChannels = [{ code: 'VOYA_WEB', name: 'Website & app' }, { code: 'VOYA_AGENT', name: 'Agent portal' }];
 const weekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const displayMarginPercent = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 export const formatBoostRevenue = (value: string, currency: string) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency, signDisplay: 'exceptZero' }).format(Number(value));
 
@@ -37,9 +41,10 @@ function firstBoostDate(boost: BoostScenario) {
   return first + 'T12:00';
 }
 
-export default function AdminPriceCalculator({ revision, onChannels, boost, onUseEstimate }: {
+export default function AdminPriceCalculator({ revision, onChannels, onMarginPolicy, boost, onUseEstimate }: {
   revision: number;
   onChannels?: (channels: PriceChannel[]) => void;
+  onMarginPolicy?: (policy: PriceMarginPolicy) => void;
   boost?: BoostScenario;
   onUseEstimate?: (estimate: SavedBoostEstimate) => void;
 }) {
@@ -65,12 +70,12 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
     const timer = window.setTimeout(() => {
       api.request<Options>('/admin/commercial/quote-options?q=' + encodeURIComponent(search)).then(result => {
         if (!active) return;
-        setOptions(result); onChannels?.(result.channels); setOptionsError('');
+        setOptions(result); onChannels?.(result.channels); onMarginPolicy?.(result.marginPolicy); setOptionsError('');
         if (!search) setPlan(current => current ?? result.plans.find(p => new Date(p.validFrom) <= new Date() && new Date(p.validTo) >= new Date()) ?? result.plans[0]);
       }).catch(e => { if (active) setOptionsError(e.message); });
     }, 180);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [search, onChannels]);
+  }, [search, onChannels, onMarginPolicy, revision]);
 
   const travellers = [{ travellerType: 'ADULT', quantity: Number(adults) }, { travellerType: 'CHILD', quantity: Number(children) }, { travellerType: 'SENIOR', quantity: Number(seniors) }];
   const service = new Date(date);
@@ -95,7 +100,12 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
   const result = request && response?.key === requestKey ? response : undefined;
   const quote = result?.quote;
   const money = (value: number | string) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: quote!.currency }).format(Number(value));
-  const kept = quote ? Number(quote.voya.revenue) - Number(quote.agent.commission) - Number(quote.promotionFundingBreakdown?.VOYA ?? 0) : 0;
+  const margin = quote?.marginGuardrail;
+  const promotionFunding = Number(quote?.promotionFundingBreakdown?.VOYA ?? 0);
+  const legacyKept = quote ? Number(quote.voya.revenue) - Number(quote.agent.commission) - promotionFunding : 0;
+  const kept = margin ? margin.netAmount : legacyKept;
+  const keptPercent = margin ? margin.netPercent : Number(quote?.finalAmount) > 0 ? 100 * legacyKept / Number(quote?.finalAmount) : null;
+  const feeAmount = margin?.feeAmount ?? 0;
   const estimate = quote?.commissionBoostEstimate;
   const channelMarkup = quote?.channelMarkup;
   const plans = options?.plans ?? [];
@@ -161,8 +171,17 @@ export default function AdminPriceCalculator({ revision, onChannels, boost, onUs
           <dt>Tax</dt><dd>{money(quote.tax.amount)}</dd>
           <dt><b>Customer price including tax</b></dt><dd><b>{money(quote.finalAmount)}</b></dd>
           {(isAgent || Number(quote.agent.commission) !== 0) && <><dt>Agent commission</dt><dd>{money(quote.agent.commission)}</dd></>}
-          <dt title="Quoted Voya revenue after agent commission and Voya-funded promotions"><b>Voya keeps</b></dt><dd><b>{money(kept)}{Number(quote.finalAmount) > 0 ? ' · '+(100*kept/Number(quote.finalAmount)).toFixed(1)+'%' : ''}</b></dd>
+          {promotionFunding > 0 && <><dt>Voya-funded promotion</dt><dd>{money(promotionFunding)}</dd></>}
+          {feeAmount > 0 && <><dt>Website payment fee ({margin?.websiteGatewayFeePercent}%)</dt><dd>{money(feeAmount)}</dd></>}
+          <dt title="Voya revenue after agent commission, Voya-funded promotions and any website payment fee"><b>Voya keeps</b></dt>
+          <dd><b>{kept == null ? '—' : money(kept)}{keptPercent != null && ` · ${displayMarginPercent.format(keptPercent)}%`}</b></dd>
         </dl>}
+        {margin && <p className="price-margin-result" data-status={margin.status}>
+          {margin.status === 'PASS' ? `Meets the ${margin.minimumPercent}% net margin floor`
+            : margin.status === 'FAIL' ? `Below the ${margin.minimumPercent}% net margin floor · Booking blocked`
+            : margin.status === 'NOT_APPLICABLE' ? 'Vendor storefront checkout uses the vendor’s payment account'
+            : `${margin.minimumPercent}% net margin floor · Quote unavailable for evaluation`}
+        </p>}
         {!quote.ready && <p>Quote unavailable for booking. {quote.reasonCodes.map(code => code.toLowerCase().replaceAll('_', ' ')).join(', ')}.</p>}
         <details><summary>Calculation details</summary><pre className="json-preview">{JSON.stringify({ eligibility: quote.commercialEligibility, rules: quote.appliedRules, amounts: quote.calculationOutputs }, null, 2)}</pre></details>
       </> : <p>{request ? 'Calculating quote…' : !bookingCountValid ? 'Enter a whole number from 1 to 1,000,000 expected bookings.' : isAgent && !agent ? 'Select an agency to apply its commercial terms.' : !planId ? 'Select a rate plan to preview its price.' : 'Enter a valid service date, units and travellers.'}</p>}

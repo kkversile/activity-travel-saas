@@ -21,7 +21,8 @@ import { AuditService } from '../audit/audit.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AgentGroupMemberDto, CreateAgentGroupDto, CreateCommercialRuleDto, CreateCommercialRuleVersionDto, CreateCommercialRuleWithVersionDto, CreateCommercialVersionDto, QuoteDto, UpdateCommercialVersionDto, VendorPromotionPreviewDto } from './commercial.dto';
+import { AdminPricePreviewDto, AgentGroupMemberDto, CreateAgentGroupDto, CreateCommercialRuleDto, CreateCommercialRuleVersionDto, CreateCommercialRuleWithVersionDto, CreateCommercialVersionDto, QuoteDto, UpdateCommercialVersionDto, VendorPromotionPreviewDto } from './commercial.dto';
+import { checkPlatformMargin, readPlatformMarginPolicy } from './commercial-margin';
 import { getQaOnlyEligibilityOverride } from '../qa/qa-only-eligibility';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 import { validateRuleConfig } from './commercial-validation';
@@ -604,10 +605,31 @@ export class CommercialService {
     });
   }
 
+  async adminPricePreview(dto: AdminPricePreviewDto) {
+    const { commissionBoostVersionId, expectedBookings, ...selection } = dto;
+    const input = { ...selection, serviceDate: new Date(selection.serviceDate), agentFacingRequired: selection.channel === 'VOYA_AGENT' };
+    const [quote, policy] = await Promise.all([
+      this.evaluateInternal(input, undefined, undefined, commissionBoostVersionId
+        ? { commissionBoost: { versionId: commissionBoostVersionId, expectedBookings } } : undefined),
+      readPlatformMarginPolicy(this.prisma),
+    ]);
+    const margin = checkPlatformMargin({
+      finalAmount: quote.ready ? quote.finalAmount : null,
+      voyaRevenue: quote.voya?.revenue,
+      agentCommission: quote.agent?.commission,
+      voyaPromotionFunding: quote.promotionFundingBreakdown?.VOYA,
+      channelCode: selection.channel,
+    }, policy);
+    const marginGuardrail = selection.channel === 'VENDOR_WEBSITE'
+      ? { ...policy, netAmount: null, netPercent: null, feeAmount: null, status: 'NOT_APPLICABLE' as const }
+      : margin;
+    return { ...quote, marginGuardrail };
+  }
+
   async calculatorOptions(search = '') {
     const text = search.trim();
     const contains = { contains: text, mode: Prisma.QueryMode.insensitive };
-    const [plans, channels, agents] = await Promise.all([
+    const [plans, channels, agents, marginPolicy] = await Promise.all([
       this.prisma.ratePlan.findMany({
         where: {
           status: 'ACTIVE',
@@ -627,6 +649,7 @@ export class CommercialService {
       this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true, type: true, active: true }, orderBy: { name: 'asc' } }),
       this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT, users: { some: { active: true } } },
         select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
+      readPlatformMarginPolicy(this.prisma),
     ]);
     return {
       plans: plans.slice(0, 50).map(p => ({
@@ -636,6 +659,7 @@ export class CommercialService {
       })), morePlans: plans.length > 50,
       channels: channels.map(({ active, ...channel }) => ({ ...channel, supportsChannelMarkup: supportsChannelMarkup({ ...channel, active }) })),
       agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
+      marginPolicy,
     };
   }
 

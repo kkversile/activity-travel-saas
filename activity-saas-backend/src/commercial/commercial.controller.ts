@@ -188,6 +188,7 @@ export class CommercialController {
   @Get("admin/commercial/quote-options")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Permissions("commercial.quote.internal")
+  @Header("Cache-Control", "private, no-store")
   calculatorOptions(@Query() query: CalculatorOptionsDto) {
     return this.service.calculatorOptions(query.q);
   }
@@ -195,13 +196,9 @@ export class CommercialController {
   @Post("admin/commercial/price-preview")
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Permissions("commercial.quote.internal")
+  @Header("Cache-Control", "private, no-store")
   pricePreview(@Body() dto: AdminPricePreviewDto) {
-    const { commissionBoostVersionId, expectedBookings, ...quote } = dto;
-    const input = { ...quote, serviceDate: new Date(quote.serviceDate), agentFacingRequired: quote.channel === 'VOYA_AGENT' };
-    if (!commissionBoostVersionId) return this.service.evaluateInternal(input);
-    return this.service.evaluateInternal(input, undefined, undefined, {
-      commissionBoost: { versionId: commissionBoostVersionId, expectedBookings },
-    });
+    return this.service.adminPricePreview(dto);
   }
 
   @Post("admin/commercial/quote")
