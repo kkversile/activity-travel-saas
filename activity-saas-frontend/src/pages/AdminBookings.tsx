@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
-import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus } from './admin-booking-presentation';
+import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
 
 const queues = ['ALL', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION', 'CONFIRMED', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'CONFIRMATION_EXPIRED', 'LEGACY'] as const;
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
@@ -18,6 +18,7 @@ const timelineLabels: Record<string, string> = {
   VENDOR_CONFIRMATION_REMINDER_SENT: 'Vendor confirmation reminder sent',
   BOOKING_FAILOVER_SELECTED: 'Reassigned to a backup vendor',
   CONFIRMATION_EXPIRED: 'Booking confirmation expired',
+  MOCK_PAYMENT_CAPTURED: 'Test payment captured',
 };
 
 function channelLabel(row: AdminBooking) {
@@ -38,9 +39,14 @@ function channelDisplay(row: AdminBooking) {
 }
 
 export function adminBookingsCsv(rows: AdminBooking[]) {
-  const header = ['Booking', 'Channel', 'Activity', 'Vendor', 'Date', 'Customer paid', 'Our margin', 'Currency', 'Status'];
+  const header = ['Booking', 'Channel', 'Activity', 'Vendor', 'Date', 'Customer paid', 'Our margin', 'Currency', 'Status', 'Test payment'];
   const escape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-  const lines = rows.map((row) => [row.publicCode || row.bookingCode, channelDisplay(row), row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy', row.vendorTenant?.name || '', row.serviceDate, row.amount || 0, row.economicsSnapshot?.voyaRevenue ?? '', row.currency || '', row.status].map(escape).join(','));
+  const lines = rows.map(row => [
+    row.publicCode || row.bookingCode, channelDisplay(row),
+    row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy',
+    row.vendorTenant?.name || '', row.serviceDate, row.amount || 0, row.economicsSnapshot?.voyaRevenue ?? '',
+    row.currency || '', row.status, bookingTestPaymentLabel(row),
+  ].map(escape).join(','));
   return [header.map(escape).join(','), ...lines].join('\n');
 }
 
@@ -365,6 +371,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         {rows.map(row => {
           const status = bookingDisplayStatus(row);
           const source = row.snapshot?.channelSnapshot;
+          const testPayment = bookingTestPaymentLabel(row);
           return <tr className="admin-booking-row" key={row.id} onClick={event => {
             if (continueInDrawer(event) && !(event.target as HTMLElement).closest('a') && !window.getSelection()?.toString()) selectBooking(row.id);
           }}>
@@ -372,7 +379,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
               if (!continueInDrawer(event)) return;
               event.preventDefault();
               selectBooking(row.id);
-            }}>{row.publicCode || row.bookingCode}</a>{row.mockPayment && <small>Test · {row.paymentStatus||'Paid'}</small>}</td>
+            }}>{row.publicCode || row.bookingCode}</a>{testPayment && <small>{testPayment}</small>}</td>
             <td>{bookingDisplayChannel(row)}{source?.publicCode && <small>{source.publicCode}</small>}</td>
             <td>{row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy booking'}<small>{row.vendorTenant?.name || '—'}</small></td>
             <td>{bookingRegisterDate(row)}</td>

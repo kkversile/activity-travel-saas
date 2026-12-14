@@ -38,8 +38,13 @@ describe('Payout report', () => {
       ['BATCH-001', 'PO-0183', vendor.name, 'INR', 0, 4800, 'READY_TO_RELEASE', null],
       ['BATCH-002', 'reconciled', vendor.name, 'INR', 3500, 1300, 'RECONCILED', 'UTR-083'],
     ]);
-    expect(tx.payout.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { createdAt: { gte: createdAt, lt: end } }, take: 10001 }));
-    expect(tx.settlementBatch.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { payout: null, createdAt: { gte: createdAt, lt: end } }, take: 9999 }));
+    expect(tx.payout.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { createdAt: { gte: createdAt, lt: end }, mockTransfer: false }, take: 10001,
+    }));
+    expect(tx.settlementBatch.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { payout: null, createdAt: { gte: createdAt, lt: end }, lines: { none: { booking: { mockPayment: true } } } },
+      take: 9999,
+    }));
     expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'RepeatableRead' }));
   });
 });

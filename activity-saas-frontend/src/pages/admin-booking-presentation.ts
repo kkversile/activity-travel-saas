@@ -29,6 +29,19 @@ export function bookingDisplayStatus(booking: AdminBooking) {
   return booking.hasOpenDispute ? { label: 'Disputed', tone: 'danger' } : bookingStatus(booking.status);
 }
 
+const testPaymentStates: Record<string, string> = {
+  CAPTURED: 'Captured',
+  REFUNDED: 'Refunded',
+  REFUND_FAILED: 'Refund failed',
+};
+const testPaymentMethods: Record<string, string> = { UPI: 'UPI', CARD: 'Card', NET_BANKING: 'Net banking' };
+
+export function bookingTestPaymentLabel(booking: AdminBooking) {
+  if (!booking.mockPayment) return null;
+  return ['Test payment', testPaymentMethods[booking.paymentMethod ?? ''], testPaymentStates[booking.paymentStatus ?? '']]
+    .filter(Boolean).join(' · ');
+}
+
 export function bookingDisplayChannel(booking: AdminBooking) {
   const channel = booking.snapshot?.channelSnapshot;
   const code = (channel?.code || booking.channel || '').toUpperCase();

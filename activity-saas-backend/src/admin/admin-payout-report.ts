@@ -24,7 +24,7 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
     const createdAt = { gte: start, lt: end };
     const orderBy = [{ createdAt: 'asc' }, { id: 'asc' }] as const;
     const payouts = await tx.payout.findMany({
-      where: { createdAt },
+      where: { createdAt, mockTransfer: false },
       select: {
         id: true, createdAt: true, recordType: true, status: true, reference: true, currency: true,
         amount: true, heldAmount: true, tenant: { select: { name: true } },
@@ -34,7 +34,7 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
       take: limit,
     });
     const unissued = payouts.length < limit ? await tx.settlementBatch.findMany({
-      where: { createdAt, payout: null },
+      where: { createdAt, payout: null, lines: { none: { booking: { mockPayment: true } } } },
       select: {
         ...batchEvidence, createdAt: true, currency: true, status: true, vendorTenant: { select: { name: true } },
       },
