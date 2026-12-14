@@ -139,7 +139,7 @@ function draftGuidance(field: ResearchedListingField, retry: boolean) {
   if (field === 'summary') return retryHint + 'Write a one-line short summary of 20–160 characters.';
   if (field === 'description') return retryHint + 'Write a full description of 100–10,000 characters. Preserve the sequence of events and booking conditions. Use short paragraphs where helpful.';
   const format = 'Return plain text with one item per line in the text property. No bullets, numbering or headings. ';
-  const second = retry ? 'Try a lighter edit using different phrasing. Preserve every qualifier and the original order. ' : '';
+  const second = retry ? 'The first draft edit did not produce a usable change. Rephrase at least one line by changing its grammatical structure, for example by expanding a compound noun into a short phrase. Leave other lines alone if already clear. Preserve every qualifier and the original order. Return the original only if no faithful alternative is possible. ' : '';
   return format + second + (field === 'highlights'
     ? 'Use only the supplied highlights. Write 3–6 distinct factual noun phrases, each up to 100 characters. Avoid invitations or promotional wording.'
     : 'Edit only the ticket ' + field + 's. Preserve every item in the same order and on its own line. Never combine or split items. Keep the distinction between excluded, optional and separately charged items.');
@@ -424,6 +424,8 @@ export class ActivityAiService {
       const entries = listEntries(candidate);
       if (!validList(field, entries, listEntries(text))) return;
       candidate = entries.join('\n');
+      // An exact copy on the final attempt is a no-op. Never offer it as a new suggestion.
+      if (retry && candidate === text) return text;
     }
     if (candidate !== text && quantities(candidate) === quantities(text)) {
       const review = await this.provider.generate({
