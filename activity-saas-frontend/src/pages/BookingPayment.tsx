@@ -83,7 +83,13 @@ export function Checkout({
   );
 }
 
-type Config = { enabled: boolean; trigger: string; weekday: number; cycle: string };
+type Config = {
+  autoReject: boolean;
+  autoExpiry: boolean;
+  autoRetry: boolean;
+  retryLimit: number;
+  notifyFinance: boolean;
+  enabled: boolean; trigger: string; weekday: number; cycle: string };
 export function GatewaySettings() {
   const [config, setConfig] = useState<Config>();
   const [draft, set] = useState<Config>();
@@ -158,6 +164,21 @@ export function GatewaySettings() {
             </select>
           </label>
         )}
+      </div>
+      <fieldset className="bp-auto">
+        <legend>Automatic refunds</legend>
+        <p>Refund the full amount to the original simulated payment if no alternative vendor accepts. Changes apply to future decisions.</p>
+        <div className="bp-row">
+          {([['autoReject','Vendor rejects a pending booking'],['autoExpiry','Confirmation expires'],
+            ['autoRetry','Retry failed refunds'],['notifyFinance','Alert Finance on final failure']] as const).map(([key,label]) =>
+            <label key={key}><input type="checkbox" checked={!!draft[key]} onChange={e=>set({...draft,[key]:e.target.checked})} />{label}</label>)}
+          {draft.autoRetry && <label>Maximum retries
+            <select value={draft.retryLimit} onChange={e=>set({...draft,retryLimit:Number(e.target.value)})}>
+              {[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}
+            </select></label>}
+        </div>
+      </fieldset>
+      <div className="bp-row">
         <button className="btn primary" type="button" disabled={busy} onClick={() => void save()}>
           Save gateway settings
         </button>

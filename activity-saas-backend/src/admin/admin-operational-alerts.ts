@@ -10,7 +10,7 @@ type OperationalAlert = {
   count: number;
   singular: string;
   plural: string;
-  page: 'bookings' | 'distribution' | 'vendors';
+  page: 'bookings' | 'distribution' | 'vendors' | 'refunds';
   vendorId?: string;
   bookingId?: string;
   section?: 'confirmation-due' | 'sync-errors';
@@ -37,6 +37,11 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
   ]);
 
   const alerts: OperationalAlert[] = [];
+  if (hasPermission(actor,'refund.manage') && prisma.refund) {
+    const failed = await prisma.refund.count({where:{autoReason:{not:null},autoNotify:true,status:'FAILED'}});
+    if (failed) alerts.push({count:failed, singular:'automatic refund needs attention',
+      plural:'automatic refunds need attention',page:'refunds'});
+  }
   if (nearDue.length) alerts.push({ count: nearDue.length, singular: 'booking is close to vendor confirmation expiry',
     plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due',
     ...(nearDue.length === 1 && { bookingId: nearDue[0].id }) });

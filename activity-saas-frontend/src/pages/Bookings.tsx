@@ -31,6 +31,7 @@ function BookingStatus({ row }: { row: VendorBooking }) {
   );
 }
 type BookingActionDialog = {
+  refundMessage?: string;
   bookingId: string;
   action: 'reject' | 'cancel';
   reason: string;
@@ -683,6 +684,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 ? 'Add a reason so the booking record explains why you cannot accept this reservation.'
                 : 'Review the cancellation preview, then provide the supplier reason.'}
             </p>
+            {actionDialog.refundMessage && <p className="booking-pay" role="status">{actionDialog.refundMessage}</p>}
             {actionDialog.action === 'cancel' &&
               actionDialog.preview &&
               (['WEATHER', 'SAFETY'].includes(actionDialog.reasonCategory) && actionDialog.preview.weatherPolicy ? (
@@ -783,7 +785,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
             <dl>
               <div>
                 <dt>Booking ID</dt>
-                <dd>{selected.publicCode || selected.bookingCode}{selected.mockPayment && <small> · Test payment · {selected.paymentMethod} · {selected.paymentStatus}</small>}</dd>
+                <dd>{selected.publicCode || selected.bookingCode}{selected.mockPayment && <small> · Test payment · {selected.paymentMethod} · {selected.paymentStatus}</small>}{selected.cancellation?.refund?.autoReason && <small> · Automatic refund · {selected.cancellation.refund.status}</small>}</dd>
               </div>
               {selected.publicCode && selected.publicCode !== selected.bookingCode && (
                 <div>
@@ -938,7 +940,11 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                     disabled={actionBusy || deadlinePassed}
                     onClick={() => {
                       setSelected(null);
-                      setActionDialog({ bookingId: selected.id, action: 'reject', reason: '', reasonCategory: 'OTHER' });
+                      setActionDialog({ bookingId: selected.id, action: 'reject', reason: '', reasonCategory: 'OTHER',
+                        refundMessage: selected.mockPayment && selected.paymentStatus === 'CAPTURED'
+                          ? 'This booking is paid. If no alternative vendor is assigned, ' +
+                            (selected.autoReject ? money(selected.paidAmount ?? 0, selected.currency) + ' will be refunded automatically.' :
+                            'Finance will review the full refund.') + ' Your payout will be zero.' : undefined });
                     }}
                   >
                     Reject

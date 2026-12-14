@@ -119,7 +119,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
           <td>{refundFunderLabel(row)}</td><td>{row.failureReason || row.externalReference || '—'}</td>
           <td>
             {needsReview && <button className="btn small" disabled={busy} onClick={() => setRefundReviewId(row.id)}>Review refund</button>}
-            {canManageRefunds && row.status === 'PENDING' && !needsReview && <>
+            {canManageRefunds && row.status === 'PENDING' && !row.autoReason && !needsReview && <>
               <button className="btn accent small" disabled={busy} onClick={() => openRefundCompletion(row)}>Record refund completion</button>
               <button className="btn small" disabled={busy} onClick={() => openFailure(row)}>Mark failed</button>
             </>}
