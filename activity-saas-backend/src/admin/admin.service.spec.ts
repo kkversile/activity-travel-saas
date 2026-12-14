@@ -494,23 +494,49 @@ describe('AdminService governance', () => {
 });
 
 describe('Admin catalogue usage', () => {
-  it('counts each supplier once per destination across live products', async () => {
-    const revision = { countryName: 'India', stateName: 'Kerala', cityName: 'Munnar', category: 'ADVENTURE' };
+  it('counts live catalogue usage and includes a verified vendor with no listings', async () => {
+    const revision = { countryName: 'IN', stateName: ' Kerala ', cityName: 'Cochin', category: 'Adventure',
+      subCategory: 'KAYAKING, River Kayaking', guideLanguages: ['English', ' ENGLISH '], sourcePayload: null };
     const findMany = jest.fn().mockResolvedValue([
       { tenantId: 'v1', currentRevision: revision },
-      { tenantId: 'v1', currentRevision: { ...revision, cityName: 'munnar' } },
-      { tenantId: 'v2', currentRevision: revision },
+      { tenantId: 'v1', currentRevision: { ...revision, cityName: 'kochi', guideLanguages: [],
+        sourcePayload: { prototype: { subCategories: ['KAYAKING'], guideLanguages: 'Hindi, English' } } } },
       { tenantId: 'v2', currentRevision: null },
     ]);
-    const service = new AdminService({ product: { findMany } } as never, {} as never, {} as never);
+    const vendorFindMany = jest.fn().mockResolvedValue([
+      { tenantId: 'v1', operatingCity: 'Cochin', operatingRegion: 'Kerala' },
+      { tenantId: 'v2', operatingCity: 'Munnar', operatingRegion: 'Kerala' },
+      { tenantId: 'v3', operatingCity: 'Springfield', operatingRegion: 'Example Region' },
+    ]);
+    const tx = {
+      product: { findMany }, vendorProfile: { findMany: vendorFindMany },
+      activityCategory: { findMany: async () => [{ code: 'ADVENTURE', name: 'Adventure',
+        subcategories: [{ code: 'KAYAKING', name: 'River Kayaking', id: 'kayak' }] }] },
+    };
+    const destinations = { list: async () => [
+      { country: 'India', state: 'Kerala', city: 'Cochin' },
+      { country: 'India', state: 'Kerala', city: 'Kochi' },
+      { country: 'India', state: 'Kerala', city: 'Munnar' },
+      ...['Country 1', 'Country 2'].map(country => ({ country, state: 'Example Region', city: 'Springfield' })),
+    ] };
+    const service = new AdminService({ $transaction: (run: (db: typeof tx) => unknown) => run(tx) } as never,
+      {} as never, {} as never, undefined, undefined, undefined, destinations as never);
     await expect(service.catalogueUsage()).resolves.toEqual({
-      categories: { ADVENTURE: 3 },
-      destinations: [{ country: 'India', state: 'Kerala', city: 'Munnar', products: 3, vendors: 2 }],
+      categories: { ADVENTURE: 2 },
+      subcategories: { kayak: 2 },
+      languages: { english: 2, hindi: 1 },
+      destinations: [
+        { country: 'India', state: 'Kerala', city: 'Kochi', products: 2, vendors: 1 },
+        { country: 'India', state: 'Kerala', city: 'Munnar', products: 0, vendors: 1 },
+      ],
     });
     expect(findMany.mock.calls[0][0].where).toEqual({
       status: ProductStatus.LIVE, isTestData: false, deletedAt: null,
       currentRevision: { status: 'PUBLISHED' }, outlet: { status: 'ACTIVE' },
       tenant: { kind: 'VENDOR', vendorProfile: { verificationStatus: 'VERIFIED' } },
+    });
+    expect(vendorFindMany.mock.calls[0][0].where).toEqual({
+      verificationStatus: 'VERIFIED', tenant: { kind: 'VENDOR' },
     });
   });
 });
