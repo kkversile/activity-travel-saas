@@ -178,7 +178,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         if ((loaded.variants || []).length) existing.add(4);
         if ((loaded.variants || []).some((variant) => (variant.ratePlans || []).length)) existing.add(5);
         if (prototype.voucherCodeSource || prototype.voucherAcceptedAs || prototype.voucherInstructions) existing.add(8);
-        try { const readiness = await api.request<ProductReadiness>(`/products/${id}/readiness`); setFulfilmentReady(!readiness.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_'))); const keys = ['basicInfo', 'experience', 'mediaFulfilment', 'options', 'rates', 'availability', 'policies', 'voucher'] as const; keys.forEach((key, index) => { const section = readiness.sections[key]; const ready = key === 'mediaFulfilment' ? Boolean(revisionWithQuestions?.media?.some(media => media.kind === 'IMAGE')) && !section.reasonCodes.some(code => !code.startsWith('FULFILMENT_')) : section.ready; if (ready) existing.add(index + 1); else existing.delete(index + 1); }); } catch { /* Retain saved-content indicators if readiness is unavailable. */ }
+        try { const readiness = await api.request<ProductReadiness>(`/products/${id}/readiness`); setFulfilmentReady(!readiness.sections.mediaFulfilment.reasonCodes.some(code => code.startsWith('FULFILMENT_'))); const keys = ['basicInfo', 'experience', 'mediaFulfilment', 'options', 'rates', 'availability', 'policies', 'voucher'] as const; keys.forEach((key, index) => { const section = readiness.sections[key]; const ready = key === 'mediaFulfilment' ? Boolean(revisionWithQuestions?.media?.some(media => media.kind === 'IMAGE' && media.sourceType !== 'AI_GENERATED')) && !section.reasonCodes.some(code => !code.startsWith('FULFILMENT_')) : section.ready; if (ready) existing.add(index + 1); else existing.delete(index + 1); }); } catch { /* Retain saved-content indicators if readiness is unavailable. */ }
         setCompletedSteps(existing);
       }
       if (!preserveEditor) {
@@ -442,7 +442,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       if (highlights.length < 3 || highlights.length > 6 || highlights.some(value => value.length > 100)) errors.highlights = 'Enter three to six highlights, each up to 100 characters.';
       if (!splitContentList(form.included).length) errors.included = 'Add at least one inclusion.';
       if (!splitContentList(form.notIncluded).length) errors.notIncluded = 'Add at least one exclusion.';
-      if (!snapshot.revision?.media?.some(media => media.kind === 'IMAGE')) errors.photos = 'Add a cover photo.';
+      if (!snapshot.revision?.media?.some(media => media.kind === 'IMAGE' && media.sourceType !== 'AI_GENERATED')) errors.photos = 'Add a cover photo.';
     }
     if (step === 3 && !snapshot.variants.some(variant => variant.status === 'ACTIVE')) {
       errors.ratePlan = 'Add and save at least one rate plan.';

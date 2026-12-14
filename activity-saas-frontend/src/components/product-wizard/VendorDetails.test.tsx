@@ -21,6 +21,13 @@ async function openDetails(overrides: Partial<ProductRevision> = {}, adminContex
     if (path.endsWith('/prices-availability')) return { options: [] } as never;
     if (path.endsWith('/booking-questions') || path.startsWith('/vendor/itinerary/')) return [] as never;
     if (path.endsWith('/activity-content-settings')) return { terms: [], howToRedeem: [], bookingQuestions: [] } as never;
+    if (path.startsWith('/activity-ai/listing-draft')) return {
+      fields: { shortDescription: 'A new visitor summary for the museum.', description: 'A gallery visit. '.repeat(8),
+        highlights: ['Art', 'History', 'Architecture'].join('\n'), included: 'Admission', notIncluded: 'Meals', thingsToKnow: 'Check opening times.' },
+      sources: [{ url: 'https://example.org', title: 'Museum site' }],
+    } as never;
+    if (path === '/activity-ai/illustrations') return { images: [{id:'preview',jpeg:'/9j/AA=='}] } as never;
+    if (path === '/activity-ai/illustrations/accept') return {id:'preview'} as never;
     if (path.startsWith('/activity-ai/rewrite')) return { text: 'See the museum galleries at your own pace.' } as never;
     return {} as never;
   });
@@ -34,6 +41,42 @@ function advancedPanel() {
 }
 
 describe('Details & photos', () => {
+  it('reviews a single request and applies only selected valid changes', async () => {
+    const request = await openDetails();
+    fireEvent.click(screen.getByRole('button',{name:'Generate all content with AI'}));
+    const review = within(await screen.findByRole('dialog', {name:'Review AI content'}));
+    expect(request.mock.calls.filter(([url]) => url.includes('listing-draft'))).toHaveLength(1);
+    expect(review.getByLabelText('Short summary')).not.toBeChecked();
+    expect(review.getByLabelText("What's included")).not.toBeChecked();
+    expect(review.getByLabelText('Know before you go')).toBeChecked();
+    const copy = review.getByLabelText('Review Know before you go');
+    fireEvent.change(copy,{target:{value:''}});
+    const apply = review.getByRole('button',{name:'Apply selected fields'});
+    expect(apply).toBeDisabled();
+    fireEvent.change(copy,{target:{value:'Check the gallery map.'}});
+    fireEvent.click(apply);
+    expect(screen.getByLabelText(/^Short summary/)).toHaveValue('Explore the permanent collection.');
+    expect(screen.getByLabelText('Know before you go')).toHaveValue('Check the gallery map.');
+  });
+  it('requires a fresh confirmation after regenerating an illustration', async () => {
+    const request = await openDetails();
+    fireEvent.click(screen.getByRole('button',{name:'Generate images with AI'}));
+    const panel = within(screen.getByRole('dialog',{name:'Generate AI illustrations'}));
+    fireEvent.click(panel.getByRole('button',{name:'Generate images'}));
+    fireEvent.click(await panel.findByLabelText('AI illustration 1'));
+    const add = panel.getByRole('button',{name:'Add selected images'});
+    expect(add).toBeDisabled();
+    fireEvent.click(panel.getByLabelText(/I reviewed/));
+    expect(add).toBeEnabled();
+    fireEvent.click(panel.getByText('Regenerate'));
+    await waitFor(() => expect(panel.getByLabelText('AI illustration 1')).not.toBeChecked());
+    expect(add).toBeDisabled();
+    fireEvent.click(panel.getByLabelText('AI illustration 1'));
+    fireEvent.click(panel.getByLabelText(/I reviewed/));
+    fireEvent.click(add);
+    await waitFor(() => expect(request.mock.calls.some(([path,opts]) => path.endsWith('/accept') &&
+      String(opts?.body).includes('"confirmed":true'))).toBe(true));
+  });
   it('places the six listing fields before photos and keeps optional details together below', async () => {
     await openDetails();
     expect(screen.getByRole('heading', { name: 'Details & photos' })).toBeVisible();
