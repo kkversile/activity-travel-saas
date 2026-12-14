@@ -7,7 +7,7 @@ export type Session = {
   serviceDate: string; sessionKey: string; localStartTime?: string; localEndTime?: string; status: string;
   inventoryState?: { totalCapacity: number; blockedCapacity: number; heldCapacity: number; confirmedCapacity: number };
 };
-export type Version = { effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
+export type Version = { status?: string; effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string;
   travellerPrices: { travellerType: string; amount: string }[] };
 export type Calendar = { sessions: Session[]; stock: Stock[]; prices: Price[]; versions?: Version[]; operatingDays?: string[]; effectiveFrom?: string; effectiveTo?: string | null;
   capacityUnit?: 'PERSON' | 'BOOKING' | 'UNIT'; scheduleVersion?: number; canEditSellingPeriod?: boolean; exclusiveEnd?: boolean };

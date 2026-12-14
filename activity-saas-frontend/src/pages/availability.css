@@ -1,0 +1,66 @@
+.vendor-reference-shell .av { min-width: 0; container-type: inline-size; }
+.vendor-reference-shell .av:has(.av-split) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 26%); gap: 16px; }
+.av > :not(.av-filters,.av-option) { grid-column: 1 / -1; }
+.vendor-reference-shell .av .partner-page-header { margin: 0; }
+.av-line, .av-tools, .av-legend, .av-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.av-line { justify-content: space-between; }
+.av .av-filters { display: grid; grid-template-columns: minmax(0, 2fr) minmax(130px, 1fr); }
+.vendor-reference-shell .av :is(.av-filters input,.av-filters select,.av-option) { width: 100%; min-width: 0; margin: 0; height: 42px; font-size: 14px; text-overflow: ellipsis; }
+.av-split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); gap: 16px; align-items: start; }
+.vendor-reference-shell .av :is(.av-dialog,.av-card) {
+  background: var(--voya-surface); border: 1px solid var(--voya-border); color: var(--voya-surface-text);
+  border-radius: 16px; padding: clamp(14px, 1.5cqw, 22px); min-width: 0; overflow-wrap: anywhere;
+}
+.vendor-reference-shell .av :is(.av-card,.av-dialog) h2 { font-size: 19px; font-weight: 750; letter-spacing: -.35px; color: inherit; margin: 0; }
+.vendor-reference-shell .av :is(.av-card,.av-dialog) :is(p,small) { margin: 10px 0; color: var(--voya-surface-muted); font-size: 13px; line-height: 1.45; }
+.vendor-reference-shell .av :is(.av-card,.av-dialog) .btn { min-width: 0; min-height: 34px; padding: 6px 12px; font-size: 13px; height: auto; border-radius: 9px; }
+.av-grid { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); gap: 5px; margin: 18px 0 12px; }
+.av-grid > strong { color: var(--voya-surface-muted); text-align: center; font-size: 12px; }
+.vendor-reference-shell .av .av-day, .av-legend span::before {
+  border-radius: 10px; background: var(--voya-surface); color: var(--voya-surface-text); border: 1px solid var(--voya-border);
+}
+.vendor-reference-shell .av .av-day {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; text-align: left;
+  font-size: 14px; gap: 2px; padding: 7px clamp(3px,.7cqw,10px); min-width: 0; min-height: 72px; cursor: pointer;
+}
+.vendor-reference-shell .av .av-card .av-day small { font-size: clamp(10px,1.1cqw,12px); margin: 0; line-height: 1.25; color: inherit; }
+.av-day i { display: inline-block; margin-left: 3px; background: var(--voya-primary); border-radius: 100%; width: 5px; height: 5px; }
+.vendor-reference-shell .av .av-day:disabled { opacity: .55; cursor: default; background: var(--voya-page); }
+.vendor-reference-shell .av .av-day[data-state="Full"], .av-legend span[data-state="Full"]::before { background: var(--voya-error-soft); color: var(--voya-error); }
+.vendor-reference-shell .av .av-day[data-state="Blackout"], .av-legend span[data-state="Blackout"]::before { background: var(--voya-warning-soft); color: var(--voya-warning); }
+.vendor-reference-shell .av .av-day[data-state="Closed"], .av-legend span[data-state="Closed"]::before { background: repeating-linear-gradient(135deg,var(--voya-raised) 0 3px,var(--voya-surface) 3px 6px); }
+.vendor-reference-shell .av .av-day:is([aria-pressed="true"],:hover:not(:disabled)), .av-tools .btn[aria-pressed="true"] { border-color: var(--voya-primary); box-shadow: inset 0 0 0 1px var(--voya-primary); }
+.av-legend { font-size: 12px; gap: 14px; }
+.av-legend span::before { content: ''; display: inline-block; width: 13px; height: 13px; border-radius: 4px; vertical-align: -2px; margin-right: 5px; }
+.av-slot { font-size: 14px; padding: 14px 0; border-top: 1px solid var(--voya-border); }
+.av-slot progress { display: block; height: 7px; width: 100%; appearance: none; border: 0; background: var(--voya-raised); border-radius: 8px; overflow: hidden; margin: 8px 0 4px; }
+.av-slot progress::-webkit-progress-bar { background: var(--voya-raised); }
+.av-slot progress::-webkit-progress-value { background: var(--voya-primary); }
+.av-slot progress::-moz-progress-bar { background: var(--voya-primary); }
+.av-slot .av-tools, .av details, .av details[open] summary { margin-top: 9px; }
+.av summary { cursor: pointer; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.vendor-reference-shell .av .av-dialog { width: min(480px,94vw); margin: auto; max-height: 90dvh; padding: 22px; }
+.av-dialog::backdrop { background: rgba(8,19,28,.64); }
+.av-dialog fieldset, .av-dialog label, .av-pair { display: grid; gap: 10px; margin: 0; border: 0; padding: 0; min-width: 0; font-size: 14px; }
+.av-dialog fieldset { margin-top: 12px; }
+.av-dialog label { gap: 5px; }
+.av-dialog label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.av-dialog label input[type="checkbox"] { width: 18px; height: 18px; }
+.av-pair { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.av-impact { padding: 12px; line-height: 1.6; border-radius: 10px; background: var(--voya-raised); color: var(--voya-raised-text); }
+@container (max-width: 840px) {
+  .av-split { grid-template-columns: minmax(0,1fr); }
+  .av .av-filters, .av .av-option { grid-column: 1 / -1; }
+}
+@container (max-width: 560px) {
+  .av .av-filters { grid-template-columns: minmax(0,1fr); }
+  .av-grid { gap: 2px; }
+  .vendor-reference-shell .av .av-day { padding: 5px 1px; align-items: center; border-radius: 6px; }
+  .vendor-reference-shell .av .av-card { padding: 10px; }
+  .vendor-reference-shell .av .av-card .av-day small { font-size: 10px; }
+  .av-pair { grid-template-columns: minmax(0,1fr); }
+}
+
+.av-history { width: 100%; padding-top: 8px; border-top: 1px solid var(--voya-border); }
+.av-history small { flex: 1; }
+.av .av-rate { max-width: 100%; overflow-wrap: anywhere; font-weight: 600; }

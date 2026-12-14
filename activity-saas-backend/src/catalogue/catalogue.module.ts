@@ -8,6 +8,7 @@ import { CommercialModule } from '../commercial/commercial.module';
 import { DistributionModule } from '../distribution/distribution.module';
 import { RatePlansModule } from '../rate-plans/rate-plans.module';
 import { SchedulesModule } from '../schedules/schedules.module';
+import { VendorAvailabilityService } from './vendor-availability.service';
 import { RatePlanCalendarService } from './rate-plan-calendar.service';
 import { CatalogueController } from './catalogue.controller';
 import { CatalogueService } from './catalogue.service';
@@ -19,5 +20,5 @@ import { ProductReferenceAvailabilityService } from './product-reference-availab
 import { ProductDestinationsService } from './product-destinations.service';
 import { ProductReferenceController } from './product-reference.controller';
 
-@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, CommercialModule, DistributionModule, RatePlansModule, SchedulesModule, VendorOutletsModule], controllers: [CatalogueController, ProductReferenceController], providers: [RatePlanCalendarService, CatalogueService, CatalogueEmailService, ProductReadinessService, ProductDestinationsService, ProductGuideLanguagesService, ProductReferenceAvailabilityService], exports: [CatalogueService, ProductReadinessService, ProductDestinationsService] })
+@Module({ imports: [PrismaModule, AuthModule, AuditModule, OutboxModule, StorageModule, CommercialModule, DistributionModule, RatePlansModule, SchedulesModule, VendorOutletsModule], controllers: [CatalogueController, ProductReferenceController], providers: [VendorAvailabilityService, RatePlanCalendarService, CatalogueService, CatalogueEmailService, ProductReadinessService, ProductDestinationsService, ProductGuideLanguagesService, ProductReferenceAvailabilityService], exports: [CatalogueService, ProductReadinessService, ProductDestinationsService] })
 export class CatalogueModule {}

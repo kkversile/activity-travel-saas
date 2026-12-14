@@ -229,7 +229,7 @@ function PartnerApp() {
     const canEditInventory = ['OWNER', 'CATALOGUE'].includes(user.organizationRole || '');
     const workspace = [user.tenantId, user.id || user.sub || user.email].join(':');
     if (page === 'dashboard') content = <PartnerDashboard reviewRevision={reviewRevision} greetingName={user.fullName || user.email} businessName={profile?.displayName || profile?.legalBusinessName || vendorName} onAddProduct={() => navigateVendor('add-product')} />;
-    else if (page === 'availability' && canViewCatalogue) content = <PartnerAvailabilityPage readOnly={Boolean(user.isImpersonating)} canEditInventory={canEditInventory} />;
+    else if (page === 'availability' && canViewCatalogue) content = <PartnerAvailabilityPage key={workspace} readOnly={Boolean(user.isImpersonating)} canEditInventory={canEditInventory} />;
     else if (page === 'reviews' && canViewCatalogue) content = <PartnerReviewsPage reviewRevision={reviewRevision} readOnly={Boolean(user.isImpersonating)} />;
     else if (page === 'website' && canViewCatalogue) content = <PartnerWebsitePage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} name={vendorName} />;
     else if (page === 'social' && canViewCatalogue) content = <PartnerSocialPage key={workspace} workspace={workspace} readOnly={Boolean(user.isImpersonating) || !canEditInventory} />;
