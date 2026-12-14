@@ -116,6 +116,7 @@ export default function VendorShell({
 
   return <div className={[
     'partner-app-shell', 'vendor-reference-shell',
+    activeKey === 'promotions' && 'partner-promotions-shell',
     activeKey === 'onboarding' && 'partner-onboarding-shell',
     ['add-product', 'edit-product'].includes(activeKey) && 'partner-product-builder-shell',
   ].filter(Boolean).join(' ')}>

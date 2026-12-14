@@ -44,6 +44,16 @@ export class VendorToolsController {
   @Patch('team/invitations/:id') @Permissions('vendor.team.manage') updateTeamInvitation(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>) { return this.service.updateTeamInvitation(user, id, body); }
   @Get('notification-preferences') @Permissions('product.view') getNotificationPreferences(@CurrentUser() user: AuthUser) { return this.service.getNotificationPreferences(user); }
   @Patch('notification-preferences') @Permissions('product.edit') updateNotificationPreferences(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>) { return this.service.updateNotificationPreferences(user, body); }
+  @Get('promotions/products') @Permissions('product.view')
+  promotionProducts(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
+    return this.service.promotionProducts(user, outletId);
+  }
+
+  @Get('promotions/summary') @Permissions('product.view')
+  promotionSummary(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
+    return this.service.promotionSummary(user, outletId);
+  }
+
   @Get('promotions') @Permissions('product.view') listPromotions(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) { return this.service.listPromotions(user, outletId); }
   @Post('promotions') @Permissions('product.edit') createPromotion(@CurrentUser() user: AuthUser, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.createPromotion(user, body, outletId); }
   @Patch('promotions/:id') @Permissions('product.edit') updatePromotion(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: Record<string, unknown>, @Query('outletId') outletId?: string) { return this.service.updatePromotion(user, id, body, outletId); }

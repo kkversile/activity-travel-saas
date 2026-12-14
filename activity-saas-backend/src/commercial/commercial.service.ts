@@ -494,9 +494,10 @@ export class CommercialService {
       const rows = await db.$queryRaw<Array<{ count: bigint | number }>>`SELECT COUNT(*)::bigint AS "count" FROM "BookingEconomicsSnapshot" WHERE "promotionContext"->>'vendorPromotionId' = ${promotion.id}`;
       if (Number(rows[0]?.count || 0) >= Number(promotion.maxDiscountedBookings)) return;
     }
-    const value = promotion.promotionType === 'FLAT_OFF' ? Number(promotion.discountAmount || 0) : Number(promotion.discountPercent || 0);
+    const fixed = promotion.promotionType === 'FLAT_OFF' || (promotion.discountAmount != null && Number(promotion.discountPercent) === 0);
+    const value = fixed ? Number(promotion.discountAmount || 0) : Number(promotion.discountPercent || 0);
     if (!(value > 0)) return;
-    this.addVendorPromotionRule(rules, promotion, promotion.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT', value);
+    this.addVendorPromotionRule(rules, promotion, fixed ? 'FIXED' : 'PERCENT', value);
   }
 
   private addVendorPromotionRule(rules: Array<{ rule: any; config: any }>, promotion: { id: string; name?: string; startsAt: Date; endsAt: Date }, discountType: 'FIXED' | 'PERCENT', value: number) {

@@ -92,6 +92,16 @@ describe('CommercialService transaction client seam', () => {
     expect(rules[0].config).toMatchObject({ discountType: 'PERCENT', value: '15', funder: 'SUPPLIER', vendorPromotionId: 'promo-1' });
   });
 
+  it('preserves fixed discounts for eligible group offers', async () => {
+    const service = Object.create(CommercialService.prototype) as any;
+    const promotion = { id: 'group', promotionType: 'GROUP_DISCOUNT', discountPercent: '0', discountAmount: '200',
+      conditionValue: 3, validWeekdays: [], startsAt: new Date(), endsAt: new Date() };
+    const rules: any[] = [];
+    await service.appendVendorPromotion(rules, 'p1', { serviceDate: new Date(), travellers: [{ quantity: 3 }] },
+      { promotion: { findFirst: jest.fn().mockResolvedValue(promotion) } });
+    expect(rules[0].config).toMatchObject({ discountType: 'FIXED', value: '200' });
+  });
+
   it('does not apply last-minute offers without an activity start timestamp', async () => {
     const service = Object.create(CommercialService.prototype) as any;
     const promotion = { id: 'promo-late', name: 'Last minute', promotionType: 'LAST_MINUTE', discountPercent: 10, conditionValue: 6, startsAt: new Date('2026-11-10T00:00:00Z'), endsAt: new Date('2026-11-10T23:59:59Z'), validWeekdays: [], stackWithPlatform: false, maxDiscountedBookings: null };

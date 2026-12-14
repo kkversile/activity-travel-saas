@@ -1,7 +1,9 @@
+import { PromotionDialog, PromotionResults, type PromotionSummary } from './PromotionDialog';
+import { type Promotion, promotionDates, promotionDiscount, promotionMoney, promotionStatus, promotionTypes } from './vendorPromotion';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { TimePicker } from '../components/TimePicker';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { api, type Product, type ProductListingResponse } from '../api';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { api, type Product } from '../api';
 import { Badge, ErrorBox, Loading, Panel, money, shortDate } from '../components/Ui';
 const ProductBuilder = lazy(() => import('./ProductBuilder'));
 const Products = lazy(() => import('./Products'));
@@ -112,135 +114,70 @@ export function PartnerBulkUploadPage({onEditRoute}: {onEditRoute?: (id:string)=
     {open && <Suspense fallback={<Loading />}><ProductImportModal allowRateUpdates onClose={() => setOpen(false)} onComplete={(id, count, status, failure, importType) => { setOpen(false); if (importType === 'RATES') { setNotice(status === 'PARTIAL' ? `Rate updates stopped at product ${failure}; ${count} product groups were updated. Upload only the remaining rows after resolving the issue.` : `Rate changes saved as drafts for ${count} product${count === 1 ? '' : 's'}.`); return; } if (!id) return; setNotice(status === 'PARTIAL' ? `Import stopped at product ${failure}; ${count} product drafts were saved. Save only the failed product rows into a new file before retrying.` : `Import created ${count} product draft${count === 1 ? '' : 's'}. Opening the first draft for review…`); if (onEditRoute) onEditRoute(id); else { window.history.pushState({}, '', vendorHref(`/vendor/products/${encodeURIComponent(id)}/edit`)); window.dispatchEvent(new PopStateEvent('popstate')); } }} /></Suspense>}</>;
 }
 
-type PromotionRate = { planId: string; travellerType: string; price: number; commission: number; from: string; to?: string | null; boost?: { percent: number; from?: string; to?: string; weekdays?: string[] } };
-type PromotionQuote = { standardPrice: string; discountedPrice: string; commission: string; vendorPayable: string; standardVendorPayable: string; currency: string; startTime?: string; promotionApplied: boolean };
-type Promotion = { id: string; name: string; productId: string; productName: string; promotionType: string; discountPercent: number; discountAmount?: number | null; conditionValue?: number | null; startsAt: string | null; endsAt: string | null; bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number | null; sales: number | null; active: boolean; draft?: boolean; impactTrackingAvailable?: boolean; fundingOwner?: string; validWeekdays?: string[]; stackWithPlatform?: boolean; maxDiscountedBookings?: number | null; adminPauseReason?: string | null };
 export function PartnerPromotionsPage() {
-  const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<ProductListingResponse['items']>([]); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
-  const formRef = useRef<HTMLDivElement>(null);
-  const [form, setForm] = useState({ name: '', productIds: [] as string[], promotionType: 'PERCENTAGE_OFF', discountPercent: '10', discountAmount: '', conditionValue: '', startsAt: '', endsAt: '', bookingStartsAt: '', bookingEndsAt: '', validWeekdays: [] as string[], maxDiscountedBookings: '', stackWithPlatform: false }); const [editingDraftId, setEditingDraftId] = useState('');
-  const [weekdayPreset, setWeekdayPreset] = useState<'ALL' | 'WEEKDAYS' | 'WEEKENDS' | 'CUSTOM'>('ALL');
-  async function load() { setLoading(true); setError(''); try { const [promos, listing] = await Promise.all([api.request<Promotion[]>('/vendor/promotions'), api.request<ProductListingResponse>('/products/listing?limit=100')]); setRows(promos); setProducts(listing.items || []); } catch (e) { setError(errorText(e)); } finally { setLoading(false); } }
-  useEffect(() => { void load(); }, []);
-  const needsCondition = ['EARLY_BIRD', 'LAST_MINUTE', 'GROUP_DISCOUNT'].includes(form.promotionType);
-  const weekdaysValid = weekdayPreset !== 'CUSTOM' || form.validWeekdays.length > 0;
-  const typeOptions = [['PERCENTAGE_OFF','Percentage off','Save a percentage on selected dates.'],['FLAT_OFF','Flat amount off','Take a fixed amount off each booking.'],['EARLY_BIRD','Early bird','Reward bookings made ahead of the activity.'],['LAST_MINUTE','Last minute','Discount near the activity date.'],['GROUP_DISCOUNT','Group discount','Discount bookings above a guest threshold.']];
-  const selectedPreview = products.find((product) => form.productIds.includes(product.id));
-  const [promotionRates, setPromotionRates] = useState<PromotionRate[]>([]);
-  useEffect(() => {
-    const productId = selectedPreview?.id;
-    let active = true;
-    setPromotionRates([]);
-    if (productId) void api.request<{ options: { ratePlans: { id: string; versions: { status: string; supplierModel: string; supplierCommissionPercent?: string; effectiveFrom: string; effectiveTo?: string | null; pricingUnit: string; supplierBaseAmount?: string; travellerPrices: { travellerType: string; amount: string }[]; sourcePayload?: { commissionBoost?: PromotionRate['boost'] } }[] }[] }[] }>(
-      '/products/' + productId + '/prices-availability').then(data => {
-      if (active) setPromotionRates(data.options.flatMap(option => option.ratePlans.flatMap(plan => plan.versions.filter(version =>
-        version.status === 'ACTIVE' && version.supplierModel === 'COMMISSIONABLE' && version.supplierCommissionPercent != null).map(version => ({
-        planId: plan.id,
-        travellerType: (version.travellerPrices.find(row => row.travellerType === 'ADULT') || version.travellerPrices[0])?.travellerType || 'ADULT',
-        price: Number(version.pricingUnit === 'PER_PERSON' ? (version.travellerPrices.find(row => row.travellerType === 'ADULT') || version.travellerPrices[0])?.amount : version.supplierBaseAmount),
-        commission: Number(version.supplierCommissionPercent), from: version.effectiveFrom.slice(0, 10), to: version.effectiveTo?.slice(0, 10),
-        boost: version.sourcePayload?.commissionBoost,
-      })))).filter(row => Number.isFinite(row.price)));
-    }).catch(() => { if (active) setPromotionRates([]); });
-    return () => { active = false; };
-  }, [selectedPreview?.id]);
-  const today = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date());
-  let previewDate = form.startsAt || today;
-  const weekday = (date: string) => ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][new Date(date + 'T00:00:00Z').getUTCDay()];
-  if (form.validWeekdays.length) {
-    const next = new Date(previewDate + 'T00:00:00Z');
-    for (let offset = 0; offset < 7 && !form.validWeekdays.includes(weekday(previewDate)); offset++) {
-      next.setUTCDate(next.getUTCDate() + 1);
-      previewDate = next.toISOString().slice(0, 10);
-    }
+  const [rows, setRows] = useState<Promotion[]>([]);
+  const [summary, setSummary] = useState<PromotionSummary>();
+  const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState('');
+  const [editor, setEditor] = useState<Promotion | 'new'>();
+  async function load() {
+    setError('');
+    try {
+      const [promotions, metrics] = await Promise.all([
+        api.request<Promotion[]>('/vendor/promotions'),
+        api.request<PromotionSummary>('/vendor/promotions/summary').catch(() => undefined),
+      ]);
+      setRows(promotions);
+      setSummary(metrics);
+    } catch (e) { setError(errorText(e)); }
+    finally { setLoading(false); }
   }
-  const hasPreviewDate = !form.endsAt || previewDate <= form.endsAt;
-  const rate = promotionRates.filter(row => row.from <= previewDate && (!row.to || row.to > previewDate)).sort((a, b) => a.price - b.price)[0];
-  const boost = rate?.boost;
-  const day = weekday(previewDate);
-  const previewCommission = rate ? boost && boost.percent > rate.commission && (!boost.from || !!boost.to && boost.from <= previewDate && previewDate <= boost.to && boost.weekdays?.includes(day)) ? boost.percent : rate.commission : null;
-  const discountType = form.promotionType === 'FLAT_OFF' ? 'FIXED' : 'PERCENT';
-  const discountValue = Number(discountType === 'FIXED' ? form.discountAmount : form.discountPercent);
-  const partySize = form.promotionType === 'GROUP_DISCOUNT' ? Number(form.conditionValue) : 1;
-  const previewInput = rate && hasPreviewDate && Number.isFinite(discountValue) && discountValue > 0
-    && (discountType !== 'PERCENT' || discountValue <= 100) && Number.isInteger(partySize) && partySize >= 1 && partySize <= 99
-    ? JSON.stringify({ ratePlanId: rate.planId, travellerType: rate.travellerType, serviceDate: previewDate,
-      discountType, value: discountValue, partySize, stackWithPlatform: form.stackWithPlatform })
-    : '';
-  const [quoteResult, setQuoteResult] = useState<{ input: string; quote?: PromotionQuote }>();
-  useEffect(() => {
-    if (!previewInput) return;
-    let current = true;
-    const timer = window.setTimeout(() => {
-      void api.request<PromotionQuote>('/vendor/promotions/preview', { method: 'POST', body: previewInput })
-        .then(quote => { if (current) setQuoteResult({ input: previewInput, quote }); })
-        .catch(() => { if (current) setQuoteResult({ input: previewInput }); });
-    }, 220);
-    return () => { current = false; window.clearTimeout(timer); };
-  }, [previewInput]);
-  const quote = quoteResult?.input === previewInput ? quoteResult?.quote : undefined;
-  const quotePending = Boolean(previewInput && quoteResult?.input !== previewInput);
-  const currentPrice = quote ? Number(quote.standardPrice) : rate?.price ?? (selectedPreview?.startingPrice == null ? null : Number(selectedPreview.startingPrice));
-  const promoPrice = quote ? Number(quote.discountedPrice) : currentPrice == null || !hasPreviewDate || !Number.isFinite(discountValue) ? null : Math.max(0, Math.round(
-    (currentPrice - (discountType === 'FIXED' ? discountValue : currentPrice * discountValue / 100)) * 100
-  ) / 100);
-  function promotionPayload(draft: boolean) { return { ...form, discountPercent: form.promotionType === 'FLAT_OFF' ? 0 : Number(form.discountPercent), discountAmount: form.promotionType === 'FLAT_OFF' ? Number(form.discountAmount) : undefined, conditionValue: needsCondition ? Number(form.conditionValue) : undefined, maxDiscountedBookings: form.maxDiscountedBookings ? Number(form.maxDiscountedBookings) : undefined, bookingStartsAt: form.bookingStartsAt || undefined, bookingEndsAt: form.bookingEndsAt || undefined, draft }; }
-  async function persistPromotion(draft: boolean) { setBusy(true); setError(''); try { const payload = promotionPayload(draft); if (editingDraftId) await api.request(`/vendor/promotions/${editingDraftId}`, { method: 'PATCH', body: JSON.stringify(payload) }); else await api.request('/vendor/promotions', { method: 'POST', body: JSON.stringify(payload) }); setEditingDraftId(''); setForm({ name: '', productIds: [], promotionType: 'PERCENTAGE_OFF', discountPercent: '10', discountAmount: '', conditionValue: '', startsAt: '', endsAt: '', bookingStartsAt: '', bookingEndsAt: '', validWeekdays: [], maxDiscountedBookings: '', stackWithPlatform: false }); setWeekdayPreset('ALL'); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } }
-  async function savePromotion(event: React.FormEvent) { event.preventDefault(); await persistPromotion(false); }
-  function editDraft(row: Promotion) { const day = row.validWeekdays || []; setEditingDraftId(row.id); setForm({ name: row.name, productIds: [row.productId], promotionType: row.promotionType, discountPercent: String(row.discountPercent || 10), discountAmount: row.discountAmount == null ? '' : String(row.discountAmount), conditionValue: row.conditionValue == null ? '' : String(row.conditionValue), startsAt: row.startsAt?.slice(0, 10) || '', endsAt: row.endsAt?.slice(0, 10) || '', bookingStartsAt: row.bookingStartsAt?.slice(0, 10) || '', bookingEndsAt: row.bookingEndsAt?.slice(0, 10) || '', validWeekdays: day, maxDiscountedBookings: row.maxDiscountedBookings == null ? '' : String(row.maxDiscountedBookings), stackWithPlatform: Boolean(row.stackWithPlatform) }); setWeekdayPreset(!day.length ? 'ALL' : day.length === 5 && ['MON','TUE','WED','THU','FRI'].every((value) => day.includes(value)) ? 'WEEKDAYS' : day.length === 2 && ['SAT','SUN'].every((value) => day.includes(value)) ? 'WEEKENDS' : 'CUSTOM'); formRef.current?.scrollIntoView({ behavior: 'smooth' }); }
-  async function toggle(row: Promotion) { setError(''); try { await api.request(`/vendor/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active: !row.active }) }); await load(); } catch (e) { setError(errorText(e)); } }
+  useEffect(() => { void load(); }, []);
+  async function toggle(row: Promotion) {
+    setUpdating(true);
+    try {
+      await api.request(`/vendor/promotions/${row.id}`, { method: 'PATCH', body: JSON.stringify({ active: !row.active }) });
+      await load();
+    } catch (e) { setError(errorText(e)); }
+    finally { setUpdating(false); }
+  }
   if (loading) return <Loading />;
   return <>
-    <PageHeader title="Promotions" description="Discounts you fund to fill slots. Customers see them as a saving on the listing." action={<button className="btn primary" type="button" onClick={() => { formRef.current?.scrollIntoView({ behavior: 'smooth' }); formRef.current?.querySelector('input')?.focus({ preventScroll: true }); }}>+ New promotion</button>} />
+    <PageHeader title="Promotions" description="Discounts you fund to fill slots. Agents and guests see the saving on your listing."
+      action={<button className="btn primary" type="button" onClick={() => setEditor('new')}>+ New promotion</button>} />
     {error && <ErrorBox error={error} />}
-    <div className="table-wrap partner-promotion-list"><table><thead><tr><th>Promotion</th><th>Discount</th><th>Products</th><th>When</th><th className="r">Bookings</th><th className="r">Sales</th><th>Status</th></tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}>
-        <td>{row.name}</td>
-        <td>{row.promotionType === 'FLAT_OFF' ? money(row.discountAmount || 0) : `${row.discountPercent}%`}{row.conditionValue ? ` · condition ${row.conditionValue}` : ''}</td>
-        <td>{row.productName}</td>
-        <td>{row.startsAt && row.endsAt ? `${shortDate(row.startsAt)} – ${shortDate(row.endsAt)}` : 'Dates not set'}</td>
-        <td className="r">{row.impactTrackingAvailable ? row.bookings : '—'}</td>
-        <td className="r">{row.impactTrackingAvailable ? money(row.sales || 0) : '—'}</td>
-        <td>
-          <Badge value={row.adminPauseReason ? 'Paused by Voya' : row.draft ? 'DRAFT' : row.active ? 'LIVE' : 'PAUSED'} />
-          {row.adminPauseReason
-            ? <small>{row.adminPauseReason}</small>
-            : row.draft
-              ? <button className="btn small" onClick={() => editDraft(row)}>Edit draft</button>
-              : <button className="btn small" onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}
-        </td>
-      </tr>)}</tbody></table>{!rows.length && <div className="empty">No promotions configured.</div>}
+    <div className="partner-promotion-list" role="region" aria-label="Promotions" tabIndex={0}>
+      <table>
+        <thead><tr>
+          <th>Promotion</th><th>Discount</th><th>Product</th><th>When</th>
+          <th className="r">Bookings</th><th className="r">Sales</th><th>Status</th>
+        </tr></thead>
+        <tbody>{rows.map(row => {
+          const status = promotionStatus(row);
+          return <tr key={row.id}>
+            <td><b>{row.name}</b><small>{promotionTypes.find(([type]) => type === row.promotionType)?.[1] ?? row.promotionType}</small></td>
+            <td>{promotionDiscount(row)}</td>
+            <td>{row.productName}</td>
+            <td>{promotionDates(row)}</td>
+            <td className="r">{row.impactTrackingAvailable ? row.bookings ?? '—' : '—'}</td>
+            <td className="r">{row.impactTrackingAvailable && row.sales ? promotionMoney(row.sales, row.currency) : '—'}</td>
+            <td>
+              <Badge value={status} />
+              {row.adminPauseReason
+                ? <small>{row.adminPauseReason}</small>
+                : row.draft
+                  ? <button type="button" onClick={() => setEditor(row)}>Edit draft</button>
+                  : status !== 'Ended' && <button type="button" disabled={updating} onClick={() => void toggle(row)}>{row.active ? 'Pause' : 'Resume'}</button>}
+            </td>
+          </tr>;
+        })}</tbody>
+      </table>
+      {!rows.length && <div className="empty">No promotions configured.</div>}
     </div>
-    <div ref={formRef} className="partner-promotion-form-anchor"><Panel title={editingDraftId ? 'Edit promotion draft' : 'Create a promotion'}><p className="muted">Pick a type, set the discount, choose products and dates.</p><form className="partner-form-grid" onSubmit={(event) => void savePromotion(event)}>
-      <div className="partner-promotion-types" role="group" aria-label="Promotion type">{typeOptions.map(([value,title,description]) => <button key={value} type="button" className={form.promotionType === value ? 'active' : ''} onClick={() => setForm({ ...form, promotionType: value })}><b>{title}</b><span>{description}</span></button>)}</div>
-      <label><span>Promotion name</span><input required maxLength={120} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /><small>Only you see this.</small></label>
-      {form.promotionType === 'FLAT_OFF' ? <label><span>Discount amount (INR)</span><input type="number" min="1" required value={form.discountAmount} onChange={(e) => setForm({ ...form, discountAmount: e.target.value })} /></label> : <label><span>Discount (%)</span><input type="number" min="1" max="100" required value={form.discountPercent} onChange={(e) => setForm({ ...form, discountPercent: e.target.value })} /></label>}
-      {needsCondition && <label><span>{form.promotionType === 'EARLY_BIRD' ? 'Book at least this many days ahead' : form.promotionType === 'LAST_MINUTE' ? 'Book within this many hours' : 'Minimum group size'}</span><input type="number" min="1" step="1" required value={form.conditionValue} onChange={(e) => setForm({ ...form, conditionValue: e.target.value })} /></label>}
-      <label><span>Bookable from (optional)</span><SharedDatePicker ariaLabel="Bookable from" placeholder="Bookable from" clearable value={form.bookingStartsAt} onChange={nextDate => setForm({ ...form, bookingStartsAt: nextDate })} /></label>
-      <label><span>Bookable until (optional)</span><SharedDatePicker ariaLabel="Bookable until" placeholder="Bookable until" clearable value={form.bookingEndsAt} onChange={nextDate => setForm({ ...form, bookingEndsAt: nextDate })} /></label>
-      <label><span>Valid on activity days</span><select value={weekdayPreset} onChange={(e) => { const value = e.target.value as typeof weekdayPreset; setWeekdayPreset(value); if (value === 'ALL') setForm({ ...form, validWeekdays: [] }); if (value === 'WEEKDAYS') setForm({ ...form, validWeekdays: ['MON','TUE','WED','THU','FRI'] }); if (value === 'WEEKENDS') setForm({ ...form, validWeekdays: ['SAT','SUN'] }); if (value === 'CUSTOM') setForm({ ...form, validWeekdays: [] }); }}><option value="WEEKDAYS">Weekdays only</option><option value="ALL">All days</option><option value="WEEKENDS">Weekends only</option><option value="CUSTOM">Custom days</option></select></label>
-      {weekdayPreset === 'CUSTOM' && <fieldset className="partner-promotion-weekdays"><legend>Choose activity days</legend>{(['MON','TUE','WED','THU','FRI','SAT','SUN'] as const).map((day) => <label key={day}><input type="checkbox" checked={form.validWeekdays.includes(day)} onChange={(e) => setForm({ ...form, validWeekdays: e.target.checked ? [...form.validWeekdays, day] : form.validWeekdays.filter((value) => value !== day) })} />{day}</label>)}</fieldset>}
-      <div className="partner-product-choices partner-product-choices-full"><span>Apply to</span><div>{products.map((p) => <label key={p.id}><input type="checkbox" checked={form.productIds.includes(p.id)} onChange={(e) => setForm({ ...form, productIds: e.target.checked ? [...form.productIds, p.id] : form.productIds.filter((id) => id !== p.id) })} /><span>{p.experienceName}</span></label>)}</div></div>
-      <label><span>Max bookings (optional)</span><input type="number" min="1" placeholder="No limit" value={form.maxDiscountedBookings} onChange={(e) => setForm({ ...form, maxDiscountedBookings: e.target.value })} /></label>
-      <label className="partner-checkbox-field"><input type="checkbox" checked={form.stackWithPlatform} onChange={(e) => setForm({ ...form, stackWithPlatform: e.target.checked })} /> Stack with platform offers?</label>
-      <details className="partner-promotion-activity-dates" open><summary>Promotion activity date range (required)</summary><p className="muted">Controls which activity dates qualify. Bookable from/until above controls when customers can place the booking.</p><div><label><span>Activity date starts</span><SharedDatePicker ariaLabel="Activity date starts" placeholder="Activity date starts" required value={form.startsAt} onChange={nextDate => setForm({ ...form, startsAt: nextDate })} /></label><label><span>Activity date ends</span><SharedDatePicker ariaLabel="Activity date ends" placeholder="Activity date ends" required value={form.endsAt} onChange={nextDate => setForm({ ...form, endsAt: nextDate })} /></label></div></details>
-      {weekdayPreset === 'CUSTOM' && !form.validWeekdays.length && <p className="muted partner-promotion-weekday-error" role="alert">Choose at least one activity day, or select All days.</p>}
-      <div className="partner-promotion-submit"><button type="button" className="btn" disabled={busy || !form.productIds.length || !weekdaysValid} onClick={() => void persistPromotion(true)}>Save as draft</button><button type="submit" className="btn primary" disabled={busy || !form.productIds.length || !weekdaysValid}>{busy ? 'Saving…' : editingDraftId ? 'Publish promotion' : 'Create promotion'}</button>{editingDraftId && <button type="button" className="btn" onClick={() => { setEditingDraftId(''); setForm({ name: '', productIds: [], promotionType: 'PERCENTAGE_OFF', discountPercent: '10', discountAmount: '', conditionValue: '', startsAt: '', endsAt: '', bookingStartsAt: '', bookingEndsAt: '', validWeekdays: [], maxDiscountedBookings: '', stackWithPlatform: false }); }}>Cancel edit</button>}</div>
-    </form></Panel>
-      <div className="partner-dashboard-grid"><Panel title="Impact on the selected product"><div className="partner-promotion-preview"><b>{selectedPreview?.experienceName || 'Select a product to preview'}</b><div><span>Current price</span><strong>{currentPrice == null ? '—' : money(currentPrice)}</strong></div><div><span>Guest pays with promotion</span><strong>{promoPrice == null ? '—' : money(promoPrice)}</strong></div>
-      {quote && <><div><span>Voya commission</span><strong>{money(quote.commission, quote.currency)}</strong></div>
-        <div><span>You receive</span><strong>{money(quote.vendorPayable, quote.currency)}</strong></div>
-        <p className="muted">Sample checkout for {partySize} {partySize === 1 ? 'guest' : 'guests'} on {shortDate(previewDate)}{quote.startTime ? ' at ' + quote.startTime : ''}. Without this promotion you receive {money(quote.standardVendorPayable, quote.currency)}.</p>
-        {!quote.promotionApplied && <p role="status">A platform offer applies to this checkout. Enable stacking to include this promotion.</p>}
-      </>}
-      {!quote && !quotePending && previewCommission !== null && promoPrice !== null && currentPrice !== null && <>
-        <div><span>Estimated Voya commission · {previewCommission}%</span><strong>{money(Math.round(promoPrice * previewCommission / 100))}</strong></div>
-        <div><span>Estimated payout</span><strong>{money(promoPrice - Math.round(promoPrice * previewCommission / 100))}</strong></div>
-      </>}
-      {quotePending && <p role="status">Calculating checkout preview…</p>}
-      {selectedPreview && <p className="muted">You fund the discount. It also applies to eligible travel-agent quotes.</p>}
-      {!hasPreviewDate && <p role="status">No selected weekday falls within the activity date range.</p>}</div></Panel><Panel title="How customers see it"><div className="partner-promotion-preview"><b>{selectedPreview?.experienceName || 'Your activity listing'}</b><Badge value={form.name.trim() ? form.name.trim().toUpperCase().replaceAll(' ', '_') : 'PROMOTION'} /><p className="muted">The discount applies to the selected product dates and follows its current ticket rates.</p></div></Panel></div>
-    </div>
+    <PromotionResults summary={summary} />
+    {editor && <PromotionDialog draft={editor === 'new' ? undefined : editor}
+      onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); void load(); }} />}
   </>;
 }
 
