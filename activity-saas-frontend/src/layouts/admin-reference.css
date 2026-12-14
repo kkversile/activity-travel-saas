@@ -49,9 +49,16 @@ html[data-default-midnight] .admin-shell {
   background: var(--voya-surface); color: var(--voya-text); border-radius: 8px; padding: 7px 10px;
 }
 .admin-role-label { font-weight: 600; color: var(--voya-primary); white-space: nowrap; }
-.admin-reference-bar form { display: flex; gap: 4px; flex: 1; min-width: 0; }
+.admin-reference-bar .admin-menu-toggle, .admin-reference-bar .admin-mobile-search-close, .admin-profile-avatar { display: none; }
+.admin-bar-search { flex: 1; min-width: 0; }
+.admin-reference-bar form { display: flex; gap: 4px; min-width: 0; }
 .admin-reference-bar form input { width: min(100%, 370px); min-width: 0; }
 .admin-profile-toggle { max-width: 15em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.admin-alerts-toggle { position: relative; }
+.admin-alerts-count {
+  position: absolute; top: -3px; right: -3px; padding: 0 5px; min-width: 16px; border-radius: 999px;
+  background: var(--voya-error); color: var(--voya-surface); font-size: 11px; font-weight: 700; line-height: 16px;
+}
 .admin-bar-popover { position: absolute; right: 16px; top: 100%; z-index: 1; width: min(420px, calc(100% - 32px)); max-height: 55vh; overflow: auto; display: grid; gap: 8px; padding: 14px; background: var(--voya-surface); border: 1px solid var(--voya-border); border-radius: 10px; box-shadow: 0 8px 24px #13262e25; }
 .admin-bar-popover button { text-align: left; }
 .admin-bar-popover small { display: block; }
@@ -142,14 +149,31 @@ html[data-default-midnight] .admin-shell {
   .admin-overview .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 900px) {
-  .admin-reference-bar { position: relative; }
+  .admin-reference-bar .admin-menu-toggle,
+  .admin-reference-bar .admin-alerts-toggle,
+  .admin-reference-bar .admin-profile-toggle {
+    display: inline-grid; place-items: center; flex: 0 0 40px; width: 40px; min-height: 40px;
+    padding: 0; background: var(--voya-surface); box-shadow: none;
+  }
+  .admin-reference-bar .admin-menu-toggle { font-size: 18px; }
+  .admin-reference-bar .admin-alerts-toggle { margin-inline-start: auto; border-radius: 50%; font-size: 16px; }
+  .admin-reference-bar .admin-profile-toggle { border-radius: 50%; }
+  .admin-role-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .admin-profile-name, .admin-bar-search { display: none; }
+  .admin-profile-avatar {
+    display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+    background: var(--voya-warning-soft); color: var(--voya-warning); font-size: 12px; font-weight: 700;
+  }
+  .admin-bar-search.is-open {
+    position: absolute; inset: calc(100% + 4px) 16px auto; z-index: 1; display: grid; gap: 8px;
+    padding: 8px; border: 1px solid var(--voya-border); border-radius: 10px; background: var(--voya-surface);
+    box-shadow: 0 8px 24px #13262e25;
+  }
+  .admin-bar-search form input { flex: 1; width: auto; }
+  .admin-reference-bar .admin-mobile-search-close { display: inline-grid; place-items: center; min-width: 34px; padding: 0; font-size: 18px; }
+  .admin-bar-search .admin-bar-popover { position: static; width: 100%; padding: 4px; border: 0; box-shadow: none; }
 }
 @media (max-width: 600px) {
-  .admin-reference-bar { flex-wrap: wrap; }
-  .admin-reference-bar form { order: 1; flex-basis: 100%; }
-  .admin-reference-bar form input { flex: 1; }
-  .admin-reference-bar > button:first-of-type { margin-left: auto; }
-  .admin-profile-toggle { max-width: 9em; }
   .admin-overview .kpi-row { gap: 8px; }
 }
 .admin-shell .admin-overview .table-wrap,
