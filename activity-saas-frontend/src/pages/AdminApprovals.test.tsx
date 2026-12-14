@@ -349,6 +349,8 @@ describe('Admin work queue', () => {
   it.each([
     ['PAYOUT', 'RECONCILIATION_REQUIRED', 'settlements', { payoutId: 'work-record', tab: 'payouts' }],
     ['REFUND', 'FAILED', 'refunds', { bookingId: 'booking-id', refundId: 'work-record', tab: 'failed' }],
+    ['CANCELLATION_FINANCE', 'CANCELLED_PENDING_FINANCIAL', 'refunds', { bookingId: 'booking-id', cancellationId: 'work-record', tab: 'review' }],
+    ['CANCELLATION_FINANCE', 'VENDOR_SETTLEMENT_PENDING', 'settlements', { cancellationId: 'work-record', tab: 'reconciliation' }],
   ])('opens the exact %s record in its finance view', async (type, status, destination, selection) => {
     const onNavigate = vi.fn();
     vi.spyOn(api, 'request').mockImplementation(async path => {

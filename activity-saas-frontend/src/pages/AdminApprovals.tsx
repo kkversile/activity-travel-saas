@@ -21,7 +21,7 @@ type RoutedApproval = typeof additionalTypes[number][0];
 const routedApproval = (type: string) => additionalTypes.some(([key]) => key === type);
 type Approval = {
   id: string; publicCode?: string | null;
-  type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval;
+  type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'CANCELLATION_FINANCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval;
   details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null;
   ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
   amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
@@ -156,7 +156,8 @@ function AgentCreditReview({ review }: { review: AgentCommercialReview }) {
 export default function AdminApprovals({ onNavigate, currentUserId, canManageStaff, hideLegacyTerms }: {
   hideLegacyTerms?: boolean; currentUserId?: string; canManageStaff?: boolean;
   onNavigate: (page: 'vendors' | 'products' | 'agents' | 'refunds' | 'settlements', selection?:
-    { bookingId?: string; refundId?: string; payoutId?: string; tab: 'pending' | 'failed' | 'payouts' }) => void;
+    { bookingId?: string; refundId?: string; payoutId?: string; cancellationId?: string;
+      tab: 'pending' | 'failed' | 'payouts' | 'review' | 'reconciliation' }) => void;
 }) {
   const [rows, setRows] = useState<Approval[]>([]);
   const [{ type, queueView, workItemId }, setQueue] = useState(queueLocation);
@@ -432,6 +433,14 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     }
     if (row.type === 'PAYOUT') {
       onNavigate('settlements', { payoutId: row.id, tab: 'payouts' });
+      return;
+    }
+    if (row.type === 'CANCELLATION_FINANCE') {
+      if (row.status === 'CANCELLED_PENDING_FINANCIAL') {
+        onNavigate('refunds', { bookingId: row.ownerId || undefined, cancellationId: row.id, tab: 'review' });
+      } else {
+        onNavigate('settlements', { cancellationId: row.id, tab: 'reconciliation' });
+      }
       return;
     }
     if (row.type === 'FINANCE_STATEMENT_DIFFERENCE' && row.details?.Month) {
