@@ -26,6 +26,21 @@ function service(payoutReleaseApprovalRequest: any, payout: any = {}) {
 }
 
 describe('payout release maker-checker', () => {
+  it('rejects a weekly selection containing a test transfer before approving any payout', async () => {
+    const requests = { findMany: jest.fn().mockResolvedValue([{ id: 'real-review', payoutId: 'real' }, { id: 'test-review', payoutId: 'test' }]), update: jest.fn() };
+    const s = service(requests);
+    s.tx.$queryRaw = jest.fn();
+    s.tx.payout.findMany.mockResolvedValue([
+      { id: 'real', dueDate: new Date('2031-03-11'), mockTransfer: false },
+      { id: 'test', dueDate: new Date('2031-03-11'), mockTransfer: true },
+    ]);
+    const selection = { weekStart: '2031-03-10', approvalIds: ['real-review', 'test-review'] };
+    await expect(s.service.approvePayoutWeek(checker, selection)).rejects.toThrow('PAYOUT_WEEK_TEST_TRANSFER');
+    await expect(s.service.preparePayoutWeekHandoff(checker, selection)).rejects.toThrow('PAYOUT_WEEK_TEST_TRANSFER');
+    expect(requests.update).not.toHaveBeenCalled();
+    expect(s.audit.write).not.toHaveBeenCalled();
+  });
+
   it('blocks an unattributed historical canonical payout before creating a release request', async () => {
     const create = jest.fn();
     const s = service({ findFirst: jest.fn().mockResolvedValue(null), create }, { outletId: null });
