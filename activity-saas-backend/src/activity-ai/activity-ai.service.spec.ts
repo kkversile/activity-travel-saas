@@ -553,7 +553,7 @@ describe('ActivityAiService', () => {
   it.each([
     ['highlights', 'garden walk\nlake view\nwoodland paths', 'Guided garden walk\nLake views\nWoodland paths', 'Garden walk\nViews of the lake\nWoodland paths'],
     ['inclusion', 'park entry\n1 meal', 'Park admission\n1 buffet lunch', 'Admission to the park\n1 meal'],
-    ['exclusion', 'hotel transfers\npaid games', 'Hotel transfers\nPaid arcade games', 'Transfers from the hotel\nGames available separately for a fee'],
+    ['exclusion', 'hotel transfers\npaid games', 'Hotel transfers\nPaid arcade games', 'Hotel transfers\nGames available separately for a fee'],
   ] as const)('reviews both %s edits from the original after failed research', async (field, text, unsafe, revised) => {
     const { provider, service } = generateHarness();
     provider.generate
@@ -582,20 +582,57 @@ describe('ActivityAiService', () => {
     const { provider, service } = generateHarness();
     const sources = [{ url: 'https://example.org/park', title: 'Park' }];
     provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
-      .mockResolvedValueOnce({ content: { text: revised }, webSources: sources });
+      .mockResolvedValueOnce({ content: { text: revised }, webSources: sources })
+      .mockResolvedValueOnce({ content: { faithful: true } });
     await expect(service.rewrite(actor, { field, text })).resolves.toEqual({ text: revised, sources, researchAttempts: 2 });
-    expect(provider.generate).toHaveBeenCalledTimes(2);
+    expect(provider.generate).toHaveBeenCalledTimes(field === 'highlights' ? 2 : 3);
   });
 
   it.each([
     ['highlights', 'Lake views\nForest walks\nPicnic lawn', 'Lake views\nLake views\nPicnic lawn'],
     ['inclusion', 'Entry\n1 meal', 'Entry\n2 meals'],
-    ['exclusion', 'Pickup\nDinner', 'Pickup\nDinner included'],
   ] as const)('never offers an invalid %s list on retry', async (field, text, invalid) => {
     const { provider, service } = generateHarness();
     provider.generate.mockResolvedValue({ content: { text: invalid }, webSources: [{ url: 'https://example.org', title: 'Park' }] });
     await expect(service.rewrite(actor, { field, text })).rejects.toThrow('Could not verify');
     expect(provider.generate).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['Meals and drinks\nRound-trip transportation', 'Meals and beverages\nOne-way transportation'],
+    ['Hotel transfers', 'Transfers from hotels'],
+    ['Airport pickup', 'Airport pickup and drop-off'],
+    ['Pickup\nDinner', 'Pickup\nDinner included'],
+    ['Lunch\n2 drinks', 'Lunch\n3 drinks'],
+    ['Dinner', 'Dinner for an additional fee'],
+  ])('keeps the original exclusions after unsafe sourced and draft retries for %s', async (text, unsafe) => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockResolvedValue({ content: { text: unsafe, faithful: true }, webSources: [{ title: 'Park', url: 'https://example.org' }] });
+    await expect(service.rewrite(actor, { field: 'exclusion', text })).resolves.toEqual({
+      text, sourceBasis: 'draft', researchAttempts: 2, draftAttempts: 2,
+    });
+    expect(provider.generate).toHaveBeenCalledTimes(4);
+  });
+
+  it('accepts a faithful edit after rejecting a changed direction and a narrower sourced exclusion', async () => {
+    const { provider, service } = generateHarness();
+    const text = 'Meals and drinks\nRound-trip transportation';
+    const sources = [{ title: 'Park', url: 'https://example.org' }];
+    const narrowed = 'Lunch and drinks\nRound-trip transportation';
+    const revised = 'Meals and beverages\nRound-trip transportation';
+    provider.generate
+      .mockResolvedValueOnce({ content: { text: narrowed }, webSources: sources })
+      .mockResolvedValueOnce({ content: { faithful: false } })
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' } })
+      .mockResolvedValueOnce({ content: { text: 'Meals and beverages\nTransportation' } })
+      .mockResolvedValueOnce({ content: { text: revised } })
+      .mockResolvedValueOnce({ content: { faithful: true } });
+    await expect(service.rewrite(actor, { field: 'exclusion', text })).resolves.toEqual({
+      text: revised, sourceBasis: 'draft', researchAttempts: 2, draftAttempts: 2,
+    });
+    expect(provider.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      user: JSON.stringify({ original: text, proposed: narrowed }), allowWebSearch: false,
+    }));
   });
 
   it.each(['inclusion', 'exclusion', 'highlights'] as const)('cannot populate empty %s from unsourced guesses', async field => {
@@ -627,7 +664,8 @@ describe('ActivityAiService', () => {
     } as Record<string, string>)[key] ?? fallback) };
     const sources = [{ title: 'Ramoji Film City packages', url: 'https://rfcadmin.ramojifilmcity.com/daytour/packages' }];
     const provider = { generate: jest.fn()
-      .mockResolvedValueOnce({ content: { text: '- Hotel pickup and drop-off\n- Optional arcade games, payable separately' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { text: '- Hotel pickup and drop-off\n- Arcade games, payable separately' }, webSources: sources })
+      .mockResolvedValueOnce({ content: { faithful: true } })
       .mockResolvedValueOnce({ content: { text: 'Hotel pickup and drop-off\nArcade games\nDrinks' }, webSources: sources })
       .mockResolvedValue({ content: { text: 'NO_MATCH' }, webSources: sources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
@@ -635,17 +673,17 @@ describe('ActivityAiService', () => {
       context: { title: 'Ramoji Film City', destination: 'Hyderabad, India' } } as const;
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
-    await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Hotel pickup and drop-off\nOptional arcade games, payable separately', sources });
+    await expect(service.rewrite(vendor, original)).resolves.toEqual({ text: 'Hotel pickup and drop-off\nArcade games, payable separately', sources });
     expect(provider.generate).toHaveBeenCalledWith(expect.objectContaining({
       requireWebSearch: true,
       system: expect.stringMatching(/Never add to the vendor’s list[\s\S]*matter-of-fact wording/),
       user: JSON.stringify({ task: 'research-listing-exclusion', items: ['hotel pickup and drop off', 'paid arcade games'],
         context: original.context }),
     }));
-    await expect(service.rewrite(vendor, original)).rejects.toThrow('Could not verify what this ticket excludes');
+    await expect(service.rewrite(vendor, original)).resolves.toMatchObject({ text: original.text, draftAttempts: 2 });
     await expect(service.rewrite(vendor, { ...original, text: '' })).rejects.toThrow('Add the exact package name');
     provider.generate.mockResolvedValue({ content: { text: 'Hotel pickup and drop-off, available separately for an additional fee.\nArcade games' }, webSources: sources });
-    await expect(service.rewrite(vendor, original)).rejects.toThrow('Could not verify what this ticket excludes');
+    await expect(service.rewrite(vendor, original)).resolves.toMatchObject({ text: original.text, draftAttempts: 2 });
   });
 
   it('researches three to six highlights from the product title without a tone or existing notes', async () => {
@@ -712,7 +750,8 @@ describe('ActivityAiService', () => {
 
     await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not verify what this ticket includes');
     await expect(service.rewrite(vendor, { ...input, text: '' })).rejects.toThrow('Add the exact package name');
-    provider.generate.mockResolvedValueOnce({ content: { text: 'Ramoji Film City studio tour' }, webSources });
+    provider.generate.mockResolvedValueOnce({ content: { text: 'Ramoji Film City studio tour' }, webSources })
+      .mockResolvedValueOnce({ content: { faithful: true } });
     await expect(service.rewrite(vendor, input)).resolves.toEqual({ text: 'Ramoji Film City studio tour', sources: webSources });
   });
 
