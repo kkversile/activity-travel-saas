@@ -149,10 +149,18 @@ function readTicketTerms(field: 'inclusion' | 'exclusion', answer: string[], dra
   }
 }
 
-function draftGuidance(field: ResearchedListingField, retry: boolean) {
+function draftGuidance(field: ResearchedListingField, retry: boolean, length: number) {
   const retryHint = retry ? 'Try a different sentence structure. Make a small, clear edit to the original wording. Keep every qualifier and exclusion. ' : '';
   if (field === 'summary') return retryHint + 'Write a one-line short summary of 20–160 characters.';
-  if (field === 'description') return retryHint + 'Write a full description of 100–10,000 characters. Preserve the sequence of events and booking conditions. Use short paragraphs where helpful.';
+  if (field === 'description') {
+    const guidance = 'Write a full description of 100–10,000 characters. Preserve the sequence of events and booking conditions. Use short paragraphs where helpful.';
+    if (!retry || length < 100 || length > 200) return retryHint + guidance;
+    return [
+      retryHint + guidance,
+      'The original is already long enough (' + length + ' characters). The first edit was unusable. Do not shorten the description.',
+      'Rephrase just the opening sentence using a natural, complete clause. Leave the other sentences verbatim. Keep validity periods, inclusions and exclusions exactly as supplied. Do not add details or filler.',
+    ].join(' ');
+  }
   const format = 'Return plain text with one item per line in the text property. No bullets, numbering or headings. ';
   const second = retry ? 'The first draft edit did not produce a usable change. Rephrase at least one line by changing its grammatical structure, for example by expanding a compound noun into a short phrase. Leave other lines alone if already clear. Preserve every qualifier and the original order. Return the original only if no faithful alternative is possible. ' : '';
   return format + second + (field === 'highlights'
@@ -415,8 +423,11 @@ export class ActivityAiService {
         if (!retryable || attempt === attempts) throw error;
       }
     }
-    // A valid supplied exclusion is still usable if both alternatives failed review.
+    // A valid original is still usable if both alternatives failed review.
     // Never substitute a rejected edit or imply that the original was verified.
+    if (field === 'description' && fitsListingCopy(field, text)) {
+      return { text, sourceBasis: 'draft' as const, draftAttempts: attempts };
+    }
     if (field === 'exclusion') {
       const original = listEntries(text);
       if (text.length <= listingRewriteLimits.exclusion && validList(field, original, original)) {
@@ -433,7 +444,7 @@ export class ActivityAiService {
     const edit = await this.provider.generate({
       system: [
         LISTING_REWRITE_PROMPT, LISTING_TONE_GUIDANCE[tone],
-        draftGuidance(field, retry),
+        draftGuidance(field, retry, text.length),
         'Edit only the supplied text. Keep numbers and currencies exactly as written. Never invent details to meet the length limit. If necessary, return the original.',
         'Return exactly one JSON object shaped like {"text":"the rewritten wording"}.',
       ].join('\n\n'),
