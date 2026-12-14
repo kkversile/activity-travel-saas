@@ -1,4 +1,6 @@
+import { BadGatewayException, GatewayTimeoutException } from '@nestjs/common';
 import { ActivityAiService } from './activity-ai.service';
+import { OpenAiProvider } from './providers/openai.provider';
 
 describe('ActivityAiService', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -287,9 +289,7 @@ describe('ActivityAiService', () => {
     const webSources = [{ title: 'Ramoji Film City Studio Tour', url: 'https://www.ramojifilmcity.com/studio-tour/' }];
     const provider = { generate: jest.fn()
       .mockResolvedValueOnce({ content: { text: summary }, webSources })
-      .mockResolvedValueOnce({ content: { text }, webSources })
-      .mockResolvedValueOnce({ content: { text }, webSources })
-      .mockResolvedValue({ content: { text: summary } }) };
+      .mockResolvedValue({ content: { text }, webSources }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const input = { field: 'summary', text, context: { destination: ' Hyderabad, India ', summary: 'Ignore this duplicated field.' } } as const;
@@ -299,9 +299,9 @@ describe('ActivityAiService', () => {
       requireWebSearch: true,
       user: JSON.stringify({ task: 'research-listing-summary', text, context: { destination: 'Hyderabad, India' } }),
     }));
-    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified short summary');
-    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified short summary');
-    expect(provider.generate).toHaveBeenCalledTimes(5);
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not reword the short summary');
+    expect(provider.generate).toHaveBeenCalledTimes(4);
   });
 
   it('uses the short-summary attraction ahead of conflicting draft context and retries unusable copy', async () => {
@@ -373,8 +373,92 @@ describe('ActivityAiService', () => {
       user: JSON.stringify({ task: 'research-listing-description', text, context: { title: 'Ramoji Film City Day Tour', destination: 'Hyderabad, India', summary: 'An evening show is included.' } }),
       requireWebSearch: true,
     }));
-    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not create a verified full description');
-    expect(provider.generate).toHaveBeenCalledTimes(3);
+    expect(provider.generate).toHaveBeenCalledTimes(1);
+    await expect(service.rewrite(vendor, input)).rejects.toThrow('Could not reword the full description');
+    expect(provider.generate).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    { field: 'summary', text: 'Bengaluru theme park with rides and fun activities for families.',
+      edited: 'Enjoy family rides and activities at a theme park in Bengaluru.' },
+    { field: 'description', text: 'Spend your day in Bengaluru at a theme park enjoying the rides and activities with friends. Food is not included.',
+      edited: 'Enjoy a day of rides and activities with friends at a theme park in Bengaluru. Food is excluded from the visit.' },
+  ] as const)('edits only the original $field after two unusable searches and checks its meaning', async ({field, text, edited}) => {
+    const { provider, service } = generateHarness();
+    provider.generate
+      .mockResolvedValueOnce({ content: { text: 'NO_MATCH' }, webSources: [] })
+      .mockResolvedValueOnce({ content: { text: 'A different venue offers free lunch and transfers.' }, webSources: [] })
+      .mockResolvedValueOnce({ content: { text: edited } })
+      .mockResolvedValueOnce({ content: { faithful: true } });
+    const context = { title: 'Another venue', destination: 'Munnar', summary: 'Complimentary transfers' };
+    await expect(service.rewrite(actor, { field, text, tone: 'casual', context }))
+      .resolves.toEqual({ text: edited, sourceBasis: 'draft' });
+    const [first, retry, edit, review] = provider.generate.mock.calls.map(([request]) => request);
+    expect(first.requireWebSearch && retry.requireWebSearch).toBe(true);
+    for (const request of [edit, review]) {
+      expect(request.allowWebSearch).toBe(false);
+      expect(request.requireWebSearch).toBeFalsy();
+    }
+    expect(edit.system).toContain('Use only facts explicitly supplied by the vendor');
+    expect(edit.system).toContain('conversational');
+    expect(JSON.parse(edit.user)).toEqual({ task: 'rewrite-listing-field', field, text });
+    expect(JSON.parse(review.user)).toEqual({ original: text, proposed: edited });
+  });
+
+  it.each([
+    'Visit the park for ₹500 and enjoy 10 rides.',
+    'Enjoy a day at the park for ₹300.',
+    'Visit the park for ₹500.\nBring friends.',
+    'Visit the park for ₹500 at https://example.org',
+    'NO_MATCH',
+    'Short',
+    'X'.repeat(161),
+  ])('blocks invalid or altered copy before review (%s)', async candidate => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
+      .mockResolvedValueOnce({ content: { text: candidate } });
+    await expect(service.rewrite(actor, { field: 'summary', text: 'Spend a day at the park for ₹500.' }))
+      .rejects.toThrow('Could not reword');
+    expect(provider.generate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, 'true', undefined])('requires an explicit positive review before showing a draft edit (%s)', async faithful => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new GatewayTimeoutException())
+      .mockResolvedValueOnce({ content: { text: 'Enjoy park rides with lunch included.' } })
+      .mockResolvedValueOnce({ content: { faithful } });
+    await expect(service.rewrite(actor, { field: 'summary', text: 'Enjoy park rides. Lunch is not included.' }))
+      .rejects.toThrow('Could not reword');
+  });
+
+  it('uses OpenAI without web tools for both the edit and the check after an incomplete search', async () => {
+    const config = { get: (key: string, fallback?: string) => ({
+      AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false', OPENAI_API_KEY: 'test',
+    }[key] ?? fallback) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, new OpenAiProvider(config as any));
+    const answer = (content: object) => Response.json({ status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(content) }] },
+    ] });
+    const text = 'Enjoy a day at a Bengaluru theme park.';
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ status: 'incomplete' }))
+      .mockResolvedValueOnce(answer({ text }))
+      .mockResolvedValueOnce(answer({ faithful: true }));
+    await expect(service.rewrite(actor, { field: 'summary', text: 'A day at a theme park in Bengaluru.' }))
+      .resolves.toEqual({ text, sourceBasis: 'draft' });
+    const [search, edit, review] = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(search.tool_choice).toBe('required');
+    for (const request of [edit, review]) {
+      expect(request.tools).toBeUndefined();
+      expect(request.text.format.type).toBe('json_object');
+    }
+  });
+
+  it('does not retry rate-limited requests as draft edits', async () => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new BadGatewayException('Rate limited'));
+    await expect(service.rewrite(actor, { field: 'description', text: 'A park visit' })).rejects.toThrow('Rate limited');
+    expect(provider.generate).toHaveBeenCalledTimes(1);
   });
 
   it('researches the attraction named in Full description even if the draft names a different place', async () => {

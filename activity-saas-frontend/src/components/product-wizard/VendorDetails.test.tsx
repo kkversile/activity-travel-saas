@@ -117,6 +117,21 @@ describe('Details & photos', () => {
     expect(within(panel).getByRole('heading', { name: 'Additional content' })).toBeVisible();
   });
 
+  it.each(['Short summary', 'Full description'])('labels a draft-only %s rewrite and requires vendor approval', async label => {
+    const request = await openDetails({ description: 'The museum has a permanent collection. During your museum visit, explore the exhibits in that collection.' });
+    const input = screen.getByLabelText(new RegExp('^' + label)) as HTMLInputElement;
+    const original = input.value;
+    const text = label === 'Short summary' ? 'Visit the permanent collection.' :
+      'During your museum visit, explore the exhibits that make up the permanent collection on display at the museum.';
+    request.mockResolvedValueOnce({ text, sourceBasis: 'draft' });
+    fireEvent.click(screen.getByRole('button', { name: 'Improve ' + label + ' with AI' }));
+    expect(await screen.findByText(/Reworded from your draft only/)).toBeVisible();
+    expect(screen.queryByLabelText('Web sources')).toBeNull();
+    expect(input).toHaveValue(original);
+    fireEvent.click(screen.getByText('Use suggestion'));
+    expect(input).toHaveValue(text);
+  });
+
   it('applies AI suggestions and saves accessibility and overnight choices with the listing', async () => {
     const request = await openDetails();
     expect(screen.getAllByRole('button', { name: /^Improve .* with AI$/ })).toHaveLength(5);

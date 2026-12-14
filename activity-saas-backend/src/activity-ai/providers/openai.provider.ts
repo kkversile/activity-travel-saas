@@ -37,6 +37,8 @@ function readWebResult(parts: OutputPart[]) {
   return { text, sources: [...sources.values()].reverse().slice(0, 3) };
 }
 
+export class WebSearchUnavailableException extends BadGatewayException {}
+
 @Injectable()
 export class OpenAiProvider implements AiProvider {
   constructor(private readonly config: ConfigService) {}
@@ -108,6 +110,12 @@ export class OpenAiProvider implements AiProvider {
         throw new ServiceUnavailableException('OpenAI rejected the configured credential.');
       }
       if (response.status === 429) throw new BadGatewayException('OpenAI is temporarily rate limited. Try again shortly.');
+      if (input.requireWebSearch && response.status === 400) {
+        const body = await response.json().catch(() => null) as { error?: { param?: string } } | null;
+        if (/^(?:tools\b|tool_choice\b|max_tool_calls\b)/.test(body?.error?.param ?? '')) {
+          throw new WebSearchUnavailableException('OpenAI web search is unavailable.');
+        }
+      }
       if (!response.ok) throw new BadGatewayException(`OpenAI could not generate a draft (HTTP ${response.status}).`);
       result = await response.json() as OpenAiResponse;
     } catch (error) {
@@ -118,7 +126,10 @@ export class OpenAiProvider implements AiProvider {
       throw new BadGatewayException('OpenAI could not return an activity draft.');
     }
 
-    if (result.status !== 'completed') throw new BadGatewayException('OpenAI returned an incomplete activity draft.');
+    if (result.status !== 'completed') {
+      if (input.requireWebSearch) throw new WebSearchUnavailableException('OpenAI web search did not complete.');
+      throw new BadGatewayException('OpenAI returned an incomplete activity draft.');
+    }
     const parts = result.output
       ?.flatMap(item => item.type === 'message' ? item.content ?? [] : [])
       .filter(part => part.type === 'output_text') ?? [];
