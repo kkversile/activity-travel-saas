@@ -1,12 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { AGENT_TIERS_SETTING_KEY, defaultAgentTiers } from '../common/agent-tier-defaults';
 import { AuthUser } from '../common/auth.types';
 import { productionBookingSql } from '../common/booking-reporting';
 import { Permission, hasPermission } from '../common/permissions';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { vendorConfirmationDecisionsSql } from '../experience-matching/reference-selection-metrics';
+import { agentPerformanceColumns, readAgentPerformanceReport } from './admin-agent-performance-report';
 import { productQcReportColumns, readProductQcReport } from './admin-product-qc-report';
 import { readSupplyCoverage } from './admin-supply-coverage-report';
 
@@ -17,7 +17,7 @@ type Report = {
   description: string;
   permissions: Permission[];
   columns: string[];
-} & ({ query: (period: Period, start: Date, end: Date) => Prisma.Sql } | { id: 'qc' | 'supply'; query?: undefined });
+} & ({ query: (period: Period, start: Date, end: Date) => Prisma.Sql } | { id: 'agents' | 'qc' | 'supply'; query?: undefined });
 
 const sql = Prisma.sql;
 const exportRowLimit = 10000;
@@ -61,31 +61,8 @@ const reports: Report[] = [
       SELECT p."productCode",r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,round(100.0*coalesce(b.n,0)/nullif(v.n,0),2) ratio
       FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
-  { id: 'agents', name: 'Agent performance', description: 'Agency GMV by currency, with current tier, wallet and credit', permissions: ['agent.governance.view','booking.view.admin'],
-    columns: ['Agent ID', 'Agency', 'Booking currency', 'Bookings', 'GMV', 'Current tier', 'Tier GMV band (INR)',
-      'Wallet balance (INR, current)', 'Credit outstanding (INR, current)', 'Credit limit (INR, current)'],
-    query: period => sql`WITH sales AS (
-      SELECT b."agentTenantId", b.currency, count(*)::int bookings, sum(b.amount) gmv FROM "Booking" b
-      WHERE b."agentTenantId" IS NOT NULL AND ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1, 2
-    ), tiers AS (
-      SELECT entry->>'name' name, entry->>'threshold' threshold
-      FROM jsonb_array_elements(COALESCE(
-        (SELECT CASE WHEN jsonb_typeof(value->'tiers') = 'array' THEN value->'tiers'
-                     WHEN jsonb_typeof(value) = 'array' THEN value END
-         FROM global_settings WHERE "tenantId" IS NULL AND key = ${AGENT_TIERS_SETTING_KEY} ORDER BY "updatedAt" DESC, id LIMIT 1),
-        ${JSON.stringify(defaultAgentTiers)}::jsonb
-      )) AS entry
-    ), agent_rows AS (
-      SELECT t.id, t.name, s.currency, coalesce(s.bookings, 0) bookings, s.gmv, c.tier, c."walletBalance", c."creditOutstanding", c."creditLimit",
-        row_number() OVER (PARTITION BY t.id ORDER BY (s.currency = 'INR') DESC NULLS LAST, s.currency) as profile_row
-      FROM "Tenant" t LEFT JOIN sales s ON s."agentTenantId" = t.id LEFT JOIN "AgentCommercialProfile" c ON c."tenantId" = t.id
-      WHERE t.kind = 'TRAVEL_AGENT'
-    )
-    SELECT a.id, a.name, a.currency, a.bookings, a.gmv, a.tier, (SELECT threshold FROM tiers WHERE name = a.tier LIMIT 1),
-      CASE WHEN profile_row = 1 THEN a."walletBalance" END,
-      CASE WHEN profile_row = 1 THEN a."creditOutstanding" END,
-      CASE WHEN profile_row = 1 THEN a."creditLimit" END
-    FROM agent_rows a ORDER BY a.name, a.id, a.currency` },
+  { id: 'agents', name: 'Agent performance', description: 'GMV by currency, wallet, credit and progress toward the next tier',
+    permissions: ['agent.governance.view','booking.view.admin'], columns: agentPerformanceColumns },
   { id: 'channels', name: 'Channel report', description: 'Booking outcomes and recorded API requests and errors per channel', permissions: ['distribution.view','booking.view.admin'],
     columns: ['Channel', 'Booking status', 'Currency', 'Bookings', 'GMV', 'API calls recorded', 'API errors recorded', 'Days with recorded API traffic'],
     query: period => sql`WITH sales AS (
@@ -176,7 +153,9 @@ export class AdminReportsService {
     if (start >= end || end.getTime() - start.getTime() > 366 * 86400000) throw new BadRequestException('Choose a period from 1 to 366 days.');
     const rows = report.query
       ? await this.readSqlRows(report.columns, report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`, start, end))
-      : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
+      : report.id === 'agents'
+        ? await readAgentPerformanceReport(this.prisma, start, end, exportRowLimit + 1)
+        : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
     if (rows.length > exportRowLimit) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
     return { columns: report.columns, rows };
   }
