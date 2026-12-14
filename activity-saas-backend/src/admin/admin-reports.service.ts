@@ -6,6 +6,7 @@ import { productionBookingSql } from '../common/booking-reporting';
 import { Permission, hasPermission } from '../common/permissions';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { vendorConfirmationDecisionsSql } from '../experience-matching/reference-selection-metrics';
 import { productQcReportColumns, readProductQcReport } from './admin-product-qc-report';
 import { readSupplyCoverage } from './admin-supply-coverage-report';
 
@@ -16,7 +17,7 @@ type Report = {
   description: string;
   permissions: Permission[];
   columns: string[];
-} & ({ query: (period: Period) => Prisma.Sql } | { id: 'qc' | 'supply'; query?: undefined });
+} & ({ query: (period: Period, start: Date, end: Date) => Prisma.Sql } | { id: 'qc' | 'supply'; query?: undefined });
 
 const sql = Prisma.sql;
 const exportRowLimit = 10000;
@@ -27,16 +28,32 @@ const reports: Report[] = [
     query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, b.channel, r."cityName" city, r.category, b.currency, count(*)::int bookings,
       sum(b.amount) gmv, sum(e."voyaRevenue") revenue FROM "Booking" b LEFT JOIN "ProductRevision" r ON r.id=b."productRevisionId"
       LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
-  { id: 'vendors', name: 'Vendor performance', description: 'GMV, confirmations, cancellations and guest rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
-    columns: ['Vendor ID','Vendor','Currency','Bookings','GMV','Confirmed at any point','Cancelled','Average published rating in period'],
-    query: period => sql`WITH ratings AS (
+  { id: 'vendors', name: 'Vendor performance', description: 'GMV by currency, vendor acceptance, cancellations and guest rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
+    columns: ['Vendor ID','Vendor','Currency','Bookings','GMV','Confirmed at any point','Cancelled','Average published rating in period',
+      'Vendor confirmation decisions (all currencies)','Vendor confirmations accepted','Vendor acceptance (%)'],
+    query: (period, start, end) => sql`WITH ratings AS (
       SELECT review."tenantId", avg(review.rating) rating FROM "VendorReview" review
       JOIN "Product" product ON product.id=review."productId" AND NOT product."isTestData"
       WHERE review.status='PUBLISHED' AND ${period(sql`review."reviewedAt"`)} GROUP BY 1
+    ), sales AS (
+      SELECT b."vendorTenantId" AS "vendorId", b.currency, count(*)::int bookings, sum(b.amount) gmv,
+        count(b."confirmedAt")::int confirmed, count(*) FILTER (WHERE b.status='CANCELLED')::int cancelled
+      FROM "Booking" b WHERE ${period(bookingDate)} AND ${productionBookingSql}
+      GROUP BY 1,2
+    ), outcomes AS (${vendorConfirmationDecisionsSql(start, end)}), vendor_rows AS (
+      SELECT COALESCE(s."vendorId", o."vendorId") AS "vendorId", s.currency, s.bookings, s.gmv, s.confirmed, s.cancelled,
+        o.decisions, o.accepted,
+        -- Report vendor-wide decisions once, even when sales span several currencies.
+        row_number() OVER (PARTITION BY COALESCE(s."vendorId", o."vendorId")
+          ORDER BY (s.currency = 'INR') DESC NULLS LAST, s.currency) AS vendor_row
+      FROM sales s FULL JOIN outcomes o ON o."vendorId"=s."vendorId"
     )
-      SELECT t.id, t.name,b.currency,count(*)::int bookings,sum(b.amount) gmv,count(b."confirmedAt")::int confirmed,
-      count(*) FILTER (WHERE b.status='CANCELLED')::int cancelled,round(max(r.rating),2) rating FROM "Booking" b JOIN "Tenant" t ON t.id=b."vendorTenantId"
-      LEFT JOIN ratings r ON r."tenantId"=t.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY t.id,t.name,b.currency ORDER BY 2,1,3` },
+    SELECT t.id, t.name, v.currency, COALESCE(v.bookings,0), v.gmv, COALESCE(v.confirmed,0), COALESCE(v.cancelled,0), round(r.rating,2),
+      CASE WHEN v.vendor_row=1 THEN COALESCE(v.decisions,0) END,
+      CASE WHEN v.vendor_row=1 THEN COALESCE(v.accepted,0) END,
+      CASE WHEN v.vendor_row=1 THEN round(100.0*v.accepted/NULLIF(v.decisions,0),2) END
+    FROM vendor_rows v JOIN "Tenant" t ON t.id=v."vendorId" AND t.kind='VENDOR'
+    LEFT JOIN ratings r ON r."tenantId"=t.id ORDER BY 2,1,3` },
   { id: 'funnel', name: 'Product funnel', description: 'Views, bookings and bookings per 100 views', permissions: ['product.view','booking.view.admin'],
     columns: ['Product code','Product','Views','Bookings','Bookings per 100 views'],
     query: period => sql`WITH views AS (SELECT "productId",count(*) n FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1),
@@ -158,7 +175,7 @@ export class AdminReportsService {
     end.setUTCDate(end.getUTCDate() + 1);
     if (start >= end || end.getTime() - start.getTime() > 366 * 86400000) throw new BadRequestException('Choose a period from 1 to 366 days.');
     const rows = report.query
-      ? await this.readSqlRows(report.columns, report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`))
+      ? await this.readSqlRows(report.columns, report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`, start, end))
       : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
     if (rows.length > exportRowLimit) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
     return { columns: report.columns, rows };
