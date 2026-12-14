@@ -1,5 +1,5 @@
 .kyc-profile {
-  color: var(--voya-text);
+  color: var(--voya-page-text, var(--voya-text));
   font: 15px/1.5 var(--partner-font);
   overflow-wrap: anywhere;
 }
@@ -10,8 +10,9 @@
   letter-spacing: -.02em;
   margin: 0;
 }
-.kyc-profile > header p { margin: 4px 0 0; color: var(--voya-muted); }
+.kyc-profile > header p { margin: 4px 0 0; color: var(--voya-page-muted, var(--voya-muted)); }
 .kyc-profile .kyc-card {
+  color: var(--voya-surface-text, var(--voya-text));
   background: var(--voya-surface);
   border: 1px solid var(--voya-border);
   border-radius: 14px;

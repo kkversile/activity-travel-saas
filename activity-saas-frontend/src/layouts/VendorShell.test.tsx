@@ -14,6 +14,18 @@ describe('VendorShell navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Products' }));
     expect(navigate).toHaveBeenCalledWith('products');
   });
+  it.each(['APPROVED', 'DRAFT'])('scopes the configured profile palette and shortcut for %s vendors', status => {
+    const navigate = vi.fn();
+    const { container } = render(<VendorShell activeKey="onboarding" navItems={partnerHubNavigation}
+      onboardingStatus={status} vendorName="Goa Coastal" statusLabel="Vendor" onNavigate={navigate}
+      onSignOut={vi.fn()} onChangePassword={vi.fn()}><div>Profile</div></VendorShell>);
+    expect(container.firstElementChild?.classList.contains('partner-configured-shell')).toBe(status === 'APPROVED');
+    const shortcut = container.querySelector('#partner-account-menu button')!;
+    expect(shortcut).toHaveTextContent('Business profile & KYC');
+    fireEvent.click(shortcut);
+    expect(navigate).toHaveBeenCalledWith('onboarding');
+  });
+
   it('keeps Products active while editing a product', () => {
     render(
       <VendorShell
