@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import TestPayments from './TestPayments';
 import PayoutAttemptHistory, { type PayoutAttempt } from '../components/PayoutAttemptHistory';
 import { Badge, ErrorBox, Loading, Panel, money, shortDate } from '../components/Ui';
 
@@ -83,6 +84,7 @@ export default function Payouts() {
       <div><h1>Payments</h1><p>Track settlement statements, payout approvals and recorded payment evidence.</p></div>
       <div className="partner-page-actions"><a className="btn" href={VENDOR_BASE + "/vendor/reports#tax-certificates"}>TDS / TCS certificates</a><a className="btn" href={VENDOR_BASE + "/vendor/reports#commission-invoices"}>Commission invoices</a></div>
     </header>
+    <TestPayments role="vendor" />
     <div className="kpi-row four">
       <div className="kpi-card"><span>Next payout</span><strong>{summary?.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{nextPayoutDetail}</small></div>
       <div className="kpi-card"><span>Paid this month</span><strong>{money(summary?.paidInSelectedMonth || 0, 'INR')}</strong><small>Released, reconciled or paid evidence</small></div>

@@ -4482,3 +4482,67 @@ model AdminReportSchedule {
   @@id([userId, reportId])
   @@index([enabled, nextRunAt])
 }
+
+// Simulations intentionally have no relation to inventory, live ledgers or bank accounts.
+model PaymentGatewayConfig {
+  id          String @id
+  enabled     Boolean @default(false)
+  trigger     String @default("COMPLETED")
+  weekday     Int @default(2)
+  cycle       String @default("WEEKLY")
+  updatedBy   String
+  updatedAt   DateTime @updatedAt
+}
+
+model PaymentOrder {
+  id String @id @default(uuid())
+  requestKey String
+  agentTenantId String
+  vendorTenantId String
+  outletId String
+  source String
+  title String
+  mode String
+  booking String @default("UNPAID")
+  slaMinutes Int
+  amount Decimal @db.Decimal(14, 2)
+  vendorNet Decimal @db.Decimal(14, 2)
+  state String
+  method String?
+  trigger String
+  weekday Int
+  cycle String
+  deadline DateTime?
+  dueAt DateTime?
+  version Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  events PaymentTransaction[]
+  @@unique([agentTenantId, requestKey])
+  @@index([vendorTenantId, outletId, updatedAt])
+  @@index([state, deadline])
+  @@index([state, dueAt])
+}
+
+model PaymentTransaction {
+  id String @id @default(uuid())
+  orderId String
+  order PaymentOrder @relation(fields:[orderId],references:[id])
+  version Int
+  action String
+  actor String
+  state String
+  method String?
+  reference String @unique
+  createdAt DateTime @default(now())
+  receipt PaymentWebhookEvent?
+  @@unique([orderId, version])
+}
+
+model PaymentWebhookEvent {
+  eventId String @id
+  transactionId String @unique
+  transaction PaymentTransaction @relation(fields:[transactionId],references:[id])
+  outcome String
+  receivedAt DateTime @default(now())
+}

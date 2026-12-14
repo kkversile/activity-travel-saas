@@ -7,6 +7,7 @@ import { useMemo, useRef, useState } from 'react';
 import AgentPriceBreakdown, { type AgentOfferPrice } from '../components/AgentPriceBreakdown';
 import './agent-checkout.css';
 import { api, ApiError } from '../api';
+import TestPayments from './TestPayments';
 import BookingAddOnLines from '../components/BookingAddOnLines';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
 
@@ -44,6 +45,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   const addOns = Object.entries(selections).filter(([, value]) => Number(value) > 0).map(([id, quantity]) => ({ id, quantity: Number(quantity) }));
   const [visitorCategory, setVisitorCategory] = useState('');
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
+  const [testing,setTesting]=useState(false);
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
@@ -231,12 +233,17 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
             <input type="checkbox" checked={policyAccepted} onChange={(e) => setPolicyAccepted(e.target.checked)} />
             I have reviewed and accept the cancellation policy.
           </label>
-          <div className="agent-checkout-submit">
+          {preview.eligible && ['INSTANT','VENDOR_CONFIRMATION'].includes(preview.bookingMode) && <TestPayments role="agent"
+            key={preview.contextFingerprint} onTesting={setTesting} disabled={busy || (preview.priceChanged && !priceAccepted) || !policyAccepted}
+            checkout={()=>({...bookingSelection(),customerName:'Test guest',expectedQuoteFingerprint:preview.quoteFingerprint,
+              expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,expectedContextFingerprint:preview.contextFingerprint,
+              priceChangeAcknowledged:!!priceAccepted,cancellationPolicyAcknowledged:policyAccepted})}/>}
+          {!testing && <div className="agent-checkout-submit">
             <span>{preview.bookingMode?.replaceAll('_', ' ') || 'Mode unavailable'}</span>
             {preview.price?.finalAmount != null && <b>Total {money(preview.price.finalAmount, preview.price.currency)}</b>}
             <button className="btn primary" disabled={busy || !preview.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted}
               onClick={() => void create()}>Create booking</button>
-          </div>
+          </div>}
         </div>
       )}
     </div>
