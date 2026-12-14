@@ -67,16 +67,23 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
         const rows = channels.filter(c => c.type === type);
         const recorded = scope ? [] : health.legacySales.filter(s => s.type === type);
         if (scope && !rows.length) return null;
-        return <Fragment key={type}>
-          {recorded.map(s => <article className="overview-card" key={s.code}><h3>{s.name}</h3>
-            <p>GMV 30 d {money(s.gmv)}</p><small>Bookings recorded · No channel feed configured</small></article>)}
-          {rows.map(c => <article className="overview-card" key={c.id}>
-            <div><h3>{c.name}</h3><span data-health={status(c)}><Badge value={status(c)} /></span></div>
+        const count = rows.length + recorded.length;
+        const heading = count === 1 ? (rows[0] ?? recorded[0]).name : label;
+        return <article className="overview-card" key={type}>
+          <h3>{heading}</h3>
+          {recorded.map(s => <div className="channel-health-source" key={'sale:' + s.code}>
+            {s.name !== heading && <strong>{s.name}</strong>}
+            <p>GMV 30 d {money(s.gmv)}</p>
+            <small>Bookings recorded · No channel feed configured</small>
+          </div>)}
+          {rows.map(c => <div className="channel-health-source" key={c.id}>
+            {c.name !== heading && <strong>{c.name}</strong>}
+            <span data-health={status(c)}><Badge value={status(c)} /></span>
             <p>{c.products} live mapped products · GMV 30 d {money(c.gmv)}</p>
-            <small>{c.lastFeedAt ? 'Last feed update '+time(c.lastFeedAt) : 'No feed update recorded'}</small>
-          </article>)}
-          {!recorded.length && !rows.length && <article className="overview-card"><h3>{label}</h3><p>No channel configured</p></article>}
-        </Fragment>;
+            <small>{c.lastFeedAt ? 'Last feed update ' + time(c.lastFeedAt) : 'No feed update recorded'}</small>
+          </div>)}
+          {count === 0 && <p>No channel configured</p>}
+        </article>;
       })}
     </div>
     {otherSales.length > 0 && <details><summary>Other recorded booking sources</summary>
