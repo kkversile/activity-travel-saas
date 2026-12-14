@@ -79,4 +79,22 @@ describe('SharedDatePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'March' }));
     expect(onChange).toHaveBeenCalledExactlyOnceWith('2027-03');
   });
+
+  it('cancels label activation when selecting or clearing a value', () => {
+    const onChange = vi.fn();
+    render(<label>From <SharedDatePicker ariaLabel="From" value="2026-12-01"
+      clearable onChange={onChange} /></label>);
+    const trigger = screen.getByRole('button', { name: 'From' });
+    fireEvent.click(trigger);
+    expect(fireEvent.click(screen.getByRole('button', { name: '7' }))).toBe(false);
+    expect(onChange).toHaveBeenLastCalledWith('2026-12-07');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+
+    fireEvent.click(trigger);
+    expect(fireEvent.click(screen.getByRole('button', { name: 'Clear date' }))).toBe(false);
+    expect(onChange).toHaveBeenLastCalledWith('');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+  });
 });
