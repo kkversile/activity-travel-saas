@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { AdminReportScheduleFormat, UserRole } from '@prisma/client';
 import ExcelJS from 'exceljs';
 import nodemailer from 'nodemailer';
@@ -56,7 +56,7 @@ export class AdminReportSchedulesService {
     return { enabled: false };
   }
 
-  @Cron('25 * * * * *', { name: 'admin-weekly-reports', waitForCompletion: true })
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'admin-weekly-reports', waitForCompletion: true })
   async dispatch(now = new Date()) {
     const options = this.smtp();
     if (!options) return;
