@@ -5,7 +5,7 @@ import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import AdminCouponRedemptions from './AdminCouponRedemptions';
 import { promotionDates, promotionTypes } from './vendorPromotion';
 
-type Product = { id: string; name: string; productCode: string; vendor: { name: string } };
+type Product = { id: string; name: string; productCode: string; publicCode?: string | null; vendor: { name: string } };
 type Promotion = {
   id: string; publicCode?: string | null; name: string; productId: string; productName: string; productCode: string;
   vendorName: string; promotionType: string; discountPercent: number; discountAmount?: number | null;
@@ -42,7 +42,7 @@ type Coupon = {
   decisionReason?: string | null;
   status: 'PENDING_APPROVAL' | 'ACTIVE' | 'PAUSED' | 'REJECTED';
 };
-type ProductResponse = { items: Product[] };
+type ProductResponse = { items: Product[]; pagination: { totalPages: number } };
 type CouponSubmission = Pick<Coupon, 'id' | 'code' | 'publicCode'>;
 type PromotionNotice = { coupon: CouponSubmission } | { message: string };
 const couponReviewHref = (id: string) => import.meta.env.BASE_URL + 'admin/approvals?' +
@@ -59,7 +59,7 @@ const weekdayNames: Record<string, string> = { MON: 'Mon', TUE: 'Tue', WED: 'Wed
 const conditionLabels: Record<string, string> = {
   EARLY_BIRD: 'Minimum days ahead', LAST_MINUTE: 'Maximum hours before departure', GROUP_DISCOUNT: 'Minimum guests',
 };
-const initialPromotion = { productId: '', name: '', type: 'PERCENTAGE_OFF', discount: '', condition: '', startsAt: '', endsAt: '',
+const initialPromotion = { name: '', type: 'PERCENTAGE_OFF', discount: '', condition: '', startsAt: '', endsAt: '',
   weekdays: [] as string[] };
 
 function formatCouponBudget(value?: string) {
@@ -104,13 +104,63 @@ function couponLimit(row: Coupon) {
   return '';
 }
 
+function PromotionProductField({ selected, onSelect }: { selected?: Product; onSelect: (product?: Product) => void }) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [results, setResults] = useState<ProductResponse>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const request = new AbortController();
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ search, page: String(page), limit: '25' });
+      api.request<ProductResponse>(`/admin/products?${params}`, { signal: request.signal })
+        .then(data => { if (!request.signal.aborted) setResults(data); })
+        .catch(error => { if (!request.signal.aborted) setError(error instanceof Error ? error.message : String(error)); });
+    }, search ? 250 : 0);
+    return () => { window.clearTimeout(timer); request.abort(); };
+  }, [search, page]);
+
+  function changePage(next: number) {
+    setResults(undefined);
+    setError('');
+    setPage(next);
+  }
+
+  const matches = results?.items ?? [];
+  const products = selected && !matches.some(product => product.id === selected.id) ? [selected, ...matches] : matches;
+  const lastPage = results?.pagination.totalPages ?? 0;
+  return <div className="admin-promotion-product">
+    <Field label="Find a product">
+      <input type="search" value={search} placeholder="Product, vendor or code"
+        onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}
+        onChange={event => { setSearch(event.target.value); changePage(1); }} />
+    </Field>
+    <Field label="Product">
+      <select aria-label="Product" required value={selected?.id ?? ''} onChange={event => onSelect(products.find(product => product.id === event.target.value))}>
+        <option value="">Select product</option>
+        {products.map(product => <option key={product.id} value={product.id}>
+          {product.vendor.name} · {product.name || product.productCode} · {product.publicCode || product.productCode}
+        </option>)}
+      </select>
+    </Field>
+    {error ? <ErrorBox error={error} /> : <div className="admin-promotion-product-pages">
+      <small role="status">{!results ? 'Loading products…' : !matches.length ? 'No matching products.' : lastPage > 1 ? `Page ${page} of ${lastPage}` : ''}</small>
+      {lastPage > 1 && <>
+        <button type="button" className="btn small" disabled={page <= 1} onClick={() => changePage(page - 1)}>Previous products</button>
+        <button type="button" className="btn small" disabled={page >= lastPage} onClick={() => changePage(page + 1)}>Next products</button>
+      </>}
+    </div>}
+  </div>;
+}
+
 export default function AdminPromotions({ showVendorPromotions = true, canEditVendorPromotions = true, canProposeCoupon = true, canManageCoupon = true, canOpenCouponQueue = true, currentUserId = '' }: {
   showVendorPromotions?: boolean; canEditVendorPromotions?: boolean; canProposeCoupon?: boolean; canManageCoupon?: boolean; canOpenCouponQueue?: boolean; currentUserId?: string;
 } = {}) {
   const [couponFormOpen, setCouponFormOpen] = useState(false);
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
-  const [rows, setRows] = useState<Promotion[]>([]); const [products, setProducts] = useState<Product[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [rows, setRows] = useState<Promotion[]>([]); const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [promotion, setPromotion] = useState(initialPromotion);
+  const [promotionProduct, setPromotionProduct] = useState<Product>();
   const [coupon, setCoupon] = useState(initialCoupon); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true);
   const [pauseTarget, setPauseTarget] = useState<Promotion>();
   const [pauseReason, setPauseReason] = useState('');
@@ -131,7 +181,17 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
     setPromotion(current => ({ ...current, [field]: value }));
   const fixedPromotion = promotion.type === 'FLAT_OFF';
   const conditionLabel = conditionLabels[promotion.type];
-  async function load() { setLoading(true); setError(''); try { const [nextRows, nextProducts, nextCoupons] = await Promise.all([showVendorPromotions ? api.request<Promotion[]>('/admin/promotions') : Promise.resolve([]), showVendorPromotions && canEditVendorPromotions ? api.request<ProductResponse>('/admin/products?limit=100') : Promise.resolve({ items: [] }), api.request<Coupon[]>('/admin/platform-coupons')]); setRows(nextRows); setProducts(nextProducts.items); setCoupons(nextCoupons); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setLoading(false); } }
+  async function load() {
+    setLoading(true); setError('');
+    try {
+      const [nextRows, nextCoupons] = await Promise.all([
+        showVendorPromotions ? api.request<Promotion[]>('/admin/promotions') : Promise.resolve([]),
+        api.request<Coupon[]>('/admin/platform-coupons'),
+      ]);
+      setRows(nextRows); setCoupons(nextCoupons);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setLoading(false); }
+  }
   useEffect(() => { void load(); }, []);
   useEffect(() => {
     if (couponFormOpen) couponStart.current?.focus();
@@ -141,8 +201,8 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
   }, [notice]);
   async function createPromotion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !canEditVendorPromotions) return;
-    const { productId, name, type, discount, condition, startsAt, endsAt, weekdays } = promotion;
+    if (busy || !canEditVendorPromotions || !promotionProduct) return;
+    const { name, type, discount, condition, startsAt, endsAt, weekdays } = promotion;
     if (!startsAt || !endsAt || endsAt < startsAt) {
       setError('Choose the first and last activity dates in order.');
       return;
@@ -154,7 +214,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       const created = await api.request<{ publicCode: string }>('/admin/promotions', {
         method: 'POST',
         body: JSON.stringify({
-          productId, name: name.trim(), promotionType: type,
+          productId: promotionProduct.id, name: name.trim(), promotionType: type,
           discountPercent: fixedPromotion ? undefined : Number(discount),
           discountAmount: fixedPromotion ? Number(discount) : undefined,
           conditionValue: conditionLabel ? Number(condition) : undefined,
@@ -163,6 +223,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       });
       setNotice({ message: `${name.trim()} (${created.publicCode}) created.` });
       setPromotion(initialPromotion);
+      setPromotionProduct(undefined);
       setVendorFormOpen(false);
       await load();
     } catch (e) {
@@ -341,10 +402,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       onClose={() => setCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
     {showVendorPromotions && <Panel title="Vendor promotions" className="admin-promotion-panel" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
       {vendorFormOpen && canEditVendorPromotions && <form className="form-grid four" aria-label="New vendor promotion" onSubmit={event => void createPromotion(event)}>
-        <label className="field"><span>Product</span><select required value={promotion.productId} onChange={e => updatePromotionForm('productId', e.target.value)}>
-          <option value="">Select product</option>
-          {products.map(item => <option key={item.id} value={item.id}>{item.vendor.name} · {item.name || item.productCode}</option>)}
-        </select></label>
+        <PromotionProductField selected={promotionProduct} onSelect={setPromotionProduct} />
         <label className="field"><span>Name</span><input required value={promotion.name} onChange={e => updatePromotionForm('name', e.target.value)} /></label>
         <label className="field"><span>Promotion type</span><select value={promotion.type} onChange={e =>
           setPromotion(current => ({ ...current, type: e.target.value, condition: '' }))}>
@@ -367,7 +425,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
               weekdays: e.target.checked ? [...current.weekdays, code] : current.weekdays.filter(day => day !== code),
             }))} /> {label}</label>)}
         </fieldset>
-        <div><button type="submit" className="btn primary" disabled={busy || !promotion.name.trim() || !promotion.startsAt || !promotion.endsAt}>Create promotion</button></div>
+        <div><button type="submit" className="btn primary" disabled={busy || !promotionProduct || !promotion.name.trim() || !promotion.startsAt || !promotion.endsAt}>Create promotion</button></div>
       </form>}
       {loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th scope="col">Promotion</th><th scope="col">Vendor</th><th scope="col">Discount</th><th scope="col" className="num">Bookings</th><th scope="col">Status</th><th scope="col" aria-label="Actions" /></tr></thead>
         <tbody>{rows.map((row) => {

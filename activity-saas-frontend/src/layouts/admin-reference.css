@@ -579,6 +579,13 @@ html[data-default-midnight] .admin-shell {
 .admin-promotions .admin-promotion-panel .panel-head { padding: 14px 16px 4px; border-bottom: 0; background: var(--voya-surface); }
 .admin-promotions .admin-promotion-panel .panel-body { padding: 0; }
 .admin-promotions .admin-promotion-panel .panel-body > :is(p, .form-grid) { margin: 10px 16px 14px; }
+.admin-promotion-product { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px 14px; min-width: 0; }
+@media (max-width: 600px) {
+  .admin-promotion-product { grid-template-columns: minmax(0, 1fr); }
+}
+.admin-promotion-product .field { min-width: 0; margin: 0; }
+.admin-promotion-product-pages { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.admin-promotion-product-pages small:empty { display: none; }
 .admin-promotions .admin-promotion-weekdays { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 14px; min-width: 0; margin: 0; padding: 8px 0; border: 0; }
 .admin-promotions .admin-promotion-weekdays legend { padding: 0; font-weight: 600; }
 .admin-promotions .admin-promotion-weekdays label { display: inline-flex; align-items: center; gap: 4px; }
