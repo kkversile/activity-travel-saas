@@ -110,7 +110,7 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
     <span className="admin-role-label" title={`Viewing as ${role}`}>Viewing as {role}</span>
     <div className={`admin-bar-search${mobileSearchOpen ? ' is-open' : ''}`}>
       <form role="search" onSubmit={search}>
-        <input ref={searchInput} type="search" aria-label="Find by public ID" placeholder="Search by booking, vendor, product or agent ID…" value={query} onChange={event => { close(); setQuery(event.target.value); }} />
+        <input ref={searchInput} type="search" aria-label="Find by public ID" placeholder="Search booking, vendor, product or agent ID…" value={query} onChange={event => { close(); setQuery(event.target.value); }} />
         <button type="submit" disabled={!query.trim()}>Find</button>
         <button type="button" className="admin-mobile-search-close" aria-label="Close search"
           onClick={() => { close(); onCloseSearch(); menuButton.current?.focus(); }}>×</button>
@@ -122,15 +122,16 @@ export default function AdminTopbar({ title, role, name, canOpen, navigate, logo
           </button>) : <span>No matching records.</span>)}
       </section>}
     </div>
+    <span className="admin-toolbar-spacer" aria-hidden="true" />
     <button type="button" ref={alertsButton} className="admin-alerts-toggle" aria-label="Alerts"
       aria-describedby={unread > 0 ? 'admin-unread-alerts' : undefined} aria-expanded={panel === 'alerts'}
       onClick={() => { onCloseSearch(); if (panel === 'alerts') close(); else void load('alerts'); }}>
       <span aria-hidden="true">🔔</span>
       {unread > 0 && <><span className="admin-alerts-count" aria-hidden="true">{unread > 99 ? '99+' : unread}</span><span className="sr-only" id="admin-unread-alerts">{unread} unread</span></>}
     </button>
-    <button type="button" ref={profileButton} className="admin-profile-toggle" aria-label="Account menu" aria-expanded={panel === 'profile'}
+    <button type="button" ref={profileButton} className="admin-profile-toggle" aria-label="Account menu" title={`${name} · ${role}`} aria-expanded={panel === 'profile'}
       onClick={() => { onCloseSearch(); const open = panel !== 'profile'; close(); if (open) setPanel('profile'); }}>
-      <span className="admin-profile-avatar" aria-hidden="true">{initials}</span><span className="admin-profile-name">{name} ▾</span>
+      <span className="admin-profile-avatar" aria-hidden="true">{initials}</span><span className="admin-profile-name">{name} · {role} ▾</span>
     </button>
     {panel === 'profile' && <section className="admin-bar-popover" aria-label="Account">
       <strong>{name}</strong><span>{role}</span>

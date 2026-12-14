@@ -207,5 +207,3 @@ body:has(.admin-shell){overflow-x:clip;overflow-y:visible}
   .admin-shell .admin-sidebar { --admin-sidebar-bg: #0a1418; }
 }
 body .admin-shell { display: grid; }
-/* Keep navigation rows flat when the platform theme decorates all buttons. */
-.admin-shell .admin-nav button, .admin-shell .admin-nav-drawer-close { background-image: none !important; }
