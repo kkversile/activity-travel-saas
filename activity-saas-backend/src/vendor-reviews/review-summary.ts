@@ -2,6 +2,9 @@
 // A high-rated outing can still mention a problem with collection or check-in.
 const topics = [
   { label: 'Valley views', pattern: /\b(?:valley views?|views? (?:of|over) the valley)\b/ },
+  { label: 'Safety', pattern: /\bsafety\b/ },
+  { label: 'Value for money', pattern: /\bvalue for money\b/ },
+  { label: 'Facilities', pattern: /\bfacilities\b/ },
   { label: 'Sunrise views', pattern: /\bsunrise\b/ },
   { label: 'Helpful guide', pattern: /\b(?:friendly|great|helpful|patient|excellent|knowledgeable|amazing) guides?\b|\bguides? (?:was |were |made |really )?(?:patient|helpful|friendly|excellent|knowledgeable|explained|.{0,35}\beasy)\b/ },
   { label: 'On-time pickup', pattern: /\b(?:on[- ]time pick[- ]?up|pick[- ]?up (?:was )?on time)\b/ },
@@ -14,9 +17,9 @@ export class ReviewSummary {
   private distribution = [0, 0, 0, 0, 0];
   private mentions = topics.map(() => 0);
 
-  add(review: { rating: number; title: string | null; comment: string | null }) {
+  add(review: { rating: number; title: string | null; comment: string | null; topics?: string[] }) {
     this.distribution[review.rating - 1]++;
-    const text = [review.title, review.comment].filter(Boolean).join('. ').toLowerCase()
+    const text = [review.title, review.comment, ...(review.topics ?? [])].filter(Boolean).join('. ').toLowerCase()
       .replace(/\b(?:no|never|not|without|wasn't|weren't|didn't)\s+(?:any |a |very )?(?:wait\w*|delays?|queues?|late|helpful|friendly|great|patient|easy)\b/g, '');
     topics.forEach(({ pattern }, i) => {
       if (pattern.test(text)) this.mentions[i]++;

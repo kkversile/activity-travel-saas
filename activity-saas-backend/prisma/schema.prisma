@@ -1508,7 +1508,40 @@ model ActivityPriceApplyRequest {
   @@index([productId, createdAt])
 }
 
+model ReviewInvite {
+  id         String @id @default(uuid())
+  bookingId  String @unique
+  booking    Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+  deliveries ReviewDelivery[]
+}
+
+model ReviewDelivery {
+  id         String @id @default(uuid())
+  inviteId   String
+  invite     ReviewInvite @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  channel    String
+  kind       String
+  dueAt      DateTime
+  sentAt     DateTime?
+  attempts   Int @default(0)
+  state      String @default("QUEUED")
+  @@unique([inviteId, channel, kind])
+  @@index([state, dueAt])
+}
+
 model VendorReview {
+  bookingId      String? @unique
+  booking        Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  topics         String[] @default([])
+  photos         String[] @default([])
+  reportedAt     DateTime?
+  reportReason   String?
+  moderatedAt    DateTime?
+  moderationNote String?
+  @@index([status, reviewedAt])
+
   id             String    @id @default(uuid())
   tenantId       String
   tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -2928,6 +2961,8 @@ view AdminBookingAttention {
 }
 
 model Booking {
+  reviewInvite ReviewInvite?
+  guestReview VendorReview?
   adminAttention AdminBookingAttention?
   websiteOrder VendorWebsiteOrder?
   id                                      String                                   @id @default(uuid())
@@ -3124,6 +3159,7 @@ model BookingSnapshot {
 }
 
 model BookingTraveller {
+  reviewWhatsApp Boolean @default(false)
   id            String        @id @default(uuid())
   bookingId     String
   booking       Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)

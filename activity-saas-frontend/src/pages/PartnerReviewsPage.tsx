@@ -1,3 +1,4 @@
+import { GuestExtras } from './GuestFeedback';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
@@ -94,6 +95,19 @@ export function PartnerReviewsPage({ readOnly }: { readOnly: boolean }) {
     finally { setBusy(''); }
   }
 
+  async function report(id: string, reason: string) {
+    if (readOnly || !canReply || !reason.trim() || busy) return;
+    setBusy(id); setError(''); setNotice('');
+    try {
+      await api.request('/vendor/reviews/' + encodeURIComponent(id) + '/report', {
+        method: 'POST', body: JSON.stringify({ reason: reason.trim() }),
+      });
+      setReviews(rows => rows?.map(row => row.id === id ? { ...row, reported: true } : row));
+      setNotice('Your report was sent to the moderation team.');
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(''); }
+  }
+
   async function reply(id: string) {
     const vendorReply = drafts[id]?.trim();
     if (readOnly || !canReply || !vendorReply || busy) return;
@@ -134,10 +148,19 @@ export function PartnerReviewsPage({ readOnly }: { readOnly: boolean }) {
             <header>
               <span className="partner-review-rating" role="img" aria-label={review.rating + ' out of 5'}>{'★'.repeat(stars) + '☆'.repeat(5 - stars)}</span>
               <b>{reviewer}</b>
+              {review.verified && <span className="gr-verified">✓ Verified booking</span>}
               <small>{review.productName} · <time dateTime={review.reviewedAt}>{reviewDate.format(new Date(review.reviewedAt))}</time></small>
+              {review.reported ? <small>Reported for moderation</small> : !readOnly && canReply &&
+                <details className="gr-report"><summary>Report review</summary>
+                  <form onSubmit={event => { event.preventDefault(); void report(review.id, String(new FormData(event.currentTarget).get('reason') || '')); }}>
+                    <label>Why are you reporting this review?<input name="reason" required maxLength={400} pattern=".*\S.*" /></label>
+                    <button className="btn" disabled={!!busy}>Send report</button>
+                  </form>
+                </details>}
             </header>
             {review.title && <p><strong>{review.title}</strong></p>}
             {review.comment && <p>{review.comment}</p>}
+            <GuestExtras item={review} />
             {review.vendorReply ? <div className="partner-review-reply"><b>Your reply:</b> {review.vendorReply}</div> : !readOnly && canReply &&
               <form onSubmit={event => { event.preventDefault(); void reply(review.id); }}>
                 <textarea aria-label={'Reply to ' + reviewer} maxLength={2000} rows={2} placeholder="Write a reply… thank them, and say what you'll fix if needed"

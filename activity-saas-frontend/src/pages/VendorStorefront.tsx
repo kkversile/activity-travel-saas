@@ -1,3 +1,4 @@
+import { GuestFeedback, type Feedback } from './GuestFeedback';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
@@ -6,7 +7,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { API_BASE } from '../api';
 import { ErrorBox, Loading, money } from '../components/Ui';
 
-type Product = { id: string; name: string; city?: string; summary?: string; imageId?: string };
+type Product = { reviews?: Feedback[]; id: string; name: string; city?: string; summary?: string; imageId?: string };
 type Site = { name: string; tagline: string; about: string; description: string; template: string; colour: string; payments: 'TEST' | 'LIVE' | null; products: Product[] };
 type Slot = { id: string; ratePlanId: string; title: string; time?: string; timezone: string; available: number; unit: string; travellers: string[]; ticketAgeBands?: TicketAgeBand[]; groupPricing?: boolean; minPax: number; maxPax: number };
 type Question = { code: string; label: string; type: 'TEXT' | 'NUMBER' | 'BOOLEAN' | 'SELECT'; required: boolean; options?: string[]; appliesPerTraveller: boolean };
@@ -15,7 +16,7 @@ type Quote = { amount: number; pickup?: PickupOffer; pickupOption?: PickupOption
   guestIssues?: { code: string; message: string }[]; addOns: { id: string; name: string; price: string; maxQuantity?: number }[] };
 type Policy = { preset?: string; rules?: { noticeMinutes: number; refundPct: number }[]; finalRefundPct?: number;
   minDaysBefore?: number; maxDaysBefore?: number | null; chargeType?: string; chargeValue?: string };
-type Guest = { travellerType: string; fullName: string; age: string; phone: string; heightCm: string; weightKg: string; canSwim: string; answers: Record<string, unknown> };
+type Guest = { reviewWhatsApp?: boolean; travellerType: string; fullName: string; age: string; phone: string; heightCm: string; weightKg: string; canSwim: string; answers: Record<string, unknown> };
 type Order = { id: string; statusToken: string; status: string; amount: number; currency: string; keyId?: string; providerOrderId?: string;
   booking?: { bookingCode: string; status: string } | null;
   weather?: { id: string; reason: string; refundAllowed: boolean } | null;
@@ -142,7 +143,7 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
     travellers: guests.map((item, index) => ({ travellerType: assignedTicket(item.age)?.travellerType ?? item.travellerType, quantity: 1, fullName: item.fullName,
       ...(item.age && { age: Number(item.age) }), ...(item.phone && { phone: item.phone }),
       ...(item.heightCm && { heightCm: Number(item.heightCm) }), ...(item.weightKg && { weightKg: Number(item.weightKg) }),
-      ...(item.canSwim && { canSwim: item.canSwim === 'yes' }), isLead: index === 0, answers: item.answers })),
+      ...(item.canSwim && { canSwim: item.canSwim === 'yes' }), isLead: index === 0, ...(index === 0 && item.phone && item.reviewWhatsApp && { reviewWhatsApp: true }), answers: item.answers })),
     guestRestrictionsAcknowledged: restrictions, bookingAnswers: answers, ...(quote?.requiresPickup && { pickupDetails: pickup, ...(pickupOption ? { pickupOption } : {}) }),
     addOns: Object.entries(addOns).filter(([, quantity]) => quantity > 0).map(([id, quantity]) => ({ id, quantity })),
   });
@@ -265,7 +266,8 @@ function Checkout({ slug, site, product }: { slug: string; site: Site; product: 
           <label>Age<input required={ageRequired} type="number" min={0} max={130} value={item.age} onChange={event => updateGuest(index, { age: event.target.value }, true)} /></label>
           {ageBands.length > 0 && <p aria-live="polite">{item.age === '' ? 'Enter the guest’s age to assign a ticket.'
             : assignedTicket(item.age)?.travellerType.toLowerCase().replace(/^[a-z]/, first => first.toUpperCase()) ?? 'No ticket matches this age.'}</p>}
-          {(index === 0 || !phoneRequired) && <label>Phone<input required={phoneRequired} type="tel" maxLength={30} value={item.phone} onChange={event => updateGuest(index, { phone: event.target.value })} /></label>}
+          {(index === 0 || !phoneRequired) && <label>Phone<input required={phoneRequired} type="tel" maxLength={30} value={item.phone} onChange={event => updateGuest(index, { phone: event.target.value, reviewWhatsApp: false })} /></label>}
+          {index === 0 && item.phone && <label><input type="checkbox" checked={!!item.reviewWhatsApp} onChange={e => updateGuest(index, { reviewWhatsApp: e.target.checked })} /> Send review requests, one reminder and reply updates to this number on WhatsApp.</label>}
           {quote?.guestEligibility && <>
             <label>Height (cm)<input type="number" min={1} max={300} value={item.heightCm} onChange={event => updateGuest(index, { heightCm: event.target.value })} /></label>
             <label>Can swim<select value={item.canSwim} onChange={event => updateGuest(index, { canSwim: event.target.value })}><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select></label>
@@ -331,6 +333,7 @@ export default function VendorStorefront({ slug }: { slug: string }) {
       {site.products.map(item => <article key={item.id} id={`activity-${item.id}`} className="storefront-card">
         {item.imageId && <img src={API_BASE + '/files/public/' + item.imageId + '/content'} alt="" loading="lazy" />}
         <div className="storefront-card-content"><h2>{item.name}</h2>{item.city && <p className="muted">{item.city}</p>}{item.summary && <p>{item.summary}</p>}
+          <GuestFeedback reviews={item.reviews} />
           {site.payments && <button type="button" aria-expanded={selected === item.id} onClick={() => setSelected(value => value === item.id ? '' : item.id)}>Check availability</button>}
           {selected === item.id && <Checkout key={slug + item.id} slug={slug} site={site} product={item} />}
         </div>

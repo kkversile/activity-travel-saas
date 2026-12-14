@@ -1,3 +1,4 @@
+import { ReportReview } from './guest-reviews.service';
 import { Body, Controller, DefaultValuePipe, Get, Param, ParseBoolPipe, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
@@ -41,6 +42,13 @@ export class VendorReviewsController {
   @Permissions('product.view')
   summary(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
     return this.service.summary(user, outletId);
+  }
+
+  @Post('vendor/reviews/:id/report')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.edit')
+  report(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: ReportReview, @Query('outletId') outletId?: string) {
+    return this.service.report(user, id, dto.reason, outletId);
   }
 
   @Patch('vendor/reviews/:id/reply')

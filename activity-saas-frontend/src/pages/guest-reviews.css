@@ -1,0 +1,65 @@
+.guest-review-page {
+  min-height: 100dvh;
+  padding: clamp(16px, 4vw, 56px) 14px;
+  background: var(--voya-page);
+  color: var(--voya-surface-text);
+  font: 15px/1.5 "IBM Plex Sans", system-ui, sans-serif;
+}
+.guest-review-card {
+  max-width: 640px;
+  margin: auto;
+  padding: clamp(18px, 4vw, 36px);
+  border: 1px solid var(--voya-raised);
+  border-radius: 18px;
+  background: var(--voya-surface);
+  overflow-wrap: anywhere;
+}
+.gr-eyebrow { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--voya-muted); font-weight: 600; }
+.guest-review-card h1 { font-size: clamp(23px, 4vw, 30px); line-height: 1.15; margin: 10px 0 20px; }
+.gr-booking { border-radius: 12px; padding: 14px 16px; background: var(--voya-raised); color: var(--voya-raised-text); margin: 16px 0 22px; }
+.guest-review-card fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+.guest-review-card legend, .guest-review-card label, .gr-admin label { display: block; font-weight: 600; padding: 0; }
+.guest-review-card label { margin: 14px 0; }
+.guest-review-card :is(textarea,input), .gr-admin input, .gr-report input {
+  display: block; width: 100%; box-sizing: border-box; padding: 10px 12px; margin: 5px 0; border: 1px solid var(--voya-control);
+  border-radius: 8px; color: var(--voya-text); font: inherit; font-weight: 400; font-size: 16px; background: var(--voya-surface);
+}
+.guest-review-card textarea { resize: vertical; }
+.guest-review-card input[type=file] { font-size: 13px; font-weight: 400; }
+.guest-review-card form p { color: var(--voya-muted); font-size: 13px; }
+.guest-review-card [role=alert], .gr-admin [role=alert] { color: var(--voya-error); }
+.gr-stars, .gr-tags, .gr-tabs, .gr-link, .gr-photos, .gr-admin form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.gr-stars { margin: 4px 0 17px; gap: 0; }
+.gr-stars span { margin-left: 10px; color: var(--voya-muted); }
+.guest-review-card .gr-stars button {
+  font-size: 31px; width: 41px; min-height: 44px; line-height: 1; color: var(--voya-accent);
+  background: transparent; background-image: none !important; border: 0; padding: 0; box-shadow: none; cursor: pointer;
+}
+.guest-review-card button[type=submit] { width: 100%; min-height: 46px; }
+.gr-tags, .gr-photos:not(:empty) { margin: 9px 0; }
+.gr-tags > :is(button,span), .gr-verified {
+  border-radius: 99px; padding: 5px 11px; border: 1px solid var(--voya-control); font: inherit; font-size: 13px;
+  color: inherit; background: transparent;
+}
+.gr-tags button { cursor: pointer; min-height: 34px; }
+.gr-verified { font-size: 12px; background: var(--voya-success-soft); color: var(--voya-success); border: none; padding: 2px 8px; }
+.gr-tags button[aria-pressed=true], .gr-tabs .btn[aria-pressed=true] { background: var(--voya-primary); color: var(--voya-primary-text); }
+.gr-photos { align-items: start; }
+.gr-photos img { width: 82px; height: 68px; border-radius: 8px; object-fit: cover; vertical-align: middle; }
+.gr-photos details > img { width: min(100%, 480px); height: auto; }
+.gr-photos summary { list-style: none; cursor: zoom-in; }
+.gr-public, .gr-admin details, .gr-link { border: 1px solid var(--voya-raised); border-radius: 12px; padding: 14px; margin: 12px 0; }
+.gr-public summary, .gr-admin summary, .gr-report summary { cursor: pointer; font-weight: 600; }
+.gr-public .gr-comment { border-top: 1px solid var(--voya-raised); margin-top: 10px; padding: 12px 0; }
+.gr-comment { overflow-wrap: anywhere; }
+.gr-comment p { white-space: pre-line; margin: 7px 0; }
+.gr-comment blockquote, .guest-review-card blockquote { margin: 10px 0 0; padding: 10px 14px; border-inline-start: 3px solid var(--voya-primary); }
+.gr-admin { max-width: 1020px; }
+.gr-admin form { margin-top: 12px; align-items: end; }
+.gr-admin form label, .gr-link > div { flex: 1 1 210px; min-width: 0; }
+.gr-link > img { max-width: 100%; height: auto; }
+.gr-link a { color: var(--voya-primary); }
+.gr-tabs { margin: 14px 0; }
+.gr-report { font-size: 12px; margin-left: auto; color: var(--voya-muted); }
+.gr-report summary { font-weight: 400; }
+.gr-report[open] { width: 100%; padding: 12px; border: 1px solid var(--voya-border); border-radius: 8px; }

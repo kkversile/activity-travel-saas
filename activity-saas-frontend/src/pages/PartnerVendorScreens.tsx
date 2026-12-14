@@ -7,6 +7,7 @@ import PartnerSupport from './PartnerSupport';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 export type VendorReview = {
+  verified?: boolean; reported?: boolean; photos?: string[]; topics?: string[];
   id: string; reviewerName?: string | null; rating: number; title?: string | null; comment?: string | null;
   reviewedAt: string; vendorReply?: string | null; productName: string; source: string;
 };

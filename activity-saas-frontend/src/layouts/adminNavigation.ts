@@ -36,6 +36,7 @@ export const adminNavigation: AdminNavSection[] = [
   ] },
   { label: 'Operations', items: [
     ['bookings', 'Bookings', '🧾'],
+    ['guestReviews', 'Guest reviews', '★'],
     ['support', 'Support & disputes', '🎧'],
   ] },
   { label: 'Finance', items: [
