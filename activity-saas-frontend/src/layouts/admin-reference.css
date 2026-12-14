@@ -678,8 +678,9 @@ html[data-default-midnight] .admin-shell {
 .refund-evidence-message { margin: 10px 0 0; }
 .refund-evidence-message p { margin: 3px 0; white-space: pre-wrap; }
 
-.admin-support-filters { margin-bottom: 12px; }
-.admin-support-filters .field { max-width: 230px; }
+.admin-support-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 14px; margin-bottom: 12px; }
+.admin-support-filters .field { min-width: 0; margin: 0; }
+.admin-support-filters .admin-support-search { flex: 0 1 360px; }
 .admin-support .admin-support-inbox { padding: 0; min-width: 0; }
 .admin-support-inbox .table-wrap { margin: 0; }
 .admin-support-inbox > .btn { margin: 12px; }

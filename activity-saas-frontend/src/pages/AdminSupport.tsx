@@ -61,6 +61,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   const [summary, setSummary] = useState<Summary>();
   const [ticket, setTicket] = useState<Detail>();
   const [filter, setFilter] = useState('');
+  const [search, setSearch] = useState('');
   const [more, setMore] = useState(false);
   const [reply, setReply] = useState('');
   const [priority, setPriority] = useState<Priority>('MEDIUM');
@@ -81,6 +82,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     const request = ++requests.current;
     const params = new URLSearchParams();
     if (statusFilter) params.set('status', statusFilter);
+    if (search.trim()) params.set('q', search.trim());
     if (bookingId) params.set('bookingId', bookingId);
     if (after) {
       params.set('before', after.updatedAt);
@@ -108,9 +110,11 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
 
   useEffect(() => {
     setTickets(undefined);
-    void load(filter);
-    return () => { requests.current += 1; };
-  }, [filter, bookingId]);
+    setMore(false);
+    setError('');
+    const timer = window.setTimeout(() => void load(filter), search ? 250 : 0);
+    return () => { window.clearTimeout(timer); requests.current += 1; };
+  }, [filter, bookingId, search]);
   useEffect(() => { void refreshSummary(); }, []);
   useEffect(() => {
     if (!initialTicketId || logging) return;
@@ -226,7 +230,12 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
       <p className="muted">{paymentOnly ? 'Payment requests from vendors and agents.' : 'Requests from vendors and agents, and guest disputes.'}</p></div>
       {canLogDispute && <button type="button" className="btn primary" disabled={busy} onClick={() => { setReport(initialForm); setLogging(true); }}>Log guest dispute</button>}
     </header>
-    <div className="admin-support-filters"><label className="field"><span>Status</span><select aria-label="Filter by status" value={filter} disabled={busy} onChange={event => setFilter(event.target.value)}>
+    <div className="admin-support-filters">
+      <label className="field admin-support-search"><span>Find a request</span>
+        <input type="search" placeholder="Request code, subject or booking reference" maxLength={120}
+          value={search} disabled={busy} onChange={event => setSearch(event.target.value)} />
+      </label>
+      <label className="field"><span>Status</span><select aria-label="Filter by status" value={filter} disabled={busy} onChange={event => setFilter(event.target.value)}>
       <option value="">All statuses</option>{Object.entries(supportStatusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
     </select></label>{bookingId && <button type="button" className="btn small" disabled={busy} onClick={() => {
       const url = new URL(window.location.href);

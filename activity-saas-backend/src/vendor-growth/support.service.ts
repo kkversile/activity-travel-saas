@@ -72,13 +72,29 @@ function text(input: TicketInput) {
 export class SupportService {
   constructor(private readonly db: PrismaService, private readonly audit: AuditService, private readonly outlets: VendorOutletAccessService) {}
 
-  async list(actor: AuthUser, staff: boolean, status?: VendorSupportStatus, before?: string, beforeId?: string, bookingId?: string) {
+  async list(actor: AuthUser, staff: boolean, status?: VendorSupportStatus, before?: string, beforeId?: string, bookingId?: string, searchInput?: string) {
+    const scope = ticketScope(actor, staff);
     const day = before ? new Date(before) : undefined;
     if (day && !Number.isFinite(day.getTime())) throw new BadRequestException('Invalid history date.');
+    if (staff && searchInput !== undefined && (typeof searchInput !== 'string' || searchInput.trim().length > 120)) {
+      throw new BadRequestException('Search with up to 120 characters.');
+    }
+    const search = staff ? searchInput?.trim() : undefined;
+    const filters: Prisma.VendorSupportTicketWhereInput[] = [];
+    if (day) filters.push(beforeId
+      ? { OR: [{ updatedAt: { lt: day } }, { updatedAt: day, id: { gt: beforeId } }] }
+      : { updatedAt: { lt: day } });
+    if (search) {
+      const bookingReferences = await this.db.booking.findMany({ where: await this.bookingWhere(search), select: { id: true } });
+      filters.push({ OR: [
+        { code: { contains: search, mode: 'insensitive' } },
+        { subject: { contains: search, mode: 'insensitive' } },
+        ...(bookingReferences.length ? [{ bookingId: { in: bookingReferences.map(booking => booking.id) } }] : []),
+      ] });
+    }
     const rows = await this.db.vendorSupportTicket.findMany({
       where: {
-        ...ticketScope(actor, staff), status, ...(staff && bookingId && { bookingId }),
-        ...(day && (beforeId ? { OR: [{ updatedAt: { lt: day } }, { updatedAt: day, id: { gt: beforeId } }] } : { updatedAt: { lt: day } })),
+        ...scope, status, ...(staff && bookingId && { bookingId }), ...(filters.length && { AND: filters }),
       },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 50,
       select: { ...ticketFields, ...(staff && { ...staffFields, bookingId: true }) },
@@ -199,8 +215,8 @@ export class SupportService {
     }
     const bookingCode = input.bookingCode?.trim();
     if (Boolean(input.bookingId) === Boolean(bookingCode)) throw new BadRequestException('Choose a booking or enter its reference.');
-    const where = bookingCode ? await this.bookingWhere(bookingCode) : { id: input.bookingId, recordType: 'CANONICAL' as const };
-    const dispute = await this.openDispute(where, input, actor);
+    const where = bookingCode ? await this.bookingWhere(bookingCode) : { id: input.bookingId };
+    const dispute = await this.openDispute({ ...where, recordType: 'CANONICAL' }, input, actor);
     return { ...await this.detail(actor, true, dispute.id), alreadyOpen: dispute.alreadyOpen };
   }
 
