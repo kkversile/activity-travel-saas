@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, API_BASE } from '../../api';
 import type { RevisionForm, WizardSnapshot } from './types';
+import { amendmentSummary } from '../../../../activity-saas-backend/src/common/amendment-terms';
+import { dateLabel } from './vendorCalendar';
 import './vendor-review.css';
 
 type Departure = { choice: string; name: string; duration?: number; start?: string; end?: string; date: string };
@@ -17,8 +19,8 @@ function time(value?: string) {
   return (Number(hour) % 12 || 12) + ':' + minute + (Number(hour) >= 12 ? ' PM' : ' AM');
 }
 
-export default function GuestPreview({ form, snapshot, close, children }: {
-  form: RevisionForm; snapshot: WizardSnapshot; close: () => void; children?: ReactNode;
+export default function GuestPreview({ form, snapshot, close }: {
+  form: RevisionForm; snapshot: WizardSnapshot; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [selection, select] = useState('');
@@ -45,7 +47,10 @@ export default function GuestPreview({ form, snapshot, close, children }: {
       .then(value => {
         if (!live) return;
         if (!Array.isArray(value?.sessions)) { setFailed(true); return; }
-        setData(value);
+        const sessions = [...value.sessions].sort((a,b) =>
+          a.date.localeCompare(b.date) || (a.start ?? '').localeCompare(b.start ?? '') || a.name.localeCompare(b.name));
+        setData({ ...value, sessions });
+        if (!selection && sessions.length && sessions[0].choice !== value.selected) select(sessions[0].choice);
         setBand(previous => value.prices.some(item => item.band === previous) ? previous : value.prices[0]?.band);
       }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
@@ -54,10 +59,11 @@ export default function GuestPreview({ form, snapshot, close, children }: {
   const ready = data && active === data.selected && !failed;
   const session = data?.sessions.find(item => item.choice === active);
   const bands = [...new Set(data?.prices.flatMap(item => item.band ? [item.band] : []))];
+  const changes = ready && (data.amendments || (form.amendmentPolicy ? amendmentSummary({ mode: form.amendmentPolicy }) : ''));
   const text = [
     ['Highlights', form.highlights], ['Full description', form.description], ["What's included", form.included],
     ["What's not included", form.notIncluded], ['Know before you go', form.thingsToKnow],
-    ['Cancellation policy', ready && data.cancellation], ['Date changes', ready && data.amendments],
+    ['Cancellation policy', ready && data.cancellation], ['Date changes', changes],
   ];
   return <dialog className="guest-preview" id="experience-listing-preview" aria-label="Guest listing preview" ref={dialog}
     onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); close(); }}>
@@ -83,7 +89,7 @@ export default function GuestPreview({ form, snapshot, close, children }: {
             <small>Next available date for each saved departure</small>
             <div className="gp-choices">{data.sessions.map(item =>
               <button type="button" key={item.choice} aria-pressed={active === item.choice} onClick={() => select(item.choice)}>
-                {item.name}<br/>{item.date.split('-').reverse().join('-')} {time(item.start)}{item.end && ' – ' + time(item.end)}
+                {item.name}<br/>{dateLabel(item.date)} {time(item.start)}{item.end && ' – ' + time(item.end)}
               </button>)}</div>
           </>}
           <div aria-live="polite">
@@ -106,7 +112,6 @@ export default function GuestPreview({ form, snapshot, close, children }: {
       </div>
       {text.map(([label,value]) => typeof label === 'string' && value && <details key={label}>
         <summary>{label}</summary><p>{value}</p></details>)}
-      <div className="gp-progress">{children}</div>
     </div>
   </dialog>;
 }

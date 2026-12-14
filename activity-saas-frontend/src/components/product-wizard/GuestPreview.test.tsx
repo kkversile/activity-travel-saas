@@ -11,15 +11,20 @@ const snapshot = { product: { id: 'p' }, revision: { id: 'r', status: 'DRAFT', m
 ] }, variants: [], schedules: [] } as unknown as WizardSnapshot;
 it('switches departure and category, labels AI images and clears stale quotes', async () => {
   const sessions = [{ choice: 'a', name: 'Morning', start: '10:00', date: '2027-01-01' },
-    { choice: 'b', name: 'Afternoon', start: '14:00', date: '2027-01-01' }];
+    { choice: 'b', name: 'Afternoon', start: '14:00', date: '2027-01-01' },
+    { choice: 'c', name: 'Midday', start: '12:00', date: '2027-01-01' }];
   const request = vi.spyOn(api,'request').mockImplementation(async path => {
     const later = path.endsWith('choice=b');
     return { sessions, selected: later ? 'b' : 'a', prices: [{ ticket: 'ADULT', band: 'indian', amount: '810' },
-      { ticket: 'ADULT', band: 'saarc', amount: later ? null : '920', mrp: '980' }], cancellation: 'Refund up to 24 hours before.' } as never;
+      { ticket: 'ADULT', band: 'saarc', amount: later ? null : '920', mrp: '980' }], cancellation: 'Refund up to 24 hours before.', amendments: later ? 'No date changes.' : undefined } as never;
   });
   render(<GuestPreview snapshot={snapshot} form={{ ...emptyRevisionForm, productName: 'Walk' }} close={vi.fn()}/>);
   const preview = within(screen.getByRole('dialog'));
   expect(await preview.findByText('₹810')).toBeVisible();
+  const choices = preview.getAllByRole('button',{name:/01-01-27/});
+  expect(choices.map(button => button.textContent?.split('01-01-27')[0])).toEqual(['Morning','Midday','Afternoon']);
+  fireEvent.click(preview.getByText('Date changes'));
+  expect(preview.getByText(/Free date changes at least 24 hours/)).toBeVisible();
   expect(preview.getByRole('img')).toHaveAttribute('src',expect.stringContaining('/cover/'));
   fireEvent.click(preview.getByText('AI illustration 2'));
   expect(preview.getByText('AI-generated illustration')).toBeVisible();
@@ -27,6 +32,7 @@ it('switches departure and category, labels AI images and clears stale quotes', 
   expect(preview.getByText('₹920')).toBeVisible();
   fireEvent.click(preview.getByText(/Afternoon/));
   expect(await preview.findByText('Selling price unavailable')).toBeVisible();
+  expect(preview.getByText('No date changes.')).toBeInTheDocument();
   expect(preview.queryByText('₹920')).toBeNull();
   expect(request.mock.calls.every(([,init]) => !init?.method)).toBe(true);
 });

@@ -603,9 +603,7 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
         </>
         {fullPage && footer}
       </main>
-      {previewOpen && !adminContext && <GuestPreview form={form} snapshot={snapshot} close={() => setPreviewOpen(false)}>
-        <WizardProgress score={contentScore} fulfilmentReady={fulfilmentReady} />
-      </GuestPreview>}
+      {previewOpen && !adminContext && <GuestPreview form={form} snapshot={snapshot} close={() => setPreviewOpen(false)} />}
       {previewOpen && adminContext && (
         <div className="single-product-preview">
           <ProductListingPreview form={form} snapshot={snapshot} editorV2 />
