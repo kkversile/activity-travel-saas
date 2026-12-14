@@ -272,7 +272,7 @@ describe('Admin work queue', () => {
 
   it('reviews a suggested link to an existing master and sends the version being reviewed', async () => {
     const row = {
-      id: 'matching-suggestion', title: 'Sunset Kayak Trip', type: 'PRODUCT_MATCH', status: 'PENDING',
+      id: 'matching-suggestion', title: 'Sunset Kayak Trip → Dona Paula Sunset Kayaking', type: 'PRODUCT_MATCH', status: 'PENDING',
       updatedAt: '2026-12-14T00:00:00Z', canDecide: true,
       details: { 'Possible master': 'Dona Paula Sunset Kayaking', Similarity: '98%' },
       matchReview: { existingMasterName: 'Dona Paula Sunset Kayaking', version: 'a'.repeat(64) },
@@ -282,7 +282,7 @@ describe('Admin work queue', () => {
       url === '/admin/work-queue' ? [row] : url === path ? { decided: true } : { items: [], unread: 0 }
     ) as never);
     render(<AdminApprovals onNavigate={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Review Sunset Kayak Trip' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review ' + row.title }));
     const dialog = await screen.findByRole('dialog', { name: row.title });
     expect(dialog.tagName).toBe('DIALOG');
     const drawer = within(dialog);

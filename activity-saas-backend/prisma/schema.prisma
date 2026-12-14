@@ -1465,6 +1465,7 @@ model Product {
   activityPriceApplyRequests ActivityPriceApplyRequest[]
   matchSuggestionsFrom       ProductMatchSuggestion[]    @relation("MatchSourceProduct")
   matchSuggestionsTo         ProductMatchSuggestion[]    @relation("MatchCandidateProduct")
+  masterMatchRejections      ProductMasterMatchRejection[]
   createdAt                  DateTime                    @default(now())
   updatedAt                  DateTime                    @updatedAt
 
@@ -1583,6 +1584,7 @@ model ExperienceMaster {
   placements      ExperienceOfferPlacement[]
   options         ExperienceMasterOption[]
   suggestions     ProductMatchSuggestion[]
+  matchRejections ProductMasterMatchRejection[]
   buyBox          BuyBox?
   createdById     String?
   updatedById     String?
@@ -1765,6 +1767,17 @@ model ProductMatchSuggestion {
   @@unique([sourceProductId, candidateProductId])
   @@index([status, createdAt])
   @@index([fingerprint])
+}
+
+model ProductMasterMatchRejection {
+  productId          String
+  experienceMasterId String
+  product            Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  experienceMaster   ExperienceMaster @relation(fields: [experienceMasterId], references: [id], onDelete: Cascade)
+  createdAt          DateTime         @default(now())
+
+  @@id([productId, experienceMasterId])
+  @@index([experienceMasterId])
 }
 
 model ProductRevision {

@@ -340,7 +340,7 @@ export class WorkQueueService {
         'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited' },
         { maker: row.createdById, requesterName: creators.get(row.createdById) })),
       ...matches.map(row => ({
-        ...make('PRODUCT_MATCH', row, row.source.name, {
+        ...make('PRODUCT_MATCH', row, row.existingMasterName ? `${row.source.name} → ${row.existingMasterName}` : row.source.name, {
           'Vendor product': productLabel(row.source),
           ...(row.existingMasterName ? {
             'Possible master': row.existingMasterName, 'Existing vendor offer': productLabel(row.candidate),

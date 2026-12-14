@@ -402,6 +402,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
         method: "POST",
         body: JSON.stringify({ decision: "REJECT", matchVersion: suggestion.matchVersion }),
       });
+      setNotice(`Marked ${suggestion.source.name} as different from ${suggestion.existingMasterName ?? suggestion.candidate.name}.`);
     });
   }
 
