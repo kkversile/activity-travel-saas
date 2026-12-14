@@ -1,4 +1,4 @@
-import { IsInt, IsString, Max, MaxLength, Min } from 'class-validator';
+import { Matches, IsInt, IsString, Max, MaxLength, Min } from 'class-validator';
 
 class SettingVersionDto {
   @IsInt() @Min(0) version!: number;
@@ -24,3 +24,11 @@ export class NotificationTemplateDto extends NotificationDraftDto {
   @IsInt() @Min(0) version!: number;
 }
 
+
+export class SupplyContactDto extends SettingVersionDto {
+  @IsString() @MaxLength(64) managerId!: string;
+  @Matches(/^(?:\+[1-9]\d{6,14})?$/) phone!: string;
+  @Matches(/^(?:\+[1-9]\d{6,14})?$/) whatsapp!: string;
+  @IsString() @MaxLength(254) email!: string;
+  @IsString() @MaxLength(100) hours!: string;
+}

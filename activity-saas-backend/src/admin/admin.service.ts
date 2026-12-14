@@ -44,8 +44,8 @@ import { readAdminOperationalAlerts } from './admin-operational-alerts';
 import { readAdminNavigationCounts } from './admin-navigation-counts';
 import { readVendorDirectory } from './vendor-directory';
 import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
-import { platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
-import type { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
+import { supplyContacts, updateSupplyContact, platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
+import type { SupplyContactDto, CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AuditFilters, listAdminAudit } from './admin-audit-query';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
@@ -98,6 +98,13 @@ export class AdminService {
   private assertSuperAdmin(actor: AuthUser) {
     if (actor.role !== UserRole.SUPER_ADMIN)
       throw new ForbiddenException('Only a Super Admin can manage platform accounts');
+  }
+
+  supplyContacts() { return supplyContacts(this.prisma); }
+
+  saveSupplyContact(actor: AuthUser, dto: SupplyContactDto) {
+    this.assertSuperAdmin(actor);
+    return updateSupplyContact(this.prisma, this.audit, actor, dto);
   }
 
   platformControls() { return platformSettingsSnapshot(this.prisma); }

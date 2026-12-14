@@ -55,7 +55,7 @@ import {
 } from "./governance.dto";
 import { EligibilityService } from "../eligibility/eligibility.service";
 import { WorkQueueService } from './work-queue.service';
-import { CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
+import { SupplyContactDto, CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
 import { AdminService } from "./admin.service";
 import {
   BookingDecisionDto,
@@ -519,6 +519,14 @@ export class AdminController {
   configurationOverview() {
     return this.service.configurationOverview();
   }
+  @Get("settings/supply-contacts") @Permissions("platform.settings.manage")
+  supplyContacts() { return this.service.supplyContacts(); }
+
+  @Patch("settings/supply-contacts") @Permissions("platform.settings.manage")
+  saveSupplyContact(@CurrentUser() actor: AuthUser, @Body() dto: SupplyContactDto) {
+    return this.service.saveSupplyContact(actor, dto);
+  }
+
   @Get("settings/platform-controls") @Permissions("platform.settings.manage")
   platformControls() {
     return this.service.platformControls();

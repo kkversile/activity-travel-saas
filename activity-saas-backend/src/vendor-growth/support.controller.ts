@@ -38,6 +38,7 @@ class StaffSupportUpdate {
 @Roles(UserRole.VENDOR)
 export class VendorSupportController {
   constructor(private readonly service: SupportService) {}
+  @Get('help') help(@CurrentUser() user: AuthUser) { return this.service.vendorHelp(user); }
   @Get() list(@CurrentUser() user: AuthUser, @Query('status', new ParseEnumPipe(VendorSupportStatus, { optional: true })) status?: VendorSupportStatus, @Query('before') before?: string, @Query('beforeId') beforeId?: string) {
     return this.service.list(user, false, status, before, beforeId);
   }

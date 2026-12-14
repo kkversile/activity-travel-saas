@@ -1,3 +1,4 @@
+import { helpLink } from '../vendorHelp';
 import { PromotionDialog, PromotionResults, type PromotionSummary } from './PromotionDialog';
 import { type Promotion, promotionDates, promotionDiscount, promotionMoney, promotionStatus, promotionTypes } from './vendorPromotion';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -90,6 +91,7 @@ export function PartnerDashboard({ onAddProduct, greetingName, businessName, rev
       {(summary.qualityIssueCount || 0) > 0 && <a className="partner-task warning" href={vendorHref('/vendor/products')}><b>{summary.qualityIssueCount} product quality items need attention</b><span>Review product feedback and update the affected listings.</span></a>}
       {!summary.vendorActionRequiredBookings && !summary.manualReviewPendingBookings && !summary.legacyPendingBookings && !summary.expiredDocuments && !summary.documentsExpiring && !summary.draftListings && !summary.reviewsToReply && !summary.qualityIssueCount && <div className="partner-empty-inline"><b>All caught up</b><span>There are no urgent tasks right now.</span></div>}
     </div></Panel>
+    <a className="btn" href={helpLink()}>Raise a request</a>
 </div></div>
     <div className="partner-dashboard-grid"><Panel title="Products"><p><b>{summary.liveListings}</b> live · <b>{summary.draftListings}</b> drafts · <b>{summary.rejectedListings}</b> need changes</p><button className="btn" onClick={onAddProduct}>Create a product</button></Panel><Panel title="Account health"><p><b>{summary.guestsNextSevenDays ?? summary.nextSevenDays}</b> <span>{summary.guestsNextSevenDays == null ? 'bookings coming up' : 'guests booked'}</span> · next 7 days</p><p>Profile readiness <b>{summary.readinessScore}%</b></p><p>{summary.pendingBookings} bookings need attention · {summary.documentsExpiring} documents nearing expiry</p><p>{summary.qualityIssueCount || 0} open quality items</p></Panel></div>
     {termsDecisions.length > 0 && <Panel title="Recent special terms decisions"><div className="partner-task-list">

@@ -1,3 +1,7 @@
+import { isEmail } from 'class-validator';
+import { contactKey, contactFields } from '../common/supply-contact';
+import { activeSupplyManager, supplyManagerChoices } from './vendor-invitation';
+import type { SupplyContactDto } from './admin-platform-settings.dto';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { AuditService } from '../audit/audit.service';
@@ -105,3 +109,29 @@ export function previewPlatformTemplate(eventName: string, input: Pick<MailTempl
   });
 }
 
+
+export async function supplyContacts(db: PrismaService) {
+  const managers = [{ id: '', fullName: 'Voya Supply team (default)' }, ...await supplyManagerChoices(db)];
+  const rows = await db.globalSetting.findMany({
+    where: { id: { in: managers.map(manager => contactKey(manager.id)) } }, select: { id: true, value: true },
+  });
+  const values = new Map(rows.map(row => [row.id, row.value]));
+  return managers.map(manager => ({ manager, ...contactFields(values.get(contactKey(manager.id))) }));
+}
+
+export function updateSupplyContact(db: PrismaService, audit: AuditService, actor: AuthUser, dto: SupplyContactDto) {
+  const fields = contactFields(dto);
+  if (fields.email && !isEmail(fields.email)) throw new BadRequestException('Enter a valid business email.');
+  const id = contactKey(dto.managerId);
+  return db.$transaction(async tx => {
+    if (dto.managerId && !await tx.user.findFirst({ where: { ...activeSupplyManager, id: dto.managerId }, select: { id: true } }))
+      throw new BadRequestException('Select an active supply manager.');
+    const before = contactFields((await lockSetting(tx, id))?.value);
+    if (before.version !== dto.version) throw new ConflictException('Contact changed. Reload settings before saving.');
+    const after = { ...fields, version: before.version + 1 };
+    await saveSetting(tx, id, actor, after);
+    await audit.write(tx, { actor, action: 'SUPPLY_CONTACT_UPDATED', entityType: 'GlobalSetting',
+      entityId: id, beforeState: before, afterState: after });
+    return after;
+  });
+}
