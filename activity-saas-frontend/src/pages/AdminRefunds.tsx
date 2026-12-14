@@ -141,7 +141,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
         const paymentLabel = refundPaymentLabel(row);
         return <tr key={row.id}>
           <td className="mono"><div>{row.booking.publicCode || row.booking.bookingCode}</div>{row.publicCode && <small>{row.publicCode}</small>}
-            {paymentLabel && <small>{paymentLabel}</small>}</td>
+            {paymentLabel && <div><small>{paymentLabel}</small></div>}</td>
           <td>{row.booking.customerName}</td><td>{money(row.amount, row.currency)}</td>
           <td><div>{row.status}</div>{row.reviewState && <small>{refundReviewLabel(row.reviewState)}</small>}</td>
           <td>{refundFunderLabel(row)}</td><td>{refundVendorRecoveryLabel(row)}</td><td>{row.failureReason || row.externalReference || '—'}</td>

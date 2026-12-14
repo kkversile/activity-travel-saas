@@ -630,7 +630,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           return <tr key={refund.id}>
             <td className="mono">{refund.publicCode || refund.id}</td>
             <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode}
-              {paymentLabel && <small>{paymentLabel}</small>}</td>
+              {paymentLabel && <div><small>{paymentLabel}</small></div>}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
             <td>{refundVendorRecoveryLabel(refund)}</td>

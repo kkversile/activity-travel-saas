@@ -62,7 +62,7 @@ describe('Finance refund evidence', () => {
     const alert = await dialog.findByRole('alert');
     expect(alert).toHaveTextContent('Final Vendor payable cannot exceed the original amount.');
     expect(alert).toHaveTextContent('3,600.00');
-    expect(alert).toHaveFocus();
+    await waitFor(() => expect(alert).toHaveFocus());
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(dialog.getByLabelText('Final Vendor payable')).toHaveAttribute('aria-describedby', alert.id);
     expect(dialog.getByLabelText('Reason')).toHaveValue('Service not delivered');
