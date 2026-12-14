@@ -296,15 +296,15 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     else if (!mobileMenuOpen && drawer?.open) drawer.close();
   }, [mobileMenuOpen]);
   useEffect(() => {
-    const desktop = window.matchMedia?.('(min-width: 901px)');
-    if (!desktop) return;
+    const mobile = window.matchMedia?.('(max-width: 900px)');
+    if (!mobile) return;
     function closeOnDesktop(event: MediaQueryListEvent) {
-      if (!event.matches) return;
+      if (event.matches) return;
       setMobileMenuOpen(false);
       setMobileSearchOpen(false);
     }
-    desktop.addEventListener('change', closeOnDesktop);
-    return () => desktop.removeEventListener('change', closeOnDesktop);
+    mobile.addEventListener('change', closeOnDesktop);
+    return () => mobile.removeEventListener('change', closeOnDesktop);
   }, []);
   function navigate(next: AdminPage, options?: { vendorId?: string; action?: 'create'; q?: string; section?: 'groups' | 'selection-weights' | 'sync-errors'; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; bookingId?: string; payoutId?: string; refundId?: string; tab?: 'payouts' | 'pending' | 'failed' }) {
     const safe = safePage(next);
