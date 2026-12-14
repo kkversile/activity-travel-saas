@@ -162,6 +162,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
     if (el.showModal) el.showModal();
     else el.open = true;
     return () => {
+      ++detailsId.current;
       el.close?.();
       trigger.current?.focus({ preventScroll: true });
     };
@@ -202,10 +203,13 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
     }
   }
   async function viewVoucher(row: VendorBooking) {
+    const seq = ++detailsId.current;
+    setError('');
     try {
       const voucher = await api.request<{ currentVoucher?: { fileId: string }; reason?: string }>(
         '/vendor/fulfilment/' + row.id + '/voucher',
       );
+      if (seq !== detailsId.current) return;
       if (!voucher.currentVoucher) {
         setError('Voucher unavailable · ' + (voucher.reason || 'not ready'));
         return;
@@ -217,8 +221,13 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
         mimeType: 'application/pdf',
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (seq === detailsId.current) setError(e instanceof Error ? e.message : String(e));
     }
+  }
+  function closeDetails() {
+    if (actionBusy) return;
+    setError('');
+    setSelected(null);
   }
   async function cancelService(id: string) {
     try {
@@ -747,11 +756,11 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
           aria-labelledby="booking-detail-title"
           onCancel={(e) => {
             e.preventDefault();
-            if (!actionBusy) setSelected(null);
+            closeDetails();
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left && !actionBusy)
-              setSelected(null);
+            if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left)
+              closeDetails();
           }}
         >
           <header>
@@ -762,7 +771,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                 {selected.snapshot?.sessionSnapshot?.localStartTime}
               </small>
             </div>
-            <button className="btn small" disabled={actionBusy} onClick={() => setSelected(null)} aria-label="Close">
+            <button className="btn small" disabled={actionBusy} onClick={closeDetails} aria-label="Close">
               ×
             </button>
           </header>
