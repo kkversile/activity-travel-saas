@@ -324,7 +324,13 @@ describe('VendorToolsService persistence and ownership', () => {
     const findMany = jest.fn().mockResolvedValue([invoice]);
     const service = new VendorToolsService({ commissionInvoice: { findMany }, globalSetting: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() } } as any);
     const report = await service.createReport(owner, { type: 'COMMISSION_INVOICES' });
-    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { vendorTenantId: 'vendor-1' }, include: { settlementBatch: { select: { batchCode: true } } } }));
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        vendorTenantId: 'vendor-1',
+        settlementBatch: { NOT: { OR: [{ payout: { mockTransfer: true } }, { lines: { some: { booking: { mockPayment: true } } } }] } },
+      },
+      include: { settlementBatch: { select: { batchCode: true } } },
+    }));
     expect(report.rows[1]).toEqual(['INV/2627/001', '2627', 'SET-01', '2026-11-01', '2026-11-07', 'INR', '100', '18', '118', 'ISSUED', '2026-11-08T10:00:00.000Z']);
   });
 
