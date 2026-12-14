@@ -1,3 +1,4 @@
+import { amendmentSummary } from '../../../activity-saas-backend/src/common/amendment-terms';
 import PickupAreaChoice, { type PickupOffer } from '../components/PickupAreaChoice';
 import type { PickupOption } from '../../../activity-saas-backend/src/common/pickup-options';
 import { refundPolicySummary } from '../../../activity-saas-backend/src/common/activity-refund-policy';
@@ -100,7 +101,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       setAvailableAddOns(result.availableAddOns || []);
       setSelections(current => Object.fromEntries(Object.entries(current)
         .filter(([id]) => result.availableAddOns?.some((item: { id: string }) => item.id === id))));
-      setVisitorBands(result.visitorPricingAvailable ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : []);
+      setVisitorBands(result.visitorCategories ?? (result.visitorPricingAvailable ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : []));
       setCheckoutOptions({ requiresPickup: result.requiresPickup, pickup: result.pickup, questions: result.questions });
       setLastQuote(result);
       setNeedsPreview(false);
@@ -175,6 +176,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       )}
     </section>
     {error && <ErrorBox error={error} />}
+    {preview?.amendmentTerms && <Panel title="Date changes and vendor terms"><p>{amendmentSummary(preview.amendmentTerms)}</p></Panel>}
     <Panel title="Customer details"><div className="form-grid two"><Field label="Customer name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field><Field label="Customer email"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
     {!!visitorBands.length && <Field label="Visitor category"><select value={visitorCategory} onChange={event => { setVisitorCategory(event.target.value); invalidatePreview(); }}>
       <option value="">Standard rate</option>{visitorBands.map(band => <option key={band} value={band}>{({ INDIAN: 'Indian', FOREIGN: 'Foreign', SAARC: 'SAARC' } as Record<string, string>)[band]}</option>)}

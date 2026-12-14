@@ -361,6 +361,7 @@ export class ActivityCancellationRuleDto {
 }
 
 export class ActivityVisitorPriceDto {
+  @IsOptional() @IsObject() categoryMrp?: Partial<Record<import('../common/visitor-rates').VisitorBand, string>>;
   @IsEnum(TravellerType) travellerType!: TravellerType;
   @IsString() @Matches(MONEY) indian!: string;
   @IsString() @Matches(MONEY) foreign!: string;
@@ -383,6 +384,7 @@ export class ActivityPriceOptionDto {
   @IsOptional() @IsBoolean() editorV2?: boolean;
   @IsOptional() @IsObject() ticketMrp?: Record<string, string>;
   @IsOptional() @ValidateNested() @Type(() => ActivityCommissionBoostDto) commissionBoost?: ActivityCommissionBoostDto | null;
+  @IsOptional() @IsObject() amendmentTerms?: import('../common/amendment-terms').AmendmentTerms;
   @IsOptional() @IsObject() refundPolicy?: import('../common/activity-refund-policy').ActivityRefundPolicy;
   @IsOptional() @IsBoolean() agreementPricing?: boolean;
   @IsString() variantId!: string;

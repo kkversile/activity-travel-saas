@@ -41,6 +41,14 @@ describe('bulk rate date-segment inheritance',()=>{
     });
     expect(versions[0].sourcePayload.visitorPrices[0].indian).toBe('1800');
   });
+  it('updates the first enabled category when Indian pricing is disabled', () => {
+    const visitor = {travellerType:'CHILD',indian:'900',foreign:'900',saarc:'800',categoryMrp:{foreign:'1250',saarc:'1100'}};
+    const existing = version('1','2026-11-01','2027-02-01','1800','900',{
+      sourcePayload:{visitorPrices:[visitor],ticketMrp:{CHILD:'1250'}},
+    });
+    const [segment] = bulkRateSegments([existing],plan,row,'variant');
+    expect(segment.option).toMatchObject({ticketMrp:{CHILD:'1250'}, visitorPrices:[{...visitor,foreign:'950'}]});
+  });
   it('ignores an older incomplete draft left behind when an imported version was activated',()=>{
     const active=version('2','2026-11-01','2027-02-01','1800','900',{status:'ACTIVE'}),empty=version('1','2026-11-01','2027-02-01','0','0',{status:'DRAFT',pricingUnit:null,travellerPrices:[]});
     const [segment]=bulkRateSegments([empty,active],plan,row,'variant');expect(segment.version.id).toBe('2');expect(amount(segment)).toBe('1800');expect(segment.option.pricingUnit).toBe('PER_PERSON');

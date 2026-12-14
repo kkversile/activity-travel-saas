@@ -8,6 +8,18 @@ const input = (overrides: any = {}) => ({ ratePlanId: 'rp', serviceDate: new Dat
 
 describe('CommercialCalculatorService Phase 3.1 correctness', () => {
   const calculator = new CommercialCalculatorService();
+  it('caps markup with the chosen category MRP and rejects an unselected category', () => {
+    const terms = version({ sourcePayload: { editorV2: true, ticketMrp: { ADULT: '110' }, visitorPrices: [
+      { travellerType: 'ADULT', indian: '100', foreign: '200', categoryMrp: { indian: '110', foreign: '205' } },
+    ] } });
+    const rules = [voya({ model: 'MARKUP_FIXED', fixedAmount: '50' }), tax()];
+    const price = (visitorCategory: string) => calculator.calculate(input({ visitorCategory, agentFacingRequired: false, channel: 'VOYA_WEB' }), terms, rules);
+    expect(price('INDIAN').finalAmount).toBe('220.00');
+    expect(price('FOREIGN').finalAmount).toBe('410.00');
+    expect(price('FOREIGN').ready).toBe(true);
+    expect(price('SAARC').reasonCodes).toContain('VISITOR_CATEGORY_NOT_CONFIGURED');
+  });
+
   it('accepts net-rate MRP equality and keeps the vendor payable whole when capping markup', () => {
     const terms = version({ sourcePayload: { editorV2: true, ticketMrp: { ADULT: '100' } } });
     const rules = [voya({ model: 'MARKUP_FIXED', fixedAmount: '20' }), tax()];

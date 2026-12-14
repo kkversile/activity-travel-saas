@@ -8,7 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { addDays, dateKey, isoDate } from '../schedules/schedule-utils';
 import { SessionMaterializerService } from '../schedules/session-materializer.service';
 import { sellingAnniversary } from '../common/vendor-editor-rules';
-import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
+import { exceedsTicketMrp } from '../commercial/rate-plan-calendar-pricing';
 import { CatalogueService, isProtectedLegacyRatePlan } from './catalogue.service';
 
 const DAY = '*';
@@ -254,7 +254,7 @@ export class RatePlanCalendarService {
               const cap = payload.ticketMrp?.[type];
               if (cap) {
                 const visitor = payload.visitorPrices?.find(item => item.travellerType === type);
-                if (minimumMrpForOverride(amount, visitor).greaterThan(cap)) throw new BadRequestException({
+                if (exceedsTicketMrp(amount, cap, visitor)) throw new BadRequestException({
                   message: 'The price override must fit within the ticket MRP.',
                   details: { field: 'price', slot: slotKey, ticket: type, date: edit.date },
                 });

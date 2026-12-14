@@ -342,6 +342,10 @@ export class CommercialService {
     const result = this.calculator.calculate(pricingInput, version, rules);
     if (!pricedAddOns) { result.ready = false; result.reasonCodes.push('ADD_ON_NO_LONGER_AVAILABLE'); }
     Object.assign(result, { availableAddOns });
+    const amendmentTerms = version?.sourcePayload?.bookingRules?.amendmentTerms;
+    if (amendmentTerms) Object.assign(result, { amendmentTerms });
+    const categoryMrp = version?.sourcePayload?.visitorPrices?.[0]?.categoryMrp;
+    if (categoryMrp) Object.assign(result, { visitorCategories: Object.keys(categoryMrp).map(key => key.toUpperCase()) });
     Object.assign(result, { visitorPricingAvailable: Array.isArray(version?.sourcePayload?.visitorPrices) && version.sourcePayload.visitorPrices.length > 0, saarcPricingAvailable: Boolean(version?.sourcePayload?.visitorPrices?.some((row: any) => row.saarc != null)) });
     this.attachSpecialTerms(result, version);
     if (dated?.trace) result.calculationInputs = { ...result.calculationInputs as object, ...dated.trace };

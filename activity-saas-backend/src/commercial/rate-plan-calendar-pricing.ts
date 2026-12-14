@@ -1,3 +1,4 @@
+import { selectedBands, type VisitorRow } from '../common/visitor-rates';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -12,6 +13,22 @@ export function minimumMrpForOverride(
   const scale = visitor && new Prisma.Decimal(visitor.indian).gt(0) ? price.div(visitor.indian) : null;
   const band = (value?: string) => value == null ? new Prisma.Decimal(0) : (scale ? scale.times(value).toDecimalPlaces(2) : new Prisma.Decimal(value));
   return Prisma.Decimal.max(price, band(visitor?.foreign), band(visitor?.saarc));
+}
+
+
+export function exceedsTicketMrp(amount: string, cap: string, row?: VisitorRow) {
+  if (!row?.categoryMrp) return minimumMrpForOverride(amount, row).greaterThan(cap);
+  const keys = selectedBands(row);
+  const scaled = scaleVisitor(row, amount);
+  return !keys.length || keys.some(key => new Prisma.Decimal(scaled[key]!).gt(row.categoryMrp![key]!));
+}
+
+function scaleVisitor(row: VisitorRow, amount: string) {
+  const base = selectedBands(row)[0] ?? 'indian';
+  const factor = Number(row[base]) > 0 ? new Prisma.Decimal(amount).div(row[base]!) : null;
+  const scale = (key: keyof Pick<VisitorRow, 'foreign' | 'saarc'>) =>
+    key === base ? amount : factor ? factor.times(row[key]!).toFixed(2) : row[key];
+  return { ...row, indian: amount, foreign: scale('foreign'), ...(row.saarc != null ? { saarc: scale('saarc') } : {}) };
 }
 
 export async function applyDateRateTerms(db: PrismaService | Prisma.TransactionClient, ratePlanId: string, version: any, input: Input) {
@@ -32,11 +49,7 @@ export async function applyDateRateTerms(db: PrismaService | Prisma.TransactionC
   const visitorPrices = (payload.visitorPrices || []).map((row: any) => {
     const amount = prices[row.travellerType];
     if (amount === undefined) return row;
-    const factor = Number(row.indian) > 0 ? new Prisma.Decimal(amount).div(row.indian) : null;
-    return { ...row, indian: amount, ...(factor ? {
-      foreign: factor.times(row.foreign).toFixed(2),
-      ...(row.saarc != null ? { saarc: factor.times(row.saarc).toFixed(2) } : {}),
-    } : {}) };
+    return scaleVisitor(row, amount);
   });
   return {
     version: {

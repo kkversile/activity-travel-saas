@@ -3,7 +3,7 @@ import { sellingAnniversary, vendorConfirmationMinutes } from '../common/vendor-
 import { groupGuestRule } from '../common/vendor-group-pricing';
 import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../common/pickup-options';
 import { validMeetingPin } from '../common/single-product-qc';
-import { minimumMrpForOverride } from '../commercial/rate-plan-calendar-pricing';
+import { exceedsTicketMrp } from '../commercial/rate-plan-calendar-pricing';
 import { applyDueVendorCommercialChange } from '../commercial/vendor-commercial-schedule';
 import { normalizeProductAddOns } from '../common/product-add-ons';
 import { convertHeic, isHeic } from './heic-photo';
@@ -11,6 +11,8 @@ import { listingCandidates, listingRevisionSelect, listingRevisions, productCont
 import { productQcChecks } from './product-qc-checklist';
 import { productQcVendorSite } from './product-qc-vendor-site';
 import { assertActivitySlots, generateActivitySlots } from "../common/activity-slots";
+import { amendmentIssue } from '../common/amendment-terms';
+import { visitorRateIssue } from '../common/visitor-rates';
 import { breakIssue, slotIssue } from "../common/vendor-slot-grid";
 import { guestEligibilityOf, normaliseGuestEligibility } from "../common/guest-eligibility";
 import { normaliseRefundPolicy } from '../common/activity-refund-policy';
@@ -392,7 +394,7 @@ export const buildActivityEditorSourcePayload = (
   bookingRulesSnapshot?: any,
 ) => {
   const sourcePayload = { ...latestSourcePayload };
-  if (visitorPricingEnabled === false) {
+  if (visitorPricingEnabled === false || (option.editorV2 && option.pricingUnit && option.pricingUnit !== 'PER_PERSON')) {
     delete sourcePayload.visitorPrices;
     delete sourcePayload.visitorEligibilityBasis;
     delete sourcePayload.visitorVerificationMode;
@@ -432,9 +434,15 @@ export const buildActivityEditorSourcePayload = (
     ...(option.availabilityStates
       ? { availabilityStates: option.availabilityStates }
       : {}),
-    ...(bookingRulesSnapshot || option.refundPolicy ? { bookingRules: {
+    ...(bookingRulesSnapshot || option.refundPolicy || option.amendmentTerms ? { bookingRules: {
       ...(sourcePayload.bookingRules || {}),
       ...bookingRulesSnapshot,
+      ...(option.amendmentTerms ? { amendmentTerms: {
+        mode: option.amendmentTerms.mode,
+        ...(option.amendmentTerms.mode === 'CUSTOM' ? { freeHours: option.amendmentTerms.freeHours,
+          maxChanges: option.amendmentTerms.maxChanges, lateFee: option.amendmentTerms.lateFee } : {}),
+        notes: option.amendmentTerms.notes?.trim() || '',
+      } } : {}),
       ...(option.refundPolicy ? { refundPolicy: normaliseRefundPolicy(option.refundPolicy) } : {}),
     } } : {}),
     ...(option.agreementPricing ? { agreementPricing: true } : {}),
@@ -4731,6 +4739,10 @@ export class CatalogueService {
       // PATCH requirements (adult/base, MRP, visitor pairs, SLA) are checked
       // again against every resolved segment in preview and inside apply's
       // transaction. Missing values here mean "preserve", not "clear".
+      if (option.amendmentTerms) {
+        const problem = amendmentIssue(option.amendmentTerms);
+        if (problem) errors.push(problem);
+      }
       if (option.ratePlanId && option.updateMode !== 'PATCH') errors.push(`options[${index}]: existing rate-plan edits require PATCH mode`);
       if (option.updateMode === 'PATCH') {
         if (!option.effectiveFrom || !option.effectiveTo || !Number.isFinite(+from) || !Number.isFinite(+to))
@@ -4761,7 +4773,13 @@ export class CatalogueService {
         errors.push(
           `${optionNames.get(option.variantId) || `Option ${index + 1}`}: enter the MRP / gate price when MRP is enabled`,
         );
-      if (option.mrpMode === "YES" && option.mrpAmount) {
+      if (dto.hasDifferentialVisitorPricing !== false &&
+          (option.visitorPrices?.some(price => price.categoryMrp) ||
+            (option.editorV2 && option.agreementPricing && option.pricingUnit === PricingUnit.PER_PERSON && dto.hasDifferentialVisitorPricing))) {
+        const problem = visitorRateIssue(option.visitorPrices, prices, option.ticketMrp);
+        if (problem) errors.push(problem);
+      }
+      if (option.mrpMode === "YES" && option.mrpAmount && !option.visitorPrices?.some(price => price.categoryMrp)) {
         const mrp = Number(option.mrpAmount);
         const sellPrices = [
           option.supplierBaseAmount,
@@ -5073,6 +5091,7 @@ export class CatalogueService {
       supplierBaseAmount: option.supplierBaseAmount || null,
       bookingMode: option.bookingMode || BookingMode.INSTANT,
       cancellationRules: option.cancellationRules || [],
+      amendmentTerms: option.amendmentTerms ?? null,
       refundPolicy: option.refundPolicy ? normaliseRefundPolicy(option.refundPolicy) : null,
       travellerPrices: option.travellerPrices || [],
       visitorPrices: option.visitorPrices || [],
@@ -5980,7 +5999,10 @@ export class CatalogueService {
               const prices = data.pricingUnit === 'PER_PERSON' ? (range.value?.option?.travellerPrices || travellerPrices) : [{ travellerType: 'GROUP', amount: data.supplierBaseAmount }];
               const caps = data.sourcePayload.ticketMrp || {};
               if (option.ticketMrp && Object.keys(caps).some(key => !prices.some((price: any) => price.travellerType === key))) throw new BadRequestException('Enter MRP only for tickets sold on this rate plan.');
-              for (const price of prices) {
+              if (data.sourcePayload.visitorPrices?.some((row: any) => row.categoryMrp)) {
+                const problem = visitorRateIssue(data.sourcePayload.visitorPrices, prices, caps);
+                if (problem) throw new BadRequestException(problem);
+              } else for (const price of prices) {
                 const cap = caps[price.travellerType];
                 const bands = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === price.travellerType);
                 const maxNet = Math.max(Number(price.amount), Number(bands?.indian || 0), Number(bands?.foreign || 0), Number(bands?.saarc || 0));
@@ -6007,7 +6029,7 @@ export class CatalogueService {
                 for (const [ticket, amount] of Object.entries(row.prices as Record<string, string>)) {
                   const cap = data.sourcePayload.ticketMrp[ticket];
                   const visitor = (data.sourcePayload.visitorPrices || []).find((band: any) => band.travellerType === ticket);
-                  if (cap != null && minimumMrpForOverride(amount, visitor).greaterThan(cap)) {
+                  if (cap != null && exceedsTicketMrp(amount, cap, visitor)) {
                     const date = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(row.serviceDate);
                     const slot = row.slotKey === '*' || row.slotKey === 'DATE' ? 'all day' : row.slotKey;
                     throw new ConflictException({

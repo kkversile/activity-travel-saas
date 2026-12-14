@@ -384,7 +384,7 @@ function CalendarGrid({ path, plan, schedule, plans, onPlan, locked, focus, stan
                 </tr>;
               })}</tbody>
             </table></div>
-            {!!version?.sourcePayload?.visitorPrices?.length && <p className="calendar-hint">Foreign and SAARC prices change by the same percentage as Indian prices.</p>}
+            {!!version?.sourcePayload?.visitorPrices?.length && <p className="calendar-hint">Visitor prices change by the same percentage as the standard rate. Each category keeps its own MRP.</p>}
           </>}
           <div className="calendar-toolbar">
             <button type="button" className="btn primary" disabled={!edits.length} onClick={() => void apply()}>Apply to selected dates</button>

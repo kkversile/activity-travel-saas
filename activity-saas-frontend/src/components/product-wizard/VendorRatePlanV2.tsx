@@ -16,7 +16,14 @@ import { confirmedVenue, validateVariant, variantPayload, type PlanLogistics } f
 import { Choices, PlanSetup, TicketFields, UnitFields } from './PlanSetup';
 export const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 type Prices = { travellerType: string; amount: string };
-type VisitorPrices = { travellerType: string; indian: string; foreign: string; saarc?: string };
+import { selectedBands, visitorBands, type VisitorBand, type VisitorRow as VisitorPrices } from '../../../../activity-saas-backend/src/common/visitor-rates';
+
+const categoryLabels = { indian: 'Indian', foreign: 'Foreign', saarc: 'SAARC' };
+const categoryNames = { indian: 'Indian visitors', foreign: 'Foreign visitors (non-SAARC)', saarc: 'SAARC visitors (excluding India)' };
+type PriceCopy = {
+  keys: string[]; bands: VisitorBand[]; amounts: Record<string, string>;
+  mrps: Record<string, string>; visitorPrices: Record<string, VisitorPrices>;
+};
 type Version = {
   status: string; versionNumber: number; effectiveFrom: string; effectiveTo?: string;
   pricingUnit: string; supplierBaseAmount?: string;
@@ -89,6 +96,7 @@ function CommissionExample({ boosted, dateLimited = false }: { boosted: boolean;
 
 type PlanRow = { code: string; variant?: ProductVariant };
 type PlanHandle = {
+  prices: () => PriceCopy | undefined;
   validate: () => boolean;
   prepare: () => Promise<Record<string, unknown> | undefined>;
   savedVariant: () => ProductVariant | undefined;
@@ -96,12 +104,13 @@ type PlanHandle = {
 };
 type Props = WizardStepProps & {
   focusVariantId?: string;
+  copyFrom: Array<{ code: string; prices: () => PriceCopy | undefined }>;
   row: PlanRow; offer?: Offer; position: number; different: boolean; visitorChanged: boolean;
   expanded: boolean; setExpanded: (open: boolean) => void;
   register: (handle: PlanHandle | null) => void; remove?: () => void;
 };
 
-function RatePlanForm({ row, position, snapshot, agreement, offer, locked, adminContext, onError, onPricingDirty, onReviewCalendarConflict,
+function RatePlanForm({ row, copyFrom, position, snapshot, agreement, offer, locked, adminContext, onError, onPricingDirty, onReviewCalendarConflict,
   revisionForm, different, visitorChanged, register, remove, focusVariantId, expanded, setExpanded }: Props) {
   const { variant, code } = row;
   const bodyId = useId();
@@ -174,7 +183,26 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     ...Object.fromEntries((version?.travellerPrices || []).map(row => [row.travellerType, String(row.amount)])),
   });
   const [mrps, setMrps] = useState(source?.ticketMrp || {});
-  const [visitorPrices, setVisitorPrices] = useState<Record<string, VisitorPrices>>(Object.fromEntries((source?.visitorPrices || []).map(row => [row.travellerType, row])));
+  const [visitorPrices, setVisitorPrices] = useState<Record<string, VisitorPrices>>(() =>
+    Object.fromEntries((source?.visitorPrices || []).map(row => {
+      const shared = source?.ticketMrp?.[row.travellerType] ?? '';
+      return [row.travellerType, row.categoryMrp ? row : {
+        ...row, categoryMrp: { foreign: shared, ...(row.saarc != null ? { saarc: shared } : {}) },
+      }];
+    })));
+  const [bands, setBands] = useState<VisitorBand[]>(() => {
+    const first = source?.visitorPrices?.[0];
+    return first?.categoryMrp ? selectedBands(first) : first && first.saarc == null ? ['indian', 'foreign'] : [...visitorBands];
+  });
+  const [copyCode, setCopyCode] = useState('');
+  const [copyNote, setCopyNote] = useState('');
+  const byVisitor = different && basis === 'PER_PERSON';
+  const baseKey = byVisitor ? bands[0] : 'indian';
+  const bandPrice = (key: string, band: VisitorBand) => band === 'indian' ? amounts[key] || '' : visitorPrices[key]?.[band] || '';
+  const bandMrp = (key: string, band: VisitorBand) => {
+    if (band === 'indian') return mrps[key] || '';
+    return visitorPrices[key]?.categoryMrp?.[band] ?? '';
+  };
   const [boost, setBoost] = useState(source?.commissionBoost ? String(source.commissionBoost.percent) : '');
   const [boostPeriod, setBoostPeriod] = useState(source?.commissionBoost?.from ? 'DATES' : 'ALWAYS');
   const [boostFrom, setBoostFrom] = useState(source?.commissionBoost?.from || '');
@@ -234,20 +262,21 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       if (invalid) errors.slots = invalid.startTime + ' · ' + slotIssue(invalid, start, end, generation.breaks);
     }
   }
+  if (byVisitor && !bands.length) errors.bands = 'Choose at least one visitor category.';
   for (const key of keys) {
-    const differential = different && basis === 'PER_PERSON';
-    const amount = amounts[key] || '';
-    const mrp = mrps[key] || '';
-    const visitor = visitorPrices[key];
     const validPrice = (price: string) => money.test(price) && Number.isInteger(Number(price)) && Number(price) >= (key === 'INFANT' ? 0 : 1);
-    if (!validPrice(amount)) errors[key + '-amount'] = key === 'INFANT' ? 'Enter whole rupees. Infants can be free.' : 'Enter a positive price in whole rupees.';
-    if ((net || mrp) && (!money.test(mrp) || Number(mrp) <= 0)) errors[key + '-mrp'] = 'Enter a positive MRP with up to two decimal places.';
-    if ((net || mrp) && !errors[key + '-mrp'] &&
-      Number(mrp) < Math.max(Number(amount || 0), Number(differential ? visitor?.foreign || 0 : 0), Number(differential ? visitor?.saarc || 0 : 0))) {
-      errors[key + '-mrp'] = net ? 'Enter an MRP at least as high as the highest net rate.' : 'Enter an MRP at least as high as the highest selling price.';
+    for (const band of byVisitor ? bands : ['indian'] as const) {
+      const amount = bandPrice(key, band);
+      const mrp = bandMrp(key, band);
+      const field = band === 'indian' ? key : key + '-' + band;
+      if (!validPrice(amount)) errors[field + '-amount'] = key === 'INFANT' ? 'Enter whole rupees. Infants can be free.' : 'Enter a positive price in whole rupees.';
+      if (net || byVisitor || mrp) {
+        if (!money.test(mrp) || (Number(mrp) <= 0 && !(byVisitor && key === 'INFANT' && Number(amount) === 0)))
+          errors[field + '-mrp'] = 'Enter a valid MRP with up to two decimal places.';
+        else if (Number(mrp) < Number(amount))
+          errors[field + '-mrp'] = net ? 'Enter an MRP at least as high as the net rate.' : 'Enter an MRP at least as high as the selling price.';
+      }
     }
-    if (differential && !validPrice(visitor?.foreign || '')) errors[key + '-foreign'] = 'Enter the foreign visitor price.';
-    if (differential && !validPrice(visitor?.saarc || '')) errors[key + '-saarc'] = 'Enter the SAARC visitor price.';
   }
   if (!net && offering) {
     if (!boost || !Number.isFinite(Number(boost)) || Number(boost) <= Number(agreement?.commissionPercent) || Number(boost) > 40) {
@@ -308,9 +337,9 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       setExpanded(true);
       return validation.check(['slots']);
     }
-    if (!needsRate && !detailsChanged) return true;
+    if (!needsRate && !detailsChanged && !byVisitor) return true;
     const excluded = ['blackoutStart', 'blackoutEnd', 'blackoutReason'];
-    const fields = !needsRate || blackoutsOnly
+    const fields = (!needsRate || blackoutsOnly) && !byVisitor
       ? [...Object.keys(detailsChanged ? setupErrors : {}), "tickets", "endVenue", "pickupTimings", ...(blackoutsOnly ? ['from','to','start','end','days','capacity'] : [])]
       : Object.keys(errors).filter(key => !excluded.includes(key));
     const valid = validation.check(fields);
@@ -347,7 +376,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     const commissionBoost = !net && offering ? { percent: Number(boost),
       ...(boostPeriod === 'DATES' ? { from: boostFrom, to: boostTo, weekdays: boostDays } : {}) } : null;
     const pricingUnit = basis;
-    const priceFields = basis === 'PER_PERSON' ? { travellerPrices: keys.map(travellerType => ({ travellerType, amount: amounts[travellerType] })) } : { supplierBaseAmount: amounts.GROUP };
+    const priceFields = basis === 'PER_PERSON' ? { travellerPrices: keys.map(travellerType => ({ travellerType, amount: bandPrice(travellerType, baseKey) })) } : { supplierBaseAmount: amounts.GROUP };
     const exclusiveEnd = shiftDate(to, 1);
     return {
       ...(form.minPax !== baseline.minPax && form.minPax !== '' ? { minPax: Number(form.minPax) } : {}),
@@ -358,9 +387,12 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       ...(patchBlackouts ? { blackoutScheduleId: schedule.id, expectedBlackoutScheduleVersion: schedule.version } : {}),
       ...(writeSchedule || blackoutsDirty ? { availabilityBlackouts: Object.keys(blackouts), availabilityBlackoutReasons: blackouts } : {}),
       ...(!blackoutsOnly ? { agreementPricing: true, commissionBoost, pricingUnit, ...priceFields,
-      ticketMrp: Object.fromEntries(keys.filter(key => net || mrps[key]).map(key => [key, mrps[key]])),
-      ...(different && basis === 'PER_PERSON' ? { visitorPrices: keys.map(travellerType => ({
-        travellerType, indian: amounts[travellerType], foreign: visitorPrices[travellerType].foreign, saarc: visitorPrices[travellerType].saarc,
+      ticketMrp: Object.fromEntries(keys.filter(key => net || byVisitor || mrps[key]).map(key => [key, bandMrp(key, baseKey)])),
+      ...(byVisitor ? { visitorEligibilityBasis: 'NATIONALITY', visitorPrices: keys.map(travellerType => ({
+        travellerType, indian: bandPrice(travellerType, baseKey),
+        foreign: bandPrice(travellerType, bands.includes('foreign') ? 'foreign' : baseKey),
+        ...(bands.includes('saarc') ? { saarc: bandPrice(travellerType, 'saarc') } : {}),
+        categoryMrp: Object.fromEntries(bands.map(band => [band, bandMrp(travellerType, band)])),
       })) } : {}),
       ...(!version ? {
         bookingMode: 'INSTANT',
@@ -391,7 +423,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
     return true;
   }
   useLayoutEffect(() => {
-    register({ validate, prepare, savedVariant: () => savedVariant.current, showConflict });
+    register({ validate, prepare, prices: () => byVisitor ? { keys, bands, amounts, mrps, visitorPrices } : undefined, savedVariant: () => savedVariant.current, showConflict });
     return () => register(null);
   });
   const commissionPercent = offering && boostPeriod === 'ALWAYS' && Number(boost) > Number(agreement?.commissionPercent) && Number(boost) <= 40
@@ -401,7 +433,7 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
   const person = basis === 'PER_PERSON';
   const perGroup = 'Per group / vehicle / boat';
   const keepRate = 'Keep ' + agreement?.commissionPercent + '%';
-  const prices = keys.map(key => Number(mrps[key])).filter(price => Number.isFinite(price) && price > 0);
+  const prices = keys.flatMap(key => (byVisitor ? bands : ['indian'] as const).map(band => Number(bandMrp(key, band)))).filter(price => Number.isFinite(price) && price > 0);
   const summary = [
     form.durationMinutes && form.durationMinutes + (Number(form.durationMinutes) === 1 ? ' min' : ' mins'),
     form.privateShared,
@@ -512,35 +544,83 @@ function RatePlanForm({ row, position, snapshot, agreement, offer, locked, admin
       <p className="experience-help">Example only. Your vendor agreement still applies to this rate plan.</p>
       <CommissionExample boosted={demoRate === 'Offer 15%'} />
     </div>}
-    <div className={'table-wrap vendor-price-table' + (net && !(different && person) ? ' plan-net-table' : '')}><table>
-      <thead><tr><th scope="col">{person ? 'Ticket' : 'Price for'}</th>
-        {!net && <th scope="col">MRP (₹) · optional</th>}
-        <th scope="col">{net ? 'Your net rate' : 'Selling price'}{different && person ? ' · Indian' : ''} (₹)</th>
-        {different && basis === 'PER_PERSON' && <><th scope="col">Foreign</th><th scope="col">SAARC</th></>}
-        {net && <th scope="col">Public price / MRP (₹)</th>}
-        {!net && <><th scope="col">Discount</th><th scope="col">Commission {commissionPercent}%</th><th scope="col">You receive</th></>}
-      </tr></thead>
-      <tbody>{keys.map(key => {
-        const name = key === 'GROUP' && basis === 'PER_UNIT' ? 'Unit' : ticketName(key);
-        const differential = different && key !== 'GROUP';
-        const price = Number(amounts[key]);
-        const mrp = Number(mrps[key]);
-        const commission = Math.round(price * commissionPercent / 100);
-        const mrpCell = <td><FieldFeedback error={validation.error(key + "-mrp") || (conflict?.ticket === key ? conflict.message : undefined)}><input aria-label={name + ' MRP'} inputMode="decimal" value={mrps[key] || ''} onChange={event => change(setMrps, { ...mrps, [key]: event.target.value })} /></FieldFeedback></td>;
-        return <tr key={key}>
-          <th scope="row">{name}</th>
-          {!net && mrpCell}
-          <td><FieldFeedback error={validation.error(key + "-amount")}><input aria-label={name + (net ? ' net rate' : ' selling price') + (differential ? ' · Indian' : '')} inputMode="decimal" value={amounts[key] || ''} onChange={event => change(setAmounts, { ...amounts, [key]: event.target.value })} /></FieldFeedback></td>
-          {differential && (['foreign', 'saarc'] as const).map(band => <td key={band}><FieldFeedback error={validation.error(key + "-" + band)}><input aria-label={name + (band === 'saarc' ? ' · SAARC' : ' · Foreign')} inputMode="decimal" value={visitorPrices[key]?.[band] || ''} onChange={event => change(setVisitorPrices, { ...visitorPrices, [key]: { ...(visitorPrices[key] || { travellerType: key, indian: '', foreign: '' }), [band]: event.target.value } })} /></FieldFeedback></td>)}
-          {net && mrpCell}
-          {!net && <><td>{price > 0 && mrp > price ? <><del>{rupees(mrp)}</del> · {Math.round((1 - price / mrp) * 100)}% off</> : '—'}</td>
-            <td>{price > 0 ? rupees(commission) : '—'}</td><td>{price > 0 ? <b>{rupees(price - commission)}</b> : '—'}</td></>}
-        </tr>;
-      })}</tbody>
-    </table></div>
+    {byVisitor && <div className="visitor-tools">
+      <fieldset className="visitor-select" data-invalid-field={Boolean(validation.error('bands'))}>
+        <legend>Visitor categories</legend>
+        {visitorBands.map(band => <label key={band} className="wizard-check">
+          <input type="checkbox" checked={bands.includes(band)} onChange={event => change(setBands,
+            visitorBands.filter(item => item === band ? event.target.checked : bands.includes(item)))} />
+          {categoryNames[band]}
+        </label>)}
+        {validation.error('bands') && <small role="alert" className="field-error">{validation.error('bands')}</small>}
+      </fieldset>
+      {!!copyFrom.length && <div className="visitor-copy">
+        <Field label="Copy prices from"><select value={copyCode} onChange={e => { setCopyCode(e.target.value); setCopyNote(''); }}>
+          <option value="">Choose rate plan</option>
+          {copyFrom.map(item => <option key={item.code}>{item.code}</option>)}
+        </select></Field>
+        <button type="button" className="btn small" disabled={!copyCode} onClick={() => {
+          const original = copyFrom.find(item => item.code === copyCode)?.prices();
+          if (!original || keys.some(key => !original.keys.includes(key))) {
+            setCopyNote('Choose a per-person plan with all these ticket types.');
+            return;
+          }
+          if (!window.confirm('Replace visitor categories and prices on ' + row.code + ' with those from ' + copyCode + '?')) return;
+          setAmounts({ ...amounts, ...Object.fromEntries(keys.map(key => [key, original.amounts[key]])) });
+          setMrps({ ...mrps, ...Object.fromEntries(keys.map(key => [key, original.mrps[key]])) });
+          setVisitorPrices({ ...original.visitorPrices });
+          change(setBands, [...original.bands]);
+          setCopyNote('Copied prices for matching tickets from ' + copyCode + '.');
+        }}>Copy prices</button>
+        {copyNote && <small role="status">{copyNote}</small>}
+      </div>}
+      <small>Enter both prices for each enabled ticket. The first selected category supplies the standard rate and calendar base.</small>
+    </div>}
+    {(byVisitor ? bands : ['indian'] as const).map(band => {
+      const label = byVisitor ? categoryLabels[band] : '';
+      const table = <div className={'table-wrap vendor-price-table' + (net ? ' plan-net-table' : '')}><table aria-label={byVisitor ? categoryNames[band] : undefined}>
+        <thead><tr><th scope="col">{person ? 'Ticket' : 'Price for'}</th>
+          {!net && <th scope="col">MRP (₹){!byVisitor && ' · optional'}</th>}
+          <th scope="col">{net ? 'Your net rate' : 'Selling price'} (₹)</th>
+          {net && <th scope="col">Public price / MRP (₹)</th>}
+          {!net && <><th scope="col">Discount</th><th scope="col">Commission {commissionPercent}%</th><th scope="col">You receive</th></>}
+        </tr></thead>
+        <tbody>{keys.map(key => {
+          const name = key === 'GROUP' && basis === 'PER_UNIT' ? 'Unit' : ticketName(key);
+          const field = band === 'indian' ? key : key + '-' + band;
+          const price = Number(bandPrice(key, band));
+          const mrp = Number(bandMrp(key, band));
+          const commission = Math.round(price * commissionPercent / 100);
+          function update(value: string, cap = false) {
+            if (band === 'indian') return cap ? change(setMrps, { ...mrps, [key]: value }) : change(setAmounts, { ...amounts, [key]: value });
+            const old = visitorPrices[key] || { travellerType: key, indian: '', foreign: '' };
+            change(setVisitorPrices, { ...visitorPrices, [key]: cap
+              ? { ...old, categoryMrp: { ...old.categoryMrp, [band]: value } }
+              : { ...old, [band]: value } });
+          }
+          const suffix = label ? ' · ' + label : '';
+          const mrpCell = <td><FieldFeedback error={validation.error(field + '-mrp') || (conflict?.ticket === key ? conflict.message : undefined)}>
+            <input aria-label={name + ' MRP' + suffix} aria-required={net || byVisitor} inputMode="decimal"
+              value={bandMrp(key, band)} onChange={e => update(e.target.value, true)} /></FieldFeedback></td>;
+          return <tr key={key}>
+            <th scope="row">{name}</th>
+            {!net && mrpCell}
+            <td><FieldFeedback error={validation.error(field + '-amount')}>
+              <input aria-label={name + (net ? ' net rate' : ' selling price') + suffix} aria-required="true" inputMode="numeric"
+                value={bandPrice(key, band)} onChange={e => update(e.target.value)} /></FieldFeedback></td>
+            {net && mrpCell}
+            {!net && <><td>{price > 0 && mrp > price ? <><del>{rupees(mrp)}</del> · {Math.round((1 - price / mrp) * 100)}% off</> : '—'}</td>
+              <td>{price > 0 ? rupees(commission) : '—'}</td><td>{price > 0 ? <b>{rupees(price - commission)}</b> : '—'}</td></>}
+          </tr>;
+        })}</tbody>
+      </table></div>;
+      return byVisitor ? <details open className="visitor-table" key={band}>
+        <summary>{categoryNames[band]}</summary>{table}
+      </details> : <div key="standard">{table}</div>;
+    })}
     <p className="experience-help">{net
-      ? 'MRP must be at least the highest net rate for each ticket.'
-      : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price. Discount and commission use the Indian rate when visitor prices differ. Use Promotions for limited-time discounts.'}</p>
+      ? 'Each MRP must cover the corresponding net rate.'
+      : byVisitor ? 'Each MRP must cover the corresponding selling price.' : 'MRP is the maximum ticket price across channels. Leave it blank to cap the ticket at its selling price.'}</p>
     <small>This is the normal price. Adjust prices for specific dates and slots in the next step.</small>
     {conflict && onReviewCalendarConflict && <button type="button" className="btn" onClick={() => onReviewCalendarConflict(conflict)}>Discard rate edits and review calendar</button>}
     </fieldset>
@@ -679,12 +759,20 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
       <strong>Your agreement · {agreement.model === 'NET_RATE' ? 'Net rate' : 'Commission ' + agreement.commissionPercent + '%'}</strong>
       <span>{agreement.model === 'NET_RATE' ? 'Enter what you receive and your public price (MRP).' : 'Enter what guests pay. You can offer higher commission for each rate plan.'} Prices include GST.</span>
     </div> : <p role="status">A vendor agreement is required to save rates.</p>)}
+    <label className="wizard-check"><input type="checkbox" checked={different} disabled={disabled} onChange={event => {
+      setVisitorChoice(event.target.checked);
+      props.onRevisionChange('hasDifferentialVisitorPricing', event.target.checked);
+      onPricingDirty?.();
+    }} /> Different prices for Indian / foreign / SAARC visitors</label>
     {rows.map((row, index) => {
       const plans = offers.find(option => option.variantId === row.variant?.id)?.ratePlans;
       const offer = plans?.find(plan => plan.editable) ?? (props.viewOnly ? plans?.find(currentVersion) : undefined);
       return <RatePlanForm key={[row.variant?.id || row.code, row.variant?.version, offer?.versions?.[0]?.versionNumber, offer?.schedules?.[0]?.version].join(':')}
         expanded={openCode === row.code} setExpanded={open => setOpenCode(open ? row.code : undefined)}
         {...props} agreement={props.viewOnly ? savedAgreement(offer) : agreement} locked={disabled} row={row} offer={offer} position={index + 1} different={different} visitorChanged={visitorChoice !== undefined}
+        copyFrom={rows.filter(other => other.code !== row.code).map(other => ({
+          code: other.code, prices: () => handles.current.get(other.variant?.id || other.code)?.prices(),
+        }))}
         register={handle => { if (handle) handles.current.set(row.variant?.id || row.code, handle); else handles.current.delete(row.variant?.id || row.code); }}
         remove={rows.length > 1 ? () => remove(row) : undefined} />;
     })}
@@ -694,11 +782,6 @@ export default function VendorRatePlanV2(props: WizardStepProps & { focusVariant
       setOpenCode(code);
       onPricingDirty?.();
     }}>+ Add rate plan</button>}
-    <label className="wizard-check"><input type="checkbox" checked={different} disabled={disabled} onChange={event => {
-      setVisitorChoice(event.target.checked);
-      props.onRevisionChange('hasDifferentialVisitorPricing', event.target.checked);
-      onPricingDirty?.();
-    }} /> Different prices for Indian / foreign / SAARC visitors</label>
     {!draft && !locked && rows.length > 0 && <button type="button" className="btn primary" disabled={disabled} onClick={() => void save()}>Save pricing</button>}
   </div>;
 }
