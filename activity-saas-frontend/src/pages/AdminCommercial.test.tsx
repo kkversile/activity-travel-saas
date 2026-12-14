@@ -7,12 +7,13 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
   it('requires a specific channel for a markup draft and displays the applied premium in quotes', async () => {
-    const channel = { id: 'mmt', code: 'MMT', name: 'MakeMyTrip', type: 'OTA' };
+    const channel = { id: 'mmt', code: 'MMT', name: 'MakeMyTrip', type: 'OTA', supportsChannelMarkup: true };
     const direct = { id: 'web', code: 'VOYA_WEB', name: 'Website & app', type: 'DIRECT' };
+    const internal = { id: 'agent', code: 'VOYA_AGENT', name: 'Agent portal', type: 'PARTNER_API', supportsChannelMarkup: false };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
       if (path.startsWith('/admin/commercial/quote-options?')) return {
         plans: [{ id: 'rp', code: 'RP-01', name: 'Adult', option: 'Tandem', product: 'Calangute Beach Parasailing',
-          validFrom: '2020-01-01', validTo: '2099-01-01' }], channels: [channel, direct], agents: [], morePlans: false,
+          validFrom: '2020-01-01', validTo: '2099-01-01' }], channels: [channel, direct, internal], agents: [], morePlans: false,
       } as never;
       if (path === '/admin/commercial/price-preview') {
         const { channel: selected } = JSON.parse(String(init?.body));
@@ -40,6 +41,7 @@ describe('Admin commercial page permissions', () => {
     fireEvent.change(form.getByLabelText('Percentage'), { target: { value: '8' } });
     expect(form.getByRole('button', { name: 'Create draft version' })).toBeDisabled();
     expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Website & app' })).not.toBeInTheDocument();
+    expect(within(form.getByLabelText('Sales channel')).queryByRole('option', { name: 'Agent portal' })).not.toBeInTheDocument();
     fireEvent.change(form.getByLabelText('Sales channel'), { target: { value: 'mmt' } });
     fireEvent.click(form.getByRole('button', { name: 'Create draft version' }));
     const draft = request.mock.calls.find(([path]) => path === '/admin/commercial-rules/with-initial-version');

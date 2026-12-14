@@ -4,7 +4,7 @@ import { ErrorBox, Field, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 
 type Plan = { id: string; name: string; code: string; option: string; product: string; validFrom: string; validTo: string };
-export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API' };
+export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API'; supportsChannelMarkup?: boolean };
 type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[] };
 export type BoostScenario = { id: string; ratePlanId: string; plan: string; product: string; from: string; to?: string; weekdays: string[] };
 export type SavedBoostEstimate = { total: string; currency: string; expectedBookings: number; date: string; channel: string };

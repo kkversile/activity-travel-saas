@@ -32,7 +32,12 @@ import { OptionSpecialTermsService } from './option-special-terms.service';
 // `include` automatically returns scalar columns such as sourcePayload. Only
 // relation fields belong in the include object; listing sourcePayload there
 // makes Prisma reject every readiness/listing query at runtime.
-const markupChannelTypes: DistributionChannelType[] = ['OTA', 'PARTNER_API'];
+const markupChannelTypes: ReadonlySet<DistributionChannelType> = new Set(['OTA', 'PARTNER_API']);
+const firstPartyChannelCodes = new Set(['VOYA_WEB', 'VOYA_AGENT', 'VENDOR_WEBSITE']);
+
+function supportsChannelMarkup(channel: { code: string; type: DistributionChannelType; active: boolean }) {
+  return channel.active && markupChannelTypes.has(channel.type) && !firstPartyChannelCodes.has(channel.code.toUpperCase());
+}
 const versionSelect = { travellerPrices: true } as const;
 export type QuoteRead = <T>(key: string, lookup: () => Promise<T>) => Promise<T>;
 export function cacheQuoteReads(): QuoteRead {
@@ -219,9 +224,9 @@ export class CommercialService {
     read: QuoteRead = loadQuoteData) {
     const date = new Date(input.serviceDate);
     const channel = input.channel ? await read('channel:' + input.channel, () =>
-      client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true, type: true, active: true } })) : null;
+      client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true, code: true, type: true, active: true } })) : null;
     const channelId = channel?.id;
-    const markupChannelId = channel?.active && markupChannelTypes.includes(channel.type) ? channel.id : undefined;
+    const markupChannelId = channel && supportsChannelMarkup(channel) ? channel.id : undefined;
     const active = { status: CommercialRuleVersionStatus.ACTIVE, ...dateWindow(date) };
     const candidates: any[] = await read('rules:' + date.toISOString(), () => client.commercialRule.findMany({
       where: { archivedAt: null, versions: { some: active } },
@@ -616,7 +621,7 @@ export class CommercialService {
             product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } } },
         orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 51,
       }),
-      this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true, type: true }, orderBy: { name: 'asc' } }),
+      this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true, type: true, active: true }, orderBy: { name: 'asc' } }),
       this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT, users: { some: { active: true } } },
         select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
     ]);
@@ -625,7 +630,9 @@ export class CommercialService {
         id: p.id, code: p.ratePlanCode, name: p.name, option: p.variant.name,
         product: p.variant.revision?.productName || p.variant.product.currentRevision?.productName || p.variant.product.productCode,
         validFrom: p.validFrom, validTo: p.validTo,
-      })), morePlans: plans.length > 50, channels, agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
+      })), morePlans: plans.length > 50,
+      channels: channels.map(({ active, ...channel }) => ({ ...channel, supportsChannelMarkup: supportsChannelMarkup({ ...channel, active }) })),
+      agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
     };
   }
 
@@ -692,10 +699,10 @@ export class CommercialService {
   private async validateScope(dto: CreateCommercialRuleDto) {
     if (dto.kind === CommercialRuleKind.CHANNEL_MARKUP) {
       if (!dto.distributionChannelId) throw new ConflictException('Select a partner sales channel for the markup.');
-      const channel = await this.prisma.distributionChannel.findFirst({
-        where: { id: dto.distributionChannelId, active: true, type: { in: markupChannelTypes } }, select: { id: true },
+      const channel = await this.prisma.distributionChannel.findUnique({
+        where: { id: dto.distributionChannelId }, select: { code: true, type: true, active: true },
       });
-      if (!channel) throw new NotFoundException('Active partner sales channel not found.');
+      if (!channel || !supportsChannelMarkup(channel)) throw new NotFoundException('Active partner sales channel not found.');
     }
     const ids: Record<string, string | undefined> = { VENDOR: dto.vendorTenantId, PRODUCT: dto.productId, VARIANT: dto.variantId, RATE_PLAN: dto.ratePlanId, AGENT_GROUP: dto.agentGroupId, AGENT: dto.agentTenantId };
     const fields = Object.entries(ids).filter(([, value]) => Boolean(value));
