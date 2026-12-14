@@ -443,14 +443,14 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .channel-vendor-request textarea { width: 100%; resize: vertical; }
 .admin-shell .channel-health .status-actions { flex-wrap: wrap; }
 
-.admin-shell .booking-view-tabs {
+.admin-shell :is(.booking-view-tabs, .admin-underlined-tabs) {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--voya-border);
 }
-.admin-shell .booking-view-tabs button {
+.admin-shell :is(.booking-view-tabs, .admin-underlined-tabs) button {
   appearance: none;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -465,7 +465,7 @@ html[data-default-midnight] .admin-shell {
   margin-bottom: -1px;
   padding: 9px 12px;
 }
-.admin-shell .booking-view-tabs button[aria-pressed="true"] {
+.admin-shell :is(.booking-view-tabs, .admin-underlined-tabs) button[aria-pressed="true"] {
   color: var(--voya-primary);
   border-bottom-color: currentColor;
   font-weight: 600;
@@ -728,7 +728,7 @@ html[data-default-midnight] .admin-shell {
   border-bottom: 0;
   background: var(--voya-surface, #fff);
 }
-.admin-shell .admin-booking-close {
+.admin-shell .admin-drawer-close {
   min-width: 36px;
   min-height: 36px;
   padding: 0;
@@ -740,8 +740,8 @@ html[data-default-midnight] .admin-shell {
   line-height: 1;
   cursor: pointer;
 }
-.admin-shell .admin-booking-close:hover { background: var(--voya-raised); }
-.admin-shell .admin-booking-close:disabled { cursor: default; }
+.admin-shell .admin-drawer-close:hover { background: var(--voya-raised); }
+.admin-shell .admin-drawer-close:disabled { cursor: default; }
 .admin-booking-drawer .admin-booking-summary-meta { margin: 0 0 8px; font-size: 13px; }
 .admin-shell .admin-booking-drawer .admin-booking-alert {
   margin: 10px 0 0;
@@ -819,15 +819,29 @@ html[data-default-midnight] .admin-shell {
 .admin-travel-agents .agent-link:hover { text-decoration: underline; }
 .admin-shell .agent-detail { padding: 20px; }
 .agent-detail header, .agent-entry { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.agent-detail header small { display: block; margin-top: 4px; color: var(--voya-muted); }
 .agent-detail h4 { margin: 18px 0 8px; }
-.agent-entry { padding: 7px 0; border-bottom: 1px solid #dbe4e1; }
+.agent-entry { padding: 7px 0; border-bottom: 1px dashed var(--voya-border); overflow-wrap: anywhere; }
 .agent-entry b { white-space: nowrap; }
-.agent-detail summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.agent-money { margin: 0; gap: 0 12px; }
+.agent-money :is(dt, dd) { padding: 7px 0; border-bottom: 1px dashed var(--voya-border); }
+.agency-drawer-actions { margin-block: 14px 8px; }
+.agency-action-form { padding: 12px; border: 1px solid var(--voya-border); border-radius: 8px; }
+.agency-action-form p { margin: 0 0 12px; }
+.agency-action-form fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.agency-action-form fieldset.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.agency-action-form .field { min-width: 0; }
 @media(max-width:780px) { .agent-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width:480px) { .agency-action-form fieldset.two { grid-template-columns: minmax(0, 1fr); } }
 
 .admin-travel-agents .agent-list-tools { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; margin-block: 12px; }
 .admin-travel-agents .agent-search { margin: 0; flex: 1 1 220px; max-width: 310px; }
-.admin-travel-agents .agent-list-tools .admin-tabs { margin: 0; }
+.admin-shell .admin-travel-agents .agent-list-tools .admin-underlined-tabs { margin: 0; }
+.admin-shell .admin-travel-agents .agent-directory tbody tr { cursor: pointer; }
+.admin-shell .admin-travel-agents .agent-directory tbody tr:is(:hover, :focus-within) td { background: var(--voya-raised); }
+.admin-shell .admin-travel-agents .agent-directory .num { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-shell .admin-travel-agents .agent-directory th { padding: 8px 10px; font-size: 12.5px; white-space: nowrap; }
+.admin-shell .admin-travel-agents .agent-directory td { padding: 10px; vertical-align: top; font-size: 14px; }
 .admin-shell .admin-travel-agents > .panel + .panel { margin-top: 14px; }
 .admin-shell .admin-travel-agents > .panel .panel-body { padding: 0; }
 .admin-shell .admin-travel-agents .panel th, .admin-shell .admin-travel-agents .panel-head { background: white; }

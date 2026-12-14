@@ -396,7 +396,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         const bounds = event.currentTarget.getBoundingClientRect();
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
-      <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="admin-booking-close" aria-label="Close" disabled={cancelBusy || manualBusy} onClick={closeBooking}>×</button></div>
+      <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="admin-drawer-close" aria-label="Close" disabled={cancelBusy || manualBusy} onClick={closeBooking}>×</button></div>
       {canOpenSupport && selected.attentionReasons?.includes('Open booking support ticket') && <div className="status-actions">
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>
       </div>}

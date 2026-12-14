@@ -82,6 +82,7 @@ function allowedItem(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: 
 function canOwnWork(actor: Pick<AuthUser, 'role' | 'staffRole'>, item: { type: string; status: string; creditOnly?: boolean }) {
   if (!allowedItem(actor, item)) return false;
   if (item.type === 'REFUND') return hasPermission(actor, 'refund.manage');
+  if (item.type === 'AGENT_WALLET_CREDIT') return hasPermission(actor, 'agent.governance.edit');
   if (item.type === 'PAYOUT' && item.status === 'RELEASE_FAILED') return hasPermission(actor, 'payout.release');
   if (item.type === 'PAYOUT' && item.status === 'RECONCILIATION_REQUIRED') return hasPermission(actor, 'payout.reconcile');
   return true;
@@ -211,6 +212,7 @@ export class WorkQueueService {
       const limit = 'creditOnly' in row && row.creditOnly === true ? 24 : limits[row.type] ?? 48;
       const canDecide = 'canDecide' in row && typeof row.canDecide === 'boolean'
         ? row.canDecide && (row.type !== 'AGENT_COMMERCIAL' || hasPermission(user, 'agent.commercial.review')) &&
+          (row.type !== 'AGENT_WALLET_CREDIT' || hasPermission(user, 'agent.governance.edit')) &&
           (row.type !== 'REFUND' || hasPermission(user, 'refund.manage')) : undefined;
       const item = { ...row, canDecide };
       const canAssign = !registeredItem?.decidedAt && canAssignWork(user, item);

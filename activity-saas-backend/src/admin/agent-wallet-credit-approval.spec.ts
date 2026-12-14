@@ -1,5 +1,6 @@
 import { AgentWalletCreditApprovalStatus, UserRole } from '@prisma/client';
 import { AdminService } from './admin.service';
+import { WorkQueueService } from './work-queue.service';
 
 const maker = { sub: 'admin-maker', email: 'maker@test', role: UserRole.ADMIN, tenantId: null } as any;
 const checker = { sub: 'admin-checker', email: 'checker@test', role: UserRole.ADMIN, tenantId: null } as any;
@@ -34,6 +35,16 @@ describe('Admin agent wallet credit maker-checker', () => {
     expect(s.tx.agentWalletLedger.create).not.toHaveBeenCalled();
   });
 
+  it('accepts two decimal places when binary multiplication cannot represent exact cents', async () => {
+    const s = setup();
+    await expect(s.service.creditAgentWallet(maker, 'agent-1', 19.99, 'Verified receipt')).resolves.toMatchObject({
+      status: AgentWalletCreditApprovalStatus.PENDING,
+    });
+    expect(s.tx.agentWalletCreditApprovalRequest.create).toHaveBeenCalledWith({ data: expect.objectContaining({ amount: 19.99 }) });
+    await expect(s.service.creditAgentWallet(maker, 'agent-1', 19.999, 'Verified receipt')).rejects.toThrow('at most two decimal places');
+    expect(s.tx.agentWalletCreditApprovalRequest.create).toHaveBeenCalledTimes(1);
+  });
+
   it('credits the wallet and creates the ledger row atomically for a different Admin', async () => {
     const s = setup();
     await expect(s.service.approveAgentWalletCredit(checker, 'credit-request-1')).resolves.toMatchObject({ status: AgentWalletCreditApprovalStatus.APPROVED, ledger: { id: 'ledger-1' } });
@@ -46,5 +57,25 @@ describe('Admin agent wallet credit maker-checker', () => {
     const s = setup();
     await expect(s.service.rejectAgentWalletCredit(checker, 'credit-request-1', ' ')).rejects.toThrow('A rejection reason is required');
     await expect(s.service.rejectAgentWalletCredit(maker, 'credit-request-1', 'Not supported')).rejects.toThrow('WALLET_CREDIT_MAKER_CANNOT_REJECT');
+  });
+
+  it('lets staff read wallet requests while limiting decisions and claims to authorized reviewers', async () => {
+    const row = {
+      id: 'credit-request-1', type: 'AGENT_WALLET_CREDIT', title: 'Wallet credit', status: 'PENDING',
+      updatedAt: new Date(), requesterId: maker.sub, canDecide: true,
+    };
+    const db = {
+      adminWorkItem: { findMany: jest.fn().mockResolvedValue([]) },
+      globalSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const admin = { approvals: jest.fn().mockResolvedValue([row]) };
+    const queue = new WorkQueueService(db as any, admin as any, {} as any, {} as any, {} as any);
+    await expect(queue.list({ ...checker, staffRole: 'FINANCE' }, row.type)).resolves.toEqual([
+      expect.objectContaining({ id: row.id, canDecide: false, canClaim: false }),
+    ]);
+    await expect(queue.list({ ...checker, staffRole: 'AGENT_MANAGER' }, row.type)).resolves.toEqual([
+      expect.objectContaining({ id: row.id, canDecide: true, canClaim: true }),
+    ]);
   });
 });
