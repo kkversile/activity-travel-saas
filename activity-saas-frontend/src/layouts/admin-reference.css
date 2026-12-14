@@ -247,11 +247,37 @@ html[data-default-midnight] .admin-shell {
 .staff-drawer .platform-setting-form + .platform-setting-form { margin-top: 18px; }
 .staff-account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
 
-.admin-report-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
-.admin-report-controls select, .admin-report-controls input { width: auto; max-width: 100%; }
-.admin-report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 12px; }
-.admin-report-grid .overview-card { display: flex; flex-direction: column; align-items: flex-start; }
-.admin-report-grid .overview-card p { flex: 1; margin: 0 0 14px; }
+.admin-reports .admin-hero { margin-bottom: 16px; }
+.admin-shell .admin-reports .admin-hero h2 { font-size: clamp(24px, 3vw, 32px); line-height: 1.1; letter-spacing: -.02em; }
+.admin-reports .admin-hero p { margin: 4px 0 0; }
+.admin-report-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+.admin-shell .admin-report-controls > select {
+  width: auto; max-width: 100%; min-height: 38px; padding: 8px 10px; border-radius: 8px;
+  background: var(--voya-surface); border-color: var(--voya-border); color: var(--voya-text); font-size: 14px;
+}
+.admin-report-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1100px) {
+  .admin-report-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.admin-report-grid .overview-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  border-radius: 14px; overflow-wrap: anywhere;
+}
+.admin-report-grid h3 { margin: 0; font-size: 15px; }
+.admin-report-grid .overview-card p { margin: 0; font-size: 13px; }
+.admin-report-grid .row-actions { flex-wrap: wrap; margin-top: auto; padding-top: 6px; gap: 6px; }
+.admin-report-grid .btn.small {
+  min-height: 34px; min-width: 0; max-width: 100%; padding: 5px 11px;
+  border-radius: 9px; font-size: 13.5px; font-weight: 600; white-space: normal; box-shadow: none;
+}
+.admin-report-announcement {
+  position: fixed; inset-inline: 16px; bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 10; display: flex; justify-content: center; pointer-events: none;
+}
+.admin-report-announcement p {
+  max-width: 32rem; margin: 0; padding: 10px 16px; border-radius: 10px;
+  color: var(--voya-primary-text); background: var(--voya-primary); text-align: center;
+}
 .admin-shell .admin-products-page { min-width: 0; gap: 12px; }
 .admin-shell .admin-products-heading { margin-bottom: 0; align-items: center; flex-wrap: wrap; }
 .admin-products-heading p { margin: 4px 0 0; }

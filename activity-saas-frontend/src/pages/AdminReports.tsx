@@ -40,6 +40,11 @@ export default function AdminReports() {
     if (scheduleFor && !scheduleDialog.current?.open) scheduleDialog.current?.showModal();
   }, [scheduleFor]);
   useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(''), 5000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+  useEffect(() => {
     let active = true;
     api.request<ScheduleState>('/admin/report-schedules').then(state => { if (active) setSchedules(state); })
       .catch(e => { if (active) setScheduleError(e instanceof Error ? e.message : String(e)); });
@@ -93,12 +98,15 @@ export default function AdminReports() {
       if (currentCoverage && data.gapCount !== undefined) {
         const gap = data.gapCount === 1 ? 'gap' : 'gaps';
         setMessage(`${report.name} downloaded with ${data.gapCount} supply ${gap} across ${data.rows.length} city and category pairs.`);
-      } else setMessage(`${report.name} downloaded with ${data.rows.length} data rows.`);
+      } else {
+        const rows = data.rows.length === 1 ? 'row' : 'rows';
+        setMessage(`${report.name} downloaded with ${data.rows.length} data ${rows}.`);
+      }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(''); }
   }
 
-  return <section>
+  return <section className="admin-reports">
     <div className="admin-hero"><div><h2>Reports</h2><p className="muted">Download or schedule reports for marketplace activity. Booking totals exclude test data.</p></div></div>
     <div className="admin-report-controls">
       <select aria-label="Reporting period" value={period} onChange={e => setPeriod(e.target.value as Period)}>{periods.map(p => <option key={p}>{p}</option>)}</select>
@@ -106,7 +114,8 @@ export default function AdminReports() {
         <label>To <SharedDatePicker ariaLabel="To" placeholder="To" clearable value={custom.to} onChange={nextDate => setCustom({ ...custom, to: nextDate })} /></label></>}
       <select aria-label="Download format" value={format} onChange={e => setFormat(e.target.value)}><option value="xlsx">Excel</option><option value="csv">CSV</option></select>
     </div>
-    {error && <ErrorBox error={error} />}{message && <p role="status">{message}</p>}
+    {error && <ErrorBox error={error} />}
+    <div className="admin-report-announcement" role="status">{message && <p>{message}</p>}</div>
     {schedules && !schedules.deliveryAvailable && <p className="muted">Weekly email delivery is unavailable on this environment.</p>}
     {!scheduleFor && scheduleError && <ErrorBox error={scheduleError} />}
     {!reports ? <Loading /> : <div className="admin-report-grid">{reports.map(report => {
