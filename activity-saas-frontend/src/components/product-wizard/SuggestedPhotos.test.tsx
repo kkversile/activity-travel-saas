@@ -12,7 +12,8 @@ const web = { photos: [photos[2]], references: [{ title: 'Studio photo', sourceU
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it('keeps photo confirmation separate and sends only the chosen IDs with the selected cover', async () => {
-  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(results).mockResolvedValueOnce(web);
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(results)
+    .mockResolvedValueOnce({ ...web, photos:[{ ...photos[2], description:'Tea in Munnar' }] });
   const onChange = vi.fn();
   render(<SuggestedPhotos title="Walk" city="Munnar" disabled={false} initialQuery="Tea" onChange={onChange} />);
   fireEvent.click(await screen.findByLabelText('Select photo Garden'));
@@ -168,4 +169,25 @@ it('preserves the prior manual cover by default and refreshes after import', asy
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
   expect(request.mock.calls[1][0]).toBe('/activity-ai/photos/web-search');
   expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({ ids: ['Hills'], revisionId: 'r', confirmed: true });
+});
+
+it.each(['manual', 'ai'])('suggests the local houseboat over canal scenery and unverified hits in %s', async flow => {
+  const title = 'Alleppey Houseboat Cruise';
+  const manual = { revisionId:'r', hasCover:false, sources:[], onBusy:vi.fn(), refresh:vi.fn() };
+  const canal = { ...photos[0], title:'Alleppey canals' };
+  const close = { ...photos[1], title:'House boat 1', description:'Houseboat near Alleppey, Kerala, India' };
+  const wide = { ...close, id:'wide', title:'House boat 2', width:3008, height:1339 };
+  let finish!: (value: unknown) => void;
+  vi.spyOn(api, 'request').mockResolvedValueOnce({ photos:[canal], matched:title })
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<SuggestedPhotos title={title} city="Alappuzha" disabled={false}
+    {...(flow === 'manual' ? { manual } : { initialQuery:'Alleppey houseboat backwaters' })} />);
+  if (flow === 'manual') fireEvent.click(screen.getByText('Find photos online'));
+  await screen.findByText('Alleppey canals');
+  expect(screen.queryByText(/Suggested cover/)).toBeNull();
+  finish({ ...web, photos:[{ ...licensed, title }, wide, close] });
+  const badge = await screen.findByText('AI match · Suggested cover');
+  expect(badge.closest('article')).toHaveTextContent('House boat 1');
+  expect(screen.getAllByLabelText(/^Select photo /).slice(0,2).map(el => el.getAttribute('aria-label')))
+    .toEqual(['Select photo House boat 1', 'Select photo House boat 2']);
 });

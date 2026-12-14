@@ -4,7 +4,7 @@ import { fetch } from 'undici';
 import sharp from 'sharp';
 import type { AuthUser } from '../common/auth.types';
 import { PRODUCT_PHOTO_MIN_HEIGHT, PRODUCT_PHOTO_MIN_WIDTH } from '../common/product-photo';
-import { WEB_RIGHTS, type SuggestedPhoto, type WebPhotoPermission } from '../common/suggested-photos';
+import { photoSearchTerms, WEB_RIGHTS, type SuggestedPhoto, type WebPhotoPermission } from '../common/suggested-photos';
 import { publicDispatcher } from './public-https';
 
 export type PhotoActor = Pick<AuthUser, 'tenantId' | 'sub'>;
@@ -94,10 +94,9 @@ async function readImage(url: URL) {
 // Search the public CC0 library alongside web results. It uses the same signed
 // selection, rights declaration and original-file checks as every other web publisher.
 export async function directoryPhotos(actor: PhotoActor, city: string, phrase: string) {
-  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-  const place = new Set(words(city));
-  const subject = words(phrase).filter(w => !place.has(w) && !/^(a|of|the|guided|walk|tour|trip|in|morning|evening|sunrise|sunset|unsplash|site|com|org)$/.test(w));
-  const search = [...place, ...subject.slice(0, place.size ? 1 : 2)].join(' ').trim();
+  const { place, focus } = photoSearchTerms(phrase, city);
+  const subject = focus.filter(w => !/^(morning|evening|sunrise|sunset)$/.test(w));
+  const search = [...place, ...subject.slice(0, place.length ? 1 : 2)].join(' ').trim();
   if (!search) return [];
   const params = new URLSearchParams({ search, per_page: '8', _embed: 'wp:featuredmedia' });
   const response = await globalThis.fetch('https://wordpress.org/photos/wp-json/wp/v2/photos?' + params, {
