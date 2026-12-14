@@ -70,7 +70,7 @@ describe('Agent cancellation and refund details', () => {
     ['no refund', '2520', '0', 'CANCELLED_NO_REFUND'],
   ])('shows the full outcome before confirming %s', async (_scenario, charge, refund, financialState) => {
     let cancelled = false;
-    const refundRecord = refund === '0' ? null : { ...cancellation.refund, amount: refund };
+    const refundRecord = refund === '0' ? null : { ...cancellation.refund, amount: refund, autoReason: 'CUSTOMER_PARTIAL' };
     const outcome = { ...cancellation, cancellationCharge: charge, refundEntitlement: refund, financialState, refund: refundRecord };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path.endsWith('/cancellation/preview')) return { eligible: true, bookingAmount: '2520', cancellationCharge: charge, refundEntitlement: refund, financialState, currency: 'INR', cancellationFingerprint: 'booked-terms' } as never;
@@ -92,8 +92,9 @@ describe('Agent cancellation and refund details', () => {
     fireEvent.change(dialog.getByLabelText('Reason', { exact: true }), { target: { value: 'Guests cannot travel' } });
     fireEvent.click(dialog.getByRole('checkbox'));
     fireEvent.click(dialog.getByRole('button', { name: 'Confirm cancellation' }));
-    await dialog.findByText('Cancellation recorded.');
-    await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent(financialState.replaceAll('_', ' ')));
+    await dialog.findByText(refund === '0' ? 'Cancellation recorded.' : 'Cancellation recorded. Your refund will be processed automatically.');
+    await waitFor(() => expect(dialog.getByText(/^Financial status:/)).toHaveTextContent(financialState.replaceAll('_', ' ')));
+    if (refund !== '0') expect(dialog.getByText('Automatic refund in progress')).toBeInTheDocument();
     if (refund === '0') expect(dialog.getByText('No refund is due under the booked cancellation policy.')).toBeInTheDocument();
     expect(request.mock.calls.filter(([path]) => path.endsWith('/cancellation'))).toHaveLength(1);
   });
@@ -115,7 +116,7 @@ describe('Agent cancellation and refund details', () => {
     fireEvent.change(screen.getByLabelText('Reason', { exact: true }), { target: { value: 'Guests cannot travel' } });
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
-    await within(screen.getByRole('dialog')).findByText('Cancellation recorded.');
+    await within(screen.getByRole('dialog')).findByText('Cancellation recorded. Refund awaiting Finance review.');
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByRole('heading', { name: /Madurai Heritage Walk.*Shared walk/ })).toBeInTheDocument();
     expect(dialog.getByText(/Arjun Menon/)).toBeInTheDocument();

@@ -87,6 +87,9 @@ type Config = {
   autoReject: boolean;
   autoExpiry: boolean;
   autoWeather: boolean;
+  autoDirectWeather: boolean;
+  autoCustomerFull: boolean;
+  autoCustomerPartial: boolean;
   autoRetry: boolean;
   retryLimit: number;
   notifyFinance: boolean;
@@ -168,10 +171,13 @@ export function GatewaySettings() {
       </div>
       <fieldset className="bp-auto">
         <legend>Automatic refunds</legend>
-        <p>Refund the original test payment after vendor alternatives are exhausted or the guest confirms a weather refund. Changes apply to future decisions.</p>
+        <p>Changes apply to future decisions on captured test payments. Partial refunds split the cancellation charge in the original vendor and Voya proportions.</p>
         <div className="bp-row">
           {([['autoReject','Vendor rejects a pending booking'],['autoExpiry','Confirmation expires'],
             ['autoWeather','Guest chooses a full weather refund'],
+            ['autoDirectWeather','Vendor cancels under a full weather refund policy'],
+            ['autoCustomerFull','Customer cancellation · Full refund'],
+            ['autoCustomerPartial','Customer cancellation · Partial refund'],
             ['autoRetry','Retry failed refunds'],['notifyFinance','Alert Finance on final failure']] as const).map(([key,label]) =>
             <label key={key}><input type="checkbox" checked={!!draft[key]} onChange={e=>set({...draft,[key]:e.target.checked})} />{label}</label>)}
           {draft.autoRetry && <label>Maximum retries
