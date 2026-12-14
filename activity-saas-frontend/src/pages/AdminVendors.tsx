@@ -11,8 +11,9 @@ import { VendorDirectory, VendorOverviewDrawer, vendorAcceptance, vendorDisplayR
 type ReasonModal = { kind: 'onboarding'; status: 'CHANGES_REQUESTED' | 'REJECTED'; expectedUpdatedAt: string } | { kind: 'suspend'; fromOverview?: boolean } | { kind: 'document'; versionId: string } | { kind: 'commercial'; requestId: string };
 type VendorDetailAction = 'manage' | 'commercial';
 
-export default function AdminVendors({ canImpersonate = false, canResetPassword = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, canManageNotes = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules }: {
+export default function AdminVendors({ canImpersonate = false, canResetPassword = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, canManageNotes = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules, dashboardDrawer }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; canManageNotes?: boolean; currentUserId?: string;
+  dashboardDrawer?: { vendorId: string; onClose: () => void };
   onViewProducts?: (vendorId: string) => void; onCreateActivity?: (vendorId: string) => void; onOpenPricingRules?: () => void;
 }) {
   const [vendors, setVendors] = useState<VendorDirectoryRow[]>([]);
@@ -43,13 +44,22 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const [commercialEdit, setCommercialEdit] = useState(false);
   const [commercialBusy, setCommercialBusy] = useState(false);
   const [commercialForm, setCommercialForm] = useState({ supplierModel: 'COMMISSIONABLE', commissionPercent: '18', reason: '', effectiveOn: '' });
-  const load = () => api.request<VendorDirectoryRow[]>('/admin/vendors').then(setVendors).catch((e) => setError((e as Error).message));
+  const load = async () => {
+    if (dashboardDrawer) return;
+    try { setVendors(await api.request<VendorDirectoryRow[]>('/admin/vendors')); }
+    catch (e) { setError((e as Error).message); }
+  };
+  const dashboardVendorId = dashboardDrawer?.vendorId;
   useEffect(() => { void load(); }, []);
   useEffect(() => {
     const dialog = reasonDialog.current;
     if (reasonModal && dialog && !dialog.open) dialog.showModal();
   }, [reasonModal]);
   useEffect(() => {
+    if (dashboardVendorId) {
+      void openOverview(dashboardVendorId);
+      return () => { vendorSelection.current++; };
+    }
     function followLink() {
       const params = new URLSearchParams(location.search);
       const query = params.get('q');
@@ -70,7 +80,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       vendorSelection.current++;
       linkedVendor.current = null;
     };
-  }, []);
+  }, [dashboardVendorId]);
   async function openOverview(id: string) {
     const selection = ++vendorSelection.current;
     setError('');
@@ -85,6 +95,10 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   }
   function closeOverview() {
     vendorSelection.current++;
+    if (dashboardDrawer) {
+      dashboardDrawer.onClose();
+      return;
+    }
     linkedVendor.current = null;
     const url = new URL(location.href);
     if (url.searchParams.has('vendorId')) {
@@ -109,7 +123,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       setSelected(vendor);
       setOnboarding(application.vendorOnboarding);
       if (action) {
-        setOverview(null);
+        if (!dashboardDrawer) setOverview(null);
         setCommercialEdit(false);
         if (action === 'commercial') startCommercialEdit(vendor);
       }
@@ -228,7 +242,12 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   }
   function openReasonModal(modal: ReasonModal) { setReasonText(''); setReasonError(''); setReasonModal(modal); }
   function closeReasonModal() { if (reasonBusy) return; setReasonModal(null); setReasonText(''); }
-  function closeVendorDetail() { vendorSelection.current++; setSelected(null); setOnboarding(null); }
+  function closeVendorDetail() {
+    if (dashboardDrawer) return closeOverview();
+    vendorSelection.current++;
+    setSelected(null);
+    setOnboarding(null);
+  }
   async function submitReason() {
     const reason = reasonText.trim();
     if (!reasonModal || !reason || (reasonModal.kind === 'suspend' && reason.length < 5)) return;
@@ -260,17 +279,18 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   }
   async function preview(version: any) { try { const blob = await api.blob(`/files/${version.fileAsset.id}/content`); if (viewing) URL.revokeObjectURL(viewing.url); setViewing({ fileName: version.fileAsset.originalName, url: URL.createObjectURL(blob), mimeType: version.fileAsset.mimeType }); } catch (e) { setError((e as Error).message); } }
   function closePreview() { if (viewing) URL.revokeObjectURL(viewing.url); setViewing(null); }
-  const directoryRecord = vendors.find(vendor => vendor.id === selected?.id);
+  const directoryRecord = dashboardDrawer ? overview ?? undefined : vendors.find(vendor => vendor.id === selected?.id);
   return <>
-    {error && <div className="alert error">{error}</div>}
-    <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
+    {error && (!dashboardDrawer || selected) && <div className="alert error">{error}</div>}
+    {!dashboardDrawer && <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
       onOpen={id => void openOverview(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
-      onCreate={() => { setError(''); setInvitation({}); }} />
-    {overview && <VendorOverviewDrawer vendor={overview} onClose={closeOverview} pendingAction={overviewAction} detailError={overviewError}
+      onCreate={() => { setError(''); setInvitation({}); }} />}
+    {(dashboardDrawer ? !selected : Boolean(overview)) && <VendorOverviewDrawer vendor={overview} onClose={closeOverview}
+      pendingAction={overviewAction} detailError={overview ? overviewError : error}
       onCreateActivity={canReviewVendor ? onCreateActivity : undefined}
-      onManageVendor={canReviewVendor ? () => void open(overview.id, 'manage') : undefined}
-      onProposeChange={canReviewVendor ? () => void open(overview.id, 'commercial') : undefined}
-      onChangeStatus={canReviewVendor ? () => {
+      onManageVendor={canReviewVendor && overview ? () => void open(overview.id, 'manage') : undefined}
+      onProposeChange={canReviewVendor && overview ? () => void open(overview.id, 'commercial') : undefined}
+      onChangeStatus={canReviewVendor && overview ? () => {
         if (overview.vendorProfile?.verificationStatus === 'SUSPENDED') void reactivateFromOverview(overview.id);
         else openReasonModal({ kind: 'suspend', fromOverview: true });
       } : undefined}

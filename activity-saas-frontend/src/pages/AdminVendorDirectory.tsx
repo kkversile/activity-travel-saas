@@ -151,7 +151,7 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
 
 export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, onProposeChange,
   onChangeStatus, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError }: {
-  vendor: VendorOverview; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
+  vendor: VendorOverview | null; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
   canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; onProposeChange?: () => void;
   onChangeStatus?: () => void; pendingAction: string; detailError: string;
 }) {
@@ -165,9 +165,10 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
     onCancel={onClose} onClick={event => {
       if (event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
     }}>
-    <header className="vendor-overview-heading"><div><h3 id="vendor-overview-title">{name(vendor)}</h3>
-      <small className="muted">{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small></div>
+    <header className="vendor-overview-heading"><div><h3 id="vendor-overview-title">{vendor ? name(vendor) : 'Vendor overview'}</h3>
+      {vendor && <small className="muted">{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small>}</div>
       <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button></header>
+    {!vendor ? detailError ? <div className="alert error" role="alert">{detailError}</div> : <p role="status">Opening vendor…</p> : <>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
     {status(vendor) === 'Suspended' && vendor.suspensionReason &&
       <p className="alert error"><strong>Suspension reason</strong><br /><span>{vendor.suspensionReason}</span></p>}
@@ -218,6 +219,7 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
       {canViewBookings && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ vendorId: vendor.id, view: 'all' })}>Open bookings</a>}
     </div>
     {canManageNotes && <AdminVendorNotes key={vendor.id} vendorId={vendor.id} />}
+    </>}
   </dialog>;
 }
 
