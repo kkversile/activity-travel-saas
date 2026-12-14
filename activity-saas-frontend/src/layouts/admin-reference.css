@@ -646,6 +646,18 @@ html[data-default-midnight] .admin-shell {
 }
 .admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer)::backdrop { background: rgb(8 20 18 / 35%); }
 .admin-shell :is(.queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer) { padding: 20px; }
+.refund-booking-evidence { margin: 14px 0; }
+.refund-booking-evidence h4 { margin: 0; }
+.refund-booking-evidence details {
+  border-top: 1px solid var(--voya-border);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.refund-booking-evidence summary { cursor: pointer; font-weight: 650; }
+.refund-booking-evidence small { display: block; color: var(--voya-muted); font-weight: 400; }
+.refund-evidence-message { margin: 10px 0 0; }
+.refund-evidence-message p { margin: 3px 0; white-space: pre-wrap; }
+
 .admin-support-filters { margin-bottom: 12px; }
 .admin-support-filters .field { max-width: 230px; }
 .admin-support .admin-support-inbox { padding: 0; min-width: 0; }

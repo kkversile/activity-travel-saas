@@ -15,6 +15,7 @@ import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.s
 import { allocatePublicCode, ensurePublicIdentifier, PublicEntity, publicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
 import { WeatherReschedulingService } from './weather-rescheduling.service';
 import { refundReviewState } from './refund-review';
+import { readRefundBookingEvidence } from './refund-booking-evidence';
 
 const bookingInclude: any = { operationalSnapshot: true, economicsSnapshot: true, travellers: { orderBy: { sequence: 'asc' } }, events: { orderBy: { createdAt: 'asc' } }, inventoryHolds: true, inventoryAllocations: true, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } }, cancellation: { include: { refund: true, financialEvents: true } } };
 
@@ -217,12 +218,14 @@ export class CancellationService {
     });
     if (!refund) throw new NotFoundException('Refund not found');
     const requesterId = refund.createdById ?? refund.cancellation.initiatedByUserId;
-    const [bookingCode, refundCode, people, assignment] = await Promise.all([
+    const [bookingCode, refundCode, people, assignment, evidence] = await Promise.all([
       publicIdentifier(this.prisma, PublicEntity.BOOKING, refund.booking.id),
       publicIdentifier(this.prisma, PublicEntity.REFUND, id),
       this.prisma.user.findMany({ where: { id: { in: [requesterId, refund.reviewedById].filter((key): key is string => Boolean(key)) } },
         select: { id: true, fullName: true } }),
       this.prisma.adminWorkItem.findUnique({ where: { type_referenceId: { type: 'REFUND', referenceId: id } }, select: { assigneeId: true } }),
+      hasPermission(user, 'refund.view') && hasPermission(user, 'admin.booking.read')
+        ? readRefundBookingEvidence(this.prisma, refund.booking.id) : null,
     ]);
     const reviewState = refundReviewState(refund);
     const canDecide = hasPermission(user, 'refund.manage') && requesterId !== user.sub &&
@@ -237,7 +240,7 @@ export class CancellationService {
       reason: refund.cancellation.reason, reasonCategory: refund.cancellation.reasonCategory, vendor: refund.booking.vendorTenant.name,
       requestedBy: people.find(person => person.id === requesterId)?.fullName ?? null,
       reviewedBy: people.find(person => person.id === refund.reviewedById)?.fullName ?? null,
-      reviewedAt: refund.reviewedAt, reviewReason: refund.reviewReason,
+      reviewedAt: refund.reviewedAt, reviewReason: refund.reviewReason, evidence,
     };
   }
 

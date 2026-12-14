@@ -6,6 +6,44 @@ const booking = (agentTenantId = 'agent-a', vendorTenantId = 'vendor-a'): any =>
 const cancellation = (initiator: CancellationInitiator = CancellationInitiator.AGENT): any => ({ id: 'cancel-1', initiator, reasonCategory: 'CUSTOMER_REQUEST', reason: 'test', financialState: 'REFUND_PENDING', cancellationCharge: new Prisma.Decimal('100.00'), refundEntitlement: new Prisma.Decimal('900.00'), currency: 'INR', cancelledAt: new Date(), daysBeforeService: 3, refund: null, financialEvents: [] });
 
 describe('CancellationService authorization and invariants', () => {
+  it('returns only the reviewed booking’s dispute reports and staff notes to Finance', async () => {
+    const createdAt = new Date('2026-12-05T10:00:00Z');
+    const refund = {
+      booking: { id: 'booking-1', bookingCode: 'VY-1', channel: 'MMT', vendorTenant: { name: 'Vendor' } },
+      cancellation: { ...cancellation(), bookingAmount: new Prisma.Decimal(1000), initiatedByUserId: 'ops' },
+      id: 'refund-1', status: 'PENDING', amount: new Prisma.Decimal(900), currency: 'INR', reviewDecision: null,
+    };
+    const prisma = {
+      refund: { findUnique: jest.fn().mockResolvedValue(refund) },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
+      adminWorkItem: { findUnique: jest.fn().mockResolvedValue(null) },
+      vendorSupportTicket: { findMany: jest.fn().mockResolvedValue([{
+        id: 'case-1', code: 'T-001', subject: 'Missed pickup', status: 'INVESTIGATING', createdAt,
+        messages: [{ id: 'message-1', authorName: 'Ops', body: 'Called the vendor.', createdAt }],
+      }]) },
+      vendorSupportMessage: { findMany: jest.fn().mockResolvedValue([{ ticketId: 'case-1', body: 'Pickup missed.', createdAt }]) },
+      auditLog: { findMany: jest.fn().mockResolvedValue([{ id: 'note-1', reason: 'Vendor call · No answer', createdAt }]) },
+    };
+    const service = new CancellationService(prisma as never, {} as never, {} as never, {} as never);
+    const review = await service.refundReview({ ...user('finance', UserRole.ADMIN), staffRole: 'FINANCE' }, refund.id);
+    expect(review.canDecide).toBe(true);
+    expect(review.evidence).toEqual({
+      disputes: [expect.objectContaining({ code: 'T-001', report: { body: 'Pickup missed.', createdAt },
+        staffNotes: [expect.objectContaining({ body: 'Called the vendor.' })] })],
+      bookingNotes: [{ id: 'note-1', body: 'Vendor call · No answer', createdAt }],
+      moreDisputes: false, moreBookingNotes: false,
+    });
+    expect(prisma.vendorSupportTicket.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { bookingId: 'booking-1', source: 'DISPUTE' },
+    }));
+    expect(prisma.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ entityType: 'Booking', entityId: 'booking-1', action: 'ADMIN_BOOKING_NOTE' }),
+    }));
+    const supply = await service.refundReview({ ...user('supply', UserRole.ADMIN), staffRole: 'SUPPLY' }, refund.id);
+    expect(supply.evidence).toBeNull();
+    expect(prisma.vendorSupportTicket.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('includes the public booking code and review state in finance refund rows', async () => {
     const refund = { id: 'refund-1', status: 'PENDING', reviewDecision: null,
       booking: { id: 'booking-1', bookingCode: 'VY-1', channel: 'VOYA_AGENT' }, cancellation: {} };

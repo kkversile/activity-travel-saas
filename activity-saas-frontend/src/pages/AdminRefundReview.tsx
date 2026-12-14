@@ -2,9 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Field, Loading, money } from '../components/Ui';
 import type { RefundReviewState } from './AdminRefundCompletion';
+import { supportStatusLabels, type SupportStatus } from './PartnerSupport';
 
 type Decision = 'APPROVED' | 'REJECTED';
+type EvidenceNote = { body: string; createdAt: string };
+type BookingEvidence = {
+  disputes: {
+    code: string; subject: string; status: SupportStatus; createdAt: string;
+    report: EvidenceNote | null;
+    staffNotes: (EvidenceNote & { id: string; authorName: string })[];
+    moreStaffNotes: boolean;
+  }[];
+  bookingNotes: (EvidenceNote & { id: string })[];
+  moreDisputes: boolean;
+  moreBookingNotes: boolean;
+};
 type Review = {
+  bookingId?: string; evidence?: BookingEvidence | null;
   bookingCode: string; refundCode: string | null; version: number; reviewState: RefundReviewState | null;
   canDecide: boolean; amount: string; currency: string; bookingAmount: string; cancellationCharge: string;
   vendorRecovery: string | null; originalMargin: string | null; reason: string; reasonCategory: string; vendor: string;
@@ -14,6 +28,40 @@ type Review = {
 export const refundReviewLabel = (state: RefundReviewState | null | undefined) =>
   state === 'AWAITING_REVIEW' ? 'Awaiting Finance approval' : state === 'APPROVED' ? 'Approved' :
     state === 'REJECTED' ? 'Review rejected' : state === 'CHANNEL_MANAGED' ? 'Vendor website' : '';
+
+function EvidenceDate({ value }: { value: string }) {
+  return <time dateTime={value}>{new Date(value).toLocaleString('en-IN', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
+  })}</time>;
+}
+
+function RefundEvidence({ evidence, bookingId }: { evidence: BookingEvidence; bookingId?: string }) {
+  return <section className="refund-booking-evidence" aria-labelledby="refund-booking-evidence-title">
+    <div className="row-actions">
+      <h4 id="refund-booking-evidence-title">Booking evidence</h4>
+      {bookingId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId })}>Open booking</a>}
+    </div>
+    {!evidence.disputes.length && !evidence.bookingNotes.length && <p className="muted">No disputes or staff notes are recorded for this booking.</p>}
+    {evidence.disputes.map((dispute, index) => <details key={dispute.code} open={index === 0}>
+      <summary>{dispute.subject} <small>{dispute.code} · {supportStatusLabels[dispute.status]} · <EvidenceDate value={dispute.createdAt} /></small></summary>
+      {dispute.report && <div className="refund-evidence-message">
+        <b>Guest report</b><small><EvidenceDate value={dispute.report.createdAt} /></small><p>{dispute.report.body}</p>
+      </div>}
+      {dispute.staffNotes.map(note => <div className="refund-evidence-message" key={note.id}>
+        <b>{note.authorName}</b><small>Case note · <EvidenceDate value={note.createdAt} /></small><p>{note.body}</p>
+      </div>)}
+      {dispute.moreStaffNotes && <small>Showing the five most recent case notes.</small>}
+    </details>)}
+    {evidence.moreDisputes && <p className="muted">Showing the five most recently updated disputes.</p>}
+    {evidence.bookingNotes.length > 0 && <details open>
+      <summary>Booking staff notes</summary>
+      {evidence.bookingNotes.map(note => <div className="refund-evidence-message" key={note.id}>
+        <small><EvidenceDate value={note.createdAt} /></small><p>{note.body}</p>
+      </div>)}
+      {evidence.moreBookingNotes && <small>Showing the ten most recent staff notes.</small>}
+    </details>}
+  </section>;
+}
 
 export default function AdminRefundReview({ refundId, supportCaseHref, onClose, onDecision }: {
   refundId: string; supportCaseHref?: string; onClose: () => void; onDecision: (decision: Decision) => void;
@@ -75,6 +123,7 @@ export default function AdminRefundReview({ refundId, supportCaseHref, onClose, 
         {review.originalMargin != null && <div><dt>Original Voya margin</dt><dd>{money(review.originalMargin, review.currency)}</dd></div>}
       </dl>
       <p><b>{review.reasonCategory.replaceAll('_', ' ').toLowerCase()}</b><br />{review.reason}</p>
+      {review.evidence && <RefundEvidence evidence={review.evidence} bookingId={review.bookingId} />}
       {review.reviewedBy && <p>Reviewed by {review.reviewedBy}{review.reviewReason && <><br />{review.reviewReason}</>}</p>}
       {review.canDecide ? <>
         <p className="muted">Record the payment after Finance approval.</p>
