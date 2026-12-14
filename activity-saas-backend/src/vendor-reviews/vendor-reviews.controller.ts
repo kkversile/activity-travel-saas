@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Get, Param, ParseBoolPipe, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -27,8 +27,20 @@ export class VendorReviewsController {
   @Get('vendor/reviews')
   @Roles(UserRole.VENDOR)
   @Permissions('product.view')
-  list(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
-    return this.service.list(user, outletId);
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query('outletId') outletId: string | undefined,
+    @Query('pending', new DefaultValuePipe(false), ParseBoolPipe) pending: boolean,
+    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset: number,
+  ) {
+    return this.service.list(user, outletId, pending, Math.max(0, offset));
+  }
+
+  @Get('vendor/reviews/summary')
+  @Roles(UserRole.VENDOR)
+  @Permissions('product.view')
+  summary(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) {
+    return this.service.summary(user, outletId);
   }
 
   @Patch('vendor/reviews/:id/reply')
