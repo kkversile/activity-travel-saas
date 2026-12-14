@@ -4,6 +4,7 @@ import { useId } from 'react';
 import { FieldFeedback } from '../Ui';
 import ListingAssistant from './ListingAssistant';
 import ListingRewrite from './ListingRewrite';
+import ActivityTitleField from './ActivityTitleField';
 import type { WizardStepProps } from './types';
 
 const listingFields = [
@@ -41,6 +42,8 @@ export default function VendorListingFields({ revisionForm: form, onRevisionChan
           I verified the accuracy of these AI-assisted fields.</label>}
       {review.confirm && <button type="button" className="link-button" onClick={() => set('listingReview', { fields: review.fields, reset: true })}>Undo verification</button>}
     </section>}
+    <ActivityTitleField value={form.productName} onChange={value => set('productName', value)}
+      error={fieldErrors?.productName} locked={locked} />
     {listingFields.map(({ key, rewrite, label, rows, hint }) => {
       const id = prefix + key;
       const props = {

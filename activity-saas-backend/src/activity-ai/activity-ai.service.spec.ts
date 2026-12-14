@@ -1,6 +1,6 @@
 import { BadGatewayException, GatewayTimeoutException } from '@nestjs/common';
 import { ActivityAiService } from './activity-ai.service';
-import { OpenAiProvider } from './providers/openai.provider';
+import { InvalidDraftResponseException, OpenAiProvider } from './providers/openai.provider';
 
 describe('ActivityAiService', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -260,7 +260,8 @@ describe('ActivityAiService', () => {
       AI_RATE_LIMIT_ENABLED: 'false',
     };
     const config = { get: jest.fn((key: string, fallback?: string) => values[key] ?? fallback) };
-    const provider = { generate: jest.fn().mockResolvedValue({ content: { text: 'Munnar tea garden walk' } }) };
+    const provider = { generate: jest.fn().mockResolvedValueOnce({ content: { text: 'Munnar tea garden walk' } })
+      .mockResolvedValue({ content: { faithful: true } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
 
@@ -271,7 +272,7 @@ describe('ActivityAiService', () => {
       allowWebSearch: false,
       user: JSON.stringify({ task: 'rewrite-listing-field', field: 'title', text }),
     }));
-    expect(provider.generate).toHaveBeenCalledTimes(1);
+    expect(provider.generate).toHaveBeenCalledTimes(2);
     values.AI_LISTING_REWRITE_ENABLED = 'false';
     values.AI_ACTIVITY_ENABLED = 'true';
     await expect(service.rewrite(vendor, { field: 'title', text: 'Tea walk' })).rejects.toThrow('editing is disabled');
@@ -335,13 +336,14 @@ describe('ActivityAiService', () => {
     const config = { get: jest.fn((key: string) => String(key === 'AI_LISTING_REWRITE_ENABLED')) };
     const provider = { generate: jest.fn()
       .mockResolvedValueOnce({ content: { text: 'Ramoji Film City Day Tour' } })
-      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City: Explore on a day tour' } }) };
+      .mockResolvedValueOnce({ content: { text: 'Ramoji Film City: Explore on a day tour' } })
+      .mockResolvedValueOnce({ content: { faithful: true } }) };
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     await expect(service.rewrite(vendor, { field: 'title', text: 'Ramoji Film city day tour' }))
-      .resolves.toEqual({ text: 'Ramoji Film City: Explore on a day tour' });
-    expect(provider.generate).toHaveBeenCalledTimes(2);
-    expect(provider.generate).toHaveBeenLastCalledWith(expect.objectContaining({ system: expect.stringContaining('Try a different construction') }));
+      .resolves.toEqual({ text: 'Ramoji Film City: Explore on a day tour', draftAttempts: 2 });
+    expect(provider.generate).toHaveBeenCalledTimes(3);
+    expect(provider.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({ system: expect.stringContaining('Try a different construction') }));
   });
 
   it('keeps the original title when both responses only change formatting or articles', async () => {
@@ -352,8 +354,48 @@ describe('ActivityAiService', () => {
     const service = new ActivityAiService(config as any, {} as any, {} as any, provider as any);
     const vendor = { sub: 'u1', tenantId: 't1' } as any;
     const text = 'Ramoji Film city day tour';
-    await expect(service.rewrite(vendor, { field: 'title', text })).resolves.toEqual({ text });
+    await expect(service.rewrite(vendor, { field: 'title', text })).resolves.toEqual({ text, draftAttempts: 2 });
     expect(provider.generate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([new GatewayTimeoutException(), new InvalidDraftResponseException()])('retries a transient title failure from the same draft and tone', async error => {
+    const { provider, service } = generateHarness();
+    const text = 'One-day park admission';
+    const revised = 'Admission to the park for one day';
+    provider.generate.mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ content: { title: revised } })
+      .mockResolvedValueOnce({ content: { faithful: true } });
+    await expect(service.rewrite(actor, { field: 'title', text, tone: 'casual', context: { title: 'Unrelated venue' } }))
+      .resolves.toEqual({ text: revised, draftAttempts: 2 });
+    const requests = provider.generate.mock.calls.map(([r]) => r);
+    expect(requests).toHaveLength(3);
+    expect(requests.every(r => r.allowWebSearch === false)).toBe(true);
+    expect(requests[1].system).toContain('conversational');
+    expect(requests[1].user).toBe(requests[0].user);
+    expect(JSON.parse(requests[1].user)).toEqual({ field: 'title', task: 'rewrite-listing-field', text });
+    expect(JSON.parse(requests[2].user)).toEqual({ original: text, proposed: revised });
+  });
+
+  it('rejects unsupported title claims and changed durations without a second quota charge', async () => {
+    const config = { get: (key: string, fallback?: string) => ({
+      AI_ACTIVITY_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'true', AI_MAX_REQUESTS_PER_USER_PER_DAY: '1',
+    }[key] ?? fallback) };
+    const provider = { generate: jest.fn()
+      .mockResolvedValueOnce({ content: { text: 'Private 2-hour park walk with lunch' } })
+      .mockResolvedValueOnce({ content: { faithful: false } })
+      .mockResolvedValueOnce({ content: { text: 'Guided 4-hour park walk' } }) };
+    const service = new ActivityAiService(config as any, {} as any, {} as any, provider);
+    const input = { field: 'title', text: 'Guided 2-hour park walk' } as const;
+    await expect(service.rewrite(actor, input)).resolves.toEqual({ text: input.text, draftAttempts: 2 });
+    await expect(service.rewrite(actor, input)).rejects.toThrow('Daily AI generation limit');
+    expect(provider.generate).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry a provider rate limit for a title', async () => {
+    const { provider, service } = generateHarness();
+    provider.generate.mockRejectedValueOnce(new BadGatewayException('Rate limited'));
+    await expect(service.rewrite(actor, { field: 'title', text: 'One-day park admission' })).rejects.toThrow('Rate limited');
+    expect(provider.generate).toHaveBeenCalledTimes(1);
   });
 
   it('uses listing context to research a full description, preserving vendor details and sources', async () => {
