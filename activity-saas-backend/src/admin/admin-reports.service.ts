@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
 import { vendorConfirmationDecisionsSql } from '../experience-matching/reference-selection-metrics';
 import { agentPerformanceColumns, readAgentPerformanceReport } from './admin-agent-performance-report';
+import { payoutReportColumns, readPayoutReport } from './admin-payout-report';
 import { productQcReportColumns, readProductQcReport } from './admin-product-qc-report';
 import { readSupplyCoverage } from './admin-supply-coverage-report';
 
@@ -18,7 +19,7 @@ type Report = {
   description: string;
   permissions: Permission[];
   columns: string[];
-} & ({ query: (period: Period, start: Date, end: Date) => Prisma.Sql } | { id: 'agents' | 'qc' | 'supply'; query?: undefined });
+} & ({ query: (period: Period, start: Date, end: Date) => Prisma.Sql } | { id: 'agents' | 'payouts' | 'qc' | 'supply'; query?: undefined });
 
 const sql = Prisma.sql;
 const exportRowLimit = 10000;
@@ -88,10 +89,7 @@ const reports: Report[] = [
     )
     SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
   { id: 'payouts', name: 'Payouts', description: 'Batches, amounts held and release references', permissions: ['payout.view','settlement.view'],
-    columns: ['Batch','Payout ID','Vendor','Currency','Amount','Held amount','Status','Release reference'],
-    query: period => sql`SELECT ${reportReference(PublicEntity.SETTLEMENT_BATCH, sql`b.id`, sql`b."batchCode"`)},
-      ${reportReference(PublicEntity.PAYOUT, sql`p.id`, sql`p.id`)},t.name,p.currency,p.amount,p."heldAmount",p.status::text,p.reference FROM "Payout" p
-      JOIN "Tenant" t ON t.id=p."tenantId" LEFT JOIN "SettlementBatch" b ON b.id=p."settlementBatchId" WHERE ${period(sql`p."createdAt"`)} ORDER BY p."createdAt",p.id` },
+    columns: payoutReportColumns },
   { id: 'tax', name: 'Tax', description: 'Commission GST, TDS 194-O and GST TCS', permissions: ['reconciliation.view','settlement.view'],
     columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
     query: period => sql`SELECT ${bookingReference},e.currency,e."gstOnCommissionAmount",e."tds194OAmount",e."gstTcsAmount"
@@ -167,7 +165,9 @@ export class AdminReportsService {
       ? await this.readSqlRows(report.columns, report.query(column => sql`${column} >= ${start} AND ${column} < ${end}`, start, end))
       : report.id === 'agents'
         ? await readAgentPerformanceReport(this.prisma, start, end, exportRowLimit + 1)
-        : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
+        : report.id === 'payouts'
+          ? await readPayoutReport(this.prisma, start, end, exportRowLimit + 1)
+          : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
     if (rows.length > exportRowLimit) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
     return { columns: report.columns, rows };
   }

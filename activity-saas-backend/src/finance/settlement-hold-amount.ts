@@ -1,29 +1,66 @@
-import { Prisma, SettlementHoldScope } from "@prisma/client";
-const decimal = (value: any) => new Prisma.Decimal(String(value === null || value === undefined || value === "" ? 0 : value));
+import { Payout, PayoutRecordType, PayoutStatus, Prisma, SettlementHoldScope } from "@prisma/client";
 
-export function settlementHeldAmount(batch: any, holds: any[]) {
-    return (batch.lines || []).reduce((total: Prisma.Decimal, line: any) => {
-      const payable = decimal(line.netVendorPayable ?? decimal(line.vendorPayableBase).plus(line.adjustmentAmount));
-      if (!payable.gt(0)) return total;
-      const vendorHoldsLine = holds.some((hold) =>
-        hold.vendorTenantId === batch.vendorTenantId && (
-          hold.scope === SettlementHoldScope.VENDOR ||
-          (hold.scope === SettlementHoldScope.BOOKING && hold.bookingId && hold.bookingId === line.bookingId)
-        ),
-      );
-      if (vendorHoldsLine) return total.plus(payable);
+type Amount = Prisma.Decimal.Value | null | undefined;
+type HoldTarget = {
+  vendorTenantId: string;
+  scope: string;
+  bookingId?: string | null;
+  financialEventId?: string | null;
+};
+type HeldBatch = {
+  vendorTenantId: string;
+  lines?: {
+    netVendorPayable?: Amount;
+    vendorPayableBase?: Amount;
+    adjustmentAmount?: Amount;
+    bookingId?: string | null;
+    allocations?: {
+      financialEventId: string;
+      financialEvent?: { amount?: Amount; vendorAmount?: Amount } | null;
+    }[];
+  }[];
+};
+const decimal = (value: Amount) => new Prisma.Decimal(value === "" ? 0 : value ?? 0);
 
-      const heldEventIds = new Set(holds
-        .filter((hold) => hold.vendorTenantId === batch.vendorTenantId && hold.scope === SettlementHoldScope.FINANCIAL_EVENT)
-        .map((hold) => hold.financialEventId));
-      const heldEvents = new Set<string>();
-      const eventHold = (line.allocations || []).reduce((sum: Prisma.Decimal, allocation: any) => {
-        if (!heldEventIds.has(allocation.financialEventId) || heldEvents.has(allocation.financialEventId)) return sum;
-        heldEvents.add(allocation.financialEventId);
-        const event = allocation.financialEvent;
-        const eventPayable = decimal(event?.vendorAmount ?? event?.amount ?? 0);
-        return eventPayable.gt(0) ? sum.plus(eventPayable) : sum;
-      }, new Prisma.Decimal(0));
-      return total.plus(Prisma.Decimal.min(payable, eventHold));
-    }, new Prisma.Decimal(0));
-  }
+export function settlementHeldAmount(batch: HeldBatch, holds: HoldTarget[]) {
+  const vendorHolds = holds.filter(hold => hold.vendorTenantId === batch.vendorTenantId);
+  const heldEventIds = new Set(vendorHolds.filter(hold => hold.scope === SettlementHoldScope.FINANCIAL_EVENT)
+    .map(hold => hold.financialEventId));
+  return (batch.lines ?? []).reduce((total, line) => {
+    const payable = decimal(line.netVendorPayable ?? decimal(line.vendorPayableBase).plus(decimal(line.adjustmentAmount)));
+    if (!payable.gt(0)) return total;
+    const wholeLineHeld = vendorHolds.some(hold => hold.scope === SettlementHoldScope.VENDOR ||
+      (hold.scope === SettlementHoldScope.BOOKING && hold.bookingId && hold.bookingId === line.bookingId));
+    if (wholeLineHeld) return total.plus(payable);
+
+    const heldEvents = new Set<string>();
+    const eventHold = (line.allocations ?? []).reduce((sum, allocation) => {
+      if (!heldEventIds.has(allocation.financialEventId) || heldEvents.has(allocation.financialEventId)) return sum;
+      heldEvents.add(allocation.financialEventId);
+      const event = allocation.financialEvent;
+      const eventPayable = decimal(event?.vendorAmount ?? event?.amount);
+      return eventPayable.gt(0) ? sum.plus(eventPayable) : sum;
+    }, decimal(0));
+    return total.plus(Prisma.Decimal.min(payable, eventHold));
+  }, decimal(0));
+}
+
+type PayoutAmounts = Pick<Payout, 'amount' | 'heldAmount' | 'recordType' | 'status'> & {
+  settlementBatch: (HeldBatch & { netPayable: Amount }) | null;
+};
+const transferredStatuses: ReadonlySet<PayoutStatus> = new Set([
+  PayoutStatus.PAID, PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED,
+]);
+
+export function payoutAmountsForReview(payout: PayoutAmounts, holds: HoldTarget[]) {
+  const { amount, heldAmount, status, recordType, settlementBatch } = payout;
+  if (recordType === PayoutRecordType.LEGACY || transferredStatuses.has(status)) return { amount, heldAmount };
+
+  const activeHeld = settlementBatch ? settlementHeldAmount(settlementBatch, holds) : decimal(0);
+  return {
+    amount: status === PayoutStatus.READY_TO_RELEASE && settlementBatch
+      ? Prisma.Decimal.max(decimal(settlementBatch.netPayable).minus(activeHeld), 0)
+      : amount,
+    heldAmount: activeHeld,
+  };
+}
