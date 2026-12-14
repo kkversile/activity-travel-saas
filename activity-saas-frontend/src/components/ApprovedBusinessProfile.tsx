@@ -175,7 +175,7 @@ export default function ApprovedBusinessProfile({ application }: { application: 
   const requiredCount = health.rows.filter(row => row.required).length;
   const progress = requiredCount ? 100 * (requiredCount - health.attention) / requiredCount : 0;
   return <div className="kyc-profile">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@700&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" />
     <header>
       <h1>Business profile &amp; KYC</h1>
       <p>Details used on every product, invoice and payout. Changes to legal or bank details are re-verified.</p>
@@ -183,7 +183,7 @@ export default function ApprovedBusinessProfile({ application }: { application: 
     {notice && <div role="status" className="alert success">{notice}</div>}
     {retry}
     <section className="kyc-card kyc-completion">
-      <div><b>Profile {health.percent}% complete</b><span className="kyc-hint">{health.attention === 1 ? '1 item needs attention' : health.attention + ' items need attention'}</span></div>
+      <div><b>{'Profile ' + health.percent + '% complete'}</b><span className="kyc-hint">{health.attention === 1 ? '1 item needs attention' : health.attention + ' items need attention'}</span></div>
       <div className="kyc-progress" role="progressbar" aria-label="Profile completion" title="Based on required documents and licences" aria-valuenow={health.percent} aria-valuemin={0} aria-valuemax={100}>
         <i style={{ width: progress + '%' }} />
       </div>
@@ -230,7 +230,7 @@ export default function ApprovedBusinessProfile({ application }: { application: 
         {outlets.map(outlet => {
           const account = banks.find(item => item.id === outlet.bankAccountId);
           return <div className="kyc-row" key={outlet.id}>
-            <div><b>{outlet.name}{outlet.isDefault && ' (main)'}</b><span className="kyc-hint"> · {outlet.location && outlet.location + ' · '}{outlet.productCount} {outlet.productCount === 1 ? 'product' : 'products'}</span>
+            <div><b>{outlet.name}{outlet.isDefault && ' (main)'}</b><span className="kyc-hint">{' · ' + (outlet.location ? outlet.location + ' · ' : '') + outlet.productCount + (outlet.productCount === 1 ? ' product' : ' products')}</span>
               {account && account.id !== bank?.id && <span className="kyc-hint kyc-detail">{account.bankName} {account.accountNumberMasked}</span>}
             </div>
             <Status value={outlet.status} />
