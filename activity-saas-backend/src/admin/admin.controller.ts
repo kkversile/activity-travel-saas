@@ -310,7 +310,7 @@ export class AdminController {
     return this.cancellations.operationalCancel(user, id, dto, "ADMIN");
   }
   @Get("refunds") @Permissions("refund.view") refunds(@Query() query: AdminRefundListQueryDto = {}) {
-    return this.cancellations.refunds(query.bookingId);
+    return this.cancellations.refunds(query.bookingId, query.scope);
   }
   @Get("refunds/:id/review") @Permissions("refund.view") refundReview(
     @CurrentUser() user: AuthUser, @Param("id") id: string,

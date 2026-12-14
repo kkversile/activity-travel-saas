@@ -2,12 +2,38 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminRefunds from './AdminRefunds';
+import { staffAlertsChanged } from '../layouts/adminAlerts';
 
 afterEach(() => {
   window.history.replaceState({}, '', '/');
   vi.restoreAllMocks();
 });
 describe('Admin refund queues', () => {
+  it('opens the automatic failure list and refreshes alerts after retrying the filtered refund', async () => {
+    window.history.replaceState({}, '', '/admin/refunds?section=automatic-refunds&tab=failed');
+    const refund = { id: 'refund-1', status: 'FAILED', autoReason: 'CONFIRMATION_EXPIRED', reviewState: 'AUTOMATIC',
+      amount: '500', currency: 'INR', failureReason: 'Gateway declined',
+      booking: { bookingCode: 'VY-001', customerName: 'Fixture guest', mockPayment: true }, cancellation: { id: 'cancel-1' } };
+    let retried = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/refunds/refund-1/retry') { retried = true; return {} as never; }
+      return (path === '/admin/refunds?scope=automatic-failures' && !retried ? [refund] : []) as never;
+    });
+    const refresh = vi.fn();
+    window.addEventListener(staffAlertsChanged, refresh, { once: true });
+    render(<AdminRefunds />);
+    expect(await screen.findByRole('heading', { name: 'Failed automatic refunds' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Show all failed refunds' })).toHaveAttribute('href', '/admin/refunds?tab=failed');
+    expect(screen.getByText('Gateway declined')).toBeVisible();
+    expect(screen.getByText('Test payment')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Automatic refund retry queued.')).toBeVisible();
+    expect(screen.getByText('No failed automatic refunds need attention.')).toBeVisible();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith('/admin/refunds/refund-1/retry', { method: 'POST' });
+    expect(request.mock.calls.some(([path]) => path.startsWith('/admin/cancellations'))).toBe(false);
+  });
+
   it('opens the exact approval from Support with a return link and no Operations approval action', async () => {
     window.history.replaceState({}, '', '/admin/refunds?bookingId=booking-1&refundId=refund-2&tab=pending&openReview=1&supportTicketId=case-1');
     const shared = { amount: '4800', currency: 'INR', status: 'PENDING', reviewState: 'AWAITING_REVIEW',

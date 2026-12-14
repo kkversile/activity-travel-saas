@@ -1,4 +1,5 @@
 import { productionBookingWhere } from '../common/booking-reporting';
+import { automaticRefundAlertWhere } from '../bookings/automatic-refund';
 import type { AuthUser } from '../common/auth.types';
 import type { PrismaService } from '../prisma/prisma.service';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
@@ -11,6 +12,7 @@ const actor = (staffRole?: AuthUser['staffRole']): AuthUser => ({
 function prisma(rows: unknown[]) {
   const db = {
     booking: { findMany: jest.fn().mockResolvedValue([{ id: 'booking-1' }, { id: 'booking-2' }]) },
+    refund: { count: jest.fn().mockResolvedValue(0), findFirst: jest.fn().mockResolvedValue(null) },
     distributionProjectionFailure: { count: jest.fn().mockResolvedValue(3) },
     activityCategory: { findMany: jest.fn().mockResolvedValue([]) },
     $queryRaw: jest.fn().mockResolvedValue(rows),
@@ -49,6 +51,7 @@ describe('Admin operational alerts', () => {
     expect(await readAdminOperationalAlerts(client, actor('QC'), now)).toEqual([]);
     expect(db.booking.findMany).not.toHaveBeenCalled();
     expect(db.distributionProjectionFailure.count).not.toHaveBeenCalled();
+    expect(db.refund.count).not.toHaveBeenCalled();
     expect(db.$queryRaw).not.toHaveBeenCalled();
   });
 
@@ -58,5 +61,25 @@ describe('Admin operational alerts', () => {
     expect(await readAdminOperationalAlerts(client, actor('OPERATIONS'), now)).toEqual([
       expect.objectContaining({ count: 1, page: 'bookings', section: 'confirmation-due', bookingId: 'booking-1' }),
     ]);
+  });
+
+  it('opens a single failed automatic refund for Finance', async () => {
+    const { db, client } = prisma([]);
+    db.refund.count.mockResolvedValue(1);
+    db.refund.findFirst.mockResolvedValue({ id: 'refund-1', bookingId: 'booking-1' });
+    expect(await readAdminOperationalAlerts(client, actor('FINANCE'), now)).toEqual([
+      expect.objectContaining({ count: 1, page: 'refunds', tab: 'failed', refundId: 'refund-1', bookingId: 'booking-1' }),
+    ]);
+    expect(db.refund.count).toHaveBeenCalledWith({ where: automaticRefundAlertWhere });
+    expect(db.refund.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: automaticRefundAlertWhere }));
+  });
+
+  it('opens the filtered failure list for multiple automatic refunds', async () => {
+    const { db, client } = prisma([]);
+    db.refund.count.mockResolvedValue(3);
+    expect(await readAdminOperationalAlerts(client, actor('FINANCE'), now)).toEqual([
+      expect.objectContaining({ count: 3, page: 'refunds', tab: 'failed', section: 'automatic-refunds' }),
+    ]);
+    expect(db.refund.findFirst).not.toHaveBeenCalled();
   });
 });

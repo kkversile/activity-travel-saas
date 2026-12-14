@@ -7,6 +7,15 @@ import { actionAlerts, staffAlertsChanged } from './adminAlerts';
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Admin toolbar alerts', () => {
+  it('links to the failed automatic refund record or the filtered refund list', () => {
+    const message = { page: 'refunds', tab: 'failed', singular: 'automatic refund needs attention',
+      plural: 'automatic refunds need attention' } as const;
+    expect(actionAlerts([{ ...message, count: 1, bookingId: 'booking-1', refundId: 'refund-1' }], null)[0]?.options)
+      .toEqual(expect.objectContaining({ bookingId: 'booking-1', refundId: 'refund-1', tab: 'failed' }));
+    expect(actionAlerts([{ ...message, count: 2, section: 'automatic-refunds' }], null)[0]?.options)
+      .toEqual(expect.objectContaining({ section: 'automatic-refunds', tab: 'failed' }));
+  });
+
   it('sends a single overdue product or pending payout to its record', () => {
     const alerts = actionAlerts([], {
       total: 4, overdue: 1, types: [{ type: 'PAYOUT', count: 3, overdue: 0 }],

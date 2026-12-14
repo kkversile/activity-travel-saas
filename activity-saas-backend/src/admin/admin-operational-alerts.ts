@@ -1,6 +1,7 @@
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
 import { pendingConfirmationDueSoon } from '../bookings/admin-booking-views';
+import { automaticRefundAlertWhere } from '../bookings/automatic-refund';
 import type { PrismaService } from '../prisma/prisma.service';
 import { readDistributionIssueCounts } from './admin-navigation-counts';
 
@@ -13,14 +14,16 @@ type OperationalAlert = {
   page: 'bookings' | 'distribution' | 'vendors' | 'refunds';
   vendorId?: string;
   bookingId?: string;
-  section?: 'confirmation-due' | 'sync-errors';
+  refundId?: string;
+  tab?: 'failed';
+  section?: 'confirmation-due' | 'sync-errors' | 'automatic-refunds';
 };
 
 export async function readAdminOperationalAlerts(prisma: PrismaService, actor: AuthUser, now = new Date()) {
   const watchBookings = hasPermission(actor, 'admin.booking.read') &&
     (actor.role === 'SUPER_ADMIN' || !actor.staffRole || ['OPERATIONS', 'SUPPLY'].includes(actor.staffRole));
   const watchDocuments = hasPermission(actor, 'document.review') && hasPermission(actor, 'admin.vendor.directory');
-  const [nearDue, docs, distribution] = await Promise.all([
+  const [nearDue, docs, distribution, failed] = await Promise.all([
     watchBookings ? prisma.booking.findMany({ where: pendingConfirmationDueSoon(now), select: { id: true } }) : [],
     watchDocuments ? prisma.$queryRaw<Array<{ vendorId: string; name: string; count: number }>>`
       SELECT t.id AS "vendorId", COALESCE(NULLIF(vp."legalBusinessName", ''), t.name) AS name, COUNT(*)::int count
@@ -34,13 +37,18 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
       GROUP BY t.id, t.name, vp."legalBusinessName" ORDER BY name, t.id
     ` : [],
     readDistributionIssueCounts(prisma, actor, now),
+    hasPermission(actor, 'refund.manage') && prisma.refund ? prisma.refund.count({ where: automaticRefundAlertWhere }) : 0,
   ]);
 
   const alerts: OperationalAlert[] = [];
-  if (hasPermission(actor,'refund.manage') && prisma.refund) {
-    const failed = await prisma.refund.count({where:{autoReason:{not:null},autoNotify:true,status:'FAILED'}});
-    if (failed) alerts.push({count:failed, singular:'automatic refund needs attention',
-      plural:'automatic refunds need attention',page:'refunds'});
+  if (failed) {
+    const refund = failed === 1 ? await prisma.refund.findFirst({
+      where: automaticRefundAlertWhere, orderBy: { id: 'asc' }, select: { id: true, bookingId: true },
+    }) : null;
+    alerts.push({ count: failed, singular: 'automatic refund needs attention', plural: 'automatic refunds need attention',
+      page: 'refunds', tab: 'failed',
+      ...(refund ? { refundId: refund.id, bookingId: refund.bookingId } : { section: 'automatic-refunds' as const }),
+    });
   }
   if (nearDue.length) alerts.push({ count: nearDue.length, singular: 'booking is close to vendor confirmation expiry',
     plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due',

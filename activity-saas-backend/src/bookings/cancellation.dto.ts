@@ -1,5 +1,5 @@
 import { CancellationFinancialState, CancellationInitiator, CancellationReasonCategory, RefundFunder, RefundReviewDecision } from '@prisma/client';
-import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
 
 const INR_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 
@@ -43,11 +43,15 @@ export class FinancialResolutionDto {
   @IsString() reason!: string;
 }
 
-export class AdminRefundListQueryDto {
+class BookingScopedQueryDto {
   @IsOptional() @IsUUID() bookingId?: string;
 }
 
-export class AdminCancellationListQueryDto extends AdminRefundListQueryDto {
+export class AdminRefundListQueryDto extends BookingScopedQueryDto {
+  @IsOptional() @IsIn(['automatic-failures']) scope?: 'automatic-failures';
+}
+
+export class AdminCancellationListQueryDto extends BookingScopedQueryDto {
   @IsOptional() @IsEnum(CancellationFinancialState) financialState?: CancellationFinancialState;
   @IsOptional() @IsEnum(CancellationInitiator) initiator?: CancellationInitiator;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) createdFrom?: string;

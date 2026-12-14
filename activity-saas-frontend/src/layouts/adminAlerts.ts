@@ -4,8 +4,9 @@ export type AdminAlertNavigation = {
   q?: string;
   vendorId?: string;
   bookingId?: string;
-  section?: 'confirmation-due' | 'sync-errors' | 'second-approval';
-  tab?: 'payouts';
+  refundId?: string;
+  section?: 'confirmation-due' | 'sync-errors' | 'second-approval' | 'automatic-refunds';
+  tab?: 'payouts' | 'failed';
   payoutId?: string;
   queueType?: string;
   queueView?: 'mine' | 'all' | 'overdue';
@@ -19,7 +20,9 @@ export type OperationalAlert = {
   page: 'bookings' | 'distribution' | 'vendors' | 'refunds';
   vendorId?: string;
   bookingId?: string;
-  section?: 'confirmation-due' | 'sync-errors';
+  refundId?: string;
+  section?: 'confirmation-due' | 'sync-errors' | 'automatic-refunds';
+  tab?: 'failed';
 };
 
 type QueueCounts = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
@@ -34,9 +37,9 @@ export type QueueSummary = QueueCounts & {
 type AdminAlert = { id: string; label: string; page: AdminPage; options?: AdminAlertNavigation };
 
 export function actionAlerts(operational: OperationalAlert[], queue: QueueSummary | null | undefined) {
-  const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, section }) => ({
+  const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, refundId, section, tab }) => ({
     id: [page, vendorId || singular].join(':'), label: `${count} ${count === 1 ? singular : plural}`, page,
-    options: { vendorId, section, ...(bookingId && { bookingId }) },
+    options: { vendorId, section, ...(bookingId && { bookingId }), ...(refundId && { refundId }), ...(tab && { tab }) },
   }));
   const overdue = queue?.reviewAlerts?.overdueProducts;
   const productReviews = overdue?.count ?? queue?.types?.find(group => group.type === 'PRODUCT')?.overdue ?? 0;
