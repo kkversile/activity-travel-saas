@@ -38,6 +38,14 @@
   margin: 0;
   cursor: pointer;
 }
+.vendor-reference-shell .ts-page .vendor-outlets-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.vendor-reference-shell .ts-page .vendor-outlets-settings .panel-body > p + :is(.table-wrap, .partner-form-grid) {
+  margin-top: 12px;
+}
 .ts-page details[open] summary {
   margin-bottom: 18px;
 }
