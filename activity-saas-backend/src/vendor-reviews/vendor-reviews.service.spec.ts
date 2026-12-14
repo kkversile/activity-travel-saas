@@ -30,4 +30,42 @@ describe('VendorReviewsService', () => {
       source: 'MARKETPLACE', sourceReviewId: 'external-1', productId: 'product-1', rating: 5,
     })).rejects.toBeInstanceOf(ConflictException);
   });
+
+  it('counts every scoped review for the tabs and scans all 90-day batches for ratings and topics', async () => {
+    const row = { rating: 5, title: 'Valley views', comment: 'Valley views and a helpful guide!' };
+    const findMany = jest.fn().mockResolvedValueOnce(Array.from({ length: 500 }, (_, i) => ({ ...row, id: String(i) })))
+      .mockResolvedValueOnce([{ id: 'last', rating: 3, title: null, comment: 'Wait at check-in' }]);
+    const count = jest.fn().mockResolvedValueOnce(605).mockResolvedValueOnce(4);
+    const resolve = jest.fn().mockResolvedValue({ outletIds: ['east'] });
+    const service = new VendorReviewsService({ vendorReview: { findMany, count } } as any, {} as any, { resolve } as any);
+    const result = await service.summary(vendor, 'east');
+    const scope = { tenantId: 'tenant-1', status: 'PUBLISHED', product: { outletId: { in: ['east'] } } };
+    expect(resolve).toHaveBeenCalledWith(vendor, 'east', { aggregateRead: true });
+    expect(count).toHaveBeenCalledWith({ where: scope });
+    expect(count).toHaveBeenCalledWith({ where: { ...scope, vendorReply: null } });
+    const { gte, lte } = findMany.mock.calls[0][0].where.reviewedAt;
+    expect(lte.getTime() - gte.getTime()).toBe(90 * 86400000);
+    expect(findMany.mock.calls[1][0].where).toEqual({ ...scope, reviewedAt: { gte, lte }, id: { gt: '499' } });
+    expect(result).toEqual({ total: 605, unanswered: 4, count: 501, average: 2503 / 501, distribution: [0, 0, 1, 0, 500],
+      topics: [{ label: 'Valley views', count: 500, concern: false }, { label: 'Helpful guide', count: 500, concern: false }] });
+  });
+
+  it('keeps older unanswered reviews accessible even with no recent ratings', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const count = jest.fn().mockResolvedValue(210);
+    const service = new VendorReviewsService({ vendorReview: { findMany, count } } as any, {} as any);
+    expect(await service.summary(vendor)).toMatchObject({ count: 0, average: null, topics: [], unanswered: 210 });
+    await service.list(vendor, undefined, true, 200);
+    expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { tenantId: 'tenant-1', status: 'PUBLISHED', vendorReply: null },
+      orderBy: [{ reviewedAt: 'desc' }, { id: 'desc' }], skip: 200,
+    }));
+  });
+
+  it('counts repeated complaints once per review and ignores negated delays', async () => {
+    const findMany = jest.fn().mockResolvedValue(['Waited at check-in. Long wait at check-in.', 'The wait at check in was long',
+      'No wait at check-in', 'Pickup was not late', 'Late pickup'].map(comment => ({ rating: 4, comment })));
+    const service = new VendorReviewsService({ vendorReview: { findMany, count: jest.fn().mockResolvedValue(5) } } as any, {} as any);
+    expect((await service.summary(vendor)).topics).toEqual([{ label: 'Check-in wait', count: 2, concern: true }]);
+  });
 });

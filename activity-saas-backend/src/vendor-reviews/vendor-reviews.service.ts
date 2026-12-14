@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/auth.types';
 import { requireTenant } from '../common/tenant';
 import { AuditService } from '../audit/audit.service';
+import { ReviewSummary } from './review-summary';
 import { IngestVendorReviewDto } from './vendor-review.dto';
 
 @Injectable()
@@ -47,12 +48,43 @@ export class VendorReviewsService {
     return review;
   }
 
-  async list(user: AuthUser, outletId?: string) {
+  private async reviewScope(user: AuthUser, outletId?: string) {
     const tenantId = requireTenant(user);
     const scope = this.outletAccess ? await this.outletAccess.resolve(user, outletId, { aggregateRead: true }) : null;
+    return { tenantId, status: 'PUBLISHED', ...(scope?.outletIds ? { product: { outletId: { in: scope.outletIds } } } : {}) };
+  }
+
+  async summary(user: AuthUser, outletId?: string) {
+    const where = await this.reviewScope(user, outletId);
+    const now = new Date();
+    const start = new Date(now.getTime() - 90 * 86400000);
+    const [total, unanswered] = await Promise.all([
+      this.prisma.vendorReview.count({ where }),
+      this.prisma.vendorReview.count({ where: { ...where, vendorReply: null } }),
+    ]);
+    const summary = new ReviewSummary();
+    // Limit memory for long reviews without truncating the 90-day window.
+    const batchSize = 500;
+    let after: string | undefined;
+    while (true) {
+      const batch = await this.prisma.vendorReview.findMany({
+        where: { ...where, reviewedAt: { gte: start, lte: now }, ...(after ? { id: { gt: after } } : {}) },
+        orderBy: { id: 'asc' }, take: batchSize,
+        select: { id: true, rating: true, title: true, comment: true },
+      });
+      batch.forEach(review => summary.add(review));
+      if (batch.length < batchSize) break;
+      after = batch[batch.length - 1].id;
+    }
+    return { total, unanswered, ...summary.result() };
+  }
+
+  async list(user: AuthUser, outletId?: string, pending = false, offset = 0) {
+    const scope = await this.reviewScope(user, outletId);
     const rows = await this.prisma.vendorReview.findMany({
-      where: { tenantId, status: 'PUBLISHED', ...(scope?.outletIds ? { product: { outletId: { in: scope.outletIds } } } : {}) },
-      orderBy: [{ vendorReply: 'asc' }, { reviewedAt: 'desc' }],
+      where: { ...scope, ...(pending ? { vendorReply: null } : {}) },
+      orderBy: [{ reviewedAt: 'desc' }, { id: 'desc' }],
+      skip: offset,
       take: 200,
       include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } },
     });
