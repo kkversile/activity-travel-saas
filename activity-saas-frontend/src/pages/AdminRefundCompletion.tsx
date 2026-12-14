@@ -19,7 +19,7 @@ export type RefundCompletionRow = {
   externalReference?: string | null;
   funder?: RefundFunder | null;
   reviewState?: RefundReviewState | null;
-  booking: { publicCode?: string | null; bookingCode: string };
+  booking: { mockPayment?:boolean; publicCode?: string | null; bookingCode: string };
   cancellation?: { vendorSettlementResolution?: { vendorAdjustmentAmount?: string | number } | null };
 };
 
@@ -42,9 +42,10 @@ export default function AdminRefundCompletion({ refund, busy, error, onClose, on
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fundingOnly = refund.status === 'CONFIRMED';
-  const title = fundingOnly ? 'Record refund funder' : 'Record refund completion';
+  const mock=refund.booking.mockPayment && !fundingOnly;
+  const title = mock?'Refund test payment':fundingOnly ? 'Record refund funder' : 'Record refund completion';
   const recovery = refund.cancellation?.vendorSettlementResolution?.vendorAdjustmentAmount;
-  const [reference, setReference] = useState(fundingOnly ? refund.externalReference ?? '' : '');
+  const [reference, setReference] = useState(mock?'MOCK_AUTO':fundingOnly ? refund.externalReference ?? '' : '');
   const [note, setNote] = useState('');
   const [funder, setFunder] = useState<RefundFunder | ''>('');
 
@@ -70,21 +71,21 @@ export default function AdminRefundCompletion({ refund, busy, error, onClose, on
           <div><dt>Refund to guest</dt><dd>{money(refund.amount, refund.currency)}</dd></div>
           {recovery != null && <div><dt>Recorded vendor recovery</dt><dd>{money(-Number(recovery), refund.currency)}</dd></div>}
         </dl>
-        {fundingOnly ? <p>Add the funder shown on the recorded payment evidence.</p> :
+        {mock ? <p>Return the approved amount to the original simulated payment. No funds will move.</p> : fundingOnly ? <p>Add the funder shown on the recorded payment evidence.</p> :
           <p>Record a completed refund using its payment reference. This action records the outcome; it does not transfer funds.</p>}
         {error && <ErrorBox error={error} />}
-        <Field label="External reference"><input autoFocus={!fundingOnly} required readOnly={fundingOnly} disabled={busy}
+        {!mock && <><Field label="External reference"><input autoFocus={!fundingOnly} required readOnly={fundingOnly} disabled={busy}
           value={reference} onChange={event => setReference(event.target.value)} /></Field>
         <Field label="Refund paid by"><select autoFocus={fundingOnly} value={funder} required={fundingOnly} disabled={busy}
           onChange={event => setFunder(event.target.value as RefundFunder | '')}>
           <option value="">{fundingOnly ? 'Select a funder' : 'Unrecorded'}</option>
           {Object.entries(refundFunders).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-        </select></Field>
+        </select></Field></>}
         <Field label="Optional note"><textarea value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
       </div>
       <div className="modal-foot"><button type="submit" className="btn primary"
         disabled={busy || !reference.trim() || (fundingOnly && !funder)}>
-        {busy ? 'Saving…' : fundingOnly ? 'Save funder' : 'Record completion'}
+        {busy ? 'Saving…' : mock?'Send mock refund':fundingOnly ? 'Save funder' : 'Record completion'}
       </button></div>
     </form>
   </dialog>;

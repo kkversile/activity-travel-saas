@@ -2981,6 +2981,8 @@ view AdminBookingAttention {
 }
 
 model Booking {
+  mockPayment Boolean @default(false)
+  paymentOrder PaymentOrder?
   reviewInvite ReviewInvite?
   guestReview VendorReview?
   adminAttention AdminBookingAttention?
@@ -3475,6 +3477,7 @@ model FinancialEvent {
 }
 
 model Payout {
+  mockTransfer Boolean @default(false)
   id                      String                         @id @default(uuid())
   tenantId                String
   tenant                  Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
@@ -4483,7 +4486,7 @@ model AdminReportSchedule {
   @@index([enabled, nextRunAt])
 }
 
-// Simulations intentionally have no relation to inventory, live ledgers or bank accounts.
+// Standalone Phase 11 records stay unlinked. New orders attach to a booking at capture.
 model PaymentGatewayConfig {
   id          String @id
   enabled     Boolean @default(false)
@@ -4495,6 +4498,10 @@ model PaymentGatewayConfig {
 }
 
 model PaymentOrder {
+  bookingId String? @unique
+  reservation Booking? @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  provider String @default("LEGACY_SIMULATION")
+  @@index([provider, state, updatedAt])
   id String @id @default(uuid())
   requestKey String
   agentTenantId String

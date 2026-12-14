@@ -1,3 +1,6 @@
+import { Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { simulationAvailable, gatewayId } from '../bookings/payment-flow';
 import {
   BadRequestException,
   ConflictException,
@@ -89,6 +92,58 @@ export class FinanceService {
     private readonly outbox: OutboxService,
     private readonly outletAccess?: VendorOutletAccessService,
   ) {}
+  // Only the demo deployment may make test batches. No client-supplied flag can select this path.
+  @Cron('*/30 * * * * *')
+  async scheduledGatewayBatches() {
+    if(!simulationAvailable() || process.env.DISABLE_SCHEDULED_WORKERS==='true' || process.env.NODE_ENV==='test') return;
+    const config=await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
+    if(!config?.enabled) return;
+    const actor=await this.prisma.user.findFirst({where:{id:config.updatedBy,role:UserRole.SUPER_ADMIN,active:true},
+      select:{id:true,email:true,role:true,tenantId:true}});
+    if(!actor) return;
+    const user={sub:actor.id,email:actor.email,role:actor.role,tenantId:actor.tenantId};
+    const groups=await this.prisma.financialEvent.groupBy({
+      by:['vendorTenantId','outletId'],where:{type:'BOOKING_CONFIRMED',status:'POSTED',currency:'INR',
+        booking:{mockPayment:true,paymentOrder:{provider:gatewayId,state:'CAPTURED'},cancellation:null},
+        settlementAllocations:{none:{status:{in:['ALLOCATED','SETTLED']}}}}});
+    for(const {vendorTenantId,outletId} of groups) {
+      if(!vendorTenantId || !outletId) continue;
+      try {
+        const dto={vendorTenantId,outletId,currency:'INR'};
+        const now=new Date();
+        const week=isoWeekInfo(now);
+        const existing=await this.prisma.payout.findFirst({where:{tenantId:vendorTenantId,outletId,recordType:'CANONICAL',
+          createdAt:{gte:week.start,lt:week.end}},select:{id:true}});
+        if(existing) continue;
+        const preview=await this.buildPreview(this.prisma,user,dto,true);
+        if(!preview.eligible || !this.decimal(preview.totals.netPayable).gt(0)) continue;
+        const policy=preview.policy;
+        if(policy.cycleMode==='MANUAL') continue;
+        if(policy.cycleMode==='WEEKLY' && new Date(+now+330*60000).getUTCDay()!==policy.weeklyDay) continue;
+        await this.createSettlementBatch(user,{...dto,expectedPreviewFingerprint:preview.previewFingerprint},undefined,true);
+      } catch(e) {
+        Logger.warn('Demo settlement deferred for outlet '+outletId+' · '+(e instanceof ConflictException?e.message:'Settlement error'),'FinanceService');
+      }
+    }
+  }
+
+  async transferMock(user:AuthUser,id:string) {
+    return this.payoutTransition(user,id,async(tx:Prisma.TransactionClient,payout:PayoutRow)=>{
+      if(!payout.mockTransfer || !simulationAvailable() || payout.bankAccountId) throw new ForbiddenException();
+      if(payout.status==='RELEASED' || payout.status==='RECONCILED') return payout;
+      const amounts=await this.authorizedPayoutAmounts(tx,payout);
+      const request=await this.approvedBankHandoff(tx,id);
+      if(request.authorization.fingerprint!==this.payoutAuthorization(payout,amounts).fingerprint)
+        throw new ConflictException('PAYOUT_AUTHORIZATION_CHANGED');
+      const reference='MOCK-UTR-'+payout.id;
+      const released=await this.finalizePayoutEvidence(tx,user,payout,amounts,reference,'Simulated transfer. No bank handoff.');
+      await tx.payoutReleaseApprovalRequest.update({where:{id:request.id},data:{externalReference:reference}});
+      await this.audit.write(tx,{actor:user,tenantId:payout.tenantId,action:'MOCK_TRANSFER_RECORDED',entityType:'Payout',entityId:id,
+        metadata:{reference,approval:request.id}});
+      return released;
+    });
+  }
+
 
   configuration() {
     return this.prisma.financeConfiguration.findUniqueOrThrow({
@@ -256,7 +311,7 @@ export class FinanceService {
   private async buildPreview(
     client: any,
     user: AuthUser,
-    dto: SettlementPreviewDto,
+    dto: SettlementPreviewDto, mock=false,
   ) {
     const vendorTenantId = this.scopeVendor(user, dto.vendorTenantId);
     const currency = this.requireCurrency(dto.currency);
@@ -273,9 +328,15 @@ export class FinanceService {
       update: {},
       create: { id: "default" },
     });
-    const policy = await client.vendorSettlementPolicy.findUnique({
+    const settings=mock && simulationAvailable()?await client.paymentGatewayConfig.findUnique({where:{id:gatewayId}}):null;
+    if(mock && !settings?.enabled) throw new ForbiddenException();
+    const storedPolicy = await client.vendorSettlementPolicy.findUnique({
       where: { vendorTenantId },
     });
+    // Apply a fallback policy only to the gateway's linked bookings, never to historical unpaid sales.
+    const policy=storedPolicy ?? (mock?{vendorTenantId,active:true,reviewRequired:false,cycleMode:settings.cycle,
+      weeklyDay:settings.weekday, settlementDelayDays:0,version:settings.updatedAt.toISOString(),provider:gatewayId,
+      eligibilityTrigger:settings.trigger==='CONFIRMED'?'BOOKING_CONFIRMED':settings.trigger==='REDEEMED'?'SERVICE_REDEEMED':'SERVICE_COMPLETED'}:null);
     const events: any[] = await client.financialEvent.findMany({
       where: {
         vendorTenantId,
@@ -295,7 +356,8 @@ export class FinanceService {
       include: {
         booking: {
           include: {
-            economicsSnapshot: true,
+            economicsSnapshot:true,
+            ...(mock?{paymentOrder:{select:{provider:true,state:true}}}:{}),
             cancellation: {
               include: { refund: true, vendorSettlementResolution: true },
             },
@@ -314,6 +376,9 @@ export class FinanceService {
     const blocked: any[] = [];
     const alreadyAllocated: any[] = [];
     const open = events.filter((event) => {
+      if(Boolean(event.booking?.mockPayment)!==mock) return false;
+      if(mock && (event.booking?.paymentOrder?.provider!==gatewayId || event.booking.paymentOrder.state!=='CAPTURED' ||
+        event.booking.cancellation || event.booking.outletId!==outletId)) return false;
       if (
         event.settlementAllocations?.some((a: any) =>
           [
@@ -612,7 +677,8 @@ export class FinanceService {
 
   private createSettlementBatch(user: AuthUser, dto: SettlementBatchDto): Promise<CreatedSettlement | null>;
   private createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly: PrepareWeeklyPayoutDto): Promise<WeeklyPayoutReceipt>;
-  private async createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly?: PrepareWeeklyPayoutDto) {
+  private createSettlementBatch(user:AuthUser,dto:SettlementBatchDto,weekly:undefined,mock:true):Promise<CreatedSettlement|null>;
+  private async createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly?: PrepareWeeklyPayoutDto,mock=false) {
     if (!dto.expectedPreviewFingerprint)
       throw new ConflictException("SETTLEMENT_PREVIEW_FINGERPRINT_REQUIRED");
     const currency = this.requireCurrency(dto.currency);
@@ -622,7 +688,7 @@ export class FinanceService {
     const initial: any = await this.buildPreview(this.prisma, user, {
       ...dto,
       currency,
-    });
+    },mock);
     if (initial.previewFingerprint !== dto.expectedPreviewFingerprint)
       throw new ConflictException("SETTLEMENT_PREVIEW_STALE");
     const allIds: string[] = initial.eligibleLines.flatMap(
@@ -678,7 +744,7 @@ export class FinanceService {
           const authoritative: any = await this.buildPreview(tx, user, {
             ...dto,
             currency,
-          });
+          },mock);
           if (
             authoritative.previewFingerprint !== dto.expectedPreviewFingerprint
           )
@@ -711,7 +777,7 @@ export class FinanceService {
           }
           const status = net.eq(0)
             ? SettlementBatchStatus.CLOSED_NO_PAYOUT
-            : config.paymentCollectionMode ===
+            : mock ? SettlementBatchStatus.READY_FOR_PAYOUT : config.paymentCollectionMode ===
                 PaymentCollectionMode.VOYA_COLLECTS && (!initial.outletId || (settlementOutlet?.bankAccount?.active && settlementOutlet.bankAccount.verificationStatus === 'VERIFIED' && settlementOutlet.bankAccount.currency === currency))
               ? SettlementBatchStatus.READY_FOR_PAYOUT
               : SettlementBatchStatus.PAYOUT_BLOCKED;
@@ -719,13 +785,15 @@ export class FinanceService {
           if (status === SettlementBatchStatus.READY_FOR_PAYOUT) {
             await this.assertNoWeeklyVendorPayout(tx, vendorTenantId, payoutWeek, initial.outletId ?? null);
           }
+          if(mock && (!simulationAvailable() || settlementOutlet?.status!=='ACTIVE' || !authoritative.policy?.active))
+            throw new ConflictException('Demo outlet or policy unavailable');
           const batch: any = await tx.settlementBatch.create({
             data: {
-              batchCode: `SET-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8).toUpperCase()}`,
+              batchCode: `${mock?"TEST-":""}SET-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8).toUpperCase()}`,
               vendorTenantId,
               outletId: initial.outletId ?? null,
               currency,
-              policySnapshot: (policy ?? {
+              policySnapshot: (authoritative.policy ?? policy ?? {
                 vendorTenantId,
                 reviewRequired: true,
               }) as any,
@@ -808,8 +876,8 @@ export class FinanceService {
               data: {
                 tenantId: vendorTenantId,
                 outletId: initial.outletId ?? null,
-                bankAccountId: settlementOutlet?.bankAccount?.id ?? null,
-                beneficiarySnapshot: settlementOutlet?.bankAccount ? { bankAccountId: settlementOutlet.bankAccount.id, accountNumberMasked: settlementOutlet.bankAccount.accountNumberMasked, bankName: settlementOutlet.bankAccount.bankName, ifsc: settlementOutlet.bankAccount.ifsc, accountHolder: settlementOutlet.bankAccount.accountHolder, currency: settlementOutlet.bankAccount.currency } : undefined,
+                mockTransfer:mock, bankAccountId:mock ? null : settlementOutlet?.bankAccount?.id ?? null,
+                beneficiarySnapshot: mock?{provider:gatewayId,bankName:"Mock transfer",accountNumberMasked:"TEST",currency}:settlementOutlet?.bankAccount ? { bankAccountId: settlementOutlet.bankAccount.id, accountNumberMasked: settlementOutlet.bankAccount.accountNumberMasked, bankName: settlementOutlet.bankAccount.bankName, ifsc: settlementOutlet.bankAccount.ifsc, accountHolder: settlementOutlet.bankAccount.accountHolder, currency: settlementOutlet.bankAccount.currency } : undefined,
                 recordType: PayoutRecordType.CANONICAL,
                 settlementBatchId: batch.id,
                 amount: net,
@@ -820,6 +888,7 @@ export class FinanceService {
               },
             });
             await ensurePublicIdentifier(tx, PublicEntity.PAYOUT, payout.id, payoutPublicCode);
+            if(mock) await this.requestReleaseLocked(tx,user,payout,'Scheduled mock payout · no bank handoff');
             if (weekly) {
               const approval = await this.requestReleaseLocked(tx, user, payout, 'Prepared from the weekly payout batch');
               receipt = { payoutId: payout.id, payoutCode: payoutPublicCode, approvalId: approval.id };
@@ -1306,7 +1375,7 @@ export class FinanceService {
     const amounts = await this.payoutReleaseAmounts(tx, payout);
     if (!amounts.amount.gt(0)) throw new ConflictException("PAYOUT_AMOUNT_FULLY_HELD");
     const config = await tx.financeConfiguration.findUnique({ where: { id: "default" } });
-    if (config?.paymentCollectionMode !== PaymentCollectionMode.VOYA_COLLECTS)
+    if (!payout.mockTransfer && config?.paymentCollectionMode !== PaymentCollectionMode.VOYA_COLLECTS)
       throw new ConflictException("PAYMENT_COLLECTION_MODEL_NOT_VOYA_COLLECTS");
     return amounts;
   }
@@ -1450,6 +1519,7 @@ export class FinanceService {
   }
 
   private async prepareBankHandoffLocked(tx: Prisma.TransactionClient, user: AuthUser, payout: PayoutRow, expectedApprovalId?: string) {
+    if(payout.mockTransfer) throw new ConflictException('Mock payouts cannot be exported to a bank');
     const id = payout.id;
     const amounts = await this.authorizedPayoutAmounts(tx, payout);
     const request = await this.approvedBankHandoff(tx, id);
@@ -1524,6 +1594,7 @@ export class FinanceService {
     if (!reference) throw new ConflictException("PAYOUT_EXTERNAL_REFERENCE_REQUIRED");
     const note = dto.note?.trim() || null;
     return this.payoutTransition(user, id, async (tx, payout) => {
+      if(payout.mockTransfer) throw new ConflictException('Use the simulated bank transfer');
       if (payout.recordType !== PayoutRecordType.CANONICAL || !payout.settlementBatchId)
         throw new ConflictException("CANONICAL_PAYOUT_REQUIRED");
       if ([PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED].includes(payout.status) &&
@@ -1920,7 +1991,16 @@ export class FinanceService {
       throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
     }
     let bankUpdatedAt: Date | undefined;
-    if (payout.outletId) {
+    if(payout.mockTransfer) {
+      if(!simulationAvailable() || payout.bankAccountId || payout.beneficiarySnapshot?.provider!==gatewayId ||
+        !(await tx.paymentGatewayConfig.findUnique({where:{id:gatewayId}}))?.enabled ||
+        !await tx.vendorOutlet.findFirst({where:{id:payout.outletId,tenantId:payout.tenantId,status:'ACTIVE'}}))
+        throw new ConflictException('Test transfer unavailable');
+      const lines=await tx.settlementLine.findMany({where:{batchId:payout.settlementBatchId},include:{booking:{include:{paymentOrder:true,cancellation:true}}}});
+      if(!lines.length || lines.some((line:any)=>!line.booking?.mockPayment || line.booking.cancellation ||
+        line.booking.paymentOrder?.provider!==gatewayId || line.booking.paymentOrder?.state!=='CAPTURED'))
+        throw new ConflictException('Test payout needs a new review');
+    } else if (payout.outletId) {
       if (!payout.bankAccountId || !payout.beneficiarySnapshot) throw new ConflictException('PAYOUT_BLOCKED_BANK_ACCOUNT_NOT_VERIFIED');
       await tx.$queryRawUnsafe('SELECT "id" FROM "VendorOutlet" WHERE "id" = $1 FOR UPDATE', payout.outletId);
       const outlet = await tx.vendorOutlet.findFirst({ where: { id: payout.outletId, tenantId: payout.tenantId, status: 'ACTIVE' },
@@ -2204,13 +2284,13 @@ export class FinanceService {
       const ready = row.status === PayoutStatus.READY_TO_RELEASE;
       const { amount, heldAmount } = payoutAmountsForReview(row, holds);
       const beneficiary = row.beneficiarySnapshot as { bankAccountId?: string } | null;
-      const bankVerifiedForRelease = Boolean(outlet?.status === "ACTIVE" && outlet.bankAccountId === row.bankAccountId &&
+      const bankVerifiedForRelease = row.mockTransfer ? simulationAvailable() && outlet?.status==="ACTIVE" : Boolean(outlet?.status === "ACTIVE" && outlet.bankAccountId === row.bankAccountId &&
         beneficiary?.bankAccountId === row.bankAccountId && bankAccount?.active &&
         bankAccount.verificationStatus === "VERIFIED" && bankAccount.currency === row.currency);
       const authorization = releaseApproval?.authorization as { fingerprint: string } | null;
       const authorizationCurrent = ready && row.settlementBatch && authorization
         ? bankVerifiedForRelease && authorization.fingerprint === this.payoutAuthorization(row, {
-          amount, heldAmount, bankUpdatedAt: bankAccount?.updatedAt,
+          amount, heldAmount, bankUpdatedAt: row.mockTransfer?undefined:bankAccount?.updatedAt,
           holdIds: this.holdsAffectingBatch(row.settlementBatch, holds).map(hold => hold.id),
         }).fingerprint
         : null;

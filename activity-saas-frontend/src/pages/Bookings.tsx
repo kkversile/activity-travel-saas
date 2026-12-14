@@ -3,7 +3,7 @@ import BookingAddOnLines from '../components/BookingAddOnLines';
 import { bookingVisitLabel } from '../components/Ui';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { api, type VendorBooking } from '../api';
-import TestPayments from './TestPayments';
+import './booking-payment.css';
 import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import FilePreviewDialog from '../components/FilePreviewDialog';
@@ -399,7 +399,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
   return (
     <div className="vb-page">
       {pageHeader}
-    <TestPayments role="vendor" />
+
       {error && !selected && !actionDialog && <ErrorBox error={error} />}
       {notice && (
         <div className="alert success" role="status">
@@ -611,7 +611,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
                           aria-label={'View ' + code}
                           onClick={(e) => void openDetails(row, e.currentTarget)}
                         >
-                          {code}
+                          {code} {row.mockPayment && <small className="booking-test">Test · {row.paymentStatus||'Paid'}</small>}
                         </button>
                         <small>{row.agent?.name || 'Direct booking'}</small>
                       </td>
@@ -783,7 +783,7 @@ export default function Bookings({ onOpenGuestList, onActions }: { onOpenGuestLi
             <dl>
               <div>
                 <dt>Booking ID</dt>
-                <dd>{selected.publicCode || selected.bookingCode}</dd>
+                <dd>{selected.publicCode || selected.bookingCode}{selected.mockPayment && <small> · Test payment · {selected.paymentMethod} · {selected.paymentStatus}</small>}</dd>
               </div>
               {selected.publicCode && selected.publicCode !== selected.bookingCode && (
                 <div>

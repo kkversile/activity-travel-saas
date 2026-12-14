@@ -1,0 +1,49 @@
+.booking-pay {
+  margin: 14px 0;
+  padding: 16px;
+  border: 1px solid var(--voya-border, var(--line));
+  border-radius: 12px;
+  color: var(--voya-surface-text, var(--ink));
+  background: var(--voya-surface);
+  overflow-wrap: anywhere;
+}
+.booking-pay summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.booking-pay .bp-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 12px 0;
+}
+.booking-pay strong {
+  font-size: 19px;
+  margin-right: auto;
+}
+.booking-pay label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+.booking-pay .bp-tag,
+.booking-test {
+  font-size: 12px;
+  font-weight: 650;
+  background: var(--voya-warning-soft);
+  color: var(--voya-warning);
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+.booking-pay p {
+  font-size: 13px;
+  color: var(--voya-surface-muted, var(--voya-muted));
+}
+.booking-pay .btn[aria-pressed='true'] {
+  outline: 2px solid var(--voya-primary);
+  outline-offset: 2px;
+}
+.booking-pay .bp-row:has(label) {
+  align-items: flex-end;
+}

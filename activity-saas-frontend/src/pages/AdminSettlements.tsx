@@ -12,7 +12,7 @@ import { OverdueAgentCredit } from './AgentCreditAging';
 import { creditAgingTotals, type AgentCreditAccount } from './admin-agent-data';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import TestPayments from './TestPayments';
+import { GatewaySettings } from './BookingPayment';
 import PayoutAttemptHistory, { type PayoutAttempt } from '../components/PayoutAttemptHistory';
 import { Badge, ErrorBox, Field, Loading, Panel, money } from '../components/Ui';
 
@@ -33,7 +33,7 @@ type Hold = {
 };
 type Event = { id: string; vendorTenantId: string; bookingId?: string | null; type: string; currency: string; amount?: string | null; vendorAmount?: string | null; reason?: string | null; reference?: string | null };
 type Liability = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendorSettlementResolved?: boolean; vendor?: { id: string; name: string }; bookingAmount: string; currency: string; financialState: string; refundEntitlement: string; vendorPayable?: string | number; finalVendorPayable?: string | number };
-export type Payout = {
+export type Payout = { mockTransfer?:boolean; reference?:string|null;
   beneficiarySnapshot?: Beneficiary | null; failureReason?: string | null; attempts?: PayoutAttempt[];
   id: string; publicCode?: string | null; tenantId: string; amount: string; heldAmount?: string | number;
   currency: string; status: string; publicBatchCode?: string | null; settlementBatch?: { batchCode: string } | null;
@@ -388,7 +388,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const listedPayouts = new Set(listed.map(row => row.payout?.id));
   const payoutsById = new Map(payouts.map(payout => [payout.id, payout]));
   const visiblePayouts = payouts.filter(payout => listedPayouts.has(payout.id));
-  const weekRows = (batches: Batch[], mode: PayoutWeekMode) => batches.map(batch =>
+  const weekRows = (batches: Batch[], mode: PayoutWeekMode) => batches.filter(batch=>mode!=='handoff'||!payoutsById.get(batch.payout?.id??'')?.mockTransfer).map(batch =>
     weeklyReviewRow(batch, payoutsById.get(batch.payout?.id ?? ''), vendorDirectory.get(batch.vendorTenantId), mode));
   const approvalRows = weekRows(listed, 'approve').filter(row => !row.exclusion);
   const handoffRows = weekRows(listed, 'handoff').filter(row => !row.exclusion);
@@ -449,7 +449,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const invoiceCandidates = rows.filter((row) => row.status === 'RECONCILED' && !row.commissionInvoice && !invoices.some((invoice) => invoice.settlementBatchId === row.id));
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
   return <div className="admin-finance">
-    <TestPayments role="admin" />
+    {canConfigure && <GatewaySettings/>}
     {error && !activeLiability && !payoutAction && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
     {week && tab !== 'batch' && <p className="muted">Payout and hold totals for the week of {week}. <button className="btn small" onClick={() => setWeek('')}>Show all weeks</button></p>}
     <div className="kpi-row four" aria-label="Finance overview">
@@ -485,7 +485,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             const payoutReference = payout?.publicCode || row.payout?.publicCode || row.publicCode || row.payout?.id;
             const inactiveBank = payout?.status === 'READY_TO_RELEASE' && payout.bankVerifiedForRelease === false;
             const bankSnapshot = row.payout?.beneficiarySnapshot;
-            const bankStatus = inactiveBank ? 'Pending verification' : bankSnapshot?.accountNumberMasked ? 'Snapshot recorded'
+            const bankStatus = payout?.mockTransfer?'Test gateway':inactiveBank ? 'Pending verification' : bankSnapshot?.accountNumberMasked ? 'Snapshot recorded'
               : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification';
             const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ')
               : row.outletId ? 'Outlet bank details pending'
@@ -556,7 +556,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           const needsReview = refund.reviewState === 'AWAITING_REVIEW' || refund.reviewState === 'REJECTED';
           return <tr key={refund.id}>
             <td className="mono">{refund.publicCode || refund.id}</td>
-            <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode}</td>
+            <td className="mono">{refund.booking.publicCode || refund.booking.bookingCode} {refund.booking.mockPayment && <small>Test payment</small>}</td>
             <td>{refund.cancellation.reason}</td><td className="right">{money(refund.amount, refund.currency)}</td>
             <td>{refundFunderLabel(refund)}</td>
             <td>{recovery == null ? 'Unrecorded' : money(-Number(recovery), refund.currency)}</td>

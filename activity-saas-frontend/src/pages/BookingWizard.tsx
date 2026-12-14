@@ -7,7 +7,7 @@ import { useMemo, useRef, useState } from 'react';
 import AgentPriceBreakdown, { type AgentOfferPrice } from '../components/AgentPriceBreakdown';
 import './agent-checkout.css';
 import { api, ApiError } from '../api';
-import TestPayments from './TestPayments';
+import { Checkout, type Result, type Attempt } from './BookingPayment';
 import BookingAddOnLines from '../components/BookingAddOnLines';
 import { Badge, ErrorBox, Field, Panel, money } from '../components/Ui';
 
@@ -45,7 +45,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   const addOns = Object.entries(selections).filter(([, value]) => Number(value) > 0).map(([id, quantity]) => ({ id, quantity: Number(quantity) }));
   const [visitorCategory, setVisitorCategory] = useState('');
   const [visitorBands, setVisitorBands] = useState<string[]>([]);
-  const [testing,setTesting]=useState(false);
+  const [attempt,setAttempt]=useState<Attempt>();
   const [checkoutOptions, setCheckoutOptions] = useState<{ requiresPickup?: boolean; pickup?: PickupOffer; questions?: Question[] }>({});
   const [pickupOption, setPickupOption] = useState<PickupOption | ''>('');
   const [pickup, setPickup] = useState({ address: '', landmark: '', phone: '', postalCode: '' });
@@ -56,7 +56,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
   };
   const [guestRestrictionsAcknowledged, setGuestRestrictionsAcknowledged] = useState(false);
   const requirements = product.guestEligibility || lastQuote?.guestEligibility;
-  const key = useMemo(() => createAttemptId(), []); const questions: Question[] = checkoutOptions.questions || product.bookingQuestions || product.questions || [];
+  const key = useMemo(() => createAttemptId(), [lastQuote?.contextFingerprint]); const questions: Question[] = checkoutOptions.questions || product.bookingQuestions || product.questions || [];
   const namesRequired = questions.some(question => question.code === 'traveller_name' && question.required);
   const phoneRequired = questions.some(question => question.code === 'mobile' && question.required);
   const builtInGuestFields = ['traveller_name', 'guest_age', 'guest_weight_kg', 'mobile'];
@@ -105,6 +105,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
         .filter(([id]) => result.availableAddOns?.some((item: { id: string }) => item.id === id))));
       setVisitorBands(result.visitorCategories ?? (result.visitorPricingAvailable ? ['INDIAN', 'FOREIGN', ...(result.saarcPricingAvailable ? ['SAARC'] : [])] : []));
       setCheckoutOptions({ requiresPickup: result.requiresPickup, pickup: result.pickup, questions: result.questions });
+      if (lastQuote?.contextFingerprint !== result.contextFingerprint) setAttempt(undefined);
       setLastQuote(result);
       setNeedsPreview(false);
     } catch (e) {
@@ -115,14 +116,15 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
     }
   }
 
-  async function create() {
+  async function create(method?:string,outcome?:Result) {
     if (!preview?.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted) return;
     setBusy(true);
     setError('');
     try {
-      const result = await api.request<any>('/agent/bookings', {
+      const result = await api.request<any>(method?'/agent/bookings/checkout':'/agent/bookings', {
         method: 'POST', headers: { 'Idempotency-Key': key },
         body: JSON.stringify({
+          ...(method?{method,outcome,paymentVersion:attempt?.version??0}:{}),
           ...bookingSelection(), customerName: name, customerEmail: email || undefined,
           expectedQuoteFingerprint: preview.quoteFingerprint,
           expectedCancellationPolicyFingerprint: preview.cancellationPolicyFingerprint,
@@ -131,7 +133,8 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
           cancellationPolicyAcknowledged: policyAccepted,
         }),
       });
-      setCreated(result);
+      if(method && !result.booking) setAttempt({...result,method});
+      else setCreated(method?result.booking:result);
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
       setError(e instanceof Error ? e.message : String(e));
@@ -161,6 +164,7 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
       <Panel title="Booking created">
         <div className="success-card">
           <Badge value={created.status} />
+          {created.mockPayment && <span className="booking-test">Test payment · {created.paymentMethod} · Captured</span>}
           <h3>{created.publicCode || created.bookingCode}</h3>
           <AgentPriceBreakdown price={confirmedPrice} context={pricedParty} />
           <BookingAddOnLines items={created.snapshot?.addOns ?? (matchesPreview ? price?.addOns : undefined)} currency={confirmedPrice.currency} />
@@ -233,12 +237,9 @@ export default function BookingWizard({ product, offer, context, onDone }: { pro
             <input type="checkbox" checked={policyAccepted} onChange={(e) => setPolicyAccepted(e.target.checked)} />
             I have reviewed and accept the cancellation policy.
           </label>
-          {preview.eligible && ['INSTANT','VENDOR_CONFIRMATION'].includes(preview.bookingMode) && <TestPayments role="agent"
-            key={preview.contextFingerprint} onTesting={setTesting} disabled={busy || (preview.priceChanged && !priceAccepted) || !policyAccepted}
-            checkout={()=>({...bookingSelection(),customerName:'Test guest',expectedQuoteFingerprint:preview.quoteFingerprint,
-              expectedCancellationPolicyFingerprint:preview.cancellationPolicyFingerprint,expectedContextFingerprint:preview.contextFingerprint,
-              priceChangeAcknowledged:!!priceAccepted,cancellationPolicyAcknowledged:policyAccepted})}/>}
-          {!testing && <div className="agent-checkout-submit">
+          {preview.paymentProvider ? <Checkout key={key} amount={money(preview.price.finalAmount,preview.price.currency)}
+            attempt={attempt} busy={busy} disabled={busy||!preview.eligible||(preview.priceChanged&&!priceAccepted)||!policyAccepted}
+            onSubmit={(m,r)=>void create(m,r)}/> : <div className="agent-checkout-submit">
             <span>{preview.bookingMode?.replaceAll('_', ' ') || 'Mode unavailable'}</span>
             {preview.price?.finalAmount != null && <b>Total {money(preview.price.finalAmount, preview.price.currency)}</b>}
             <button className="btn primary" disabled={busy || !preview.eligible || (preview.priceChanged && !priceAccepted) || !policyAccepted}
