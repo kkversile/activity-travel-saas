@@ -19,7 +19,6 @@
 .guest-preview details {border-top:1px solid #d9e7e3;padding:12px 0}
 .guest-preview summary {cursor:pointer;font-weight:600}
 .guest-preview p {white-space:pre-line;margin:8px 0 18px}
-.gp-progress {border-top:1px solid #d9e7e3;padding-top:15px}
 @media(max-width:720px){.gp-columns {grid-template-columns:1fr;gap:12px}.gp-body,.guest-preview>header {padding:12px 16px}}
 .vendor-verification,.vendor-confirm {grid-column:1/-1;background:var(--surface-alt,#eff9f6);color:inherit;border-inline-start:3px solid #238271;padding:14px 18px;display:grid;gap:10px}
 .vendor-verification p,.vendor-confirm label {margin:0}
