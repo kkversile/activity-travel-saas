@@ -7,6 +7,8 @@ import { directoryPhotos } from './web-photo';
 import { publicDispatcher } from './public-https';
 import { prepareSelection, webPhotoResults } from './photo-search';
 import { PhotoSelectionDto } from './photo-selection.dto';
+import { ActivityAiService } from './activity-ai.service';
+import { rankPhotos } from '../common/suggested-photos';
 
 jest.mock('undici', () => ({ fetch: jest.fn() }));
 jest.mock('./public-https', () => ({ publicDispatcher: jest.fn() }));
@@ -43,6 +45,28 @@ it('limits the CC0 fallback to WordPress originals and signs them for the same r
   const photos = await directoryPhotos(actor,'Munnar','Munnar Tea Fields');
   expect(new URL(String(lookup.mock.calls[0][0])).searchParams.get('search')).toBe('munnar tea');
   expect(photos).toEqual([expect.objectContaining({ license:'CC0', web:expect.objectContaining({proof:expect.any(String)}) })]);
+});
+
+it('ranks relevant directory results ahead of multiple web hits without trusting a caption or domain', async () => {
+  const row = {link:'https://wordpress.org/photos/photo/abc/', title:{rendered:'Tea gardens in Munnar'},
+    'photo-thumbnail-url':'https://pd.w.org/preview.jpg',
+    _embedded:{'wp:featuredmedia':[{source_url:'https://pd.w.org/tea.jpg',media_details:{width:1800,height:1100,filesize:12000}}]}};
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([row]));
+  const provider = { searchImages: jest.fn().mockResolvedValue({ phrase: '', images: [
+    { ...image, caption: 'CC0 Munnar tea estate', source_website_url: 'https://unsplash.com/photos/a',
+      image_url: 'https://images.unsplash.com/photo-b' }, image,
+  ] }) };
+  const config = { get: (key: string, fallback?: string) => ({
+    OPENAI_API_KEY: 'test', OPENAI_PHOTO_SEARCH_ENABLED: 'true', AI_RATE_LIMIT_ENABLED: 'false',
+  }[key] ?? fallback) };
+  const service = new ActivityAiService(config as any, {} as any, {} as any, {} as any, undefined, provider as any);
+  const dto = { query:'Munnar tea estate walk', city:'Munnar' };
+  const { photos } = await service.webPhotos(actor as any, dto);
+  expect(photos.map(p => p.license)).toEqual(['CC0','Vendor permission','Vendor permission']);
+  expect(rankPhotos([{ ...photos[0], title: 'Horse in Munnar' }, photos[1]], dto.query, dto.city)[0]).toBe(photos[1]);
+  expect(rankPhotos([{ ...photos[0], title: 'Horse beside Munnar tea fields' }, photos[0]], dto.query, dto.city)[0]).toBe(photos[0]);
+  provider.searchImages.mockRejectedValueOnce(new Error('offline'));
+  expect(await service.webPhotos(actor as any, dto)).toMatchObject({ partial:true, photos:[{ license:'CC0' }] });
 });
 
 it('binds the selected result to its vendor, user, file and expiry before any network access', async () => {

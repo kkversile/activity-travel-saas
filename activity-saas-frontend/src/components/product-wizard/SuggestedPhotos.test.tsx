@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api } from '../../api';
+import { api, ApiError } from '../../api';
+import { photoLookup } from './photo-search-request';
 import SuggestedPhotos from './SuggestedPhotos';
 
 const photos = ['Garden', 'Plantation', 'Hills'].map(title => ({ id: title, title, license: 'CC0',
@@ -8,7 +9,7 @@ const photos = ['Garden', 'Plantation', 'Hills'].map(title => ({ id: title, titl
   width: 1800, height: 1200 }));
 const results = { photos, matched: 'Munnar tea' };
 const web = { photos: [photos[2]], references: [{ title: 'Studio photo', sourceUrl: 'https://example.org/tea' }], matched: 'Munnar tea' };
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it('keeps photo confirmation separate and sends only the chosen IDs with the selected cover', async () => {
   const request = vi.spyOn(api, 'request').mockResolvedValueOnce(results).mockResolvedValueOnce(web);
@@ -36,6 +37,61 @@ it('keeps photo confirmation separate and sends only the chosen IDs with the sel
 const licensed = { ...photos[1], id: 'web:licensed', title: 'Estate', license: 'Vendor permission',
   web: { proof: 'signed', imageUrl: 'https://photo.example/estate.jpg' } };
 const licensedResults = { ...web, photos: [licensed] };
+
+it.each(['manual', 'ai'])('prioritizes open licences in %s even if unverified results arrived first', async flow => {
+  let finish!: (value: typeof results) => void;
+  const pending = new Promise<typeof results>(resolve => { finish = resolve; });
+  const manual = { revisionId:'r', hasCover:false, sources:[], onBusy:vi.fn(), refresh:vi.fn() };
+  vi.spyOn(api, 'request').mockReturnValueOnce(pending).mockResolvedValueOnce(licensedResults);
+  render(<SuggestedPhotos title="Munnar Tea Estate Walk" city="Munnar" disabled={false}
+    {...(flow === 'manual' ? { manual } : { initialQuery:'Munnar Tea Estate Walk' })} />);
+  if (flow === 'manual') fireEvent.click(screen.getByText('Find photos online'));
+  expect(await screen.findByText('Commercial rights unverified')).toBeVisible();
+  expect(screen.queryByText(/Suggested cover/)).toBeNull();
+  fireEvent.click(screen.getByLabelText('Select photo Estate'));
+  finish({ ...results, photos: [{ ...photos[0], title:'Tea garden in Munnar' }] });
+  expect(await screen.findByText('Commercial reuse · CC0')).toBeVisible();
+  expect(screen.getAllByLabelText(/^Select photo /)[0]).toHaveAttribute('aria-label','Select photo Tea garden in Munnar');
+  expect(screen.getByText('Suggested cover')).toBeVisible();
+  expect(screen.getByLabelText('Set cover Estate')).toBeDisabled();
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+});
+
+it('retries a restart and a gateway interruption with the original search only', async () => {
+  vi.useFakeTimers();
+  const call = vi.spyOn(api, 'request')
+    .mockRejectedValueOnce(new ApiError(503, 'Restarting', 'PHOTO_SEARCH_RESTARTING'))
+    .mockRejectedValueOnce(new ApiError(502, 'Bad Gateway')).mockResolvedValueOnce(web);
+  const lookup = photoLookup('web-search', { query: 'Tea' }, new AbortController().signal);
+  await vi.runAllTimersAsync();
+  expect(await lookup).toEqual(web);
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(call.mock.calls[0]).toEqual(call.mock.calls[2]);
+});
+
+it('cancels pending retries and does not retry provider, quota or permission errors', async () => {
+  vi.useFakeTimers();
+  const call = vi.spyOn(api, 'request').mockRejectedValueOnce(new ApiError(502, 'Bad Gateway'));
+  const controller = new AbortController();
+  const pending = photoLookup('search', {}, controller.signal);
+  await vi.advanceTimersByTimeAsync(10);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name:'AbortError' });
+  for (const status of [403, 429, 503]) {
+    call.mockRejectedValueOnce(new ApiError(status, 'Unavailable'));
+    await expect(photoLookup('web-search', {}, new AbortController().signal)).rejects.toMatchObject({status});
+  }
+  expect(call).toHaveBeenCalledTimes(4);
+});
+
+it('bounds gateway retries and replaces raw proxy errors with a useful message', async () => {
+  vi.useFakeTimers();
+  const call = vi.spyOn(api, 'request').mockRejectedValue(new ApiError(502, 'Bad Gateway'));
+  const assertion = expect(photoLookup('web-search', {}, new AbortController().signal)).rejects.toThrow('interrupted');
+  await vi.runAllTimersAsync();
+  await assertion;
+  expect(call).toHaveBeenCalledTimes(3);
+});
 
 it('requires a fresh confirmation after credit or selection changes for a mixed AI gallery', async () => {
   vi.spyOn(api, 'request').mockResolvedValueOnce(results).mockResolvedValueOnce(licensedResults);

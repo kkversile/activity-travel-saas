@@ -91,12 +91,12 @@ async function readImage(url: URL) {
   }
 }
 
-// Supplement sparse search results with the public CC0 library. It uses the same signed
+// Search the public CC0 library alongside web results. It uses the same signed
 // selection, rights declaration and original-file checks as every other web publisher.
 export async function directoryPhotos(actor: PhotoActor, city: string, phrase: string) {
   const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
   const place = new Set(words(city));
-  const subject = words(phrase).filter(w => !place.has(w) && !/^(a|of|the|guided|walk|tour|trip|in)$/.test(w));
+  const subject = words(phrase).filter(w => !place.has(w) && !/^(a|of|the|guided|walk|tour|trip|in|morning|evening|sunrise|sunset|unsplash|site|com|org)$/.test(w));
   const search = [...place, ...subject.slice(0, place.size ? 1 : 2)].join(' ').trim();
   if (!search) return [];
   const params = new URLSearchParams({ search, per_page: '8', _embed: 'wp:featuredmedia' });

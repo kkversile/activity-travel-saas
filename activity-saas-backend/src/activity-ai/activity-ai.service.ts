@@ -18,6 +18,7 @@ import { requireTenant } from '../common/tenant';
 import { sameTitleWording, summaryIssue, titleIssue } from '../common/single-product-qc';
 import type { ListingRewriteTone } from '../common/listing-rewrite-tones';
 import { directoryPhotos } from './web-photo';
+import { rankPhotos, type WebPhotoResults } from '../common/suggested-photos';
 import { prepareSelection, searchPhotos, webPhotoResults } from './photo-search';
 import { PhotoSearchDto, WebPhotoSearchDto, ImportPhotosDto } from './photo-selection.dto';
 import { ActivityAiResearchService } from './activity-ai-research.service';
@@ -220,17 +221,20 @@ export class ActivityAiService {
       return { photos: [], references: [], matched: '', disabled: true };
     }
     await this.consume(user);
-    try {
-      const result = await this.openAi.searchImages(dto.query.trim(), dto.city || '', dto.activity || '');
-      const batch = await webPhotoResults(result, dto.query, dto.city, user);
-      if (batch.photos.filter(p => p.web).length < 2) {
-        const extras = await directoryPhotos(user, dto.city || '', result.phrase || dto.query).catch(() => []);
-        batch.photos.push(...extras.filter(extra => !batch.photos.some(p => p.id === extra.id)));
-      }
-      return batch;
-    } catch {
-      throw new ServiceUnavailableException('AI image search is temporarily unavailable.');
-    }
+    const city = dto.city || '';
+    const result = await this.openAi.searchImages(dto.query.trim(), city, dto.activity || '').catch(() => null);
+    // Unverified web hits should never crowd out CC0 results. Run both
+    // licence lookups concurrently and retain either provider on failure.
+    const [batch, directory] = await Promise.all([
+      result ? webPhotoResults(result, dto.query, city, user) : null,
+      directoryPhotos(user, city, result?.phrase || dto.query).catch(() => []),
+    ]);
+    if (!batch && !directory.length) throw new ServiceUnavailableException('AI image search is temporarily unavailable.');
+    const response: WebPhotoResults = batch ?? { photos: [], references: [], matched: dto.query, partial: true };
+    const byId = new Map(response.photos.map(photo => [photo.id, photo]));
+    for (const photo of directory) byId.set(photo.id, photo);
+    response.photos = rankPhotos([...byId.values()], dto.query, city, dto.activity);
+    return response;
   }
   importPhotos(user: AuthUser, dto: ImportPhotosDto) {
     this.checkPhotoSearch(user);

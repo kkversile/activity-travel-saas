@@ -43,6 +43,7 @@ section.suggested-photos { border-block: 1px solid var(--sp-line); padding: 16px
 .suggested-photos .sp-reference strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: inherit; }
 .suggested-photos .sp-reference span { text-decoration: underline; }
 .suggested-photos .sp-caption a { overflow-wrap: anywhere; }
+.suggested-photos .sp-license { font-weight: 600; color: var(--sp-accent); }
 .suggested-photos .sp-credits { display: grid; gap: 8px; border-top: 1px solid var(--sp-line); padding-top: 12px; }
 .suggested-photos .sp-credits label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 8px; font-size: 13px; }
 .suggested-photos .sp-credits span { overflow-wrap: anywhere; }

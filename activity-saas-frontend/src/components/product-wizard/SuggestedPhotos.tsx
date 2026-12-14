@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
-import { WEB_RIGHTS, MAX_SUGGESTED_PHOTOS, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
+import { WEB_RIGHTS, MAX_SUGGESTED_PHOTOS, hasOpenLicense, rankPhotos, type PhotoSelection, type SuggestedPhoto, type WebPhotoResults, type PhotoReference } from '../../../../activity-saas-backend/src/common/suggested-photos';
+import { photoLookup } from './photo-search-request';
 import './suggested-photos.css';
 
 type Props = {
@@ -35,6 +36,7 @@ const fingerprint = (photo: SuggestedPhoto) => photo.id.split(':').pop()!;
 export default function SuggestedPhotos({ title, city, disabled, initialQuery, onChange, manual }: Props) {
   const [open, setOpen] = useState(!manual);
   const [query, setQuery] = useState(initialQuery || title);
+  const [searched, setSearched] = useState(initialQuery || title);
   const [results, setResults] = useState<Results>();
   const [matches, setMatches] = useState<SuggestedPhoto[]>([]);
   const [web, setWeb] = useState<WebPhotoResults>();
@@ -74,25 +76,26 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
     setLoading(true); setError(''); setNotice(''); setResults(undefined);
     setWeb(undefined); setWebBusy(true); setWebError('');
     const { signal } = controller;
+    setSearched(text.trim());
     setMatches([]);
     function append(batch: SuggestedPhoto[]) {
-      // Keep cards in place while the other provider finishes.
       setMatches(current => {
         const byFile = new Map(current.map(p => [fingerprint(p), p]));
-        for (const photo of batch) if (!byFile.has(fingerprint(photo))) byFile.set(fingerprint(photo), photo);
+        for (const photo of batch) {
+          const key = fingerprint(photo);
+          if (!byFile.has(key) || hasOpenLicense(photo)) byFile.set(key, photo);
+        }
         return [...byFile.values()];
       });
     }
     const params = { query: text.trim().slice(0, 200), city };
     // Show each provider as it arrives. A slow or unavailable service must not block selection.
-    const commons = api.request<Results>('/activity-ai/photos/search', {
-      method: 'POST', body: JSON.stringify(params), signal,
-    }).then(data => { if (!signal.aborted) { setResults(data); append(data.photos); } })
+    const commons = photoLookup<Results>('search', params, signal)
+      .then(data => { if (!signal.aborted) { setResults(data); append(data.photos); } })
       .catch(e => { if (!signal.aborted) setError((e as Error).message); })
       .finally(() => { if (!signal.aborted) setLoading(false); });
-    const ai = api.request<WebPhotoResults>('/activity-ai/photos/web-search', {
-      method: 'POST', body: JSON.stringify({ ...params, activity: title.slice(0, 200) }), signal,
-    }).then(data => { if (!signal.aborted) { setWeb(data); append(data.photos); } })
+    const ai = photoLookup<WebPhotoResults>('web-search', { ...params, activity: title.slice(0, 200) }, signal)
+      .then(data => { if (!signal.aborted) { setWeb(data); append(data.photos); } })
       .catch(e => { if (!signal.aborted) setWebError((e as Error).message); })
       .finally(() => { if (!signal.aborted) setWebBusy(false); });
     await Promise.all([commons, ai]);
@@ -127,9 +130,11 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
 
   const webIds = new Set(web?.photos.map(fingerprint));
   const chosenByFile = new Map(chosen.map(p => [fingerprint(p), p]));
+  const ranked = rankPhotos(matches, searched, city, title);
   const photos = [...chosen.filter(p => !matches.some(item => fingerprint(item) === fingerprint(p))),
-    ...matches.map(p => chosenByFile.get(fingerprint(p)) || p)];
-  const recommended = [...(web?.photos || []), ...matches].find(p => p.width >= p.height && p.width <= p.height * 2 && !manual?.sources.includes(p.web?.imageUrl || p.sourceUrl));
+    ...ranked.map(p => chosenByFile.get(fingerprint(p)) || p)];
+  const recommended = rankPhotos([...(web?.photos || []), ...matches.filter(p => !webIds.has(fingerprint(p)))], searched, city, title)
+    .find(p => hasOpenLicense(p) && p.width >= p.height && p.width <= p.height * 2 && !manual?.sources.includes(p.web?.imageUrl || p.sourceUrl));
   const references = web?.references || [];
   const searching = loading || webBusy;
   if (!open) return <div className="suggested-photos">
@@ -144,7 +149,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
         request.current?.abort(); change([], undefined); setOpen(false);
       }}>Cancel</button>}
     </div>
-    <p>Choose up to {MAX_SUGGESTED_PHOTOS} photos. Check each source for commercial usage rights and required credits.</p>
+    <p>Choose up to {MAX_SUGGESTED_PHOTOS} photos. We prioritize relevant CC0 and public domain images. Check each source and confirm usage rights before saving.</p>
     <div className="sp-search">
       <input aria-label="Photo search" value={query} disabled={locked} maxLength={200}
         placeholder="Activity or landmark" onChange={event => setQuery(event.target.value)}
@@ -160,6 +165,7 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
         {' · '}<a target="_blank" rel="noreferrer" href={'https://www.google.com/search?tbm=isch&q=' + lookup}>Google Images</a></span>
     </div>
     {error && <p role="alert">{error}</p>}
+    {web?.partial && <p role="status">OpenAI search is unavailable. Showing photo library matches.</p>}
     {webError && <p role="status">{webError} You can still use Wikimedia Commons or upload photos.</p>}
     {!searching && !matches.length && (results || web && !web.disabled) && <p>No eligible photos found. Try a landmark or a shorter search, or upload your own photos in Details.</p>}
     <div className="sp-grid">
@@ -182,7 +188,9 @@ export default function SuggestedPhotos({ title, city, disabled, initialQuery, o
             <span>{!!photo.width && !!photo.height && (photo.width + ' × ' + photo.height + ' · ')}
               <a href={photo.sourceUrl} target="_blank" rel="noreferrer" aria-label={'View source for ' + photo.title}>
                 {photo.web ? new URL(photo.sourceUrl).hostname : photo.license} ↗</a></span>
-            {photo.web && <span>Confirm usage rights</span>}
+            {hasOpenLicense(photo)
+              ? <span className="sp-license">Commercial reuse · {photo.license}</span>
+              : <span>Commercial rights unverified</span>}
             {pos >= 0 && <button type="button" className="link-button" disabled={locked || photo.id === cover}
               aria-label={'Set cover ' + photo.title} onClick={() => change(chosen, photo.id, confirmed)}>
               {photo.id === cover ? 'Cover photo' : 'Set as cover'}</button>}

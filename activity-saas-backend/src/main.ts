@@ -6,6 +6,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { json, type Request } from 'express';
 import { AppModule } from './app.module';
+import { photoSearchDrain } from './activity-ai/photo-search-drain';
 import { CorrelationIdMiddleware } from './common/correlation-id.middleware';
 import { PrismaService } from './prisma/prisma.service';
 import { createSwaggerDemoUiScript } from './common/swagger-demo-ui';
@@ -273,6 +274,8 @@ async function bootstrap() {
     }
   } }));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  const lookups = photoSearchDrain();
+  app.use(['/api/activity-ai/photos/search', '/api/activity-ai/photos/web-search'], lookups.track);
 
   const port = Number(config.get('PORT', 4007));
   const swaggerServerUrl = config.get<string>('SWAGGER_SERVER_URL') || `http://localhost:${port}`;
@@ -310,5 +313,9 @@ async function bootstrap() {
   });
 
   await app.listen(port, config.get<string>('HOST') || '127.0.0.1');
+  process.once('SIGTERM', async () => {
+    await lookups.drain();
+    await app.close();
+  });
 }
 bootstrap();
