@@ -3,6 +3,7 @@ import { Prisma, SessionStatus, TravellerType } from '@prisma/client';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsInt, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { AuthUser } from '../common/auth.types';
+import { OutboxService } from '../outbox/outbox.service';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { addDays, dateKey, isoDate } from '../schedules/schedule-utils';
@@ -60,6 +61,7 @@ class CalendarEdit {
 }
 
 export class SaveRatePlanCalendarDto {
+  @IsOptional() @IsBoolean() published?: boolean;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(1860)
   @ValidateNested({ each: true }) @Type(() => CalendarEdit) edits!: CalendarEdit[];
 }
@@ -73,7 +75,7 @@ export class SaveSellingPeriodDto {
 @Injectable()
 export class RatePlanCalendarService {
   constructor(private readonly db: PrismaService, private readonly catalogue: CatalogueService, private readonly audit: AuditService,
-    private readonly materializer: SessionMaterializerService) {}
+    private readonly materializer: SessionMaterializerService, private readonly outbox?: OutboxService) {}
 
   private async authorize(user: AuthUser, productId: string, planId: string, scheduleId: string) {
     const product = await this.catalogue.product(user, productId);
@@ -109,7 +111,7 @@ export class RatePlanCalendarService {
       this.db.ratePlanCalendarPrice.findMany({ where: { ...future, ratePlanId: planId }, orderBy: [{ serviceDate: 'asc' }, { slotKey: 'asc' }] }),
       this.db.ratePlanCommercialVersion.findMany({ where: { ratePlanId: planId, status: { in: ['ACTIVE', 'DRAFT'] },
         effectiveFrom: { lte: dates.lte }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: dates.gte } }] },
-        orderBy: { versionNumber: 'desc' }, select: { effectiveFrom: true, effectiveTo: true, pricingUnit: true, supplierBaseAmount: true,
+        orderBy: { versionNumber: 'desc' }, select: { status: true, effectiveFrom: true, effectiveTo: true, pricingUnit: true, supplierBaseAmount: true,
           travellerPrices: { select: { travellerType: true, amount: true } } } }),
     ]);
     return { timezone: schedule.timezone, capacityUnit: schedule.capacityUnit, operatingDays: schedule.operatingDays, effectiveFrom: schedule.effectiveFrom, effectiveTo: schedule.effectiveTo,
@@ -210,6 +212,16 @@ export class RatePlanCalendarService {
     return this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${productId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "ScheduleTemplate" WHERE "id" = ${scheduleId} FOR UPDATE`;
+      if (dto.published) {
+        const product = await tx.product.findFirst({ where: { id: productId, status: 'LIVE', deletedAt: null,
+          currentRevision: { status: 'PUBLISHED' }, outlet: { status: 'ACTIVE' } }, select: { currentRevisionId: true } });
+        if (!product?.currentRevisionId || !await tx.ratePlanSchedule.findFirst({
+          where: { ratePlanId: planId, scheduleTemplateId: scheduleId, active: true,
+            scheduleTemplate: { status: 'ACTIVE', archivedAt: null, variantId: schedule.variantId },
+            ratePlan: { status: 'ACTIVE', commercialVersions: { some: { status: 'ACTIVE' } },
+              variant: { id: schedule.variantId, productId, revisionId: product.currentRevisionId, status: 'ACTIVE', archivedAt: null } } },
+        })) throw new ConflictException('This schedule changed. Reload Availability.');
+      }
       const dates = [...new Set(dto.edits.map(edit => edit.date))].map(isoDate);
       const current = await tx.scheduleTemplate.findUniqueOrThrow({ where: { id: scheduleId } });
       if (dates.some(date => date < current.effectiveFrom || (current.effectiveTo &&
@@ -225,7 +237,7 @@ export class RatePlanCalendarService {
       const [stock, originalPrices, versions] = await Promise.all([
         tx.scheduleCalendarOverride.findMany({ where }),
         tx.ratePlanCalendarPrice.findMany({ where: { ...where, ratePlanId: planId } }),
-        tx.ratePlanCommercialVersion.findMany({ where: { ratePlanId: planId, status: { in: ['DRAFT', 'ACTIVE'] },
+        tx.ratePlanCommercialVersion.findMany({ where: { ratePlanId: planId, status: dto.published ? 'ACTIVE' : { in: ['DRAFT', 'ACTIVE'] },
           effectiveFrom: { lte: new Date(Math.max(...dates.map(date => date.getTime()))) } },
           orderBy: { versionNumber: 'desc' }, include: { travellerPrices: true } }),
       ]);
@@ -316,6 +328,10 @@ export class RatePlanCalendarService {
         if (status !== session.status) await tx.serviceSession.update({ where: { id: session.id }, data: { status, version: { increment: 1 } } });
       }
       await this.audit.write(tx, { actor: user, tenantId, action: 'RATE_PLAN_CALENDAR_UPDATED', entityType: 'RatePlan', entityId: planId, afterState: { scheduleId, edits: dto.edits } as unknown as Prisma.InputJsonValue });
+      if (stockKeys.size) await this.outbox?.enqueue(tx, { tenantId, eventType:'SESSION_AVAILABILITY_CHANGED',
+        aggregateType:'ScheduleTemplate', aggregateId:scheduleId, payload:{ scheduleId } });
+      if (dto.edits.some(edit => edit.prices || edit.pricePatch)) await this.outbox?.enqueue(tx, { tenantId,
+        eventType:'RATE_CALENDAR_CHANGED', aggregateType:'RatePlan', aggregateId:planId, payload:{ ratePlanId:planId } });
       return { saved: dto.edits.length };
     }, { timeout: 60000 });
   }

@@ -9,6 +9,7 @@ import { Permissions } from '../common/permissions.decorator';
 import { PermissionsGuard } from '../common/permissions.guard';
 import { Roles } from '../common/roles.decorator';
 import { RolesGuard } from '../common/roles.guard';
+import { AvailabilityChange, VendorAvailabilityService } from './vendor-availability.service';
 import { RatePlanCalendarService, SaveRatePlanCalendarDto, SaveSellingPeriodDto } from './rate-plan-calendar.service';
 import { CatalogueService } from './catalogue.service';
 import { PRODUCT_PHOTO_UPLOAD_MAX_BYTES } from '../common/product-photo';
@@ -20,7 +21,24 @@ import { swaggerExamples } from '../common/swagger-examples';
 @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard)
 @Roles(UserRole.VENDOR, UserRole.ADMIN, UserRole.SUPER_ADMIN)
 export class CatalogueController {
-  constructor(private readonly service: CatalogueService, private readonly calendar: RatePlanCalendarService) {}
+  constructor(private readonly service: CatalogueService, private readonly calendar: RatePlanCalendarService,
+    private readonly availability: VendorAvailabilityService) {}
+
+  @Get('vendor/availability') @Roles(UserRole.VENDOR) @Permissions('product.view')
+  availabilityProducts(@CurrentUser() user: AuthUser, @Query('outletId') outlet?: string) {
+    return this.availability.list(user, outlet);
+  }
+
+  @Post('vendor/availability/preview') @Roles(UserRole.VENDOR) @Permissions('schedule.edit', 'rateplan.edit', 'booking.view.vendor')
+  previewAvailability(@CurrentUser() user: AuthUser, @Body() input: AvailabilityChange, @Query('outletId') outlet?: string) {
+    return this.availability.change(user, outlet, input, false);
+  }
+
+  @Post('vendor/availability/apply') @Roles(UserRole.VENDOR) @Permissions('schedule.edit', 'rateplan.edit', 'booking.view.vendor')
+  applyAvailability(@CurrentUser() user: AuthUser, @Body() input: AvailabilityChange, @Query('outletId') outlet?: string) {
+    return this.availability.change(user, outlet, input, true);
+  }
+
   @Get('products/:id/rate-plans/:planId/calendar/:scheduleId') @Permissions('product.view')
   getCalendar(@CurrentUser() user: AuthUser, @Param('id') product: string, @Param('planId') plan: string, @Param('scheduleId') schedule: string, @Query('from') from: string, @Query('to') to: string) { return this.calendar.get(user, product, plan, schedule, from, to); }
   @Patch('products/:id/rate-plans/:planId/calendar/:scheduleId') @Permissions('schedule.edit', 'rateplan.edit')

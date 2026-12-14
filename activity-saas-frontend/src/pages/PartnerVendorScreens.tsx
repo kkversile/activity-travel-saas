@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, type ProductListingResponse } from '../api';
-import { ErrorBox, Loading, Panel } from '../components/Ui';
-import VendorCalendarV2 from '../components/product-wizard/VendorCalendarV2';
-import Inventory from './Inventory';
+import { api } from '../api';
+import { Panel } from '../components/Ui';
 import PartnerSupport from './PartnerSupport';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -14,45 +12,7 @@ export type VendorReview = {
 
 export { PartnerReviewsPage } from './PartnerReviewsPage';
 
-export function PartnerAvailabilityPage({ readOnly, canEditInventory }: { readOnly: boolean; canEditInventory: boolean }) {
-  const [products, setProducts] = useState<ProductListingResponse['items']>();
-  const [productId, setProductId] = useState('');
-  const [search, setSearch] = useState('');
-  const [advanced, setAdvanced] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let active = true;
-    const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ status: 'LIVE', limit: '100', search });
-      setError('');
-      api.request<ProductListingResponse>('/products/listing?' + params).then(result => {
-        if (!active) return;
-        setProducts(result.items);
-        setProductId(current => result.items.some(product => product.id === current) ? current : result.items[0]?.id || '');
-      }).catch(cause => { if (active) setError((cause as Error).message); });
-    }, 225);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [search]);
-  return <>
-    <header className="partner-page-header"><div><h1>Availability</h1><p>See available spots, edit slot prices and capacity, or close dates.</p></div>
-      <button className="btn" type="button" onClick={() => setAdvanced(open => !open)}>{advanced ? 'Selling calendar' : 'Inventory controls'}</button>
-    </header>
-    {advanced ? <Inventory /> : <>
-      {error && <ErrorBox error={error} />}
-      {!products && !error && <Loading text="Loading products…" />}
-      {products && <><div className="partner-availability-filters">
-        <input type="search" aria-label="Search live products" placeholder="Find a live product…" value={search} onChange={event => setSearch(event.target.value)} />
-        <select aria-label="Calendar product" value={productId} disabled={!products.length} onChange={event => setProductId(event.target.value)}>
-          {!products.length && <option value="">No live products</option>}
-          {products.map(product => <option key={product.id} value={product.id}>{product.experienceName}</option>)}
-        </select>
-      </div>
-      {productId ? <div className="partner-availability-grid"><VendorCalendarV2 key={productId} productId={productId} locked={readOnly || !canEditInventory} standalone /></div>
-        : <Panel><p className="empty">{search ? 'No live products match this search.' : 'Publish a product with a schedule to manage its availability.'}</p></Panel>}
-      </>}
-    </>}
-  </>;
-}
+export { PartnerAvailabilityPage } from './Availability';
 
 export function PartnerHelpPage({ canViewAgreement, readOnly }: { canViewAgreement: boolean; readOnly: boolean }) {
   const [manager, setManager] = useState<string | null>(null);
