@@ -1,0 +1,108 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import nodemailer from 'nodemailer';
+import QRCode from 'qrcode';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { reviewUrl } from './review-invite';
+
+const bookingSelect = {
+  status: true, customerEmail: true, agentTenantId: true,
+  product: { select: { isTestData: true, currentRevision: { select: { productName: true } } } },
+  travellers: { where: { isLead: true }, take: 1, select: { email: true, phone: true, reviewWhatsApp: true } },
+  guestReview: { select: { status: true, vendorReply: true } },
+} satisfies Prisma.BookingSelect;
+const include = { invite: { select: { expiresAt: true, booking: { select: bookingSelect } } } } as const;
+type Job = Prisma.ReviewDeliveryGetPayload<{ include: typeof include }>;
+
+export function recipient(job: Job) {
+  const booking = job.invite.booking;
+  const lead = booking.travellers[0];
+  if (booking.status !== 'COMPLETED' || booking.product.isTestData) return;
+  if (job.kind === 'REPLY') {
+    if (booking.guestReview?.status !== 'PUBLISHED' || !booking.guestReview.vendorReply) return;
+  } else if (booking.guestReview || job.invite.expiresAt <= new Date()) return;
+  if (job.channel === 'WHATSAPP') {
+    const phone = lead?.phone?.replace(/[\s()-]/g, '');
+    if (!lead?.reviewWhatsApp || !phone) return;
+    if (/^[6-9]\d{9}$/.test(phone)) return '91' + phone;
+    return /^\+[1-9]\d{7,14}$/.test(phone) ? phone.slice(1) : undefined;
+  }
+  // The agent's billing address is not a guest contact.
+  const email = lead?.email?.trim() || (!booking.agentTenantId && booking.customerEmail?.trim());
+  return email && /^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(email) ? email : undefined;
+}
+
+@Injectable()
+export class ReviewDeliveryWorker {
+  private log = new Logger(ReviewDeliveryWorker.name);
+  constructor(private db: PrismaService) {}
+
+  @Cron('0 * * * * *', { waitForCompletion: true })
+  async deliver() {
+    const env = process.env;
+    const channels: string[] = [];
+    if (env.REVIEW_EMAIL_ENABLED === 'true' && env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD) channels.push('EMAIL');
+    if (env.REVIEW_WHATSAPP_ENABLED === 'true' && env.REVIEW_WHATSAPP_MESSAGES_URL && env.REVIEW_WHATSAPP_TOKEN) channels.push('WHATSAPP');
+    if (!channels.length) return;
+    const jobs = await this.db.reviewDelivery.findMany({ where: { channel: { in: channels }, state: 'QUEUED', dueAt: { lte: new Date() } },
+      select: { id: true, dueAt: true }, take: 25, orderBy: { dueAt: 'asc' } });
+    for (const item of jobs) {
+      const dueAt = new Date(Date.now() + 180000);
+      const claim = await this.db.reviewDelivery.updateMany({ where: { ...item, state: 'QUEUED' },
+        data: { dueAt, attempts: { increment: 1 } } });
+      if (!claim.count) continue;
+      const job = await this.db.reviewDelivery.findUnique({ where: { id: item.id }, include });
+      if (!job || job.state !== 'QUEUED') continue;
+      const to = recipient(job);
+      const where = { id: item.id, dueAt, state: 'QUEUED' };
+      try {
+        let eligible = Boolean(to);
+        if (eligible && job.kind === 'REMINDER') {
+          const initial = await this.db.reviewDelivery.findFirst({ where: { inviteId: job.inviteId, channel: job.channel, kind: 'REQUEST' } });
+          if (initial?.sentAt && +initial.sentAt + 3 * 86400000 > Date.now()) {
+            await this.db.reviewDelivery.updateMany({ where, data: { dueAt: new Date(+initial.sentAt + 3 * 86400000), attempts: 0 } });
+            continue;
+          }
+          eligible = initial?.state === 'SENT';
+        }
+        if (eligible) await this.send(job, to!);
+        await this.db.reviewDelivery.updateMany({ where, data: eligible ? { state: 'SENT', sentAt: new Date() } : { state: 'SKIPPED' } });
+      } catch {
+        this.log.warn('Review delivery failed for job ' + item.id);
+        await this.db.reviewDelivery.updateMany({ where, data: { state: job.attempts >= 5 ? 'FAILED' : 'QUEUED',
+          dueAt: new Date(Date.now() + 60000 * 2 ** job.attempts) } });
+      }
+    }
+  }
+
+  private async send(job: Job, to: string) {
+    const env = process.env;
+    const product = job.invite.booking.product.currentRevision?.productName || 'your activity';
+    const url = reviewUrl(job.inviteId);
+    const reply = job.kind === 'REPLY';
+    const subject = reply ? 'Your host replied to your review' : job.kind === 'REQUEST' ? 'How was your experience?' : 'A reminder to review your experience';
+    if (job.channel === 'WHATSAPP') {
+      const endpoint = new URL(env.REVIEW_WHATSAPP_MESSAGES_URL!);
+      const name = env['REVIEW_WHATSAPP_' + job.kind + '_TEMPLATE'];
+      if (endpoint.origin !== 'https://graph.facebook.com' || !name) throw new Error('Missing review template or endpoint');
+      const params = [product, reply ? job.invite.booking.guestReview!.vendorReply! : url];
+      const res = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: { Authorization: 'Bearer ' + env.REVIEW_WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: {
+          name, language: { code: env.REVIEW_WHATSAPP_LANGUAGE || 'en' },
+          components: [{ type: 'body', parameters: params.map(text => ({ type: 'text', text: text.replace(/\s+/g, ' ').slice(0, 800) })) }],
+        } }) });
+      if (!res.ok) throw new Error('Provider declined delivery');
+      return;
+    }
+    const port = Number(env.SMTP_PORT || 587);
+    const transport = nodemailer.createTransport({ host: env.SMTP_HOST, port, secure: port === 465 || env.SMTP_SECURE === 'true',
+      requireTLS: true, auth: { user: env.SMTP_USER, pass: env.SMTP_PASSWORD }, connectionTimeout: 15000, socketTimeout: 30000 });
+    const text = reply ? 'Your host replied about ' + product + '\n\n' + job.invite.booking.guestReview!.vendorReply :
+      'Tell us about ' + product + '. Use the private link or scan the attached QR code.\n\n' + url +
+      '\n\nThis link expires on ' + job.invite.expiresAt.toISOString().slice(0, 10) + '. Please keep it private.';
+    await transport.sendMail({ from: env.SMTP_FROM_EMAIL || env.SMTP_USER, to, subject, text,
+      attachments: reply ? [] : [{ filename: 'review.png', content: await QRCode.toBuffer(url, { width: 360 }) }] });
+  }
+}

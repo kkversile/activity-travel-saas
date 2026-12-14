@@ -676,7 +676,7 @@ export class VendorToolsService {
     } else if (normalized === 'REVIEWS') {
       const reviews = await this.prisma.vendorReview.findMany({
         where: { tenantId, ...(scope.outletIds ? { product: { outletId: { in: scope.outletIds } } } : {}), status: 'PUBLISHED', ...(from || to ? { reviewedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) },
-        orderBy: { reviewedAt: 'desc' }, take: 1000,
+        orderBy: { reviewedAt: 'desc' }, take: 1000, omit: { photos: true },
         include: { product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } },
       });
       rows.push(['Review date', 'Product', 'Rating', 'Reviewer', 'Title', 'Review', 'Vendor reply', 'Reply date', 'Source']);

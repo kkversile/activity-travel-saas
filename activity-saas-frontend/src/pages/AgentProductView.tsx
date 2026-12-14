@@ -1,3 +1,4 @@
+import { GuestFeedback } from './GuestFeedback';
 import { durationRange } from "../components/product-wizard/duration";
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -24,6 +25,7 @@ export default function AgentProductView({ productId, context, onBack, canBook }
         )) : <MarketplacePhoto productName={product.name} gallery />}
       </div>
     </Panel>
+    <GuestFeedback reviews={product.reviews} />
     <Panel title="Eligible offers"><div className="listing-list">{product.variants?.map((variant: any) => <div className="listing-card" key={variant.id}><div className="listing-info"><b>{variant.name}</b><small>{variant.description || ''} · {variant.durationMinutes ? `${variant.durationMinutes} min` : 'Flexible'} · {variant.privateShared || 'Standard'}</small><small>{variant.pickupIncluded ? `Pickup: ${variant.pickupType || 'included'} ${variant.pickupInput || ''} ${variant.pickupTimings || ''}` : 'Pickup not included'}{variant.dropoffIncluded ? ` · Drop-off ${variant.dropoffTimings || ''}` : ''}</small>
       {variant.offers?.map((offer: any) => (
         <AgentOfferRow key={offer.ratePlanId + '-' + offer.sessionId} offer={offer} context={context}>

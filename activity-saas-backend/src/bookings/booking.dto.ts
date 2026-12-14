@@ -6,6 +6,7 @@ import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, Min, IsNumber, MaxLength, ValidateNested } from 'class-validator';
 
 export class BookingTravellerDetailDto {
+  @IsOptional() @IsBoolean() reviewWhatsApp?: boolean;
   @IsEnum(TravellerType) travellerType!: TravellerType;
   @Type(() => Number) @IsInt() @Min(1) quantity = 1;
   @IsOptional() @IsString() fullName?: string;
