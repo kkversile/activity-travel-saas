@@ -587,7 +587,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       action={onOpenRefunds && <button className="btn small" onClick={onOpenRefunds}>Customer cancellation review</button>}>
       {automatic.length > 0 && <div className="booking-pay">
         <div className="bp-row" aria-label="Automatic refund totals">
-          <strong>Automatically refunded {money(automatic.filter(r=>r.status==='CONFIRMED').reduce((n,r)=>n+Number(r.amount),0),'INR')}</strong>
+          <strong>Test payments · Automatically refunded {money(automatic.filter(r=>r.status==='CONFIRMED').reduce((n,r)=>n+Number(r.amount),0),'INR')}</strong>
           <span>Processing {processing.length}</span><span>Needs attention {exceptions.length}</span>
         </div>
         <div className="bp-row" role="group" aria-label="Filter refunds">
