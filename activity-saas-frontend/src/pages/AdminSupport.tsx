@@ -22,6 +22,7 @@ type Detail = Ticket & {
 };
 type Summary = {
   firstResponseMinutes: number | null; firstResponseTargetMinutes: number;
+  firstResponseOverdue?: number;
   resolved: number; openDisputes: number; disputedBookingValue: { amount: string; currency: string }[];
 };
 
@@ -62,6 +63,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   const [summary, setSummary] = useState<Summary>();
   const [ticket, setTicket] = useState<Detail>();
   const [filter, setFilter] = useState('');
+  const [overdueOnly, setOverdueOnly] = useState(() => new URLSearchParams(window.location.search).get('firstResponse') === 'overdue');
   const [search, setSearch] = useState('');
   const [more, setMore] = useState(false);
   const [reply, setReply] = useState('');
@@ -83,6 +85,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     const request = ++requests.current;
     const params = new URLSearchParams();
     if (statusFilter) params.set('status', statusFilter);
+    if (overdueOnly) params.set('firstResponse', 'overdue');
     if (search.trim()) params.set('q', search.trim());
     if (bookingId) params.set('bookingId', bookingId);
     if (after) {
@@ -115,7 +118,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     setError('');
     const timer = window.setTimeout(() => void load(filter), search ? 250 : 0);
     return () => { window.clearTimeout(timer); requests.current += 1; };
-  }, [filter, bookingId, search]);
+  }, [filter, bookingId, search, overdueOnly]);
   useEffect(() => { void refreshSummary(); }, []);
   useEffect(() => {
     if (!initialTicketId || logging) return;
@@ -165,6 +168,15 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     if (ticketId) url.searchParams.set('ticketId', ticketId);
     else url.searchParams.delete('ticketId');
     window.history.replaceState(window.history.state, '', url);
+  }
+
+  function toggleOverdue() {
+    const url = new URL(window.location.href);
+    if (overdueOnly) url.searchParams.delete('firstResponse');
+    else url.searchParams.set('firstResponse', 'overdue');
+    window.history.replaceState(window.history.state, '', url);
+    setOverdueOnly(!overdueOnly);
+    if (!overdueOnly && filter === 'RESOLVED') setFilter('');
   }
 
   function close() {
@@ -241,7 +253,12 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
       </label>
       <label className="field"><span>Status</span><select aria-label="Filter by status" value={filter} disabled={busy} onChange={event => setFilter(event.target.value)}>
       <option value="">All statuses</option>{Object.entries(supportStatusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select></label>{bookingId && <button type="button" className="btn small" disabled={busy} onClick={() => {
+    </select></label>
+      <button type="button" className={`btn small${overdueOnly ? ' primary' : ''}`} aria-pressed={overdueOnly}
+        disabled={busy} onClick={toggleOverdue}>
+        First response overdue{summary?.firstResponseOverdue != null && ` (${summary.firstResponseOverdue})`}
+      </button>
+      {bookingId && <button type="button" className="btn small" disabled={busy} onClick={() => {
       const url = new URL(window.location.href);
       url.searchParams.delete('bookingId');
       url.searchParams.delete('action');

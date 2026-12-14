@@ -45,6 +45,32 @@ describe('Admin support inbox search', () => {
       where: { recordType: 'CANONICAL', OR: [{ bookingCode: { equals: 'VY-1001', mode: 'insensitive' } }, { id: 'legacy-booking' }] },
     }));
   });
+
+  it('uses the same role-scoped first-response cutoff for the overdue count and inbox filter', async () => {
+    const now = new Date('2026-12-15T10:00:00Z');
+    const overdue = {
+      status: { not: 'RESOLVED' }, firstResponseAt: null, createdAt: { lte: new Date('2026-12-15T08:00:00Z') },
+    };
+    const db = {
+      globalSetting: { findUnique: jest.fn().mockResolvedValue({ value: { sla: { supportFirstResponseHours: 2 } } }) },
+      vendorSupportTicket: { findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(7) },
+    };
+    const service = new SupportService(db as never, {} as never, {} as never);
+
+    jest.useFakeTimers({ now });
+    try {
+      await expect(service.summary(staff, now)).resolves.toMatchObject({ firstResponseOverdue: 7, firstResponseTargetMinutes: 120 });
+      await service.list(staff, true, 'INVESTIGATING', undefined, undefined, 'linked-booking', undefined, true);
+      expect(db.vendorSupportTicket.count).toHaveBeenCalledWith({ where: { AND: [{ source: 'VENDOR' }, overdue] } });
+      expect(db.vendorSupportTicket.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+        where: { source: 'VENDOR', status: 'INVESTIGATING', bookingId: 'linked-booking', AND: [overdue] },
+        take: 50,
+      }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('Vendor help', () => {

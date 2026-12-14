@@ -57,6 +57,14 @@ function ticketScope(actor: AuthUser, staff: boolean): Prisma.VendorSupportTicke
   return { tenantId: requireTenant(actor), source: actor.role === 'TRAVEL_AGENT' ? 'AGENT' : 'VENDOR' };
 }
 
+function overdueFirstResponse(now: Date, targetMinutes: number): Prisma.VendorSupportTicketWhereInput {
+  return {
+    status: { not: 'RESOLVED' },
+    firstResponseAt: null,
+    createdAt: { lte: new Date(now.getTime() - targetMinutes * 60_000) },
+  };
+}
+
 function canHandle(person: Staff, ticket: { source: SupportSource; topic: string }) {
   const scope = staffScope(person);
   return (!scope.source || scope.source === ticket.source) && (!scope.topic || scope.topic === ticket.topic);
@@ -104,7 +112,8 @@ export class SupportService {
     };
   }
 
-  async list(actor: AuthUser, staff: boolean, status?: VendorSupportStatus, before?: string, beforeId?: string, bookingId?: string, searchInput?: string) {
+  async list(actor: AuthUser, staff: boolean, status?: VendorSupportStatus, before?: string, beforeId?: string, bookingId?: string,
+    searchInput?: string, firstResponseOverdue = false) {
     const scope = ticketScope(actor, staff);
     const day = before ? new Date(before) : undefined;
     if (day && !Number.isFinite(day.getTime())) throw new BadRequestException('Invalid history date.');
@@ -113,6 +122,10 @@ export class SupportService {
     }
     const search = staff ? searchInput?.trim() : undefined;
     const filters: Prisma.VendorSupportTicketWhereInput[] = [];
+    if (staff && firstResponseOverdue) {
+      const { sla } = await readPlatformControls(this.db);
+      filters.push(overdueFirstResponse(new Date(), sla.supportFirstResponseHours * 60));
+    }
     if (day) filters.push(beforeId
       ? { OR: [{ updatedAt: { lt: day } }, { updatedAt: day, id: { gt: beforeId } }] }
       : { updatedAt: { lt: day } });
@@ -143,7 +156,9 @@ export class SupportService {
   async summary(actor: AuthUser, now = new Date()) {
     const scope = staffScope(actor);
     const since = new Date(now.getTime() - 7 * 86400000);
-    const [responses, resolved, disputes, { sla }] = await Promise.all([
+    const { sla } = await readPlatformControls(this.db);
+    const firstResponseTargetMinutes = sla.supportFirstResponseHours * 60;
+    const [responses, resolved, disputes, firstResponseOverdue] = await Promise.all([
       this.db.vendorSupportTicket.findMany({
         where: { AND: [scope, { firstResponseAt: { gte: since, lte: now } }] },
         select: { createdAt: true, firstResponseAt: true },
@@ -152,7 +167,7 @@ export class SupportService {
       this.db.vendorSupportTicket.findMany({
         where: { AND: [scope, { source: 'DISPUTE', status: { not: 'RESOLVED' } }] }, select: { bookingId: true },
       }),
-      readPlatformControls(this.db),
+      this.db.vendorSupportTicket.count({ where: { AND: [scope, overdueFirstResponse(now, firstResponseTargetMinutes)] } }),
     ]);
     const bookingIds = [...new Set(disputes.flatMap(row => row.bookingId ? [row.bookingId] : []))];
     const values = bookingIds.length ? await this.db.booking.groupBy({
@@ -160,7 +175,7 @@ export class SupportService {
     }) : [];
     const minutes = responses.reduce((sum, row) => sum + (row.firstResponseAt!.getTime() - row.createdAt.getTime()) / 60000, 0);
     return { firstResponseMinutes: responses.length ? Math.round(minutes / responses.length) : null,
-      firstResponseTargetMinutes: sla.supportFirstResponseHours * 60, resolved, openDisputes: disputes.length,
+      firstResponseTargetMinutes, firstResponseOverdue, resolved, openDisputes: disputes.length,
       disputedBookingValue: values.map(row => ({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0' })) };
   }
 
