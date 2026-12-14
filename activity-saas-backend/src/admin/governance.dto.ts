@@ -120,10 +120,14 @@ export class ProductVisibilityQueryDto {
   @IsOptional() @IsIn(['true', 'false']) hideTestData?: 'true' | 'false';
 }
 
+export const adminProductTabs = ['ALL', 'LIVE', 'IN_QC', 'NEEDS_CHANGES', 'PAUSED'] as const;
+export type AdminProductTab = typeof adminProductTabs[number];
+
 export class AdminProductListQueryDto extends ProductVisibilityQueryDto {
   @IsOptional() @IsString() search?: string;
   @IsOptional() @IsString() vendorId?: string;
   @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsIn(adminProductTabs) tab?: AdminProductTab;
   @IsOptional() @IsEnum(ProductType) type?: ProductType;
   @IsOptional() @IsString() @MaxLength(256) city?: string;
   @IsOptional() @IsString() @MaxLength(256) category?: string;

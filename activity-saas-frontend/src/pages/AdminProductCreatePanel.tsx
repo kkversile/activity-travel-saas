@@ -14,10 +14,7 @@ export default function AdminProductCreatePanel({ onCreated, canPublishDirectly,
   useEffect(() => { if (openOnLoad) setOpen(true); }, [initialVendorId, openOnLoad]);
 
   return <>
-    <div className="admin-hero">
-      <div><h2>Products</h2><p className="muted">All activities from all vendors, with channel status and margin.</p></div>
-      <button type="button" className="btn primary" onClick={() => setOpen(true)}>+ Create for a vendor</button>
-    </div>
+    <button type="button" className="btn primary" onClick={() => setOpen(true)}>+ Create for a vendor</button>
     {open && <ExperienceWizardModal adminContext initialVendorId={initialVendorId} canPublishDirectly={canPublishDirectly}
       canManageMargins={canManageMargins} onChanged={onCreated} onDone={() => setOpen(false)} />}
   </>;

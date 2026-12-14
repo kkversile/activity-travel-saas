@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminProducts from './AdminProducts';
@@ -24,7 +24,8 @@ describe('Admin product view parity', () => {
       ? { items: [{ id: 'draft', productStatus: 'DRAFT', name: 'Boating', vendor: { id: 'seller', name: 'Lake Tours' }, channels: [] }],
           pagination: { page: 1, total: 1, totalPages: 1 } } as never
       : { cities: [], categories: [] } as never);
-    render(<AdminProducts canPublishDirectly />);
+    render(<AdminProducts canPublishDirectly canEdit />);
+    fireEvent.click(await screen.findByLabelText('Actions for Boating'));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
     const wizard = screen.getByTestId('shared-product-wizard');
     expect(wizard).toHaveAttribute('data-admin-context', 'true');
@@ -50,7 +51,7 @@ describe('Admin product view parity', () => {
     });
 
     render(<AdminProducts />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View North Goa Full-Day Sightseeing Tour' }));
 
     expect(screen.getByTestId('shared-product-wizard')).toHaveAttribute('data-view-only', 'true');
     expect(screen.getByTestId('shared-product-wizard')).toHaveAttribute('data-admin-context', 'true');
@@ -75,10 +76,31 @@ describe('Admin product view parity', () => {
     });
 
     render(<AdminProducts />);
-    fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View South Goa Heritage & Beaches Tour' }));
 
     expect(screen.getByTestId('shared-product-wizard')).toHaveAttribute('data-revision-id', 'null');
   });
+});
+
+it('keeps the status counts above the search filters and requests the selected review tab', async () => {
+  const review = { id: 'pending', productCode: 'PR-210', name: 'Kayak tour', productStatus: 'LIVE', workingRevisionStatus: 'UNDER_REVIEW',
+    workingSubmittedAt: new Date(Date.now() - 2 * 3600000 - 10000).toISOString(), vendor: { id: 'v', name: 'Vendor' } };
+  const counts = { ALL: 9, LIVE: 5, IN_QC: 2, NEEDS_CHANGES: 1, PAUSED: 1 };
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;
+    const tab = new URLSearchParams(path.split('?')[1]).get('tab');
+    return { items: tab === 'IN_QC' ? [review] : [], statusCounts: counts,
+      pagination: { page: 1, limit: 25, total: tab === 'IN_QC' ? 2 : 9, totalPages: 1 } } as never;
+  });
+  render(<AdminProducts />);
+  const tabs = within(screen.getByRole('group', { name: 'Filter activities by status' }));
+  const reviewTab = tabs.getByRole('button', { name: 'In QC' });
+  await vi.waitFor(() => expect(reviewTab).toHaveAccessibleDescription('2 products'));
+  fireEvent.click(reviewTab);
+  expect(await screen.findByText('In QC 2 h')).toBeVisible();
+  expect(tabs.getByRole('button', { name: 'All' })).toHaveAccessibleDescription('9 products');
+  expect(reviewTab).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByLabelText('Actions for Kayak tour')).not.toBeInTheDocument();
 });
 
 it('retries a bulk publication with the same receipt and shows the outcome for each product', async () => {
@@ -133,6 +155,7 @@ it('hides marked rows by default and lets staff inspect and clear a flag', async
   fireEvent.click(filter);
   expect(await screen.findByText('QA hiking')).toBeVisible();
   expect(screen.getByRole('checkbox', { name: 'Select QA hiking for channel push' })).toBeDisabled();
+  fireEvent.click(screen.getByLabelText('Actions for QA hiking'));
   fireEvent.click(screen.getByRole('button', { name: 'Clear test flag' }));
   fireEvent.click(screen.getByRole('button', { name: 'Clear flag' }));
   await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select QA hiking for channel push' })).toBeEnabled());

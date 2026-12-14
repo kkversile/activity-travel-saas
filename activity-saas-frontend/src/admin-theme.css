@@ -1,7 +1,6 @@
 /* Admin console alignment with Partner-Hub-Admin.html. */
 .admin-shell .admin-vendor-filters{display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin:16px 0}
 .admin-shell .admin-vendor-filters>.search{margin:0}
-.admin-shell .admin-products-filter-row{row-gap:12px}
 .admin-shell .toolbar{row-gap:12px}
 .admin-shell{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh;background:var(--voya-page, #0e131d);color:var(--voya-page-text,var(--voya-text, #e6e9f1));font-family:"IBM Plex Sans",Inter,system-ui,sans-serif}
 html:has(.admin-shell){overflow-y:auto;overflow-x:hidden}

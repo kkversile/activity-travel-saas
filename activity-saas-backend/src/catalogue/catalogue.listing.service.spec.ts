@@ -44,7 +44,7 @@ describe('CatalogueService listing projection', () => {
         tenant: { id: 'vendor', name: 'Vendor' }, _count: { bookings: 0 },
       };
       prisma.product.findMany.mockResolvedValueOnce([row]);
-      prisma.$transaction = (queries: Promise<unknown>[]) => Promise.all(queries);
+      prisma.$transaction = (action: (transaction: typeof prisma) => Promise<unknown>) => action(prisma);
       const admin = await new AdminService(prisma, {} as any, {} as any).products({});
       expect(item.quality.score).toBe(expected);
       expect(admin.items[0].contentScore).toBe(item.quality.score);
