@@ -80,6 +80,7 @@ export class SettlementHoldDto {
   @IsOptional() @IsString() reference?: string;
   @IsOptional() @IsString() vendorTenantId?: string;
   @IsOptional() @IsString() bookingId?: string;
+  @IsOptional() @IsString() bookingReference?: string;
   @IsOptional() @IsString() financialEventId?: string;
 }
 export class SettlementHoldReleaseDto {

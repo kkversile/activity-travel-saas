@@ -24,7 +24,12 @@ type SettlementLine = {
 type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: Pick<Outlet, 'name'> | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; status: string; lineCount: number; lines?: SettlementLine[]; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
 type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
 type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationStatus?: string | null; vendorProfile?: { payoutBankName?: string | null; payoutAccountMasked?: string | null } | null };
-type Hold = { id: string; scope: string; vendorTenantId: string; bookingId?: string | null; financialEventId?: string | null; reason: string; status?: string };
+type HoldScope = 'VENDOR' | 'BOOKING' | 'FINANCIAL_EVENT';
+type Hold = {
+  id: string; scope: HoldScope; vendorName: string; reason: string; reference?: string | null;
+  booking: { id: string; reference: string } | null; eventLabel: string | null; createdByName: string | null;
+  openBatchAmounts: { currency: string; amount: string }[];
+};
 type Event = { id: string; vendorTenantId: string; bookingId?: string | null; type: string; currency: string; amount?: string | null; vendorAmount?: string | null; reason?: string | null; reference?: string | null };
 type Liability = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendorSettlementResolved?: boolean; vendor?: { id: string; name: string }; bookingAmount: string; currency: string; financialState: string; refundEntitlement: string; vendorPayable?: string | number; finalVendorPayable?: string | number };
 export type Payout = {
@@ -191,7 +196,7 @@ function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: {
 function financeLocation() {
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get('tab');
-  const tab: Tab = requestedTab === 'wallets' || requestedTab === 'reconciliation' || requestedTab === 'payouts' ? requestedTab : 'batch';
+  const tab: Tab = requestedTab === 'wallets' || requestedTab === 'reconciliation' || requestedTab === 'payouts' || requestedTab === 'holds' ? requestedTab : 'batch';
   const walletEntry = params.get('walletEntry');
   const walletAgency = params.get('walletAgency');
   const walletLedgerSearch = tab === 'wallets' && walletEntry && walletAgency
@@ -234,7 +239,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const [tab, setTab] = useState<Tab>(() => financeLocation().tab);
   const [week, setWeek] = useState(''); const [readError, setReadError] = useState(''); const [rows, setRows] = useState<Batch[]>([]); const [invoices, setInvoices] = useState<CommissionInvoice[]>([]); const [invoiceBatchId, setInvoiceBatchId] = useState(''); const [vendors, setVendors] = useState<Vendor[]>([]); const [holds, setHolds] = useState<Hold[]>([]); const [events, setEvents] = useState<Event[]>([]); const [liabilities, setLiabilities] = useState<Liability[]>([]); const [payouts, setPayouts] = useState<Payout[]>([]); const [policies, setPolicies] = useState<any[]>([]); const [config, setConfig] = useState<any>(null); const [walletLedger, setWalletLedger] = useState<AgentWalletLedgerRow[]>([]); const [agentBalances, setAgentBalances] = useState<FinanceAgent[]>([]); const [walletCreditApprovals, setWalletCreditApprovals] = useState<WalletCreditApproval[]>([]); const [refundRows, setRefundRows] = useState<PrototypeRefund[]>([]); const [error, setError] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
   const [outletId, setOutletId] = useState(''); const [outlets, setOutlets] = useState<Array<{id: string; name: string; status: string}>>([]); const [vendorId, setVendorId] = useState(''); const [currency, setCurrency] = useState('INR'); const [preview, setPreview] = useState<any>(null); const [selectedSourceEventIds, setSelectedSourceEventIds] = useState<Set<string>>(new Set()); const [payoutAction, setPayoutAction] = useState<PayoutAction>(null); const [activePayout, setActivePayout] = useState<Payout | null>(null); const [activeLiability, setActiveLiability] = useState<Liability | null>(null); const [reasonAction, setReasonAction] = useState<FinanceReasonAction | null>(null);
-  const [adjustmentOutletId, setAdjustmentOutletId] = useState(''); const [adjustmentOutlets, setAdjustmentOutlets] = useState<Array<{id: string; name: string}>>([]); const [holdScope, setHoldScope] = useState('VENDOR'); const [holdTarget, setHoldTarget] = useState(''); const [holdReason, setHoldReason] = useState(''); const [adjustment, setAdjustment] = useState({ vendorTenantId: '', bookingId: '', signedAmount: '-100.00', currency: 'INR', reason: '', reference: '' }); const [policy, setPolicy] = useState({ cycleMode: 'MANUAL', eligibilityTrigger: 'BOOKING_CONFIRMED', settlementDelayDays: '0', weeklyDay: '', active: false, reviewRequired: true });
+  const [adjustmentOutletId, setAdjustmentOutletId] = useState(''); const [adjustmentOutlets, setAdjustmentOutlets] = useState<Array<{id: string; name: string}>>([]); const [holdScope, setHoldScope] = useState<HoldScope>('VENDOR'); const [holdTarget, setHoldTarget] = useState(''); const [holdReason, setHoldReason] = useState(''); const [holdNotice, setHoldNotice] = useState(''); const [adjustment, setAdjustment] = useState({ vendorTenantId: '', bookingId: '', signedAmount: '-100.00', currency: 'INR', reason: '', reference: '' }); const [policy, setPolicy] = useState({ cycleMode: 'MANUAL', eligibilityTrigger: 'BOOKING_CONFIRMED', settlementDelayDays: '0', weeklyDay: '', active: false, reviewRequired: true });
   useEffect(() => {
     function followFinanceLink() {
       const location = financeLocation();
@@ -312,6 +317,18 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     } finally {
       setBusy(false);
     }
+  }
+  function createHold() {
+    const target = holdTarget.trim();
+    if (!target || !holdReason.trim() || busy) return;
+    const fields = { VENDOR: 'vendorTenantId', BOOKING: 'bookingReference', FINANCIAL_EVENT: 'financialEventId' } as const;
+    setHoldNotice('');
+    void run(async () => {
+      await post('/admin/settlement-holds', { scope: holdScope, [fields[holdScope]]: target, reason: holdReason.trim() });
+      setHoldReason('');
+      setHoldTarget('');
+      setHoldNotice('Settlement hold placed.');
+    });
   }
   function resolveLiability(body: Record<string, string>) {
     if (!activeLiability || financeStaff || busy) return;
@@ -611,7 +628,51 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       vendorName={vendorDirectory.get(selectedPayout.tenantId)?.name} busy={busy} error={reasonCopy[error] || error}
       onClose={() => { clearPayoutSelection(); setError(''); }}
       onAction={(action, body) => void payoutReviewAction(selectedPayout, action, body)} />}
-    {tab === 'holds' && <Panel title="Settlement holds"><div className="form-grid four"><Field label="Scope"><select value={holdScope} onChange={(e) => { setHoldScope(e.target.value); setHoldTarget(''); setError(''); }}><option>VENDOR</option><option>BOOKING</option><option>FINANCIAL_EVENT</option></select></Field><Field label={holdScope === 'VENDOR' ? 'Vendor' : holdScope === 'BOOKING' ? 'Booking ID' : 'Financial event ID'}>{holdScope === 'VENDOR' ? <select value={holdTarget} onChange={(e) => setHoldTarget(e.target.value)}><option value="">Select vendor</option>{vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select> : <input value={holdTarget} onChange={(e) => setHoldTarget(e.target.value)} placeholder="Enter identifier" />}</Field><Field label="Reason"><input value={holdReason} onChange={(e) => setHoldReason(e.target.value)} /></Field><button className="btn primary" disabled={!holdTarget || !holdReason.trim() || busy} onClick={() => void run(async () => { await post('/admin/settlement-holds', { scope: holdScope, ...(holdScope === 'VENDOR' ? { vendorTenantId: holdTarget } : holdScope === 'BOOKING' ? { bookingId: holdTarget } : { financialEventId: holdTarget }), reason: holdReason.trim() }); setHoldReason(''); })}>Create hold</button></div><div className="table-wrap"><table><thead><tr><th>Scope</th><th>Target</th><th>Reason</th><th>Action</th></tr></thead><tbody>{holds.map((h) => <tr key={h.id}><td><Badge value={h.scope} /></td><td className="mono">{h.scope === 'VENDOR' ? vendors.find((v) => v.id === h.vendorTenantId)?.name || h.vendorTenantId : h.financialEventId ? events.find((event) => event.id === h.financialEventId)?.reference || h.financialEventId : h.bookingId}</td><td>{h.reason}</td><td><button className="btn small" disabled={busy} onClick={() => { setError(''); setReasonAction({ path: `/admin/settlement-holds/${h.id}/release`, title: 'Release settlement hold', message: `Hold reason: ${h.reason} Releasing this hold restores eligible amounts; other active holds still apply. It does not initiate a bank transfer.`, confirmLabel: 'Release hold' }); }}>Release</button></td></tr>)}</tbody></table></div></Panel>}
+    {tab === 'holds' && <Panel title="Settlement holds" className="finance-holds">
+      <form className="form-grid four" onSubmit={event => { event.preventDefault(); createHold(); }}>
+        <Field label="Scope"><select value={holdScope} onChange={event => {
+          setHoldScope(event.target.value as HoldScope);
+          setHoldTarget('');
+          setHoldNotice('');
+          setError('');
+        }}>
+          <option value="VENDOR">Vendor</option><option value="BOOKING">Booking</option><option value="FINANCIAL_EVENT">Financial event</option>
+        </select></Field>
+        {holdScope === 'VENDOR' ? <Field label="Vendor"><select value={holdTarget} onChange={event => setHoldTarget(event.target.value)}>
+          <option value="">Select vendor</option>{vendors.map(vendor => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
+        </select></Field> : <Field label={holdScope === 'BOOKING' ? 'Booking reference' : 'Financial event ID'}>
+          <input required value={holdTarget} onChange={event => setHoldTarget(event.target.value)}
+            placeholder={holdScope === 'BOOKING' ? 'Reference from Bookings' : 'Enter financial event ID'} />
+        </Field>}
+        <Field label="Reason"><input required value={holdReason} onChange={event => setHoldReason(event.target.value)} /></Field>
+        <button className="btn primary" type="submit" disabled={!holdTarget.trim() || !holdReason.trim() || busy}>Create hold</button>
+      </form>
+      {holdNotice && <p role="status" className="alert success">{holdNotice}</p>}
+      {holds.length === 0 ? <p className="empty">No active settlement holds.</p> : <>
+        <p className="muted">Amounts cover open batches. A booking can be covered by more than one hold.</p>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Vendor and target</th><th>Reason</th><th>Placed by</th><th className="right">Held on open batches</th><th>Action</th></tr></thead>
+          <tbody>{holds.map(hold => <tr key={hold.id}>
+            <td><b>{hold.vendorName}</b>
+              {hold.booking && <small><a href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: hold.booking.id })}>{hold.booking.reference}</a></small>}
+              {hold.scope === 'VENDOR' && <small>Vendor hold</small>}
+              {hold.scope === 'FINANCIAL_EVENT' && <small>{hold.eventLabel || 'Financial event'}</small>}
+            </td>
+            <td>{hold.reason}{hold.reference && <small>{hold.reference}</small>}</td>
+            <td>{hold.createdByName || 'Unavailable'}</td>
+            <td className="right">{hold.openBatchAmounts?.map(({ amount, currency }) => money(amount, currency)).join(' · ') || '—'}</td>
+            <td><button className="btn small" disabled={busy} onClick={() => {
+              setHoldNotice('');
+              setError('');
+              setReasonAction({ path: '/admin/settlement-holds/' + encodeURIComponent(hold.id) + '/release',
+                title: 'Release settlement hold',
+                message: 'Hold reason: ' + hold.reason + ' Releasing this hold restores eligible amounts. Other active holds still apply.',
+                confirmLabel: 'Release hold' });
+            }}>Release</button></td>
+          </tr>)}</tbody>
+        </table></div>
+      </>}
+    </Panel>}
     {tab === 'adjustments' && <Panel title="Vendor adjustment"><p className="muted">Enter a signed amount: credit is positive, debit is negative. Adjustment creation and its audit record commit atomically.</p><div className="form-grid three"><Field label="Vendor"><select value={adjustment.vendorTenantId} onChange={(e) => setAdjustment({ ...adjustment, vendorTenantId: e.target.value })}><option value="">Select vendor</option>{vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Field><Field label="Optional booking ID"><input value={adjustment.bookingId} onChange={(e) => setAdjustment({ ...adjustment, bookingId: e.target.value })} /></Field><Field label="Signed amount"><input inputMode="decimal" value={adjustment.signedAmount} onChange={(e) => setAdjustment({ ...adjustment, signedAmount: e.target.value })} /></Field><Field label="Currency"><input value={adjustment.currency} maxLength={3} onChange={(e) => setAdjustment({ ...adjustment, currency: e.target.value.toUpperCase() })} /></Field><Field label="Reason"><input value={adjustment.reason} onChange={(e) => setAdjustment({ ...adjustment, reason: e.target.value })} /></Field><Field label="Reference"><input value={adjustment.reference} onChange={(e) => setAdjustment({ ...adjustment, reference: e.target.value })} /></Field></div><button className="btn primary" disabled={!adjustment.vendorTenantId || !adjustment.reason.trim() || !adjustment.reference.trim() || busy} onClick={() => void run(async () => { await post('/admin/financial-events/vendor-adjustment', { ...adjustment, outletId: adjustmentOutletId || undefined, bookingId: adjustment.bookingId || undefined }); setAdjustment({ ...adjustment, reason: '', reference: '' }); })}>Post signed adjustment</button><div>{events.slice(0, 20).map((e) => <div className="rate-meta" key={e.id}><span>{e.type} · {e.reason || '—'} · {e.reference || '—'}</span><strong>{money(e.vendorAmount || e.amount || 0, e.currency)}</strong></div>)}</div></Panel>}
     {tab === 'policies' && <Panel title="Vendor settlement policy"><div className="form-grid four"><Field label="Vendor"><select value={vendorId} onChange={(e) => setVendorId(e.target.value)}><option value="">Select vendor</option>{vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Field><Field label="Cycle mode"><select value={policy.cycleMode} onChange={(e) => setPolicy({ ...policy, cycleMode: e.target.value })}>{Object.entries(cycleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small>Policy/configuration only; automatic scheduling is not implemented.</small></Field><Field label="Eligibility trigger"><select value={policy.eligibilityTrigger} onChange={(e) => setPolicy({ ...policy, eligibilityTrigger: e.target.value })}><option>BOOKING_CONFIRMED</option><option>SERVICE_REDEEMED</option><option>SERVICE_COMPLETED</option></select></Field><Field label="Delay days"><input type="number" min="0" value={policy.settlementDelayDays} onChange={(e) => setPolicy({ ...policy, settlementDelayDays: e.target.value })} /></Field>{policy.cycleMode === 'WEEKLY' && <Field label="Weekly day (0–6)"><input type="number" min="0" max="6" value={policy.weeklyDay} onChange={(e) => setPolicy({ ...policy, weeklyDay: e.target.value })} /></Field>}<Field label="Active"><input type="checkbox" checked={policy.active} onChange={(e) => setPolicy({ ...policy, active: e.target.checked, reviewRequired: e.target.checked ? false : policy.reviewRequired })} /></Field></div><p className="muted">{cycleLabels[policy.cycleMode]} mode is stored policy data. It does not schedule or execute payouts.</p><button className="btn primary" disabled={!vendorId || busy} onClick={() => void run(() => post(`/admin/vendor-settlement-policies/${vendorId}`, { ...policy, settlementDelayDays: Number(policy.settlementDelayDays), weeklyDay: policy.cycleMode === 'WEEKLY' ? Number(policy.weeklyDay) : undefined, expectedVersion: selectedPolicy?.version }))}>Save policy</button>{selectedPolicy && <p className="muted">Current version {selectedPolicy.version} · {selectedPolicy.active ? 'Active' : 'Inactive'} · {selectedPolicy.reviewRequired ? 'Review required' : 'Reviewed'}</p>}</Panel>}
     {tab === 'configuration' && config && <Panel title="Finance configuration">
@@ -629,7 +690,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       </div>
       {canConfigure ? <button className="btn primary" disabled={busy} onClick={() => void run(() => post('/admin/finance/configuration', { paymentCollectionMode: config.paymentCollectionMode, baseCurrency: config.baseCurrency, gstOnCommissionPercent: config.gstOnCommissionPercent === '' ? null : config.gstOnCommissionPercent, tds194OPercent: config.tds194OPercent === '' ? null : config.tds194OPercent, gstTcsPercent: config.gstTcsPercent === '' ? null : config.gstTcsPercent, expectedVersion: config.version }))}>Save configuration</button> : <p className="muted">A Super Admin manages finance configuration.</p>}
     </Panel>}
-    {reasonAction && <FinanceReasonDialog action={reasonAction} busy={busy} error={error} onClose={() => { setReasonAction(null); setError(''); }} onSubmit={(reason) => void run(async () => { await post(reasonAction.path, { reason }); setReasonAction(null); })} />}
+    {reasonAction && <FinanceReasonDialog action={reasonAction} busy={busy} error={error} onClose={() => { setReasonAction(null); setError(''); }} onSubmit={(reason) => void run(async () => { await post(reasonAction.path, { reason }); setReasonAction(null); setHoldNotice('Settlement hold released.'); })} />}
     <p className="muted admin-finance-operations-label">Settlement operations</p><div className="toolbar"><div className="chips">{tabs.filter(([value]) => !financeStaff || !['banks', 'policies', 'adjustments'].includes(value)).map(([value, label]) => <button key={value} className={`chip ${tab === value ? 'active' : ''}`} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}</button>)}</div></div>
     {activeRefund && <AdminRefundCompletion key={activeRefund.id} refund={activeRefund} busy={busy} error={error}
       onClose={() => { setActiveRefund(null); setError(''); }} onSubmit={evidence => void submitRefundEvidence(evidence)} />}

@@ -339,6 +339,35 @@ describe('Payout failure recovery', () => {
 
 
 describe('Settlement hold controls', () => {
+  it('places a hold by public booking reference and links its evidence to the booking drawer', async () => {
+    let placed = false;
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === '/admin/settlement-holds') {
+        if (options?.method === 'POST') { placed = true; return {} as never; }
+        return (placed ? [{ id: 'hold-1', scope: 'BOOKING', vendorName: 'Sea Breeze Water Sports',
+          booking: { id: 'booking-1', reference: 'AG-26110012' }, createdByName: 'Farhan Ali', reason: 'Vendor no-show',
+          openBatchAmounts: [{ currency: 'INR', amount: '4800.00' }] }] : []) as never;
+      }
+      return [] as never;
+    });
+    render(<AdminSettlements financeStaff />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Holds' }));
+    expect(screen.getByText('No active settlement holds.')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Scope' }), { target: { value: 'BOOKING' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Booking reference' }), { target: { value: ' AG-26110012 ' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value: 'Vendor no-show' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create hold' }));
+    const bookingLink = await screen.findByRole('link', { name: 'AG-26110012' });
+    expect(bookingLink).toHaveAttribute('href', expect.stringContaining('admin/bookings?bookingId=booking-1'));
+    const row = within(bookingLink.closest('tr')!);
+    expect(row.getByText('Sea Breeze Water Sports')).toBeInTheDocument();
+    expect(row.getByText('Farhan Ali')).toBeInTheDocument();
+    expect(row.getByText(/4,800/)).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/settlement-holds', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ scope: 'BOOKING', bookingReference: 'AG-26110012', reason: 'Vendor no-show' }),
+    }));
+  });
+
   it('requires an audited reason and retains input if releasing a hold fails', async () => {
     let active = true; let failOnce = true;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {

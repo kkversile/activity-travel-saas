@@ -124,6 +124,25 @@ describe("Finance transactional operations", () => {
     );
   });
 
+  it("resolves a public booking reference to the booking and its vendor before placing a hold", async () => {
+    const tx = {
+      ...txBase(),
+      publicIdentifier: { findUnique: jest.fn().mockResolvedValue({ entityType: "BOOKING", entityId: "booking-1" }) },
+    };
+    tx.booking.findUnique.mockResolvedValue({ id: "booking-1", vendorTenantId: "vendor-1" });
+    const { service } = make(tx);
+    await service.createHold(admin, {
+      scope: SettlementHoldScope.BOOKING, bookingReference: " ag-26110012 ", reason: "Dispute under review",
+    });
+    expect(tx.publicIdentifier.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { publicCode: "AG-26110012" } }));
+    expect(tx.booking.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "booking-1" } }));
+    expect(tx.settlementHold.create).toHaveBeenCalledWith({ data: expect.objectContaining({ bookingId: "booking-1", vendorTenantId: "vendor-1" }) });
+    await expect(service.createHold(admin, {
+      scope: SettlementHoldScope.BOOKING, bookingReference: "AG-26110012", bookingId: "other-booking", reason: "Conflicting target",
+    })).rejects.toThrow("SETTLEMENT_HOLD_SCOPE_SHAPE_INVALID");
+    expect(tx.settlementHold.create).toHaveBeenCalledTimes(1);
+  });
+
   it("requires a hold reason after trimming whitespace", async () => {
     const errors = await validate(
       plainToInstance(SettlementHoldDto, {
