@@ -25,12 +25,17 @@ const labels: Record<string, string> = {
   UNASSIGNED: 'Unassigned', VERIFIED: 'Verified', ACTIVE: 'Active', INACTIVE: 'Inactive', EXPIRED: 'Expired', EXPIRING: 'Expiring soon',
   PENDING: 'Pending review', MISSING: 'Missing', UNDATED: 'Expiry needed', REJECTED: 'Rejected',
 };
+const payoutLabels = {
+  ASSIGNED: 'Verified and assigned', PENDING: 'Pending bank verification', REJECTED: 'Bank rejected',
+  UNASSIGNED: 'Assignment required', MISSING: 'Setup required', INACTIVE: 'Inactive outlet',
+};
 type Bank = { id?: string; bankName: string; accountNumberMasked: string; accountHolder: string; ifsc: string; verificationStatus: string; verificationNote?: string };
 type DocumentRow = {
   type: string; versionId?: string; required: boolean; status: string; submission?: string; reason?: string; uploadKey?: string;
   expiresAt?: string; proposedExpiry?: string; days?: number; renewable: boolean;
 };
 export type ApprovedProfile = {
+  payoutStatus?: keyof typeof payoutLabels | null;
   canEdit: boolean; canUpload: boolean; bank: Bank | null; banks: Bank[];
   business: Record<keyof typeof businessFields, string>; contacts: Record<keyof typeof contactFields, string>;
   businessRevision: string; contactsRevision: string; request: { status: string; reason?: string } | null;
@@ -183,8 +188,8 @@ export default function ApprovedBusinessProfile({ application }: { application: 
     {notice && <div role="status" className="alert success">{notice}</div>}
     {retry}
     <section className="kyc-card kyc-completion">
-      <div><b>{'Profile ' + health.percent + '% complete'}</b><span className="kyc-hint">{health.attention === 1 ? '1 item needs attention' : health.attention + ' items need attention'}</span></div>
-      <div className="kyc-progress" role="progressbar" aria-label="Profile completion" title="Based on required documents and licences" aria-valuenow={health.percent} aria-valuemin={0} aria-valuemax={100}>
+      <div><b>{'Required documents ' + health.percent + '% verified'}</b><span className="kyc-hint">{health.attention === 1 ? '1 document needs attention' : health.attention + ' documents need attention'}</span></div>
+      <div className="kyc-progress" role="progressbar" aria-label="Required documents verified" title="Based on required documents and licences" aria-valuenow={health.percent} aria-valuemin={0} aria-valuemax={100}>
         <i style={{ width: progress + '%' }} />
       </div>
     </section>
@@ -215,9 +220,15 @@ export default function ApprovedBusinessProfile({ application }: { application: 
       <section className="kyc-card">
         <h2>Bank account for payouts</h2>
         {bank ? <Details rows={[
-          ['Account', <>{activeBank || '—'} <Status value={bank.verificationStatus} /></>],
+          ['Account', activeBank],
           ['Holder', bank.accountHolder], ['IFSC', bank.ifsc],
         ]}/> : <p className="kyc-hint">Payout account details unavailable.</p>}
+        {canEdit && profile.payoutStatus && <Details rows={[
+          ['Payout readiness', <span className={`kyc-status ${profile.payoutStatus === 'ASSIGNED' ? 'green' : profile.payoutStatus === 'REJECTED' ? 'red' : 'amber'}`}>
+            {payoutLabels[profile.payoutStatus]}
+          </span>],
+        ]}/>}
+        {bank?.verificationStatus === 'REJECTED' && bank.verificationNote && <p className="kyc-hint">{bank.verificationNote}</p>}
         {banks.filter(item => item.verificationStatus !== 'VERIFIED' && item.id !== bank?.id).map(item =>
           <p className="kyc-hint" key={item.id}>{item.bankName} {item.accountNumberMasked} <Status value={item.verificationStatus} /> {item.verificationNote}</p>)}
         {canEdit && <div className="kyc-actions">

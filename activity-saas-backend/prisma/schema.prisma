@@ -1014,6 +1014,7 @@ model VendorBankAccount {
   id                      String                        @id @default(uuid())
   tenantId                String
   tenant                  Tenant                        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  onboardingApplicationId String?                       @unique
   accountNumberCiphertext String
   accountNumberMasked     String
   bankName                String

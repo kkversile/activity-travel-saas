@@ -79,3 +79,16 @@ it('saves contacts through the approved resource and reloads the persisted value
   expect(request.mock.calls[2][0]).toBe('/vendor/approved-profile/contacts');
   expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({ revision: 'r1', operationsContactName: 'Operator' });
 });
+
+it.each([
+  ['PENDING', 'Pending bank verification'], ['ASSIGNED', 'Verified and assigned'],
+  ['UNASSIGNED', 'Assignment required'], ['MISSING', 'Setup required'], ['REJECTED', 'Bank rejected'],
+])('separates 100% document verification from %s payout setup', async (payoutStatus, label) => {
+  vi.spyOn(api, 'request').mockResolvedValueOnce(application as never).mockResolvedValueOnce({
+    ...profile, payoutStatus, health: { percent: 100, attention: 0, rows: [{ ...insurance, status: 'VERIFIED' }] },
+  } as never);
+  render(<Onboarding/>);
+  expect(await screen.findByText('Required documents 100% verified')).toBeVisible();
+  expect(screen.getByText('Payout readiness')).toBeVisible();
+  expect(screen.getByText(label)).toBeVisible();
+});

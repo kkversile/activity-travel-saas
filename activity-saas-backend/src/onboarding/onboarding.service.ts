@@ -15,6 +15,7 @@ import { randomInt } from 'node:crypto';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { VENDOR_VERIFICATION_SETTINGS_KEY, defaultVendorVerificationSettings, normalizeVendorVerificationSettings } from '../common/mobile-verification-settings';
 import { assertVendorOnboardingDocumentsApproved, vendorOnboardingApprovalBlockers, vendorOnboardingReviewStatuses } from '../admin/vendor-onboarding-approval';
+import { queueOnboardingBank } from './onboarding-bank';
 import { lockVendorReview } from '../admin/vendor-onboarding-commercials';
 
 const DRAFT_STATUSES: VendorOnboardingStatus[] = [VendorOnboardingStatus.DRAFT, VendorOnboardingStatus.CHANGES_REQUESTED];
@@ -412,6 +413,13 @@ export class OnboardingService {
           where: { id: profile.id, verificationStatus: approved ? VendorVerificationStatus.PENDING : VendorVerificationStatus.VERIFIED },
           data: { verificationStatus: approved ? VendorVerificationStatus.VERIFIED : VendorVerificationStatus.PENDING },
         });
+        if (approved) {
+          const account = await queueOnboardingBank(tx, tenantId);
+          if (account) await this.audit.write(tx, {
+            actor, tenantId, action: 'VENDOR_BANK_ACCOUNT_QUEUED', entityType: 'VendorBankAccount',
+            entityId: account.id, metadata: { onboardingApplicationId: app.id },
+          });
+        }
         if (changed.count) await refreshVendorProductFeeds(tx, this.outbox, tenantId);
         const work = { type: 'VENDOR', referenceId: profile.id };
         const closed = { decision: dto.status, decidedAt: reviewedAt, decidedById: actor.sub };

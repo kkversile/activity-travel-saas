@@ -1,3 +1,4 @@
+import { onboardingBankProof } from '../onboarding/onboarding-bank';
 import { staffEmailReady, syncGuestLists } from '../vendor-tools/team-settings';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { BankAccountVerificationStatus, VendorOutletStatus } from '@prisma/client';
@@ -144,21 +145,69 @@ export class VendorOutletsService {
 
   async reviewBankAccount(actor: AuthUser, id: string, input: ReviewVendorBankAccountDto) {
     if (actor.role !== 'ADMIN' && actor.role !== 'SUPER_ADMIN') throw new NotFoundException('Bank account not found.');
-    const account = await this.prisma.vendorBankAccount.findUnique({ where: { id }, select: { id: true, tenantId: true, accountNumberMasked: true, bankName: true, ifsc: true, proofDocumentId: true, verificationStatus: true, active: true } });
-    if (!account) throw new NotFoundException('Bank account not found.');
-    if (input.status === 'VERIFIED') {
-      if (!input.note?.trim() || !account.proofDocumentId) throw new BadRequestException('Review bank evidence and provide a verification note.');
-      const proof = await this.prisma.fileAsset.findFirst({ where: { id: account.proofDocumentId, tenantId: account.tenantId, archivedAt: null, purpose: 'VENDOR_DOCUMENT' }, select: { id: true } });
-      if (!proof) throw new BadRequestException('A current bank proof document is required.');
-    }
-    if (input.status === 'REJECTED' && !input.note?.trim()) throw new BadRequestException('Provide a reason when rejecting bank verification.');
-    const updated = await this.prisma.vendorBankAccount.update({
-      where: { id },
-      data: { verificationStatus: input.status, verificationNote: input.note?.trim() || null, verifiedAt: input.status === 'VERIFIED' ? new Date() : null, verifiedById: input.status === 'VERIFIED' ? actor.sub : null },
-      select: { id: true, tenantId: true, accountNumberMasked: true, bankName: true, ifsc: true, verificationStatus: true, verificationNote: true, verifiedAt: true, active: true },
+    const verified = input.status === 'VERIFIED';
+    const note = input.note?.trim();
+    if (!note) throw new BadRequestException(verified ? 'Review bank evidence and provide a verification note.' : 'Provide a reason when rejecting bank verification.');
+    return this.prisma.$transaction(async tx => {
+      const account = await tx.vendorBankAccount.findUnique({ where: { id }, select: {
+        tenantId: true, active: true, verificationStatus: true, proofDocumentId: true, updatedAt: true,
+        onboardingApplicationId: true, accountNumberCiphertext: true,
+      } });
+      if (!account?.active) throw new NotFoundException('Bank account not found.');
+      if (account.verificationStatus !== 'PENDING') throw new ConflictException('This account has already been reviewed.');
+      const { tenantId, onboardingApplicationId, proofDocumentId } = account;
+      if (verified) {
+        const proof = proofDocumentId && await tx.fileAsset.findFirst({
+          where: { id: proofDocumentId, tenantId, archivedAt: null, purpose: 'VENDOR_DOCUMENT' }, select: { id: true },
+        });
+        if (!proof || (onboardingApplicationId && await onboardingBankProof(tx, tenantId) !== proofDocumentId)) {
+          throw new BadRequestException('A current bank proof document is required.');
+        }
+      }
+
+      if (onboardingApplicationId) {
+        const synced = await tx.vendorOnboardingApplication.updateMany({
+          where: { id: onboardingApplicationId, tenantId, status: 'APPROVED', bankVerificationStatus: 'PENDING',
+            bankAccountCiphertext: account.accountNumberCiphertext, bankOwnershipConfirmed: true },
+          data: { bankVerificationStatus: verified ? 'VERIFIED' : 'FAILED' },
+        });
+        if (!synced.count) throw new ConflictException('Onboarding details changed. Reload before reviewing this account.');
+      }
+      const result = await tx.vendorBankAccount.updateMany({
+        where: { id, tenantId, active: true, verificationStatus: 'PENDING', updatedAt: account.updatedAt },
+        data: { verificationStatus: input.status, verificationNote: note,
+          verifiedAt: verified ? new Date() : null, verifiedById: verified ? actor.sub : null },
+      });
+      if (!result.count) throw new ConflictException('Bank details changed. Reload before reviewing this account.');
+      const updated = await tx.vendorBankAccount.findUniqueOrThrow({
+        where: { id }, select: { id: true, tenantId: true, accountNumberMasked: true, bankName: true,
+          ifsc: true, verificationStatus: true, verificationNote: true, verifiedAt: true, active: true },
+      });
+      const audit = { tenantId, actorId: actor.sub, actorRole: actor.role };
+      await tx.auditLog.create({ data: {
+        ...audit, action: `VENDOR_BANK_ACCOUNT_${input.status}`, entityType: 'VendorBankAccount', entityId: id,
+        beforeState: { verificationStatus: account.verificationStatus },
+        afterState: { verificationStatus: updated.verificationStatus, note, accountNumberMasked: updated.accountNumberMasked,
+          bankName: updated.bankName, ifsc: updated.ifsc },
+      } });
+
+      // Only the original onboarding account can fill an empty main outlet.
+      // Subsequent bank changes still require the owner's explicit assignment.
+      if (verified && onboardingApplicationId) {
+        const eligible = { tenantId, isDefault: true, status: VendorOutletStatus.ACTIVE, bankAccountId: null };
+        const outlet = await tx.vendorOutlet.findFirst({ where: eligible, select: { id: true } });
+        if (outlet) {
+          const assigned = await tx.vendorOutlet.updateMany({
+            where: { id: outlet.id, ...eligible }, data: { bankAccountId: id },
+          });
+          if (assigned.count) await tx.auditLog.create({ data: {
+            ...audit, action: 'VENDOR_OUTLET_BANK_CHANGED', entityType: 'VendorOutlet', entityId: outlet.id,
+            beforeState: { bankAccountId: null }, afterState: { bankAccountId: id }, reason: 'Initial onboarding bank verified',
+          } });
+        }
+      }
+      return updated;
     });
-    await this.prisma.auditLog.create({ data: { tenantId: account.tenantId, actorId: actor.sub, actorRole: actor.role, action: `VENDOR_BANK_ACCOUNT_${input.status}`, entityType: 'VendorBankAccount', entityId: id, beforeState: { verificationStatus: account.verificationStatus }, afterState: { verificationStatus: updated.verificationStatus, note: updated.verificationNote, accountNumberMasked: updated.accountNumberMasked, bankName: updated.bankName, ifsc: updated.ifsc } } });
-    return updated;
   }
 
   adminOutlets(tenantId: string) {
