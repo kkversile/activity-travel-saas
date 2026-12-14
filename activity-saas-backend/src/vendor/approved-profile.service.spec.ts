@@ -17,11 +17,15 @@ function fixture() {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     vendorProfile: { update: jest.fn() },
+    vendorOnboardingApplication: {
+      findUniqueOrThrow: jest.fn().mockResolvedValue({ supplementalData: { categories: 'Day tours' } }),
+      update: jest.fn(),
+    },
   };
   const prisma = { $transaction: jest.fn(callback => callback(tx)) };
   const access = { requireOwner: jest.fn().mockResolvedValue('vendor') };
   const audit = { write: jest.fn() };
-  return { tx, audit, service: new ApprovedProfileService(prisma as any, access as any, audit as any) };
+  return { tx, audit, access, service: new ApprovedProfileService(prisma as any, access as any, audit as any) };
 }
 
 it('guards the approved-only write inside the transaction', async () => {
@@ -54,4 +58,62 @@ it('uses role names for legacy and reordered contacts and prefers saved override
   const contacts = [{ role: 'Emergency contact', name: 'Emergency' }, { role: 'Accounts & payouts' }, { role: 'Primary operations', name: 'Primary' }];
   expect(contactDefaults({ contacts })).toMatchObject({ operationsContactName: 'Primary', emergencyContactName: 'Emergency' });
   expect(contactDefaults({ contacts }, { operationsContactName: 'Updated' }).operationsContactName).toBe('Updated');
+});
+
+const identity = {
+  ...business, pan: 'ABCDE1234F', gstin: '32ABCDE1234F1Z5',
+  gstStatus: 'REGISTERED' as const, gstDeclaration: 'confirmed', entityType: 'LLP',
+};
+
+it('keeps identity pending and applies it atomically only on approval without losing categories', async () => {
+  const { service, tx, audit } = fixture();
+  await service.save(user, 'business', identity);
+  expect(tx.vendorOnboardingApplication.update).not.toHaveBeenCalled();
+  const data = tx.vendorProfileRevision.create.mock.calls[0][0].data.data;
+  expect(data).toMatchObject({ pan: identity.pan, gstin: identity.gstin });
+  tx.vendorProfileRevision.findFirst.mockResolvedValue({ data });
+  await service.review(user, 'vendor', 'change', { decision: 'APPROVED' });
+  expect(tx.vendorOnboardingApplication.update).toHaveBeenCalledWith({
+    where: { tenantId: 'vendor' }, data: expect.objectContaining({
+      panNumber: identity.pan, gstin: identity.gstin, gstStatus: 'REGISTERED', gstDeclarationAccepted: true,
+      supplementalData: { categories: 'Day tours', entityType: 'LLP', yearEstablished: '2009' },
+    }),
+  });
+  expect(tx.vendorProfile.update.mock.calls[0][0].data.gstin).toBe(identity.gstin);
+  expect(JSON.stringify(audit.write.mock.calls.map(call => call[1]))).not.toContain(identity.pan);
+});
+
+it('keeps identifiers unchanged for rejected requests and requires the owner to submit', async () => {
+  const { service, tx, access } = fixture();
+  access.requireOwner.mockRejectedValueOnce(new Error('Owner required'));
+  await expect(service.save(user, 'business', identity)).rejects.toThrow('Owner required');
+  expect(tx.vendorProfileRevision.create).not.toHaveBeenCalled();
+  tx.vendorProfileRevision.findFirst.mockResolvedValue({ data: identity });
+  await service.review(user, 'vendor', 'change', { decision: 'REJECTED', reason: 'Check certificate' });
+  expect(tx.vendorOnboardingApplication.update).not.toHaveBeenCalled();
+  expect(tx.vendorProfile.update).not.toHaveBeenCalled();
+});
+
+it('requires a declaration and matching PAN before accepting a GST correction', async () => {
+  const { service, tx } = fixture();
+  await expect(service.save(user, 'business', { ...identity, gstDeclaration: undefined })).rejects.toThrow('Confirm GST');
+  await expect(service.save(user, 'business', { ...identity, pan: 'XYZAB1234C' })).rejects.toThrow('must match');
+  expect(tx.vendorProfileRevision.create).not.toHaveBeenCalled();
+});
+
+it('does not expose revision identifiers to users without document permission', async () => {
+  const prisma = {
+    vendorOnboardingApplication: { findUnique: jest.fn().mockResolvedValue({ status: 'APPROVED', panNumber: identity.pan, gstin: identity.gstin }) },
+    vendorProfile: { findUniqueOrThrow: jest.fn().mockResolvedValue({}) },
+    vendorProfileRevision: { findFirst: jest.fn().mockResolvedValueOnce({ data: identity }).mockResolvedValue(null) },
+    vendorDocument: { findMany: jest.fn().mockResolvedValue([]) }, product: { findMany: jest.fn().mockResolvedValue([]) },
+  };
+  const access = { isOwner: () => false, list: () => ({ outlets: [] }) };
+  const service = new ApprovedProfileService(prisma as any, access as any, {} as any);
+  const result = await service.read({ ...user, organizationRole: 'VIEWER' });
+  expect(result.business).not.toHaveProperty('pan');
+  expect(result.business).not.toHaveProperty('gstin');
+  expect(result.pan).toBeNull();
+  expect(result.gstin).toBeNull();
+  expect(result.bank).toBeNull();
 });

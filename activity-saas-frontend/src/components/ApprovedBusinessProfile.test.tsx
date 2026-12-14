@@ -92,3 +92,74 @@ it.each([
   expect(screen.getByText('Payout readiness')).toBeVisible();
   expect(screen.getByText(label)).toBeVisible();
 });
+
+it('ranks required issues ahead of optional renewals and flags a GST conflict', async () => {
+  const rows = [
+    { ...insurance, type: 'TRADE_LICENSE', required: false, status: 'UNDATED' },
+    { ...insurance, type: 'GSTIN', required: false, renewable: false, status: 'VERIFIED' },
+    { ...insurance, type: 'BOAT_LICENSE', status: 'MISSING', submission: undefined },
+  ];
+  vi.spyOn(api, 'request').mockResolvedValueOnce(application as never).mockResolvedValueOnce({
+    ...profile, payoutStatus: 'MISSING', health: { rows, percent: 0, attention: 1 },
+  } as never);
+  render(<Onboarding/>);
+  expect(await screen.findByText('0 of 1 required documents verified')).toBeVisible();
+  expect(screen.getByText(/1 optional item excluded/)).toBeVisible();
+  expect(screen.getByText(/verified GST certificate/)).toBeVisible();
+  expect(screen.getByText(/For cruises, boats/)).toBeVisible();
+  expect(screen.getAllByRole('button', { name: /^Upload/ })[0]).toHaveAccessibleName('Upload for Boat licence');
+  expect(screen.getByRole('button', { name: 'Set up payout account' })).toBeVisible();
+});
+
+it('submits identity corrections only for review and locks editing while pending', async () => {
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(application as never)
+    .mockResolvedValueOnce({ ...profile, businessRevision: 'r2' } as never).mockResolvedValueOnce({} as never)
+    .mockResolvedValueOnce({ ...profile, request: { status: 'PENDING' } } as never);
+  render(<Onboarding/>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit business details' }));
+  const dialog = within(screen.getByRole('dialog'));
+  fireEvent.change(dialog.getByLabelText('PAN'), { target: { value: 'abcde1234f' } });
+  fireEvent.change(dialog.getByLabelText('Business type'), { target: { value: 'LLP' } });
+  fireEvent.change(dialog.getByLabelText('GST registration'), { target: { value: 'REGISTERED' } });
+  fireEvent.change(dialog.getByLabelText('GSTIN'), { target: { value: '32abcde1234f1z5' } });
+  fireEvent.click(dialog.getByRole('checkbox'));
+  fireEvent.submit(dialog.getByRole('button', { name: 'Submit for review' }).closest('form')!);
+  await screen.findByText(/Business changes are being reviewed/);
+  expect(screen.queryByRole('button', { name: 'Edit business details' })).toBeNull();
+  expect(screen.queryByText('ABCDE1234F')).toBeNull();
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toMatchObject({
+    revision: 'r2', pan: 'ABCDE1234F', entityType: 'LLP', gstStatus: 'REGISTERED', gstin: '32ABCDE1234F1Z5', gstDeclaration: 'confirmed',
+  });
+});
+
+it('updates just the outlet location and refreshes the count', async () => {
+  const outlet = { id: 'o1', isDefault: true, name: 'Main', status: 'ACTIVE', productCount: 3 };
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(application as never)
+    .mockResolvedValueOnce({ ...profile, outlets: [outlet] } as never).mockResolvedValueOnce({} as never)
+    .mockResolvedValueOnce({ ...profile, outlets: [{ ...outlet, location: 'Munnar' }] } as never);
+  render(<Onboarding/>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit location for Main' }));
+  fireEvent.change(screen.getByLabelText('Main'), { target: { value: 'Munnar' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save location' }));
+  await screen.findByText(/Munnar .* 3 products/);
+  expect(request.mock.calls[2]).toEqual(['/vendor/outlets/o1', { method: 'PATCH', body: JSON.stringify({ location: 'Munnar' }) }]);
+});
+
+it('offers only verified beneficiaries and shows the saved assignment on refresh', async () => {
+  const outlet = { id: 'main', name: 'Main', isDefault: true, status: 'ACTIVE', productCount: 2 };
+  const bank = { id: 'verified', bankName: 'Example', accountNumberMasked: '••••1122', verificationStatus: 'VERIFIED' };
+  const current = { ...profile, bank, banks: [bank, { ...bank, id: 'pending', bankName: 'Other', verificationStatus: 'PENDING' }] };
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(application as never)
+    .mockResolvedValueOnce({ ...current, outlets: [outlet], payoutStatus: 'UNASSIGNED' } as never)
+    .mockResolvedValueOnce({} as never)
+    .mockResolvedValueOnce({ ...current, outlets: [{ ...outlet, bankAccountId: bank.id }], payoutStatus: 'ASSIGNED' } as never);
+  render(<Onboarding/>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Assign payout account' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.queryByText(/Other/)).toBeNull();
+  fireEvent.change(dialog.getByLabelText('Outlet'), { target: { value: outlet.id } });
+  fireEvent.change(dialog.getByLabelText('Verified account'), { target: { value: bank.id } });
+  fireEvent.click(dialog.getByRole('button', { name: 'Assign account' }));
+  await screen.findByText('Verified and assigned');
+  expect(request.mock.calls[2]).toEqual(['/vendor/outlets/main/bank-account', { method: 'PATCH', body: JSON.stringify({ bankAccountId: bank.id }) }]);
+});

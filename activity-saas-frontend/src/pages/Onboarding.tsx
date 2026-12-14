@@ -2714,7 +2714,7 @@ export default function Onboarding({
                   <b>Ongoing compliance</b>
                   <ul>
                     <li>
-                      Expiry reminders 30, 15 and 3 days before a licence
+                      Expiry reminders 30, 15, 7 and 3 days before a licence
                       lapses.
                     </li>
                     <li>

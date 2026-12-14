@@ -213,15 +213,15 @@ describe('VendorNotificationWorker', () => {
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-2');
   });
 
-  it('sends the configured 30/15/3-day document expiry reminder through the email preference', async () => {
-    outbox.claimPending.mockResolvedValue([{ id: 'event-3', tenantId: 'vendor-1', eventType: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_30', aggregateType: 'VendorDocumentVersion', aggregateId: 'version-1', payload: { daysRemaining: 30 }, attemptCount: 1 }]);
+  it.each([30, 15, 7, 3])('sends the configured %i-day document expiry reminder through the email preference', async days => {
+    outbox.claimPending.mockResolvedValue([{ id: 'event-3', tenantId: 'vendor-1', eventType: 'VENDOR_DOCUMENT_EXPIRY_REMINDER_' + days, aggregateType: 'VendorDocumentVersion', aggregateId: 'version-1', payload: { daysRemaining: days }, attemptCount: 1 }]);
     prisma.globalSetting.findFirst.mockResolvedValue({ value: { documentExpiryEmail: true } });
 
     await worker.dispatch();
 
-    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), leasedEvents);
+    expect(outbox.claimPending).toHaveBeenCalledWith(25, expect.arrayContaining(['VENDOR_DOCUMENT_EXPIRY_REMINDER_30', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_15', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_7', 'VENDOR_DOCUMENT_EXPIRY_REMINDER_3']), leasedEvents);
     expect(prisma.vendorDocumentVersion.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'version-1', vendorDocument: { tenantId: 'vendor-1' } } }));
-    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Document expires in 30 days · PUBLIC LIABILITY INSURANCE' }));
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'owner@example.test', subject: 'Document expires in ' + days + ' days · PUBLIC LIABILITY INSURANCE' }));
     expect(outbox.markProcessed).toHaveBeenCalledWith('event-3');
   });
 

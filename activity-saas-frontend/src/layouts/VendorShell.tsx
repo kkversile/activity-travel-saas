@@ -180,6 +180,7 @@ export default function VendorShell({
         </button>
         <div className="partner-topbar-popover" id="partner-account-menu" popover="auto">
           <b>{vendorName}</b><p>{[vendorLocation, statusLabel].filter(Boolean).join(' · ')}</p>
+          {navItems.some(item => item.key === 'onboarding') && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('onboarding')}>Business profile &amp; KYC</button>}
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('settings')}>Team &amp; settings</button>
           {showHelp && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('help')}>Help &amp; support</button>}
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={onChangePassword}>Change password</button>

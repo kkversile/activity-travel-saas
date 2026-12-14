@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, VendorGstStatus } from '@prisma/client';
 import { IsEmail, IsIn, IsString, Matches, MaxLength, ValidateIf } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
@@ -14,6 +14,17 @@ class RevisionDto {
 }
 
 export class BusinessDto extends RevisionDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['Proprietorship', 'Partnership firm', 'LLP', 'Private Limited', 'Public Limited', 'Trust / Society', 'Government body'])
+  entityType?: string;
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/^[A-Z]{5}[0-9]{4}[A-Z]$/, { message: 'Enter a valid 10-character PAN.' }) pan?: string;
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['REGISTERED', 'NOT_REGISTERED']) gstStatus?: 'REGISTERED' | 'NOT_REGISTERED';
+  @ValidateIf((_, value) => value !== undefined)
+  @Matches(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, { message: 'Enter a valid 15-character GSTIN.' }) gstin?: string;
+  @ValidateIf(input => input.gstStatus !== undefined || input.gstDeclaration !== undefined)
+  @IsIn(['confirmed']) gstDeclaration?: string;
   @Matches(/\S/) @MaxLength(180) legalBusinessName!: string;
   @Matches(/\S/) @MaxLength(180) displayName!: string;
   @Matches(/\S/) @MaxLength(300) addressLine!: string;
@@ -87,6 +98,8 @@ export class ApprovedProfileService {
       }) : [],
     ]);
     const extra = (application.supplementalData || {}) as Record<string, unknown>;
+    // Keep reviewed identifiers behind document.view, including for legacy revisions.
+    const approved = (business?.data || {}) as Record<string, string>;
     const counts = new Map<string, number>();
     for (const { outletId } of products) if (outletId) counts.set(outletId, (counts.get(outletId) || 0) + 1);
     const outlets = scope.outlets.map(({ id, name, location, status, isDefault, bankAccountId }) => ({
@@ -114,11 +127,11 @@ export class ApprovedProfileService {
       business: {
         legalBusinessName: profile.legalBusinessName || application.legalBusinessName || '',
         displayName: profile.displayName || application.businessDisplayName || '',
-        addressLine: application.addressLine || '', city: profile.operatingCity || application.city || '',
-        state: profile.operatingRegion || application.state || '', pinCode: application.pinCode || '',
-        yearEstablished: String(extra.yearEstablished || ''), ...(business?.data as Record<string, string>),
+        addressLine: approved.addressLine || application.addressLine || '', city: profile.operatingCity || application.city || '',
+        state: profile.operatingRegion || application.state || '', pinCode: approved.pinCode || application.pinCode || '',
+        yearEstablished: approved.yearEstablished ?? String(extra.yearEstablished || ''),
       },
-      entityType: String(extra.entityType || ''),
+      entityType: String(extra.entityType || ''), gstStatus: application.gstStatus,
       gstin: hasPermission(user, 'document.view') ? profile.gstin || application.gstin : null,
       pan: hasPermission(user, 'document.view') ? application.panNumber : null,
       businessRevision: latest?.id || '', contactsRevision: contacts?.id || '',
@@ -134,9 +147,25 @@ export class ApprovedProfileService {
     if ('yearEstablished' in fields && fields.yearEstablished && (+fields.yearEstablished < 1000 || +fields.yearEstablished > new Date().getUTCFullYear())) {
       throw new BadRequestException('Enter a valid year established.');
     }
-    const data = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, value.trim()]));
+    if ('yearEstablished' in fields) {
+      if (Boolean(fields.gstin) !== (fields.gstStatus === 'REGISTERED') ||
+          Boolean(fields.gstStatus) !== (fields.gstDeclaration === 'confirmed')) {
+        throw new BadRequestException('Confirm GST registration and include a GSTIN only when registered.');
+      }
+    }
+    const data = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined).map(([key, value]) => [key, value.trim()]));
     return this.prisma.$transaction(async tx => {
       await this.lockApproved(tx, tenantId);
+      if (data.pan || data.gstin) {
+        const current = await tx.vendorOnboardingApplication.findUniqueOrThrow({
+          where: { tenantId }, select: { panNumber: true, gstin: true },
+        });
+        const pan = data.pan || current.panNumber;
+        const gstin = data.gstStatus === 'NOT_REGISTERED' ? null : data.gstin || current.gstin;
+        if (pan && gstin && gstin.slice(2, 12) !== pan) {
+          throw new BadRequestException('The PAN and GSTIN must match. Submit both corrections together.');
+        }
+      }
       const previous = await tx.vendorProfileRevision.findFirst({ where: { tenantId, section }, orderBy: newest });
       if ((previous?.id || '') !== revision || previous?.status === 'PENDING') throw new ConflictException('Profile changed. Reload to see the current details.');
       const status = section === 'contacts' ? 'APPROVED' : 'PENDING';
@@ -170,7 +199,20 @@ export class ApprovedProfileService {
       if (!updated.count) throw new ConflictException('This request has already been reviewed.');
       if (input.decision === 'APPROVED') {
         const fields = request.data as Record<string, string>;
+        const { supplementalData } = await tx.vendorOnboardingApplication.findUniqueOrThrow({
+          where: { tenantId }, select: { supplementalData: true },
+        });
+        const gstin = fields.gstStatus === 'NOT_REGISTERED' ? null : fields.gstin;
+        await tx.vendorOnboardingApplication.update({ where: { tenantId }, data: {
+          legalBusinessName: fields.legalBusinessName, businessDisplayName: fields.displayName,
+          addressLine: fields.addressLine, city: fields.city, state: fields.state, pinCode: fields.pinCode,
+          panNumber: fields.pan, gstin, gstStatus: fields.gstStatus as VendorGstStatus | undefined,
+          gstDeclarationAccepted: fields.gstDeclaration === 'confirmed' ? true : undefined,
+          supplementalData: { ...(supplementalData as Prisma.JsonObject), yearEstablished: fields.yearEstablished,
+            ...(fields.entityType ? { entityType: fields.entityType } : {}) },
+        } });
         await tx.vendorProfile.update({ where: { tenantId }, data: {
+          gstin,
           legalBusinessName: fields.legalBusinessName, displayName: fields.displayName,
           operatingCity: fields.city, operatingRegion: fields.state,
         } });
