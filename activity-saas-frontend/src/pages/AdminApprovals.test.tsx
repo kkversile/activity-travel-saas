@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
 import AdminApprovals from './AdminApprovals';
 
@@ -39,9 +39,67 @@ async function openReview() {
   return screen.findByRole('dialog', { name: product.title });
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+const originalUrl = window.location.href;
+beforeEach(() => { window.history.replaceState(null, '', '/admin/approvals?view=all'); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, '', originalUrl); });
 
 describe('Admin work queue', () => {
+  it('opens Mine from the sidebar and restores typed and overdue views from links', async () => {
+    window.history.replaceState(null, '', '/admin/approvals');
+    const queueRows = [
+      { ...product, canClaim: true, sla: 'OVERDUE', productReviewKind: 'NEW_PRODUCT' },
+      { ...other, canClaim: false, assigneeId: 'another-reviewer', sla: 'ON_TRACK', productReviewKind: 'PRODUCT_EDIT' },
+      { id: 'refund-other', type: 'REFUND', title: 'Overdue refund', canClaim: false, sla: 'OVERDUE', updatedAt: product.updatedAt },
+    ];
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return queueRows as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    const filters = within(screen.getByRole('group', { name: 'Filter work queue' }));
+    expect(filters.getByRole('button', { name: 'Mine' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText(product.title)).toBeVisible();
+    expect(screen.queryByText(other.title)).not.toBeInTheDocument();
+
+    function follow(query: string) {
+      window.history.pushState(null, '', '/admin/approvals' + query);
+      fireEvent(window, new PopStateEvent('popstate'));
+    }
+    follow('?type=PRODUCT&view=overdue');
+    expect(filters.getByRole('button', { name: 'Overdue' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Product QC only')).toBeVisible();
+    expect(screen.queryByText('Overdue refund')).not.toBeInTheDocument();
+    fireEvent.click(filters.getByRole('button', { name: 'Overdue' }));
+    expect(window.location.search).toBe('?view=overdue');
+    expect(screen.getByText('Overdue refund')).toBeVisible();
+
+    follow('?type=PRODUCT_EDIT');
+    expect(filters.getByRole('button', { name: 'Product edit' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(other.title)).toBeVisible();
+    expect(screen.queryByText(product.title)).not.toBeInTheDocument();
+
+    fireEvent.click(filters.getByRole('button', { name: 'All' }));
+    expect(window.location.search).toBe('?view=all');
+    expect(screen.getByText(product.title)).toBeVisible();
+    expect(screen.getByText(other.title)).toBeVisible();
+    fireEvent.click(filters.getByRole('button', { name: 'Mine' }));
+    expect(window.location.search).toBe('');
+    expect(screen.queryByText(other.title)).not.toBeInTheDocument();
+  });
+
+  it('includes all visible reviews in the Super Admin Mine view', async () => {
+    window.history.replaceState(null, '', '/admin/approvals');
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return [{ ...other, assigneeId: 'another-reviewer' }] as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals canManageStaff currentUserId="super-admin" onNavigate={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Mine' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText(other.title)).toBeVisible();
+  });
+
   const coupon = {
     code: 'NEWYEAR250', name: 'New Year offer', publicCode: 'CPN-0012', queueCode: 'APR-0135', requesterName: 'Neha Kapoor',
     createdAt: '2026-12-14T00:00:00Z', status: 'PENDING_APPROVAL', discountType: 'FIXED', discountValue: '250',

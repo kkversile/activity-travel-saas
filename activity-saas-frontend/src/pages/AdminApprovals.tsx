@@ -36,6 +36,17 @@ type Approval = {
   ageMinutes?: number; slaHours?: number; sla?: string; productReviewKind?: 'NEW_PRODUCT' | 'PRODUCT_EDIT';
 };
 
+type QueueView = 'MINE' | 'OVERDUE' | 'ALL';
+
+function queueLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const couponReviewId = params.get('couponReview') || '';
+  const type = params.get('type') || (couponReviewId ? 'PLATFORM_COUPON' : '');
+  const view = params.get('view');
+  const queueView: QueueView = view === 'overdue' ? 'OVERDUE' : view === 'mine' ? 'MINE' : view === 'all' || type ? 'ALL' : 'MINE';
+  return { type, queueView, couponReviewId };
+}
+
 const queueTab = (row: Approval) => row.creditOnly ? 'CREDIT_LIMIT' : row.productReviewKind || row.type;
 const usesReviewNotes = (type: Approval['type']) => routedApproval(type) || type === 'AGENT_COMMERCIAL' || type === 'AGENT_TIER_DEFAULTS';
 const boostDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -147,17 +158,13 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     { bookingId?: string; refundId?: string; payoutId?: string; tab: 'pending' | 'failed' | 'payouts' }) => void;
 }) {
   const [rows, setRows] = useState<Approval[]>([]);
-  const [type, setType] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('type') || (params.has('couponReview') ? 'PLATFORM_COUPON' : '');
-  });
-  const [queueView, setQueueView] = useState<string>(() => new URLSearchParams(window.location.search).get('view') === 'mine' ? 'MINE' : 'ALL');
+  const [{ type, queueView }, setQueue] = useState(queueLocation);
   const [staff, setStaff] = useState<Array<{ id: string; fullName: string; role: string; staffRole?: string; staffSlaLead?: boolean; authenticator?: { enabledAt: string } | null }>>([]);
   const [qc, setQc] = useState<Approval>();
   const [decisionRow, setDecisionRow] = useState<Approval>();
   const [applicationTenantId, setApplicationTenantId] = useState<string>();
   const [refundReviewId, setRefundReviewId] = useState<string>();
-  const [couponReviewId, setCouponReviewId] = useState(() => new URLSearchParams(window.location.search).get('couponReview') || '');
+  const [couponReviewId, setCouponReviewId] = useState(() => queueLocation().couponReviewId);
   const reviewDrawer = useRef<HTMLDialogElement>(null);
   const [agentReview, setAgentReview] = useState<{ id: string; data?: AgentCommercialReview; error?: string }>();
   const [vendorCommercial, setVendorCommercial] = useState<{ id: string; data?: VendorCommercialReview; error?: string }>();
@@ -180,6 +187,15 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   }
 
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    function followQueueLink() {
+      const selection = queueLocation();
+      setQueue(selection);
+      setCouponReviewId(selection.couponReviewId);
+    }
+    window.addEventListener('popstate', followQueueLink);
+    return () => window.removeEventListener('popstate', followQueueLink);
+  }, []);
   useEffect(() => {
     void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
   }, []);
@@ -216,14 +232,23 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   function matchesQueue(row: Approval) {
     if (type && type !== queueTab(row) && !(type === 'PRODUCT' && row.type === 'PRODUCT')) return false;
     if (queueView === 'OVERDUE') return row.sla === 'OVERDUE';
-    if (queueView === 'MINE') return row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true;
+    if (queueView === 'MINE' && !canManageStaff) return row.assigneeId ? row.assigneeId === currentUserId : row.canClaim === true;
     return true;
   }
   const slaProgress = (row: Approval) => (row.ageMinutes ?? 0) / Math.max(1, (row.slaHours ?? 48) * 60);
   const visible = rows.filter(matchesQueue).sort((a, b) => slaProgress(b) - slaProgress(a));
-  function selectQueue(view: string, nextType = '') {
-    setQueueView(view);
-    setType(nextType);
+  function selectQueue(view: QueueView, nextType = '') {
+    if (view === queueView && nextType === type) return;
+    const url = new URL(window.location.href);
+    if (nextType) url.searchParams.set('type', nextType);
+    else url.searchParams.delete('type');
+    const defaultView = nextType ? 'ALL' : 'MINE';
+    if (view === defaultView) url.searchParams.delete('view');
+    else url.searchParams.set('view', view.toLowerCase());
+    url.searchParams.delete('couponReview');
+    window.history.pushState(window.history.state, '', url);
+    setQueue(queueLocation());
+    setCouponReviewId('');
   }
   async function assign(row: Approval, assigneeId?: string) {
     if (busyId) return;
@@ -387,6 +412,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     const url = new URL(window.location.href);
     if (!url.searchParams.has('couponReview')) return;
     url.searchParams.delete('couponReview');
+    if (type && !url.searchParams.has('type')) url.searchParams.set('type', type);
     window.history.replaceState(window.history.state, '', url);
   }
 
@@ -509,9 +535,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     <div className="queue-filters" role="group" aria-label="Filter work queue">
       <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
       <button aria-pressed={queueView === 'OVERDUE'} onClick={() => selectQueue('OVERDUE')}>Overdue</button>
-      {types.map(key => <button key={key} aria-pressed={type === key} onClick={() => selectQueue('ALL', key)}>{queueLabels[key] || key}</button>)}
+      {types.map(key => <button key={key} aria-pressed={queueView === 'ALL' && type === key} onClick={() => selectQueue('ALL', key)}>{queueLabels[key] || key}</button>)}
       <button aria-pressed={queueView === 'ALL' && !type} onClick={() => selectQueue('ALL')}>All</button>
     </div>
+    {type && queueView !== 'ALL' && <p className="muted queue-filter-scope">{queueLabels[type] || type} only</p>}
     <Panel title={`${visible.length} waiting`}>
       {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
         <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>

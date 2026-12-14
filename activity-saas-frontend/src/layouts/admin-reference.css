@@ -161,6 +161,15 @@ html[data-default-midnight] .admin-shell {
   overflow: auto;
 }
 .admin-shell .admin-work-queue { min-width: 0; overflow-wrap: anywhere; }
+.admin-shell .admin-work-queue .queue-filters { gap: 2px; margin: 0; border-bottom: 1px solid var(--voya-border); }
+.admin-shell .admin-work-queue .queue-filters button {
+  padding: 9px 12px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent;
+  border-radius: 0; background: transparent; color: var(--voya-muted); box-shadow: none;
+}
+.admin-shell .admin-work-queue .queue-filters button[aria-pressed=true] {
+  border-bottom-color: var(--voya-primary); color: var(--voya-primary); font-weight: 600;
+}
+.admin-work-queue .queue-filter-scope { margin: 0; }
 .admin-shell .admin-work-queue .panel-body { min-width: 0; }
 .admin-shell .admin-sidebar .admin-nav-label { color: #9cc9c0; }
 .admin-shell .admin-overview .admin-dashboard-tools {

@@ -3,7 +3,7 @@ import { api } from '../api';
 import { queueLabels } from './admin-work-queue-labels';
 
 type Destination = 'vendors' | 'agents' | 'products' | 'bookings' | 'approvals' | 'distribution';
-type Navigation = { q?: string; queueType?: string; queueView?: 'mine'; section?: 'sync-errors' };
+type Navigation = { q?: string; queueType?: string; queueView?: 'mine' | 'all' | 'overdue'; section?: 'sync-errors' };
 type Market = {
   currency: string; gmv: number; bookings: number; cancelled: number; disputes?: number;
   netRevenue?: number | null; revenueRecorded?: number; changePercent: number | null;
@@ -117,7 +117,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
       </div>}
       <div className="overview-stack">
         <section className="overview-card"><div className="overview-card-heading"><h3>Work queue</h3>
-          {canNavigate('approvals') && <button className="link-button" aria-label="Open all work items" onClick={() => onNavigate('approvals')}>Open</button>}</div>
+          {canNavigate('approvals') && <button className="link-button" aria-label="Open all work items" onClick={() => onNavigate('approvals', { queueView: 'all' })}>Open</button>}</div>
           {queueTypes.length ? <dl>{queueTypes.map(group => <div key={group.type}>
             <dt><button className="link-button" onClick={() => onNavigate('approvals', { queueType: group.type })}>{queueLabels[group.type] || group.type.replaceAll('_', ' ')}</button></dt>
             <dd>{group.count}{group.overdue > 0 && <small className="queue-sla overdue">{group.overdue} overdue</small>}</dd>
@@ -130,7 +130,7 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
           </div>)}
           {queueTypes.filter(group => group.overdue > 0 && group.type === 'PRODUCT').map(group => <div className="overview-alert" key={group.type}>
             <span>{group.overdue} {group.overdue === 1 ? 'product review is' : 'product reviews are'} past SLA</span>
-            <button className="btn small" onClick={() => onNavigate('approvals', { queueType: group.type })}>Open</button>
+            <button className="btn small" onClick={() => onNavigate('approvals', { queueType: group.type, queueView: 'overdue' })}>Open</button>
           </div>)}
           {queueTypes.filter(group => group.type === 'PAYOUT').map(group => <div className="overview-alert" key={group.type}>
             <span>{group.count} {group.count === 1 ? 'payout is' : 'payouts are'} waiting for release review</span>
