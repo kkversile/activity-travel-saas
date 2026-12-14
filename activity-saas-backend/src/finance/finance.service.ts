@@ -65,6 +65,10 @@ const settlementTypes = [
   FinancialEventType.VENDOR_ADJUSTMENT,
 ];
 
+function batchHasTestPayments(batch: { payout?: { mockTransfer: boolean } | null; lines: { booking?: { mockPayment: boolean } | null }[] }) {
+  return Boolean(batch.payout?.mockTransfer || batch.lines.some(line => line.booking?.mockPayment));
+}
+
 function indianFinancialYear(date: Date) {
   const indiaTime = new Date(date.getTime() + 330 * 60 * 1000);
   const startYear = indiaTime.getUTCMonth() >= 3 ? indiaTime.getUTCFullYear() : indiaTime.getUTCFullYear() - 1;
@@ -1567,6 +1571,8 @@ export class FinanceService {
       const rows = await tx.payout.findMany({ where: { id: { in: payoutIds } }, orderBy: { id: "asc" } });
       if (rows.length !== payoutIds.length || rows.some(payout => +isoWeekInfo(payout.dueDate).start !== +starts))
         throw new ConflictException("PAYOUT_WEEK_SELECTION_CHANGED");
+      if (rows.some(payout => payout.mockTransfer))
+        throw new ConflictException("PAYOUT_WEEK_TEST_TRANSFER");
 
       // Keep the lock order used for individual payouts, with stable ordering within each table.
       const outlets = [...new Set(rows.flatMap(payout => payout.outletId ? [payout.outletId] : []))];
@@ -1835,6 +1841,7 @@ export class FinanceService {
       include: {
         lines: {
           include: {
+            booking: { select: { mockPayment: true } },
             allocations: {
               select: {
                 financialEventId: true,
@@ -1863,17 +1870,20 @@ export class FinanceService {
           })
         : Promise.resolve([]),
     ]);
-    return rows.map((row: any) => {
+    return rows.map(row => {
       const activeHeld = this.heldAmountForBatch(row, holds);
-      const persistedHeld = this.decimal(row.payout?.heldAmount ?? 0);
-      const isReleased = [PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED].includes(row.payout?.status);
+      const payout = row.payout;
+      const persistedHeld = this.decimal(payout?.heldAmount ?? 0);
+      const releasedStatuses: PayoutStatus[] = [PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED];
+      const isReleased = payout && releasedStatuses.includes(payout.status);
       const heldAmount = isReleased ? persistedHeld : activeHeld;
       const netPayable = isReleased
-        ? this.decimal(row.payout.amount)
+        ? this.decimal(payout.amount)
         : Prisma.Decimal.max(this.decimal(row.netPayable).minus(activeHeld), 0);
       return {
         ...row,
-        lines: row.lines.map(({ allocations, ...line }: any) => line),
+        hasTestPayments: batchHasTestPayments(row),
+        lines: row.lines.map(({ allocations, booking, ...line }) => line),
         publicCode: codes.get(row.id) || null,
         heldAmount: heldAmount.toFixed(2),
         netPayable: netPayable.toFixed(2),
@@ -2159,13 +2169,13 @@ export class FinanceService {
     }
   }
   async holds() {
-    const bookingSelect = { id: true, bookingCode: true } as const;
+    const bookingSelect = { id: true, bookingCode: true, mockPayment: true } as const;
     const holds = await this.prisma.settlementHold.findMany({
       where: { status: SettlementHoldStatus.ACTIVE },
       include: {
         vendorTenant: { select: { name: true } },
         booking: { select: bookingSelect },
-        financialEvent: { select: { reference: true, type: true, booking: { select: bookingSelect } } },
+        financialEvent: { select: { reference: true, type: true, booking: { select: bookingSelect }, payout: { select: { mockTransfer: true } } } },
       },
       orderBy: [{ createdAt: "desc" }, { id: "asc" }],
     });
@@ -2188,9 +2198,11 @@ export class FinanceService {
         select: {
           vendorTenantId: true,
           currency: true,
+          payout: { select: { mockTransfer: true } },
           lines: {
             select: {
               bookingId: true,
+              booking: { select: { mockPayment: true } },
               netVendorPayable: true,
               allocations: { select: { financialEventId: true, financialEvent: { select: { amount: true, vendorAmount: true } } } },
             },
@@ -2207,13 +2219,16 @@ export class FinanceService {
     }
     return holds.map(({ vendorTenant, booking, financialEvent, ...hold }) => {
       const target = booking ?? financialEvent?.booking;
+      const testPayment = Boolean(target?.mockPayment || financialEvent?.payout?.mockTransfer);
       const amounts = new Map<string, Prisma.Decimal>();
       for (const batch of batchesByVendor.get(hold.vendorTenantId) ?? []) {
+        if (batchHasTestPayments(batch) !== testPayment) continue;
         const amount = settlementHeldAmount(batch, [hold]);
         if (amount.gt(0)) amounts.set(batch.currency, (amounts.get(batch.currency) ?? this.zero()).plus(amount));
       }
       return {
         ...hold,
+        ...(testPayment && { testPayment }),
         vendorName: vendorTenant.name,
         booking: target ? { id: target.id, reference: bookingCodes.get(target.id) ?? target.bookingCode } : null,
         eventLabel: financialEvent?.reference || financialEvent?.type || null,

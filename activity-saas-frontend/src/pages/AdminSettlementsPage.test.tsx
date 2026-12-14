@@ -72,6 +72,45 @@ describe('Finance configuration role controls', () => {
 });
 
 describe('Finance payout bank verification mapping', () => {
+  it('keeps test payments visible while excluding them from operating totals and weekly actions', async () => {
+    const real = { id: 'real-payout', publicCode: 'PO-1001', tenantId: 'vendor-1', currency: 'INR', amount: '900',
+      status: 'READY_TO_RELEASE', dueDate: '2031-03-11', bankVerifiedForRelease: true, authorizationCurrent: true,
+      beneficiarySnapshot: { bankName: 'Sample Bank', accountNumberMasked: '••••1234' },
+      releaseApproval: { id: 'real-approval', status: 'PENDING', requestedById: 'maker', authorization: {} }, canApproveRelease: true };
+    const test = { ...real, id: 'test-payout', publicCode: 'PO-1002', amount: '3400', dueDate: '2031-03-18', mockTransfer: true,
+      beneficiarySnapshot: { bankName: 'Test gateway', accountNumberMasked: 'TEST' },
+      releaseApproval: { ...real.releaseApproval, id: 'test-approval' } };
+    const batch = (payout: typeof real, heldAmount: string) => ({
+      id: payout.id+'-batch', batchCode: payout.id+'-batch', vendorTenantId: payout.tenantId, outletId: 'outlet-1',
+      netPayable: payout.amount, currency: payout.currency, status: 'READY_FOR_PAYOUT', lineCount: 0, payout, heldAmount,
+    });
+    const refund = { id: 'ordinary-refund', publicCode: 'RF-1001', amount: '500', currency: 'INR', status: 'PENDING',
+      booking: { bookingCode: 'VY-1001' }, cancellation: { reason: 'Activity cancelled' } };
+    vi.spyOn(api, 'request').mockImplementation(async path => ({
+      '/admin/settlements': [
+        batch(real, '100'), batch(test, '600'),
+        { ...batch(test, '400'), id: 'blocked-test', payout: null, hasTestPayments: true, status: 'PAYOUT_BLOCKED', createdAt: '2031-03-19' },
+      ],
+      '/admin/payouts': [real, test],
+      '/admin/refunds': [refund, { ...refund, id: 'test-refund', publicCode: 'RF-1002', amount: '2400', booking: { bookingCode: 'VY-1002', mockPayment: true } }],
+      '/admin/finance/vendors': [{ id: 'vendor-1', name: 'River Trails' }],
+    }[path] ?? []) as never);
+    render(<AdminSettlements financeStaff />);
+    const week = await screen.findByRole('combobox', { name: 'Payout week' });
+    expect(screen.getByText('Payout batch due').parentElement).toHaveTextContent('₹900.00');
+    expect(screen.getAllByText('Held').find(item => item.parentElement?.classList.contains('kpi-card'))?.parentElement).toHaveTextContent('₹100.00');
+    expect(screen.getByText('Refunds pending').parentElement).toHaveTextContent('₹500.00');
+    expect(screen.getByRole('button', { name: 'Review as second approver (1)' })).toBeEnabled();
+    expect(screen.getByText('1 submitted')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Review payout PO-1002' })).toBeVisible();
+    fireEvent.change(week, { target: { value: '2031-03-17' } });
+    expect(screen.getByRole('button', { name: 'Preview bank file' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Review as second approver (0)' })).toBeDisabled();
+    expect(screen.getAllByText('Test payment batch')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Refunds 2' }));
+    expect(screen.getByText('Test payment')).toBeVisible();
+  });
+
   it('shows recorded payout progress for the selected week and opens the exact review from the register', async () => {
     const bank = { bankName: 'Demo Bank', accountNumberMasked: '••••1234' };
     const maker = { fullName: 'Farhan Ali', email: 'maker@example.test' };
