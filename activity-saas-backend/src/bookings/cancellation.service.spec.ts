@@ -122,9 +122,10 @@ describe('Independent customer and vendor cancellation resolutions', () => {
   function resolutionService(financialState = 'CANCELLED_PENDING_FINANCIAL') {
     const row: any = { id: 'cancel-1', bookingId: 'booking-1', initiator: 'VENDOR', currency: 'INR', financialState, refund: null, bookingAmount: new Prisma.Decimal('2520'), calculationSnapshot: {}, booking: { vendorTenantId: 'vendor-1', economicsSnapshot: { id: 'economics-1' } } };
     const tx: any = { $queryRawUnsafe: jest.fn().mockResolvedValue([{ id: 'cancel-1' }]), bookingCancellation: { findUniqueOrThrow: jest.fn().mockResolvedValue(row), update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ ...row, ...data })) }, booking: { findUnique: jest.fn().mockResolvedValue({ vendorTenantId: 'vendor-1', agentTenantId: 'agent-1' }) }, financialEvent: { upsert: jest.fn() } };
-    const service = new CancellationService({ $transaction: (fn: any) => fn(tx) } as any, { write: jest.fn() } as any, { enqueue: jest.fn() } as any, {} as any);
+    const audit = { write: jest.fn() };
+    const service = new CancellationService({ $transaction: (fn: any) => fn(tx) } as any, audit as any, { enqueue: jest.fn() } as any, {} as any);
     const createRefund = jest.spyOn(service as any, 'createRefund').mockResolvedValue({ id: 'refund-1' });
-    return { service, tx, createRefund };
+    return { service, tx, createRefund, audit };
   }
   it('rejects a mismatched financial total without creating a refund', async () => {
     const { service, tx, createRefund } = resolutionService();
@@ -132,10 +133,15 @@ describe('Independent customer and vendor cancellation resolutions', () => {
     expect(tx.bookingCancellation.update).not.toHaveBeenCalled(); expect(createRefund).not.toHaveBeenCalled();
   });
   it('records a full refund decision and creates exactly one refund', async () => {
-    const { service, tx, createRefund } = resolutionService();
+    const { service, tx, createRefund, audit } = resolutionService();
     await expect(service.resolveFinancial(user('', UserRole.ADMIN), 'cancel-1', { cancellationCharge: '0', refundEntitlement: '2520', reason: 'Supplier cancelled' })).resolves.toEqual(expect.objectContaining({ financialState: 'REFUND_PENDING' }));
     expect(createRefund).toHaveBeenCalledTimes(1);
     expect(tx.financialEvent.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ type: 'CANCELLATION_FINANCIAL_RESOLVED', eventKey: 'cancellation:cancel-1:financial-resolved' }) }));
+    expect(audit.write).toHaveBeenCalledWith(tx, expect.objectContaining({
+      entityType: 'BookingCancellation', entityId: 'cancel-1', reason: 'Supplier cancelled',
+      beforeState: { financialState: 'CANCELLED_PENDING_FINANCIAL' },
+      afterState: { financialState: 'REFUND_PENDING', currency: 'INR', cancellationCharge: '0', refundEntitlement: '2520' },
+    }));
   });
   it('prevents a second decision from overwriting the saved financial resolution', async () => {
     const { service, tx, createRefund } = resolutionService('REFUND_PENDING');

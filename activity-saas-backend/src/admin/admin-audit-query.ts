@@ -29,7 +29,7 @@ const peopleFilters: Record<string, Prisma.Sql> = {
 
 const actionGroups: Record<string, string> = {
   APPROVALS: '^(PRODUCT|VENDOR|AGENT|PLATFORM_COUPON|COMMERCIAL_RULE|EXPERIENCE|PAYOUT|PRICING)[_A-Z]*(APPROVED|REJECTED|VERIFIED|REVIEWED|SUBMITTED|CHANGES_REQUESTED)$',
-  MONEY: '(^|_)(MONEY|PAYOUT|SETTLEMENT|WALLET|CREDIT|REFUND|PAYMENT|FINANCE|COMMISSION|COMMERCIAL|PRICING|RATE_PLAN|RATEPLAN|COUPON|BANK|TAX|INVOICE)(_|$)',
+  MONEY: '(^|_)(MONEY|PAYOUT|SETTLEMENT|WALLET|CREDIT|REFUND|PAYMENT|FINANCE|COMMISSION|COMMERCIAL|PRICING|RATE_PLAN|RATEPLAN|COUPON|BANK|TAX|INVOICE)(_|$)|^(BOOKING_CANCELLED_|CANCELLATION_FINANCIAL_)',
   LOG_IN_AS: '^IMPERSONATION_',
 };
 
@@ -49,7 +49,12 @@ const auditTarget = Prisma.sql`
   FROM "Booking" b JOIN "Product" p ON p.id = b."productId"
   LEFT JOIN "ProductRevision" r ON r.id = COALESCE(b."productRevisionId", p."currentRevisionId")
   JOIN "Tenant" t ON t.id = b."vendorTenantId"
-  WHERE a."entityType" = 'Booking' AND b.id = a."entityId"
+  WHERE b.id = CASE
+    WHEN a."entityType" = 'Booking' THEN a."entityId"
+    WHEN a."entityType" = 'BookingCancellation' THEN (
+      SELECT c."bookingId" FROM "BookingCancellation" c WHERE c.id = a."entityId"
+    )
+  END
   UNION ALL
   SELECT COALESCE(NULLIF(v."displayName", ''), v."legalBusinessName"), NULL, 'VENDOR', v."tenantId", v."legalBusinessName"
   FROM "VendorProfile" v WHERE a."entityType" = 'VendorProfile' AND v.id = a."entityId"
@@ -75,7 +80,23 @@ const auditTarget = Prisma.sql`
   UNION ALL
   SELECT t.name, b."batchCode", 'PAYOUT', p.id, NULL
   FROM "Payout" p JOIN "Tenant" t ON t.id = p."tenantId" LEFT JOIN "SettlementBatch" b ON b.id = p."settlementBatchId"
-  WHERE a."entityType" = 'Payout' AND p.id = a."entityId"
+  WHERE p.id = CASE
+    WHEN a."entityType" = 'Payout' THEN a."entityId"
+    WHEN a."entityType" = 'PayoutReleaseApprovalRequest' THEN (
+      SELECT r."payoutId" FROM "PayoutReleaseApprovalRequest" r WHERE r.id = a."entityId"
+    )
+    WHEN a."entityType" = 'PayoutWeek' AND a.action = 'PAYOUT_WEEK_ROW_PREPARED' THEN a.metadata ->> 'payoutId'
+  END
+  UNION ALL
+  SELECT 'Payout week starting ' || a."entityId", NULL, NULL, NULL, NULL
+  WHERE a."entityType" = 'PayoutWeek' AND a.action = 'PAYOUT_WEEK_APPROVED'
+    AND a."entityId" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+  UNION ALL
+  SELECT t.name, COALESCE(h.reference, b."bookingCode"),
+    CASE WHEN b.id IS NOT NULL THEN 'BOOKING' END, b.id, h.reference
+  FROM "SettlementHold" h JOIN "Tenant" t ON t.id = h."vendorTenantId"
+  LEFT JOIN "Booking" b ON b.id = h."bookingId"
+  WHERE a."entityType" = 'SettlementHold' AND h.id = a."entityId"
   UNION ALL
   SELECT t.name, b."bookingCode", 'REFUND', r.id, NULL
   FROM "Refund" r JOIN "Booking" b ON b.id = r."bookingId" JOIN "Tenant" t ON t.id = b."vendorTenantId"
