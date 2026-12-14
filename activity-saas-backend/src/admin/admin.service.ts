@@ -1,7 +1,9 @@
 import { listingCandidates, listingRevisionSelect, listingRevisions, productContentScore } from '../catalogue/product-listing-content';
 import { AGENT_TIERS_SETTING_KEY, readAgentTierDefaults } from '../common/agent-tier-defaults';
 import { appendFeedChanges } from '../distribution/distribution-event.service';
-import { liveFeedProduct, publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
+import { publishMmtCategoryChanges } from '../distribution/mmt-category-mappings';
+import { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { readCatalogueUsage } from './admin-catalogue-usage';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
@@ -61,7 +63,7 @@ function couponAmount(value: string, label: string) {
 @Injectable()
 export class AdminService {
   private readonly logger = new Logger(AdminService.name);
-  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService) {}
+  constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, @Optional() private readonly distributionMappings?: ChannelMappingService, @Optional() private readonly distributionReadiness?: ChannelDistributionReadinessService, @Optional() private readonly onboardingEmail?: OnboardingEmailService, @Optional() private readonly productDestinations?: ProductDestinationsService) {}
   vendorStaffNotes(tenantId: string, before?: string) { return listVendorStaffNotes(this.prisma, tenantId, before); }
   addVendorStaffNote(actor: AuthUser, tenantId: string, input: { note: string; requestId: string }) {
     return addVendorStaffNote(this.prisma, this.audit, actor, tenantId, input);
@@ -1150,27 +1152,8 @@ export class AdminService {
     }, { timeout: 30000 });
   }
 
-  async catalogueUsage() {
-    const products = await this.prisma.product.findMany({
-      where: liveFeedProduct,
-      select: { tenantId: true, currentRevision: { select: { category: true, countryName: true, stateName: true, cityName: true } } },
-    });
-    const categories = new Map<string, number>();
-    const destinations = new Map<string, { country: string; state: string; city: string; products: number; vendors: Set<string> }>();
-    for (const { currentRevision: revision, tenantId } of products) {
-      if (!revision) continue;
-      if (revision.category) categories.set(revision.category, (categories.get(revision.category) ?? 0) + 1);
-      const place = { country: revision.countryName, state: revision.stateName, city: revision.cityName };
-      const key = JSON.stringify([place.country, place.state, place.city].map(value => value.trim().toLowerCase()));
-      const row = destinations.get(key) ?? { ...place, products: 0, vendors: new Set<string>() };
-      row.products++;
-      row.vendors.add(tenantId);
-      destinations.set(key, row);
-    }
-    return {
-      categories: Object.fromEntries(categories),
-      destinations: Array.from(destinations.values(), ({ vendors, ...row }) => ({ ...row, vendors: vendors.size })),
-    };
+  catalogueUsage() {
+    return readCatalogueUsage(this.prisma, this.productDestinations ?? new ProductDestinationsService(this.prisma, this.audit));
   }
 
   dashboard(actor: AuthUser, period = '30d') {

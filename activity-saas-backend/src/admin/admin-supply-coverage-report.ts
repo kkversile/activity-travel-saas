@@ -1,24 +1,11 @@
-import { locationToken, productDestinationKey, type ProductDestination } from '../common/product-entry-contract';
+import { indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../common/product-entry-contract';
 import { liveFeedProduct } from '../distribution/mmt-category-mappings';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { indexActivityLabels } from '../common/activity-taxonomy-labels';
 
-type Category = { code: string; name: string; active: boolean };
 type Coverage = { place: ProductDestination; category: string; products: number; vendors: Set<string> };
 const pairKey = (place: ProductDestination, category: string) => JSON.stringify([productDestinationKey(place), locationToken(category)]);
-
-function categoryLabels(categories: Category[]) {
-  const byCode = new Map(categories.map(category => [locationToken(category.code), category]));
-  const byName = new Map<string, Category | null>();
-  for (const category of categories) {
-    const key = locationToken(category.name);
-    byName.set(key, byName.has(key) ? null : category);
-  }
-  return (value: string | null) => {
-    const key = locationToken(value);
-    return byCode.get(key) ?? byName.get(key) ?? null;
-  };
-}
 
 export async function readSupplyCoverage(prisma: PrismaService, destinations: ProductDestinationsService, now = new Date()) {
   const [places, categories, listings] = await prisma.$transaction(tx => Promise.all([
@@ -28,14 +15,9 @@ export async function readSupplyCoverage(prisma: PrismaService, destinations: Pr
       tenantId: true, currentRevision: { select: { countryName: true, stateName: true, cityName: true, category: true } },
     } }),
   ]), { isolationLevel: 'RepeatableRead' });
-  const lookupCategory = categoryLabels(categories);
+  const lookupCategory = indexActivityLabels(categories);
   const coverage = new Map<string, Coverage>();
-  const indexedPlaces = new Map<string, ProductDestination>();
-  for (const place of places) {
-    const key = productDestinationKey(place);
-    const savedNames = JSON.stringify([place.country, place.state, place.city].map(locationToken));
-    if (!indexedPlaces.has(key) || key === savedNames) indexedPlaces.set(key, place);
-  }
+  const indexedPlaces = indexProductDestinations(places);
   const activeCategories = categories.filter(category => category.active);
 
   for (const { tenantId, currentRevision: revision } of listings) {

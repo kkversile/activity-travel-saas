@@ -4,32 +4,39 @@ import AdminRegistrationOfferTypes, { type OfferType } from './AdminRegistration
 import ProductDestinationSettings from '../components/ProductDestinationSettings';
 import { useDestinationCatalogue } from '../components/product-wizard/DestinationPicker';
 import { editorCategories, type Taxonomy } from '../components/product-wizard/editorChoices';
+import { destinationCityToken, indexProductDestinations, locationToken, productDestinationKey, type ProductDestination } from '../../../activity-saas-backend/src/common/product-entry-contract';
 
 type CatalogueCategory = Taxonomy & { mmtCategoryCode: string | null };
-type Place = { country: string; state: string; city: string };
-type Usage = { categories: Record<string, number>; destinations: Array<Place & { products: number; vendors: number }> };
-const placeKey = (p: Place) => JSON.stringify([p.country,p.state,p.city].map(value => value.trim().toLowerCase()));
+type Usage = {
+  categories: Record<string, number>;
+  subcategories?: Record<string, number>;
+  languages?: Record<string, number>;
+  destinations: Array<ProductDestination & { products: number; vendors: number }>;
+};
+const liveProductCount = (count: number) => `${count} live ${count === 1 ? 'product' : 'products'}`;
 
 function DestinationList({ canAdd, usage, openLocations }: { canAdd: boolean; usage: Usage | null; openLocations?: () => void }) {
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(false);
   const [revision, setRevision] = useState(0);
   const catalogue = useDestinationCatalogue(revision);
-  const counts = new Map(usage?.destinations.map(p => [placeKey(p), p]));
+  const counts = new Map(usage?.destinations.map(p => [productDestinationKey(p), p]));
+  const search = destinationCityToken(query);
   if (editing) return <><button className="btn" onClick={() => { setEditing(false); setRevision(revision + 1); }}>Back to destinations</button><ProductDestinationSettings /></>;
   return <div>
-    <div className="admin-dashboard-tools"><input aria-label="Search city" placeholder="Search city" value={query} onChange={e => setQuery(e.target.value)} />
+    <div className="catalogue-destination-tools"><input aria-label="Search city" placeholder="Search city" value={query} onChange={e => setQuery(e.target.value)} />
       {canAdd && <button className="btn primary" onClick={() => setEditing(true)}>Add destination</button>}
       {openLocations && <button className="btn" onClick={openLocations}>Locations</button>}</div>
     {catalogue.error && <p role="alert">{catalogue.error}</p>}
+    <p className="muted">Vendors include verified operators registered in the city and verified operators with live products there.</p>
     <div className="table-wrap"><table><thead><tr><th>City</th><th>State</th><th>Country</th><th>Live products</th><th>Vendors</th></tr></thead><tbody>
-      {catalogue.destinations.filter(p => p.city.toLowerCase().includes(query.trim().toLowerCase())).map(p => <tr key={placeKey(p)}>
-        <td>{p.city}</td><td>{p.state}</td><td>{p.country}</td><td>{usage ? counts.get(placeKey(p))?.products ?? 0 : '—'}</td><td>{usage ? counts.get(placeKey(p))?.vendors ?? 0 : '—'}</td></tr>)}
+      {[...indexProductDestinations(catalogue.destinations)].filter(([, place]) => destinationCityToken(place.city).includes(search)).map(([key, place]) => <tr key={key}>
+        <td>{place.city}</td><td>{place.state}</td><td>{place.country}</td><td>{usage ? counts.get(key)?.products ?? 0 : '—'}</td><td>{usage ? counts.get(key)?.vendors ?? 0 : '—'}</td></tr>)}
     </tbody></table></div>
   </div>;
 }
 
-function LanguageList({ canAdd }: { canAdd: boolean }) {
+function LanguageList({ canAdd, usage }: { canAdd: boolean; usage?: Record<string, number> }) {
   const [revision, setRevision] = useState(0);
   const { guideLanguages, error, loading } = useDestinationCatalogue(revision);
   const [editing, setEditing] = useState(false);
@@ -49,7 +56,9 @@ function LanguageList({ canAdd }: { canAdd: boolean }) {
   }
   return <><p className="muted">Guide languages appear in this order in the product editor.</p>
     {error && <p role="alert">The latest guide languages could not be loaded.</p>}
-    <ul className="catalogue-languages">{guideLanguages.map(language => <li key={language}>{language}</li>)}</ul>
+    <ul className="catalogue-languages">{guideLanguages.map(language => <li key={language}>{language}
+      {usage && <small>{liveProductCount(usage[locationToken(language)] ?? 0)}</small>}
+    </li>)}</ul>
     {canAdd && (editing ? <form onSubmit={event => { event.preventDefault(); void save(); }}>
       <label>Language name <input required maxLength={64} autoFocus disabled={busy} value={name} onChange={event => setName(event.target.value)} /></label>
       <button className="btn primary" disabled={busy || !name.trim()}>Save language</button>
@@ -149,11 +158,13 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
       <button className="btn" onClick={() => setTab('Categories')}>Choose categories for sign-up</button>
       <details><summary>Manage registration options and display order</summary><AdminRegistrationOfferTypes /></details></div> : <div className="overview-card">
       {tab === 'Destinations' ? <DestinationList usage={usage} canAdd={canManageDestinations} openLocations={openLocations} /> :
-        tab === 'Languages' ? <LanguageList canAdd={canManageDestinations} /> :
+        tab === 'Languages' ? <LanguageList canAdd={canManageDestinations} usage={usage?.languages} /> :
         loading ? <p role="status">Loading categories…</p> : !categories.length ? <p>No active product categories.</p> : <div className="table-wrap"><table><thead><tr><th>Category</th><th>Sub-categories</th><th>Live products</th>{canManageSignup && <th>Show at sign-up</th>}<th>MMT mapping</th><th aria-label="Mapping actions" /></tr></thead><tbody>
           {categories.map(category => {
             const option = options.find(item => item.categoryId === category.id);
-            return <tr key={category.id}><td>{category.name}</td><td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}</li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td>
+            return <tr key={category.id}><td>{category.name}</td><td><details><summary>{category.subcategories.length} sub-categories</summary><ul>{category.subcategories.map(sub => <li key={sub.id}>{sub.name}
+              {usage?.subcategories && <small>{liveProductCount(usage.subcategories[sub.id] ?? 0)}</small>}
+            </li>)}</ul></details></td><td>{usage ? usage.categories[category.code] ?? 0 : '—'}</td>
               {canManageSignup && <td><input type="checkbox" role="switch" aria-label={`Show ${category.name} at sign-up`} checked={option?.status ?? false} disabled={!option || signupBusy} onChange={() => { if (option) void changeSignup(option); }} /></td>}
               <CategoryMapping category={category} canEdit={canEditMapping} openMapping={category.id === mapCategory} onSaved={(code, refreshedListings) => {
                 setCategories(current => current.map(row => row.id === category.id ? { ...row, mmtCategoryCode: code } : row));

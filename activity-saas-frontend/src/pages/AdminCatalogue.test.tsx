@@ -1,9 +1,37 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminCatalogue from './AdminCatalogue';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it('shows live usage and searches a canonical destination using its legacy spelling', async () => {
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/vendor/activity-categories') return [{
+      id: 'water', code: 'WATER_SPORTS_BEACH', name: 'Water sports', mmtCategoryCode: 'WATER_SPORTS',
+      subcategories: [{ id: 'kayak', code: 'KAYAKING', name: 'Kayaking' }],
+    }] as never;
+    const kochi = { country: 'India', state: 'Kerala', city: 'Kochi' };
+    if (path === '/product-entry/reference') return {
+      destinations: [{ ...kochi, city: 'Cochin' }, kochi, { ...kochi, city: 'Munnar' }],
+      guideLanguages: ['English', 'Spanish'],
+    } as never;
+    return { categories: { WATER_SPORTS_BEACH: 2 }, subcategories: { kayak: 1 }, languages: { english: 2 },
+      destinations: [{ ...kochi, products: 2, vendors: 1 }, { ...kochi, city: 'Munnar', products: 0, vendors: 1 }] } as never;
+  });
+  render(<AdminCatalogue canManageDestinations={false} canManageSignup={false} canEditMapping={false} />);
+  const category = await screen.findByRole('row', { name: /Water sports/ });
+  expect(await within(category).findByText('1 live product')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Destinations' }));
+  const munnar = await screen.findByRole('row', { name: /Munnar Kerala India 0 1/ });
+  expect(munnar).toBeVisible();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search city' }), { target: { value: 'Cochin' } });
+  expect(screen.getAllByRole('row', { name: /Kochi Kerala India 2 1/ })).toHaveLength(1);
+  expect(munnar).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Languages' }));
+  expect(await screen.findByText('2 live products')).toBeVisible();
+  expect(screen.getByText('0 live products')).toBeVisible();
+});
 
 it('adds a guide language and displays it after reading back the shared catalogue', async () => {
   const languages = ['English', 'Russian'];
