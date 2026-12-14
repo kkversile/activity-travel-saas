@@ -288,6 +288,7 @@ describe('single form per vendor rate plan', () => {
       }],
     }] }] });
     expect(screen.getByLabelText('Start interval')).toHaveValue('45');
+    expect(screen.getByText(/Generated sessions may overlap/)).toBeVisible();
     expect(screen.getByLabelText('Break 1 to, 11:45 AM')).toBeVisible();
     expect(screen.getByLabelText('Edit 08:00 AM – 09:15 AM · 7 spots')).toBeVisible();
     expect(screen.getByText('1 slot · 7 spots a day')).toBeVisible();
