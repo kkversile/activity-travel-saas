@@ -45,6 +45,8 @@ jobs:
           npm run db:migrate:fresh -- --expect-database=voya_readiness_replay --apply
           node scripts/verify-fresh-database.cjs
           npx --no-install prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
+      - name: Verify default vendor approval and repeat seeding
+        run: node scripts/verify-fresh-database-seed.cjs
       - name: Stop the test database
         if: always()
         run: docker stop voya-replay || true

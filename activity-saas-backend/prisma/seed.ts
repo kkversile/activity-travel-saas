@@ -19,11 +19,11 @@ const samples = [
 
 async function main() {
   if (process.env.NODE_ENV === 'production') throw new Error('Demo seed is disabled in production. Provision production identities explicitly.');
+  const demoPassword = process.env.DEMO_PASSWORD;
+  if (!demoPassword) throw new Error('DEMO_PASSWORD must be configured before seeding demo users.');
   const tenant = await prisma.tenant.upsert({ where: { slug: 'blue-mountain-adventures' }, update: {}, create: { name: 'Blue Mountain Adventures', slug: 'blue-mountain-adventures', kind: TenantKind.VENDOR } });
   const defaultOutlet = await prisma.vendorOutlet.upsert({ where: { tenantId_outletCode: { tenantId: tenant.id, outletCode: 'MAIN' } }, update: {}, create: { tenantId: tenant.id, outletCode: 'MAIN', name: 'Main outlet', isDefault: true } });
   const agentTenant = await prisma.tenant.upsert({ where: { slug: 'demo-travel-agent' }, update: { kind: TenantKind.TRAVEL_AGENT }, create: { name: 'Demo Travel Agent', slug: 'demo-travel-agent', kind: TenantKind.TRAVEL_AGENT } });
-  const demoPassword = process.env.DEMO_PASSWORD;
-  if (!demoPassword) throw new Error('DEMO_PASSWORD must be configured before seeding demo users.');
   const passwordHash = await hash(demoPassword, 10);
   const vendorUser = await prisma.user.upsert({ where: { email: 'vendor@voya.demo' }, update: { passwordHash, tenantId: tenant.id, role: UserRole.VENDOR, organizationRole: OrganizationRole.OWNER, active: true }, create: { email: 'vendor@voya.demo', passwordHash, fullName: 'Binu Mathew', role: UserRole.VENDOR, organizationRole: OrganizationRole.OWNER, tenantId: tenant.id } });
   const adminUser = await prisma.user.upsert({ where: { email: 'superadmin@voya.demo' }, update: { passwordHash, fullName: 'Voya Super Admin', role: UserRole.SUPER_ADMIN, active: true }, create: { email: 'superadmin@voya.demo', passwordHash, fullName: 'Voya Super Admin', role: UserRole.SUPER_ADMIN } });
@@ -32,15 +32,32 @@ async function main() {
   await prisma.agentProfile.upsert({ where: { tenantId: agentTenant.id }, update: { legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' }, create: { tenantId: agentTenant.id, legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' } });
   const existingVendorProfile = await prisma.vendorProfile.findUnique({ where: { tenantId: tenant.id }, select: { id: true, voucherShortCode: true } });
   const voucherShortCode = existingVendorProfile?.voucherShortCode || await allocateVendorVoucherShortCode(prisma);
-  await prisma.vendorProfile.upsert({ where: { tenantId: tenant.id }, update: {}, create: { tenantId: tenant.id, voucherShortCode: voucherShortCode!, legalBusinessName: 'Blue Mountain Adventures Pvt. Ltd.', operatingCity: 'Munnar', operatingRegion: 'Kerala', gstin: '32AACCB1234F1Z5', category: 'Trekking, Nature & Wildlife', verificationStatus: VendorVerificationStatus.VERIFIED, readinessScore: 81, payoutAccountMasked: 'HDFC •••• 4821', documentStatus: { gstin: { status: 'VERIFIED' }, pan: { status: 'VERIFIED' }, bankProof: { status: 'PENDING' }, tradeLicense: { status: 'PENDING' } } } });
+  const profile = await prisma.vendorProfile.upsert({ where: { tenantId: tenant.id }, update: {}, create: { tenantId: tenant.id, voucherShortCode: voucherShortCode!, legalBusinessName: 'Blue Mountain Adventures Pvt. Ltd.', operatingCity: 'Munnar', operatingRegion: 'Kerala', gstin: '32AACCB1234F1Z5', category: 'Trekking, Nature & Wildlife', verificationStatus: VendorVerificationStatus.VERIFIED, readinessScore: 81, payoutAccountMasked: 'HDFC •••• 4821', documentStatus: { gstin: { status: 'VERIFIED' }, pan: { status: 'VERIFIED' }, bankProof: { status: 'VERIFIED' }, tradeLicense: { status: 'VERIFIED' } } } });
   await mkdir(join(storageRoot, 'private', 'vendor-documents'), { recursive: true });
   const demoPdf = Buffer.from('%PDF-1.4\n% Voya demo document\n');
   for (const [type, label] of [['GSTIN', 'gstin-certificate.pdf'], ['PAN', 'pan-card.pdf'], ['BANK_PROOF', 'bank-proof.pdf'], ['TRADE_LICENSE', 'trade-license.pdf']] as const) {
     const storageKey = `private/vendor-documents/demo-${type.toLowerCase()}.pdf`;
     await writeFile(join(storageRoot, storageKey), demoPdf);
     const asset = await prisma.fileAsset.upsert({ where: { storageKey }, update: {}, create: { tenantId: tenant.id, storageKey, originalName: label, mimeType: 'application/pdf', sizeBytes: demoPdf.length, visibility: 'PRIVATE', purpose: 'VENDOR_DOCUMENT', entityType: 'VendorDocument', createdById: vendorUser.id } });
-    const doc = await prisma.vendorDocument.upsert({ where: { tenantId_type: { tenantId: tenant.id, type } }, update: { currentStatus: 'VERIFIED' }, create: { tenantId: tenant.id, type, currentStatus: 'VERIFIED' } });
+    const doc = await prisma.vendorDocument.upsert({ where: { tenantId_type: { tenantId: tenant.id, type } }, update: {}, create: { tenantId: tenant.id, type, currentStatus: 'VERIFIED' } });
     if (!(await prisma.vendorDocumentVersion.findFirst({ where: { vendorDocumentId: doc.id } }))) await prisma.vendorDocumentVersion.create({ data: { vendorDocumentId: doc.id, versionNumber: 1, fileAssetId: asset.id, status: 'VERIFIED', createdById: vendorUser.id, reviewedById: adminUser.id, reviewedAt: new Date() } });
+  }
+  // The portal checks the application separately from the vendor profile.
+  // Only supply the missing demo fixture. Preserve any existing review or draft.
+  if (profile.verificationStatus === VendorVerificationStatus.VERIFIED) {
+    const now = new Date();
+    await prisma.vendorOnboardingApplication.upsert({
+      where: { tenantId: tenant.id },
+      update: {},
+      create: {
+        tenantId: tenant.id, status: 'APPROVED', currentStep: 8,
+        businessDisplayName: tenant.name, legalBusinessName: profile.legalBusinessName,
+        city: profile.operatingCity, state: profile.operatingRegion,
+        gstStatus: 'REGISTERED', gstin: profile.gstin,
+        startedAt: now, submittedAt: now, submittedById: vendorUser.id,
+        reviewedAt: now, reviewedById: adminUser.id, reviewReason: 'Synthetic demo approval',
+      },
+    });
   }
   const products: Record<string, { id: string }> = {};
   for (const [name, type, subType, status, rank, starRating, description] of samples) {
