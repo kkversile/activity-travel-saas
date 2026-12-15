@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
-import { actionName, actorLabel, auditCsv, auditFieldValue, auditLabel, auditValue, changedFields, ratePriceChanges, targetLabel, type AuditEvent } from './admin-audit-event';
+import { actionName, actorLabel, auditCsv, auditFieldValue, auditLabel, auditTargetLink, auditValue, changedFields, ratePriceChanges, targetLabel, type AuditEvent, type AuditTargetPage } from './admin-audit-event';
 
 const pageSize = 100;
 const exportPageSize = 200;
@@ -9,10 +9,11 @@ const timestamp = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata',
 });
 
-function AuditChange({ event, canOpenProducts, onClose }: { event: AuditEvent; canOpenProducts: boolean; onClose: () => void }) {
+function AuditChange({ event, canOpenTarget, onClose }: { event: AuditEvent; canOpenTarget: (page: AuditTargetPage) => boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const fields = changedFields(event);
   const actor = event.actorName || (event.actorId ? actorLabel(event) : 'System');
+  const link = auditTargetLink(event);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -28,8 +29,7 @@ function AuditChange({ event, canOpenProducts, onClose }: { event: AuditEvent; c
       <strong>{actionName(event.action)}</strong>
       <p className="muted">{actor} · {timestamp.format(new Date(event.createdAt))} IST</p>
       {event.reason && <p>{event.reason}</p>}
-      {canOpenProducts && event.targetProductId && <a className="btn small" target="_blank" rel="noopener"
-        href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ productId: event.targetProductId })}>Open product</a>}
+      {link && canOpenTarget(link.page) && <a className="btn small" target="_blank" rel="noopener" href={link.href}>{link.label}</a>}
     </div>
     {fields.length ? <div className="table-wrap admin-audit-changes"><table>
       <thead><tr><th scope="col">Field</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
@@ -47,7 +47,7 @@ function AuditChange({ event, canOpenProducts, onClose }: { event: AuditEvent; c
   </dialog>;
 }
 
-export default function AdminAuditLog({ canOpenProducts = false }: { canOpenProducts?: boolean }) {
+export default function AdminAuditLog({ canOpenTarget = () => false }: { canOpenTarget?: (page: AuditTargetPage) => boolean }) {
   const [rows, setRows] = useState<AuditEvent[]>([]);
   const [people, setPeople] = useState('');
   const [searchText, setSearchText] = useState('');
@@ -193,6 +193,6 @@ export default function AdminAuditLog({ canOpenProducts = false }: { canOpenProd
           onClick={() => void load(rows.at(-1)?.id)}>{updating ? 'Loading…' : 'Load older events'}</button></div>}
       </>}
     </section>
-    {selected && <AuditChange event={selected} canOpenProducts={canOpenProducts} onClose={() => setSelected(undefined)} />}
+    {selected && <AuditChange event={selected} canOpenTarget={canOpenTarget} onClose={() => setSelected(undefined)} />}
   </div>;
 }
