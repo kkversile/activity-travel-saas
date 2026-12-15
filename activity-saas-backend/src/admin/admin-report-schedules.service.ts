@@ -10,6 +10,14 @@ import { AdminReportsService } from './admin-reports.service';
 
 const DAY = 86400000;
 const isoDay = (date: Date) => date.toISOString().slice(0, 10);
+const rejectedBeforeDelivery = new Set(['EAUTH', 'EENVELOPE', 'EDNS', 'ETLS', 'EREQUIRETLS', 'EMESSAGE']);
+
+function confirmsSmtpFailure(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  const { code, responseCode } = error as { code?: string; responseCode?: number };
+  return (responseCode != null && responseCode >= 400 && responseCode < 600) ||
+    (code != null && rejectedBeforeDelivery.has(code));
+}
 
 function nextWeeklyRun(after: Date) {
   const next = new Date(after);
@@ -101,6 +109,7 @@ export class AdminReportSchedulesService {
         if (!claimed.count) continue;
         const attempt = { ...key, lastRunAt: startedAt };
         const preparation = { ...attempt, lastStatus: 'PREPARING' as const };
+        let sending = false;
         let smtpAccepted = false;
         try {
           const account = await this.prisma.user.findUnique({ where: { id: schedule.userId },
@@ -142,6 +151,7 @@ export class AdminReportSchedulesService {
             await this.prisma.adminReportSchedule.updateMany({ where: preparation, data: { lastStatus: 'CANCELLED' } });
             continue;
           }
+          sending = true;
           const info = await transporter.sendMail({
             from: { name: process.env.SMTP_FROM_NAME || 'Voya', address: process.env.SMTP_FROM_EMAIL || options.auth.user },
             to: actor.email,
@@ -156,11 +166,13 @@ export class AdminReportSchedulesService {
               ? { lastStatus: 'SENT', lastSmtpAcceptedAt: new Date(), lastMessageId: info.messageId || null }
               : { lastStatus: 'UNCONFIRMED' },
           });
-        } catch {
+        } catch (cause) {
           this.log.warn(`Could not complete weekly report delivery for ${schedule.reportId}`);
+          // A disconnected sender can miss the server's reply even after the message is accepted.
+          const unconfirmed = smtpAccepted || (sending && !confirmsSmtpFailure(cause));
           await this.prisma.adminReportSchedule.updateMany({
             where: { ...attempt, lastStatus: { in: ['PREPARING', 'SENDING'] } },
-            data: { lastStatus: smtpAccepted ? 'UNCONFIRMED' : 'FAILED' },
+            data: { lastStatus: unconfirmed ? 'UNCONFIRMED' : 'FAILED' },
           });
         }
       }
