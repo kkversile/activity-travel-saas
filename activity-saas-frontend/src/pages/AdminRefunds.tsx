@@ -4,17 +4,17 @@ import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, refund
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
 import { staffAlertsChanged } from '../layouts/adminAlerts';
+import { bookingRecordHref, supportCaseHref, type RefundTab } from './admin-refund-navigation';
 
 type CancellationRow = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendor?: { name: string } | null; agent?: { name: string } | null; initiator: string; reasonCategory: string; reason: string; bookingAmount: string; currency: string; cancellationCharge: string; refundEntitlement: string; financialState: string; cancelledAt: string };
 type RefundRow = RefundCompletionRow & { publicCode?: string | null; status: 'PENDING' | 'CONFIRMED' | 'FAILED'; failureReason?: string | null; booking: { bookingCode: string; publicCode?: string | null; customerName: string }; cancellation: { id: string; financialState: string; reason: string } };
-type Tab = 'review' | 'pending' | 'rejected' | 'failed' | 'refunded';
 
-const tabs: Array<[Tab, string]> = [['review', 'Pending financial review'], ['pending', 'Pending refunds'], ['rejected', 'Rejected reviews'], ['failed', 'Failed refunds'], ['refunded', 'Refunded']];
+const tabs: Array<[RefundTab, string]> = [['review', 'Pending financial review'], ['pending', 'Pending refunds'], ['rejected', 'Rejected reviews'], ['failed', 'Failed refunds'], ['refunded', 'Refunded']];
 const decimalPattern = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/;
 function minorUnits(value: string) { const [whole, fraction = ''] = value.split('.'); return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0')); }
 
-export default function AdminRefunds({ canResolve = true, canManageRefunds = true, canOpenSupport = false }: {
-  canResolve?: boolean; canManageRefunds?: boolean; canOpenSupport?: boolean;
+export default function AdminRefunds({ canResolve = true, canManageRefunds = true, canOpenSupport = false, canOpenBookings = false }: {
+  canResolve?: boolean; canManageRefunds?: boolean; canOpenSupport?: boolean; canOpenBookings?: boolean;
 } = {}) {
   const [bookingId] = useState(() => new URLSearchParams(window.location.search).get('bookingId'));
   const [cancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
@@ -25,10 +25,11 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
   const [supportTicketId] = useState(() => new URLSearchParams(window.location.search).get('supportTicketId'));
   const [automaticFailures] = useState(() => new URLSearchParams(window.location.search).get('section') === 'automatic-refunds');
   const openedRefundReview = useRef(false);
-  const supportCaseHref = canOpenSupport && bookingId && supportTicketId
-    ? import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId, ticketId: supportTicketId }) : undefined;
+  const returnLink = canOpenSupport && bookingId && supportTicketId
+    ? { href: supportCaseHref(bookingId, supportTicketId), label: 'Back to support case' }
+    : canOpenBookings && bookingId ? { href: bookingRecordHref(bookingId), label: 'Back to booking' } : undefined;
 
-  const [tab, setTab] = useState<Tab>(() => {
+  const [tab, setTab] = useState<RefundTab>(() => {
     if (automaticFailures) return 'failed';
     const requested = new URLSearchParams(window.location.search).get('tab');
     return tabs.find(([value]) => value === requested)?.[0] ?? 'review';
@@ -126,7 +127,7 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
   return <><h2>Cancellation &amp; refunds</h2>
     {automaticFailures && <div className="toolbar"><a className="btn" href={import.meta.env.BASE_URL + 'admin/refunds?tab=failed'}>Show all failed refunds</a></div>}
     {(bookingId || refundId) && <div className="toolbar"><span>{scopedCode ? `Booking ${scopedCode}` : refundId ? 'Selected refund' : 'Selected booking'}</span>
-      {supportCaseHref && <a className="btn small" href={supportCaseHref}>Back to support case</a>}
+      {returnLink && <a className="btn small" href={returnLink.href}>{returnLink.label}</a>}
       <a className="btn" href={import.meta.env.BASE_URL + 'admin/refunds'}>Show all bookings</a></div>}
     {notice && <div className="alert success" role="status">{notice}</div>}
     {error && !resolution && !activeRefund && !failedRefund && <ErrorBox error={error} />}
@@ -159,8 +160,9 @@ export default function AdminRefunds({ canResolve = true, canManageRefunds = tru
           </td>
         </tr>;
       })}</tbody></table></div>{!visibleRefunds.length && <div className="empty">{automaticFailures ? 'No failed automatic refunds need attention.' : 'No refunds in this queue.'}</div>}
-    </Panel>}{resolution && <div className="modal-backdrop"><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" aria-label="Resolve financial outcome" onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>Resolve financial outcome</h3><button className="btn small" disabled={busy} onClick={() => setResolution(null)}>Close</button></div>{error && <ErrorBox error={error} />}<p><b>{resolution.publicCode || resolution.bookingCode}</b> · Booking amount {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}</p><label className="field"><span>Cancellation charge</span><input inputMode="decimal" value={charge} onChange={(e) => setCharge(e.target.value)} /></label><label className="field"><span>Refund entitlement</span><input inputMode="decimal" value={entitlement} onChange={(e) => setEntitlement(e.target.value)} /></label><p className="muted">Charge + refund must equal {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}.</p><label className="field"><span>Resolution reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label><button className="btn accent" disabled={busy || !decimalPattern.test(charge) || !decimalPattern.test(entitlement) || !reason.trim()} onClick={() => void resolve()}>{busy ? 'Saving…' : 'Save financial resolution'}</button></div></div>}
-    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} supportCaseHref={supportCaseHref}
+    </Panel>}{resolution && <div className="modal-backdrop"><div className="voucher-modal booking-detail" role="dialog" aria-modal="true" aria-label="Resolve financial outcome" onClick={(e) => e.stopPropagation()}><div className="modal-head"><h3>Resolve financial outcome</h3><div className="row-actions">{returnLink && !busy && <a className="btn small" href={returnLink.href}>{returnLink.label}</a>}<button className="btn small" disabled={busy} onClick={() => setResolution(null)}>Close</button></div></div>{error && <ErrorBox error={error} />}<p><b>{resolution.publicCode || resolution.bookingCode}</b> · Booking amount {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}</p><label className="field"><span>Cancellation charge</span><input inputMode="decimal" value={charge} onChange={(e) => setCharge(e.target.value)} /></label><label className="field"><span>Refund entitlement</span><input inputMode="decimal" value={entitlement} onChange={(e) => setEntitlement(e.target.value)} /></label><p className="muted">Charge + refund must equal {money(resolution.bookingAmount, resolution.currency)} {resolution.currency}.</p><label className="field"><span>Resolution reason</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} /></label><button className="btn accent" disabled={busy || !decimalPattern.test(charge) || !decimalPattern.test(entitlement) || !reason.trim()} onClick={() => void resolve()}>{busy ? 'Saving…' : 'Save financial resolution'}</button></div></div>}
+    {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} returnLink={returnLink}
+      supportTicketId={canOpenSupport && bookingId ? supportTicketId ?? undefined : undefined}
       onClose={() => setRefundReviewId(undefined)} onDecision={decision => {
         setRefundReviewId(undefined);
         setTab(decision === 'APPROVED' ? 'pending' : 'rejected');

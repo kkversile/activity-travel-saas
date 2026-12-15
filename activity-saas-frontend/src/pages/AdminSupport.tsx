@@ -5,6 +5,7 @@ import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SupportMessages, supportStatusLabels, type SupportMessage, type SupportSource, type SupportStatus } from './PartnerSupport';
 import { bookingDisplayChannel } from './admin-booking-presentation';
 import type { RefundReviewState } from './AdminRefundCompletion';
+import { bookingRecordHref, refundWorkflowHref, refundWorkflowLabel, type RefundTab } from './admin-refund-navigation';
 
 type Priority = 'HIGH' | 'MEDIUM' | 'LOW';
 type StaffMember = { id: string; fullName: string };
@@ -15,7 +16,7 @@ type Ticket = {
   bookingReference?: string; bookingChannel?: string;
 };
 type CaseBooking = {
-  id: string; code: string; channel: string; canOpen: boolean; refundTab: string | null;
+  id: string; code: string; channel: string; canOpen: boolean; refundTab: RefundTab | null;
   cancellationId?: string | null; refundId?: string | null; openRefundApproval?: boolean;
   refundReviewState?: RefundReviewState | null;
 };
@@ -290,14 +291,8 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     }, setDrawerError);
   }
 
-  const bookingPath = (id: string) => import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: id });
-  function refundPath(booking: CaseBooking, ticketId: string, tab: string) {
-    const search = new URLSearchParams({ bookingId: booking.id, tab, supportTicketId: ticketId });
-    if (booking.cancellationId) search.set('cancellationId', booking.cancellationId);
-    if (booking.refundId) search.set('refundId', booking.refundId);
-    if (booking.openRefundApproval) search.set('openReview', '1');
-    return import.meta.env.BASE_URL + 'admin/refunds?' + search;
-  }
+  const linkedBooking = ticket?.booking;
+  const refundWorkflow = linkedBooking?.refundTab ? { ...linkedBooking, refundTab: linkedBooking.refundTab } : null;
   const changed = ticket && (reply.trim() || status !== ticket.status || priority !== ticket.priority || assigneeId !== (ticket.assignee?.id || ''));
   const target = summary?.firstResponseTargetMinutes;
   return <div className="admin-support" ref={inbox}>
@@ -374,12 +369,9 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
       {ticket && <>
         <p className="muted">{ticket.code} · {sourceLabels[ticket.source]} · {ticket.source === 'DISPUTE' ? guestSource(ticket.booking?.channel) : ticket.tenant.name}</p>
         {ticket.booking && <div className="status-actions">
-          {ticket.booking.canOpen ? <a className="btn small" href={bookingPath(ticket.booking.id)}>Open booking {ticket.booking.code}</a> : <span>Booking {ticket.booking.code}</span>}
-          {ticket.booking.refundTab && <a className="btn small" href={refundPath(ticket.booking, ticket.id, ticket.booking.refundTab)}>
-            {ticket.booking.openRefundApproval ? 'Open refund review'
-              : ticket.booking.refundTab === 'review' ? 'Open cancellation review'
-              : ticket.booking.refundReviewState === 'AUTOMATIC' ? 'Open automatic refund'
-              : ticket.booking.refundReviewState === 'CHANNEL_MANAGED' ? 'Open vendor website refund' : 'Open refund record'}
+          {ticket.booking.canOpen ? <a className="btn small" href={bookingRecordHref(ticket.booking.id, ticket.id)}>Open booking {ticket.booking.code}</a> : <span>Booking {ticket.booking.code}</span>}
+          {refundWorkflow && <a className="btn small" href={refundWorkflowHref(ticket.booking.id, refundWorkflow, ticket.id)}>
+            {refundWorkflowLabel(refundWorkflow)}
           </a>}
         </div>}
         <CaseFirstResponse ticket={ticket} now={now} target={target} />

@@ -3,6 +3,7 @@ import { api } from '../api';
 import { ErrorBox, Field, Loading, money } from '../components/Ui';
 import type { RefundReviewState } from './AdminRefundCompletion';
 import { supportStatusLabels, type SupportStatus } from './PartnerSupport';
+import { bookingRecordHref } from './admin-refund-navigation';
 
 type Decision = 'APPROVED' | 'REJECTED';
 type EvidenceNote = { body: string; createdAt: string };
@@ -35,11 +36,11 @@ function EvidenceDate({ value }: { value: string }) {
   })}</time>;
 }
 
-function RefundEvidence({ evidence, bookingId }: { evidence: BookingEvidence; bookingId?: string }) {
+function RefundEvidence({ evidence, bookingId, supportTicketId }: { evidence: BookingEvidence; bookingId?: string; supportTicketId?: string }) {
   return <section className="refund-booking-evidence" aria-labelledby="refund-booking-evidence-title">
     <div className="row-actions">
       <h4 id="refund-booking-evidence-title">Booking evidence</h4>
-      {bookingId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId })}>Open booking</a>}
+      {bookingId && <a className="btn small" href={bookingRecordHref(bookingId, supportTicketId)}>Open booking</a>}
     </div>
     {!evidence.disputes.length && !evidence.bookingNotes.length && <p className="muted">No disputes or staff notes are recorded for this booking.</p>}
     {evidence.disputes.map((dispute, index) => <details key={dispute.code} open={index === 0}>
@@ -63,8 +64,9 @@ function RefundEvidence({ evidence, bookingId }: { evidence: BookingEvidence; bo
   </section>;
 }
 
-export default function AdminRefundReview({ refundId, supportCaseHref, onClose, onDecision }: {
-  refundId: string; supportCaseHref?: string; onClose: () => void; onDecision: (decision: Decision) => void;
+export default function AdminRefundReview({ refundId, returnLink, supportTicketId, onClose, onDecision }: {
+  refundId: string; returnLink?: { href: string; label: string }; supportTicketId?: string;
+  onClose: () => void; onDecision: (decision: Decision) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState<Review>();
@@ -105,7 +107,7 @@ export default function AdminRefundReview({ refundId, supportCaseHref, onClose, 
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="modal-head"><h3 id="refund-review-heading">Review refund</h3>
       <div className="row-actions">
-        {supportCaseHref && !busy && <a className="btn small" href={supportCaseHref}>Back to support case</a>}
+        {returnLink && !busy && <a className="btn small" href={returnLink.href}>{returnLink.label}</a>}
         <button type="button" className="btn small" disabled={busy} onClick={onClose}>Close</button>
       </div>
     </div>
@@ -123,7 +125,7 @@ export default function AdminRefundReview({ refundId, supportCaseHref, onClose, 
         {review.originalMargin != null && <div><dt>Original Voya margin</dt><dd>{money(review.originalMargin, review.currency)}</dd></div>}
       </dl>
       <p><b>{review.reasonCategory.replaceAll('_', ' ').toLowerCase()}</b><br />{review.reason}</p>
-      {review.evidence && <RefundEvidence evidence={review.evidence} bookingId={review.bookingId} />}
+      {review.evidence && <RefundEvidence evidence={review.evidence} bookingId={review.bookingId} supportTicketId={supportTicketId} />}
       {review.reviewedBy && <p>Reviewed by {review.reviewedBy}{review.reviewReason && <><br />{review.reviewReason}</>}</p>}
       {review.canDecide ? <>
         <p className="muted">Record the payment after Finance approval.</p>

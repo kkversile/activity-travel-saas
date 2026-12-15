@@ -12,6 +12,7 @@ import { downloadCsv } from '../downloadCsv';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
 import { bookingAttentionIsUrgent, bookingChannelEvidence, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
+import { refundWorkflowHref, refundWorkflowLabel, supportCaseHref, type RefundWorkflow } from './admin-refund-navigation';
 
 const queues = ['ALL', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION', 'CONFIRMED', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'CONFIRMATION_EXPIRED', 'LEGACY'] as const;
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
@@ -82,16 +83,21 @@ export function adminBookingExportRows(rows: AdminBooking[]) {
   ])];
 }
 
-function refundReviewPath(booking: AdminBooking) {
+function bookingRefundWorkflow(booking: AdminBooking): RefundWorkflow | null {
+  if (booking.refundWorkflow !== undefined) return booking.refundWorkflow;
   const cancellation = booking.cancellation;
-  const status = cancellation?.refund?.status;
+  const refund = cancellation?.refund;
+  const status = refund?.status;
   const tab = cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL' ? 'review'
     : status === 'PENDING' ? 'pending' : status === 'FAILED' ? 'failed' : status === 'CONFIRMED' ? 'refunded' : null;
-  return tab ? import.meta.env.BASE_URL + 'admin/refunds?' + new URLSearchParams({ bookingId: booking.id, tab }) : null;
+  return tab ? { refundTab: tab, cancellationId: tab === 'review' ? cancellation?.id : null,
+    refundId: tab === 'review' ? null : refund?.id,
+    refundReviewState: refund && booking.channel === 'VENDOR_WEBSITE' ? 'CHANNEL_MANAGED' : refund?.autoReason ? 'AUTOMATIC' : null } : null;
 }
 
 function bookingHref(id: string | null) {
   const url = new URL(window.location.href);
+  if (url.searchParams.get('bookingId') !== id) url.searchParams.delete('supportTicketId');
   if (id) url.searchParams.set('bookingId', id);
   else url.searchParams.delete('bookingId');
   return url.pathname + url.search + url.hash;
@@ -372,7 +378,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       : current);
   }
 
-  const refundReview = selected && canOpenRefunds ? refundReviewPath(selected) : null;
+  const detailQuery = new URLSearchParams(window.location.search);
+  const supportTicketId = canOpenSupport && selected?.id === detailQuery.get('bookingId') ? detailQuery.get('supportTicketId') : null;
+  const refundWorkflow = selected && canOpenRefunds ? bookingRefundWorkflow(selected) : null;
+  const refundLink = selected && refundWorkflow ? <a className="btn primary"
+    href={refundWorkflowHref(selected.id, refundWorkflow, supportTicketId)}>{refundWorkflowLabel(refundWorkflow)}</a> : null;
   const confirmationExpired = selected?.status === 'CONFIRMATION_EXPIRED';
   const expiryRefund = confirmationExpired ? selected.cancellation?.refund : null;
   const unpublishedVoucher = selected?.attentionReasons?.includes('Partner voucher not published');
@@ -444,9 +454,10 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
       <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="admin-drawer-close" aria-label="Close" disabled={cancelBusy || manualBusy} onClick={closeBooking}>×</button></div>
-      {canOpenSupport && (selected.attentionReasons?.includes('Open booking support ticket') || canLogDispute && selected.recordType === 'CANONICAL') &&
+      {canOpenSupport && (supportTicketId || selected.attentionReasons?.includes('Open booking support ticket') || canLogDispute && selected.recordType === 'CANONICAL') &&
         <div className="status-actions">
-          {selected.attentionReasons?.includes('Open booking support ticket') &&
+          {supportTicketId ? <a className="btn small" href={supportCaseHref(selected.id, supportTicketId)}>Back to support case</a>
+          : selected.attentionReasons?.includes('Open booking support ticket') &&
             <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>}
           {canLogDispute && selected.recordType === 'CANONICAL' && !selected.hasOpenDispute &&
             <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id, action: 'log-dispute' })}>Log guest dispute</a>}
@@ -481,7 +492,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
         <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}
           bookingId={selected.id} onNoteSaved={note => saveBookingNote(selected.id, note)} />}
-      {refundReview && !confirmationExpired && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
+      {refundLink && !confirmationExpired && <div className="row-actions booking-refund-actions">{refundLink}</div>}
       {confirmationExpired && <section aria-label="Refund after confirmation expiry">
         <h4>Refund after confirmation expiry</h4>
         {expiryRefund ? <p>{expiryRefund.status === 'CONFIRMED' ? 'Refund recorded'
@@ -490,7 +501,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           : 'Refund awaiting Finance'} · {money(expiryRefund.amount, expiryRefund.currency)}</p>
           : <p>{selected.cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL'
             ? 'Finance review is pending.' : 'No refund has been recorded for this booking.'}</p>}
-        {refundReview && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
+        {refundLink && <div className="row-actions booking-refund-actions">{refundLink}</div>}
       </section>}
       {canOperate && selected.channel === 'VOYA_AGENT' && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
         && !selected.openValidFrom && !selected.cancellation && selected.rescheduleRequest?.status !== 'PENDING'

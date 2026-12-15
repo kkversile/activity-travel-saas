@@ -27,7 +27,8 @@ it('shows the linked booking and channel in the inbox and opens the same booking
   fireEvent.click(row.getByRole('button', { name: ticket.subject }));
   const drawer = within(await screen.findByRole('dialog', { name: ticket.subject }));
   expect(drawer.getByText('T-2055 · Dispute · Guest (via MMT)')).toBeVisible();
-  expect(drawer.getByRole('link', { name: 'Open booking VY-261205-118' })).toHaveAttribute('href', '/admin/bookings?bookingId=booking-1');
+  expect(drawer.getByRole('link', { name: 'Open booking VY-261205-118' }))
+    .toHaveAttribute('href', '/admin/bookings?bookingId=booking-1&supportTicketId=case-1');
 });
 
 it('marks the first response overdue only after the inbound request crosses its target', async () => {
