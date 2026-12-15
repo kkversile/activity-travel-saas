@@ -400,6 +400,42 @@ describe('BookingsService admin booking search parity', () => {
     ]);
   });
 
+  it('only exposes the open dispute case within the actor’s Support scope', async () => {
+    const booking = { id: 'disputed', status: 'CONFIRMED' };
+    const dispute = { id: 'case-1', code: 'T-2055' };
+    const prisma: any = {
+      booking: { findUnique: jest.fn().mockResolvedValue(booking) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      auditLog: { findMany: jest.fn().mockResolvedValue([]) },
+      vendorSupportTicket: {
+        findMany: jest.fn().mockResolvedValue([{ bookingId: booking.id }]),
+        findFirst: jest.fn().mockResolvedValueOnce(dispute).mockResolvedValue(null),
+      },
+    };
+    const service = new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any,
+      {} as any, {} as any, {} as any, { forAdmin: (row: any) => row } as any);
+    const actor = { sub: 'reviewer', role: 'ADMIN' as const, email: 'reviewer@example.test', tenantId: null };
+    const filters = { bookingId: booking.id, source: 'DISPUTE', status: { not: 'RESOLVED' } };
+
+    await expect(service.adminDetail(booking.id, { ...actor, staffRole: 'OPERATIONS' })).resolves.toMatchObject({
+      hasOpenDispute: true, openDispute: dispute,
+    });
+    expect(prisma.vendorSupportTicket.findFirst).toHaveBeenNthCalledWith(1, {
+      where: { AND: [{}, filters] }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], select: { id: true, code: true },
+    });
+
+    await expect(service.adminDetail(booking.id, { ...actor, staffRole: 'FINANCE' })).resolves.toMatchObject({
+      hasOpenDispute: true, openDispute: null,
+    });
+    expect(prisma.vendorSupportTicket.findFirst).toHaveBeenNthCalledWith(2,
+      expect.objectContaining({ where: { AND: [{ topic: 'PAYMENT' }, filters] } }));
+
+    await expect(service.adminDetail(booking.id, actor)).resolves.toMatchObject({
+      hasOpenDispute: true, openDispute: null,
+    });
+    expect(prisma.vendorSupportTicket.findFirst).toHaveBeenCalledTimes(2);
+  });
+
   it('includes manual and vendor rejections in the combined rejected queue', async () => {
     const prisma: any = {
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },

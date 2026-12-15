@@ -197,6 +197,26 @@ describe('Admin bookings search and channels', () => {
     expect(JSON.parse(String(sent?.body))).toEqual({ note: reason, requestId: expect.any(String) });
   });
 
+  it.each([true, false])('links a booking to the exact open guest dispute when Support access is %s', async canOpenSupport => {
+    const detail = { ...booking, hasOpenDispute: true, openDispute: { id: 'case-1', code: 'T-2055' },
+      attentionReasons: ['Open booking support ticket'] };
+    vi.spyOn(api, 'request').mockImplementation(async path =>
+      (path.includes('?') ? { items: [detail], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : detail) as never);
+    render(<AdminBookings canOpenSupport={canOpenSupport} canLogDispute />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog'));
+    if (canOpenSupport) {
+      expect(drawer.getByRole('link', { name: 'Open guest dispute T-2055' }))
+        .toHaveAttribute('href', '/admin/support?bookingId=booking-1&ticketId=case-1');
+      expect(drawer.getByRole('link', { name: 'Open support requests' }))
+        .toHaveAttribute('href', '/admin/support?bookingId=booking-1');
+    } else {
+      expect(drawer.queryByRole('link', { name: /Open guest dispute/ })).toBeNull();
+      expect(drawer.queryByText('T-2055', { exact: false })).toBeNull();
+    }
+    expect(drawer.queryByRole('link', { name: 'Log guest dispute' })).toBeNull();
+  });
+
   it('opens the exact rejected refund and retains the originating support case', async () => {
     window.history.replaceState({}, '', '/admin/bookings?bookingId=booking-1&supportTicketId=case-1');
     const detail = { ...booking, status: 'CANCELLED', refundWorkflow: {
