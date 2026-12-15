@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote } from '../api';
 import { bookingVisitLabel, ErrorBox } from '../components/Ui';
-import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
+import { bookingAttentionIsUrgent, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
 
 export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }: {
   booking: AdminBooking; canOperate: boolean; onNoteSaved: (note: AdminBookingNote) => void;
@@ -50,7 +50,7 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
       {[booking.snapshot?.productSnapshot?.productName || booking.product?.productCode, bookingVisitLabel(booking), channel].filter(Boolean).join(' · ')}
     </p>
     <span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>
-    {booking.attentionReasons?.map(reason => <p className={`admin-booking-alert${booking.hasOpenDispute || reason.startsWith('Partner voucher') ? ' is-urgent' : ''}`} key={reason}>
+    {booking.attentionReasons?.map(reason => <p className={`admin-booking-alert${bookingAttentionIsUrgent(reason, booking.hasOpenDispute) ? ' is-urgent' : ''}`} key={reason}>
       {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(booking.confirmationDueAt) : reason}
     </p>)}
     <dl className="booking-facts">
@@ -58,7 +58,9 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
       <dt>Guest</dt><dd>{booking.customerName}{booking.customerPhone && ` · ${booking.customerPhone}`}</dd>
       <dt>Channel</dt><dd>{channel}</dd>
       {booking.hasOpenDispute && <><dt>Booking status</dt><dd>{bookingStatus(booking.status).label}</dd></>}
-      <dt>Voucher</dt><dd>{booking.status === 'CANCELLED' ? 'Voucher voided' : booking.voucherCode || 'Voucher pending'}</dd>
+      <dt>Voucher</dt><dd>{booking.status === 'CANCELLED' ? 'Voucher voided'
+        : booking.status === 'CONFIRMATION_EXPIRED' ? 'No active voucher'
+        : booking.voucherCode || 'Voucher pending'}</dd>
     </dl>
     <h4>Booked amounts</h4>
     <dl className="booking-facts booking-money">
