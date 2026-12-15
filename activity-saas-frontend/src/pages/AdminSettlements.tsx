@@ -479,6 +479,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     setPayoutId(null);
   }
   function selectTab(next: Tab) {
+    if(tab==='recoveries' && next!=='recoveries') void load();
     clearPayoutSelection();
     const url = new URL(window.location.href);
     if (reviewScope === 'second-approval') url.searchParams.delete('section');
@@ -506,7 +507,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     <div className="queue-filters" role="group" aria-label="Finance sections">{financeTabs.map(([value, label]) =>
       <button key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}{value === 'refunds' ? ' ' : ''}{value === 'refunds' && <span className="admin-tab-count">{refundsPending.length}</span>}</button>)}
       {demoGateway&&<button aria-pressed={tab==='recoveries'} onClick={()=>selectTab('recoveries')}>Vendor recoveries</button>}</div>
-    {tab==='recoveries' && demoGateway && <Recoveries admin configure={canConfigure}/>}
+    {tab==='recoveries' && demoGateway && <Recoveries admin configure={canConfigure} onSettlement={load}/>}
     {tab === 'batch' && <><div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
       <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div>
       <AdminPayoutProgress payouts={visiblePayouts} />
@@ -619,7 +620,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           detailRefund.autoReason === 'VENDOR_REJECTED' ? 'Vendor rejected' : 'Confirmation expired'} · Full refund to original payment · {money(detailRefund.amount,detailRefund.currency)}</p>}
         {detailRefund.cancellation.vendorSettlementResolution &&
           <p>Final vendor payable {money(detailRefund.cancellation.vendorSettlementResolution.finalVendorPayable ?? 0,detailRefund.currency)} · {detailRefund.cancellation.vendorSettlementResolution.reference?.includes('_RECOVERY:')
-            ? 'Recovery due on prior payout' : ['QA_CUSTOMER_PARTIAL','CUSTOMER_PARTIAL'].includes(detailRefund.autoReason)
+            ? detailRefund.vendorRecovery ? refundVendorRecoveryLabel(detailRefund) : 'Recovery due on prior payout' : ['QA_CUSTOMER_PARTIAL','CUSTOMER_PARTIAL'].includes(detailRefund.autoReason)
             ? 'Proportional vendor share' : 'Vendor entitlement reversed'}</p>}
         {detailRefund.historicalSimulation && <p>Historical simulation · Synthetic capture and refund only. No real money moved.</p>}
         <p>Gateway attempts {detailRefund.autoAttempts} · {detailRefund.externalReference || detailRefund.failureReason || 'Awaiting processing'}</p>

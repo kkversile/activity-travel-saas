@@ -17,7 +17,7 @@ const free=(v:Debt)=>Math.max(0,Math.round((Number(v.balance)-Number(v.reserved)
 const filters=['All','Outstanding','Partial','Recovered','Overdue'];
 const message=(e:unknown)=>e instanceof Error?e.message:'Could not load recoveries.';
 
-export default function Recoveries({admin=false,configure=false}:{admin?:boolean;configure?:boolean}) {
+export default function Recoveries({admin=false,configure=false,onSettlement}:{admin?:boolean;configure?:boolean;onSettlement?:()=>Promise<void>}) {
   const [data,set]=useState<Report>(),[filter,choose]=useState('All'),[search,query]=useState('');
   const [selected,select]=useState(''),[key,setKey]=useState(''),[amount,edit]=useState('');
   const [notice,say]=useState(''),[error,fail]=useState(''),[busy,work]=useState(false);
@@ -33,10 +33,11 @@ export default function Recoveries({admin=false,configure=false}:{admin?:boolean
     work(true);fail('');say('');
     try{
       const result=await api.request<{batch?:string;net?:string;adjustment?:string;reference?:string}>(path,{method:'POST',body:JSON.stringify(body)});
-      say(result.batch?result.batch+' · Recovery '+cash(-Number(result.adjustment))+' · Net payout '+cash(result.net??0):
+      say(result.batch?result.batch+' · Recovery '+cash(Math.abs(Number(result.adjustment)))+' · Net payout '+cash(result.net??0):
         success+(result.reference?' · '+result.reference:''));
       if(result.batch)type('');
       setKey('');await load();
+      if(admin && !path.endsWith('/schedule')) void onSettlement?.();
     }catch(e){fail(message(e))}finally{work(false)}
   }
   const rows=data?.rows??[],active=rows.find(r=>r.id===selected);

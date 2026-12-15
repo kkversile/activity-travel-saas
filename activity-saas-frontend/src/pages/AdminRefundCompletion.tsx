@@ -26,6 +26,7 @@ export type RefundCompletionRow = {
   funder?: RefundFunder | null;
   reviewState?: RefundReviewState | null;
   booking: { mockPayment?:boolean; publicCode?: string | null; bookingCode: string };
+  vendorRecovery?: { amount:string|number; recovered:string|number; reserved:string|number; closedAt?:string|null } | null;
   cancellation?: { vendorSettlementResolution?: { reference?: string; vendorAdjustmentAmount?: string | number } | null };
 };
 
@@ -42,6 +43,12 @@ export function refundPaymentLabel(row: RefundCompletionRow) {
 }
 
 export function refundVendorRecoveryLabel(row: RefundCompletionRow) {
+  const ledger=row.vendorRecovery;
+  if(ledger) {
+    if(ledger.closedAt) return 'Recovered '+money(ledger.recovered,row.currency);
+    const balance=Math.round((Number(ledger.amount)-Number(ledger.recovered))*100)/100;
+    return 'Due '+money(balance,row.currency)+(Number(ledger.reserved)>0?' · Reserved '+money(ledger.reserved,row.currency):'');
+  }
   const resolution = row.cancellation?.vendorSettlementResolution;
   if (resolution?.vendorAdjustmentAmount == null) return 'Unrecorded';
   const amount = money(-Number(resolution.vendorAdjustmentAmount), row.currency);

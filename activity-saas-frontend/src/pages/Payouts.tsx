@@ -69,7 +69,7 @@ export default function Payouts() {
       <td className="r">{lineTax(batch, 'tds194OAmount')}</td>
       <td className="r">{lineTax(batch, 'gstTcsAmount')}</td>
       <td className="r">{money(batch.netPayable, batch.currency)}
-        {batch.lines?.filter(l=>l.components?.adjustmentKind==='VENDOR_RECOVERY').map(l=><small key="offset">Recovery {money(l.adjustmentAmount,batch.currency)}</small>)}</td>
+        {batch.lines?.filter(l=>l.components?.adjustmentKind==='VENDOR_RECOVERY').map(l=><small key="offset" style={{display:"block"}}>Recovery {money(l.adjustmentAmount,batch.currency)}</small>)}</td>
       <td><Badge value={batch.status} /></td>
       <td><button className="btn small" onClick={() => void downloadStatement(batch)}>Statement</button></td>
     </tr>;
