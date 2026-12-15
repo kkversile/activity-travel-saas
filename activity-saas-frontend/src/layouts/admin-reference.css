@@ -1101,6 +1101,9 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-product-chips a:hover { text-decoration: underline; }
 .admin-product-chips .feed-off:hover { text-decoration: line-through underline; }
 
+.product-feed-list { margin: 10px 0 0; padding-inline-start: 20px; }
+.product-feed-list li + li { margin-top: 8px; }
+.product-feed-list small { display: block; }
 .product-feed-dialog, .admin-report-schedule-dialog, .admin-vendor-promotion-dialog { max-width: min(480px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; margin: auto; }
 .product-feed-dialog::backdrop, .admin-report-schedule-dialog::backdrop, .admin-vendor-promotion-dialog::backdrop { background: rgba(12, 26, 32, .55); }
 .admin-shell dialog.vendor-create-modal { max-width: min(620px, calc(100vw - 32px)); max-height: 90vh; }
