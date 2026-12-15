@@ -16,6 +16,7 @@ type OperationalAlert = {
   refundId?: string;
   tab?: 'failed';
   section?: 'confirmation-due' | 'sync-errors' | 'automatic-refunds' | 'expiring-documents';
+  issueKind?: 'feed' | 'category';
 };
 
 export async function readAdminOperationalAlerts(prisma: PrismaService, actor: AuthUser, now = new Date()) {
@@ -50,10 +51,10 @@ export async function readAdminOperationalAlerts(prisma: PrismaService, actor: A
     plural: 'bookings are close to vendor confirmation expiry', page: 'bookings', section: 'confirmation-due',
     ...(nearDue.length === 1 && { bookingId: nearDue[0].id }) });
   if (distribution?.feedErrors) alerts.push({ count: distribution.feedErrors, singular: 'feed sync error', plural: 'feed sync errors',
-    page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors' }) });
+    page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors', issueKind: 'feed' }) });
   if (distribution?.categoryIssues) alerts.push({ count: distribution.categoryIssues, singular: 'MakeMyTrip listing needs a category mapping',
     plural: 'MakeMyTrip listings need a category mapping',
-    page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors' }) });
+    page: 'distribution', ...(hasPermission(actor, 'distribution.event.view') && { section: 'sync-errors', issueKind: 'category' }) });
   const expiringByVendor = new Map<string, { name: string; count: number }>();
   for (const doc of docs) {
     if (!expiringCoverageAt(doc, now, deadline)) continue;

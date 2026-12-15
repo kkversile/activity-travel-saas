@@ -462,6 +462,7 @@ html[data-default-midnight] .admin-shell {
 .admin-shell .channel-health-source + .channel-health-source { padding-top: 8px; border-top: 1px solid var(--voya-border); }
 .admin-shell .channel-health-source strong { display: block; margin-bottom: 4px; font-size: 13px; }
 .admin-shell .channel-health-source > span { display: block; }
+.admin-shell .channel-health-source .channel-issue-link { display: block; margin-top: 8px; }
 .admin-shell .channel-health-cards p { margin: 6px 0 4px; }
 .admin-shell .channel-health-cards .badge { display: block; white-space: normal; }
 .admin-shell .channel-health-table .panel-head { padding: 14px 16px 4px; border-bottom: 0; background: var(--voya-surface); }
@@ -501,7 +502,7 @@ html[data-default-midnight] .admin-shell {
   .admin-shell .distribution-onboarding-form { grid-template-columns: minmax(0, 1fr); }
 }
 
-.admin-shell .channel-health [data-health*="error"] .badge { background: #fbe5df; color: #7e2b16; }
+.admin-shell .channel-health :is([data-health*="error"], [data-health$="channel issues"]) .badge { background: #fbe5df; color: #7e2b16; }
 .admin-shell .channel-health [data-health*="category mapping"] .badge { background: #fff0d3; color: #704805; }
 .admin-shell .channel-health [data-health="No active contract"] .badge { background: #fff0d3; color: #704805; }
 .admin-shell .channel-health [data-health="Disabled"] .badge { background: #e7eaec; color: #465158; }

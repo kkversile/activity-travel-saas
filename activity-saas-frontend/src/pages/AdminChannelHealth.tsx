@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { Badge, Panel } from '../components/Ui';
+import type { OperationalAlert } from '../layouts/adminAlerts';
 
 type Money = Array<{ currency: string; amount: string }> | null;
 type Channel = {
@@ -17,6 +18,7 @@ export type ChannelHealth = {
 };
 type Credential = { channelId: string; keyPrefix: string; status: string; expiresAt?: string | null; scopes?: string[] };
 export type ChannelProductScope = { productId: string; channelId: string };
+export type ChannelIssueFilter = { channelId?: string; kind?: OperationalAlert['issueKind'] };
 const capabilityLabels: Record<string, string> = {
   CATALOG_READ: 'Catalogue', AVAILABILITY_READ: 'Availability', PRICING_READ: 'Pricing', EVENT_READ: 'Events',
 };
@@ -41,24 +43,36 @@ function money(amounts: Money) {
 function status(channel: Channel) {
   if (!channel.active) return 'Disabled';
   if (channel.syncErrors && channel.categoryIssues) return `${channel.syncErrors + channel.categoryIssues} channel issues`;
-  if (channel.syncErrors) return `${channel.syncErrors} feed errors`;
+  if (channel.syncErrors) return `${channel.syncErrors} feed ${channel.syncErrors === 1 ? 'error' : 'errors'}`;
   if (channel.categoryIssues) return `${channel.categoryIssues} category mapping ${channel.categoryIssues === 1 ? 'issue' : 'issues'}`;
   if (channel.type !== 'DIRECT' && !channel.contracted) return 'No active contract';
   if (channel.requestErrors) return 'Request errors';
   return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
 }
 
-export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onRetryAll, onPartner, onAskVendor, scope }: {
+export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onRetryAll, onPartner,
+  onAskVendor, scope, issueFilter, onFilterIssues }: {
   health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
   onProject: (sourceEventId: string) => void; onRetryAll: (sourceEventIds: string[]) => void; onPartner: () => void;
   onAskVendor: (sourceEventId: string, message: string) => Promise<boolean>;
   scope?: ChannelProductScope;
+  issueFilter?: ChannelIssueFilter;
+  onFilterIssues?: (channelId?: string) => void;
 }) {
   const [draft, setDraft] = useState<{ id: string; message: string }>();
   const channels = scope ? health.channels.filter(channel => channel.id === scope.channelId) : health.channels;
-  const failures = scope ? health.failures?.filter(failure => (!failure.channelId || failure.channelId === scope.channelId)
-    && (failure.product?.id === scope.productId || (failure.resourceType === 'Product' && failure.resourceId === scope.productId))) : health.failures;
-  const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => !scope || (issue.productId === scope.productId && issue.channelId === scope.channelId));
+  const failures = health.failures?.filter(failure => issueFilter?.kind !== 'category' &&
+    (!issueFilter?.channelId || failure.channelId === issueFilter.channelId) &&
+    (!scope || ((!failure.channelId || failure.channelId === scope.channelId)
+      && (failure.product?.id === scope.productId || (failure.resourceType === 'Product' && failure.resourceId === scope.productId)))));
+  const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => issueFilter?.kind !== 'feed' &&
+    (!issueFilter?.channelId || issue.channelId === issueFilter.channelId) &&
+    (!scope || (issue.productId === scope.productId && issue.channelId === scope.channelId)));
+  const filters = [
+    issueFilter?.channelId && (channels.find(channel => channel.id === issueFilter.channelId)?.name || 'Selected channel'),
+    issueFilter?.kind === 'feed' && 'Feed errors',
+    issueFilter?.kind === 'category' && 'Category mapping',
+  ].filter(Boolean);
   const otherSales = scope ? [] : health.legacySales.filter(s => !s.type);
   const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
   const now = Date.now();
@@ -82,6 +96,9 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
             <span data-health={status(c)}><Badge value={status(c)} /></span>
             <p>{c.products} live mapped products · GMV 30 d {money(c.gmv)}</p>
             <small>{c.lastFeedAt ? 'Last feed update ' + time(c.lastFeedAt) : 'No feed update recorded'}</small>
+            {failures && onFilterIssues && (c.syncErrors > 0 || Boolean(c.categoryIssues)) &&
+              <button type="button" className="btn small channel-issue-link" disabled={busy} aria-label={`View ${c.name} sync errors`}
+                onClick={() => onFilterIssues(c.id)}>View errors</button>}
           </div>)}
           {count === 0 && <p>No channel configured</p>}
         </article>;
@@ -91,8 +108,13 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
       {otherSales.map(s => <p key={s.code}>{s.name} · GMV 30 d {money(s.gmv)}</p>)}
     </details>}
     {failures && <div id="sync-errors"><Panel title="Sync errors" className="channel-health-table"
-      action={managing && !scope && failures.length > 0 && <button type="button" className="btn small" disabled={busy}
-        onClick={() => onRetryAll(failures.map(failure => failure.sourceEventId))}>Retry all</button>}>
+      action={(filters.length > 0 || managing && !scope && failures.length > 0) && <div className="status-actions">
+        {filters.length > 0 && onFilterIssues && <button type="button" className="btn small" disabled={busy}
+          onClick={() => onFilterIssues()}>Show all errors</button>}
+        {managing && !scope && failures.length > 0 && <button type="button" className="btn small" disabled={busy}
+          onClick={() => onRetryAll(failures.map(failure => failure.sourceEventId))}>Retry all</button>}
+      </div>}>
+      {filters.length > 0 && <p className="muted">Showing {filters.join(' · ')}</p>}
       {feedback && <p role="status">{feedback}</p>}
       {failures.length || categoryIssues.length ? <div className="table-wrap"><table><thead><tr>
         <th scope="col">Product</th><th scope="col">Channel</th><th scope="col">Error</th><th scope="col">Since</th>{managing && <th scope="col">Action</th>}
@@ -102,7 +124,7 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
           <td>{channels.find(channel => channel.id === issue.channelId)?.name || 'MakeMyTrip'}</td>
           <td>Category not mapped · {issue.category.name}</td><td>—</td>
           {managing && <td><a className="btn small" href={import.meta.env.BASE_URL + 'admin/catalogue?' +
-            new URLSearchParams({ mapCategory: issue.category.id, ...(scope && { returnProduct: scope.productId, returnChannel: scope.channelId }) })}>Map category</a></td>}
+            new URLSearchParams({ mapCategory: issue.category.id, returnProduct: issue.productId, returnChannel: issue.channelId })}>Map category</a></td>}
         </tr>)}
         {failures.map(f => <Fragment key={f.sourceEventId}>
           <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
@@ -133,7 +155,8 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
             </form>
           </td></tr>}
         </Fragment>)}</tbody></table></div>
-        : <p>{scope ? 'No outstanding feed sync errors for this product and channel.' : 'No outstanding feed sync errors.'}</p>}
+        : <p>{filters.length ? 'No outstanding errors match this view.'
+          : scope ? 'No outstanding feed sync errors for this product and channel.' : 'No outstanding feed sync errors.'}</p>}
     </Panel></div>}
     {(!scope || partners.length > 0) && <Panel title="API partners" className="channel-health-table"
       action={managing && !scope && <button type="button" className="btn small primary" onClick={onPartner}>+ New partner</button>}>
