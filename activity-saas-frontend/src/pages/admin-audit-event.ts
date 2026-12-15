@@ -6,9 +6,10 @@ type AuditNavigation =
   | { kind: 'booking'; bookingId: string }
   | { kind: 'refund'; bookingId: string; refundId: string }
   | { kind: 'payout'; payoutId: string }
-  | { kind: 'batch'; batchId: string };
+  | { kind: 'batch'; batchId: string }
+  | { kind: 'feed-vendor-request'; sourceEventId: string };
 
-export type AuditTargetPage = 'products' | 'bookings' | 'refunds' | 'settlements';
+export type AuditTargetPage = 'products' | 'bookings' | 'refunds' | 'settlements' | 'distribution';
 
 export type AuditEvent = {
   id: string;
@@ -49,6 +50,10 @@ export function auditTargetLink(event: AuditEvent): { page: AuditTargetPage; lab
     const query = new URLSearchParams({ tab: 'batch', batchId: target.batchId });
     return { page: 'settlements', label: 'Open settlement batch', href: adminPath + 'settlements?' + query };
   }
+  if (target?.kind === 'feed-vendor-request') {
+    const query = new URLSearchParams({ vendorRequest: target.sourceEventId });
+    return { page: 'distribution', label: 'Open vendor request', href: adminPath + 'distribution?' + query };
+  }
   const productId = target?.kind === 'product' ? target.productId : event.targetProductId;
   if (!productId) return undefined;
   const query = new URLSearchParams({ productId });
@@ -65,6 +70,7 @@ const labels: Record<string, string> = {
   CATALOGUE_ENTRY_RETIRED: 'Retired catalogue entry',
   CATALOGUE_ENTRY_RESTORED: 'Restored catalogue entry',
   CATEGORY_MMT_MAPPING_UPDATED: 'Updated MakeMyTrip category mapping',
+  CHANNEL_FEED_VENDOR_REQUESTED: 'Asked vendor to fix a feed error',
   PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY: 'Paused product after document expiry',
   RATEPLAN_UPDATED: 'Updated rates',
   RATE_PLAN_CALENDAR_UPDATED: 'Updated rates calendar',

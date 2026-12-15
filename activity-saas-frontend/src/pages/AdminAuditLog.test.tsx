@@ -38,6 +38,7 @@ it.each([
   [{ kind: 'refund', bookingId: 'booking-3', refundId: 'refund-8' }, 'refunds', 'Open refund', '/admin/refunds?bookingId=booking-3&refundId=refund-8&openReview=1'],
   [{ kind: 'payout', payoutId: 'payout-9' }, 'settlements', 'Open payout', '/admin/settlements?tab=payouts&payoutId=payout-9'],
   [{ kind: 'batch', batchId: 'batch-5' }, 'settlements', 'Open settlement batch', '/admin/settlements?tab=batch&batchId=batch-5'],
+  [{ kind: 'feed-vendor-request', sourceEventId: 'event-6' }, 'distribution', 'Open vendor request', '/admin/distribution?vendorRequest=event-6'],
 ] as const)('opens the exact %s record and respects destination permissions', async (targetNavigation, destination, label, href) => {
   vi.spyOn(api, 'request').mockResolvedValue([{
     id: 'audit-entry', actorName: 'Sample Reviewer', action: 'UPDATED', entityType: 'Fixture',

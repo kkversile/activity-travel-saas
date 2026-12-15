@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma, type DistributionProjectionFailure } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import type { AuditService } from '../audit/audit.service';
@@ -36,14 +36,34 @@ async function affectedProduct(db: Prisma.TransactionClient, failure: Distributi
     code: product.productCode, vendor: product.tenant.vendorProfile?.legalBusinessName || product.tenant.name };
 }
 
-async function existingRequest(db: Prisma.TransactionClient, sourceEventId: string, tenantId: string) {
-  const receipt = await db.auditLog.findFirst({
-    where: { action: requestAction, entityType: 'VendorSupportTicket', tenantId,
-      metadata: { path: ['sourceEventId'], equals: sourceEventId } }, select: { entityId: true },
+function findRequestReceipt(db: Prisma.TransactionClient, sourceEventId: string, tenantId?: string) {
+  return db.auditLog.findFirst({
+    where: { action: requestAction, entityType: 'VendorSupportTicket', tenantId: tenantId ?? { not: null },
+      metadata: { path: ['sourceEventId'], equals: sourceEventId } }, select: { entityId: true, tenantId: true },
   });
+}
+
+async function existingRequest(db: Prisma.TransactionClient, sourceEventId: string, tenantId: string) {
+  const receipt = await findRequestReceipt(db, sourceEventId, tenantId);
   return receipt?.entityId ? db.vendorSupportTicket.findFirst({
     where: { id: receipt.entityId, tenantId }, select: { code: true },
   }) : null;
+}
+
+export async function readFeedVendorRequest(db: PrismaService, sourceEventId: string) {
+  // The receipt survives retries that remove the original projection failure.
+  const receipt = await findRequestReceipt(db, sourceEventId);
+  const ticket = receipt?.entityId && receipt.tenantId ? await db.vendorSupportTicket.findFirst({
+    where: { id: receipt.entityId, tenantId: receipt.tenantId, source: 'VENDOR', topic: 'PRODUCT', bookingId: null },
+    select: { id: true, code: true, subject: true, status: true, updatedAt: true,
+      messages: {
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, authorName: true, fromStaff: true, body: true, createdAt: true },
+      },
+    },
+  }) : null;
+  if (!ticket) throw new NotFoundException('Vendor request not found for this feed error.');
+  return ticket;
 }
 
 export async function feedVendorContext(db: Prisma.TransactionClient, error: DistributionProjectionFailure) {

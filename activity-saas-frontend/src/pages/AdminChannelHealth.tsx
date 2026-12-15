@@ -52,10 +52,12 @@ function status(channel: Channel) {
 }
 
 export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onRetryAll, onPartner,
-  onAskVendor, scope, issueFilter, onFilterIssues }: {
+  onAskVendor, onViewVendorRequest, canOpenProducts = false, scope, issueFilter, onFilterIssues }: {
   health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
   onProject: (sourceEventId: string) => void; onRetryAll: (sourceEventIds: string[]) => void; onPartner: () => void;
   onAskVendor: (sourceEventId: string, message: string) => Promise<boolean>;
+  onViewVendorRequest?: (sourceEventId: string) => void;
+  canOpenProducts?: boolean;
   scope?: ChannelProductScope;
   issueFilter?: ChannelIssueFilter;
   onFilterIssues?: (channelId?: string) => void;
@@ -82,6 +84,9 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
   ].filter(Boolean);
   const otherSales = scope ? [] : health.legacySales.filter(s => !s.type);
   const partners = channels.filter(c => ['OTA', 'PARTNER_API'].includes(c.type));
+  const productTitle = (title: string, id?: string) => canOpenProducts && id
+    ? <a className="link-button" href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ productId: id })}>{title}</a>
+    : title;
   const now = Date.now();
   return <div className={scope ? 'channel-health scoped' : 'channel-health'}>
     <div className="channel-health-cards">
@@ -127,14 +132,14 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
         <th scope="col">Product</th><th scope="col">Channel</th><th scope="col">Error</th><th scope="col">Since</th>{managing && <th scope="col">Action</th>}
       </tr></thead>
         <tbody>{categoryIssues.map(issue => <tr key={issue.channelId + ':' + issue.productId}>
-          <td>{issue.title}<small>{issue.code} · {issue.vendor}</small></td>
+          <td>{productTitle(issue.title, issue.productId)}<small>{issue.code} · {issue.vendor}</small></td>
           <td>{channels.find(channel => channel.id === issue.channelId)?.name || 'MakeMyTrip'}</td>
           <td>Category not mapped · {issue.category.name}</td><td>—</td>
           {managing && <td><a className="btn small" href={import.meta.env.BASE_URL + 'admin/catalogue?' +
             new URLSearchParams({ mapCategory: issue.category.id, returnProduct: issue.productId, returnChannel: issue.channelId })}>Map category</a></td>}
         </tr>)}
         {failures.map(f => <Fragment key={f.sourceEventId}>
-          <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
+          <tr><td>{productTitle(f.product?.title || f.resourceType, f.product?.id)}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
             <td>{f.affectedChannels.map(channel => channel.name).join(', ') || 'Distribution feed'}</td>
             <td>{f.affectedChannels.length > 1 ? 'Feed update rolled back' : 'Feed update failed'}
               {f.errorCode !== 'PROJECTION_FAILED' && <small>{f.errorCode}</small>}</td>
@@ -142,7 +147,8 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
               <small>{f.attempts} {f.attempts === 1 ? 'attempt' : 'attempts'}</small></td>
             {managing && <td><div className="status-actions">
               <button type="button" className="btn small" disabled={busy} onClick={() => onProject(f.sourceEventId)}>Retry</button>
-              {f.vendorRequest ? <span>Request {f.vendorRequest.code}</span> : f.product && <button type="button" className="btn small"
+              {f.vendorRequest ? <button type="button" className="btn small" disabled={busy || !onViewVendorRequest}
+                onClick={() => onViewVendorRequest?.(f.sourceEventId)}>View request {f.vendorRequest.code}</button> : f.product && <button type="button" className="btn small"
                 disabled={busy} aria-expanded={draft?.id === f.sourceEventId}
                 onClick={() => setDraft({ id: f.sourceEventId, message: '' })}>Ask vendor</button>}
             </div></td>}

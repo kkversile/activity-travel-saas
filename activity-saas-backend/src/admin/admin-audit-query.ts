@@ -184,6 +184,9 @@ const auditNavigation = Prisma.sql`
     WHEN target_refund.id IS NOT NULL THEN json_build_object('kind', 'refund', 'refundId', target_refund.id, 'bookingId', target_refund."bookingId")
     WHEN target_payout.id IS NOT NULL THEN json_build_object('kind', 'payout', 'payoutId', target_payout.id)
     WHEN target.kind = 'SETTLEMENT_BATCH' THEN json_build_object('kind', 'batch', 'batchId', target.key)
+    WHEN a.action = 'CHANNEL_FEED_VENDOR_REQUESTED' AND a."entityType" = 'VendorSupportTicket'
+      AND target.name IS NOT NULL AND a.metadata ->> 'sourceEventId' IS NOT NULL THEN
+      json_build_object('kind', 'feed-vendor-request', 'sourceEventId', a.metadata ->> 'sourceEventId')
   END
 `;
 
