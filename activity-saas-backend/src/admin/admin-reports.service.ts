@@ -6,6 +6,7 @@ import { Permission, hasPermission } from '../common/permissions';
 import { PublicEntity, type PublicEntityType } from '../common/public-identifiers';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProductDestinationsService } from '../catalogue/product-destinations.service';
+import { reportingChannelSql } from '../distribution/reporting-source';
 import { vendorConfirmationDecisionsSql } from '../experience-matching/reference-selection-metrics';
 import { agentPerformanceColumns, readAgentPerformanceReport } from './admin-agent-performance-report';
 import { payoutReportColumns, readPayoutReport } from './admin-payout-report';
@@ -24,6 +25,7 @@ type Report = {
 const sql = Prisma.sql;
 const exportRowLimit = 10000;
 const bookingDate = sql`b."createdAt"`;
+const bookingChannel = reportingChannelSql(sql`COALESCE(ch.code, b.channel)`);
 const reportReference = (type: PublicEntityType, id: Prisma.Sql, fallback: Prisma.Sql) => sql`COALESCE(
   (SELECT identifier."publicCode" FROM "PublicIdentifier" identifier
    WHERE identifier."entityType" = ${type} AND identifier."entityId" = ${id}), ${fallback})`;
@@ -31,8 +33,9 @@ const bookingReference = reportReference(PublicEntity.BOOKING, sql`b.id`, sql`b.
 const reports: Report[] = [
   { id: 'revenue', name: 'GMV & revenue', description: 'By UTC booking day, channel, city and category', permissions: ['booking.view.admin', 'commercial.internal.view'],
     columns: ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue'],
-    query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, b.channel, r."cityName" city, r.category, b.currency, count(*)::int bookings,
+    query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, ${bookingChannel}, r."cityName" city, r.category, b.currency, count(*)::int bookings,
       sum(b.amount) gmv, sum(e."voyaRevenue") revenue FROM "Booking" b LEFT JOIN "ProductRevision" r ON r.id=b."productRevisionId"
+      LEFT JOIN "DistributionChannel" ch ON ch.id=b."distributionChannelId"
       LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
   { id: 'vendors', name: 'Vendor performance', description: 'GMV, vendor acceptance, cancellations and rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
     columns: ['Vendor ID','Vendor','Currency','Bookings','GMV','Confirmed at any point','Cancelled','Average published rating in period',
@@ -65,7 +68,7 @@ const reports: Report[] = [
     // Product view events come from the Agent portal.
     query: period => sql`WITH views AS (SELECT "productId",count(*) n FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1),
       bookings AS (
-        SELECT b."productId", count(*) n, count(*) FILTER (WHERE COALESCE(ch.code, b.channel) = 'VOYA_AGENT') agent_bookings
+        SELECT b."productId", count(*) n, count(*) FILTER (WHERE ${bookingChannel} = 'VOYA_AGENT') agent_bookings
         FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
         WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1
       )
@@ -78,14 +81,15 @@ const reports: Report[] = [
   { id: 'channels', name: 'Channel report', description: 'Bookings, API requests and errors by channel', permissions: ['distribution.view','booking.view.admin'],
     columns: ['Channel', 'Booking status', 'Currency', 'Bookings', 'GMV', 'API calls recorded', 'API errors recorded', 'Days with recorded API traffic'],
     query: period => sql`WITH sales AS (
-      SELECT coalesce(ch.code, b.channel), b.status::text, b.currency, count(*)::int, sum(b.amount),
+      SELECT ${bookingChannel}, b.status::text, b.currency, count(*)::int, sum(b.amount),
         NULL::bigint, NULL::bigint, NULL::int
       FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
       WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3
     ), api AS (
-      SELECT ch.code, NULL::text, NULL::text, NULL::int, NULL::numeric, sum(d.calls)::bigint, sum(d.errors)::bigint, count(*)::int
+      SELECT ${reportingChannelSql(sql`ch.code`)}, NULL::text, NULL::text, NULL::int, NULL::numeric,
+        sum(d.calls)::bigint, sum(d.errors)::bigint, count(DISTINCT d.day)::int
       FROM "DistributionTrafficDay" d JOIN "DistributionChannel" ch ON ch.id = d."channelId"
-      WHERE ${period(sql`d.day`)} GROUP BY ch.id, ch.code
+      WHERE ${period(sql`d.day`)} GROUP BY 1
     )
     SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
   { id: 'payouts', name: 'Payouts', description: 'Batches, amounts held and release references', permissions: ['payout.view','settlement.view'],
