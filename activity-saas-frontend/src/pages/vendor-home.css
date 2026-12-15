@@ -139,7 +139,20 @@
 .home-kyc { border-radius: 999px; padding: 2px 8px; background: var(--voya-raised); color: var(--voya-primary); font-size: 12px; font-weight: 600; }
 .home-kyc.warning { background: var(--ux-warning-surface); color: var(--ux-warning-text); }
 #home-tasks { scroll-margin-top: 76px; }
-.vendor-reference-shell .home-guest-dialog { width: min(760px, calc(100vw - 32px)); }
+.vendor-reference-shell dialog.home-guest-dialog {
+  box-sizing: border-box;
+  width: min(520px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  padding: 20px;
+  border: 0;
+  border-radius: 0;
+  overflow-y: auto;
+}
+.vendor-reference-shell dialog.home-guest-dialog::backdrop { background: rgba(8,20,18,.35); }
+.home-guest-dialog .partner-page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .home-guest-dialog .partner-page-actions { margin-top: 12px; }
 
 @media (max-width: 600px) {

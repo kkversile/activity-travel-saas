@@ -40,6 +40,7 @@ export async function downloadFile(path: string, filename: string) {
 export function GuestActions({ query, csv = false }: { query: string; csv?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [staff, setStaff] = useState<{ id: string; fullName: string }[]>();
+  const [attachment, setAttachment] = useState<File>();
   const [recipient, setRecipient] = useState('');
   const [notice, setNotice] = useState('');
   const params = new URLSearchParams(query);
@@ -61,6 +62,13 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
         }
         const list = await api.request<NonNullable<typeof staff>>('/vendor/manifest/recipients');
         setStaff(list);
+        setAttachment(undefined);
+        if (!list.length && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+          // Prepare before the next click so the native share sheet has user activation.
+          const pdf = await api.blob('/vendor/manifest/export.pdf?' + query);
+          const file = new File([pdf], 'manifest-' + date + '.pdf', { type: 'application/pdf' });
+          if (navigator.canShare({ files: [file] })) setAttachment(file);
+        }
       } else if (action === 'send') {
         await api.request('/vendor/manifest/whatsapp?' + query, {
           method: 'POST',
@@ -93,7 +101,21 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
       </button>
       {staff && !staff.length && (
         <div className="fc-share">
-          PDF delivery is not connected. Share a link with authorized staff instead. Sign-in is required.
+          {attachment ? <>
+            Choose WhatsApp and an authorized staff member. The PDF includes guest phone numbers.
+            <button className="btn primary small" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try {
+                await navigator.share({ files: [attachment], title: 'Guest list · ' + date });
+                setStaff(undefined);
+                setAttachment(undefined);
+              } catch (error) {
+                if ((error as Error).name !== 'AbortError') setNotice('Sharing failed. Download the PDF or share the sign-in link.');
+              } finally {
+                setBusy(false);
+              }
+            }}>Share PDF</button>
+          </> : 'Direct delivery is unavailable. Share a sign-in link with authorized staff or attach the downloaded PDF in WhatsApp.'}
           <a
             className="btn small"
             target="_blank"
@@ -102,7 +124,7 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
           >
             Share sign-in link
           </a>
-          <button className="btn small" onClick={() => setStaff(undefined)}>
+          <button className="btn small" onClick={() => { setStaff(undefined); setAttachment(undefined); }}>
             Cancel
           </button>
         </div>

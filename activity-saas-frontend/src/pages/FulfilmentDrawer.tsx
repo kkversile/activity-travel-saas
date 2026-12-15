@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import RedeemVoucher, { serviceToday } from '../components/RedeemVoucher';
 import { api } from '../api';
 import { helpLink } from '../vendorHelp';
 import { downloadFile, Phone } from './DayGuestList';
@@ -20,6 +21,7 @@ export type FulfilmentRow = {
     pax: number;
     status: string;
     serviceDate: string;
+    serviceTimezone?: string | null;
     createdAt?: string;
     confirmedAt?: string;
     redeemedAt?: string;
@@ -377,18 +379,9 @@ export function FulfilmentDrawer({
           ))}
         </section>
         <footer className="fc-tools">
-          {canManage && !!current && booking.status === 'CONFIRMED' && (
-            <a
-              className="btn small"
-              href={
-                import.meta.env.BASE_URL +
-                'vendor/bookings?' +
-                (api.activeOutletId ? 'outletId=' + encodeURIComponent(api.activeOutletId) : '') +
-                '#redeem-voucher'
-              }
-            >
-              Check in with voucher
-            </a>
+          {canManage && !!current && booking.status === 'CONFIRMED' && serviceToday(booking) && (
+            <RedeemVoucher primary booking={{ id: row.bookingId, bookingCode: row.bookingCode, publicCode: row.publicCode }}
+              onRedeemed={() => { close(); refresh(); }} />
           )}
           <a className="btn small" href={import.meta.env.BASE_URL + 'vendor/bookings?' + query}>
             Booking details &amp; actions
