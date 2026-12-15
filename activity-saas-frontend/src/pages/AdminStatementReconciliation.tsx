@@ -6,9 +6,9 @@ import { ErrorBox, Field, Loading, Panel } from '../components/Ui';
 const path = '/admin/finance/reconciliation';
 const sources = {
   GATEWAY: { title: 'Payment gateway settlements vs bookings',
-    help: 'Use each gateway payment ID and its gross captured amount before fees or refunds. Group website payments by their booking confirmation month in India.' },
+    help: 'Use each gateway payment ID and its gross captured amount before fees or refunds. Group website payments by booking confirmation month in India. Voya excludes test and simulated bookings.' },
   MMT: { title: 'MMT invoice vs bookings',
-    help: 'Use Voya booking codes and gross booking values for confirmed or completed MakeMyTrip bookings in the selected service month.' },
+    help: 'Use Voya booking codes and gross booking values for confirmed or completed MakeMyTrip bookings in the selected service month. Voya excludes test and simulated bookings.' },
   WALLET: { title: 'Agent wallet ledger vs bank',
     help: 'Use bank transaction references and INR amounts for deposits credited to agent wallets in the selected month. Include UPI, NEFT, IMPS, bank transfers and cheques.' },
 } as const;
