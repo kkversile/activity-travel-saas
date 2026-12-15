@@ -213,6 +213,36 @@ describe('BookingsService vendor booking search parity', () => {
     expect(result).toEqual({ items: [row], pagination: { page: 3, limit: 25, total: 61, totalPages: 3 } });
   });
 
+  it('labels draft QA products from outlet bookings and keeps current titles and stable product IDs', async () => {
+    const prisma: any = {
+      booking: { groupBy: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]) },
+      product: { findMany: jest.fn().mockResolvedValue([
+        { id: 'meal', productCode: 'SEED-TRADITIONAL-MEAL-OF-KERALA', currentRevision: null,
+          revisions: [{ productName: 'Traditional Meal of Kerala' }] },
+        { id: 'photo', productCode: 'SEED-PHOTOSHOOT-AT-TATA-TEA-MUSEUM', currentRevision: null,
+          revisions: [{ productName: 'Photoshoot at Tata Tea Museum' }] },
+        { id: 'walk', productCode: 'P-1', currentRevision: { productName: 'Garden walk' },
+          revisions: [{ productName: 'Historical name' }] },
+        { id: 'other', productCode: 'Z-12', currentRevision: null, revisions: [] },
+      ]) },
+    };
+    const service = withOutletAccess(new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any));
+    const result = await service.vendorPage({ role: 'VENDOR', tenantId: 'vendor-1' } as any, {
+      queue: 'PAST', productId: 'meal', filterOptions: '1',
+    });
+    const scope = { vendorTenantId: 'vendor-1', outletId: { in: ['outlet-1'] } };
+    expect(prisma.product.findMany.mock.calls[0][0]).toMatchObject({
+      where: { tenantId: 'vendor-1', bookings: { some: scope } },
+      select: { revisions: { where: { bookings: { some: scope } }, orderBy: { versionNumber: 'desc' }, take: 1 } },
+    });
+    expect(result.products).toEqual([
+      { id: 'walk', name: 'Garden walk' },
+      { id: 'photo', name: 'Photoshoot at Tata Tea Museum' },
+      { id: 'meal', name: 'Traditional Meal of Kerala' },
+      { id: 'other', name: 'Z-12' },
+    ]);
+  });
+
   it('counts all six vendor queues across pages while keeping the outlet and product scope', async () => {
     const counts = [7, 5, 42, 9, 4, 55, 12];
     const prisma: any = {

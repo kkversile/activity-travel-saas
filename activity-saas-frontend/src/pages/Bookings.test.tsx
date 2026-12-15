@@ -99,6 +99,29 @@ describe('vendor bookings prototype parity', () => {
     await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/booking-pending/reject', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Unsafe sea conditions' }) })));
   });
 
+  it('shows full product titles and filters by ID across product changes and reset', async () => {
+    const products = [
+      { id: 'photo', name: 'Photoshoot at Tata Tea Museum' },
+      { id: 'meal', name: 'Traditional Meal of Kerala' },
+    ];
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      products, items: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 },
+    });
+    render(<Bookings />);
+    await screen.findByRole('option', { name: products[0].name });
+    const filter = screen.getByRole('combobox', { name: 'Product' });
+    for (const product of products) {
+      fireEvent.change(filter, { target: { value: product.id } });
+      expect(filter).toHaveDisplayValue(product.name);
+      expect(filter).toHaveAttribute('title', product.name);
+      await waitFor(() => expect(request).toHaveBeenLastCalledWith(expect.stringContaining('productId=' + product.id)));
+    }
+    fireEvent.change(filter, { target: { value: '' } });
+    expect(filter).toHaveDisplayValue('All products');
+    expect(filter).not.toHaveAttribute('title');
+    await waitFor(() => expect(request).toHaveBeenLastCalledWith('/vendor/bookings/page?page=1&limit=25&counts=1&filterOptions=1&queue=UPCOMING'));
+  });
+
   it('loads the next server page and applies queue filters on the API request', async () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path.startsWith('/vendor/bookings/page?')) return { items: [], pagination: { page: Number(new URLSearchParams(path.split('?')[1]).get('page')), limit: 25, total: 30, totalPages: 2 } } as never;
