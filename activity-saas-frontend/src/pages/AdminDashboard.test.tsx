@@ -24,3 +24,27 @@ it('keeps first publications on the calendar month when the dashboard period cha
   expect(supply().getByText('0 first published this month')).toBeVisible();
   expect(request).toHaveBeenLastCalledWith('/admin/dashboard?period=fy');
 });
+
+it('labels the GMV chart with dates from the selected reporting period', async () => {
+  const december = Array.from({ length: 7 }, (_, i) => `2026-12-0${i + 1}`);
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    const dates = path.endsWith('fy') ? ['2026-04-01', '2026-07-12', '2026-12-15'] : december;
+    return {
+      periodLabel: path.endsWith('fy') ? 'FY to date' : 'last 30 days',
+      queue: { total: 0, overdue: 0, types: [], mine: { total: 0, overdue: 0, types: [] } },
+      health: {},
+      market: [{ currency: 'INR', gmv: 2400, bookings: 1, cancelled: 0, changePercent: null,
+        dailyGmv: dates.map((date, i) => ({ date, value: i === 0 ? 2400 : 0 })), channels: [], vendors: [] }],
+    } as never;
+  });
+  const { container } = render(<AdminDashboard role="Admin" canNavigate={() => true}
+    onNavigate={vi.fn()} onOpenVendor={vi.fn()} onQueueLoaded={vi.fn()} />);
+  const ticks = () => Array.from(container.querySelectorAll('.overview-axis time'), tick => tick.getAttribute('datetime'));
+
+  await screen.findByRole('img', { name: 'Daily gross merchandise value, last 30 days' });
+  expect(ticks()).toEqual(['2026-12-01', '2026-12-03', '2026-12-04', '2026-12-06', '2026-12-07']);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Period' }), { target: { value: 'fy' } });
+  await screen.findByRole('img', { name: 'Daily gross merchandise value, FY to date' });
+  expect(ticks()).toEqual(['2026-04-01', '2026-07-12', '2026-12-15']);
+  expect(screen.getByText('Daily amounts')).toBeVisible();
+});
