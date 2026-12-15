@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import Bookings from './Bookings';
-import { serviceToday } from '../components/RedeemVoucher';
+import RedeemVoucher, { serviceToday } from '../components/RedeemVoucher';
 import { GuestActions } from './DayGuestList';
 
 afterEach(() => {
@@ -29,6 +29,19 @@ function openBooking(percentage?: number) {
   render(<Bookings />);
   return request;
 }
+
+it('keeps the parent drawer open when the nested lookup closes or receives Escape', () => {
+  const close = vi.fn();
+  const cancel = vi.fn();
+  render(<dialog open onClose={close} onCancel={cancel}><RedeemVoucher /></dialog>);
+  fireEvent.click(screen.getByRole('button', { name: 'Redeem voucher' }));
+  const lookup = screen.getByRole('dialog', { name: 'Redeem voucher' });
+  fireEvent(lookup, new Event('cancel', { cancelable: true }));
+  fireEvent(lookup, new Event('close'));
+  expect(cancel).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Redeem voucher' })).toHaveFocus();
+});
 
 it('checks local midnight and open ticket validity before showing service-day actions', () => {
   const now = new Date('2026-12-14T18:31:00Z');

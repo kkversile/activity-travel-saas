@@ -105,8 +105,13 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed, booki
       ref={voucherDialog}
       className="partner-voucher-dialog"
       aria-labelledby={titleId}
-      onCancel={event => { if (voucherBusy) event.preventDefault(); }}
-      onClose={() => {
+      onCancel={event => {
+        // React propagates dialog events to the surrounding booking or fulfilment drawer.
+        event.stopPropagation();
+        if (voucherBusy) event.preventDefault();
+      }}
+      onClose={event => {
+        event.stopPropagation();
         ++voucherRequest.current;
         setVoucherBusy(false);
         setProof('');
