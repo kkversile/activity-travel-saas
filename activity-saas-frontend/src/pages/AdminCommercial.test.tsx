@@ -6,6 +6,36 @@ import AdminCommercial from './AdminCommercial';
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
+  it('shows when the price comes from a matching service session', async () => {
+    vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path.startsWith('/admin/commercial/quote-options?')) return {
+        plans: [{ id: 'rp', code: 'RP-01', name: 'Adult', option: 'Tandem', product: 'Coastal trip',
+          validFrom: '2020-01-01', validTo: '2099-01-01' }], channels: [], agents: [], morePlans: false,
+      } as never;
+      if (path === '/admin/commercial/price-preview') {
+        const { slotCode } = JSON.parse(String(init?.body));
+        return { ready: true, currency: 'INR', ratePlanCommercialVersionId: 'v1', finalAmount: '1000.00',
+          supplier: { model: 'COMMISSIONABLE', vendorPayable: '800.00', commission: '200.00' },
+          voya: { revenue: '200.00' }, agent: { commission: '0.00' }, tax: { amount: '0.00' }, appliedRules: [],
+          promotionAmount: slotCode === 'MORNING' ? '50.00' : '0.00',
+          ...(slotCode && { previewSlot: { code: slotCode, matched: slotCode === 'MORNING',
+            startsAt: slotCode === 'MORNING' ? '2026-12-25T02:30:00Z' : null } }),
+        } as never;
+      }
+      return [] as never;
+    });
+    render(<AdminCommercial />);
+    await screen.findByText('Customer price including tax');
+    (screen.getByText('Service date and travellers').closest('details') as HTMLDetailsElement).open = true;
+    const slot = screen.getByRole('textbox', { name: 'Slot code (optional)' });
+    expect(screen.getByRole('button', { name: 'Service date (IST)' })).toBeVisible();
+    fireEvent.change(slot, { target: { value: 'MORNING' } });
+    expect(await screen.findByText(/Session MORNING.+8:00.+IST/)).toBeVisible();
+    expect(screen.getByText('Customer promotion discount').nextElementSibling).toHaveTextContent('−₹50.00');
+    fireEvent.change(slot, { target: { value: 'FUTURE' } });
+    expect(await screen.findByText(/Slot estimate for FUTURE.+No scheduled session found/)).toBeVisible();
+  });
+
   it('switches between configured tier estimates and an existing agency quote', async () => {
     const plan = { id: 'plan', code: 'RATE', name: 'Standard', option: 'Adult', product: 'Munnar walk',
       validFrom: '2020-01-01', validTo: '2099-01-01' };
