@@ -14,6 +14,15 @@ import AdminVendorAgreement from '../components/AdminVendorAgreement';
 
 type VendorDetailAction = 'manage' | 'commercial';
 
+const directoryTabs: Record<VendorFilter, string> = {
+  ACTIVE: 'active', VERIFY: 'onboarding', SUSPENDED: 'suspended', ALL: 'all',
+};
+
+function currentDirectoryTab(params: URLSearchParams): VendorFilter {
+  return (Object.keys(directoryTabs) as VendorFilter[]).find(filter => directoryTabs[filter] === params.get('tab'))
+    ?? (params.has('q') ? 'ALL' : 'ACTIVE');
+}
+
 export default function AdminVendors({ canImpersonate = false, canResetPassword = false, canCreateVendor = false, canReviewVendor = true, canViewBookings = false, canManageNotes = false, canManageAgreement = false, currentUserId, onViewProducts, onCreateActivity, onOpenPricingRules, dashboardDrawer }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canCreateVendor?: boolean; canReviewVendor?: boolean; canViewBookings?: boolean; canManageNotes?: boolean; canManageAgreement?: boolean; currentUserId?: string;
   dashboardDrawer?: { vendorId: string; showExpiringDocuments?: boolean; onClose: () => void };
@@ -35,7 +44,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const [reasonBusy, setReasonBusy] = useState(false);
   const reasonDialog = useRef<HTMLDialogElement>(null);
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
-  const [statusFilter, setStatusFilter] = useState<VendorFilter>(() => new URLSearchParams(location.search).has('q') ? 'ALL' : 'ACTIVE');
+  const [statusFilter, setStatusFilter] = useState<VendorFilter>(() => currentDirectoryTab(new URLSearchParams(location.search)));
   const [error, setError] = useState('');
   const [documentActionError, setDocumentActionError] = useState('');
   const [verifyingDocumentId, setVerifyingDocumentId] = useState<string | null>(null);
@@ -66,11 +75,11 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     }
     function followLink() {
       const params = new URLSearchParams(location.search);
-      const query = params.get('q');
       const vendorId = params.get('vendorId');
       const documentAlert = params.get('section') === 'expiring-documents';
       const target = vendorId && JSON.stringify([vendorId, documentAlert]);
-      if (query != null) { setQ(query); setStatusFilter('ALL'); }
+      setQ(params.get('q') ?? '');
+      setStatusFilter(currentDirectoryTab(params));
       if (linkedVendor.current === target) return;
       linkedVendor.current = target;
       if (vendorId) {
@@ -88,6 +97,13 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       linkedVendor.current = null;
     };
   }, [dashboardVendorId]);
+  function changeDirectoryTab(filter: VendorFilter) {
+    const url = new URL(location.href);
+    if (filter === 'ACTIVE' && !url.searchParams.has('q')) url.searchParams.delete('tab');
+    else url.searchParams.set('tab', directoryTabs[filter]);
+    window.history.replaceState(window.history.state, '', url);
+    setStatusFilter(filter);
+  }
   async function openOverview(id: string) {
     const selection = ++vendorSelection.current;
     setError('');
@@ -291,7 +307,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
   const directoryRecord = dashboardDrawer ? overview ?? undefined : vendors.find(vendor => vendor.id === selected?.id);
   return <>
     {error && (!dashboardDrawer || selected) && <div className="alert error">{error}</div>}
-    {!dashboardDrawer && <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={setStatusFilter} query={q} onQuery={setQ}
+    {!dashboardDrawer && <VendorDirectory vendors={vendors} filter={statusFilter} onFilter={changeDirectoryTab} query={q} onQuery={setQ}
       onOpen={id => void openOverview(id)} canCreate={canCreateVendor} onOpenPricingRules={onOpenPricingRules}
       onCreate={() => { setError(''); setInvitation({}); }} />}
     {!selected && (dashboardDrawer || overview || showExpiringDocuments) && <VendorOverviewDrawer vendor={overview} onClose={closeOverview}

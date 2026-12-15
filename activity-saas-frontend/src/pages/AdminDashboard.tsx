@@ -24,8 +24,8 @@ const channelName = (code: string) => channelNames[code] || code.replaceAll('_',
 const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
 
-export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVendor, onQueueLoaded }: {
-  role: string; canNavigate: (page: AdminPage) => boolean;
+export default function AdminDashboard({ role, canNavigate, canOpenVendorDirectory = false, onNavigate, onOpenVendor, onQueueLoaded }: {
+  role: string; canNavigate: (page: AdminPage) => boolean; canOpenVendorDirectory?: boolean;
   onNavigate: (page: AdminPage, options?: AdminAlertNavigation) => void;
   onOpenVendor: (vendorId: string, section?: 'expiring-documents') => void; onQueueLoaded: (queue: QueueSummary | null) => void;
 }) {
@@ -133,8 +133,8 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
             <dd>{group.count}{group.overdue > 0 && <small className="queue-sla overdue">{group.overdue} overdue</small>}</dd>
           </div>)}</dl> : <p className="muted">{mine ? 'No work items waiting.' : 'Queue count unavailable.'}</p>}
         </section>
-        <section className="overview-card"><h3>Alerts</h3>
-          {alerts.map(({ id, label, page, options }) => <div className={options?.section === 'sync-errors' ? 'overview-alert sync-alert' : 'overview-alert'} key={id}>
+        <section className="overview-card" aria-labelledby="admin-operational-alerts-title"><h3 id="admin-operational-alerts-title">Alerts</h3>
+          {alerts.map(({ id, label, page, severity, options }) => <div className="overview-alert" data-severity={severity} key={id}>
             <span>{label}</span>
             <button className="btn small" onClick={() => options?.vendorId
               ? onOpenVendor(options.vendorId, options.section === 'expiring-documents' ? options.section : undefined)
@@ -149,7 +149,14 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
             {overview.firstPublishedThisMonth != null &&
               <small className="overview-metric-detail muted">{overview.firstPublishedThisMonth.toLocaleString('en-IN')} first published this month</small>}
           </dd></div>}
-          {overview.verifiedVendors != null && <div><dt>Verified vendors</dt><dd>{overview.verifiedVendors} · {overview.vendorOnboarding} pending</dd></div>}
+          {overview.verifiedVendors != null && <div><dt>Active vendors</dt><dd>
+            {overview.verifiedVendors.toLocaleString('en-IN')}
+            {overview.vendorOnboarding != null && <> · {canOpenVendorDirectory
+              ? <button type="button" className="link-button" onClick={() => onNavigate('vendors', { tab: 'onboarding' })}>
+                {overview.vendorOnboarding.toLocaleString('en-IN')} in onboarding
+              </button>
+              : `${overview.vendorOnboarding.toLocaleString('en-IN')} in onboarding`}</>}
+          </dd></div>}
           {overview.activeAgents != null && <div><dt>Active agents</dt><dd>{overview.activeAgents} · {overview.pendingApplications} applications</dd></div>}
           {showQc && <div><dt>Average QC time</dt><dd className="overview-metric-value">
             {overview.averageQcHours == null ? 'No measured reviews' : `${overview.averageQcHours.toLocaleString('en-IN')} working h`}

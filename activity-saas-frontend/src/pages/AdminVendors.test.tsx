@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminVendors from './AdminVendors';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  history.replaceState({}, '', '/admin/vendors');
+  vi.restoreAllMocks();
+});
 
 const vendorRow = {
   id: 'vendor-1', name: 'Coastal Adventures',
@@ -276,10 +279,25 @@ describe('Admin vendor list', () => {
     expect(screen.queryByText('Island Ferries')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Onboarding/ }));
+    expect(location.search).toBe('?tab=onboarding');
     expect(screen.getByText('Mountain Walks')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Search vendor, city or ID'), { target: { value: 'SUP-0002' } });
     expect(screen.getByText('Mountain Walks')).toBeInTheDocument();
     expect(screen.queryByText('Coastal Adventures')).not.toBeInTheDocument();
+  });
+
+  it('opens the onboarding tab from a dashboard link and follows a different tab from history', async () => {
+    history.replaceState({}, '', '/admin/vendors?tab=onboarding');
+    vi.spyOn(api, 'request').mockResolvedValue([{ ...vendorRow, stage: 'FIRST_PRODUCTS' }]);
+    render(<AdminVendors />);
+    expect(screen.getByRole('button', { name: /^Onboarding/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await within(screen.getByRole('region', { name: 'First products' })).findByText('Coastal Adventures')).toBeVisible();
+
+    history.pushState({}, '', '/admin/vendors');
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(screen.getByRole('button', { name: /^Active/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('region', { name: 'First products' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Coastal Adventures' })).toBeVisible();
   });
 
   it('disables repeat verification for a verified document and verifies a pending document once', async () => {

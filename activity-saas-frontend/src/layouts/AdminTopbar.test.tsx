@@ -25,9 +25,9 @@ describe('Admin toolbar alerts', () => {
       },
     });
     expect(alerts).toEqual([
-      { id: 'overdue-products', label: 'Harbour kayaking review is past SLA', page: 'approvals',
+      { id: 'overdue-products', label: 'Harbour kayaking review is past SLA', page: 'approvals', severity: 'error',
         options: { queueType: 'PRODUCT', queueView: 'overdue', workItemId: 'revision-1' } },
-      { id: 'payouts', label: '1 payout is waiting for your approval', page: 'settlements',
+      { id: 'payouts', label: '1 payout is waiting for your approval', page: 'settlements', severity: 'warning',
         options: { tab: 'payouts', section: 'second-approval', payoutId: 'payout-1' } },
     ]);
   });
