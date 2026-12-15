@@ -498,6 +498,7 @@ describe('Payout reconciliation feedback', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reconcile' }));
     const dialog = within(screen.getByRole('dialog', { name: 'reconcile payout evidence' }));
     const amount = dialog.getByRole('textbox', { name: 'Confirmed amount' });
+    expect(amount).toHaveValue('');
     fireEvent.change(amount, { target: { value: '-1' } });
     fireEvent.change(dialog.getByRole('textbox', { name: 'Reconciliation reference' }), { target: { value: 'DEMO-REF' } });
     expect(dialog.getByRole('button', { name: 'Submit reconciliation' })).toBeDisabled();
@@ -513,8 +514,42 @@ describe('Payout reconciliation feedback', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(request.mock.calls.filter(([path]) => path.endsWith('/reconcile'))).toHaveLength(2);
   });
-});
 
+  it('opens reconciliation for the selected payout and returns to its refreshed bank evidence', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=payouts&payoutId=payout-match');
+    let reconciled = false;
+    const payout = { id: 'payout-match', publicCode: 'PO-MATCH', amount: '2998', currency: 'INR', status: 'RECONCILIATION_REQUIRED',
+      reference: 'BANK-UTR-1', reconciledAmount: '2997', reconciliationReference: 'BANK-DIFFERENCE-1', canManagePayouts: true, attempts: [] };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/payouts/payout-match/reconcile') { reconciled = true; return {} as never; }
+      if (path === '/admin/payouts') return [reconciled ? { ...payout, status: 'RECONCILED', reconciledAmount: '2998',
+        reconciliationReference: 'BANK-MATCH-2' } : payout, { ...payout, id: 'unrelated', publicCode: 'PO-OTHER' }] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements canConfigure />);
+    const review = await screen.findByRole('dialog', { name: 'Review payout PO-MATCH' });
+    expect(within(review).getByText('BANK-UTR-1')).toBeVisible();
+    expect(within(review).getByText('BANK-DIFFERENCE-1')).toBeVisible();
+    fireEvent.click(within(review).getByRole('button', { name: 'Reconcile payout' }));
+    const evidence = within(screen.getByRole('dialog', { name: 'reconcile payout evidence' }));
+    expect(screen.queryByRole('dialog', { name: 'Review payout PO-MATCH' })).not.toBeInTheDocument();
+    expect(evidence.getByText('PO-MATCH')).toBeVisible();
+    expect(evidence.getByRole('textbox', { name: 'Confirmed amount' })).toHaveValue('2997');
+    expect(evidence.getByRole('textbox', { name: 'Reconciliation reference' })).toHaveValue('');
+    fireEvent.click(evidence.getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Review payout PO-MATCH' })).getByRole('button', { name: 'Reconcile payout' }));
+    const reopenedEvidence = within(screen.getByRole('dialog', { name: 'reconcile payout evidence' }));
+    fireEvent.change(reopenedEvidence.getByRole('textbox', { name: 'Confirmed amount' }), { target: { value: '2998' } });
+    fireEvent.change(reopenedEvidence.getByRole('textbox', { name: 'Reconciliation reference' }), { target: { value: 'BANK-MATCH-2' } });
+    fireEvent.click(reopenedEvidence.getByRole('button', { name: 'Submit reconciliation' }));
+    const updatedReview = within(await screen.findByRole('dialog', { name: 'Review payout PO-MATCH' }));
+    expect(await updatedReview.findByText('BANK-MATCH-2')).toBeVisible();
+    expect(updatedReview.queryByRole('button', { name: 'Reconcile payout' })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/payouts/payout-match/reconcile', {
+      method: 'POST', body: JSON.stringify({ confirmedAmount: '2998', reconciliationReference: 'BANK-MATCH-2', note: '' }),
+    });
+  });
+});
 
 describe('Payout failure recovery', () => {
   it('shows the failure evidence, suppresses stale approval actions and requests fresh evidence after retry', async () => {
@@ -529,12 +564,28 @@ describe('Payout failure recovery', () => {
     expect(screen.getAllByText('Provider declined')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Approve release' })).not.toBeInTheDocument();
     expect(screen.getByText('Attempt history (1)')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Review payout PO-0001-2646' }));
-    expect(await screen.findByRole('button', { name: 'Request approval' })).toBeEnabled();
+    const review = within(await screen.findByRole('dialog', { name: 'Review payout PO-0001-2646' }));
+    expect(review.getByText('Attempt history (1)')).toBeInTheDocument();
+    fireEvent.click(review.getByRole('button', { name: 'Return to payout preparation' }));
+    expect(await review.findByRole('button', { name: 'Request approval' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Record failure' })).toBeEnabled();
     expect(request).toHaveBeenCalledWith('/admin/payouts/payout-retry/retry', expect.objectContaining({ method: 'POST' }));
-    expect(screen.getByText('Attempt 1 · FAILED')).toBeInTheDocument();
+    expect(review.getByText('Attempt 1 · FAILED')).toBeInTheDocument();
+  });
+
+  it('shows failure attempts in Finance without exposing the Super Admin action', async () => {
+    window.history.replaceState({}, '', '/admin/settlements?tab=payouts&payoutId=failed');
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/payouts' ? [
+      { id: 'failed', publicCode: 'PO-FAILED', tenantId: 'v', status: 'RELEASE_FAILED', currency: 'INR', amount: '100',
+        canManagePayouts: false, attempts: [{ id: 'attempt-1', attemptNumber: 1, status: 'FAILED', currency: 'INR', amount: '100' }] },
+    ] : []) as never);
+    render(<AdminSettlements financeStaff />);
+    const review = within(await screen.findByRole('dialog', { name: 'Review payout PO-FAILED' }));
+    expect(review.getByText('Attempt history (1)')).toBeInTheDocument();
+    expect(review.getByText('Super Admin review required')).toBeVisible();
+    expect(review.queryByRole('button', { name: 'Return to payout preparation' })).not.toBeInTheDocument();
+    expect(request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
   });
 });
 
