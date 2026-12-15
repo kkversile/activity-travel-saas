@@ -52,7 +52,7 @@ import type { SupplyContactDto, CompanySettingsDto, NotificationDraftDto, Notifi
 import { AuditFilters, listAdminAudit } from './admin-audit-query';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
-import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
+import { agentCreditStatementEvidence, latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
 import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
 import { activeSupplyManager, canAssignSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
 import { vendorSetupUrl } from '../common/vendor-portal-url';
@@ -826,7 +826,7 @@ export class AdminService {
     });
   }
 
-  async agents(includeContacts = true) {
+  async agents(includeContacts = true, includeCreditStatement = false) {
     const now = new Date(); const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const agents = await this.prisma.tenant.findMany({
       where: { kind: TenantKind.TRAVEL_AGENT }, select: {
@@ -858,6 +858,8 @@ export class AdminService {
     }
     return agents.map(({ users, agentCreditStatements, _count, ...agent }) => {
       const sales30d = byAgent.get(agent.id) ?? [];
+      const statement = agentCreditStatements?.[0];
+      const balance = agent.agentCommercialProfile?.creditOutstanding;
       const userSummary = (users || []).reduce((summary, account) => ({
         active: summary.active + Number(account.active), total: summary.total + 1,
         lastLoginAt: account.lastLoginAt && (!summary.lastLoginAt || account.lastLoginAt > summary.lastLoginAt)
@@ -865,7 +867,8 @@ export class AdminService {
       }), { active: 0, total: 0, lastLoginAt: null as Date | null });
       return { ...agent, ...(includeContacts ? { users } : { userSummary }), publicCode: publicCodes.get(agent.id) || null, sales30d,
         awaitingOwner: isOpenAgencyApplication(agent.agentProfile?.verificationStatus) && isAwaitingAgencyOwner(_count),
-        creditAging: summarizeAgentCredit(agentCreditStatements?.[0], agent.agentCommercialProfile?.creditOutstanding, now),
+        creditAging: summarizeAgentCredit(statement, balance, now),
+        ...(includeCreditStatement && statement && { creditStatementEvidence: agentCreditStatementEvidence(agent.id, statement, balance) }),
         creditStatementPending: Boolean(_count?.agentCreditStatements),
         bookings30d: sales30d.reduce((sum, row) => sum + row.count, 0),
         gmv30d: sales30d.reduce((sum, row) => sum + Number(row.amount), 0) };
@@ -987,6 +990,7 @@ export class AdminService {
       throw new ForbiddenException('Finance can review credit limit and credit days changes.');
     }
     const now = new Date();
+    const statement = request.tenant.agentCreditStatements?.[0];
     const gmv = await this.prisma.$queryRaw<Array<{ currency: string; amount: string }>>`
       SELECT b.currency, sum(b.amount)::text AS amount
       FROM "Booking" b
@@ -999,7 +1003,10 @@ export class AdminService {
       changes: agentTermChanges(request.proposedConfiguration, profile),
       gmv,
       creditOutstanding: profile?.creditOutstanding.toString() ?? '0',
-      creditAging: summarizeAgentCredit(request.tenant.agentCreditStatements?.[0], profile?.creditOutstanding, now),
+      creditAging: summarizeAgentCredit(statement, profile?.creditOutstanding, now),
+      ...(statement && hasPermission(actor, 'agent.credit.statement.manage') && {
+        creditStatementEvidence: agentCreditStatementEvidence(request.tenantId, statement, profile?.creditOutstanding),
+      }),
     };
   }
 

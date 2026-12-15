@@ -665,7 +665,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       {activeAgents.map(agent => { const profile = agent.agentCommercialProfile; const used = Number(profile?.creditOutstanding ?? 0); return <tr key={agent.id}>
         <td>{agent.agentProfile?.legalBusinessName || agent.name}</td><td>{money(profile?.walletBalance ?? 0)}</td>
         <td>{Number(profile?.creditLimit) || used ? `${money(used)} / ${money(profile?.creditLimit ?? 0)}` : 'Wallet only'}</td>
-        <td><OverdueAgentCredit aging={agent.creditAging} outstanding={used} includeStatement /></td></tr>; })}
+        <td><OverdueAgentCredit aging={agent.creditAging} outstanding={used} includeStatement evidence={agent.creditStatementEvidence} /></td></tr>; })}
     </tbody></table>{!activeAgents.length && <p className="empty">No active agencies.</p>}</div></Panel>
     <AdminAgentCreditStatements agencies={agentBalances} currentUserId={currentUserId}
       initialAgencyId={new URLSearchParams(window.location.search).get('creditAgency') ?? ''}
