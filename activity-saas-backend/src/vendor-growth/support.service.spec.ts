@@ -3,6 +3,31 @@ import type { AuthUser } from '../common/auth.types';
 
 const staff: AuthUser = { sub: 'staff', email: 'staff@example.test', tenantId: null, role: 'ADMIN', staffRole: 'SUPPLY' };
 
+describe('Admin support case updates', () => {
+  it('checks the reviewed timestamp under lock before saving status or a note', async () => {
+    const updatedAt = new Date();
+    const row = { source: 'VENDOR', code: 'T-100', topic: 'BOOKING', tenantId: 'tenant', status: 'OPEN',
+      priority: 'HIGH', updatedAt, firstResponseRequestedAt: updatedAt, _count: { messages: 1 } };
+    const tx = { $queryRaw: jest.fn(), vendorSupportTicket: { findFirst: jest.fn().mockResolvedValue(row), update: jest.fn() } };
+    const db = { $transaction: jest.fn(async callback => callback(tx)) };
+    const audit = { write: jest.fn() };
+    const service = new SupportService(db as never, audit as never, {} as never);
+    jest.spyOn(service, 'detail').mockResolvedValue({ id: 'request' } as never);
+    await expect(service.update(staff, true, 'request', {
+      expectedUpdatedAt: new Date(+updatedAt - 1000).toISOString(), status: 'RESOLVED', body: 'Resolution draft',
+    })).rejects.toMatchObject({ status: 409, response: { code: 'SUPPORT_TICKET_CHANGED' } });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.vendorSupportTicket.update).not.toHaveBeenCalled();
+    expect(audit.write).not.toHaveBeenCalled();
+    await service.update(staff, true, 'request', { expectedUpdatedAt: updatedAt.toISOString(), status: 'INVESTIGATING' });
+    expect(tx.vendorSupportTicket.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      status: 'INVESTIGATING', updatedAt: expect.any(Date),
+    }) }));
+    expect(tx.vendorSupportTicket.update.mock.calls[0][0].data.updatedAt.getTime()).toBeGreaterThan(updatedAt.getTime());
+    expect(audit.write).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Admin support inbox search', () => {
   it('resolves public booking references for the visible staff rows and keeps the partner list unchanged', async () => {
     const dispute = { id: 'dispute', bookingId: 'public-booking', source: 'DISPUTE' };

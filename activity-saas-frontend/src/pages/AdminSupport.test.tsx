@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import AdminSupport from './AdminSupport';
 
 const originalUrl = window.location.href;
@@ -53,6 +53,46 @@ it('marks the first response overdue only after the inbound request crosses its 
     const row = within(screen.getByRole('row', { name: pattern }));
     expect(row.queryByText('First response overdue', { exact: true })).not.toBeInTheDocument();
   }
+});
+
+it('shows the recorded first response time and keeps a draft when another reviewer changes the case', async () => {
+  const response = '2026-12-15T09:30:00Z';
+  const ticket = { id: 'case-1', code: 'T-2055', subject: 'Guide did not arrive', source: 'DISPUTE',
+    status: 'OPEN', priority: 'HIGH', tenant: { name: 'Coastal Activities' }, assignees: [], messages: [], booking: null,
+    createdAt: '2026-12-15T07:00:00Z', firstResponseRequestedAt: '2026-12-15T08:00:00Z',
+    firstResponseAt: response, updatedAt: response };
+  const latest = { ...ticket, status: 'INVESTIGATING', updatedAt: '2026-12-15T10:00:00Z' };
+  let changed = false;
+  const request = vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+    if (path.endsWith('/summary')) return { firstResponseMinutes: 90, firstResponseTargetMinutes: 240, resolved: 0,
+      openDisputes: 1, disputedBookingValue: [] } as never;
+    if (path.endsWith('/case-1') && init?.method === 'PATCH') {
+      if (changed) return latest as never;
+      changed = true;
+      throw new ApiError(409, 'This case changed while you were editing. Reload the case before saving.', 'SUPPORT_TICKET_CHANGED');
+    }
+    if (path.endsWith('/case-1')) return (changed ? latest : ticket) as never;
+    return [changed ? latest : ticket] as never;
+  });
+  render(<AdminSupport canLogDispute />);
+  fireEvent.click(await screen.findByRole('button', { name: ticket.subject }));
+  const drawer = within(await screen.findByRole('dialog', { name: ticket.subject }));
+  const timing = within(drawer.getByRole('region', { name: 'Case first response' }));
+  expect(timing.getByText('1 h 30 m')).toBeVisible();
+  expect(timing.getByText('Response recorded').nextElementSibling?.querySelector('time')).toHaveAttribute('datetime', new Date(response).toISOString());
+  fireEvent.change(drawer.getByRole('combobox', { name: 'Status' }), { target: { value: 'RESOLVED' } });
+  const note = drawer.getByRole('textbox', { name: 'Case note' });
+  fireEvent.change(note, { target: { value: 'Confirm pickup point.' } });
+  fireEvent.click(drawer.getByRole('button', { name: 'Save update' }));
+  const reload = await drawer.findByRole('button', { name: 'Reload case' });
+  expect(drawer.getByRole('button', { name: 'Save update' })).toBeDisabled();
+  fireEvent.click(reload);
+  expect(await drawer.findByText(/Case reloaded/)).toBeVisible();
+  expect(drawer.getByRole('combobox', { name: 'Status' })).toHaveValue('INVESTIGATING');
+  expect(note).toHaveValue('Confirm pickup point.');
+  fireEvent.click(drawer.getByRole('button', { name: 'Save update' }));
+  expect(request).toHaveBeenCalledWith('/admin/support/tickets/case-1', { method: 'PATCH',
+    body: JSON.stringify({ expectedUpdatedAt: latest.updatedAt, body: 'Confirm pickup point.' }) });
 });
 
 it.each([

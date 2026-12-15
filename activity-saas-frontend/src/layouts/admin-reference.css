@@ -744,6 +744,9 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 }
 .admin-shell :is(.admin-booking-drawer, .agent-detail, .queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer)::backdrop { background: rgb(8 20 18 / 35%); }
 .admin-shell :is(.queue-credit-drawer, .admin-support-drawer, .admin-payout-drawer, .admin-refund-drawer) { padding: 20px; }
+.admin-support-drawer .partner-growth-fields { display: grid; gap: 8px; }
+.admin-support-drawer .partner-growth-fields > label:not(.wizard-check) { display: grid; gap: 4px; }
+.admin-support-drawer .partner-growth-fields > button { justify-self: start; }
 .refund-booking-evidence { margin: 14px 0; }
 .refund-booking-evidence h4 { margin: 0; }
 .refund-booking-evidence details {

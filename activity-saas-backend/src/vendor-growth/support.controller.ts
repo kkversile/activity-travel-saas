@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { SupportPriority, UserRole, VendorSupportStatus } from '@prisma/client';
-import { IsBoolean, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsDateString, IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -26,6 +26,7 @@ class LogGuestDispute extends ReportBookingIssue {
   @IsOptional() @IsUUID() bookingId?: string;
 }
 class StaffSupportUpdate {
+  @IsOptional() @IsDateString({ strict: true }) expectedUpdatedAt?: string;
   @IsOptional() @IsString() @MaxLength(4000) body?: string;
   @IsOptional() @IsIn(Object.values(VendorSupportStatus)) status?: VendorSupportStatus;
   @IsOptional() @IsIn(Object.values(SupportPriority)) priority?: SupportPriority;
