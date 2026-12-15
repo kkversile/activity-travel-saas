@@ -13,6 +13,7 @@ type Promotion = {
   bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number; active: boolean; draft?: boolean;
   maxDiscountedBookings?: number | null; bookingLimitReached?: boolean;
   adminPauseReason?: string | null;
+  pauseEmail?: { status: 'PENDING' | 'PROCESSING' | 'PROCESSED' | 'FAILED'; accepted: boolean } | null;
 };
 type Coupon = {
   id: string;
@@ -105,6 +106,12 @@ function couponLimit(row: Coupon) {
   return '';
 }
 
+function pauseEmailStatus(result: NonNullable<Promotion['pauseEmail']>) {
+  if (result.status === 'FAILED') return result.accepted ? 'Some vendor emails accepted before an error' : 'Vendor email failed';
+  if (result.status === 'PROCESSED') return result.accepted ? 'Vendor email accepted by mail server' : 'No vendor email receipt';
+  return 'Vendor email pending';
+}
+
 function PromotionProductField({ selected, onSelect }: { selected?: Product; onSelect: (product?: Product) => void }) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -194,6 +201,17 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       setRows(nextRows); setCoupons(nextCoupons);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
+  }
+  async function refreshVendorPromotions() {
+    setBusy(true);
+    setError('');
+    try {
+      setRows(await api.request<Promotion[]>('/admin/promotions'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
   }
   useEffect(() => { void load(); }, []);
   useEffect(() => {
@@ -420,7 +438,10 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
       canReport={canProposeCoupon} canReview={canManageCoupon} currentUserId={currentUserId}
       onRecordChange={recordId => openCouponLedger(ledgerCoupon.id, recordId)}
       onClose={() => openCouponLedger(null)} refreshCoupons={async () => setCoupons(await api.request<Coupon[]>('/admin/platform-coupons'))} />}
-    {showVendorPromotions && <Panel title="Vendor promotions" className="admin-promotion-panel" action={canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}>
+    {showVendorPromotions && <Panel title="Vendor promotions" className="admin-promotion-panel" action={<div className="row-actions">
+      {rows.some(row => row.pauseEmail) && <button className="btn small" type="button" disabled={busy || loading} onClick={() => void refreshVendorPromotions()}>Refresh vendor email status</button>}
+      {canEditVendorPromotions && <button className="btn small" aria-expanded={vendorFormOpen} onClick={() => setVendorFormOpen(!vendorFormOpen)}>{vendorFormOpen ? 'Close promotion form' : '+ New vendor promotion'}</button>}
+    </div>}>
       {vendorFormOpen && canEditVendorPromotions && <form className="form-grid four" aria-label="New vendor promotion" onSubmit={event => void createPromotion(event)}>
         <PromotionProductField selected={promotionProduct} onSelect={setPromotionProduct} />
         <label className="field"><span>Name</span><input required value={promotion.name} onChange={e => updatePromotionForm('name', e.target.value)} /></label>
@@ -463,6 +484,7 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
             </td>
             <td>{exhausted ? <span className="badge promotion-limit-status">Use limit reached</span> : <Badge value={displayStatus} />}
               {row.adminPauseReason && <small>{row.adminPauseReason}</small>}
+              {row.pauseEmail && <small>{pauseEmailStatus(row.pauseEmail)}</small>}
             </td>
             <td>{canEditVendorPromotions && !row.draft && displayStatus !== 'Ended' && <button className="btn small" disabled={busy} onClick={() => row.active ? openPause(row) : void updatePromotion(row, true)}>{row.active ? 'Pause' : 'Resume'}</button>}</td>
           </tr>;

@@ -8,6 +8,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('refreshes the vendor email outcome without changing the promotion', async () => {
+  const row = {
+    id: 'promo-1', name: 'New Year early bird', productName: 'Kayaking', productCode: 'ACT-0001', vendorName: 'Sea Breeze',
+    promotionType: 'EARLY_BIRD', discountPercent: 10, bookings: 6, active: false,
+    adminPauseReason: 'Review price parity', startsAt: null, endsAt: null,
+  };
+  let status = { status: 'PENDING', accepted: false };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    return (path === '/admin/promotions' ? [{ ...row, pauseEmail: status }] : []) as never;
+  });
+  render(<AdminPromotions />);
+
+  expect(await screen.findByText('Vendor email pending')).toBeVisible();
+  expect(screen.getByText('Paused by Voya')).toBeVisible();
+  status = { status: 'PROCESSED', accepted: true };
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh vendor email status' }));
+
+  expect(await screen.findByText('Vendor email accepted by mail server')).toBeVisible();
+  expect(screen.getByText('Review price parity')).toBeVisible();
+  expect(screen.queryByText('Vendor email pending')).not.toBeInTheDocument();
+  expect(request.mock.calls).toEqual([['/admin/promotions'], ['/admin/platform-coupons'], ['/admin/promotions']]);
+});
+
 it('submits the early-bird condition, chosen weekdays and inclusive activity dates', async () => {
   let saved = false;
   const row = {
