@@ -64,7 +64,7 @@ const status = (vendor: VendorDirectoryRow) => {
   if (vendor.vendorProfile?.verificationStatus === 'SUSPENDED') return 'Suspended';
   return vendor.inOnboarding === false ? 'Verification pending' : 'Onboarding';
 };
-const stageOf = (vendor: VendorDirectoryRow): Stage => vendor.stage || (status(vendor) === 'Active' ? 'LIVE' : 'REGISTERED');
+export const stageOf = (vendor: VendorDirectoryRow): Stage => vendor.stage || (status(vendor) === 'Active' ? 'LIVE' : 'REGISTERED');
 const statusMatches = (vendor: VendorDirectoryRow, filter: VendorFilter) => filter === 'ALL' ||
   (filter === 'ACTIVE' && status(vendor) === 'Active') ||
   (filter === 'VERIFY' && (vendor.inOnboarding ??
@@ -125,22 +125,29 @@ function exportVendors(rows: VendorDirectoryRow[]) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onOpen, canCreate, onCreate, onOpenPricingRules }: {
+export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onOpen, canCreate, onCreate, onOpenPricingRules,
+  canOpenNextTask, onOpenNextTask, onRefresh }: {
   vendors: VendorDirectoryRow[]; filter: VendorFilter; onFilter: (filter: VendorFilter) => void;
   query: string; onQuery: (query: string) => void; onOpen: (id: string) => void;
   canCreate: boolean; onCreate: () => void; onOpenPricingRules?: () => void;
+  canOpenNextTask: (vendor: VendorDirectoryRow) => boolean; onOpenNextTask: (vendor: VendorDirectoryRow) => void;
+  onRefresh: () => void;
 }) {
   const [managerNeeded, setManagerNeeded] = useState(false);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
   const searched = vendors.filter(vendor => [name(vendor), vendor.name, vendor.publicCode, vendor.slug,
     vendor.vendorProfile?.operatingCity, vendor.vendorProfile?.voucherShortCode, vendor.vendorProfile?.accountManagerName]
     .filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()) && (!managerNeeded || needsManager(vendor)));
   const filtered = searched.filter(vendor => statusMatches(vendor, filter));
   const visible = filter === 'VERIFY' ? searched.filter(vendor =>
     statusMatches(vendor, 'VERIFY') || status(vendor) === 'Active' && stageOf(vendor) === 'LIVE') : filtered;
+  const dragged = visible.find(vendor => vendor.id === draggedId && canOpenNextTask(vendor));
+  const dropColumn = dragged ? stages[stages.findIndex(([stage]) => stage === stageOf(dragged)) + 1]?.[0] : undefined;
   return <>
     <div className="admin-hero"><div><h2>Vendors</h2><p className="muted">Open a supplier to see verification, commercial terms, products and performance.</p></div>
       <div className="admin-toolbar">{onOpenPricingRules && <button type="button" className="btn" onClick={onOpenPricingRules}>Pricing rules</button>}
         <button className="btn" disabled={!visible.length} onClick={() => exportVendors(visible)}>Export</button>
+        {filter === 'VERIFY' && <button type="button" className="btn" onClick={onRefresh}>Refresh stages</button>}
         {canCreate && <button className="btn primary" onClick={onCreate}>Add vendor</button>}</div></div>
     <div className="row admin-vendor-filters"><input className="search" aria-label="Search vendor, city or ID" placeholder="Search vendor, city or ID" value={query} onChange={event => onQuery(event.target.value)} />
       <div className="chips" aria-label="Vendor status">{tabs.map(([key, label]) =>
@@ -152,17 +159,43 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
     {filter === 'VERIFY' ? <><div className="vendor-pipeline" aria-label="Vendor onboarding pipeline">
       {stages.map(([key, label]) => {
         const stage = visible.filter(vendor => stageOf(vendor) === key);
-        return <section className="overview-card" key={key} aria-label={label}><h3>{label} <small>{stage.length}</small></h3>
-          {stage.map(vendor => <button type="button" className="btn vendor-pipeline-card" key={vendor.id} onClick={() => onOpen(vendor.id)}>
+        const canDrop = key === dropColumn;
+        return <section className={canDrop ? 'overview-card vendor-pipeline-drop' : 'overview-card'} key={key} aria-label={label}
+          onDragOver={event => {
+            if (!canDrop) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+          }}
+          onDrop={event => {
+            if (!canDrop || !dragged) return;
+            event.preventDefault();
+            setDraggedId(null);
+            onOpenNextTask(dragged);
+          }}><h3>{label} <small>{stage.length}</small></h3>
+          {stage.map(vendor => {
+            const hasTask = canOpenNextTask(vendor);
+            return <div key={vendor.id}>
+            <button type="button" className="btn vendor-pipeline-card" onClick={() => onOpen(vendor.id)}
+              draggable={hasTask} onDragStart={event => {
+                if (!hasTask) return;
+                setDraggedId(vendor.id);
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('application/x-voya-vendor', vendor.id);
+              }} onDragEnd={() => setDraggedId(null)}>
             <strong>{name(vendor)}</strong><small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity].filter(Boolean).join(' · ')}</small>
             <small>{verification(vendor)} · {managerLabel(vendor)}{needsManager(vendor) && vendor.vendorProfile?.accountManagerName && ' · Needs reassignment'}</small>
             {vendor.onboardingTarget && <small className={vendor.onboardingTarget.pastDue ? 'vendor-onboarding-overdue' : undefined}>
               {onboardingAge(vendor.onboardingTarget.elapsedDays)}{vendor.onboardingTarget.pastDue ? ' · past target' : ' in onboarding'}
             </small>}
-          </button>)}
+            </button>
+            {hasTask && <button type="button" className="link-button vendor-pipeline-next" aria-label={`Next onboarding task for ${name(vendor)}`}
+              onClick={() => onOpenNextTask(vendor)}>Next task</button>}
+            </div>;
+          })}
         </section>;
       })}
-    </div><p className="muted vendor-onboarding-target">Lead-to-Live target is 14 days.</p></> : <div className="panel admin-vendors-table">
+    </div><p className="muted vendor-onboarding-target">Lead-to-Live target is 14 days.</p>
+    {visible.some(canOpenNextTask) && <p className="muted vendor-onboarding-target">Open Next task or drag a card to the next stage. Cards move when the milestone is recorded.</p>}</> : <div className="panel admin-vendors-table">
       <div className="table-wrap"><table><thead><tr><th>Vendor</th><th>Categories</th><th>Commercials</th><th>Live products</th>
         <th>GMV · 30 d</th><th>Acceptance · 90 d</th><th>KYC</th><th>Supply manager</th><th>Status</th></tr></thead>
         <tbody>{filtered.map(vendor => <tr key={vendor.id}>

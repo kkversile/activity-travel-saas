@@ -204,10 +204,13 @@ html[data-default-midnight] .admin-shell {
 .partner-support-preview .table-wrap table { min-width: 360px; }
 .vendor-pipeline { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
 .vendor-pipeline .overview-card { min-height: 9rem; padding: 12px; }
+.vendor-pipeline .vendor-pipeline-drop { outline: 2px dashed var(--voya-primary); outline-offset: -3px; }
 .vendor-pipeline h3 { font-size: 1rem; }
 .vendor-pipeline h3 small { margin-left: 4px; color: var(--voya-muted); }
 .vendor-pipeline .vendor-pipeline-card { display: grid; width: 100%; text-align: left; gap: 4px; margin: 6px 0; padding: 9px; white-space: normal; }
 .vendor-pipeline-card small { color: var(--voya-muted); }
+.vendor-pipeline .vendor-pipeline-card[draggable="true"] { cursor: grab; }
+.vendor-pipeline-next { margin: 0 0 6px 9px; }
 .vendor-pipeline-card .vendor-onboarding-overdue,
 .vendor-directory-drawer .vendor-onboarding-overdue { color: var(--voya-error); font-weight: 600; }
 .vendor-onboarding-target { margin: 8px 0 0; }
