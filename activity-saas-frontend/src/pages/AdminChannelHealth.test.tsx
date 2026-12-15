@@ -1,6 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import AdminChannelHealth, { type ChannelHealth } from './AdminChannelHealth';
+import AdminDistribution from './AdminDistribution';
+import { api } from '../api';
+
+const startingUrl = window.location.href;
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.history.replaceState(null, '', startingUrl);
+});
 
 const channel = { type: 'OTA', active: true, contracted: true, products: 1, calls: 0, requestErrors: 0,
   syncErrors: 1, lastFeedAt: null, gmv: [] };
@@ -94,4 +102,50 @@ it('shows one retryable feed event from either affected channel and from a scope
   expect(screen.queryByRole('button', { name: 'Retry all' })).not.toBeInTheDocument();
   rerender(<AdminChannelHealth {...props} issueFilter={{ channelId: 'elsewhere' }} />);
   expect(screen.queryByText('Feed update rolled back')).not.toBeInTheDocument();
+});
+
+const expiredKey = { id: 'credential-1', channelId: 'mmt', name: 'Previous feed key',
+  keyPrefix: 'voya_1111111111118f2a', status: 'ACTIVE', expiresAt: '2020-01-01T00:00:00.000Z', scopes: ['CATALOG_READ'] };
+const otherKey = { ...expiredKey, id: 'credential-2', channelId: 'partner', name: 'Another channel key',
+  keyPrefix: 'voya_22222222222219bc', expiresAt: null, scopes: ['EVENT_READ'] };
+
+it('keeps recorded traffic visible while distinguishing an expired key and a key with no permitted scopes', () => {
+  const channels = health.channels.map(item => ({ ...item, capabilities: ['CATALOG_READ'],
+    calls: 200, requestErrors: 1, syncErrors: 0, categoryIssues: 0, lastFeedAt: '2026-01-01T00:00:00Z' }));
+  const { rerender } = render(<AdminChannelHealth health={{ ...health, channels, failures: [], mmtCategoryIssues: [] }}
+    credentials={[expiredKey, otherKey]} managing busy={false} feedback=""
+    onProject={vi.fn()} onRetryAll={vi.fn()} onPartner={vi.fn()} onAskVendor={vi.fn()} />);
+  const firstRow = within(screen.getByRole('row', { name: /MakeMyTrip/ }));
+  expect(firstRow.getByText('No active key')).toBeVisible();
+  expect(firstRow.getByText('200')).toBeVisible();
+  expect(firstRow.getByText('0.5%')).toBeVisible();
+  expect(firstRow.queryByText('••••8f2a')).not.toBeInTheDocument();
+  expect(firstRow.getByRole('link', { name: 'View credentials for MakeMyTrip' })).toHaveAttribute('href',
+    '/admin/distribution?section=credentials&channelId=mmt');
+  expect(within(screen.getByRole('row', { name: /Another partner/ })).getByText('No permitted scopes')).toBeVisible();
+
+  rerender(<AdminChannelHealth health={{ ...health, channels, failures: [], mmtCategoryIssues: [] }}
+    credentials={[{ ...expiredKey, expiresAt: null }, otherKey]} managing busy={false} feedback=""
+    onProject={vi.fn()} onRetryAll={vi.fn()} onPartner={vi.fn()} onAskVendor={vi.fn()} />);
+  expect(firstRow.getByText('••••8f2a')).toBeVisible();
+  expect(firstRow.getByText('Catalogue')).toBeVisible();
+  expect(firstRow.getByText('Request errors')).toBeVisible();
+});
+
+it('opens the exact partner inventory for a read-only role and labels expired credentials', async () => {
+  window.history.replaceState({}, '', '/admin/distribution?section=credentials&channelId=mmt');
+  const responses: Record<string, unknown> = {
+    '/admin/distribution/overview': {},
+    '/admin/distribution/channels': health.channels,
+    '/admin/distribution/mappings': { products: [], variants: [], rates: [] },
+    '/admin/distribution/health': health,
+    '/admin/distribution/credentials': [expiredKey, otherKey],
+  };
+  vi.spyOn(api, 'request').mockImplementation(async path => (responses[path] ?? []) as never);
+  render(<AdminDistribution managing={false} />);
+  expect(await screen.findByRole('heading', { name: 'Credential inventory · MakeMyTrip' })).toBeVisible();
+  expect(within(screen.getByRole('row', { name: /Previous feed key/ })).getByText('EXPIRED')).toBeVisible();
+  expect(screen.queryByText('Another channel key')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Revoke' })).toBeDisabled();
+  expect(screen.getByRole('link', { name: 'All credentials' })).toHaveAttribute('href', '/admin/distribution?section=credentials');
 });
