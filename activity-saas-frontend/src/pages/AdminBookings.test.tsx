@@ -104,6 +104,44 @@ describe('Admin bookings search and channels', () => {
     expect(timeline.getByText(reason)).toBeVisible();
   });
 
+  it('shows source, recorded vendor acceptance and voucher issuance without inventing a payment', async () => {
+    const createdAt = '2026-11-02T12:00:00.000Z';
+    const confirmed = { ...booking, status: 'CONFIRMED', sourceChannel: { code: 'VOYA_AGENT' },
+      agentTenant: { name: 'Coastal Travel' }, timeline: [
+        { eventType: 'BOOKING_CREATED', createdAt },
+        { eventType: 'BOOKING_PENDING_VENDOR_CONFIRMATION', createdAt: '2026-11-02T12:01:00.000Z' },
+        { eventType: 'VENDOR_CONFIRMED', createdAt: '2026-11-02T12:04:00.000Z' },
+        { eventType: 'VOUCHER_GENERATED', createdAt: '2026-11-02T12:05:00.000Z' },
+      ] };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
+      ? { items: [confirmed], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } } : confirmed) as never);
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    const timeline = within(drawer.getByRole('region', { name: 'Booking timeline' }));
+    const expected = ['Booked via Agent · Coastal Travel', 'Awaiting vendor acceptance', 'Vendor accepted the booking', 'Voucher issued'];
+    expect(timeline.getAllByRole('listitem').map(item => item.querySelector('span')?.textContent)).toEqual(expected);
+    expect(timeline.getAllByRole('listitem')[0].querySelector('time')).toHaveAttribute('datetime', createdAt);
+    expect(drawer.getByText('Booking amount')).toBeVisible();
+    expect(drawer.queryByText('Customer paid')).not.toBeInTheDocument();
+  });
+
+  it('labels the archived statement amount separately from customer payment and vendor payable', async () => {
+    const archive = { ...booking, recordType: 'LEGACY', status: 'COMPLETED',
+      archiveSettlement: { code: 'SET-ARCHIVE-1', status: 'READY_FOR_PAYOUT', amount: '1500.00' } };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
+      ? { items: [archive], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } } : archive) as never);
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    const statement = within(drawer.getByRole('region', { name: 'Archived settlement' }));
+    expect(statement.getByText('SET-ARCHIVE-1')).toBeVisible();
+    expect(statement.getByText('Ready for payout')).toBeVisible();
+    expect(statement.getByText('₹1,500.00')).toBeVisible();
+    expect(drawer.getByText('Vendor payable').nextElementSibling).toHaveTextContent('—');
+    expect(drawer.getByText('No booking history was recorded.')).toBeVisible();
+  });
+
   it('uses the booking vendor’s dial link and records an explicit call outcome as a staff note', async () => {
     const pending = { ...booking, status: 'PENDING_VENDOR_CONFIRMATION', notes: [] };
     const reason = 'Vendor call · Supplier One · No answer';

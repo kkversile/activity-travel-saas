@@ -49,12 +49,16 @@ const adminBookingInclude = {
   distributionChannel: { select: { id: true, code: true, name: true, type: true } },
 } as const satisfies Prisma.BookingInclude;
 
-const vendorBookingInclude = {
-  ...bookingInclude,
-  settlementLines: { select: {
+const bookingSettlementLines = {
+  select: {
     lineType: true, currency: true, netVendorPayable: true,
     batch: { select: { batchCode: true, vendorTenantId: true, outletId: true, currency: true, status: true } },
-  } },
+  },
+} as const;
+
+const vendorBookingInclude = {
+  ...bookingInclude,
+  settlementLines: bookingSettlementLines,
   productRevision: { select: { productName: true } },
   product: { select: { productCode: true, currentRevision: { select: { productName: true } } } },
 } as const satisfies Prisma.BookingInclude;
@@ -978,7 +982,8 @@ export class BookingsService {
   }
   async adminDetail(id: string) {
     const row = await this.prisma.booking.findUnique({
-      where: { id }, include: { ...adminBookingInclude, adminAttention: { select: { reasons: true } } },
+      where: { id }, include: { ...adminBookingInclude, adminAttention: { select: { reasons: true } },
+        settlementLines: { ...bookingSettlementLines, take: 2 } },
     });
     if (!row) throw new NotFoundException('Booking not found');
     const [bookingCodes, productCodes, planCodes, channelCodes, notes, disputes] = await Promise.all([

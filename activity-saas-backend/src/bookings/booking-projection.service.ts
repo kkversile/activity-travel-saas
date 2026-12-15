@@ -90,5 +90,16 @@ export class BookingProjectionService {
       || booking.productRevision?.productName || booking.product?.currentRevision?.productName || booking.product?.productCode;
     const qaNoCharge = booking.channel === 'QA_ONLY' && booking.amount != null && Number(booking.amount) === 0 && !economics && !booking.mockPayment;
     return { ...result, ...(settlement ? { archiveSettlement: settlement } : {}), ...(qaNoCharge ? { qaNoCharge: true } : {}), productName, completedOn, bookingStatus: booking.status, outcomeNote, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
-  forAdmin(booking: any) { return { ...this.base(booking), rescheduleRequest: booking.rescheduleRequests?.[0] ?? null, amount: Number(booking.amount), currency: booking.currency, vendorTenant: booking.vendorTenant, agentTenant: booking.agentTenant, agentUser: booking.agentUser, product: booking.product, ratePlan: booking.ratePlan, economicsSnapshot: booking.economicsSnapshot, inventoryHolds: booking.inventoryHolds, inventoryAllocations: booking.inventoryAllocations }; }
+  forAdmin(booking: any) {
+    const settlement = archiveSettlement(booking);
+    return {
+      ...this.base(booking),
+      ...(settlement ? { archiveSettlement: settlement } : {}),
+      rescheduleRequest: booking.rescheduleRequests?.[0] ?? null,
+      amount: Number(booking.amount), currency: booking.currency,
+      vendorTenant: booking.vendorTenant, agentTenant: booking.agentTenant, agentUser: booking.agentUser,
+      product: booking.product, ratePlan: booking.ratePlan, economicsSnapshot: booking.economicsSnapshot,
+      inventoryHolds: booking.inventoryHolds, inventoryAllocations: booking.inventoryAllocations,
+    };
+  }
 }

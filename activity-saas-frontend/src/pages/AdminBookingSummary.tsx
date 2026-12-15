@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { api, type AdminBooking, type AdminBookingNote } from '../api';
 import { bookingVisitLabel, ErrorBox } from '../components/Ui';
 import { bookingAttentionIsUrgent, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
+import { readable } from './vendor-booking-views';
 
 export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }: {
   booking: AdminBooking; canOperate: boolean; onNoteSaved: (note: AdminBookingNote) => void;
@@ -17,6 +18,9 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
   const status = bookingDisplayStatus(booking);
   const channel = bookingDisplayChannel(booking);
   const testPayment = bookingTestPaymentLabel(booking);
+  const hasRecordedPayment = !booking.mockPayment && booking.timeline.some(event => event.eventType === 'WEBSITE_PAYMENT_CONFIRMED');
+  const hasAgent = booking.agentTenant || booking.snapshot?.agentSnapshot?.tenantId || economics?.agentCommercialModel;
+  const statement = booking.archiveSettlement;
   function amount(value: unknown, unit: string | undefined) {
     if (value == null || !unit) return '—';
     const n = Number(value);
@@ -65,11 +69,19 @@ export default function AdminBookingSummary({ booking, canOperate, onNoteSaved }
     <h4>Booked amounts</h4>
     <dl className="booking-facts booking-money">
       {testPayment && <><dt>Payment</dt><dd>{testPayment}</dd></>}
-      <dt>Customer paid</dt><dd>{amount(booking.amount, booking.currency)}</dd>
+      <dt>{hasRecordedPayment ? 'Customer paid' : 'Booking amount'}</dt><dd>{amount(booking.amount, booking.currency)}</dd>
       <dt>Vendor payable</dt><dd>{amount(economics?.vendorPayable, currency)}</dd>
-      {(booking.agentTenant || economics?.agentCommission != null) && <><dt>Agent commission</dt><dd>{amount(economics?.agentCommission, currency)}</dd></>}
+      {(hasAgent || Number(economics?.agentCommission)) ? <><dt>Agent commission</dt><dd>{amount(economics?.agentCommission, currency)}</dd></> : null}
       <dt>Voya margin</dt><dd>{amount(economics?.voyaRevenue, currency)}</dd>
     </dl>
+    {statement && <section aria-label="Archived settlement">
+      <h4>Archived settlement</h4>
+      <dl className="booking-facts">
+        <dt>Statement</dt><dd>{statement.code}</dd>
+        <dt>Settlement status</dt><dd>{readable(statement.status)}</dd>
+        <dt>Statement amount</dt><dd>{amount(statement.amount, booking.currency)}</dd>
+      </dl>
+    </section>}
     {notes.length > 0 && <section><h4>Staff notes</h4>{notes.map(note => <div className="booking-staff-note" key={note.id}>
       <p>{note.reason}</p><small>{new Date(note.createdAt).toLocaleString()}</small>
     </div>)}</section>}

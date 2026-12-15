@@ -17,11 +17,27 @@ const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODA
 const channels = [['ALL', 'All channels'], ['VOYA_WEB', 'Website & app'], ['VOYA_AGENT', 'Agent portal'], ['MMT', 'MakeMyTrip'],
   ['VENDOR_WEBSITE', 'Vendor website'], ['API', 'API partners']] as const;
 const timelineLabels: Record<string, string> = {
+  BOOKING_PENDING_VENDOR_CONFIRMATION: 'Awaiting vendor acceptance',
+  BOOKING_PENDING_MANUAL_REVIEW: 'Awaiting Admin review',
+  VENDOR_CONFIRMED: 'Vendor accepted the booking',
+  MANUAL_CONFIRMED: 'Admin confirmed the booking',
   VENDOR_CONFIRMATION_REMINDER_SENT: 'Vendor confirmation reminder sent',
   BOOKING_FAILOVER_SELECTED: 'Reassigned to a backup vendor',
   CONFIRMATION_EXPIRED: 'Booking confirmation expired',
+  BOOKING_CONFIRMATION_EXPIRED: 'Booking confirmation expired',
   MOCK_PAYMENT_CAPTURED: 'Test payment captured',
+  WEBSITE_PAYMENT_CONFIRMED: 'Vendor website payment confirmed',
+  VOUCHER_GENERATED: 'Voucher issued',
+  ARCHIVE_RECORD_VERIFIED: 'Imported booking verified',
 };
+
+function timelineLabel(event: AdminBooking['timeline'][number], channel: string) {
+  if (event.eventType === 'BOOKING_CREATED' && channel !== '—') return `Booked via ${channel}`;
+  if (event.eventType === 'BOOKING_RESCHEDULE_APPROVED' && event.metadata?.staffAmendment) {
+    return 'Booking departure amended by staff';
+  }
+  return timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '));
+}
 type CancellationPreview = {
   eligible: boolean; reasonCodes?: string[]; financialState?: string; bookingVersion?: number;
   bookingAmount?: string; currency?: string; websitePayment?: boolean;
@@ -451,13 +467,13 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         </section>}
       <section className="admin-booking-timeline" aria-label="Booking timeline">
         <h4>Timeline</h4>
-        {selected.timeline.length > 0 && <ol>{selected.timeline.map((event, i) => <li key={i}>
-          <span>{event.eventType === 'BOOKING_RESCHEDULE_APPROVED' && event.metadata?.staffAmendment ? 'Booking departure amended by staff'
-            : timelineLabels[event.eventType] ?? (event.eventType.charAt(0).toUpperCase() + event.eventType.slice(1).toLowerCase().replaceAll('_', ' '))}</span>
+        {selected.timeline.length ? <ol>{selected.timeline.map((event, i) => <li key={i}>
+          <span>{timelineLabel(event, bookingDisplayChannel(selected))}</span>
           <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time>
-          {(event.eventType === 'BOOKING_FAILOVER_SELECTED' || event.eventType === 'CONFIRMATION_EXPIRED' || event.metadata?.staffAmendment === true) &&
+          {(event.eventType === 'BOOKING_FAILOVER_SELECTED' || event.eventType === 'CONFIRMATION_EXPIRED' ||
+            event.eventType === 'BOOKING_CONFIRMATION_EXPIRED' || event.metadata?.staffAmendment === true) &&
             event.reason && <small>{event.reason}</small>}
-        </li>)}</ol>}
+        </li>)}</ol> : <p className="muted">No booking history was recorded.</p>}
       </section>
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
         <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}

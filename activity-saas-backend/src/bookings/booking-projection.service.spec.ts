@@ -89,7 +89,7 @@ it('labels only explicitly free QA records without inventing vendor economics', 
   }
 });
 
-describe('vendor archive details', () => {
+describe('booking archive details', () => {
   const view = new BookingProjectionService();
   const batch = { batchCode: 'SET-1', status: 'RECONCILED', outletId: 'outlet', vendorTenantId: 'supplier', currency: 'INR' };
   const line = { batch, lineType: 'BOOKING', currency: 'INR', netVendorPayable: '4410' };
@@ -99,6 +99,7 @@ describe('vendor archive details', () => {
   it('shows a matching statement and never substitutes the guest charge or a transfer date', () => {
     const result = view.forVendor(booking);
     expect(result.archiveSettlement).toEqual({ code: 'SET-1', status: 'RECONCILED', amount: '4410' });
+    expect(view.forAdmin(booking).archiveSettlement).toEqual(result.archiveSettlement);
     expect(result.outcomeNote).toContain('completion time is unavailable');
     expect(result.economics).toBeNull();
     expect(result.completedOn).toBeUndefined();
@@ -113,6 +114,7 @@ describe('vendor archive details', () => {
     { recordType: 'CANONICAL' }, { status: 'CANCELLED' }, { cancellation: {} }, { economicsSnapshot: { vendorPayable: 0 } },
   ])('rejects out-of-scope or ambiguous settlement data %#', overrides => {
     expect(view.forVendor({ ...booking, ...overrides }).archiveSettlement).toBeUndefined();
+    expect(view.forAdmin({ ...booking, ...overrides }).archiveSettlement).toBeUndefined();
   });
 
   it('describes missing imported history without inventing an event or refund', () => {
