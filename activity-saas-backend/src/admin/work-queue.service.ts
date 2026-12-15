@@ -246,7 +246,7 @@ export class WorkQueueService {
       },
       select: { id: true, fullName: true, role: true, staffRole: true, active: true },
     });
-    const names = new Map(staff.map(row => [row.id, row.fullName]));
+    const staffById = new Map(staff.map(row => [row.id, row]));
     const candidates = staff.filter(row => row.active && (row.role === UserRole.ADMIN || row.role === UserRole.SUPER_ADMIN));
     return items.flatMap(row => {
       const registeredItem = registered.get(row.type + ':' + row.id);
@@ -260,12 +260,14 @@ export class WorkQueueService {
       const item = { ...row, canDecide };
       const canAssign = !registeredItem?.decidedAt && canAssignWork(user, item);
       const assigneeId = registeredItem?.assigneeId ?? null;
-      const canClaim = Boolean(user.sub && !assigneeId && canAssign && item.canDecide !== false &&
+      const assignee = assigneeId ? staffById.get(assigneeId) : undefined;
+      const assignmentUnavailable = Boolean(assigneeId && (!assignee?.active || !eligibleAssignee(assignee, item)));
+      const canClaim = Boolean(user.sub && (!assigneeId || assignmentUnavailable) && canAssign && item.canDecide !== false &&
         eligibleAssignee({ ...user, id: user.sub }, item));
-      const inMyQueue = user.role === UserRole.SUPER_ADMIN || (assigneeId ? assigneeId === user.sub : canClaim);
+      const inMyQueue = user.role === UserRole.SUPER_ADMIN || canClaim || Boolean(assigneeId === user.sub && !assignmentUnavailable);
       const handoffSent = 'commissionBoost' in row && row.commissionBoost.recipient?.id === assigneeId &&
         flagged.has(row.id + ':' + assigneeId);
-      return [{ ...item, assigneeId, assigneeName: assigneeId ? names.get(assigneeId) : null, canAssign,
+      return [{ ...item, assigneeId, assigneeName: assignee?.fullName ?? null, assignmentUnavailable, canAssign,
         ...(!summaryOnly && canAssign && { eligibleAssigneeIds: candidates.filter(person => eligibleAssignee(person, item)).map(person => person.id) }),
         canClaim, inMyQueue,
         handoffSent, ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
@@ -527,7 +529,7 @@ export class WorkQueueService {
     const work = await this.assignmentTarget(user, type, referenceId);
     if (work.canDecide === false || !eligibleAssignee({ ...user, id: user.sub }, work))
       throw new ForbiddenException('Your role cannot claim this review.');
-    return this.writeAssignment(user, work, user.sub, null, true);
+    return this.writeAssignment(user, work, user.sub, undefined, true);
   }
 
   async assign(user: AuthUser, type: string, referenceId: string, assigneeId?: string | null, expectedAssigneeId?: string | null) {
@@ -553,8 +555,15 @@ export class WorkQueueService {
       const current = await this.lockWorkItem(tx, key);
       if (current.decidedAt) throw new ConflictException('This work item has already been decided.');
       if (current.assigneeId === assigneeId) return current;
+      if (claim && current.assigneeId) {
+        const [assignee] = await tx.$queryRaw<Array<AssignmentReviewer & { active: boolean }>>`
+          SELECT id, role, "staffRole", active FROM "User" WHERE id = ${current.assigneeId} FOR SHARE
+        `;
+        if (assignee?.active && eligibleAssignee(assignee, work))
+          throw new ConflictException('Another reviewer already claimed this item.');
+      }
       if (expectedAssigneeId !== undefined && current.assigneeId !== expectedAssigneeId)
-        throw new ConflictException(claim ? 'Another reviewer already claimed this item.' : 'The assignee changed. Review the current assignment and try again.');
+        throw new ConflictException('The assignee changed. Review the current assignment and try again.');
       const item = await tx.adminWorkItem.update({ where: { id: current.id }, data: { assigneeId } });
       const ids = [assigneeId, current.assigneeId].filter((id): id is string => Boolean(id));
       const names = new Map((await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, fullName: true } }))

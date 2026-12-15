@@ -415,6 +415,33 @@ describe('Admin work queue', () => {
     await screen.findByText('No work items match this filter.');
   });
 
+  it('lets an eligible reviewer reclaim an item from an unavailable assignee in Mine', async () => {
+    let assigned = false;
+    const currentId = 'current-reviewer';
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [{ id: currentId, fullName: 'Current reviewer' }] as never;
+      if (path.endsWith('/claim')) { assigned = true; return {} as never; }
+      if (path === '/admin/work-queue') return [{
+        ...product, assigneeId: assigned ? currentId : 'former-reviewer',
+        assigneeName: assigned ? 'Current reviewer' : 'Former reviewer',
+        canAssign: true, canClaim: !assigned, assignmentUnavailable: !assigned, inMyQueue: true, eligibleAssigneeIds: [currentId],
+      }] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId={currentId} onNavigate={vi.fn()} />);
+    const row = within(await screen.findByRole('row', { name: new RegExp(product.title) }));
+    expect(row.getByText('Reviewer unavailable')).toBeVisible();
+    expect(row.getByRole('combobox')).toHaveValue('former-reviewer');
+    fireEvent.click(row.getByRole('button', { name: `Assign to me · ${product.title}` }));
+    await screen.findByText(`Assigned ${product.title} to you.`);
+    const updated = within(screen.getByRole('row', { name: new RegExp(product.title) }));
+    expect(updated.getByRole('combobox')).toHaveValue(currentId);
+    expect(updated.queryByText('Reviewer unavailable')).not.toBeInTheDocument();
+    expect(updated.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/work-queue/PRODUCT/' + product.id + '/claim', { method: 'POST' });
+  });
+
   it('refreshes the assignee choices when a reviewer becomes ineligible', async () => {
     let eligible = true;
     vi.spyOn(api, 'request').mockImplementation(async path => {
