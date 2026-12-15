@@ -5,7 +5,7 @@ import AdminOnboardingReviewModal, { type VendorReviewDecision } from '../compon
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
 import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
-import { creditStatementHref, money, type CreditAging, type CreditStatementEvidence } from './admin-agent-data';
+import { agentWalletPaymentMethods, creditStatementHref, money, type CreditAging, type CreditStatementEvidence } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
 import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
@@ -24,7 +24,8 @@ type Approval = {
   type: 'VENDOR' | 'PRODUCT' | 'AGENT' | 'REFUND' | 'PAYOUT' | 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS' | 'COMMISSION_BOOST' | 'VENDOR_CHANNEL_REQUEST' | 'FINANCE_STATEMENT_DIFFERENCE' | 'CANCELLATION_FINANCE' | 'AGENT_CREDIT_STATEMENT' | 'COUPON_REDEMPTION' | RoutedApproval;
   details?: Record<string, string>; superOnly?: boolean; title: string; status: string; ownerId?: string | null;
   ownerName?: string | null; requesterName?: string | null; canDecide?: boolean; creditOnly?: boolean;
-  amount?: number; currency?: string; proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
+  amount?: number; currency?: string; paymentMethod?: string | null; reference?: string | null;
+  proposedConfiguration?: unknown; requestReason?: string; updatedAt: string;
   tierReview?: AgentTierReview | null;
   matchReview?: { version: string; existingMasterName: string | null };
   reviewState?: RefundReviewState | null;
@@ -217,11 +218,12 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   }, []);
   useEffect(() => { void loadStaff(); }, []);
   const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
+  const walletReviewId = decisionRow?.type === 'AGENT_WALLET_CREDIT' ? decisionRow.id : undefined;
   const vendorCommercialId = decisionRow?.type === 'VENDOR_COMMERCIAL' ? decisionRow.id : undefined;
   const tierReviewId = decisionRow?.type === 'AGENT_TIER_DEFAULTS' ? decisionRow.id : undefined;
   const pricingReviewId = decisionRow?.type === 'PRICING_RULE' ? decisionRow.id : undefined;
   const matchingReviewId = decisionRow?.type === 'PRODUCT_MATCH' || decisionRow?.type === 'SELECTION_RULE' ? decisionRow.id : undefined;
-  const drawerId = agentReviewId ?? vendorCommercialId ?? tierReviewId ?? pricingReviewId
+  const drawerId = agentReviewId ?? walletReviewId ?? vendorCommercialId ?? tierReviewId ?? pricingReviewId
     ?? matchingReviewId ?? (decisionRow?.type === 'COMMISSION_BOOST' ? decisionRow.id : undefined);
   useEffect(() => {
     setAgentReview(undefined);
@@ -521,7 +523,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     }
     if (target) openTarget(target);
     else if (type === 'COMMISSION_BOOST') void openFlaggedBoost(workItemId);
-    else setQueueNotice('The item from this alert is no longer in your work queue.');
+    else setQueueNotice('This item is no longer in your work queue.');
   }, [workItemId, type, loading, rows]);
 
   async function decide(row: Approval, decision: 'approve' | 'reject') {
@@ -575,9 +577,13 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const decisionContent = decisionRow && <>
     <div className="panel-head"><h3>{decisionRow.title}</h3><button type="button" className="btn small" disabled={Boolean(busyId)} onClick={() => setDecisionRow(undefined)}>Close review</button></div>
     {vendorCommercialId ? <p className="muted">{[decisionRow.ownerName, decisionRow.publicCode, decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
-      : agentReviewId || tierReviewId || pricingReviewId || matchingReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
+      : agentReviewId || walletReviewId || tierReviewId || pricingReviewId || matchingReviewId ? <p className="muted">{[decisionRow.publicCode, queueLabels[queueTab(decisionRow)], decisionRow.requesterName && `From ${decisionRow.requesterName}`].filter(Boolean).join(' · ')}</p>
       : decisionRow.ownerName && <p>{decisionRow.ownerName}</p>}
     {decisionRow.amount != null && <p>{new Intl.NumberFormat('en-IN', { style: 'currency', currency: decisionRow.currency || 'INR' }).format(decisionRow.amount)}</p>}
+    {walletReviewId && <dl className="queue-review-details" aria-label="Wallet credit payment evidence">
+      <div><dt>Payment method</dt><dd>{agentWalletPaymentMethods.find(([code]) => code === decisionRow.paymentMethod)?.[1] ?? (decisionRow.paymentMethod || 'Not recorded')}</dd></div>
+      <div><dt>Payment reference</dt><dd>{decisionRow.reference || 'Not recorded'}</dd></div>
+    </dl>}
     {!vendorCommercialId && decisionRow.requestReason && <p>{decisionRow.requestReason}</p>}
     {agentReviewId ? <>
       {commercialReview?.data && <AgentCreditReview review={commercialReview.data} />}

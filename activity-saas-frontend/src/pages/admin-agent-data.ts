@@ -2,6 +2,11 @@ import type { ImpersonationTarget } from '../api';
 
 export type AgentTier = { name: string; threshold: string; commissionPercent: number; creditLimit: number; creditDays: number };
 
+export const agentWalletPaymentMethods = [
+  ['MANUAL', 'Manual adjustment'], ['UPI', 'UPI'], ['NEFT', 'NEFT'], ['IMPS', 'IMPS'],
+  ['BANK_TRANSFER', 'Bank transfer'], ['CHEQUE', 'Cheque'],
+] as const;
+
 export const agentKycChecks = [
   ['gstinVerified', 'GSTIN valid'],
   ['panMatches', 'PAN matches company'],
