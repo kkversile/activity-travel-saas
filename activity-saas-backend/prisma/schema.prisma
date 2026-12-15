@@ -4565,16 +4565,20 @@ enum AdminReportDeliveryStatus {
 }
 
 model AdminReportSchedule {
-  userId       String
-  user         User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  reportId     String
-  format       AdminReportScheduleFormat
-  enabled      Boolean                   @default(true)
-  nextRunAt    DateTime
-  lastRunAt    DateTime?
-  lastStatus   AdminReportDeliveryStatus?
-  createdAt    DateTime                  @default(now())
-  updatedAt    DateTime                  @updatedAt
+  userId             String
+  user               User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reportId           String
+  format             AdminReportScheduleFormat
+  enabled            Boolean                    @default(true)
+  nextRunAt          DateTime
+  lastRunAt          DateTime?
+  lastStatus         AdminReportDeliveryStatus?
+  lastAttachmentName String?
+  lastEmailSubject   String?
+  lastSmtpAcceptedAt DateTime?
+  lastMessageId      String?
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
 
   @@id([userId, reportId])
   @@index([enabled, nextRunAt])
