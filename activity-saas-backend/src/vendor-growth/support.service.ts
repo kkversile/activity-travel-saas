@@ -5,7 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { refundReviewState } from '../bookings/refund-review';
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
-import { publicIdentifier, PublicEntity } from '../common/public-identifiers';
+import { publicIdentifier, publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
 import { requireTenant } from '../common/tenant';
 import { PrismaService } from '../prisma/prisma.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
@@ -145,12 +145,18 @@ export class SupportService {
       select: { ...ticketFields, ...(staff && { ...staffFields, bookingId: true }) },
     });
     if (!staff) return rows;
-    const disputeBookings = [...new Set(rows.flatMap(row => row.source === 'DISPUTE' && row.bookingId ? [row.bookingId] : []))];
-    const bookings = disputeBookings.length ? await this.db.booking.findMany({
-      where: { id: { in: disputeBookings } }, select: { id: true, channel: true },
-    }) : [];
-    const channels = new Map(bookings.map(booking => [booking.id, booking.channel]));
-    return rows.map(row => ({ ...row, bookingChannel: row.bookingId ? channels.get(row.bookingId) : undefined }));
+    const bookingIds = [...new Set(rows.flatMap(row => row.bookingId ? [row.bookingId] : []))];
+    if (!bookingIds.length) return rows;
+    const [bookings, codes] = await Promise.all([
+      this.db.booking.findMany({ where: { id: { in: bookingIds } }, select: { id: true, channel: true, bookingCode: true } }),
+      publicIdentifierMap(this.db, PublicEntity.BOOKING, bookingIds),
+    ]);
+    const byId = new Map(bookings.map(booking => [booking.id, booking]));
+    return rows.map((row) => {
+      const booking = row.bookingId ? byId.get(row.bookingId) : undefined;
+      return booking ? { ...row, bookingReference: codes.get(booking.id) || booking.bookingCode,
+        ...(row.source === 'DISPUTE' && { bookingChannel: booking.channel }) } : row;
+    });
   }
 
   async summary(actor: AuthUser, now = new Date()) {
