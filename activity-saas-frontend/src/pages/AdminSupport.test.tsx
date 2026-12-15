@@ -47,6 +47,8 @@ it('marks the first response overdue only after the inbound request crosses its 
   render(<AdminSupport canLogDispute />);
   const overdue = within(await screen.findByRole('row', { name: /Vendor waiting for a response/ }));
   expect(await overdue.findByText('First response overdue', { exact: true })).toBeVisible();
+  expect(overdue.getByText('4 h', { exact: true })).toBeVisible();
+  expect(within(screen.getByRole('row', { name: /Vendor recently replied/ })).getByText('1 h', { exact: true })).toBeVisible();
   for (const pattern of [/Staff outreach/, /Vendor recently replied/]) {
     const row = within(screen.getByRole('row', { name: pattern }));
     expect(row.queryByText('First response overdue', { exact: true })).not.toBeInTheDocument();

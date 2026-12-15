@@ -276,10 +276,10 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
       {tickets && <div className="table-wrap"><table>
         <thead><tr><th>Request</th><th>From</th><th>Type</th><th>Priority</th><th>Waiting</th><th>Assigned</th><th>Status</th></tr></thead>
         <tbody>{tickets.map(row => {
-          const minutes = ((row.resolvedAt ? Date.parse(row.resolvedAt) : Date.now()) - Date.parse(row.createdAt)) / 60000;
           const requested = row.firstResponseRequestedAt === undefined ? row.createdAt : row.firstResponseRequestedAt;
-          const overdue = requested && target && Date.now() - Date.parse(requested) >= target * 60000 &&
-            !row.firstResponseAt && row.status !== 'RESOLVED';
+          const waitingSince = row.firstResponseAt ? row.createdAt : requested ?? row.createdAt;
+          const minutes = ((row.resolvedAt ? Date.parse(row.resolvedAt) : Date.now()) - Date.parse(waitingSince)) / 60000;
+          const overdue = requested && target && minutes >= target && !row.firstResponseAt && row.status !== 'RESOLVED';
           return <tr key={row.id}>
             <td><button type="button" className="link-button" disabled={busy} onClick={() => void run(async () => {
               const detail = await api.request<Detail>(path + '/' + row.id);
