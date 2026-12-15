@@ -40,6 +40,7 @@ type Event = { id: string; vendorTenantId: string; bookingId?: string | null; ty
 type Liability = { cancellationId: string; bookingCode: string; publicCode?: string | null; vendorSettlementResolved?: boolean; vendor?: { id: string; name: string }; bookingAmount: string; currency: string; financialState: string; refundEntitlement: string; vendorPayable?: string | number; finalVendorPayable?: string | number };
 export type Payout = { mockTransfer?:boolean; hasTestPayments?: boolean; reference?:string|null;
   beneficiarySnapshot?: Beneficiary | null; failureReason?: string | null; attempts?: PayoutAttempt[];
+  reconciledAmount?: string | number | null; reconciliationReference?: string | null;
   id: string; publicCode?: string | null; tenantId: string; amount: string; heldAmount?: string | number;
   currency: string; status: string; publicBatchCode?: string | null; settlementBatch?: { batchCode: string } | null;
   canApproveRelease?: boolean; canManagePayouts?: boolean; bankVerifiedForRelease?: boolean; authorizationCurrent?: boolean | null;
@@ -195,8 +196,45 @@ export function commissionInvoiceBlockReason(batch: Pick<Batch, 'lines' | 'hasTe
 function EvidenceDialog({ action, payout, busy, error, onClose, onSubmit }: { error: string; action: Exclude<PayoutAction, null>; payout: Payout; busy: boolean; onClose: () => void; onSubmit: (body: Record<string, string>) => void }) {
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
-  const [failureReason, setFailureReason] = useState(''); const [confirmedAmount, setConfirmedAmount] = useState(payout.amount); const [reference, setReference] = useState(''); const [note, setNote] = useState(''); const failure = action === 'failure'; const amountValid = /^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(confirmedAmount.trim()); const valid = failure ? failureReason.trim().length > 0 : amountValid && reference.trim().length > 0;
-  return <div className="modal-backdrop" role="presentation"><div className="panel modal" role="dialog" aria-modal="true" aria-label={`${action} payout evidence`}><div className="panel-head"><h3>{failure ? 'Record payout failure' : 'Reconcile payout'}</h3><button className="btn small" disabled={busy} onClick={onClose}>Close</button></div><div className="panel-body">{error && <div ref={errorRef} id="payout-evidence-error" className="alert error" role="alert" tabIndex={-1}>{error.includes('AMOUNT_MUST_BE_NON_NEGATIVE') ? 'Enter a non-negative confirmed amount.' : reasonCopy[error] || error}</div>}<p className="muted">Batch: <span className="mono">{payout.settlementBatch?.batchCode || payout.id}</span> · Amount: {money(payout.amount, payout.currency)} · Currency: {payout.currency}</p>{failure && <><Field label="Failure reason"><textarea autoFocus value={failureReason} onChange={(e) => setFailureReason(e.target.value)} placeholder="Describe what actually failed" /></Field><Field label="Optional reference"><input value={reference} onChange={(e) => setReference(e.target.value)} /></Field></>}{!failure && <><Field label="Confirmed amount"><input autoFocus inputMode="decimal" aria-invalid={!amountValid || undefined} aria-describedby={!amountValid ? 'payout-amount-help' : error ? 'payout-evidence-error' : undefined} value={confirmedAmount} onChange={(e) => setConfirmedAmount(e.target.value)} />{!amountValid && <small id="payout-amount-help">Enter a non-negative amount with up to 4 decimal places.</small>}</Field><Field label="Reconciliation reference"><input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Enter the bank/provider reference" /></Field></>}<Field label="Optional note"><textarea value={note} onChange={(e) => setNote(e.target.value)} /></Field><button className="btn primary" disabled={!valid || busy} onClick={() => onSubmit(failure ? { failureReason: failureReason.trim(), reference: reference.trim(), note: note.trim() } : { confirmedAmount: confirmedAmount.trim(), reconciliationReference: reference.trim(), note: note.trim() })}>{failure ? 'Record failure' : 'Submit reconciliation'}</button></div></div></div>;
+  const [failureReason, setFailureReason] = useState('');
+  const [confirmedAmount, setConfirmedAmount] = useState(payout.reconciledAmount == null ? '' : String(payout.reconciledAmount));
+  const [reference, setReference] = useState('');
+  const [note, setNote] = useState('');
+  const failure = action === 'failure';
+  const amountValid = /^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/.test(confirmedAmount.trim());
+  const valid = failure ? failureReason.trim().length > 0 : amountValid && reference.trim().length > 0;
+  return <div className="modal-backdrop" role="presentation">
+    <div className="panel modal" role="dialog" aria-modal="true" aria-label={`${action} payout evidence`}>
+      <div className="panel-head">
+        <h3>{failure ? 'Record payout failure' : 'Reconcile payout'}</h3>
+        <button className="btn small" disabled={busy} onClick={onClose}>Close</button>
+      </div>
+      <div className="panel-body">
+        {error && <div ref={errorRef} id="payout-evidence-error" className="alert error" role="alert" tabIndex={-1}>
+          {error.includes('AMOUNT_MUST_BE_NON_NEGATIVE') ? 'Enter a non-negative confirmed amount.' : reasonCopy[error] || error}
+        </div>}
+        <p className="muted">Payout <span className="mono">{payout.publicCode || payout.id}</span> · Expected {money(payout.amount, payout.currency)} {payout.currency}</p>
+        {failure ? <>
+          <Field label="Failure reason"><textarea autoFocus value={failureReason} onChange={e => setFailureReason(e.target.value)} placeholder="Describe what actually failed" /></Field>
+          <Field label="Optional reference"><input value={reference} onChange={e => setReference(e.target.value)} /></Field>
+        </> : <>
+          <Field label="Confirmed amount">
+            <input autoFocus inputMode="decimal" aria-invalid={Boolean(confirmedAmount.trim()) && !amountValid || undefined}
+              aria-describedby={!amountValid ? 'payout-amount-help' : error ? 'payout-evidence-error' : undefined}
+              value={confirmedAmount} onChange={e => setConfirmedAmount(e.target.value)} />
+          </Field>
+          {!amountValid && <small id="payout-amount-help">Enter a non-negative amount with up to 4 decimal places.</small>}
+          <Field label="Reconciliation reference"><input value={reference} onChange={e => setReference(e.target.value)} placeholder="Enter the bank/provider reference" /></Field>
+        </>}
+        <Field label="Optional note"><textarea value={note} onChange={e => setNote(e.target.value)} /></Field>
+        <button className="btn primary" disabled={!valid || busy} onClick={() => onSubmit(failure
+          ? { failureReason: failureReason.trim(), reference: reference.trim(), note: note.trim() }
+          : { confirmedAmount: confirmedAmount.trim(), reconciliationReference: reference.trim(), note: note.trim() })}>
+          {failure ? 'Record failure' : 'Submit reconciliation'}
+        </button>
+      </div>
+    </div>
+  </div>;
 }
 
 type FinanceReasonAction = { path: string; title: string; message: string; confirmLabel: string };
@@ -302,6 +340,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       const location = financeLocation();
       setTab(location.tab);
       setPayoutId(location.payoutId);
+      setPayoutAction(null);
+      setActivePayout(null);
       setBatchId(location.batchId);
       setPreparingWeek(false);
       setWeekReview(undefined);
@@ -419,6 +459,11 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   function reviewPayout(payout: Payout) {
     setError('');
     setPayoutId(payout.id);
+  }
+  function openPayoutEvidence(payout: Payout, action: Exclude<PayoutAction, null>) {
+    setError('');
+    setActivePayout(payout);
+    setPayoutAction(action);
   }
   async function payoutReviewAction(payout: Payout, action: PayoutReviewAction, body: Record<string, string>) {
     const requestPath = '/admin/payout-release-requests/' + payout.releaseApproval?.id;
@@ -579,7 +624,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
   return <div className="admin-finance">
     {canConfigure && <GatewaySettings/>}
-    {error && !activeLiability && !payoutAction && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
+    {error && !activeLiability && !payoutAction && !selectedPayout && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
     {week && tab !== 'batch' && <p className="muted">Payout and hold totals for the week of {week}. <button className="btn small" onClick={() => setWeek('')}>Show all weeks</button></p>}
     <div className="kpi-row four" aria-label="Finance overview">
       <div className="kpi-card" data-attention={ready.length > 0}><span>Payout batch due</span><strong>{currencyTotals(ready, row => Number(row.netPayable), baseCurrency)}</strong><small>{dueVendors} {dueVendors === 1 ? 'vendor' : 'vendors'} with payouts due</small></div>
@@ -849,20 +894,21 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             <button type="button" className="btn small" aria-label={'Review payout ' + (payout.publicCode || payout.id)}
               onClick={() => reviewPayout(payout)}>Review</button>
             {payout.canManagePayouts && payout.status === 'READY_TO_RELEASE' && <button className="btn small" disabled={busy}
-              onClick={() => { setError(''); setActivePayout(payout); setPayoutAction('failure'); }}>Record failure</button>}
+              onClick={() => openPayoutEvidence(payout, 'failure')}>Record failure</button>}
             {payout.canManagePayouts && payout.status === 'RELEASE_FAILED' && <button className="btn small" disabled={busy}
               onClick={() => void run(() => post('/admin/payouts/' + payout.id + '/retry', {}))}>Retry</button>}
             {payout.canManagePayouts && ['RELEASED', 'RECONCILIATION_REQUIRED'].includes(payout.status) && <button className="btn small"
-              onClick={() => { setError(''); setActivePayout(payout); setPayoutAction('reconcile'); }}>Reconcile</button>}
+              onClick={() => openPayoutEvidence(payout, 'reconcile')}>Reconcile</button>}
           </div></td>
         </tr>)}</tbody>
       </table></div>
       {!payoutRows.length && <p className="empty">No payouts in this view.</p>}
       {payoutId && !selectedPayout && <p className="empty">This payout is unavailable. <button className="btn small" onClick={clearPayoutSelection}>Dismiss</button></p>}
     </Panel>}
-    {(tab === 'payouts' || tab === 'batch') && selectedPayout && <AdminPayoutReview key={selectedPayout.id} payout={selectedPayout}
+    {(tab === 'payouts' || tab === 'batch') && selectedPayout && !payoutAction && <AdminPayoutReview key={selectedPayout.id} payout={selectedPayout}
       vendorName={vendorDirectory.get(selectedPayout.tenantId)?.name} busy={busy} error={reasonCopy[error] || error}
       onClose={() => { clearPayoutSelection(); setError(''); }}
+      onReconcile={() => openPayoutEvidence(selectedPayout, 'reconcile')}
       onAction={(action, body) => void payoutReviewAction(selectedPayout, action, body)} />}
     {tab === 'holds' && <Panel title="Settlement holds" className="finance-holds">
       <form className="form-grid four" onSubmit={event => { event.preventDefault(); createHold(); }}>

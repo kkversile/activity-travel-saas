@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge, ErrorBox, money } from '../components/Ui';
+import PayoutAttemptHistory from '../components/PayoutAttemptHistory';
 import type { Payout } from './AdminSettlements';
 
-export type PayoutReviewAction = 'request-authorization' | 'approve' | 'reject' | 'handoff' | 'record-release' | 'mock-transfer' | 'reconcile';
+export type PayoutReviewAction = 'request-authorization' | 'approve' | 'reject' | 'handoff' | 'record-release' | 'mock-transfer' | 'retry' | 'reconcile';
 
 export function hasPreparedBankHandoff(payout: Payout) {
   const approval = payout.releaseApproval;
@@ -22,9 +23,9 @@ export function payoutStage(payout: Payout) {
   return approval?.status === 'REJECTED' ? 'Approval rejected' : 'Ready for approval';
 }
 
-export default function AdminPayoutReview({ payout, vendorName, busy, error, onClose, onAction }: {
+export default function AdminPayoutReview({ payout, vendorName, busy, error, onClose, onAction, onReconcile }: {
   payout: Payout; vendorName?: string; busy: boolean; error: string;
-  onClose: () => void; onAction: (action: PayoutReviewAction, body: Record<string, string>) => void;
+  onClose: () => void; onAction: (action: PayoutReviewAction, body: Record<string, string>) => void; onReconcile: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [note, setNote] = useState('');
@@ -44,6 +45,10 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
   const handoff = ready && approval?.status === 'APPROVED' && Boolean(approval.authorization);
   const prepared = hasPreparedBankHandoff(payout);
   const bank = payout.beneficiarySnapshot;
+  const released = ['RELEASED', 'RECONCILIATION_REQUIRED', 'RECONCILED'].includes(payout.status);
+  const canReconcile = payout.canManagePayouts && (payout.status === 'RELEASED' || payout.status === 'RECONCILIATION_REQUIRED');
+  const canReconcileMock = canReconcile && payout.mockTransfer && payout.status === 'RELEASED' && payout.reference;
+  const bankReference = payout.reference || approval?.externalReference;
   return <dialog ref={dialog} className="admin-payout-drawer" aria-labelledby="payout-review-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
     onClick={event => {
@@ -59,22 +64,30 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       <div><dt>Vendor</dt><dd>{vendorName || '—'}</dd></div>
       <div><dt>Bank account</dt><dd>{[bank?.bankName, bank?.accountNumberMasked].filter(Boolean).join(' · ') || 'Unavailable'}</dd></div>
       <div><dt>Held</dt><dd>{money(payout.heldAmount || 0, payout.currency)}</dd></div>
-      <div><dt>{prepared ? 'Authorized amount' : approval ? 'Amount submitted' : 'Amount to release'}</dt>
-        <dd><strong>{money(approval?.requestedAmount ?? payout.amount, payout.currency)}</strong></dd></div>
+      <div><dt>{released ? 'Expected payout' : prepared ? 'Authorized amount' : approval ? 'Amount submitted' : 'Amount to release'}</dt>
+        <dd><strong>{money(released ? payout.amount : approval?.requestedAmount ?? payout.amount, payout.currency)}</strong></dd></div>
       {ready && stale && <div><dt>Current payable</dt><dd>{money(payout.amount, payout.currency)}</dd></div>}
       {approval?.requestedBy?.fullName && <div><dt>Prepared by</dt><dd>{approval.requestedBy.fullName}</dd></div>}
       {approval?.reviewedBy?.fullName && <div><dt>Checked by</dt><dd>{approval.reviewedBy.fullName}</dd></div>}
-      {approval?.externalReference && <div><dt>Bank reference</dt><dd>{approval.externalReference}</dd></div>}
+      {bankReference && <div><dt>Bank reference</dt><dd>{bankReference}</dd></div>}
+      {payout.reconciledAmount != null && <div><dt>Last confirmed amount</dt><dd>{money(payout.reconciledAmount, payout.currency)}</dd></div>}
+      {payout.reconciliationReference && <div><dt>Reconciliation reference</dt><dd>{payout.reconciliationReference}</dd></div>}
     </dl>
     {error && <ErrorBox error={error} />}
     {payout.failureReason && <p>{payout.failureReason}</p>}
+    <PayoutAttemptHistory attempts={payout.attempts} />
     {ready && stale && <p role="status">{prepared
       ? 'Payout details changed after the bank handoff. Record the bank reference only for the original authorized transfer.'
       : 'Payout details changed after submission. Review the current amount, holds and bank details.'}</p>}
     {approval?.reviewReason && <p>{approval.reviewReason}</p>}
     {approval?.note && <p>{approval.note}</p>}
-    {['RECONCILIATION_REQUIRED', 'RELEASE_FAILED'].includes(payout.status) &&
-      <p>{payout.canManagePayouts ? 'Open the action in the payout list to continue.' : 'Super Admin review required'}</p>}
+    {['RECONCILIATION_REQUIRED', 'RELEASE_FAILED'].includes(payout.status) && !payout.canManagePayouts && <p>Super Admin review required</p>}
+    {payout.status === 'RELEASE_FAILED' && payout.canManagePayouts && <div className="row-actions">
+      <button type="button" className="btn primary" disabled={busy} onClick={() => onAction('retry', {})}>Return to payout preparation</button>
+    </div>}
+    {canReconcile && !canReconcileMock && <div className="row-actions">
+      <button type="button" className="btn primary" disabled={busy} onClick={onReconcile}>Reconcile payout</button>
+    </div>}
     {canRequest && <>
       {Number(payout.amount) <= 0 && Number(payout.heldAmount ?? 0) > 0 && <p>Fully held. Release the hold before requesting approval.</p>}
       <label className="field"><span>Note for reviewer</span><textarea value={note} onChange={event => setNote(event.target.value)} /></label>
@@ -93,7 +106,7 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       </div>
     </>}
     {handoff && payout.mockTransfer && <button type="button" className="btn primary" disabled={busy||stale} onClick={()=>onAction('mock-transfer',{})}>Simulate bank transfer</button>}
-    {payout.mockTransfer && payout.canManagePayouts && payout.status==='RELEASED' && payout.reference &&
+    {canReconcileMock &&
       <button type="button" className="btn primary" disabled={busy} onClick={()=>onAction('reconcile',{confirmedAmount:String(payout.amount),reconciliationReference:payout.reference!})}>Reconcile mock transfer</button>}
     {handoff && !payout.mockTransfer && <>
       {!stale && !qaBooking && <p>Use the authorized amount and verified beneficiary in your bank portal.</p>}
