@@ -331,11 +331,26 @@ describe('Admin bookings search and channels', () => {
     render(<AdminBookings />);
     expect(await screen.findByRole('cell', { name: 'Agent portal' })).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Booking ID, voucher code, guest, phone'), { target: { value: 'Asha' } });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'AGENT' } });
-    await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('q=Asha') && String(path).includes('channelType=INTERNAL_MARKETPLACE') && String(path).includes('limit=25'))).toBe(true));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'VOYA_AGENT' } });
+    await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('q=Asha') && String(path).includes('bookingSource=VOYA_AGENT') && String(path).includes('limit=25'))).toBe(true));
     expect(screen.getByText('Page 1 of 3 · 51 results')).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'WEBSITE' } });
-    await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('channelType=DIRECT'))).toBe(true));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'VOYA_WEB' } });
+    await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('bookingSource=VOYA_WEB'))).toBe(true));
+  });
+
+  it('filters MakeMyTrip and preserves a linked partner source on older bookings in the register and export', async () => {
+    const linked = { ...booking, channel: 'PARTNER_API', snapshot: null,
+      sourceChannel: { id: 'channel-1', code: 'MMT', type: 'OTA', name: 'MakeMyTrip', publicCode: 'APP-0004' } };
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      items: [linked], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+    } as never);
+    render(<AdminBookings />);
+    const source = await screen.findByRole('combobox', { name: 'Channel' });
+    expect(within(source).getByRole('option', { name: 'Vendor website' })).toBeInTheDocument();
+    fireEvent.change(source, { target: { value: 'MMT' } });
+    await waitFor(() => expect(request.mock.calls.some(([path]) => String(path).includes('bookingSource=MMT'))).toBe(true));
+    expect(await screen.findByRole('cell', { name: /MMT\s*APP-0004/ })).toBeInTheDocument();
+    expect(adminBookingExportRows([linked as never])[1][1]).toBe('MMT · APP-0004');
   });
 
   it('filters every partner-specific API channel by channel type and shows its public partner ID', async () => {

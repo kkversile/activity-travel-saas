@@ -65,6 +65,7 @@ import {
   AdminBookingListQueryDto,
 } from "../bookings/booking.dto";
 import { BookingExpiryService } from "../bookings/booking-expiry.service";
+import { adminBookingSources } from "../bookings/admin-booking-views";
 import { BookingsService } from "../bookings/bookings.service";
 import { ReconcileWeatherDto } from "../bookings/historical-weather";
 import { CancellationService } from "../bookings/cancellation.service";
@@ -214,6 +215,7 @@ export class AdminController {
   @Get("bookings")
   @ApiQuery({ name: "q", required: false, description: "Search booking/public codes, voucher codes, customer details, activity and vendor names." })
   @ApiQuery({ name: "channel", required: false, description: "Filter by channel code, such as VOYA_WEB, VOYA_AGENT or VOYA_API." })
+  @ApiQuery({ name: "bookingSource", required: false, enum: adminBookingSources, description: "Filter by reporting source, including older channel aliases." })
   @ApiQuery({ name: "channelType", required: false, enum: ["INTERNAL_MARKETPLACE", "DIRECT", "OTA", "PARTNER_API"], description: "Filter by persisted distribution-channel type; PARTNER_API includes every partner-specific channel code." })
   @ApiQuery({ name: "status", required: false, enum: BookingStatus })
   @ApiQuery({ name: "statusGroup", required: false, enum: ["REJECTED"], description: "REJECTED combines vendor and manual rejections." })
