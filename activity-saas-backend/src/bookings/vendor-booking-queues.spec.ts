@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { vendorQueueFilters, vendorQueueOrder } from './vendor-booking-queues';
 
 it('includes today in Upcoming at the Indian date boundary without counting open tickets as scheduled today', () => {
@@ -13,7 +14,10 @@ it('includes today in Upcoming at the Indian date boundary without counting open
   expect(filters.PAST.OR![2].OR![0]).toMatchObject({ serviceDate: { lt: today } });
   expect(filters.CANCELLED.OR![0].status).toEqual({ in: expect.arrayContaining(['VENDOR_REJECTED','CONFIRMATION_EXPIRED','CANCELLED']) });
   expect(filters.ACTION.OR).toEqual(filters.UPCOMING.OR);
-  expect(filters.CANCELLED.OR![0].NOT).toEqual(filters.PAST.OR![1]);
+  expect(filters.CANCELLED.OR![0].OR).toEqual([
+    { NOT: filters.PAST.OR![1] },
+    { cancellation: { is: { calculationSnapshot: { path: ['policy'], equals: Prisma.AnyNull } } } },
+  ]);
   expect(filters.PAST.OR![1]).toMatchObject({ status: 'CANCELLED', cancellation: { is: {
     calculationSnapshot: { path: ['policy'], equals: 'NO_SHOW' },
   } } });
