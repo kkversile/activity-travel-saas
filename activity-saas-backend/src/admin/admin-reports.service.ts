@@ -77,17 +77,32 @@ const reports: Report[] = [
     FROM vendor_rows v JOIN "Tenant" t ON t.id=v."vendorId" AND t.kind='VENDOR'
     LEFT JOIN "VendorProfile" p ON p."tenantId"=t.id
     LEFT JOIN ratings r ON r."tenantId"=t.id ORDER BY 2,1,3` },
-  { id: 'funnel', name: 'Product funnel', description: 'Agent portal views and booking rate, with bookings across all channels', permissions: ['product.view','booking.view.admin'],
-    columns: ['Product code','Product','Agent portal views','Bookings (all channels)','Agent portal bookings','Agent portal bookings per 100 views'],
-    // Product view events come from the Agent portal.
-    query: period => sql`WITH views AS (SELECT "productId",count(*) n FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1),
-      bookings AS (
-        SELECT b."productId", count(*) n, count(*) FILTER (WHERE ${bookingChannel} = 'VOYA_AGENT') agent_bookings
+  { id: 'funnel', name: 'Product funnel', description: 'Agent portal views and agency conversion, with bookings across all channels', permissions: ['product.view','booking.view.admin'],
+    columns: ['Product code','Product','Agent portal views','Bookings (all channels)','Agent portal bookings','Agent portal bookings per 100 views',
+      'Agencies that viewed','Agencies that viewed then booked','Agency conversion (%)'],
+    query: period => sql`WITH booking_activity AS (
+        SELECT b."productId", b."agentTenantId", count(*) bookings,
+          count(*) FILTER (WHERE ${bookingChannel} = 'VOYA_AGENT') agent_bookings,
+          max(b."createdAt") FILTER (WHERE ${bookingChannel} = 'VOYA_AGENT') last_agent_booking
         FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
-        WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1
+        WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2
+      ),
+      bookings AS (
+        SELECT "productId", sum(bookings) n, sum(agent_bookings) agent_bookings FROM booking_activity GROUP BY 1
+      ),
+      view_activity AS (
+        SELECT "productId", "viewerTenantId", count(*) views, min("viewedAt") first_view
+        FROM "ProductViewEvent" WHERE ${period(sql`"viewedAt"`)} GROUP BY 1,2
+      ),
+      views AS (
+        SELECT v."productId", sum(v.views) n, count(v."viewerTenantId") agencies,
+          count(*) FILTER (WHERE b.last_agent_booking >= v.first_view) converted
+        FROM view_activity v LEFT JOIN booking_activity b ON b."productId" = v."productId" AND b."agentTenantId" = v."viewerTenantId"
+        GROUP BY 1
       )
       SELECT ${reportReference(PublicEntity.PRODUCT, sql`p.id`, sql`p."productCode"`)},r."productName",coalesce(v.n,0)::int views,coalesce(b.n,0)::int bookings,
-        coalesce(b.agent_bookings,0)::int agent_bookings,round(100.0*coalesce(b.agent_bookings,0)/nullif(v.n,0),2) ratio
+        coalesce(b.agent_bookings,0)::int agent_bookings,round(100.0*coalesce(b.agent_bookings,0)/nullif(v.n,0),2) ratio,
+        coalesce(v.agencies,0)::int,coalesce(v.converted,0)::int,round(100.0*v.converted/nullif(v.agencies,0),2)
       FROM "Product" p LEFT JOIN views v ON v."productId"=p.id LEFT JOIN bookings b ON b."productId"=p.id LEFT JOIN "ProductRevision" r ON r.id=p."currentRevisionId"
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
   { id: 'agents', name: 'Agent performance', description: 'GMV, wallet, credit and progress toward the next tier',

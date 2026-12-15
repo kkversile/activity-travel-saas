@@ -42,6 +42,19 @@ describe('Admin report access and date ranges', () => {
     expect(report).toMatchObject({ rows: [first, second], revenueCoverage: { bookings: 4, recorded: 2 } });
   });
 
+  it('exports attributable agency conversion alongside the existing volume counts', async () => {
+    const cells = ['VY-P-101', 'Sunrise Kayak', 4, 8, 7, 175, 2, 1, 50];
+    query.mockResolvedValueOnce([{ cells }]);
+    const report = await reports.download(admin, 'funnel', '2026-01-01', '2026-01-31');
+    expect(report.columns.slice(-4)).toEqual([
+      'Agent portal bookings per 100 views', 'Agencies that viewed', 'Agencies that viewed then booked', 'Agency conversion (%)',
+    ]);
+    expect(report.rows).toEqual([cells]);
+    await expect(reports.download({ ...admin, staffRole: 'QC' }, 'funnel', '2026-01-01', '2026-01-31'))
+      .rejects.toThrow(ForbiddenException);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it('exports feed failures separately from period API traffic without widening report access', async () => {
     const cells = ['MMT', null, null, null, null, null, null, null, 2, 1, '2025-12-31T00:00:00.000Z'];
     query.mockResolvedValueOnce([{ cells }]);
