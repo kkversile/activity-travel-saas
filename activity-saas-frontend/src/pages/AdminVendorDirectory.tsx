@@ -21,6 +21,7 @@ export type VendorDirectoryRow = {
     accountManagerName?: string | null; readinessScore?: number;
   } | null;
   stage?: Stage; onboardingStatus?: string | null; agreementAcceptedAt?: string | null; agreementCountersignedAt?: string | null;
+  onboardingTarget?: { dueAt: string; elapsedDays: number; pastDue: boolean } | null;
   commercialModel?: string | null; commissionPercent?: string | number | null; commissionVaries?: boolean;
   _count?: { products: number }; categories?: string[]; sales30d?: { currency: string; amount: string; count: number }[];
   acceptanceRate?: number | null; acceptanceDecisions?: number; rating?: number | null;
@@ -39,6 +40,7 @@ export type VendorOverview = VendorDirectoryRow & {
 };
 
 const words = (value: string) => value.replaceAll('_', ' ');
+const onboardingAge = (days: number) => `${days} ${days === 1 ? 'day' : 'days'}`;
 const payoutCycles: Record<string, string> = {
   DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'After service', MANUAL: 'Manual',
 };
@@ -128,17 +130,20 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
         <button key={key} className={`chip ${filter === key ? 'active' : ''}`} aria-pressed={filter === key} onClick={() => onFilter(key)}>
           {label}<span className="directory-tab-count">{searched.filter(vendor => statusMatches(vendor, key)).length}</span>
         </button>)}</div></div>
-    {filter === 'VERIFY' ? <div className="vendor-pipeline" aria-label="Vendor onboarding pipeline">
+    {filter === 'VERIFY' ? <><div className="vendor-pipeline" aria-label="Vendor onboarding pipeline">
       {stages.map(([key, label]) => {
         const stage = (key === 'LIVE' ? searched.filter(vendor => status(vendor) === 'Active') : filtered).filter(vendor => stageOf(vendor) === key);
         return <section className="overview-card" key={key} aria-label={label}><h3>{label} <small>{stage.length}</small></h3>
           {stage.map(vendor => <button type="button" className="btn vendor-pipeline-card" key={vendor.id} onClick={() => onOpen(vendor.id)}>
             <strong>{name(vendor)}</strong><small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity].filter(Boolean).join(' · ')}</small>
             <small>{verification(vendor)} · {vendor.vendorProfile?.accountManagerName || 'Unassigned'}</small>
+            {vendor.onboardingTarget && <small className={vendor.onboardingTarget.pastDue ? 'vendor-onboarding-overdue' : undefined}>
+              {onboardingAge(vendor.onboardingTarget.elapsedDays)}{vendor.onboardingTarget.pastDue ? ' · past target' : ' in onboarding'}
+            </small>}
           </button>)}
         </section>;
       })}
-    </div> : <div className="panel admin-vendors-table">
+    </div><p className="muted vendor-onboarding-target">Lead-to-Live target is 14 days.</p></> : <div className="panel admin-vendors-table">
       <div className="table-wrap"><table><thead><tr><th>Vendor</th><th>Categories</th><th>Commercials</th><th>Live products</th>
         <th>GMV · 30 d</th><th>Acceptance · 90 d</th><th>KYC</th><th>Supply manager</th><th>Status</th></tr></thead>
         <tbody>{filtered.map(vendor => <tr key={vendor.id}>
@@ -180,6 +185,11 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
       <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button></header>
     {!vendor ? detailError ? <div className="alert error" role="alert">{detailError}</div> : <p role="status">Opening vendor…</p> : <>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
+    {vendor.onboardingTarget && <p className={vendor.onboardingTarget.pastDue ? 'vendor-onboarding-overdue' : 'muted'}>
+      {onboardingAge(vendor.onboardingTarget.elapsedDays)} in onboarding · Lead-to-Live target <time dateTime={vendor.onboardingTarget.dueAt}>
+        {displayDate(vendor.onboardingTarget.dueAt)}
+      </time>{vendor.onboardingTarget.pastDue && ' · past target'}
+    </p>}
     {showExpiringDocuments && <section aria-labelledby="vendor-document-expiry-title">
       <h4 id="vendor-document-expiry-title">Documents expiring within 30 days</h4>
       {expiring.length ? <dl className="vendor-overview-facts">{expiring.map(document => <div key={document.type}>

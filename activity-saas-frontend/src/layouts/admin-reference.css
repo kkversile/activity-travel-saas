@@ -187,6 +187,9 @@ html[data-default-midnight] .admin-shell {
 .vendor-pipeline h3 small { margin-left: 4px; color: var(--voya-muted); }
 .vendor-pipeline .vendor-pipeline-card { display: grid; width: 100%; text-align: left; gap: 4px; margin: 6px 0; padding: 9px; white-space: normal; }
 .vendor-pipeline-card small { color: var(--voya-muted); }
+.vendor-pipeline-card .vendor-onboarding-overdue,
+.vendor-directory-drawer .vendor-onboarding-overdue { color: var(--voya-error); font-weight: 600; }
+.vendor-onboarding-target { margin: 8px 0 0; }
 .admin-shell .vendor-directory-drawer { padding: 20px; }
 .vendor-directory-drawer .vendor-overview-heading { align-items: flex-start; margin-bottom: 14px; }
 .vendor-overview-heading h3 { margin: 0 0 12px; font-size: 20px; }
