@@ -1,4 +1,4 @@
-import { lockPlan, reservePlan, completeOffsets } from './recovery';
+import { lockPlan, reservePlan, completeOffsets, lockOutlet, fundReserve, retention } from './recovery';
 import { Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { simulationAvailable, gatewayId, gatewayBusinessDate } from '../bookings/payment-flow';
@@ -170,7 +170,9 @@ export class FinanceService {
         throw new ConflictException('PAYOUT_AUTHORIZATION_CHANGED');
       const reference='MOCK-UTR-'+payout.id;
       const released=await this.finalizePayoutEvidence(tx,user,payout,amounts,reference,'Simulated transfer. No bank handoff.');
+      await lockOutlet(tx,payout.outletId!);
       await completeOffsets(tx,this.audit,user,payout.settlementBatchId!);
+      await fundReserve(tx,this.audit,user,payout.settlementBatchId!,payout.tenantId,payout.outletId!);
       await tx.payoutReleaseApprovalRequest.update({where:{id:request.id},data:{externalReference:reference}});
       await this.audit.write(tx,{actor:user,tenantId:payout.tenantId,action:'MOCK_TRANSFER_RECORDED',entityType:'Payout',entityId:id,
         metadata:{reference,approval:request.id}});
@@ -792,7 +794,20 @@ export class FinanceService {
           const earnings = this.decimal(selectedPreview.totals.netPayable);
           const recovery = mock && initial.outletId
             ? await lockPlan(tx,vendorTenantId,initial.outletId,currency,earnings) : null;
-          const net = recovery?.net ?? earnings;
+          const terms = mock && initial.outletId && currency==='INR'
+            ? await tx.reserveTerms.findUnique({where:{outletId:initial.outletId}}) : null;
+          const beforeReserve=recovery?.net??earnings;
+          const held=retention(beforeReserve,terms?.percent??0);
+          const net=beforeReserve.minus(held);
+          if(held.gt(0)){
+            selectedPreview.totals.adjustmentTotal=this.decimal(selectedPreview.totals.adjustmentTotal).minus(held).toString();
+            selectedPreview.totals.netPayable=net.toString();
+            selectedPreview.eligibleLines.push({
+              lineType:'ADJUSTMENT',bookingId:null,sourceEventIds:[],grossBookingValue:'0',vendorPayableBase:'0',
+              adjustmentAmount:held.negated().toString(),netVendorPayable:held.negated().toString(),
+              taxInformational:'0',components:{adjustmentKind:'ROLLING_RESERVE',percent:terms!.percent,days:terms!.days}
+            });
+          }
           if(recovery?.deducted.gt(0)){
             selectedPreview.totals.adjustmentTotal=this.decimal(selectedPreview.totals.adjustmentTotal).minus(recovery.deducted).toString();
             selectedPreview.totals.netPayable=net.toString();
@@ -871,6 +886,12 @@ export class FinanceService {
             ? await allocatePublicCode(tx, PublicEntity.SETTLEMENT_BATCH, `${batchDateCode}-`, 2)
             : batchDateCode;
           await ensurePublicIdentifier(tx, PublicEntity.SETTLEMENT_BATCH, batch.id, batchPublicCode);
+          if(held.gt(0)) {
+            const fund=await tx.securityFund.create({data:{outletId:initial.outletId!,kind:'RESERVE',currency,
+              reference:'RESERVE:'+batch.id,amount:held,remaining:held,days:terms!.days}});
+            await this.audit.write(tx,{actor:user,tenantId:vendorTenantId,entityType:'SecurityFund',entityId:fund.id,
+              action:'RESERVE_PENDING',metadata:{batchId:batch.id,held,terms}});
+          }
           if(recovery?.slices.length) await reservePlan(tx,this.audit,user,batch.id,recovery);
           for (const line of selectedPreview.eligibleLines) {
             const created: any = await tx.settlementLine.create({
@@ -2065,11 +2086,18 @@ export class FinanceService {
         throw new ConflictException('Test transfer unavailable');
       await tx.$queryRawUnsafe('SELECT b.id FROM "Booking" b JOIN "SettlementLine" s ON s."bookingId"=b.id WHERE s."batchId"=$1 ORDER BY b.id FOR UPDATE OF b',payout.settlementBatchId);
       const allLines=await (tx as Prisma.TransactionClient).settlementLine.findMany({where:{batchId:payout.settlementBatchId},include:{booking:{include:{paymentOrder:true,cancellation:true}}}});
-      const lines=allLines.filter(line=>line.bookingId || (line.components as any)?.adjustmentKind!=='VENDOR_RECOVERY');
-      if(lines.length!==allLines.length){
+      const reserveLines=allLines.filter(line=>!line.bookingId && (line.components as any)?.adjustmentKind==='ROLLING_RESERVE');
+      const fund=await tx.securityFund.findUnique({where:{reference:'RESERVE:'+payout.settlementBatchId}});
+      if(fund||reserveLines.length){
+        if(!fund||fund.fundedAt||fund.outletId!==payout.outletId||fund.currency!==payout.currency||reserveLines.length!==1||
+          !fund.amount.eq(reserveLines[0].netVendorPayable.negated()))throw new ConflictException('Reserve evidence changed');
+      }
+      const withoutReserve=allLines.filter(line=>!reserveLines.includes(line));
+      const lines=withoutReserve.filter(line=>line.bookingId || (line.components as any)?.adjustmentKind!=='VENDOR_RECOVERY');
+      if(lines.length!==withoutReserve.length){
         const pending=await tx.recoveryEntry.aggregate({where:{batchId:payout.settlementBatchId,appliedAt:null,
           recovery:{vendorTenantId:payout.tenantId,outletId:payout.outletId!,currency:payout.currency}},_sum:{amount:true}});
-        const adjustment=allLines.filter(line=>!line.bookingId).reduce((sum,line)=>sum.minus(line.netVendorPayable),this.zero());
+        const adjustment=withoutReserve.filter(line=>!line.bookingId).reduce((sum,line)=>sum.minus(line.netVendorPayable),this.zero());
         if(!adjustment.gt(0) || !pending._sum.amount?.eq(adjustment)) throw new ConflictException('Recovery evidence changed');
       }
       if(!lines.length || lines.some((line:any)=>!line.booking?.mockPayment || line.booking.cancellation || line.booking.status==='WEATHER_RESCHEDULING' ||

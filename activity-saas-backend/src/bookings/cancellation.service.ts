@@ -430,7 +430,7 @@ export class CancellationService {
   async refunds(bookingId?: string, scope?: AdminRefundListQueryDto['scope']) {
     const where: Prisma.RefundWhereInput = { ...(bookingId && { bookingId }), ...(scope === 'automatic-failures' && automaticRefundAlertWhere) };
     const rows = await this.prisma.refund.findMany({ where,
-      include: { vendorRecovery:{select:{amount:true,recovered:true,reserved:true,closedAt:true}}, cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, paymentOrder:{select:{method:true}}, ...testBookingSelect } } }, orderBy: { createdAt: 'asc' } });
+      include: { vendorRecovery:{select:{amount:true,writtenOff:true,recovered:true,reserved:true,closedAt:true}}, cancellation: { include: { vendorSettlementResolution: true } }, booking: { select: { id: true, bookingCode: true, status: true, currency: true, customerName: true, vendorTenantId: true, channel: true, paymentOrder:{select:{method:true}}, ...testBookingSelect } } }, orderBy: { createdAt: 'asc' } });
     const [bookingCodes, refundCodes] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, rows.map((row) => row.booking.id)),
       publicIdentifierMap(this.prisma, PublicEntity.REFUND, rows.map((row) => row.id)),

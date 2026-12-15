@@ -1,3 +1,4 @@
+import { allowNew } from '../finance/collections';
 import { prepareSelection, type PreparedSuggestion } from '../activity-ai/photo-search';
 import { WEB_RIGHTS, type PhotoSelection } from '../common/suggested-photos';
 import { vendorGuestQuestions } from '../common/guest-question-presets';
@@ -1646,6 +1647,7 @@ export class CatalogueService {
     const created = await this.prisma
       .$transaction(async (tx) => {
         await this.protectCatalogueSelection(tx, initialRevision);
+        await allowNew(tx,tenantId,'product');
         const product = await tx.product.create({
           data: {
             tenantId,
@@ -1814,6 +1816,7 @@ export class CatalogueService {
     const draftSourcePayload = suppliedDraft && reviewPayload(suppliedDraft, dto, user.role === UserRole.VENDOR ? user.sub : undefined);
     const created = await this.prisma.$transaction(async (tx) => {
       await this.protectCatalogueSelection(tx, { ...dto, sourcePayload: draftSourcePayload });
+      await allowNew(tx,tenantId,'product');
       const product = await tx.product.create({
         data: {
           tenantId,

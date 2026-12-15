@@ -13,3 +13,21 @@
 .recovery-state {display:inline-flex; border-radius:20px; padding:4px 9px; background:color-mix(in srgb,currentColor 9%,transparent);font-size:12px;font-weight:600}
 .recovery .booking-pay table {font-size:13px}
 .recovery td {overflow-wrap:anywhere}
+
+.collection-heading,.collection-nav,.collection-days {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}
+.collection-heading {justify-content:space-between}
+.collection-heading h3,.collection-sim p {margin:4px 0}
+.collection-heading b {font-size:21px;font-variant-numeric:tabular-nums}
+.collection-nav button,.collection-days button {padding:9px 14px;font-size:14px;cursor:pointer;font-weight:600;border-radius:9px;color:inherit;border:1px solid var(--voya-border,var(--line));background:var(--voya-surface)}
+.collection-days button {flex:1 0 84px}
+.collection-days strong {display:block;font-size:18px;margin-top:5px}
+.collection-nav [aria-pressed=true],.collection-days [aria-pressed=true],.collection-note {
+  border-color:currentColor;background:color-mix(in srgb,currentColor 8%,transparent)}
+.collection-note {border-left:3px solid;padding:13px 16px;line-height:1.55;border-radius:6px}
+.collection-note small {display:block;margin-top:4px;font-size:13px}
+.collection-sim .recovery-grid {margin:10px 0}
+.collection-sim .recovery-grid>div {padding:12px}
+.collection-sim .recovery-grid strong {font-size:18px}
+.collection-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:15px}
+.collection-fields label {display:grid;gap:6px}
+.collection-fields input {border:1px solid var(--voya-border,var(--line));border-radius:8px;color:inherit;background:var(--voya-surface);padding:10px;width:100%}
