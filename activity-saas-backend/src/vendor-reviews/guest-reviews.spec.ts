@@ -101,12 +101,43 @@ describe('Review delivery', () => {
     process.env = { ...env, REVIEW_WHATSAPP_ENABLED: 'true', REVIEW_WHATSAPP_TOKEN: 'fixture',
       REVIEW_WHATSAPP_MESSAGES_URL: 'https://graph.facebook.com/test/messages', ['REVIEW_WHATSAPP_' + kind + '_TEMPLATE']: 'guest_test' };
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true } as Response);
-    const { worker, row } = fixture('WHATSAPP', kind);
+    const { worker, row, db } = fixture('WHATSAPP', kind);
     if (kind === 'REPLY') row.invite.booking.guestReview = { status: 'PUBLISHED', vendorReply: 'Thank you!' };
     await worker.deliver();
+    expect(db.reviewDelivery.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ OR: [{ channel: 'WHATSAPP', kind: { in: [kind] } }] }),
+    }));
     const message = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(message.template.name).toBe('guest_test');
     expect(message.template.components[0].parameters[1].text).toContain(kind === 'REPLY' ? 'Thank you!' : '/guest-review#');
+  });
+
+  it.each([
+    ['https://graph.facebook.com/v23.0/123/messages', '  '],
+    ['https://wrong.example.invalid/v23.0/123/messages', 'requested_review'],
+  ])('leaves review jobs queued when WhatsApp configuration is incomplete', async (endpoint, template) => {
+    process.env = { ...env, REVIEW_EMAIL_ENABLED: 'false', REVIEW_WHATSAPP_ENABLED: 'true',
+      REVIEW_WHATSAPP_TOKEN: 'fixture', REVIEW_WHATSAPP_MESSAGES_URL: endpoint,
+      REVIEW_WHATSAPP_REQUEST_TEMPLATE: template, REVIEW_WHATSAPP_REMINDER_TEMPLATE: '', REVIEW_WHATSAPP_REPLY_TEMPLATE: '' };
+    const { worker, db, updateMany } = fixture('WHATSAPP');
+    await worker.deliver();
+    expect(db.reviewDelivery.findMany).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps a configured reminder queued while the request is waiting', async () => {
+    process.env = { ...env, REVIEW_EMAIL_ENABLED: 'false', REVIEW_WHATSAPP_ENABLED: 'true',
+      REVIEW_WHATSAPP_TOKEN: 'fixture', REVIEW_WHATSAPP_MESSAGES_URL: 'https://graph.facebook.com/v23.0/123/messages',
+      REVIEW_WHATSAPP_REMINDER_TEMPLATE: 'guest_reminder' };
+    const { worker, db, updateMany } = fixture('WHATSAPP', 'REMINDER');
+    const requestDue = new Date(Date.now() + DAY);
+    db.reviewDelivery.findFirst.mockResolvedValue({ state: 'QUEUED', dueAt: requestDue });
+    const fetchMock = jest.spyOn(global, 'fetch');
+    await worker.deliver();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: { dueAt: requestDue, attempts: 0 },
+    }));
   });
 
   it('does not send a reminder if delivery of the request failed', async () => {

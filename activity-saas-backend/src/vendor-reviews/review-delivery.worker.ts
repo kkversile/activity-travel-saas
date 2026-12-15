@@ -5,6 +5,7 @@ import QRCode from 'qrcode';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { reviewUrl } from './review-invite';
+import { reviewWhatsAppConfig } from './review-whatsapp';
 
 const bookingSelect = {
   vendorTenantId:true, status: true, customerEmail: true, agentTenantId: true,
@@ -41,11 +42,12 @@ export class ReviewDeliveryWorker {
   @Cron('0 * * * * *', { waitForCompletion: true })
   async deliver() {
     const env = process.env;
-    const channels: string[] = [];
-    if (env.REVIEW_EMAIL_ENABLED === 'true' && env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD) channels.push('EMAIL');
-    if (env.REVIEW_WHATSAPP_ENABLED === 'true' && env.REVIEW_WHATSAPP_MESSAGES_URL && env.REVIEW_WHATSAPP_TOKEN) channels.push('WHATSAPP');
+    const whatsapp = reviewWhatsAppConfig(env);
+    const channels: Prisma.ReviewDeliveryWhereInput[] = [];
+    if (env.REVIEW_EMAIL_ENABLED === 'true' && env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD) channels.push({ channel: 'EMAIL' });
+    if (whatsapp?.templates.size) channels.push({ channel: 'WHATSAPP', kind: { in: [...whatsapp.templates.keys()] } });
     if (!channels.length) return;
-    const jobs = await this.db.reviewDelivery.findMany({ where: { channel: { in: channels }, state: 'QUEUED', dueAt: { lte: new Date() } },
+    const jobs = await this.db.reviewDelivery.findMany({ where: { OR: channels, state: 'QUEUED', dueAt: { lte: new Date() } },
       select: { id: true, dueAt: true }, take: 25, orderBy: { dueAt: 'asc' } });
     for (const item of jobs) {
       const dueAt = new Date(Date.now() + 180000);
@@ -60,13 +62,15 @@ export class ReviewDeliveryWorker {
         let eligible = Boolean(to);
         if (eligible && job.kind === 'REMINDER') {
           const initial = await this.db.reviewDelivery.findFirst({ where: { inviteId: job.inviteId, channel: job.channel, kind: 'REQUEST' } });
-          if (initial?.sentAt && +initial.sentAt + 3 * 86400000 > Date.now()) {
-            await this.db.reviewDelivery.updateMany({ where, data: { dueAt: new Date(+initial.sentAt + 3 * 86400000), attempts: 0 } });
+          const earliestReminder = initial?.sentAt ? +initial.sentAt + 3 * 86400000 : 0;
+          if (initial?.state === 'QUEUED' || earliestReminder > Date.now()) {
+            const nextCheck = initial?.state === 'QUEUED' ? Math.max(+initial.dueAt, Date.now() + 15 * 60000) : earliestReminder;
+            await this.db.reviewDelivery.updateMany({ where, data: { dueAt: new Date(nextCheck), attempts: 0 } });
             continue;
           }
           eligible = initial?.state === 'SENT';
         }
-        if (eligible) await this.send(job, to!);
+        if (eligible) await this.send(job, to!, whatsapp);
         await this.db.reviewDelivery.updateMany({ where, data: eligible ? { state: 'SENT', sentAt: new Date() } : { state: 'SKIPPED' } });
       } catch {
         this.log.warn('Review delivery failed for job ' + item.id);
@@ -76,7 +80,7 @@ export class ReviewDeliveryWorker {
     }
   }
 
-  private async send(job: Job, to: string) {
+  private async send(job: Job, to: string, whatsapp: ReturnType<typeof reviewWhatsAppConfig>) {
     const env = process.env;
     const product = job.invite.booking.product.currentRevision?.productName || 'your activity';
     const url = reviewUrl(job.inviteId);
@@ -89,12 +93,11 @@ export class ReviewDeliveryWorker {
       language==='ml' ? ['നിങ്ങളുടെ അവലോകനത്തിന് മറുപടി ലഭിച്ചു','നിങ്ങളുടെ അനുഭവം എങ്ങനെയായിരുന്നു?','അവലോകനം എഴുതാൻ ഓർമ്മപ്പെടുത്തൽ','നിങ്ങളുടെ ആതിഥേയന്റെ മറുപടി','നിങ്ങളുടെ അനുഭവം പങ്കുവെക്കൂ','സ്വകാര്യ ലിങ്കോ QR കോഡോ ഉപയോഗിക്കുക. ലിങ്കിന്റെ കാലാവധി അവസാനിക്കുന്ന തീയതി'] : null;
     const subject = copy ? copy[reply?0:job.kind==='REQUEST'?1:2] : reply ? 'Your host replied to your review' : job.kind === 'REQUEST' ? 'How was your experience?' : 'A reminder to review your experience';
     if (job.channel === 'WHATSAPP') {
-      const endpoint = new URL(env.REVIEW_WHATSAPP_MESSAGES_URL!);
-      const name = env['REVIEW_WHATSAPP_' + job.kind + '_TEMPLATE'];
-      if (endpoint.origin !== 'https://graph.facebook.com' || !name) throw new Error('Missing review template or endpoint');
+      const name = whatsapp?.templates.get(job.kind);
+      if (!whatsapp || !name) throw new Error('Missing review template or endpoint');
       const params = [product, reply ? job.invite.booking.guestReview!.vendorReply! : url];
-      const res = await fetch(endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-        headers: { Authorization: 'Bearer ' + env.REVIEW_WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+      const res = await fetch(whatsapp.endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: { Authorization: 'Bearer ' + whatsapp.token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: {
           name, language: { code: language === 'en' ? env.REVIEW_WHATSAPP_LANGUAGE || 'en' : language },
           components: [{ type: 'body', parameters: params.map(text => ({ type: 'text', text: text.replace(/\s+/g, ' ').slice(0, 800) })) }],

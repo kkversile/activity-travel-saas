@@ -13,9 +13,16 @@ type Snapshot = Controls & {
   finance: Finance | null; vendorConfirmationHours: number;
   settlementCycles: { cycleMode: string; weeklyDay: number | null; vendors: number }[];
   testProducts: number; emailConfigured: boolean; notificationTemplateCount: number;
+  whatsApp: Record<'reviewInvitations' | 'reviewReminders' | 'reviewReplies' | 'guestManifests', boolean>;
 };
 
 const path = '/admin/settings/platform-controls';
+const whatsappWorkflows = [
+  ['reviewInvitations', 'Review invitations'],
+  ['reviewReminders', 'Review reminders'],
+  ['reviewReplies', 'Vendor replies'],
+  ['guestManifests', 'Guest manifests'],
+] as const;
 const cycleNames: Record<string, string> = { DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'After service', MANUAL: 'Manual' };
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const percent = (value?: string | null) => value == null ? 'Unconfigured' : value + '%';
@@ -155,7 +162,9 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
       <Panel title="Notifications & templates" id="notification-templates">
         <dl className="platform-settings-facts">
           <Fact label="Email delivery">{data.emailConfigured ? 'SMTP configured' : 'SMTP unconfigured'}</Fact>
-          <Fact label="WhatsApp provider">Unconfigured</Fact>
+          <Fact label="WhatsApp provider">{data.whatsApp ? <ul>{whatsappWorkflows.map(([key, label]) => <li key={key}>
+            {label} · {data.whatsApp[key] ? 'Configured' : 'Unconfigured'}
+          </li>)}</ul> : 'Status unavailable'}</Fact>
           <Fact label="Email templates">{data.notificationTemplateCount}</Fact>
         </dl>
         <button type="button" className="btn small" onClick={onEditTemplates}>Edit templates</button>
