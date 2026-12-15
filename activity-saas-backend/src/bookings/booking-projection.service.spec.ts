@@ -63,11 +63,19 @@ describe('vendor service outcomes', () => {
     expect(projection.forVendor({ ...source, cancellation: {} }, now).status).toBe('CANCELLED');
   });
 
-  it('uses the actual day of an early completion and preserves the scheduled date in the note', () => {
+  it('keeps the date used for filtering and reports the actual local completion separately', () => {
     const source = { status: 'COMPLETED', serviceDate: new Date('2026-12-16'),
       events: [{ eventType: 'BOOKING_COMPLETED', createdAt: now }] };
-    expect(projection.forVendor(source, now)).toMatchObject({ serviceDate: new Date('2026-12-15'),
+    expect(projection.forVendor(source, now)).toMatchObject({ serviceDate: new Date('2026-12-16'), completedOn: '2026-12-15',
       outcomeNote: expect.stringContaining('2026-12-16') });
     expect(source.serviceDate).toEqual(new Date('2026-12-16'));
   });
+});
+
+it('prioritises the saved product name over later catalogue changes', () => {
+  const view = new BookingProjectionService();
+  const row = { product: { productCode: 'SEED', currentRevision: { productName: 'Renamed' } },
+    productRevision: { productName: 'Original' } };
+  expect(view.forVendor(row).productName).toBe('Original');
+  expect(view.forVendor({ ...row, operationalSnapshot: { productSnapshot: { productName: 'Sold as' } } }).productName).toBe('Sold as');
 });

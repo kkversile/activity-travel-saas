@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { vendorQueueFilters, vendorQueueOrder } from './vendor-booking-queues';
+import { vendorServiceDates, vendorQueueFilters, vendorQueueOrder } from './vendor-booking-queues';
 
 it('includes today in Upcoming at the Indian date boundary without counting open tickets as scheduled today', () => {
   const previous = vendorQueueFilters(new Date('2026-12-14T18:29:59Z'));
@@ -30,4 +30,9 @@ it('applies the same local midnight to the badges, action queue and Past list', 
   expect(queues.TODAY.OR![1]).toMatchObject({ serviceTimezone: 'Europe/London', OR: [{serviceDate: new Date('2026-12-14')}] });
   expect(queues.ACTION.OR![1].OR![0]).toMatchObject({ serviceDate: { gte: new Date('2026-12-14') } });
   expect(queues.PAST.OR![2].OR![1].OR![0]).toMatchObject({ serviceDate: { lt: new Date('2026-12-14') } });
+});
+
+it('keeps an empty filter unrestricted and rejects reversed service windows', () => {
+  expect(vendorServiceDates()).toEqual({});
+  expect(() => vendorServiceDates('2026-12-19', '2026-12-18')).toThrow('start date');
 });

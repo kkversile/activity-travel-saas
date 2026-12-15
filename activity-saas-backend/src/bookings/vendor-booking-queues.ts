@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { type Booking, Prisma } from '@prisma/client';
 import { localPurchaseDate } from './open-dated';
 
@@ -6,6 +7,47 @@ type ServiceWindow = Pick<Booking, 'openValidFrom' | 'openValidTo' | 'sessionId'
 export function serviceWindowPassed(row: ServiceWindow, now: Date) {
   const end = row.openValidFrom && !row.sessionId ? row.openValidTo : row.serviceDate;
   return !!end && end < localPurchaseDate(now, row.serviceTimezone || 'Asia/Kolkata');
+}
+
+// Keep the attendance label independent from financial and voucher status.
+export function vendorAttendance(row: ServiceWindow & { status: Booking['status']; cancellation?: { calculationSnapshot: unknown } | null }, now: Date) {
+  const policy = row.cancellation?.calculationSnapshot as { policy?: string } | null;
+  if (row.status === 'CANCELLED' && policy?.policy === 'NO_SHOW') return 'NO_SHOW';
+  if (!serviceWindowPassed(row, now)) return row.status;
+  switch (row.status) {
+    case 'REDEEMED':
+    case 'FULFILLED':
+      return 'COMPLETED';
+    case 'CONFIRMED':
+      return 'NO_SHOW';
+    case 'NEW':
+    case 'PENDING':
+    case 'PENDING_MANUAL_REVIEW':
+    case 'PENDING_VENDOR_CONFIRMATION':
+      return 'CONFIRMATION_EXPIRED';
+    default:
+      return row.status;
+  }
+}
+
+// Unassigned open tickets use inclusive validity, never the placeholder
+// serviceDate. Keep this predicate separate from the search OR.
+export function vendorServiceDates(from?: string, to?: string): Prisma.BookingWhereInput {
+  if (!from && !to) return {};
+  if (from && to && from > to) throw new BadRequestException('The start date must be on or before the end date.');
+  const start = from ? new Date(from + 'T00:00:00Z') : undefined;
+  const end = to ? new Date(to + 'T00:00:00Z') : undefined;
+  return { AND: [{ OR: [
+    {
+      OR: [{ openValidFrom: null }, { sessionId: { not: null } }],
+      serviceDate: { ...(start && { gte: start }), ...(end && { lte: end }) },
+    },
+    {
+      sessionId: null,
+      openValidFrom: { not: null, ...(end && { lte: end }) },
+      openValidTo: { not: null, ...(start && { gte: start }) },
+    },
+  ] }] };
 }
 
 export const vendorQueues = ['ACTION', 'TODAY', 'UPCOMING', 'PAST', 'CANCELLED', 'ALL'] as const;

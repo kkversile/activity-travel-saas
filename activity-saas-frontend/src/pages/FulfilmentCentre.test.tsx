@@ -128,3 +128,22 @@ it('isolates pending uploads, file selection and reference by booking, including
   expect(within(screen.getByRole('dialog')).getByText(/AG-B/)).toBeVisible();
   expect(sent).toEqual(['/vendor/fulfilment/A/evidence/ticket A.pdf']);
 });
+
+it('distinguishes a no-show from its void voucher in the list and detail history', async () => {
+  const row = { bookingId: 'n', bookingCode: 'VY-1', publicCode: 'AG-1', mode: 'AUTO', status: 'VOIDED',
+    generationStatus: 'SUCCEEDED', readiness: { ready: false }, evidence: [], vouchers: [],
+    booking: { status: 'NO_SHOW', serviceDate: '2026-12-13', noShowAt: '2026-12-13T12:00Z', pax: 2 } };
+  vi.spyOn(api, 'request').mockImplementation(async path =>
+    (path.startsWith('/vendor/fulfilment?') ? { ...emptyPage, items: [row] }
+      : path.startsWith('/vendor/manifest') ? { sessions: [] } : row) as never);
+  render(<FulfilmentCentre />);
+  const link = await screen.findByRole('button', { name: 'AG-1' });
+  expect(within(link.closest('tr')!).getByText('No-show')).toBeVisible();
+  fireEvent.click(link);
+  const detail = within(await screen.findByRole('dialog'));
+  expect(detail.getByText('No-show')).toBeVisible();
+  expect(detail.getByText('Void')).toBeVisible();
+  expect(detail.getByText(/Guest marked as a no-show/)).toBeVisible();
+  expect(detail.queryByText('Download voucher')).toBeNull();
+  expect(detail.queryByText('Check in guests')).toBeNull();
+});
