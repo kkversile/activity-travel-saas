@@ -41,9 +41,3 @@ export function checkPlatformMargin(input: PlatformMarginInput, policy: Awaited<
   const status = netPercent == null ? 'UNVERIFIED' : netPercent < policy.minimumPercent ? 'FAIL' : 'PASS';
   return { ...policy, netAmount, netPercent, feeAmount, status };
 }
-
-export function platformNetMarginPercent(input: Parameters<typeof platformNetMarginAmount>[0], websiteGatewayFeePercent = DEFAULT_WEBSITE_GATEWAY_FEE_PERCENT) {
-  const amount = Number(input.finalAmount);
-  const netMargin = platformNetMarginAmount(input, websiteGatewayFeePercent);
-  return netMargin == null || !Number.isFinite(amount) || amount <= 0 ? null : netMargin / amount * 100;
-}
