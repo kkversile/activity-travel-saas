@@ -113,6 +113,15 @@ dialog.fc-drawer {
   color: var(--voya-muted);
   font-size: 14px;
 }
+.fc-panel .fc-tools > .shared-date-picker {
+  flex: 0 1 164px;
+  width: 164px;
+}
+.partner-app-shell .fc-panel .shared-date-picker-trigger {
+  height: 40px;
+  min-height: 40px;
+  padding: 7px 10px;
+}
 .fc-panel .fc-tools input[type='search'] {
   width: min(100%, 350px);
   height: 40px;

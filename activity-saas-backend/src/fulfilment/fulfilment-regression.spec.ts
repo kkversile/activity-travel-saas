@@ -162,7 +162,7 @@ it('exports the same departure, lead, reference, contact, ticket mix and attenda
   const csv = await service.manifestCsv(vendor, '2026-12-15', { sessionId: 's' });
   expect(csv).toContain('VY,2,Lead');
   expect(csv).toContain('NOT_CHECKED_IN');
-  expect(csv).toContain('AG-1,1234567,2 adult,Date only');
+  expect(csv).toContain('AG-1,1234567,2 adults,Date only');
   const pdf = await service.manifestPdf(vendor, '2026-12-15', { sessionId: 's' });
   expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
   expect(tx.bookingFulfilment.findMany.mock.calls[1][0].where.booking).toMatchObject({

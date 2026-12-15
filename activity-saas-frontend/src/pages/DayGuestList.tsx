@@ -185,7 +185,7 @@ export default function DayGuestList({ manifest }: { manifest: GuestManifest | n
                         </div>
                         <div>
                           {guests}
-                          {session.capacity ? ' of ' + session.capacity : ''} guests · {checked} checked in
+                          {session.capacity ? ' of ' + session.capacity : ''} {(session.capacity || guests) === 1 ? 'guest' : 'guests'} · {checked} checked in
                           <progress value={checked} max={guests || 1} aria-label="Guests checked in" />
                         </div>
                       </div>

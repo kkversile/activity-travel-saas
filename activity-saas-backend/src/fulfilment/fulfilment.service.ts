@@ -1197,7 +1197,10 @@ export class FulfilmentService {
     const lead = row.booking.travellers.find((item: any) => item.isLead);
     const ticketMix = Object.entries(row.booking.paxBreakdown ?? {})
       .filter(([, count]) => Number(count) > 0)
-      .map(([type, count]) => count + ' ' + type.toLowerCase().replace(/_/g, ' '))
+      .map(([type, count]) => {
+        const name = type.toLowerCase().replace(/_/g, ' ');
+        return count + ' ' + (Number(count) === 1 ? name : name === 'child' ? 'children' : name + 's');
+      })
       .join(', ');
     const currentEvidence = row.evidence.filter((item: any) => item.status === FulfilmentEvidenceStatus.CURRENT);
     const readiness = this.readiness.evaluate({ booking: row.booking, fulfilment: row, evidence: currentEvidence });
