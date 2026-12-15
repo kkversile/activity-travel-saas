@@ -14,11 +14,20 @@ type AgencyAction = 'credit' | 'wallet' | 'commercial';
 type AgencyApprovalType = 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS';
 type ApprovalReceipt = { id?: string; publicCode?: string };
 type AgencyNotice = { message: string; receipt?: ApprovalReceipt & { type: AgencyApprovalType } };
+type AgentTab = 'Active' | 'Application' | 'All';
+
+function agentDirectoryTab(params: URLSearchParams): AgentTab {
+  const tab = params.get('tab');
+  if (tab === 'applications') return 'Application';
+  if (tab === 'all') return 'All';
+  if (tab === 'active') return 'Active';
+  return params.has('q') ? 'All' : 'Active';
+}
 
 export default function AdminAgents({ canImpersonate = false, canResetPassword = false, canManage = false, canManageGroups = false }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canManage?: boolean; canManageGroups?: boolean;
 }) {
-  const [tab, setTab] = useState<'Active' | 'Application' | 'All'>(() => new URLSearchParams(location.search).has('q') ? 'All' : 'Active');
+  const [tab, setTab] = useState(() => agentDirectoryTab(new URLSearchParams(location.search)));
   const [inviting, setInviting] = useState(false);
   const [editingTiers, setEditingTiers] = useState(false);
   const [savedTiers, setSavedTiers] = useState<AgentTier[]>([]);
@@ -55,8 +64,8 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   useEffect(() => {
     function followLink() {
       const params = new URLSearchParams(location.search);
-      const query = params.get('q');
-      if (query != null) { setQ(query); setTab('All'); }
+      setQ(params.get('q') || '');
+      setTab(agentDirectoryTab(params));
       setSelectedId(params.get('agentId'));
     }
     window.addEventListener('popstate', followLink);
@@ -171,6 +180,14 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     || tab === 'Application' && ['Invited', 'Documents requested'].includes(agentStatus(agent)))
     && [agent.name, agent.agentProfile?.legalBusinessName, agent.agentProfile?.operatingCity, agent.publicCode,
       ...(agent.users ?? []).map(user => user.email)].some(value => value?.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())));
+  function selectTab(next: AgentTab) {
+    const url = new URL(window.location.href);
+    if (next === 'Active' && !url.searchParams.has('q')) url.searchParams.delete('tab');
+    else url.searchParams.set('tab', next === 'Application' ? 'applications' : next.toLowerCase());
+    window.history.replaceState(window.history.state, '', url);
+    setTab(next);
+  }
+
   function selectAgent(id: string | null) {
     const url = new URL(window.location.href);
     if (id) url.searchParams.set('agentId', id);
@@ -190,7 +207,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     {inviting && <AgentInvitation onClose={tenantId => {
       setInviting(false);
       if (tenantId) {
-        setTab('Application');
+        selectTab('Application');
         selectAgent(tenantId);
         void load();
       }
@@ -204,7 +221,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
         {credit.undatedAccounts > 0 && <small>Due dates unavailable for balances at {credit.undatedAccounts} {credit.undatedAccounts === 1 ? 'agency' : 'agencies'}.</small>}</div>
     </div>
     <div className="agent-list-tools"><div className="admin-underlined-tabs" role="group" aria-label="Agency status">{(['Active', 'Application', 'All'] as const).map(key =>
-      <button type="button" key={key} aria-pressed={key === tab} onClick={() => setTab(key)}>{key === 'Application' ? 'Applications' : key}</button>)}</div>
+      <button type="button" key={key} aria-pressed={key === tab} onClick={() => selectTab(key)}>{key === 'Application' ? 'Applications' : key}</button>)}</div>
     <label className="agent-search"><input aria-label="Search travel agents" placeholder="Search by agency, city, public code or email" value={q} onChange={event => setQ(event.target.value)} /></label></div>
     <Panel className="agent-directory"><div className="table-wrap"><table><thead><tr>
       <th scope="col">Agency</th><th scope="col">Tier</th><th scope="col" className="num">Commission</th><th scope="col" className="num">Wallet</th>

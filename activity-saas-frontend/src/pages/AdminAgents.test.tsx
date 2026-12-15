@@ -13,6 +13,26 @@ afterEach(() => {
   window.history.replaceState(null, '', originalUrl);
 });
 
+it('opens Applications from a direct URL and preserves the selected directory tab', async () => {
+  window.history.replaceState({}, '', '/admin/agents?tab=applications');
+  const agents = [
+    { id: 'invited', name: 'Invited agency', awaitingOwner: true, agentProfile: { verificationStatus: 'PENDING' } },
+    { id: 'changes', name: 'Agency with documents requested', agentProfile: { verificationStatus: 'CHANGES_REQUESTED' } },
+    { id: 'approved', name: 'Approved agency', agentProfile: { verificationStatus: 'APPROVED' } },
+  ];
+  vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/agents'
+    ? agents : { tiers: [], updatedAt: null }) as never);
+  render(<AdminAgents />);
+  expect(await screen.findByRole('button', { name: 'Invited agency' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Agency with documents requested' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Approved agency' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Active' }));
+  expect(screen.getByRole('button', { name: 'Approved agency' })).toBeVisible();
+  expect(location.search).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Applications' }));
+  expect(location.search).toBe('?tab=applications');
+});
+
 it('links each agency approval receipt to the exact work item', async () => {
   const agent = {
     id: 'agency', name: 'Coast Travel', sales30d: [],

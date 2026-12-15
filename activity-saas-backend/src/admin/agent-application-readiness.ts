@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 
 const pendingOwnerInvitation = { role: 'OWNER', status: 'INVITED' } satisfies Prisma.VendorTeamInvitationWhereInput;
 const activeAgencyOwner = { role: 'TRAVEL_AGENT', organizationRole: 'OWNER', active: true } satisfies Prisma.UserWhereInput;
+const openAgencyStatuses = ['PENDING', 'CHANGES_REQUESTED'] as const;
 
 export const agencyOwnerCounts = {
   vendorTeamInvitations: { where: pendingOwnerInvitation },
@@ -14,10 +15,19 @@ export const agencyApplicationReady = {
   NOT: { vendorTeamInvitations: { some: pendingOwnerInvitation }, users: { none: activeAgencyOwner } },
 } satisfies Prisma.TenantWhereInput;
 
+export const agencyDirectoryApplications = {
+  kind: 'TRAVEL_AGENT',
+  OR: [
+    { agentProfile: { is: { verificationStatus: { in: [...openAgencyStatuses] } } } },
+    // The directory treats older agency records without a profile as applications.
+    { agentProfile: { is: null } },
+  ],
+} satisfies Prisma.TenantWhereInput;
+
 export function isAwaitingAgencyOwner(counts?: { vendorTeamInvitations: number; users: number }) {
   return Boolean(counts?.vendorTeamInvitations && counts.users === 0);
 }
 
 export function isOpenAgencyApplication(status?: string) {
-  return status === 'PENDING' || status === 'CHANGES_REQUESTED';
+  return openAgencyStatuses.some(openStatus => openStatus === status);
 }
