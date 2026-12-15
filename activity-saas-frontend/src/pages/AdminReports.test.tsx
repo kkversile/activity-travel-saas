@@ -29,6 +29,21 @@ it('passes report values to the shared CSV export with the selected dates', asyn
     [['Vendor', 'Amount'], ...rows]);
 });
 
+it('shows how many exported bookings have recorded revenue', async () => {
+  const columns = ['Bookings', 'Voya revenue', 'Bookings with recorded revenue'];
+  const rows = [[4, 100, 2], [1, null, 0]];
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path === '/admin/reports') return [{ id: 'revenue', name: 'GMV & revenue' }] as never;
+    if (path === '/admin/report-schedules') return { deliveryAvailable: false, items: [] } as never;
+    return { columns, rows, revenueCoverage: { bookings: 5, recorded: 2 } } as never;
+  });
+  render(<AdminReports />);
+  fireEvent.change(screen.getByLabelText('Download format'), { target: { value: 'csv' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Download GMV & revenue' }));
+  expect(await screen.findByText('GMV & revenue downloaded. Revenue was recorded for 2 of 5 bookings.')).toBeVisible();
+  expect(downloadCsv).toHaveBeenCalledWith(expect.stringMatching(/^voya-revenue-.*\.csv$/), [columns, ...rows]);
+});
+
 it('schedules weekly delivery, edits the attachment format, and pauses it', async () => {
   const nextRunAt = '2026-12-14T03:30:00Z';
   let paused = false;

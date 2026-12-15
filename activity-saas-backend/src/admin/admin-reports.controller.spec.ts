@@ -33,6 +33,15 @@ describe('Admin report access and date ranges', () => {
     await expect(reports.download(admin, 'revenue', '2026-01-01', '2026-01-31')).rejects.toThrow(/10,000 rows/);
   });
 
+  it('exports recorded revenue counts and reports total coverage across groups', async () => {
+    const first = ['2026-12-15', 'VOYA_WEB', 'Kochi', 'TOURS', 'INR', 3, 6000, 150, 2];
+    const second = ['2026-12-15', 'VOYA_AGENT', null, null, 'INR', 1, 1000, null, 0];
+    query.mockResolvedValueOnce([{ cells: first }, { cells: second }]);
+    const report = await reports.download(admin, 'revenue', '2026-12-15', '2026-12-15');
+    expect(report.columns.slice(-2)).toEqual(['Voya revenue', 'Bookings with recorded revenue']);
+    expect(report).toMatchObject({ rows: [first, second], revenueCoverage: { bookings: 4, recorded: 2 } });
+  });
+
   it('exports feed failures separately from period API traffic without widening report access', async () => {
     const cells = ['MMT', null, null, null, null, null, null, null, 2, 1, '2025-12-31T00:00:00.000Z'];
     query.mockResolvedValueOnce([{ cells }]);
