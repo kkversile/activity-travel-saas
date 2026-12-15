@@ -14,6 +14,7 @@ const publishedDirectoryProducts = {
 } satisfies Prisma.ProductWhereInput;
 const onboardingTargetDays = 14;
 const dayMs = 24 * 60 * 60 * 1000;
+const submittedOnboardingStatuses = new Set(['SUBMITTED', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'APPROVED', 'REJECTED']);
 
 export async function countVendorDirectoryStages(prisma: PrismaService) {
   const [active, onboarding] = await prisma.$transaction([
@@ -40,7 +41,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
         verificationStatus: true, readinessScore: true,
       } },
       vendorOnboarding: { select: {
-        status: true, startedAt: true, phoneVerifiedAt: true, currentStep: true,
+        status: true, startedAt: true, phoneVerifiedAt: true, currentStep: true, submittedAt: true,
         agreementSentAt: true, agreementAcceptedAt: true, agreementCountersignedAt: true,
       } },
       users: { where: { lastLoginAt: { not: null } }, take: 1, select: { lastLoginAt: true } },
@@ -100,11 +101,14 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
   return rows.map(row => {
     const onboarding = row.vendorOnboarding;
     const verified = row.vendorProfile?.verificationStatus === 'VERIFIED';
+    const reachedDocuments = Boolean(row.vendorDocuments?.length || onboarding &&
+      (onboarding.currentStep >= 4 || onboarding.submittedAt || submittedOnboardingStatuses.has(onboarding.status)));
     const stage = row.products.length && verified ? 'LIVE'
       : verified || onboarding?.agreementCountersignedAt ? 'FIRST_PRODUCTS'
       : onboarding?.agreementSentAt || onboarding?.agreementAcceptedAt ? 'CONTRACT'
-      : row.vendorDocuments?.length || (onboarding?.currentStep ?? 0) >= 4 ? 'DOCUMENTS'
-      : onboarding?.startedAt || onboarding?.phoneVerifiedAt || row.users?.length ? 'REGISTERED' : 'LEAD';
+      : reachedDocuments ? 'DOCUMENTS'
+      : onboarding?.startedAt || onboarding?.phoneVerifiedAt || (onboarding?.currentStep ?? 0) > 1 || row.users?.length
+        ? 'REGISTERED' : 'LEAD';
     const pastPublication = (row._count?.products ?? 0) > 0;
     const hasLaunchHistory = pastPublication && (verified || Boolean(row.auditLogs?.length));
     const trackTarget = stage !== 'LIVE' && row.vendorProfile?.verificationStatus !== 'SUSPENDED' && !hasLaunchHistory;
