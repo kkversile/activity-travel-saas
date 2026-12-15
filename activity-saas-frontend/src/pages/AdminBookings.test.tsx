@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../api';
-import AdminBookings, { adminBookingsCsv } from './AdminBookings';
+import AdminBookings, { adminBookingExportRows } from './AdminBookings';
 
 const registerUrl = window.location.href;
 afterEach(() => {
@@ -256,7 +256,7 @@ describe('Admin bookings search and channels', () => {
     };
     vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
       ? { items: [simulated], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : simulated) as never);
-    expect(adminBookingsCsv([simulated as never])).toContain('"Test payment · UPI · Refunded"');
+    expect(adminBookingExportRows([simulated as never])[1]).toContain('Test payment · UPI · Refunded');
     render(<AdminBookings />);
     expect(await screen.findByText('Test payment · UPI · Refunded')).toBeVisible();
     fireEvent.click(screen.getByRole('link', { name: simulated.publicCode }));
@@ -282,25 +282,46 @@ describe('Admin bookings search and channels', () => {
     expect(dialog.queryByText(/Voucher pending/)).not.toBeInTheDocument();
   });
 
-  it('exports the prototype booking columns including persisted Voya margin', () => {
-    const csv = adminBookingsCsv([{
+  it('exports the register channel, status and margin alongside the stored booking status', () => {
+    const [head, row] = adminBookingExportRows([{
       ...booking,
       economicsSnapshot: { voyaRevenue: '125.00' },
       vendorTenant: { name: 'Supplier One' },
       currency: 'INR',
     } as any]);
-    expect(csv.split('\n')[0]).toBe('"Booking","Channel","Activity","Vendor","Date","Customer paid","Our margin","Currency","Status","Test payment"');
-    expect(csv).toContain('"AG-26110001","Agents","Harbour Kayak","Supplier One"');
-    expect(csv).toContain('"1000","125.00","INR","VENDOR_REJECTED"');
+    expect(head.slice(0, 10)).toEqual(['Booking', 'Channel', 'Activity', 'Vendor', 'Date', 'Customer paid', 'Our margin', 'Currency', 'Status', 'Test payment']);
+    expect(row.slice(0, 4)).toEqual(['AG-26110001', 'Agent portal', 'Harbour Kayak', 'Supplier One']);
+    expect(row.slice(5, 11)).toEqual([1000, '125.00', 'INR', 'VENDOR_REJECTED', null, 'Vendor declined']);
   });
 
   it('includes the API partner public ID and name in booking exports', () => {
-    const csv = adminBookingsCsv([{
+    const [, row] = adminBookingExportRows([{
       ...booking,
       channel: 'TRAVEL_OTA_BLUE',
       snapshot: { ...booking.snapshot, channelSnapshot: { code: 'TRAVEL_OTA_BLUE', name: 'Blue Travel OTA', type: 'PARTNER_API', publicCode: 'APP-0003' } },
     } as any]);
-    expect(csv).toContain('"AG-26110001","API · APP-0003 · Blue Travel OTA"');
+    expect(row.slice(0, 2)).toEqual(['AG-26110001', 'Blue Travel OTA · APP-0003']);
+  });
+
+  it('exports the vendor storefront, open ticket dates, attention reasons and the pending deadline', () => {
+    const confirmationDueAt = '2026-12-16T08:00:00.000Z';
+    const [head, disputed, cancelled] = adminBookingExportRows([{
+      ...booking, channel: 'VENDOR_WEBSITE', status: 'PENDING_VENDOR_CONFIRMATION', confirmationDueAt,
+      hasOpenDispute: true, attentionReasons: ['Vendor confirmation due', 'Open booking support ticket'],
+      openValidFrom: '2026-12-16', openValidTo: '2026-12-20',
+    }, {
+      ...booking, channel: 'VENDOR_WEBSITE', status: 'CANCELLED', confirmationDueAt,
+      economicsSnapshot: { voyaRevenue: '125.00' },
+    }] as any);
+    const evidence = Object.fromEntries(head.map((key, index) => [key, disputed[index]]));
+    expect(evidence).toMatchObject({
+      Channel: 'Vendor website', 'Displayed status': 'Disputed',
+      Attention: 'Vendor confirmation due · Open booking support ticket',
+      'Confirmation deadline (UTC)': confirmationDueAt,
+      'Open ticket valid from': '2026-12-16', 'Open ticket valid until': '2026-12-20',
+    });
+    expect(cancelled[head.indexOf('Our margin')]).toBeNull();
+    expect(cancelled[head.indexOf('Confirmation deadline (UTC)')]).toBeNull();
   });
 
   it('sends search and channel filters to the paginated API and displays channel labels', async () => {

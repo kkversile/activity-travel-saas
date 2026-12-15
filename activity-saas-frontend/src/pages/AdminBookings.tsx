@@ -7,6 +7,7 @@ import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
 import AdminBookingSummary from './AdminBookingSummary';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { api, ApiError, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
+import { downloadCsv } from '../downloadCsv';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
 import { bookingAttentionIsUrgent, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
@@ -34,38 +35,33 @@ const cancellationBlockers: Record<string, string> = {
   LEGACY_CANCELLATION_COMPATIBILITY_ONLY: 'This older booking cannot be cancelled from the register.',
 };
 
-function channelLabel(row: AdminBooking) {
-  const value = String(row.channel || row.bookingMode || '').toUpperCase();
-  const type = String(row.snapshot?.channelSnapshot?.type || '').toUpperCase();
-  if (type === 'INTERNAL_MARKETPLACE' || value.includes('AGENT')) return 'Agents';
-  if (type === 'PARTNER_API' || value.includes('API')) return 'API';
-  if (type === 'DIRECT' || ['VOYA_WEB', 'DIRECT - VOYA', 'VENDOR_WEBSITE'].includes(value)) return 'Website & app';
-  return row.snapshot?.channelSnapshot?.name || row.channel || 'Channel unknown';
+function bookingActivity(booking: AdminBooking) {
+  return booking.snapshot?.productSnapshot?.productName || booking.product?.publicCode || booking.product?.productCode || 'Legacy booking';
 }
 
-function channelDisplay(row: AdminBooking) {
-  const label = channelLabel(row);
-  const channel = row.snapshot?.channelSnapshot;
-  return label === 'API' && channel?.publicCode
-    ? `${label} · ${channel.publicCode}${channel.name ? ` · ${channel.name}` : ''}`
-    : label;
+function registerMargin(booking: AdminBooking) {
+  return booking.status === 'CANCELLED' ? null : booking.economicsSnapshot?.voyaRevenue ?? null;
 }
 
-export function adminBookingsCsv(rows: AdminBooking[]) {
-  const header = ['Booking', 'Channel', 'Activity', 'Vendor', 'Date', 'Customer paid', 'Our margin', 'Currency', 'Status', 'Test payment'];
-  const escape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-  const lines = rows.map(row => [
-    row.publicCode || row.bookingCode, channelDisplay(row),
-    row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy',
-    row.vendorTenant?.name || '', row.serviceDate, row.amount || 0, row.economicsSnapshot?.voyaRevenue ?? '',
-    row.currency || '', row.status, bookingTestPaymentLabel(row),
-  ].map(escape).join(','));
-  return [header.map(escape).join(','), ...lines].join('\n');
+function attentionLabel(booking: AdminBooking, reason: string) {
+  const request = booking.rescheduleRequest;
+  return reason === 'Reschedule request pending' && request?.status === 'PENDING'
+    ? `Reschedule request · ${rescheduleDayLabel(request.originalSession)} → ${rescheduleDayLabel(request.requestedSession)}`
+    : reason;
 }
 
-function downloadCsv(rows: AdminBooking[]) {
-  const blob = new Blob([adminBookingsCsv(rows)], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = 'admin-bookings.csv'; link.click(); URL.revokeObjectURL(url);
+export function adminBookingExportRows(rows: AdminBooking[]) {
+  const header = ['Booking', 'Channel', 'Activity', 'Vendor', 'Date', 'Customer paid', 'Our margin', 'Currency', 'Status', 'Test payment',
+    'Displayed status', 'Attention', 'Confirmation deadline (UTC)', 'Open ticket valid from', 'Open ticket valid until'];
+  return [header, ...rows.map(row => [
+    row.publicCode || row.bookingCode,
+    [bookingDisplayChannel(row), row.snapshot?.channelSnapshot?.publicCode].filter(Boolean).join(' · '),
+    bookingActivity(row), row.vendorTenant?.name, row.serviceDate, row.amount, registerMargin(row),
+    row.currency, row.status, bookingTestPaymentLabel(row), bookingDisplayStatus(row).label,
+    row.attentionReasons?.map(reason => attentionLabel(row, reason)).join(' · '),
+    row.status === 'PENDING_VENDOR_CONFIRMATION' ? row.confirmationDueAt : null,
+    row.openValidFrom, row.openValidTo,
+  ])];
 }
 
 function refundReviewPath(booking: AdminBooking) {
@@ -123,6 +119,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [exportCount, setExportCount] = useState<number>();
 
   useEffect(() => {
     const dialog = bookingDialog.current;
@@ -224,6 +221,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   async function exportAll() {
     setExporting(true);
     setError('');
+    setExportCount(undefined);
     try {
       const first = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(1, 100)}`);
       const allRows = [...first.items];
@@ -231,7 +229,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         const result = await api.request<AdminBookingPage>(`/admin/bookings?${bookingParams(currentPage, 100)}`);
         allRows.push(...result.items);
       }
-      downloadCsv(allRows);
+      downloadCsv('admin-bookings.csv', adminBookingExportRows(allRows));
+      setExportCount(allRows.length);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -365,6 +364,9 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
       <button className="btn" disabled={loading || exporting || pagination.total === 0} onClick={() => void exportAll()}>{exporting ? 'Exporting…' : 'Export'}</button>
     </div>
+    {exportCount != null && <p className="alert success" role="status">
+      Exported {exportCount.toLocaleString('en-IN')} {exportCount === 1 ? 'booking' : 'bookings'}.
+    </p>}
     <div className="booking-view-tabs" role="group" aria-label="Booking views">{views.map(([key, label]) =>
       <button type="button" key={key} aria-label={counts ? `${label} ${counts[key]}` : label} aria-pressed={view === key} onClick={() => changeView(key)}>
         {label}{counts && <span className="booking-view-count">{counts[key]}</span>}
@@ -393,6 +395,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           const status = bookingDisplayStatus(row);
           const source = row.snapshot?.channelSnapshot;
           const testPayment = bookingTestPaymentLabel(row);
+          const margin = registerMargin(row);
           return <tr className="admin-booking-row" key={row.id} onClick={event => {
             if (continueInDrawer(event) && !(event.target as HTMLElement).closest('a') && !window.getSelection()?.toString()) selectBooking(row.id);
           }}>
@@ -402,19 +405,14 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
               selectBooking(row.id);
             }}>{row.publicCode || row.bookingCode}</a>{testPayment && <small>{testPayment}</small>}</td>
             <td>{bookingDisplayChannel(row)}{source?.publicCode && <small>{source.publicCode}</small>}</td>
-            <td>{row.snapshot?.productSnapshot?.productName || row.product?.publicCode || row.product?.productCode || 'Legacy booking'}<small>{row.vendorTenant?.name || '—'}</small></td>
+            <td>{bookingActivity(row)}<small>{row.vendorTenant?.name || '—'}</small></td>
             <td>{bookingRegisterDate(row)}</td>
             <td className="num">{row.amount == null ? '—' : money(row.amount, row.currency)}</td>
-            <td className="num">{row.status === 'CANCELLED' || row.economicsSnapshot?.voyaRevenue == null ? '—'
-              : money(Number(row.economicsSnapshot.voyaRevenue), row.economicsSnapshot.currency || row.currency)}</td>
-            <td><span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>{row.attentionReasons?.map(reason => {
-              const request = row.rescheduleRequest;
-              return <small className={`admin-booking-attention${bookingAttentionIsUrgent(reason, row.hasOpenDispute) ? ' is-urgent' : ''}`} key={reason}>
-                {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(row.confirmationDueAt)
-                : reason === 'Reschedule request pending' && request?.status === 'PENDING'
-                ? `Reschedule request · ${rescheduleDayLabel(request.originalSession)} → ${rescheduleDayLabel(request.requestedSession)}`
-                : reason}</small>;
-            })}</td>
+            <td className="num">{margin == null ? '—' : money(Number(margin), row.economicsSnapshot?.currency || row.currency)}</td>
+            <td><span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>{row.attentionReasons?.map(reason =>
+              <small className={`admin-booking-attention${bookingAttentionIsUrgent(reason, row.hasOpenDispute) ? ' is-urgent' : ''}`} key={reason}>
+                {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(row.confirmationDueAt) : attentionLabel(row, reason)}
+              </small>)}</td>
           </tr>;
         })}
       </tbody></table>{!rows.length && <div className="empty">No bookings match these filters.</div>}</div>
