@@ -1034,16 +1034,61 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-travel-agents .panel-body > .field, .admin-travel-agents .panel-body > .btn { margin: .75rem; }
 .admin-travel-agents .agent-metrics .kpi-card:has(strong + small):last-child { background: #fff7eb; }
 
-.admin-finance .queue-filters { margin: 14px 0; }
-.finance-flow { display: flex; flex-wrap: wrap; gap: 8px; list-style-position: inside; margin: 12px 0; padding: 0; }
-.finance-flow li { padding: 5px 10px; border: 1px solid var(--voya-border); border-radius: 6px; background: var(--voya-surface); }
+.admin-shell .admin-finance .admin-underlined-tabs { margin-top: 14px; }
+.admin-finance .kpi-card { min-width: 0; overflow-wrap: anywhere; }
+.admin-finance .kpi-card > span { font-size: 13px; text-transform: none; letter-spacing: normal; }
+.admin-shell .admin-finance .kpi-card[data-attention="true"] {
+  background: var(--voya-warning-soft);
+  border-color: color-mix(in srgb, var(--voya-warning) 32%, var(--voya-border));
+}
+.finance-flow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, auto));
+  justify-content: start;
+  align-items: start;
+  gap: 22px;
+  list-style-position: inside;
+  margin: 12px 0;
+  padding: 0;
+}
+.finance-flow li {
+  position: relative;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--voya-raised);
+  overflow-wrap: anywhere;
+}
+.finance-flow li + li::before {
+  content: "→" / "";
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: calc(100% + 4px);
+  color: var(--voya-muted);
+}
 .finance-flow li[data-state="recorded"] { background: var(--good-soft); }
 .finance-flow li[data-state="attention"] { background: var(--warn-soft); }
 .finance-flow li :is(span, small) { display: block; padding-inline-start: 18px; }
 .finance-flow li small { color: var(--voya-muted); }
+.admin-shell .finance-batch-register th {
+  padding: 8px 10px;
+  color: var(--voya-muted);
+  background: var(--voya-surface);
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.admin-shell .finance-batch-register td { padding: 9px 10px; }
 .finance-batch-register td small, .finance-holds td small { display: block; margin-top: 3px; }
+.finance-payout-actions { gap: 8px; margin-top: 12px; }
 .admin-finance .admin-finance-operations-label { margin-top: 22px; }
 .finance-tax-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 12px 0; }
+@media (max-width: 1050px) {
+  .finance-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .finance-flow li + li::before { content: none; }
+}
+@media (max-width: 480px) {
+  .finance-flow { grid-template-columns: minmax(0, 1fr); }
+}
 
 .admin-product-chips .feed-live { color: var(--voya-success); background: var(--voya-success-soft); }
 .admin-product-chips .feed-off { text-decoration: line-through; }

@@ -301,6 +301,9 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       setTab(location.tab);
       setPayoutId(location.payoutId);
       setBatchId(location.batchId);
+      setPreparingWeek(false);
+      setWeekReview(undefined);
+      setWeekNotice('');
       setHeldBatchId(undefined);
       setInvoiceId(location.invoiceId);
       setReviewScope(location.reviewScope);
@@ -475,14 +478,17 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const vendorDirectory = new Map(vendors.map(vendor => [vendor.id, vendor]));
   const weeks = [...new Set(rows.map(payoutWeek).filter(Boolean))].sort().reverse();
   const listed = week ? rows.filter(row => payoutWeek(row) === week) : rows;
+  const batchRows = batchId ? focusedBatches.filter(row => row.id === batchId) : listed;
   const listedPayouts = new Set(listed.map(row => row.payout?.id));
   const payoutsById = new Map(payouts.map(payout => [payout.id, payout]));
   const isTestBatch = (batch: Batch) => batch.hasTestPayments || batch.payout?.mockTransfer ||
     payoutsById.get(batch.payout?.id ?? '')?.hasTestPayments || payoutsById.get(batch.payout?.id ?? '')?.mockTransfer;
   const operatingBatches = listed.filter(batch => !isTestBatch(batch));
   const operatingWeeks = [...new Set(operatingBatches.map(payoutWeek).filter(Boolean))].sort().reverse();
-  const operatingPayoutIds = new Set(operatingBatches.map(batch => batch.payout?.id));
-  const visiblePayouts = payouts.filter(payout => operatingPayoutIds.has(payout.id));
+  const visiblePayouts = batchRows.flatMap(batch => {
+    const payout = payoutsById.get(batch.payout?.id ?? '');
+    return payout && !isTestBatch(batch) ? [payout] : [];
+  });
   const weekRows = (batches: Batch[], mode: PayoutWeekMode) => batches.map(batch =>
     weeklyReviewRow(batch, payoutsById.get(batch.payout?.id ?? ''), vendorDirectory.get(batch.vendorTenantId), mode));
   const approvalRows = weekRows(operatingBatches, 'approve').filter(row => !row.exclusion);
@@ -526,7 +532,6 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     !payout.hasTestPayments && !payout.mockTransfer && !payout.releaseApproval?.authorization);
   const visibleInvoices = invoiceId ? focusedInvoices.filter(invoice => invoice.id === invoiceId) : invoices;
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
-  const batchRows = batchId ? focusedBatches.filter(row => row.id === batchId) : listed;
   const bankPreviewRows = batchRows.flatMap(row => {
     if (row.status !== 'READY_FOR_PAYOUT' || row.payout?.status !== 'READY_TO_RELEASE' ||
       !(Number(row.netPayable) > 0) || isTestBatch(row)) return [];
@@ -569,20 +574,22 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     {error && !activeLiability && !payoutAction && !reasonAction && !weekReview && <ErrorBox error={reasonCopy[error] || error} />}
     {week && tab !== 'batch' && <p className="muted">Payout and hold totals for the week of {week}. <button className="btn small" onClick={() => setWeek('')}>Show all weeks</button></p>}
     <div className="kpi-row four" aria-label="Finance overview">
-      <div className="kpi-card"><span>Payout batch due</span><strong>{currencyTotals(ready, row => Number(row.netPayable), baseCurrency)}</strong><small>{dueVendors} {dueVendors === 1 ? 'vendor' : 'vendors'} with payouts due</small></div>
+      <div className="kpi-card" data-attention={ready.length > 0}><span>Payout batch due</span><strong>{currencyTotals(ready, row => Number(row.netPayable), baseCurrency)}</strong><small>{dueVendors} {dueVendors === 1 ? 'vendor' : 'vendors'} with payouts due</small></div>
       <div className="kpi-card"><span>Held</span><strong>{currencyTotals(openBatches, row => Number(row.heldAmount ?? 0), baseCurrency)}</strong><small>{activeHolds} active holds · amounts on open batches</small></div>
       <div className="kpi-card"><span>Refunds pending</span><strong>{operatingRefunds.length}</strong><small>{currencyTotals(operatingRefunds, row => Number(row.amount), baseCurrency)}</small></div>
-      <div className="kpi-card"><span>Agent credit overdue</span><strong>{credit.undatedAccounts && !credit.overdue ? 'Unknown' : money(credit.overdue)}</strong>
+      <div className="kpi-card" data-attention={credit.overdueAccounts > 0 || credit.undatedAccounts > 0}><span>Agent credit overdue</span><strong>{credit.undatedAccounts && !credit.overdue ? 'Unknown' : money(credit.overdue)}</strong>
         {credit.overdueAccounts > 0 && <small>{credit.overdueAccounts} {credit.overdueAccounts === 1 ? 'agency' : 'agencies'} overdue</small>}
         {credit.undatedAccounts > 0 && <small>Due dates unavailable for balances at {credit.undatedAccounts} {credit.undatedAccounts === 1 ? 'agency' : 'agencies'}.</small>}</div>
     </div>
-    <div className="queue-filters" role="group" aria-label="Finance sections">{financeTabs.map(([value, label]) =>
-      <button key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}{value === 'refunds' ? ' ' : ''}{value === 'refunds' && <span className="admin-tab-count">{refundsPending.length}</span>}</button>)}
-      {demoGateway&&<button aria-pressed={tab==='recoveries'} onClick={()=>selectTab('recoveries')}>Vendor recoveries</button>}</div>
+    <div className="admin-underlined-tabs" role="group" aria-label="Finance sections">{financeTabs.map(([value, label]) =>
+      <button key={value} type="button" aria-pressed={tab === value} onClick={() => selectTab(value)}>
+        {label}{value === 'refunds' && <> <span className="admin-tab-count">{refundsPending.length}</span></>}
+      </button>)}</div>
     {tab==='recoveries' && demoGateway && <Recoveries admin configure={canConfigure} onSettlement={load}/>}
-    {tab === 'batch' && <><div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
-      <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div>
-      <AdminPayoutProgress payouts={visiblePayouts} />
+    {tab === 'batch' && <>
+      {!batchId && <div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
+        <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div>}
+      {(!batchId || visiblePayouts.length > 0) && <AdminPayoutProgress payouts={visiblePayouts} />}
       <Panel title={batchId ? 'Selected payout batch' : 'Vendor payouts'} className="finance-batch-register"
         action={batchId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements'}>Show all batches</a>}>
         <div className="table-wrap"><table>
@@ -635,13 +642,15 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
           <div className="empty">{batchId ? 'This payout batch is unavailable.' : 'No vendor payouts prepared.'}</div>}</div>
       </Panel>
       {weekNotice && <p role="status" className="alert success">{weekNotice}</p>}
-      <div className="row-actions">
-        <button className="btn primary" type="button" onClick={() => { setWeekNotice(''); setPreparingWeek(true); }}>Prepare weekly payouts</button>
-        <button className="btn primary" disabled={!approvalRows.length} onClick={() => openWeekReview('approve')}>Review as second approver ({approvalRows.length})</button>
-        <button className="btn" disabled={!handoffRows.length} onClick={() => openWeekReview('handoff')}>Prepare approved handoff ({handoffRows.length})</button>
-        {reviewable.length > 0 && <button className="btn" onClick={() => {
-          setReviewScope('existing-evidence'); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]);
-        }}>Review existing bank evidence ({reviewable.length})</button>}
+      <div className="row-actions finance-payout-actions">
+        {!batchId && <>
+          <button className="btn primary" type="button" onClick={() => { setWeekNotice(''); setPreparingWeek(true); }}>Prepare weekly payouts</button>
+          <button className="btn primary" disabled={!approvalRows.length} onClick={() => openWeekReview('approve')}>Review as second approver ({approvalRows.length})</button>
+          <button className="btn" disabled={!handoffRows.length} onClick={() => openWeekReview('handoff')}>Prepare approved handoff ({handoffRows.length})</button>
+          {reviewable.length > 0 && <button className="btn" onClick={() => {
+            setReviewScope('existing-evidence'); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]);
+          }}>Review existing bank evidence ({reviewable.length})</button>}
+        </>}
         <button className="btn" disabled={!bankPreviewRows.length} onClick={() => downloadCsv('voya-bank-file-preview.csv', [
           ['Batch', 'Vendor', 'Currency', 'Net payout', 'Bank', 'Masked account'], ...bankPreviewRows,
         ])}>Preview bank file</button></div>
@@ -911,7 +920,10 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       {canConfigure ? <button className="btn primary" disabled={busy} onClick={() => void run(() => post('/admin/finance/configuration', { paymentCollectionMode: config.paymentCollectionMode, baseCurrency: config.baseCurrency, gstOnCommissionPercent: config.gstOnCommissionPercent === '' ? null : config.gstOnCommissionPercent, tds194OPercent: config.tds194OPercent === '' ? null : config.tds194OPercent, gstTcsPercent: config.gstTcsPercent === '' ? null : config.gstTcsPercent, expectedVersion: config.version }))}>Save configuration</button> : <p className="muted">A Super Admin manages finance configuration.</p>}
     </Panel>}
     {reasonAction && <FinanceReasonDialog action={reasonAction} busy={busy} error={error} onClose={() => { setReasonAction(null); setError(''); }} onSubmit={(reason) => void run(async () => { await post(reasonAction.path, { reason }); setReasonAction(null); setHoldNotice('Settlement hold released.'); })} />}
-    <p className="muted admin-finance-operations-label">Settlement operations</p><div className="toolbar"><div className="chips">{tabs.filter(([value]) => !financeStaff || !['banks', 'policies', 'adjustments'].includes(value)).map(([value, label]) => <button key={value} className={`chip ${tab === value ? 'active' : ''}`} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}</button>)}</div></div>
+    <p className="muted admin-finance-operations-label">Settlement operations</p><div className="toolbar"><div className="chips">
+      {tabs.filter(([value]) => !financeStaff || !['banks', 'policies', 'adjustments'].includes(value)).map(([value, label]) => <button key={value} className={`chip ${tab === value ? 'active' : ''}`} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}</button>)}
+      {demoGateway && <button className={`chip ${tab === 'recoveries' ? 'active' : ''}`} aria-pressed={tab === 'recoveries'} onClick={() => selectTab('recoveries')}>Vendor recoveries</button>}
+    </div></div>
     {activeRefund && <AdminRefundCompletion key={activeRefund.id} refund={activeRefund} busy={busy} error={error}
       onClose={() => { setActiveRefund(null); setError(''); }} onSubmit={evidence => void submitRefundEvidence(evidence)} />}
     {refundReviewId && <AdminRefundReview key={refundReviewId} refundId={refundReviewId} onClose={() => setRefundReviewId(undefined)}
