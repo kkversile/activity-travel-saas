@@ -8,8 +8,19 @@ type Redemption = {
   status: 'PENDING' | 'APPROVED' | 'REJECTED'; reportedById: string; alreadyCounted: boolean;
   reportedBy: { fullName: string }; reviewedBy?: { fullName: string } | null; reviewReason?: string | null;
 };
+type RedemptionEvidence = Redemption & {
+  terms?: {
+    discountType: string; discountValue: string; discountCap: string | null; minimumOrder: string | null;
+    firstBookingOnly: boolean; startsAt: string | null; endsAt: string | null;
+  };
+  bookingEvidence?: { bookedAt: string; channel: string; total: string; postedVoyaFunding: string | null } | null;
+  approvalBlocker?: string | null;
+};
 type Page = { items: Redemption[]; page: number; pageSize: number; total: number };
 const status = { PENDING: 'Awaiting review', APPROVED: 'Verified', REJECTED: 'Rejected' };
+const channels: Record<string, string> = {
+  VOYA_WEB: 'Voya website', VOYA_WEBSITE: 'Voya website', VOYA_APP: 'Voya app', 'DIRECT - VOYA': 'Voya direct',
+};
 const recordDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
@@ -22,7 +33,7 @@ export default function AdminCouponRedemptions({ coupon, recordId, canReport, ca
   const request = useRef<{ key: string; id: string } | null>(null);
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<Page>();
-  const [detail, setDetail] = useState<Redemption>();
+  const [detail, setDetail] = useState<RedemptionEvidence>();
   const [detailError, setDetailError] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -51,7 +62,7 @@ export default function AdminCouponRedemptions({ coupon, recordId, canReport, ca
     setError('');
     if (!recordId) return;
     let live = true;
-    api.request<Redemption>(path + '/' + encodeURIComponent(recordId)).then(data => { if (live) setDetail(data); })
+    api.request<RedemptionEvidence>(path + '/' + encodeURIComponent(recordId)).then(data => { if (live) setDetail(data); })
       .catch(cause => { if (live) setDetailError(message(cause)); });
     return () => { live = false; };
   }, [path, recordId]);
@@ -82,7 +93,7 @@ export default function AdminCouponRedemptions({ coupon, recordId, canReport, ca
   }
 
   async function decide(decision: 'APPROVED' | 'REJECTED') {
-    if (!selected || busy) return;
+    if (!selected || busy || (decision === 'APPROVED' && selected.approvalBlocker)) return;
     setBusy(true);
     setError('');
     setNotice('');
@@ -100,6 +111,8 @@ export default function AdminCouponRedemptions({ coupon, recordId, canReport, ca
   }
 
   const reviewAllowed = Boolean(canReview && currentUserId && selected?.status === 'PENDING' && currentUserId !== selected.reportedById);
+  const terms = selected?.terms;
+  const booking = selected?.bookingEvidence;
   return <dialog ref={dialog} className="modal-card coupon-redemption-dialog" aria-labelledby="coupon-redemption-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="modal-body">
@@ -111,16 +124,33 @@ export default function AdminCouponRedemptions({ coupon, recordId, canReport, ca
         <h4>{selected.status === 'PENDING' ? 'Review redemption evidence' : 'Redemption evidence'}</h4>
         <dl className="booking-facts">
           <dt>Booking</dt><dd>{selected.bookingReference}</dd>
+          {booking && <>
+            <dt>Booked on</dt><dd>{recordDate.format(new Date(booking.bookedAt))} · {channels[booking.channel] || booking.channel}</dd>
+            <dt>Recorded booking total</dt><dd>{money(booking.total)}</dd>
+            <dt>Currently posted Voya funding</dt><dd>{booking.postedVoyaFunding === null ? 'No single funding record' : money(booking.postedVoyaFunding)}</dd>
+          </>}
           <dt>Source receipt</dt><dd>{selected.sourceReference}</dd>
-          <dt>Voya-funded discount</dt><dd>{money(selected.amount)}</dd>
+          <dt>Submitted discount</dt><dd>{money(selected.amount)}</dd>
           <dt>Redemption count</dt><dd>{selected.alreadyCounted ? 'Included in historical count' : 'Additional redemption'}</dd>
           <dt>Submitted by</dt><dd>{selected.reportedBy.fullName}</dd>
           <dt>Status</dt><dd>{status[selected.status]}</dd>
           {selected.reviewedBy && <><dt>Reviewed by</dt><dd>{selected.reviewedBy.fullName}</dd></>}
           {selected.reviewReason && <><dt>Reason</dt><dd>{selected.reviewReason}</dd></>}
         </dl>
+        {terms && <>
+          <h4>Approved coupon terms</h4>
+          <dl className="booking-facts">
+            <dt>Offer</dt><dd>{terms.discountType === 'PERCENT' ? `${terms.discountValue}% off` : `${money(terms.discountValue)} off`}</dd>
+            {terms.discountCap !== null && <><dt>Maximum discount</dt><dd>{money(terms.discountCap)}</dd></>}
+            {terms.minimumOrder !== null && <><dt>Minimum order</dt><dd>{money(terms.minimumOrder)}</dd></>}
+            {terms.firstBookingOnly && <><dt>Eligibility</dt><dd>First booking only</dd></>}
+            {terms.startsAt && <><dt>Starts</dt><dd>{recordDate.format(new Date(terms.startsAt))}</dd></>}
+            {terms.endsAt && <><dt>Ends</dt><dd>{recordDate.format(new Date(terms.endsAt))}</dd></>}
+          </dl>
+        </>}
+        {selected.approvalBlocker && <div className="alert warning" role="alert">{selected.approvalBlocker}</div>}
         {selected.status === 'PENDING' && <p className="muted">{reviewAllowed
-          ? 'Check the coupon code, booking and discount against the source receipt.'
+          ? 'Check the coupon code, eligibility and discount against the source receipt.'
           : 'A different Super Admin must review the evidence.'}</p>}
         {reviewAllowed && <Field label="Reason if rejecting"><textarea rows={2} maxLength={500} value={reason}
           onChange={event => setReason(event.target.value)} /></Field>}
@@ -128,7 +158,7 @@ export default function AdminCouponRedemptions({ coupon, recordId, canReport, ca
           <button type="button" className="btn" disabled={busy} onClick={() => onRecordChange(null)}>Back to redemptions</button>
           {reviewAllowed && <>
             <button type="button" className="btn" disabled={busy || !reason.trim()} onClick={() => void decide('REJECTED')}>Reject evidence</button>
-            <button type="button" className="btn primary" disabled={busy} onClick={() => void decide('APPROVED')}>Verify redemption</button>
+            <button type="button" className="btn primary" disabled={busy || Boolean(selected.approvalBlocker)} onClick={() => void decide('APPROVED')}>Verify redemption</button>
           </>}
         </div>
       </> : recordId ? <>
