@@ -319,6 +319,7 @@ export class AdminService {
       startsAt: row.startsAt, endsAt: row.endsAt, bookingStartsAt: row.bookingStartsAt, bookingEndsAt: row.bookingEndsAt,
       validWeekdays: row.validWeekdays, stackWithPlatform: row.stackWithPlatform, fundingOwner: row.fundingOwner,
       maxDiscountedBookings: row.maxDiscountedBookings, bookings: impact.get(row.id)?.bookings ?? 0,
+      bookingLimitReached: row.maxDiscountedBookings != null && (impact.get(row.id)?.limitUses ?? 0) >= row.maxDiscountedBookings,
       active: row.active, draft: row.draft, adminPauseReason: row.adminPauseReason,
     }));
   }

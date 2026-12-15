@@ -11,6 +11,7 @@ type Promotion = {
   vendorName: string; promotionType: string; discountPercent: number; discountAmount?: number | null;
   conditionValue?: number | null; validWeekdays?: string[]; startsAt: string | null; endsAt: string | null;
   bookingStartsAt?: string | null; bookingEndsAt?: string | null; bookings: number; active: boolean; draft?: boolean;
+  maxDiscountedBookings?: number | null; bookingLimitReached?: boolean;
   adminPauseReason?: string | null;
 };
 type Coupon = {
@@ -450,13 +451,19 @@ export default function AdminPromotions({ showVendorPromotions = true, canEditVe
         <tbody>{rows.map((row) => {
           const status = offerStatus(row.draft ? 'Draft' : row.active ? 'Live' : row.adminPauseReason ? 'Paused by Voya' : 'Paused', row.bookingStartsAt ?? null, row.endsAt);
           const displayStatus = status !== 'Draft' && row.bookingEndsAt && Date.parse(row.bookingEndsAt) < Date.now() ? 'Ended' : status;
+          const exhausted = row.active && row.bookingLimitReached && !['Draft', 'Ended'].includes(displayStatus);
           return <tr key={row.id}>
             <td><b>{row.name}</b><small>{row.productName} · {row.productCode}</small>
               {row.publicCode && <button className="btn small" aria-label={`Copy ${row.publicCode}`} onClick={() => void navigator.clipboard.writeText(row.publicCode!)}>{row.publicCode} · Copy</button>}
             </td>
             <td>{row.vendorName}</td><td>{vendorDiscount(row)}
               <small>{promotionDates(row)}</small></td>
-            <td className="num">{row.bookings.toLocaleString('en-IN')}</td><td><Badge value={displayStatus} />{row.adminPauseReason && <small>{row.adminPauseReason}</small>}</td>
+            <td className="num">{row.bookings.toLocaleString('en-IN')}
+              {row.maxDiscountedBookings != null && <small>Limit {row.maxDiscountedBookings.toLocaleString('en-IN')}</small>}
+            </td>
+            <td>{exhausted ? <span className="badge promotion-limit-status">Use limit reached</span> : <Badge value={displayStatus} />}
+              {row.adminPauseReason && <small>{row.adminPauseReason}</small>}
+            </td>
             <td>{canEditVendorPromotions && !row.draft && displayStatus !== 'Ended' && <button className="btn small" disabled={busy} onClick={() => row.active ? openPause(row) : void updatePromotion(row, true)}>{row.active ? 'Pause' : 'Resume'}</button>}</td>
           </tr>;
         })}</tbody></table>{!rows.length && <div className="empty">No vendor promotions found.</div>}</div>}</Panel>}
