@@ -59,7 +59,13 @@ export class AdminReportSchedulesService {
   }
 
   async pause(user: AuthUser, reportId: string) {
-    await this.prisma.adminReportSchedule.updateMany({ where: { userId: user.sub, reportId }, data: { enabled: false } });
+    await this.prisma.$executeRaw`
+      UPDATE "AdminReportSchedule"
+      SET "enabled" = FALSE,
+          "lastStatus" = CASE WHEN "lastStatus" = 'PREPARING' THEN 'CANCELLED'::"AdminReportDeliveryStatus" ELSE "lastStatus" END,
+          "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "userId" = ${user.sub} AND "reportId" = ${reportId}
+    `;
     return { enabled: false };
   }
 
@@ -67,10 +73,15 @@ export class AdminReportSchedulesService {
   async dispatch(now = new Date()) {
     const options = this.smtp();
     if (!options) return;
-    await this.prisma.adminReportSchedule.updateMany({
-      where: { lastStatus: 'SENDING', lastRunAt: { lt: new Date(now.getTime() - 15 * 60000) } },
-      data: { lastStatus: 'FAILED' },
-    });
+    const stale = { lastRunAt: { lt: new Date(now.getTime() - 15 * 60000) } };
+    await Promise.all([
+      this.prisma.adminReportSchedule.updateMany({
+        where: { ...stale, lastStatus: 'PREPARING' }, data: { lastStatus: 'FAILED' },
+      }),
+      this.prisma.adminReportSchedule.updateMany({
+        where: { ...stale, lastStatus: 'SENDING' }, data: { lastStatus: 'UNCONFIRMED' },
+      }),
+    ]);
     const due = await this.prisma.adminReportSchedule.findMany({
       where: { enabled: true, nextRunAt: { lte: now } }, orderBy: { nextRunAt: 'asc' }, take: 20,
     });
@@ -82,10 +93,12 @@ export class AdminReportSchedulesService {
         const startedAt = new Date();
         const claimed = await this.prisma.adminReportSchedule.updateMany({
           where: { ...key, enabled: true, nextRunAt: schedule.nextRunAt, format: schedule.format },
-          data: { nextRunAt: nextWeeklyRun(now), lastRunAt: startedAt, lastStatus: 'SENDING' },
+          data: { nextRunAt: nextWeeklyRun(now), lastRunAt: startedAt, lastStatus: 'PREPARING' },
         });
         if (!claimed.count) continue;
-        const attempt = { ...key, lastRunAt: startedAt, lastStatus: 'SENDING' as const };
+        const attempt = { ...key, lastRunAt: startedAt };
+        const preparation = { ...attempt, lastStatus: 'PREPARING' as const };
+        let smtpAccepted = false;
         try {
           const account = await this.prisma.user.findUnique({ where: { id: schedule.userId },
             select: { id: true, email: true, role: true, staffRole: true, tenantId: true, active: true, mustChangePassword: true } });
@@ -93,7 +106,7 @@ export class AdminReportSchedulesService {
             ? { sub: account.id, email: account.email, role: account.role, staffRole: account.staffRole, tenantId: account.tenantId } : null;
           const report = actor && this.reports.list(actor).find(item => item.id === schedule.reportId);
           if (!actor || !report) {
-            await this.prisma.adminReportSchedule.updateMany({ where: attempt, data: { enabled: false, lastStatus: 'ACCESS_REVOKED' } });
+            await this.prisma.adminReportSchedule.updateMany({ where: preparation, data: { enabled: false, lastStatus: 'ACCESS_REVOKED' } });
             continue;
           }
           // Export the last complete reporting week to avoid unbounded catch-up after an outage.
@@ -111,13 +124,13 @@ export class AdminReportSchedulesService {
             workbook.addWorksheet('Report').addRows(rows);
             attachment = Buffer.from(await workbook.xlsx.writeBuffer());
           }
-          const stillEnabled = await this.prisma.adminReportSchedule.findFirst({
-            where: { ...attempt, enabled: true,
+          const readyToSend = await this.prisma.adminReportSchedule.updateMany({
+            where: { ...preparation, enabled: true,
               user: { active: true, mustChangePassword: false, email: actor.email, role: actor.role, staffRole: actor.staffRole } },
-            select: { userId: true },
+            data: { lastStatus: 'SENDING' },
           });
-          if (!stillEnabled) {
-            await this.prisma.adminReportSchedule.updateMany({ where: attempt, data: { lastStatus: null } });
+          if (!readyToSend.count) {
+            await this.prisma.adminReportSchedule.updateMany({ where: preparation, data: { lastStatus: 'CANCELLED' } });
             continue;
           }
           const ext = schedule.format.toLowerCase();
@@ -131,10 +144,16 @@ export class AdminReportSchedulesService {
             text: `Your weekly Voya report is attached. ${periodLabel} (UTC). Manage delivery in Admin Reports.`,
             attachments: [{ filename: `voya-${report.id}-${suffix}.${ext}`, content: attachment }],
           });
-          await this.prisma.adminReportSchedule.updateMany({ where: attempt, data: { lastStatus: 'SENT' } });
+          smtpAccepted = true;
+          await this.prisma.adminReportSchedule.updateMany({
+            where: { ...attempt, lastStatus: { in: ['SENDING', 'UNCONFIRMED'] } }, data: { lastStatus: 'SENT' },
+          });
         } catch {
-          this.log.warn(`Weekly report delivery failed for report ${schedule.reportId}`);
-          await this.prisma.adminReportSchedule.updateMany({ where: attempt, data: { lastStatus: 'FAILED' } });
+          this.log.warn(`Could not complete weekly report delivery for ${schedule.reportId}`);
+          await this.prisma.adminReportSchedule.updateMany({
+            where: { ...attempt, lastStatus: { in: ['PREPARING', 'SENDING'] } },
+            data: { lastStatus: smtpAccepted ? 'UNCONFIRMED' : 'FAILED' },
+          });
         }
       }
     } finally { transporter.close(); }

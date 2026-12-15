@@ -30,12 +30,17 @@ it('passes report values to the shared CSV export with the selected dates', asyn
 });
 
 it('schedules weekly delivery, edits the attachment format, and pauses it', async () => {
+  const nextRunAt = '2026-12-14T03:30:00Z';
+  let paused = false;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
     if (path === '/admin/reports') return [{ id: 'agents', name: 'Agent performance', description: 'Agency booking totals' }] as never;
-    if (path === '/admin/report-schedules') return { deliveryAvailable: true, items: [] } as never;
+    if (path === '/admin/report-schedules') return { deliveryAvailable: true, items: paused ? [{
+      reportId: 'agents', enabled: false, format: 'XLSX', nextRunAt, lastRunAt: nextRunAt, lastStatus: 'CANCELLED',
+    }] : [] } as never;
     if (options?.method === 'PUT') return {
-      reportId: 'agents', enabled: true, format: JSON.parse(String(options.body)).format, nextRunAt: '2026-12-14T03:30:00Z',
+      reportId: 'agents', enabled: true, format: JSON.parse(String(options.body)).format, nextRunAt,
     } as never;
+    paused = true;
     return { enabled: false } as never;
   });
   render(<AdminReports />);
@@ -64,6 +69,10 @@ it('schedules weekly delivery, edits the attachment format, and pauses it', asyn
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pause weekly email' }));
   expect(await screen.findByText('Weekly delivery paused for Agent performance.')).toBeVisible();
   expect(request).toHaveBeenCalledWith('/admin/report-schedules/agents/pause', { method: 'PATCH' });
+  const reopen = await screen.findByRole('button', { name: 'Schedule Agent performance' });
+  await vi.waitFor(() => expect(reopen).toBeEnabled());
+  fireEvent.click(reopen);
+  expect(within(screen.getByRole('dialog')).getByText(/Stopped before sending/)).toBeVisible();
 });
 
 it('refreshes the recorded delivery outcome without changing the schedule or a draft format', async () => {

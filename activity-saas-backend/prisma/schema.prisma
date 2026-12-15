@@ -4559,6 +4559,9 @@ enum AdminReportDeliveryStatus {
   SENT
   FAILED
   ACCESS_REVOKED
+  PREPARING
+  CANCELLED
+  UNCONFIRMED
 }
 
 model AdminReportSchedule {

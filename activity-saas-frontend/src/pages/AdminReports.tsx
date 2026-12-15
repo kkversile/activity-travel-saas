@@ -6,17 +6,20 @@ import { ErrorBox, Loading } from '../components/Ui';
 
 type Report = { id: string; name: string; description: string };
 type ScheduleFormat = 'CSV' | 'XLSX';
-type DeliveryStatus = 'SENDING' | 'SENT' | 'FAILED' | 'ACCESS_REVOKED';
+type DeliveryStatus = 'PREPARING' | 'SENDING' | 'SENT' | 'FAILED' | 'ACCESS_REVOKED' | 'CANCELLED' | 'UNCONFIRMED';
 type Schedule = { reportId: string; format: ScheduleFormat; enabled: boolean; nextRunAt: string; lastRunAt?: string | null; lastStatus?: DeliveryStatus | null };
 type ScheduleState = { deliveryAvailable: boolean; items: Schedule[] };
 const scheduleTime = (value: string) => new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
 }).format(new Date(value));
 const deliveryLabels: Record<DeliveryStatus, string> = {
+  PREPARING: 'Preparing attachment',
   SENDING: 'Sending',
   SENT: 'Accepted by the mail server',
   FAILED: 'Delivery failed',
   ACCESS_REVOKED: 'Schedule disabled because report access changed',
+  CANCELLED: 'Stopped before sending',
+  UNCONFIRMED: 'Mail server acceptance unconfirmed',
 };
 type ExportData = { columns: string[]; rows: Array<Array<string | number | null>>; asOf?: string; gapCount?: number };
 type Period = 'Last 30 days' | 'This month' | 'Last month' | 'FY to date' | 'Custom';
@@ -87,6 +90,7 @@ export default function AdminReports() {
       } else {
         await api.request(path + '/pause', { method: 'PATCH' });
         setSchedules(current => current && { ...current, items: current.items.map(row => row.reportId === report.id ? { ...row, enabled: false } : row) });
+        refreshDeliveryStatus();
         setMessage(`Weekly delivery paused for ${report.name}.`);
       }
       setScheduleFor(undefined);
@@ -155,6 +159,7 @@ export default function AdminReports() {
       return <article className="overview-card" key={report.id}><h3>{report.name}</h3><p className="muted">{report.description}</p>
         {schedule?.enabled && <small>Weekly · {schedule.format === 'CSV' ? 'CSV' : 'Excel'} · {scheduleTime(schedule.nextRunAt)} IST</small>}
         {schedule?.lastStatus === 'FAILED' && <small>Last weekly delivery failed.</small>}
+        {schedule?.lastStatus === 'UNCONFIRMED' && <small>Last weekly delivery unconfirmed.</small>}
         <div className="row-actions">
           <button type="button" className="btn small" disabled={Boolean(busy)} aria-label={'Download '+report.name} onClick={() => void download(report)}>{busy === report.id ? 'Preparing…' : 'Download'}</button>
           <button type="button" className="btn small" aria-label={(schedule?.enabled ? 'Manage schedule for ' : 'Schedule ') + report.name}
