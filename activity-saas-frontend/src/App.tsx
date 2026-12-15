@@ -1,5 +1,5 @@
 import { LoginExpired, sessionEvent } from './browserSession';
-import { SessionDialogs, SessionButton } from './components/SessionDialogs';
+import { SessionDialogs } from './components/SessionDialogs';
 import { CheckInDesk } from './pages/CheckInDesk';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import './release-v2.css';
@@ -538,7 +538,6 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     <div className="sidebar-foot">
       <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
       <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
-      <SessionButton className="admin-signout"/>
       <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
     </div>
   </>;
