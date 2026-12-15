@@ -1,0 +1,30 @@
+import { readAdminDashboard } from './admin-dashboard';
+import type { AuthUser } from '../common/auth.types';
+import type { PrismaService } from '../prisma/prisma.service';
+
+it('groups legacy storefront sources and attributes a linked booking to its recorded sales channel', async () => {
+  const actor: AuthUser = { sub: 'agent-manager', role: 'ADMIN', staffRole: 'AGENT_MANAGER', email: 'staff@example.test', tenantId: null };
+  const booked = { currency: 'INR', createdAt: new Date('2026-12-12T10:00:00Z'), vendorTenantId: 'vendor',
+    vendorTenant: { name: 'Coastal activities', vendorProfile: null }, status: 'CONFIRMED' };
+  const booking = { findMany: jest.fn().mockResolvedValue([
+    { ...booked, id: 'legacy-web', amount: 1000, channel: ' Direct - Voya ' },
+    { ...booked, id: 'app', amount: 2000, channel: 'VOYA_APP' },
+    { ...booked, id: 'legacy-mmt', amount: 3000, channel: 'MAKE_MY_TRIP' },
+    { ...booked, id: 'linked-mmt', amount: 4000, channel: 'PARTNER_API', distributionChannel: { code: 'MMT', name: 'MMT' } },
+    { ...booked, id: 'linked-partner', amount: 5000, channel: 'DIRECT - VOYA', distributionChannel: { code: 'COASTAL_B2B', name: 'Coastal Tours API' } },
+    { ...booked, id: 'vendor-website', amount: 6000, channel: 'VENDOR_WEBSITE' },
+  ]), groupBy: jest.fn().mockResolvedValue([]) };
+  const prisma = { booking, agentProfile: { count: jest.fn().mockResolvedValue(0) },
+    vendorReview: { groupBy: jest.fn().mockResolvedValue([]) }, $queryRaw: jest.fn().mockResolvedValue([]) };
+  const dashboard = await readAdminDashboard(prisma as unknown as PrismaService, actor, '30d', new Date('2026-12-15T10:00:00Z'));
+
+  expect(booking.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    select: expect.objectContaining({ distributionChannel: { select: { code: true, name: true } } }),
+  }));
+  expect(dashboard.market?.[0]).toMatchObject({ gmv: 21000, bookings: 6, channels: [
+    { channel: 'MMT', value: 7000, count: 2 },
+    { channel: 'VENDOR_WEBSITE', value: 6000, count: 1 },
+    { channel: 'COASTAL_B2B', name: 'Coastal Tours API', value: 5000, count: 1 },
+    { channel: 'VOYA_WEB', value: 3000, count: 2 },
+  ] });
+});
