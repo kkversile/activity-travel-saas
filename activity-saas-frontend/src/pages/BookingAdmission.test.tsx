@@ -142,11 +142,12 @@ it.each([
   ['COMPLETED', 'REDEEMED', 'Completed'],
   ['NO_SHOW', 'CONFIRMED', 'No-show'],
   ['CONFIRMATION_EXPIRED', 'PENDING_VENDOR_CONFIRMATION', 'Expired'],
-])('shows a read-only %s outcome and its explanation in the Past drawer', async (status, bookingStatus, label) => {
+])('shows the %s outcome and its explanation without admission controls', async (status, bookingStatus, label) => {
   openBooking(undefined, status, { bookingStatus, outcomeNote: 'Service window ended.', serviceDate: '2026-12-10' });
   fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
   expect(await screen.findByText('Service window ended.')).toBeVisible();
   expect(screen.getAllByText(label).length).toBeGreaterThan(1);
+  if (bookingStatus === 'REDEEMED') expect(screen.getByRole('button', { name: 'Confirm completion' })).toBeVisible();
   expect(screen.queryByRole('button', { name: /Accept booking|Check in guests|Complete service|Cancel service|Mark no-show|Decline/ })).toBeNull();
 });
 

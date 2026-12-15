@@ -456,7 +456,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   const due = remaining(row, now);
                   const code = row.publicCode || row.bookingCode;
                   const amountHidden = ['CANCELLED', 'VENDOR_REJECTED', 'MANUAL_REJECTED', 'CONFIRMATION_EXPIRED'].includes(
-                    row.bookingStatus || row.status,
+                    row.cancellation?.noShow ? 'CANCELLED' : row.status,
                   );
                   return (
                     <tr
@@ -812,7 +812,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
               )}
               <div>
                 <dt>
-                  {['CANCELLED', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(selected.bookingStatus || selected.status)
+                  {['CANCELLED', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(selected.cancellation?.noShow ? 'CANCELLED' : selected.status)
                     ? 'Original vendor amount:'
                     : selected.status === 'WEATHER_RESCHEDULING' ? 'Original vendor amount'
                     : selected.status === 'PENDING_VENDOR_CONFIRMATION'
@@ -913,7 +913,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   Voucher
                 </button>
               )}
-              {selected.status === 'REDEEMED' && (
+              {(selected.bookingStatus || selected.status) === 'REDEEMED' && (
                 <button
                   className="btn primary"
                   onClick={() => {
@@ -921,7 +921,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                     void openCompletion(selected);
                   }}
                 >
-                  Complete service
+                  {selected.status === 'COMPLETED' ? 'Confirm completion' : 'Complete service'}
                 </button>
               )}
             </>}

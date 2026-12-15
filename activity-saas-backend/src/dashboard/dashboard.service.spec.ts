@@ -9,7 +9,7 @@ describe('DashboardService', () => {
     const expiredAt = new Date(Date.now() - 10 * 86400000);
     const prisma: any = {
       booking: { groupBy: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockImplementation(({ where, select }: any) => {
-        if (!select?.pax) return Promise.resolve([]);
+        if (!select?.pax || select.serviceDate) return Promise.resolve([]);
         const windowMs = where?.serviceDate?.lt && where?.serviceDate?.gte ? where.serviceDate.lt.getTime() - where.serviceDate.gte.getTime() : 0;
         if (windowMs >= 6 * 86400000) return Promise.resolve([{ pax: 3 }, { pax: 2 }, { pax: 1 }]);
         if (where.serviceDate instanceof Date || windowMs > 0) return Promise.resolve([{ pax: 4 }, { pax: 3 }]);

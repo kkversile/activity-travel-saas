@@ -162,6 +162,19 @@ describe('BookingsService vendor booking search parity', () => {
     (service as any).outletAccess = { resolve: jest.fn().mockResolvedValue({ tenantId: 'vendor-1', outletIds: ['outlet-1'], aggregate: false }) };
     return service;
   };
+  it('rejects stale vendor and manual confirmation even with an open SLA', async () => {
+    const prisma: any = { $transaction: (fn: any) => fn({}) };
+    const service = withOutletAccess(new BookingsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any));
+    const stale = { vendorTenantId: 'vendor-1', outletId: 'outlet-1', recordType: 'CANONICAL',
+      serviceDate: new Date('2000-01-01'), confirmationDueAt: new Date(Date.now() + 3600000) };
+    const user = { role: 'VENDOR', tenantId: 'vendor-1' } as any;
+    jest.spyOn(service as any, 'lockBooking')
+      .mockResolvedValueOnce({ ...stale, status: 'PENDING_VENDOR_CONFIRMATION' })
+      .mockResolvedValueOnce({ ...stale, status: 'PENDING_MANUAL_REVIEW' });
+    await expect(service.vendorConfirm(user, 'b', 'outlet-1')).rejects.toThrow('service date has passed');
+    await expect(service.manualConfirm({ role: 'ADMIN' } as any, 'b')).rejects.toThrow('service date has passed');
+  });
+
   it('returns paginated vendor bookings with server-side queue filters and a total count', async () => {
     const row = { id: 'booking-2', bookingCode: 'BK-2', vendorTenantId: 'vendor-1' };
     const prisma: any = {
