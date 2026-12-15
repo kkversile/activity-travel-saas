@@ -97,3 +97,18 @@ it('uses the sales channel name without exposing a configured partner code', asy
   expect(screen.getByRole('progressbar', { name: 'Website & app share of GMV' })).toHaveValue(2000);
   expect(screen.queryByText(/COASTAL B2B/)).not.toBeInTheDocument();
 });
+
+it('opens the directory applications counted in Supply health when the role can read them', async () => {
+  vi.spyOn(api, 'request').mockResolvedValue({
+    periodLabel: 'last 30 days', queue: { total: 0, overdue: 0, types: [] },
+    health: { activeAgents: 2, pendingApplications: 1, openApplications: 4 },
+  });
+  const onNavigate = vi.fn();
+  const props = { role: 'Admin', onNavigate, onOpenVendor: vi.fn(), onQueueLoaded: vi.fn() };
+  const { rerender } = render(<AdminDashboard {...props} canNavigate={() => true} />);
+  fireEvent.click(await screen.findByRole('button', { name: '4 open applications' }));
+  expect(onNavigate).toHaveBeenCalledWith('agents', { tab: 'applications' });
+  rerender(<AdminDashboard {...props} canNavigate={page => page !== 'agents'} />);
+  expect(screen.getByText(/4 open applications/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '4 open applications' })).not.toBeInTheDocument();
+});

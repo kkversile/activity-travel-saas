@@ -9,7 +9,7 @@ export type AdminAlertNavigation = {
   refundId?: string;
   channelId?: string;
   section?: OperationalAlert['section'] | 'second-approval';
-  tab?: 'payouts' | 'failed' | 'onboarding' | 'wallets' | 'invoices';
+  tab?: 'payouts' | 'failed' | 'onboarding' | 'applications' | 'wallets' | 'invoices';
   payoutId?: string;
   batchId?: string;
   invoiceId?: string;

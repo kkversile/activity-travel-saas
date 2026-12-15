@@ -12,7 +12,7 @@ type Market = {
   vendors: { id: string; name: string; city?: string | null; value: number; bookings: number; rating?: number | null; acceptance?: number | null; decisions?: number }[];
 };
 type Health = { liveProducts?: number; revisedThisPeriod?: number; firstPublishedThisMonth?: number; verifiedVendors?: number; vendorOnboarding?: number;
-  activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; qcTargetHours?: number;
+  activeAgents?: number; pendingApplications?: number; openApplications?: number; averageQcHours?: number | null; qcTargetHours?: number;
   vendorAcceptance?: { rate: number | null; decisions: number } };
 type Summary = { periodLabel: string; market?: Market[]; comparison?: { label: string; from: string; through: string };
   queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
@@ -58,6 +58,9 @@ export default function AdminDashboard({ role, canNavigate, canOpenVendorDirecto
   const tickSpacing = (trend.length - 1) / Math.max(1, tickCount - 1);
   const ticks = Array.from({ length: tickCount }, (_, position) => Math.round(position * tickSpacing));
   const overview = data.health ?? {};
+  const applications = overview.openApplications ?? overview.pendingApplications;
+  const applicationLabel = applications == null ? '' : applications.toLocaleString('en-IN') +
+    (applications === 1 ? ' open application' : ' open applications');
   const comparison = data.comparison;
   const acceptance = overview.vendorAcceptance;
   const queue = data.queue;
@@ -165,7 +168,12 @@ export default function AdminDashboard({ role, canNavigate, canOpenVendorDirecto
               </button>
               : `${overview.vendorOnboarding.toLocaleString('en-IN')} in onboarding`}</>}
           </dd></div>}
-          {overview.activeAgents != null && <div><dt>Active agents</dt><dd>{overview.activeAgents} · {overview.pendingApplications} applications</dd></div>}
+          {overview.activeAgents != null && <div><dt>Active agents</dt><dd>
+            {overview.activeAgents.toLocaleString('en-IN')}
+            {applicationLabel && <> · {canNavigate('agents')
+              ? <button type="button" className="link-button" onClick={() => onNavigate('agents', { tab: 'applications' })}>{applicationLabel}</button>
+              : applicationLabel}</>}
+          </dd></div>}
           {showQc && <div><dt>Average QC time</dt><dd className="overview-metric-value">
             {overview.averageQcHours == null ? 'No measured reviews' : `${overview.averageQcHours.toLocaleString('en-IN')} working h`}
             {overview.qcTargetHours != null && <small className="overview-metric-detail muted">Target {overview.qcTargetHours} working h</small>}

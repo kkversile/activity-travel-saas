@@ -14,7 +14,7 @@ it('groups legacy storefront sources and attributes a linked booking to its reco
     { ...booked, id: 'linked-partner', amount: 5000, channel: 'DIRECT - VOYA', distributionChannel: { code: 'COASTAL_B2B', name: 'Coastal Tours API' } },
     { ...booked, id: 'vendor-website', amount: 6000, channel: 'VENDOR_WEBSITE' },
   ]), groupBy: jest.fn().mockResolvedValue([]) };
-  const prisma = { booking, agentProfile: { count: jest.fn().mockResolvedValue(0) },
+  const prisma = { booking, agentProfile: { count: jest.fn().mockResolvedValue(0) }, tenant: { count: jest.fn().mockResolvedValue(0) },
     vendorReview: { groupBy: jest.fn().mockResolvedValue([]) }, $queryRaw: jest.fn().mockResolvedValue([]) };
   const dashboard = await readAdminDashboard(prisma as unknown as PrismaService, actor, '30d', new Date('2026-12-15T10:00:00Z'));
 
@@ -37,7 +37,7 @@ it.each([
   const actor: AuthUser = { sub: 'agent-manager', role: 'ADMIN', staffRole: 'AGENT_MANAGER', email: 'staff@example.test', tenantId: null };
   const booking = { findMany: jest.fn().mockResolvedValue([]),
     groupBy: jest.fn().mockResolvedValue([{ currency: 'USD', _sum: { amount: 500 } }]) };
-  const prisma = { booking, agentProfile: { count: jest.fn().mockResolvedValue(0) },
+  const prisma = { booking, agentProfile: { count: jest.fn().mockResolvedValue(0) }, tenant: { count: jest.fn().mockResolvedValue(0) },
     vendorReview: { groupBy: jest.fn().mockResolvedValue([]) }, $queryRaw: jest.fn().mockResolvedValue([]) };
 
   const dashboard = await readAdminDashboard(prisma as unknown as PrismaService, actor, period, new Date(now));
@@ -47,4 +47,24 @@ it.each([
   }));
   expect(dashboard.comparison).toEqual({ label, from: new Date(from), through: new Date(through) });
   expect(dashboard.market).toMatchObject([{ currency: 'USD', gmv: 0, bookings: 0, changePercent: -100 }]);
+});
+
+it('reads the directory application count alongside the review-ready count', async () => {
+  const actor: AuthUser = { sub: 'agency-reviewer', role: 'ADMIN', staffRole: 'AGENT_MANAGER', email: 'staff@example.test', tenantId: null };
+  const prisma = {
+    booking: { findMany: jest.fn().mockResolvedValue([]), groupBy: jest.fn().mockResolvedValue([]) },
+    agentProfile: { count: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(1) },
+    tenant: { count: jest.fn().mockResolvedValue(4) },
+    vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
+    $queryRaw: jest.fn().mockResolvedValue([]),
+  };
+  const result = await readAdminDashboard(prisma as unknown as PrismaService, actor, '30d');
+  expect(result.health).toMatchObject({ activeAgents: 2, pendingApplications: 1, openApplications: 4 });
+  expect(prisma.tenant.count).toHaveBeenCalledWith({
+    where: {
+      kind: 'TRAVEL_AGENT',
+      OR: [{ agentProfile: { is: { verificationStatus: { in: ['PENDING', 'CHANGES_REQUESTED'] } } } },
+        { agentProfile: { is: null } }],
+    },
+  });
 });

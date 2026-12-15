@@ -6,7 +6,7 @@ import { reportingSource } from '../distribution/reporting-source';
 import { referenceVendorAcceptance, referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import type { PrismaService } from '../prisma/prisma.service';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
-import { agencyApplicationReady } from './agent-application-readiness';
+import { agencyApplicationReady, agencyDirectoryApplications } from './agent-application-readiness';
 import { readProductQcSummary } from './admin-product-qc-report';
 import { countVendorDirectoryStages } from './vendor-directory';
 
@@ -168,19 +168,20 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
   const seeAgentHealth = hasPermission(actor, 'agent.governance.view') || role === 'OPERATIONS';
   const seeQc = unrestricted || role === 'SUPPLY' || role === 'QC';
   const comparison = gmvComparison(period, start, now);
-  const [market, supply, vendors, agents, pendingAgents, qc, alerts, vendorAcceptance] = await Promise.all([
+  const [market, supply, vendors, agents, pendingAgents, openApplications, qc, alerts, vendorAcceptance] = await Promise.all([
     showBookings ? marketplace(prisma, start, now, comparison, showRevenue, showDisputes) : undefined,
     hasPermission(actor, 'product.view') ? liveProductHealth(prisma, start, now) : undefined,
     seeVendorHealth ? countVendorDirectoryStages(prisma) : undefined,
-    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED' } }) : undefined,
+    seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED', tenant: { kind: 'TRAVEL_AGENT' } } }) : undefined,
     seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'PENDING', tenant: agencyApplicationReady } }) : undefined,
+    seeAgentHealth ? prisma.tenant.count({ where: agencyDirectoryApplications }) : undefined,
     seeQc ? readProductQcSummary(prisma, start, now) : undefined,
     readAdminOperationalAlerts(prisma, actor, now),
     seeVendorHealth ? referenceVendorAcceptance(prisma, now) : undefined,
   ]);
   return { periodLabel: label, market, comparison: showBookings ? comparison : undefined, alerts, health: {
     ...supply, verifiedVendors: vendors?.active, vendorOnboarding: vendors?.onboarding,
-    activeAgents: agents, pendingApplications: pendingAgents, averageQcHours: qc?.averageQcHours ?? null,
+    activeAgents: agents, pendingApplications: pendingAgents, openApplications, averageQcHours: qc?.averageQcHours ?? null,
     qcTargetHours: qc?.qcTargetHours, vendorAcceptance,
   } };
 }
