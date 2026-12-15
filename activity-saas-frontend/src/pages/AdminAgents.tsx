@@ -6,10 +6,19 @@ import AgentDetails from './AdminAgentDetails';
 import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminAgentGroups from './AdminAgentGroups';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
-import { agentStatus, creditAgingTotals, money, salesTotal, type AgentTier, type TravelAgent } from './admin-agent-data';
+import { agentStatus, agentWalletPaymentMethods, creditAgingTotals, money, salesTotal, type AgentTier, type TravelAgent } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
 
 type AgencyAction = 'credit' | 'wallet' | 'commercial';
+type AgencyApprovalType = 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS';
+type ApprovalReceipt = { id?: string; publicCode?: string };
+type AgencyNotice = { message: string; receipt?: ApprovalReceipt & { type: AgencyApprovalType } };
+
+function approvalHref(type: AgencyApprovalType, id?: string) {
+  const params = new URLSearchParams({ type });
+  if (id) params.set('workItemId', id);
+  return import.meta.env.BASE_URL + 'admin/approvals?' + params;
+}
 
 export default function AdminAgents({ canImpersonate = false, canResetPassword = false, canManage = false, canManageGroups = false }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canManage?: boolean; canManageGroups?: boolean;
@@ -19,7 +28,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const [editingTiers, setEditingTiers] = useState(false);
   const [savedTiers, setSavedTiers] = useState<AgentTier[]>([]);
   const [tierRevision, setTierRevision] = useState<string | null>(null);
-  const [tierProposal, setTierProposal] = useState<string | null>(null);
+  const [tierProposal, setTierProposal] = useState<ApprovalReceipt>();
   const [agents, setAgents] = useState<TravelAgent[]>([]);
   const [q, setQ] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
   const [tiers, setTiers] = useState<AgentTier[]>([]);
@@ -33,7 +42,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   const [resetBusy, setResetBusy] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [agencyAction, setAgencyAction] = useState<AgencyAction | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<AgencyNotice>();
   const [tierReason, setTierReason] = useState('');
 
   async function load() {
@@ -63,13 +72,13 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     event.preventDefault();
     setSaving(true); setError('');
     try {
-      const request = await api.request<{ publicCode: string }>('/admin/agents/tiers', {
+      const request = await api.request<ApprovalReceipt>('/admin/agents/tiers', {
         method: 'PATCH', body: JSON.stringify({ tiers, reason: tierReason, baseUpdatedAt: tierRevision }),
       });
       setTiers(savedTiers);
       setEditingTiers(false);
       setTierReason('');
-      setTierProposal(request.publicCode);
+      setTierProposal(request);
       window.dispatchEvent(new Event('voya:approvals-changed'));
     }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -102,11 +111,14 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
         markupAllowedPercent: Number(form.get('markupAllowedPercent')),
       }),
     };
-    setSaving(true); setError(''); setNotice('');
+    setSaving(true); setError(''); setNotice(undefined);
     try {
-      const request = await api.request<{ publicCode?: string }>(`/admin/agents/${agent.id}/commercials`, { method: 'PATCH', body: JSON.stringify(body) });
+      const request = await api.request<ApprovalReceipt>(`/admin/agents/${agent.id}/commercials`, { method: 'PATCH', body: JSON.stringify(body) });
       const label = creditOnly ? 'Credit limit change' : 'Commercial change';
-      setNotice(`${[label, request.publicCode].filter(Boolean).join(' ')} submitted. Current terms remain active until a different Admin approves it.`);
+      setNotice({
+        message: `${[label, request.publicCode].filter(Boolean).join(' ')} submitted. Current terms remain active until a different Admin approves it.`,
+        receipt: { ...request, type: 'AGENT_COMMERCIAL' },
+      });
       setAgencyAction(null);
       window.dispatchEvent(new Event('voya:approvals-changed'));
     }
@@ -123,10 +135,13 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
       reference: String(form.get('reference')).trim() || undefined,
       paymentMethod: String(form.get('paymentMethod')),
     };
-    setSaving(true); setError(''); setNotice('');
+    setSaving(true); setError(''); setNotice(undefined);
     try {
-      const request = await api.request<{ publicCode?: string }>(`/admin/agents/${agent.id}/wallet/credit`, { method: 'POST', body: JSON.stringify(body) });
-      setNotice(`${['Wallet credit request', request.publicCode].filter(Boolean).join(' ')} submitted. A different Admin must approve it before the balance changes.`);
+      const request = await api.request<ApprovalReceipt>(`/admin/agents/${agent.id}/wallet/credit`, { method: 'POST', body: JSON.stringify(body) });
+      setNotice({
+        message: `${['Wallet credit request', request.publicCode].filter(Boolean).join(' ')} submitted. A different Admin must approve it before the balance changes.`,
+        receipt: { ...request, type: 'AGENT_WALLET_CREDIT' },
+      });
       setAgencyAction(null);
       window.dispatchEvent(new Event('voya:approvals-changed'));
     }
@@ -143,6 +158,11 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
 
   if (loading) return <Loading />;
   const selected = agents.find((agent) => agent.id === selectedId) || null;
+  const updateStatus = notice && <p role="status" className={selected ? undefined : 'alert success'}>{notice.message}
+    {notice.receipt && <> <a href={approvalHref(notice.receipt.type, notice.receipt.id)} target="_blank" rel="noopener">
+      {notice.receipt.id ? 'Open approval request' : 'Open Work queue'}
+    </a></>}
+  </p>;
   const drawerBusy = saving || resetBusy || Boolean(actionBusy);
   const activeCount = agents.filter(agent => agentStatus(agent) === 'Active').length;
   const month = new Intl.DateTimeFormat('en-IN', { year: 'numeric', month: '2-digit', timeZone: 'Asia/Kolkata' });
@@ -165,13 +185,13 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   }
   function openAgent(agent: TravelAgent) {
     setAgencyAction(null); setResetPassword(''); setResettingId(null);
-    setError(''); setNotice(''); selectAgent(agent.id);
+    setError(''); setNotice(undefined); selectAgent(agent.id);
   }
   return <div className="admin-travel-agents">
     {!selected && error && <ErrorBox error={error} />}
-    {!selected && notice && <div className="alert success" role="status">{notice}</div>}
     <div className="admin-hero"><div><h2>Travel agents</h2><p className="muted">B2B partners who book on the agent portal, paying from wallet or credit.</p></div>
       <div>{canManage && <button className="btn primary" onClick={() => setInviting(true)}>+ Invite agent</button>}</div></div>
+    {!selected && updateStatus}
     {inviting && <AgentInvitation onClose={tenantId => {
       setInviting(false);
       if (tenantId) {
@@ -209,8 +229,10 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
       })}</tbody></table>{!filteredAgents.length && <div className="empty">No travel agents match these filters.</div>}</div></Panel>
     <Panel title="Tiers" action={canManage && <button className="btn small" disabled={saving} onClick={() => { setEditingTiers(!editingTiers); setTiers(savedTiers); setTierReason(''); }}>
       {editingTiers ? 'Cancel edit' : 'Edit (needs approval)'}</button>}>
-      {tierProposal && <p role="status">Tier defaults {tierProposal} submitted for independent approval.{' '}
-        <a href={import.meta.env.BASE_URL + 'admin/approvals?type=AGENT_TIER_DEFAULTS'}>Open Work queue</a></p>}
+      {tierProposal && <p role="status">{['Tier defaults', tierProposal.publicCode].filter(Boolean).join(' ')} submitted for independent approval.{' '}
+        <a href={approvalHref('AGENT_TIER_DEFAULTS', tierProposal.id)} target="_blank" rel="noopener">
+          {tierProposal.id ? 'Open tier approval request' : 'Open Work queue'}
+        </a></p>}
       {editingTiers ? <form onSubmit={event => void saveTiers(event)}>
         <div className="table-wrap"><table><thead><tr><th>Tier</th><th>Yearly GMV</th><th className="right">Commission %</th><th className="right">Credit limit</th><th className="right">Credit days</th></tr></thead>
           <tbody>{tiers.map((tier, index) => <tr key={tier.name}>
@@ -232,7 +254,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
       {canManageGroups && <AdminAgentGroups agents={agents} />}
     </Panel>
     {selected && <AgentDetails key={selected.id} agent={selected} busy={drawerBusy} onClose={() => selectAgent(null)}>
-      {error && <ErrorBox error={error} />}{notice && <p role="status">{notice}</p>}
+      {error && <ErrorBox error={error} />}{updateStatus}
       {selected.awaitingOwner && <p>The application enters Work queue when the agency owner accepts the invitation.</p>}
       {canManage && !selected.awaitingOwner && selected.agentProfile?.verificationStatus && <button type="button" className="btn small"
         onClick={() => setApplicationTenantId(selected.id)}>
@@ -245,7 +267,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
           ['wallet', 'Add wallet credit'], ['credit', 'Change credit limit'], ['commercial', 'Edit commercial terms'],
         ] as const).map(([action, label]) => <button key={action} type="button" className="btn" disabled={drawerBusy}
           aria-expanded={agencyAction === action} onClick={() => {
-            setError(''); setNotice(''); setAgencyAction(current => current === action ? null : action);
+            setError(''); setNotice(undefined); setAgencyAction(current => current === action ? null : action);
           }}>{label}</button>)}</>}
       </div>
       {canManage && agencyAction === 'wallet' && <form className="agency-action-form" aria-label="Add wallet credit" onSubmit={event => void creditWallet(event, selected)}>
@@ -254,9 +276,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
           <label className="field"><span>Manual wallet credit (₹)</span><input required name="amount" min="0.01" step="0.01" type="number" /></label>
           <div className="field"><label htmlFor="agent-wallet-payment-method">Payment method</label>
             <select id="agent-wallet-payment-method" name="paymentMethod" defaultValue="MANUAL">
-              <option value="MANUAL">Manual adjustment</option><option value="UPI">UPI</option>
-              <option value="NEFT">NEFT</option><option value="IMPS">IMPS</option>
-              <option value="BANK_TRANSFER">Bank transfer</option><option value="CHEQUE">Cheque</option>
+              {agentWalletPaymentMethods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </div>
           <label className="field"><span>Reason</span><input required name="reason" /></label>
@@ -299,7 +319,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
       onClose={() => setApplicationTenantId(undefined)} onDecided={message => {
         setApplicationTenantId(undefined);
         selectAgent(null);
-        setNotice(message);
+        setNotice({ message });
         window.dispatchEvent(new Event('voya:approvals-changed'));
         void load();
       }} />}

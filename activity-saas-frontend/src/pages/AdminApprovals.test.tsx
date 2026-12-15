@@ -44,6 +44,32 @@ beforeEach(() => { window.history.replaceState(null, '', '/admin/approvals?view=
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, '', originalUrl); });
 
 describe('Admin work queue', () => {
+  it('opens the linked wallet request with its payment evidence and prevents self-approval', async () => {
+    const row = {
+      id: 'wallet-1', publicCode: 'APR-001', type: 'AGENT_WALLET_CREDIT', status: 'PENDING',
+      title: 'Manual wallet credit · Coast Travel', ownerName: 'Coast Travel', requesterName: 'Anil Shah',
+      amount: 1250, currency: 'INR', paymentMethod: 'NEFT', reference: 'UTR-123',
+      requestReason: 'Payment received', canDecide: false, updatedAt: '2026-12-01T00:00:00Z',
+    };
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return [{ ...row, id: 'wallet-other', title: 'Manual wallet credit · Another agency' }, row] as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    window.history.replaceState(null, '', '/admin/approvals?type=AGENT_WALLET_CREDIT&workItemId=wallet-1');
+    render(<AdminApprovals currentUserId="maker" onNavigate={vi.fn()} />);
+    const review = await screen.findByRole('dialog', { name: row.title });
+    expect(review.tagName).toBe('DIALOG');
+    expect(review).toHaveTextContent('APR-001');
+    expect(review).toHaveTextContent('₹1,250.00');
+    expect(review).toHaveTextContent('From Anil Shah');
+    expect(review).toHaveTextContent('Payment received');
+    expect(within(review).getByText('NEFT')).toBeVisible();
+    expect(within(review).getByText('UTR-123')).toBeVisible();
+    expect(within(review).getByRole('button', { name: 'Approve' })).toBeDisabled();
+    expect(within(review).getByRole('button', { name: 'Reject' })).toBeDisabled();
+  });
+
   it('links credit review evidence to the exact approved statement in a separate tab', async () => {
     const row = { id: 'credit-1', type: 'AGENT_COMMERCIAL', title: 'Credit limit for Coast Travel', updatedAt: '2026-12-01T00:00:00Z' };
     vi.spyOn(api, 'request').mockImplementation(async path => {
