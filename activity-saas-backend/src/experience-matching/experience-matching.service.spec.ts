@@ -193,7 +193,11 @@ describe('ExperienceMatchingService pending master suggestions', () => {
     const service = new ExperienceMatchingService(db as any, {} as any);
     await expect(service.pendingSuggestions()).resolves.toEqual([
       expect.objectContaining({ id: 'other', existingMasterName: 'other-master', confidence: 100 }),
-      expect.objectContaining({ id: 'strong', existingMasterName: 'original-master', confidence: 100 }),
+      expect.objectContaining({
+        id: 'strong', existingMasterName: 'original-master', confidence: 100,
+        candidate: expect.objectContaining({ id: strong.id, name: strong.currentRevision.productName }),
+        factors: { name: 82, category: 6, duration: 6, proximity: 6 },
+      }),
     ]);
     db.productMasterMatchRejection.findMany.mockResolvedValue([{ productId: incoming.id, experienceMasterId: 'original-master' }]);
     await expect(service.pendingSuggestions()).resolves.toEqual([
