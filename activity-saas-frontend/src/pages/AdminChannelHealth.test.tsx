@@ -48,6 +48,22 @@ it('shows mapping issues without retry actions when opened from a mapping alert'
   expect(screen.queryByText('Feed update failed')).not.toBeInTheDocument();
 });
 
+it('shows only feed errors without a known channel when opened from the corresponding alert', () => {
+  const unmapped = { ...health.failures![0], sourceEventId: 'unassigned-event', channelId: null, resourceId: 'unassigned-product' };
+  const removed = { ...unmapped, sourceEventId: 'removed-event', affectedChannelIds: ['removed'], resourceId: 'removed-product' };
+  const onRetryAll = vi.fn();
+  render(<AdminChannelHealth health={{ ...health, failures: [...health.failures!, unmapped, removed] }}
+    credentials={[]} managing busy={false} feedback="" issueFilter={{ kind: 'unassigned-feed' }}
+    onProject={vi.fn()} onRetryAll={onRetryAll} onPartner={vi.fn()} onAskVendor={vi.fn()} />);
+  expect(screen.getByText('Showing Feed errors without an identified channel')).toBeVisible();
+  expect(screen.getByText('unassigned-product')).toBeVisible();
+  expect(screen.getByText('removed-product')).toBeVisible();
+  expect(screen.queryByText('mmt-product')).not.toBeInTheDocument();
+  expect(screen.queryByText('Fort Kochi Heritage Walk')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry all' }));
+  expect(onRetryAll).toHaveBeenCalledWith(['unassigned-event', 'removed-event']);
+});
+
 it('shows one retryable feed event from either affected channel and from a scoped product', () => {
   const shared = { ...health.failures![0], affectedChannelIds: ['mmt', 'partner'] };
   const multiChannelHealth = { ...health, failures: [shared], mmtCategoryIssues: [] };
