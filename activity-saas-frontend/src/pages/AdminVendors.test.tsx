@@ -19,6 +19,42 @@ const vendorOverview = {
 };
 
 describe('Admin vendor list', () => {
+  it('opens the next onboarding task by button or drag and waits for the recorded milestone', async () => {
+    history.replaceState({}, '', '/admin/vendors?tab=onboarding');
+    const onboarding = { status: 'SUBMITTED', currentStep: 4, bankVerificationStatus: 'PENDING',
+      gstStatus: 'NOT_REGISTERED', documents: [] };
+    const row = { ...vendorRow, stage: 'DOCUMENTS', inOnboarding: true,
+      vendorProfile: { ...vendorRow.vendorProfile, verificationStatus: 'PENDING' } };
+    let stage = row.stage;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/vendors') return [{ ...row, stage }] as never;
+      if (path.endsWith('/onboarding')) return { vendorOnboarding: onboarding } as never;
+      if (path === '/admin/vendors/vendor-1') return { ...row, users: [], products: [] } as never;
+      if (path.endsWith('/commercials')) return { pending: null } as never;
+      throw new Error('Unexpected path ' + path);
+    });
+    render(<AdminVendors />);
+    const documents = within(screen.getByRole('region', { name: 'Documents' }));
+    const card = await documents.findByRole('button', { name: /^Coastal Adventures/ });
+    const transfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+    const live = screen.getByRole('region', { name: 'Live' });
+    const contract = screen.getByRole('region', { name: 'Contract' });
+    fireEvent.dragStart(card, { dataTransfer: transfer });
+    fireEvent.drop(live, { dataTransfer: transfer });
+    expect(request).not.toHaveBeenCalledWith('/admin/vendors/vendor-1');
+    fireEvent.drop(contract, { dataTransfer: transfer });
+    expect(await screen.findByRole('heading', { name: /KYC documents/ })).toBeVisible();
+    expect(documents.getByRole('button', { name: /^Coastal Adventures/ })).toBeVisible();
+    expect(request.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+
+    fireEvent.click(within(screen.getByRole('dialog', { name: /onboarding/i })).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Coastal Adventures' })).getByRole('button', { name: 'Close' }));
+    stage = 'CONTRACT';
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh stages' }));
+    fireEvent.click(await within(contract).findByRole('button', { name: 'Next onboarding task for Coastal Adventures' }));
+    expect(await screen.findByRole('heading', { name: /Agreement & e-sign/ })).toBeVisible();
+  });
+
   it('filters out active assignments and updates the drawer and directory after saving a manager', async () => {
     const active = { ...vendorRow, vendorProfile: { ...vendorRow.vendorProfile, hasActiveSupplyManager: true } };
     const waiting = { id: 'vendor-2', name: 'River Outfitters', vendorProfile: {
