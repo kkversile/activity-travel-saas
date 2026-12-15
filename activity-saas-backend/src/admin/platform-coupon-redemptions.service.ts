@@ -6,10 +6,10 @@ import { productionBookingWhere } from '../common/booking-reporting';
 import { hasPermission } from '../common/permissions';
 import { PublicEntity, publicIdentifier } from '../common/public-identifiers';
 import { canProposePlatformCoupon, canReviewApproval, requireApprovalReviewer } from '../common/work-queue-approval-roles';
+import { reportingSource } from '../distribution/reporting-source';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const couponRedemptionReviewType = 'COUPON_REDEMPTION';
-const directChannels = new Set(['VOYA_WEB', 'VOYA_WEBSITE', 'VOYA_APP', 'DIRECT - VOYA']);
 const moneyPattern = /^\d{1,10}(?:\.\d{1,2})?$/;
 const pageSize = 25;
 const redemptionSelect = {
@@ -26,6 +26,8 @@ const couponEvidenceSelect = {
 } satisfies Prisma.PlatformCouponSelect;
 const fundingBookingSelect = {
   createdAt: true, channel: true, amount: true, distributionChannel: { select: { code: true } },
+  operationalSnapshot: { select: { channelSnapshot: true } },
+  websiteOrder: { select: { id: true } },
   financialEvents: {
     where: { type: 'PROMOTION_FUNDED', status: 'POSTED', currency: 'INR' },
     select: { id: true, amount: true, components: true }, orderBy: { id: 'asc' }, take: 2,
@@ -50,15 +52,24 @@ function fundedVoyaAmount(event: { components: Prisma.JsonValue; amount: Prisma.
   return voya === undefined && components.promotionFunder === 'VOYA' ? event.amount : new Prisma.Decimal(0);
 }
 
-function bookingChannel(booking: FundingBooking) {
-  return (booking.distributionChannel?.code ?? booking.channel).toUpperCase();
+function redemptionChannel(booking: FundingBooking) {
+  if (booking.websiteOrder) return null;
+  const recorded = object(booking.operationalSnapshot?.channelSnapshot ?? null).code;
+  const original = typeof recorded === 'string' ? recorded.trim() : '';
+  const linked = booking.distributionChannel?.code;
+  const code = original || linked || booking.channel;
+  if (linked != null && reportingSource(linked)?.key !== 'VOYA_WEB') return null;
+  return reportingSource(code)?.key === 'VOYA_WEB' ? code.trim().toUpperCase() : null;
 }
 
 function validateFunding(booking: FundingBooking | null, coupon: CouponEvidence, amount: Prisma.Decimal, expectedEventId?: string) {
   if (!coupon.approvedById || !['ACTIVE', 'PAUSED'].includes(coupon.status)) {
     throw new ConflictException('Only an approved coupon can have a redemption record.');
   }
-  if (!booking || !directChannels.has(bookingChannel(booking))) {
+  if (booking?.websiteOrder) {
+    throw new ConflictException('This booking originated on a vendor storefront. The coupon applies to the Voya website and app.');
+  }
+  if (!booking || !redemptionChannel(booking)) {
     throw new ConflictException('Use a Voya website or app booking with production INR funding.');
   }
   if ((coupon.startsAt && booking.createdAt < coupon.startsAt) || (coupon.endsAt && booking.createdAt > coupon.endsAt)) {
@@ -111,8 +122,9 @@ export class PlatformCouponRedemptionsService {
         approvalBlocker = error.message;
       }
     }
-    const bookingEvidence = booking && directChannels.has(bookingChannel(booking)) ? {
-      bookedAt: booking.createdAt, channel: bookingChannel(booking), total: booking.amount.toFixed(2),
+    const channel = booking && redemptionChannel(booking);
+    const bookingEvidence = booking && channel ? {
+      bookedAt: booking.createdAt, channel, total: booking.amount.toFixed(2),
       postedVoyaFunding: booking.financialEvents.length === 1 ? fundedVoyaAmount(booking.financialEvents[0]).toFixed(2) : null,
     } : null;
     return { ...redemption, terms, bookingEvidence, approvalBlocker };
