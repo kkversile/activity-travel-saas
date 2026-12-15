@@ -459,6 +459,30 @@ describe('Admin work queue', () => {
     expect(screen.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
   });
 
+  it('shows newly eligible staff in the row after Refresh', async () => {
+    let updated = false;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [
+        { id: 'current', fullName: 'Current reviewer' },
+        ...(updated ? [{ id: 'new', fullName: 'New reviewer' }] : []),
+      ] as never;
+      if (path === '/admin/work-queue') return [
+        { ...product, canAssign: true, canClaim: true, eligibleAssigneeIds: updated ? ['current', 'new'] : ['current'] },
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    const name = 'Assignee for ' + product.title;
+    const before = await screen.findByRole('combobox', { name });
+    expect(within(before).queryByRole('option', { name: 'New reviewer' })).not.toBeInTheDocument();
+
+    updated = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const after = await screen.findByRole('combobox', { name });
+    expect(await within(after).findByRole('option', { name: 'New reviewer' })).toBeInTheDocument();
+  });
+
   it.each([
     ['PAYOUT', 'RECONCILIATION_REQUIRED', 'settlements', { payoutId: 'work-record', tab: 'payouts' }],
     ['REFUND', 'FAILED', 'refunds', { bookingId: 'booking-id', refundId: 'work-record', tab: 'failed' }],

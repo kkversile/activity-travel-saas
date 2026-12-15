@@ -259,7 +259,9 @@ html[data-default-midnight] .admin-shell {
   overflow: auto;
 }
 .admin-shell .admin-work-queue { min-width: 0; overflow-wrap: anywhere; }
-.admin-shell .admin-work-queue .queue-filters { gap: 2px; margin: 0; border-bottom: 1px solid var(--voya-border); }
+.admin-shell .admin-work-queue .admin-hero { align-items: flex-start; margin-bottom: 0; }
+.admin-shell .admin-work-queue .admin-hero p { margin: 4px 0 0; }
+.admin-shell .admin-work-queue .queue-filters { gap: 4px; margin: 0; border-bottom: 1px solid var(--voya-border); }
 .admin-shell .admin-work-queue .queue-filters button {
   padding: 9px 12px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent;
   border-radius: 0; background: transparent; color: var(--voya-muted); box-shadow: none;
@@ -269,6 +271,43 @@ html[data-default-midnight] .admin-shell {
 }
 .admin-work-queue .queue-filter-scope { margin: 0; }
 .admin-shell .admin-work-queue .panel-body { min-width: 0; }
+.admin-shell .admin-work-queue .queue-register,
+.admin-shell .admin-work-queue .queue-register .panel-body { padding: 0; }
+.admin-shell .queue-register table { font-size: 14px; }
+.admin-shell .queue-register :is(th, td) { padding: 10px; vertical-align: top; }
+.admin-shell .queue-register th {
+  padding-block: 8px;
+  background: var(--voya-surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+}
+.admin-shell .queue-register td small { display: block; color: var(--voya-muted); font-size: 12.5px; }
+.queue-register :is(.queue-type, .queue-sla) {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.queue-register .queue-type { background: var(--console-info-bg); color: var(--console-info); }
+html[data-default-midnight] .admin-shell .queue-register .queue-type {
+  background: light-dark(#e8effb, #18243a);
+  color: light-dark(#2456a6, #9fbff2);
+}
+.queue-register .queue-sla.on_track { background: var(--console-success-bg); color: var(--console-success); }
+.queue-register .queue-sla.due_soon { background: var(--console-warning-bg); color: var(--console-warning); }
+.queue-register .queue-sla.overdue { background: var(--console-error-bg); color: var(--console-error); }
+.admin-shell .queue-register .btn.small {
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  box-shadow: none;
+}
+.admin-shell .queue-register .panel-body > .btn { margin: 10px; }
 .admin-shell .admin-sidebar .admin-nav-label { color: #9cc9c0; }
 .admin-shell .admin-overview .admin-dashboard-tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
@@ -999,4 +1038,10 @@ html[data-default-midnight] .admin-shell {
 
 .queue-assignment { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .queue-assignment select { max-width: 11rem; }
-.queue-assignment .queue-claim { white-space: nowrap; }
+.admin-shell .queue-assignment .queue-claim {
+  padding: 0;
+  color: var(--voya-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
