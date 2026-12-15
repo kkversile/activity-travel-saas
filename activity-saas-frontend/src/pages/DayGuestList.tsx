@@ -39,7 +39,8 @@ export async function downloadFile(path: string, filename: string) {
 
 export function GuestActions({ query, csv = false }: { query: string; csv?: boolean }) {
   const [busy, setBusy] = useState(false);
-  const [staff, setStaff] = useState<{ id: string; fullName: string }[]>();
+  const [staff, setStaff] = useState<{ id: string; fullName: string; simulated?: boolean }[]>();
+  const simulated = staff?.[0]?.simulated === true;
   const [attachment, setAttachment] = useState<File>();
   const [recipient, setRecipient] = useState('');
   const [notice, setNotice] = useState('');
@@ -61,6 +62,7 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
           return;
         }
         const list = await api.request<NonNullable<typeof staff>>('/vendor/manifest/recipients');
+        setRecipient('');
         setStaff(list);
         setAttachment(undefined);
         if (!list.length && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
@@ -70,13 +72,17 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
           if (navigator.canShare({ files: [file] })) setAttachment(file);
         }
       } else if (action === 'send') {
-        await api.request('/vendor/manifest/whatsapp?' + query, {
+        const person = staff?.find(member => member.id === recipient);
+        if (!person) return;
+        const receipt = await api.request<{ sent: boolean; simulated?: boolean; receiptId?: string; bytes?: number }>('/vendor/manifest/whatsapp?' + query, {
           method: 'POST',
-          body: JSON.stringify({ staffId: recipient }),
+          body: JSON.stringify({ staffId: recipient, simulated }),
         });
         setStaff(undefined);
         setRecipient('');
-        setNotice('Guest list submitted for WhatsApp delivery.');
+        setNotice(receipt.simulated
+          ? `WhatsApp demo · ${person.fullName} · ${date} · PDF ${Math.ceil((receipt.bytes || 0) / 1024)} KB · Receipt ${receipt.receiptId?.slice(0, 8)}. No message was sent.`
+          : receipt.sent ? 'Guest list submitted for WhatsApp delivery.' : 'Delivery was not confirmed.');
       } else {
         await downloadFile('/vendor/manifest/export.' + action + '?' + query, 'manifest-' + date + '.' + action);
       }
@@ -131,7 +137,8 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
       )}
       {staff && staff.length > 0 && (
         <div className="fc-share">
-          <span>Share the {date} guest list including phone numbers with</span>
+          <span>{simulated ? `WhatsApp demo · Simulate sharing the ${date} guest list. No message will be sent.`
+            : `Share the ${date} guest list including phone numbers with`}</span>
           <select
             aria-label="Authorized staff"
             value={recipient}
@@ -146,7 +153,7 @@ export function GuestActions({ query, csv = false }: { query: string; csv?: bool
             ))}
           </select>
           <button className="btn primary" disabled={busy || !recipient} onClick={() => void run('send')}>
-            Send PDF
+            {simulated ? 'Simulate WhatsApp delivery' : 'Send PDF'}
           </button>
           <button
             className="btn"

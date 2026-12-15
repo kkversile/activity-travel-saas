@@ -13,7 +13,7 @@ type Snapshot = Controls & {
   finance: Finance | null; vendorConfirmationHours: number;
   settlementCycles: { cycleMode: string; weeklyDay: number | null; vendors: number }[];
   testProducts: number; emailConfigured: boolean; notificationTemplateCount: number;
-  whatsApp: Record<'reviewInvitations' | 'reviewReminders' | 'reviewReplies' | 'guestManifests', boolean>;
+  whatsApp: Record<'reviewInvitations' | 'reviewReminders' | 'reviewReplies' | 'guestManifests', boolean> & { manualManifestDemo?: boolean };
 };
 
 const path = '/admin/settings/platform-controls';
@@ -163,7 +163,8 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
         <dl className="platform-settings-facts">
           <Fact label="Email delivery">{data.emailConfigured ? 'SMTP configured' : 'SMTP unconfigured'}</Fact>
           <Fact label="WhatsApp provider">{data.whatsApp ? <ul>{whatsappWorkflows.map(([key, label]) => <li key={key}>
-            {label} · {data.whatsApp[key] ? 'Configured' : 'Unconfigured'}
+            {label} · {key === 'guestManifests' && data.whatsApp.manualManifestDemo
+              ? 'Manual sends simulated (demo)' : data.whatsApp[key] ? 'Configured' : 'Unconfigured'}
           </li>)}</ul> : 'Status unavailable'}</Fact>
           <Fact label="Email templates">{data.notificationTemplateCount}</Fact>
         </dl>

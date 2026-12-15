@@ -11,9 +11,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function openBooking(percentage?: number) {
+function openBooking(percentage?: number, status = 'CONFIRMED') {
   const row = {
-    id: 'b', publicCode: 'AG-1', bookingCode: 'VY-1', recordType: 'CANONICAL', status: 'CONFIRMED',
+    id: 'b', publicCode: 'AG-1', bookingCode: 'VY-1', recordType: 'CANONICAL', status,
+    confirmationDueAt: new Date(Date.now() + 3600000).toISOString(),
     serviceDate: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(new Date()),
     currency: 'INR', travellers: [], timeline: [],
   };
@@ -29,6 +30,44 @@ function openBooking(percentage?: number) {
   render(<Bookings />);
   return request;
 }
+
+it.each([
+  ['PENDING_VENDOR_CONFIRMATION', 'Decline'],
+  ['CONFIRMED', 'Cancel service'],
+  ['CONFIRMED', 'Mark no-show'],
+  ['REDEEMED', 'Complete service'],
+])('restores focus and discards the %s decision on Escape from %s', async (status, action) => {
+  const request = openBooking(0, status);
+  const trigger = await screen.findByRole('button', { name: 'View AG-1' });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+  const input = await screen.findByRole('textbox', { name: /reason|completion note/i });
+  expect(input).toHaveFocus();
+  if (action === 'Cancel service') expect(screen.getByText(/cancellations can affect your ranking/)).toBeVisible();
+  else expect(screen.queryByText(/cancellations can affect your ranking/)).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: 'Discard this reason' } });
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+  expect(request.mock.calls.some(([path, options]) => options?.method === 'POST' && !path.endsWith('/preview'))).toBe(false);
+});
+
+it('labels the simulated WhatsApp delivery before confirmation and shows a demo receipt', async () => {
+  api.setActiveOutletId('outlet');
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce([{ id: 'staff', fullName: 'Asha', simulated: true }])
+    .mockResolvedValueOnce({ simulated: true, sent: false, receiptId: 'abcd1234-test', bytes: 2048 });
+  render(<GuestActions query="serviceDate=2026-12-15" />);
+  fireEvent.click(screen.getByText('Send to staff on WhatsApp'));
+  expect(await screen.findByText(/No message will be sent/)).toBeVisible();
+  const send = screen.getByText('Simulate WhatsApp delivery');
+  expect(send).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Authorized staff'), { target: { value: 'staff' } });
+  fireEvent.click(send);
+  expect(request).toHaveBeenLastCalledWith('/vendor/manifest/whatsapp?serviceDate=2026-12-15', {
+    method: 'POST', body: JSON.stringify({ staffId: 'staff', simulated: true }),
+  });
+  expect(await screen.findByRole('status')).toHaveTextContent('Asha · 2026-12-15 · PDF 2 KB · Receipt abcd1234. No message was sent.');
+});
 
 it('keeps the parent drawer open when the nested lookup closes or receives Escape', () => {
   const close = vi.fn();

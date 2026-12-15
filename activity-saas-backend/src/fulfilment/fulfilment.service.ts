@@ -1,4 +1,5 @@
 import { reportPdf } from '../vendor-tools/report-output';
+import { simulationAvailable } from '../bookings/payment-flow';
 import { staffPhone, sendManifest, whatsappReady } from '../vendor-tools/report-delivery';
 import { permissionsFor } from '../common/permissions';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
@@ -774,7 +775,8 @@ export class FulfilmentService {
   async recipients(user: AuthUser, outletId?: string) {
     const scope = await this.outletAccess?.resolve(user, outletId, { mutation: true });
     const outlet = scope?.outletIds?.[0];
-    if (!outlet || !whatsappReady()) return [];
+    const simulated = simulationAvailable();
+    if (!outlet || (!simulated && !whatsappReady())) return [];
     const staff = await this.prisma.user.findMany({
       where: {
         tenantId: this.vendor(user),
@@ -788,7 +790,7 @@ export class FulfilmentService {
       select: { id: true, fullName: true },
       orderBy: { fullName: 'asc' },
     });
-    return staff.filter((person) => staffPhone(person.id));
+    return staff.filter(person => simulated || staffPhone(person.id)).map(person => ({ ...person, simulated }));
   }
 
   async shareManifest(
@@ -796,11 +798,23 @@ export class FulfilmentService {
     date: string,
     filters: { outletId?: string; sessionId?: string },
     staffId: string,
+    requestedSimulation = false,
   ) {
-    if (!filters.outletId || !(await this.recipients(user, filters.outletId)).some((person) => person.id === staffId)) {
-      throw new ForbiddenException('Select an authorized staff member for this outlet.');
-    }
+    const staff = filters.outletId
+      ? (await this.recipients(user, filters.outletId)).find(person => person.id === staffId)
+      : undefined;
+    if (!staff || !filters.outletId) throw new ForbiddenException('Select an authorized staff member for this outlet.');
+    // Never turn a stale demo confirmation into a live delivery, or vice versa.
+    if (staff.simulated !== requestedSimulation) throw new ConflictException('Delivery mode changed. Select the recipient again.');
     const pdf = await this.manifestPdf(user, date, filters);
+    if (staff.simulated) {
+      const receipt = await this.audit.write(this.prisma, {
+        actor: user, tenantId: user.tenantId, action: 'GUEST_LIST_WHATSAPP_SIMULATED',
+        entityType: 'VendorOutlet', entityId: filters.outletId,
+        metadata: { staffId, date, sessionId: filters.sessionId, bytes: pdf.length },
+      });
+      return { sent: false, simulated: true, receiptId: receipt.id, bytes: pdf.length };
+    }
     try {
       await sendManifest(staffId, pdf, date);
     } catch {
