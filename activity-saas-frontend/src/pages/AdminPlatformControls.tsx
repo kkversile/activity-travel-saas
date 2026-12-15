@@ -21,7 +21,7 @@ const whatsappWorkflows = [
   ['reviewInvitations', 'Review invitations'],
   ['reviewReminders', 'Review reminders'],
   ['reviewReplies', 'Vendor replies'],
-  ['guestManifests', 'Guest manifests'],
+  ['guestManifests', 'Scheduled guest manifests'],
 ] as const;
 const cycleNames: Record<string, string> = { DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'After service', MANUAL: 'Manual' };
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -163,9 +163,8 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
         <dl className="platform-settings-facts">
           <Fact label="Email delivery">{data.emailConfigured ? 'SMTP configured' : 'SMTP unconfigured'}</Fact>
           <Fact label="WhatsApp provider">{data.whatsApp ? <ul>{whatsappWorkflows.map(([key, label]) => <li key={key}>
-            {label} · {key === 'guestManifests' && data.whatsApp.manualManifestDemo
-              ? 'Manual sends simulated (demo)' : data.whatsApp[key] ? 'Configured' : 'Unconfigured'}
-          </li>)}</ul> : 'Status unavailable'}</Fact>
+            {label} · {data.whatsApp[key] ? 'Configured' : 'Unconfigured'}
+          </li>)}{data.whatsApp.manualManifestDemo && <li>Manual guest manifest sends · Simulated (demo)</li>}</ul> : 'Status unavailable'}</Fact>
           <Fact label="Email templates">{data.notificationTemplateCount}</Fact>
         </dl>
         <button type="button" className="btn small" onClick={onEditTemplates}>Edit templates</button>

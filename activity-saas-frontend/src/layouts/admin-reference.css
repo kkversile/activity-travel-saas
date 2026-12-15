@@ -678,7 +678,8 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-promotions .admin-promotion-panel .num small { white-space: normal; }
 .admin-promotions .promotion-row-actions { margin-top: 4px; }
 .admin-promotions .coupon-submission-receipt a { display: inline-block; margin-left: 4px; }
-.admin-coupon-table .coupon-limit-status { background: var(--warn-soft); color: var(--warn); }
+.admin-coupon-table .coupon-limit-status,
+.admin-promotions .promotion-limit-status { background: var(--warn-soft); color: var(--warn); }
 .agent-credit-overdue { color: var(--voya-danger, #b42318); font-weight: 650; }
 .agent-credit-overdue, .queue-review-details dd small, .agent-detail dd small { display: block; }
 .modal-card:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) {

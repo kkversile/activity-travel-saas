@@ -340,7 +340,7 @@ describe('AdminService governance', () => {
   });
 
   it('returns stored promotion and coupon public IDs on Admin list endpoints', async () => {
-    const promotion = { id: 'promotion-uuid', productId: 'product-1', name: 'Early bird', promotionType: 'EARLY_BIRD', discountPercent: '10', discountAmount: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-15'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: null, active: true, product: { productCode: 'TA-GA-0001', currentRevision: { productName: 'Goa tour' }, tenant: { id: 'vendor-1', name: 'Vendor', vendorProfile: null } } };
+    const promotion = { id: 'promotion-uuid', productId: 'product-1', name: 'Early bird', promotionType: 'EARLY_BIRD', discountPercent: '10', discountAmount: null, startsAt: new Date('2026-11-01'), endsAt: new Date('2026-11-15'), bookingStartsAt: null, bookingEndsAt: null, validWeekdays: [], stackWithPlatform: false, fundingOwner: 'SUPPLIER', maxDiscountedBookings: 3, active: true, product: { productCode: 'TA-GA-0001', currentRevision: { productName: 'Goa tour' }, tenant: { id: 'vendor-1', name: 'Vendor', vendorProfile: null } } };
     const coupon = { id: 'coupon-uuid', code: 'GOAFEST', redeemedCount: 3 };
     const prisma: any = {
       promotion: { findMany: jest.fn().mockResolvedValue([promotion]) },
@@ -350,11 +350,13 @@ describe('AdminService governance', () => {
         { couponId: 'coupon-uuid', status: 'APPROVED', alreadyCounted: false, _count: { _all: 1 }, _sum: { amount: '100.20' } },
       ]) },
       publicIdentifier: { findMany: jest.fn().mockImplementation(({ where }: any) => Promise.resolve([{ entityId: where.entityId.in[0], publicCode: where.entityType === 'PROMOTION' ? 'PRM-0002' : 'CPN-0001' }])) },
-      $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-uuid', bookings: 2n, sales: '1500' }]),
+      $queryRaw: jest.fn().mockResolvedValue([{ promotionId: 'promotion-uuid', bookings: 2n, sales: '1500', limitUses: 3n }]),
     };
     const service = new AdminService(prisma, {} as any, {} as any);
 
-    await expect(service.promotions()).resolves.toMatchObject([{ id: 'promotion-uuid', publicCode: 'PRM-0002', bookings: 2 }]);
+    await expect(service.promotions()).resolves.toMatchObject([{
+      id: 'promotion-uuid', publicCode: 'PRM-0002', bookings: 2, maxDiscountedBookings: 3, bookingLimitReached: true,
+    }]);
     await expect(service.platformCoupons()).resolves.toMatchObject([{ id: 'coupon-uuid', publicCode: 'CPN-0001', code: 'GOAFEST',
       bookings: 4, budgetUsed: null, verifiedSpend: '300.70', verifiedCount: 2, redemptionsWithoutAmount: 2 }]);
   });
