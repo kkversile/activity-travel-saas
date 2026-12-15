@@ -9,11 +9,17 @@ import { VendorToolsController } from '../vendor-tools/vendor-tools.controller';
 import { FinanceController } from '../finance/finance.controller';
 import { CommercialController } from '../commercial/commercial.controller';
 import { AdminBookingRescheduleController } from '../bookings/booking-reschedule.controller';
+import { AdminFulfilmentController } from '../fulfilment/fulfilment.controller';
 import { ROLES_KEY } from './roles.decorator';
 
 const permissionsOf = (controller: any, method: string) => Reflect.getMetadata(PERMISSIONS_KEY, controller.prototype[method]);
 
 describe('sensitive controller permission metadata', () => {
+  it('requires the same Admin voucher retry permission from the register and booking drawer', () => {
+    expect(permissionsOf(AdminFulfilmentController, 'retry')).toEqual(['fulfilment.retry.admin']);
+    expect(permissionsOf(AdminFulfilmentController, 'retryFailed')).toEqual(['fulfilment.retry.admin']);
+  });
+
   it('requires a booking operator for Admin amendment availability and changes', () => {
     for (const method of ['options', 'amend', 'decide']) {
       expect(permissionsOf(AdminBookingRescheduleController, method)).toEqual(['booking.manual.decide']);
