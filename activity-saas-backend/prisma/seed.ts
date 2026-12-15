@@ -194,7 +194,21 @@ async function seedEmptyDatabase(prisma: Prisma.TransactionClient, passwordHash:
   await ensureAgentRule('SEED-DEMO-AGENT-ELIGIBILITY', 'Demo Agent allowed', CommercialRuleKind.ELIGIBILITY, { decision: 'ALLOW' });
   if (!(await prisma.promotion.findFirst({ where: { productId: trek.id, name: 'Low Occupancy Booster' } }))) await prisma.promotion.create({ data: { productId: trek.id, name: 'Low Occupancy Booster', discountPercent: 18, startsAt: new Date(), endsAt: new Date(Date.now() + 48 * 3600_000), maxDiscountedBookings: 10 } });
   const bookings = [['BK-77291', 'MakeMyTrip', 'Sunrise Trek to Top Station', 4, 5996, BookingStatus.CONFIRMED, 1], ['BK-77288', 'Klook', 'Sunrise Trek to Top Station', 2, 2998, BookingStatus.PENDING, 2], ['BK-77286', 'GetYourGuide', 'Photoshoot at Tata Tea Museum', 6, 18600, BookingStatus.PENDING, 3], ['BK-77280', 'Direct - Voya', 'Traditional Meal of Kerala', 3, 4500, BookingStatus.CONFIRMED, 4], ['BK-77275', 'Viator', 'Athirappilly Excursion from Kochi to Munnar', 3, 2697, BookingStatus.CANCELLED, 1]] as const;
-  for (const [bookingCode, channel, productName, pax, amount, status, day] of bookings) await prisma.booking.upsert({ where: { bookingCode }, update: {}, create: { vendorTenantId: tenant.id, outletId: defaultOutlet.id, productId: products[productName].id, ratePlanId: productName === 'Sunrise Trek to Top Station' ? plan.id : null, bookingCode, channel, serviceDate: days(day), pax, paxBreakdown: { adult: pax }, amount, status, customerName: `Demo Guest ${bookingCode.slice(-2)}`, customerEmail: `guest${bookingCode.slice(-2)}@example.com` } });
+  for (const [bookingCode, channel, productName, pax, amount, status, day] of bookings) {
+    const productId = products[productName].id;
+    const revision = await prisma.productRevision.findFirstOrThrow({
+      where: { productId, productName }, orderBy: { versionNumber: 'asc' }, select: { id: true },
+    });
+    await prisma.booking.upsert({
+      where: { bookingCode }, update: {},
+      create: {
+        vendorTenantId: tenant.id, outletId: defaultOutlet.id, productId, productRevisionId: revision.id,
+        ratePlanId: productName === 'Sunrise Trek to Top Station' ? plan.id : null,
+        bookingCode, channel, serviceDate: days(day), pax, paxBreakdown: { adult: pax }, amount, status,
+        customerName: `Demo Guest ${bookingCode.slice(-2)}`, customerEmail: `guest${bookingCode.slice(-2)}@example.com`,
+      },
+    });
+  }
   for (const p of [{ reference: 'PO-2026-001', amount: 184220, status: PayoutStatus.SCHEDULED, dueDate: days(4) }, { reference: 'PO-2026-000', amount: 42900, status: PayoutStatus.IN_TRANSIT, dueDate: days(2) }, { reference: 'PO-2026-099', amount: 126500, status: PayoutStatus.PAID, dueDate: days(-7) }]) {
     await prisma.payout.create({ data: {
       tenantId: tenant.id, ...p, outletId: defaultOutlet.id, mockTransfer: true,

@@ -211,7 +211,10 @@ describe('BookingsService vendor booking search parity', () => {
       ...scope, status: 'PENDING_VENDOR_CONFIRMATION', recordType: 'CANONICAL', OR: expect.any(Array),
     });
     for (const [{ where }] of prisma.booking.count.mock.calls.slice(0,6)) {
-      expect(where.AND?.[0] ?? where).toMatchObject({ ...scope, productId: 'p', serviceDate: { gte: new Date('2026-12-14') } });
+      const base = where.vendorTenantId ? where : where.AND[0];
+      expect(base).toMatchObject({ ...scope, productId: 'p' });
+      expect(base.AND[0].OR[0].serviceDate).toEqual({ gte: new Date('2026-12-14') });
+      expect(base.AND[0].OR[1].openValidTo).toMatchObject({ gte: new Date('2026-12-14') });
     }
     const query = prisma.booking.findMany.mock.calls[0][0];
     expect(query.skip).toBe(25);
@@ -246,10 +249,10 @@ describe('BookingsService vendor booking search parity', () => {
 
     await service.vendorList({ role: 'VENDOR', tenantId: 'vendor-1' } as any, { from: '2026-11-04', to: '2026-11-04' } as any);
 
-    expect(prisma.booking.findMany.mock.calls[0][0].where.serviceDate).toEqual({
-      gte: new Date('2026-11-04T00:00:00.000Z'),
-      lt: new Date('2026-11-05T00:00:00.000Z'),
-    });
+    const windows = prisma.booking.findMany.mock.calls[0][0].where.AND[0].OR;
+    const day = new Date('2026-11-04');
+    expect(windows[0].serviceDate).toEqual({ gte: day, lte: day });
+    expect(windows[1]).toMatchObject({ sessionId: null, openValidFrom: { lte: day }, openValidTo: { gte: day } });
   });
 
   it('scopes by vendor, applies channel filters, searches public ids, and projects public ids', async () => {
@@ -396,4 +399,22 @@ describe('Agent public booking references', () => {
     expect(await service.agentDetail({ role: 'TRAVEL_AGENT', tenantId: 'agent-1', sub: 'user-1' } as any, 'booking-1')).toMatchObject({ publicCode: 'AG-26110012' });
     expect(prisma.booking.findFirst.mock.calls[0][0].where).toEqual({ id: 'booking-1', recordType: 'CANONICAL', agentTenantId: 'agent-1' });
   });
+});
+
+it('exports supplier amounts with zero, original and missing amounts distinct, and no guest charge fallback', async () => {
+  const service = new BookingsService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+  const row = { bookingCode: 'BK', productName: 'Tea, tour', serviceDate: new Date('2026-12-16'),
+    travellers: [], pax: 4, customerName: 'Guest', amount: 99999, currency: 'INR', status: 'COMPLETED' };
+  jest.spyOn(service, 'vendorPage').mockResolvedValue({ pagination: { totalPages: 1 }, items: [
+    { ...row, economics: { vendorPayable: '120', netVendorPayable: '110.75' } },
+    { ...row, status: 'NO_SHOW', bookingStatus: 'CANCELLED', finalVendorPayable: 0, economics: { vendorPayable: 40 } },
+    { ...row, status: 'CANCELLED', bookingStatus: 'CANCELLED', economics: { vendorPayable: 90 } },
+    { ...row, serviceDate: null, openValidFrom: new Date('2026-12-18'), openValidTo: new Date('2026-12-21') },
+  ] } as any);
+  const csv = await service.vendorCsv({ role: 'VENDOR' } as any, {});
+  expect(csv).toContain('"Tea, tour",2026-12-16,,COMPLETED,4,110.75,INR,,Guest,Vendor payable');
+  expect(csv).toContain('NO_SHOW,4,0,INR,,Guest,Final vendor payout');
+  expect(csv).toContain('CANCELLED,4,90,INR,,Guest,Original vendor amount');
+  expect(csv).toContain('2026-12-18 to 2026-12-21,,COMPLETED,4,N/A,INR,,Guest,Vendor amount unavailable');
+  expect(csv).not.toContain('99999');
 });

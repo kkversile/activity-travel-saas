@@ -173,3 +173,22 @@ it('exports the same departure, lead, reference, contact, ticket mix and attenda
     'authorized',
   );
 });
+
+it('shows NO_SHOW in both vendor views while leaving the voucher void and accounting cancelled', async () => {
+  const { service, tx, booking, row } = setup();
+  tx.publicIdentifier = { findMany: async () => [] };
+  const cancelledAt = new Date('2026-12-13T12:00Z');
+  Object.assign(booking, { status: 'CANCELLED', cancellation: { cancelledAt, calculationSnapshot: { policy: 'NO_SHOW' } } });
+  row.status = 'VOIDED';
+  row.bookingId = booking.id;
+  tx.bookingFulfilment.findMany = jest.fn().mockResolvedValue([row]);
+  tx.bookingFulfilment.findFirst = jest.fn().mockResolvedValue(row);
+  const items = await service.vendorList(vendor, {}) as any[];
+  expect(items[0]).toMatchObject({ status: 'VOIDED', booking: { status: 'NO_SHOW', noShowAt: cancelledAt } });
+  expect(tx.bookingFulfilment.findMany.mock.calls[0][0].include.booking.include.cancellation.select.calculationSnapshot).toBe(true);
+  expect((await service.vendorDetail(vendor, booking.id)).booking.status).toBe('NO_SHOW');
+  expect((await service.adminDetail(booking.id)).booking.status).toBe('CANCELLED');
+  expect(booking.status).toBe('CANCELLED');
+  booking.cancellation.calculationSnapshot = {};
+  expect((await service.vendorDetail(vendor, booking.id)).booking.status).toBe('CANCELLED');
+});

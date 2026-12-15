@@ -1,3 +1,4 @@
+import { vendorAttendance, vendorServiceDates } from '../bookings/vendor-booking-queues';
 import { reportPdf } from '../vendor-tools/report-output';
 import { simulationAvailable } from '../bookings/payment-flow';
 import { staffPhone, sendManifest, whatsappReady } from '../vendor-tools/report-delivery';
@@ -99,6 +100,14 @@ const include = {
   shares: { orderBy: { createdAt: 'desc' as const }, take: 20 },
 };
 
+const vendorInclude = {
+  ...include,
+  booking: { include: {
+    ...include.booking.include,
+    cancellation: { select: { calculationSnapshot: true, cancelledAt: true } },
+  } },
+} as const;
+
 @Injectable()
 export class FulfilmentService {
   constructor(
@@ -119,7 +128,7 @@ export class FulfilmentService {
       vendorTenantId: tenantId,
       recordType: 'CANONICAL',
       ...(scope?.outletIds ? { outletId: { in: scope.outletIds } } : {}),
-      ...(query.serviceDate ? { serviceDate: new Date(query.serviceDate) } : {}),
+      ...vendorServiceDates(query.serviceDate, query.serviceDate),
     };
     const search = query.q?.trim();
     if (search) {
@@ -176,7 +185,7 @@ export class FulfilmentService {
     const [rows, counts] = await Promise.all([
       this.prisma.bookingFulfilment.findMany({
         where: where(query.queue || 'ALL'),
-        include,
+        include: vendorInclude,
         orderBy: [
           { booking: { serviceDate: 'asc' } },
           { booking: { session: { localStartTime: 'asc' } } },
@@ -198,8 +207,9 @@ export class FulfilmentService {
       PublicEntity.BOOKING,
       rows.map((row) => row.bookingId),
     );
+    const now = new Date();
     const items = rows.map((row) =>
-      this.projection(row, codes.get(row.bookingId), permissionsFor(user).has('manifest.view')),
+      this.projection(row, codes.get(row.bookingId), permissionsFor(user).has('manifest.view'), now),
     );
     return counts ? { items, counts: Object.fromEntries(counts), page, take } : items;
   }
@@ -228,7 +238,7 @@ export class FulfilmentService {
   async vendorDetail(user: AuthUser, bookingId: string) {
     const row = await this.loadVendor(user, bookingId);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [bookingId]);
-    return this.projection(row, codes.get(bookingId), permissionsFor(user).has('manifest.view'));
+    return this.projection(row, codes.get(bookingId), permissionsFor(user).has('manifest.view'), new Date());
   }
   async adminDetail(bookingId: string) {
     const row = await this.prisma.bookingFulfilment.findUnique({ where: { bookingId }, include });
@@ -1179,14 +1189,15 @@ export class FulfilmentService {
     const tenantId = this.vendor(user);
     const row: any = await this.prisma.bookingFulfilment.findFirst({
       where: { bookingId, booking: { vendorTenantId: tenantId, recordType: 'CANONICAL' } },
-      include,
+      include: vendorInclude,
     });
     if (!row) throw new NotFoundException('Fulfilment not found');
     if (this.outletAccess)
       await this.outletAccess.resolve(user, row.booking.outletId, { mutation: true, existingObligation: true });
     return row;
   }
-  private projection(row: any, publicCode?: string, showContact = false) {
+  private projection(row: any, publicCode?: string, showContact = false, vendorNow?: Date) {
+    const attendance = vendorNow ? vendorAttendance(row.booking, vendorNow) : row.booking.status;
     const lead = row.booking.travellers?.find((person: any) => person.isLead);
     const { customerName, createdAt, confirmedAt, redemption, openValidFrom, openValidTo, sessionId } = row.booking;
     const readiness = this.readiness.evaluate({ booking: row.booking, fulfilment: row, evidence: row.evidence });
@@ -1230,7 +1241,9 @@ export class FulfilmentService {
         openValidTo,
         serviceDate: !sessionId && openValidFrom ? null : row.booking.serviceDate,
         serviceTimezone: row.booking.serviceTimezone,
-        status: row.booking.status,
+        status: attendance,
+        ...(vendorNow && attendance === 'NO_SHOW' && row.booking.cancellation
+          ? { noShowAt: row.booking.cancellation.cancelledAt } : {}),
         pax: row.booking.pax,
         snapshot: row.booking.operationalSnapshot,
       },

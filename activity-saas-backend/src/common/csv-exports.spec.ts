@@ -1,3 +1,4 @@
+import { BookingProjectionService } from '../bookings/booking-projection.service';
 import { BookingsService } from '../bookings/bookings.service';
 import { FulfilmentService } from '../fulfilment/fulfilment.service';
 import { FinanceService } from '../finance/finance.service';
@@ -23,7 +24,12 @@ describe('CSV protection at every export surface',()=>{
   });
   it('protects booking names and agency text while preserving pagination/amounts',async()=>{
     const service=new BookingsService(...Array(10).fill({}) as [any,any,any,any,any,any,any,any,any,any]);
-    jest.spyOn(service,'vendorPage').mockResolvedValue({items:[{bookingCode:'BK-1',snapshot:{productSnapshot:{productName:'=2+3'}},serviceDate:'2026-11-20',agent:{name:'@SUM(1,2)'},status:'CONFIRMED',travellers:[],amount:-100,currency:'INR'}],pagination:{totalPages:1}} as any);
+    const booking = new BookingProjectionService().forVendor({
+      bookingCode: 'BK-1', operationalSnapshot: { productSnapshot: { productName: '=2+3' } },
+      serviceDate: new Date('2026-11-20'), agentTenant: { name: '@SUM(1,2)' }, status: 'CONFIRMED',
+      travellers: [], economicsSnapshot: { vendorPayable: -100 }, currency: 'INR',
+    }, new Date('2026-11-19'));
+    jest.spyOn(service,'vendorPage').mockResolvedValue({items:[booking],pagination:{totalPages:1}} as any);
     const csv=await service.vendorCsv(owner,{} as any);
     expect(csv).toContain('"\t=2+3"');expect(csv).toContain('"\t@SUM(1,2)"');expect(csv).toContain(',-100,INR');
   });

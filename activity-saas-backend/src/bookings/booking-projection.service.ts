@@ -1,6 +1,6 @@
 import { agentPromotion } from '../commercial/agent-promotion';
 import { localPurchaseDate } from './open-dated';
-import { serviceWindowPassed } from './vendor-booking-queues';
+import { vendorAttendance } from './vendor-booking-queues';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -30,8 +30,9 @@ export class BookingProjectionService {
     const result = this.base(booking);
     const economics = booking.economicsSnapshot;
     let outcomeNote: string | undefined;
+    let completedOn: string | undefined;
+    result.status = vendorAttendance(booking, now);
     if (result.cancellation?.noShow) {
-      result.status = 'NO_SHOW';
       for (const event of result.timeline) {
         if (event.eventType === 'VENDOR_CANCELLED') event.eventType = 'GUEST_NO_SHOW';
       }
@@ -40,22 +41,22 @@ export class BookingProjectionService {
       if (completion && result.serviceDate) {
         const actual = localPurchaseDate(completion.createdAt, booking.serviceTimezone || 'Asia/Kolkata');
         if (actual < result.serviceDate) {
-          outcomeNote = 'Completed early. Originally scheduled for ' + result.serviceDate.toISOString().slice(0, 10) + '.';
-          result.serviceDate = actual;
+          completedOn = actual.toISOString().slice(0, 10);
+          outcomeNote = 'Completed on ' + completedOn
+            + ' before the scheduled service date of ' + result.serviceDate.toISOString().slice(0, 10) + '.';
         }
       }
-    } else if (serviceWindowPassed(booking, now)) {
-      if (booking.status === 'REDEEMED' || booking.status === 'FULFILLED') {
-        result.status = 'COMPLETED';
+    } else if (result.status !== booking.status) {
+      if (result.status === 'COMPLETED') {
         outcomeNote = 'Service day ended after check-in. Completion shown automatically.';
-      } else if (booking.status === 'CONFIRMED') {
-        result.status = 'NO_SHOW';
+      } else if (result.status === 'NO_SHOW') {
         outcomeNote = 'No check-in recorded by the end of the service day. Automatic status only. Refunds and payouts are unchanged.';
-      } else if (['NEW', 'PENDING', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION'].includes(booking.status)) {
-        result.status = 'CONFIRMATION_EXPIRED';
+      } else if (result.status === 'CONFIRMATION_EXPIRED') {
         outcomeNote = 'The service window ended before confirmation.';
       }
     }
-    return { ...result, bookingStatus: booking.status, outcomeNote, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
+    const productName = booking.operationalSnapshot?.productSnapshot?.productName?.trim()
+      || booking.productRevision?.productName || booking.product?.currentRevision?.productName || booking.product?.productCode;
+    return { ...result, productName, completedOn, bookingStatus: booking.status, outcomeNote, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
   forAdmin(booking: any) { return { ...this.base(booking), rescheduleRequest: booking.rescheduleRequests?.[0] ?? null, amount: Number(booking.amount), currency: booking.currency, vendorTenant: booking.vendorTenant, agentTenant: booking.agentTenant, agentUser: booking.agentUser, product: booking.product, ratePlan: booking.ratePlan, economicsSnapshot: booking.economicsSnapshot, inventoryHolds: booking.inventoryHolds, inventoryAllocations: booking.inventoryAllocations }; }
 }

@@ -25,6 +25,7 @@ export type FulfilmentRow = {
     createdAt?: string;
     confirmedAt?: string;
     redeemedAt?: string;
+    noShowAt?: string;
     openValidFrom?: string;
     openValidTo?: string;
     snapshot?: {
@@ -51,6 +52,7 @@ const labels: Record<string, string> = {
   PENDING: 'Queued',
   NOT_REQUESTED: 'Not requested',
   REDEEMED: 'Checked in',
+  NO_SHOW: 'No-show',
   VOIDED: 'Void',
   SUPERSEDED: 'Replaced',
   REVIEW: 'Policy review',
@@ -74,7 +76,7 @@ export function Status({ value }: { value: string }) {
     ? 'info'
     : ['CURRENT', 'VOUCHER_READY', 'COMPLETED', 'SUCCEEDED'].includes(value)
       ? 'ok'
-      : /VOID|FAILED|REJECTED|EXPIRED|CANCELLED|REVIEW/.test(value)
+      : /VOID|FAILED|REJECTED|EXPIRED|CANCELLED|NO_SHOW|REVIEW/.test(value)
         ? 'bad'
         : 'wait';
   return <span className={'fc-tag ' + tone}>{label(value)}</span>;
@@ -115,6 +117,7 @@ export function FulfilmentDrawer({
     ...row.evidence.map((item) => ({ date: item.createdAt, title: label(item.kind) + ' added' })),
     ...row.vouchers.map((item) => ({ date: item.generatedAt, title: 'Voucher v' + item.version + ' generated' })),
     { date: booking.redeemedAt, title: 'Checked in' },
+    { date: booking.noShowAt, title: 'Guest marked as a no-show' },
   ]
     .filter((item) => item.date)
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
@@ -209,6 +212,9 @@ export function FulfilmentDrawer({
           <Status value={booking.status} />
           <Status value={stateOf(row)} />
         </div>
+        {booking.status === 'NO_SHOW' && !booking.noShowAt && (
+          <p>No check-in recorded by the end of the service day. Refunds and payouts are unchanged.</p>
+        )}
         <dl>
           <dt>Service</dt>
           <dd>

@@ -469,6 +469,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                       <td>
                         <strong>{row.serviceDate ? compactDate.format(new Date(row.serviceDate)) : bookingVisitLabel(row)}</strong>
                         <small>{row.snapshot?.sessionSnapshot?.localStartTime}</small>
+                        {row.completedOn && <small>Completed {compactDate.format(new Date(row.completedOn))}</small>}
                       </td>
                       <td>
                         <button
@@ -482,7 +483,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                         <small>{row.agent?.name || 'Direct booking'}</small>
                       </td>
                       <td>
-                        {row.snapshot?.productSnapshot?.productName || 'Legacy'}
+                        {row.productName || row.snapshot?.productSnapshot?.productName || 'Legacy'}
                         <small>{row.snapshot?.variantSnapshot?.name}</small>
                       </td>
                       <td>
@@ -699,7 +700,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
         >
           <header>
             <div>
-              <h2 id="booking-detail-title">{selected.snapshot?.productSnapshot?.productName || selected.bookingCode}</h2>
+              <h2 id="booking-detail-title">{selected.productName || selected.snapshot?.productSnapshot?.productName || selected.bookingCode}</h2>
               <small>
                 {selected.snapshot?.variantSnapshot?.name} · {bookingVisitLabel(selected)}{' '}
                 {selected.snapshot?.sessionSnapshot?.localStartTime}

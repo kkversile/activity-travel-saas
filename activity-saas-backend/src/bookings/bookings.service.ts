@@ -1,6 +1,6 @@
 import { allowNew } from '../finance/collections';
 import { weatherEnabled } from './automatic-refund';
-import { serviceWindowPassed, scopedVendorQueues, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
+import { vendorServiceDates, serviceWindowPassed, scopedVendorQueues, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
 import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
 import { pickupOffer, resolvePickup } from '../common/pickup-options';
@@ -44,16 +44,27 @@ import { vendorConfirmationReminder } from '../common/notification-templates';
 
 const bookingInclude = { paymentOrder:{select:{method:true,state:true}}, rescheduleRequests: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: bookingRescheduleSummary }, weatherReschedules: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, reason: true, refundAllowed: true, createdAt: true, resolvedAt: true } }, events: { orderBy: { createdAt: 'asc' } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, economicsSnapshot: true, inventoryHolds: true, inventoryAllocations: true, fulfilment: { include: { vouchers: { where: { status: 'CURRENT' }, select: { voucherCode: true } } } }, cancellation: { include: { refund: true, financialEvents: true, vendorSettlementResolution: {select:{finalVendorPayable:true}} } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, agentUser: { select: { id: true, fullName: true, email: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } } } as const satisfies Prisma.BookingInclude;
 
-function serviceDateRange(from?: string, to?: string) {
-  if (!from && !to) return undefined;
-  const range: { gte?: Date; lt?: Date } = {};
-  if (from) range.gte = new Date(`${from}T00:00:00.000Z`);
-  if (to) {
-    const exclusiveEnd = new Date(`${to}T00:00:00.000Z`);
-    exclusiveEnd.setUTCDate(exclusiveEnd.getUTCDate() + 1);
-    range.lt = exclusiveEnd;
-  }
-  return range;
+const vendorBookingInclude = {
+  ...bookingInclude,
+  productRevision: { select: { productName: true } },
+  product: { select: { productCode: true, currentRevision: { select: { productName: true } } } },
+} as const satisfies Prisma.BookingInclude;
+
+function exportServiceDate(row: { serviceDate?: Date | string | null; openValidFrom?: Date; openValidTo?: Date }) {
+  const day = (date: Date | string) => new Date(date).toISOString().slice(0, 10);
+  if (row.serviceDate) return day(row.serviceDate);
+  return row.openValidFrom && row.openValidTo ? day(row.openValidFrom) + ' to ' + day(row.openValidTo) : '';
+}
+
+// Use the same supplier amounts as the booking drawer. Never substitute a
+// guest charge or agent price when a vendor payable was not recorded.
+function exportVendorAmount(row: ReturnType<BookingProjectionService['forVendor']>) {
+  if (row.finalVendorPayable != null) return [row.finalVendorPayable, 'Final vendor payout'] as const;
+  if (row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN') return [0, 'Final vendor payout'] as const;
+  const amount = row.economics?.netVendorPayable ?? row.economics?.vendorPayable;
+  if (amount == null) return ['N/A', 'Vendor amount unavailable'] as const;
+  const original = ['CANCELLED', 'WEATHER_RESCHEDULING', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(row.bookingStatus);
+  return [amount, original ? 'Original vendor amount' : 'Vendor payable'] as const;
 }
 
 @Injectable()
@@ -587,7 +598,7 @@ export class BookingsService {
     const vendorTenantId = requireTenant(user);
     const outletScope = await this.vendorOutletScope(user, query.outletId, true);
     const search = query.q?.trim();
-    const serviceDates = serviceDateRange(query.from, query.to);
+    const serviceDates = vendorServiceDates(query.from, query.to);
     const publicMatches = search
       ? await this.prisma.publicIdentifier.findMany({
           where: { entityType: PublicEntity.BOOKING, publicCode: { contains: search, mode: 'insensitive' } },
@@ -603,7 +614,7 @@ export class BookingsService {
         ...(query.bookingMode ? { bookingMode: query.bookingMode } : {}),
         ...(query.channel ? { channel: query.channel } : {}),
         ...(query.agentTenantId ? { agentTenantId: query.agentTenantId } : {}),
-        ...(serviceDates ? { serviceDate: serviceDates } : {}),
+        ...serviceDates,
         ...(search ? { OR: [
           { bookingCode: { contains: search, mode: 'insensitive' } },
           { customerName: { contains: search, mode: 'insensitive' } },
@@ -614,7 +625,7 @@ export class BookingsService {
           ...(publicMatches.length ? [{ id: { in: publicMatches.map((row: any) => row.entityId) } }] : []),
         ] } : {}),
       },
-      include: bookingInclude,
+      include: vendorBookingInclude,
       orderBy: [{ confirmationDueAt: 'asc' }, { createdAt: 'desc' }],
       ...(query.page ? { skip: (query.page - 1) * Math.min(query.limit ?? 25, 100), take: Math.min(query.limit ?? 25, 100) } : { skip: 0, take: 200 }),
     });
@@ -630,7 +641,7 @@ export class BookingsService {
     const vendorTenantId = requireTenant(user);
     const outletScope = await this.vendorOutletScope(user, query.outletId, true);
     const search = query.q?.trim();
-    const serviceDates = serviceDateRange(query.from, query.to);
+    const serviceDates = vendorServiceDates(query.from, query.to);
     const publicMatches = search ? await this.prisma.publicIdentifier.findMany({ where: { entityType: PublicEntity.BOOKING, publicCode: { contains: search, mode: 'insensitive' } }, select: { entityId: true } }) : [];
     const scope = {
       vendorTenantId,
@@ -644,7 +655,7 @@ export class BookingsService {
       ...(query.bookingMode ? { bookingMode: query.bookingMode } : {}),
       ...(query.channel ? { channel: query.channel } : {}),
       ...(query.agentTenantId ? { agentTenantId: query.agentTenantId } : {}),
-      ...(serviceDates ? { serviceDate: serviceDates } : {}),
+      ...serviceDates,
       ...(search ? { OR: [
         { bookingCode: { contains: search, mode: 'insensitive' } }, { customerName: { contains: search, mode: 'insensitive' } },
         { customerEmail: { contains: search, mode: 'insensitive' } }, { travellers: { some: { phone: { contains: search, mode: 'insensitive' } } } },
@@ -664,12 +675,12 @@ export class BookingsService {
     const where = whereFor(query.queue);
     // The navigation badge follows outlet scope, independent of the table's filters.
     const filtered = query.productId || query.status || query.statusGroup || query.recordType || query.bookingMode
-      || query.channel || query.agentTenantId || serviceDates || search;
+      || query.channel || query.agentTenantId || query.from || query.to || search;
     const [totals, items, products, unfilteredActions] = await Promise.all([
       query.counts
         ? Promise.all(vendorQueues.map(async queue => [queue, await this.prisma.booking.count({ where: whereFor(queue) })] as const))
         : this.prisma.booking.count({ where }),
-      this.prisma.booking.findMany({ where, include: bookingInclude, orderBy: vendorQueueOrder(query.queue), skip: (page - 1) * limit, take: limit }),
+      this.prisma.booking.findMany({ where, include: vendorBookingInclude, orderBy: vendorQueueOrder(query.queue), skip: (page - 1) * limit, take: limit }),
       query.filterOptions ? this.prisma.product.findMany({
         where: { tenantId: vendorTenantId, bookings: { some: scope } },
         select: { id: true, productCode: true, currentRevision: { select: { productName: true } } },
@@ -687,14 +698,26 @@ export class BookingsService {
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
   async vendorCsv(user: AuthUser, query: BookingListQueryDto) {
-    const rows: any[] = [];
+    const rows: ReturnType<BookingProjectionService['forVendor']>[] = [];
     const first = await this.vendorPage(user, { ...query, page: 1, limit: 100 });
     rows.push(...first.items);
     for (let page = 2; page <= first.pagination.totalPages; page += 1) rows.push(...(await this.vendorPage(user, { ...query, page, limit: 100 })).items);
-    const lines = [['Booking', 'Product', 'Service date', 'Agent', 'Status', 'Pax', 'Amount', 'Currency', 'Reference', 'Lead guest'], ...rows.map((row: any) => [row.publicCode || row.bookingCode, row.snapshot?.productSnapshot?.productName || '', row.serviceDate, row.agent?.name || '', row.status, row.travellers?.reduce((sum: number, item: any) => sum + Number(item.quantity || 1), 0) || '', row.amount ?? '', row.currency || 'INR', row.publicCode ? row.bookingCode : '', row.travellers?.find((person: any) => person.isLead)?.fullName || row.customerName || ''])];
+    const lines = [
+      ['Booking', 'Product', 'Service date', 'Agent', 'Status', 'Pax', 'Amount', 'Currency', 'Reference', 'Lead guest', 'Amount basis'],
+      ...rows.map(row => {
+        const [amount, basis] = exportVendorAmount(row);
+        const pax = row.travellers?.reduce((sum: number, t: any) => sum + Number(t.quantity || 1), 0)
+          || row.pax || row.snapshot?.travellerSummary?.totalPax || row.snapshot?.travellerSummary?.guestCount;
+        return [
+          row.publicCode || row.bookingCode, row.productName, exportServiceDate(row), row.agent?.name,
+          row.status, pax, amount, row.economics?.currency || row.currency, row.publicCode ? row.bookingCode : '',
+          row.travellers?.find((t: any) => t.isLead)?.fullName?.trim() || row.customerName, basis,
+        ];
+      }),
+    ];
     return `${lines.map((line) => line.map((value) => csvCell(value, false)).join(',')).join('\r\n')}\r\n`;
   }
-  async vendorDetail(user: AuthUser, id: string, outletId?: string) { const vendorTenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, true); const row = await this.prisma.booking.findFirst({ where: { id, vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: bookingInclude }); if (!row) throw new NotFoundException('Booking not found');
+  async vendorDetail(user: AuthUser, id: string, outletId?: string) { const vendorTenantId = requireTenant(user); const scope = await this.vendorOutletScope(user, outletId, true); const row = await this.prisma.booking.findFirst({ where: { id, vendorTenantId, ...(scope.outletIds ? { outletId: { in: scope.outletIds } } : {}) }, include: vendorBookingInclude }); if (!row) throw new NotFoundException('Booking not found');
     const detail = this.projection.forVendor(row);
     if (row.mockPayment && row.status === 'CONFIRMED' && row.paymentOrder?.state === 'CAPTURED' && simulationAvailable()) {
       const config = await this.prisma.paymentGatewayConfig.findUnique({where:{id:gatewayId}});
