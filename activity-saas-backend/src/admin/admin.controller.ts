@@ -19,7 +19,7 @@ import {
 import { UpdatePlatformThemeDto } from './governance.dto';
 import { ApiBody, ApiOkResponse, ApiQuery, ApiTags } from "@nestjs/swagger";
 import { BookingMode, BookingRecordType, BookingStatus, UserRole } from "@prisma/client";
-import { JwtAuthGuard } from "../auth/jwt-auth.guard";
+import { JwtAuthGuard, RecentLogin } from "../auth/jwt-auth.guard";
 import { AuthUser } from "../common/auth.types";
 import { CurrentUser } from "../common/current-user.decorator";
 import { Roles } from "../common/roles.decorator";
@@ -189,6 +189,7 @@ export class AdminController {
   ) {
     return this.service.setAdminStatus(user, id, dto.active);
   }
+  @RecentLogin()
   @Patch("platform-admins/:id/password")
   @Roles(UserRole.SUPER_ADMIN)
   resetAdminPassword(
@@ -198,6 +199,7 @@ export class AdminController {
   ) {
     return this.service.resetAdminPassword(user, id, dto.password);
   }
+  @RecentLogin()
   @Patch("users/:id/password")
   @Roles(UserRole.SUPER_ADMIN)
   resetManagedUserPassword(

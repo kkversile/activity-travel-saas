@@ -266,7 +266,8 @@ async function bootstrap() {
   app.use(correlation.use.bind(correlation));
   app.enableCors({
     origin: config.get<string>('CORS_ORIGINS', 'http://localhost:3007').split(',').map((v) => v.trim()),
-    credentials: false,
+    credentials: true,
+    exposedHeaders: ['X-Voya-Auth'],
   });
   app.use(json({ limit: '2mb', verify: (req, _res, buffer) => {
     if (/\/api\/storefront\/razorpay\/[^/]+\/webhook(?:\?|$)/.test(req.url || '')) {

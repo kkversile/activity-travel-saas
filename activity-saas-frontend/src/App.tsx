@@ -1,3 +1,5 @@
+import { LoginExpired, sessionEvent } from './browserSession';
+import { SessionDialogs, SessionButton } from './components/SessionDialogs';
 import { CheckInDesk } from './pages/CheckInDesk';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import './release-v2.css';
@@ -73,7 +75,9 @@ export default function App() {
 }
 
 function PartnerApp() {
-    const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(Boolean(api.token)); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+    const [user, setUser] = useState<User | null>(null); const [page, setPage] = useState<VendorPage>(() => vendorPageFromPath(window.location.pathname)); const [profile, setProfile] = useState<VendorProfile | null>(null); const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null); const [hubCounts, setHubCounts] = useState<{ bookings: number; products: number; kyc: number; reviews: number }>({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); const [checking, setChecking] = useState(api.canResume); const [changePasswordOpen, setChangePasswordOpen] = useState(false); const [publicRoute, setPublicRoute] = useState(() => routePath(window.location.pathname)); const [scopeReady, setScopeReady] = useState(false); const [outlets, setOutlets] = useState<VendorOutlet[]>([]); const [outletAccess, setOutletAccess] = useState<'ALL' | 'ASSIGNED' | null>(null); const [activeOutletId, setActiveOutletId] = useState<string | null>(null);
+  const [reconnect, setReconnect] = useState(false);
+  const [attempt, retry] = useState(0);
   const syncBookingCount = useCallback((bookings: number) => {
     setHubCounts(current => current.bookings === bookings ? current : { ...current, bookings });
   }, []);
@@ -85,15 +89,34 @@ function PartnerApp() {
   const soleProductOutletId = page === 'add-product' && addProductOutlets.length === 1 ? addProductOutlets[0].id : null;
 
   useEffect(() => {
-    if (!api.token) { setChecking(false); return; }
+    const stop = api.listen();
+    const end = () => { setUser(null); setChecking(false); setChangePasswordOpen(false); };
+    window.addEventListener(sessionEvent, end);
+    return () => { stop(); window.removeEventListener(sessionEvent, end); };
+  }, []);
+  useEffect(() => {
+    if (!reconnect) return;
+    const resume = () => retry(n => n + 1);
+    window.addEventListener('online', resume);
+    const timer = window.setTimeout(resume, 10000);
+    return () => { window.clearTimeout(timer); window.removeEventListener('online', resume); };
+  }, [reconnect, attempt]);
+  useEffect(() => {
+    if (!api.canResume) { setChecking(false); setReconnect(false); return; }
+    let active = true;
+    setChecking(true);
+    setReconnect(false);
     async function getUser() {
+      if (!api.token) await api.renew();
       try { return await api.request<User>('/auth/me'); }
       catch (error) {
-        if (!api.restoreAdminSession()) throw error;
+        if ((error as {status?: number}).status !== 401 || !api.restoreAdminSession()) throw error;
+        await api.renew();
         return api.request<User>('/auth/me');
       }
     }
     void getUser().then(nextUser => {
+      if (!active) return;
       setUser(nextUser);
       if (!nextUser.mustChangePassword || nextUser.isImpersonating) return;
       setChangePasswordOpen(true);
@@ -101,8 +124,13 @@ function PartnerApp() {
         setPage('onboarding');
         window.history.replaceState({}, '', appPath(vendorPaths.onboarding));
       }
-    }).catch(() => api.setToken(null)).finally(() => setChecking(false));
-  }, []);
+    }).catch(error => {
+      if (!active) return;
+      if (error instanceof LoginExpired || error?.status === 401) api.setToken(null);
+      else setReconnect(true);
+    }).finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, [attempt]);
   useEffect(() => { const onPopState = () => setPublicRoute(routePath(window.location.pathname)); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState); }, []);
   useEffect(() => {
     let cancelled = false;
@@ -175,13 +203,14 @@ function PartnerApp() {
     proceed();
     return true;
   }
-  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); api.setToken(null); api.setActiveOutletId(null); sessionStorage.removeItem('voya-new_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
+  function logout() { const url = new URL(window.location.href); url.searchParams.delete('outletId'); window.history.replaceState({}, '', url); void api.logout(); api.setActiveOutletId(null); sessionStorage.removeItem('voya-new_impersonation_original_token'); setUser(null); setProfile(null); setOnboardingStatus(null); setHubCounts({ bookings: 0, products: 0, kyc: 0, reviews: 0 }); setOutlets([]); setOutletAccess(null); setActiveOutletId(null); setChangePasswordOpen(false); }
   function navigatePublic(path: string) {
     window.history.pushState({}, '', `${appPath(path)}#partner-account`);
     setPublicRoute(path);
   }
   const storefront = publicRoute.match(/^\/site\/([a-z0-9-]{3,48})\/?$/);
   if (storefront) return <Suspense fallback={<Loading />}><VendorStorefront key={storefront[1]} slug={storefront[1]} /></Suspense>;
+  if (reconnect) return <div className="boot" role="status">Unable to reach Voya. Reconnecting… <button className="btn" onClick={() => retry(n => n + 1)}>Retry now</button></div>;
   if (checking || (user?.role === 'VENDOR' && user.organizationRole !== 'CHECK_IN' && !user.mustChangePassword && !user.partnerSupportPreview && !scopeReady)) return <div className={`boot${routePath(window.location.pathname).startsWith('/vendor/') ? ' vendor-theme-scope' : /^\/(admin|agent)\//.test(routePath(window.location.pathname)) ? ' console-theme-scope' : ''}`}>Loading Voya...</div>;
   async function handleLogin(nextUser: User) {
     setUser(nextUser);
@@ -265,8 +294,8 @@ function PartnerApp() {
       .map(item => ({ ...item, count: counts[item.key] }));
     app = <VendorShell key={workspace + ':' + (activeOutletId || 'all-outlets')} onboardingStatus={onboardingStatus} activeKey={page === 'fulfilment' ? 'bookings' : page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={addProductOutlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={soleProductOutletId ? undefined : changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;
   }
-  const passwordDialog = user && changePasswordOpen ? <ChangePasswordDialog key={`${user.id || user.sub || user.email}-${Boolean(user.mustChangePassword)}`} theme={user.role === 'VENDOR' ? 'vendor' : 'console'} required={Boolean(user.mustChangePassword)} onClose={() => setChangePasswordOpen(false)} onChanged={() => setUser((current) => current ? { ...current, mustChangePassword: false } : current)} /> : null;
-  return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={onPartnerSessionEnded} />{app}{passwordDialog}</> : <>{app}{passwordDialog}</>;
+  const passwordDialog = user && changePasswordOpen ? <ChangePasswordDialog key={`${user.id || user.sub || user.email}-${Boolean(user.mustChangePassword)}`} theme={user.role === 'VENDOR' ? 'vendor' : 'console'} required={Boolean(user.mustChangePassword)} onClose={() => setChangePasswordOpen(false)} onChanged={logout} /> : null;
+  return user.isImpersonating ? <><ImpersonationBanner user={user} onEnded={onPartnerSessionEnded} />{app}{passwordDialog}</> : <>{app}{passwordDialog}<SessionDialogs/></>;
 }
 
 type AdminNavigationOptions = Omit<AdminAlertNavigation, 'section' | 'tab'> & {
@@ -509,6 +538,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     <div className="sidebar-foot">
       <div className="admin-user-avatar">{(user.fullName || user.email).slice(0, 2).toUpperCase()}</div>
       <div className="admin-user-details"><b>{user.fullName || user.email}</b><small>{roleLabel}</small></div>
+      <SessionButton className="admin-signout"/>
       <button type="button" className="admin-signout" onClick={logout}>Sign out</button>
     </div>
   </>;
@@ -598,6 +628,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   const signInDialog = useRef<HTMLDialogElement>(null);
   const registrationDialog = useRef<HTMLDialogElement>(null);
   const [registrationVisited, setRegistrationVisited] = useState(false);
+  const [remember, setRemember] = useState(true);
   const [mode, setMode] = useState<'password' | 'email' | 'otp'>('password');
   const [staffChallenge, setStaffChallenge] = useState<{ id: string; step: 'verify' | 'enroll' }>();
   const [staffSetupCode, setStaffSetupCode] = useState('');
@@ -657,6 +688,10 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
     dialog.showModal();
   }
 
+  const rememberChoice = <label className="session-remember">
+    <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+    <span>Keep me signed in on this device<small>Vendors and travel agents only. Uncheck on shared devices.</small></span>
+  </label>;
   const [deviceToken] = useState(() => {
     const key = 'voya-new_vendor_trusted_device';
     const saved = window.localStorage.getItem(key);
@@ -675,6 +710,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   async function submit(e: FormEvent) {
     e.preventDefault(); setBusy(true); setError(''); setNotice('');
     try {
+      api.remember = remember;
       const result = await api.login(email, password);
       if ('staffChallenge' in result) { setStaffChallenge(result.staffChallenge); setPassword(''); setCode(''); return; }
       api.setToken(result.accessToken); await onLogin(result.user);
@@ -722,7 +758,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
 
   async function verifyLoginCode(e: FormEvent) {
     e.preventDefault(); setBusy(true); setError('');
-    try { const result = await api.verifyVendorLoginCode(loginChallengeId, code, deviceToken); api.setToken(result.accessToken); await onLogin(result.user); }
+    try { api.remember = remember; const result = await api.verifyVendorLoginCode(loginChallengeId, code, deviceToken); api.setToken(result.accessToken); await onLogin(result.user); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -750,7 +786,7 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
   async function setPasswordAndContinue() {
     if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
     setBusy(true); setError('');
-    try { const result = await api.setVendorPassword(setupToken, password); api.setToken(result.accessToken); await onLogin(result.user); }
+    try { api.remember = remember; const result = await api.setVendorPassword(setupToken, password); api.setToken(result.accessToken); await onLogin(result.user); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -785,9 +821,10 @@ export function Login({ onLogin }: { onLogin: (user: User) => void | Promise<voi
       <button type="button" className="link-button" disabled={busy} onClick={resetStaffSignIn}>Start sign-in again</button>
     </> : mode === 'password' ? <><h2>Welcome back</h2><p className="muted">Sign in with your email or verified mobile number and password.</p>
       {showDemoRoleButtons && <div className="login-role-buttons">{loginKinds.map(([kind, label]) => <button type="button" className="btn" key={kind} onClick={() => { setEmail(demoCredentials[kind].email); setPassword(demoCredentials[kind].password); }}>{label} Login</button>)}</div>}<button type="button" className="link-button login-switch" onClick={() => { setMode('email'); setPassword(''); setError(''); setNotice(''); }}>First-time access or reset password</button><label className="field"><span>Email or mobile</span><input required type="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email or mobile number" /></label><label className="field"><span>Password</span><input required type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label><button type="button" className="link-button login-switch" onClick={() => { setMode('otp'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>Log in with OTP instead</button>
+      {rememberChoice}
       <button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : 'Sign in'}</button>
       <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>
-    </> : mode === 'otp' ? <><h2>{loginChallengeId ? 'Enter your sign-in code' : 'Log in with OTP'}</h2><p className="muted">{loginChallengeId ? `We sent a 6-digit code to ${email}.` : 'Sign in without a password using a one-time email code.'}</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>← Use password login</button>{!loginChallengeId ? <label className="field"><span>Email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label> : <><label className="field"><span>6-digit sign-in code</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>{demoOtp && <small className="login-demo-note">Local demo code: {demoOtp}</small>}<div className="login-resend">{resendCooldown > 0 ? <span>Resend sign-in code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void resendLoginCode()}>Resend code</button>}</div></>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : loginChallengeId ? 'Verify and sign in' : 'Send sign-in code'}</button>{!loginChallengeId && <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>}</> : <><h2>Email access</h2><p className="muted">Verify your email to create vendor access or reset your password.</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setEmailCodeSent(false); setSetupToken(''); setPassword(''); setError(''); setResendCooldown(0); }}>← Use password login</button><label className="field"><span>Email</span><input required type="email" value={email} disabled={emailCodeSent} onChange={(e) => setEmail(e.target.value)} /></label>{emailCodeSent && !setupToken && <label className="field"><span>6-digit email code</span><input required inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>}{setupToken && <label className="field"><span>{activation ? 'Create password' : 'New password'}</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /></label>}{emailCodeSent && !setupToken && <div className="login-resend">{resendCooldown > 0 ? <span>Resend code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailCode()}>Resend code</button>}</div>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : !emailCodeSent ? 'Send email code' : !setupToken ? 'Verify code' : activation ? 'Create account and continue' : 'Reset password and continue'}</button></>}
+    </> : mode === 'otp' ? <>{rememberChoice}<h2>{loginChallengeId ? 'Enter your sign-in code' : 'Log in with OTP'}</h2><p className="muted">{loginChallengeId ? `We sent a 6-digit code to ${email}.` : 'Sign in without a password using a one-time email code.'}</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setLoginChallengeId(''); setCode(''); setDemoOtp(''); setError(''); setNotice(''); }}>← Use password login</button>{!loginChallengeId ? <label className="field"><span>Email</span><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label> : <><label className="field"><span>6-digit sign-in code</span><input required autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>{demoOtp && <small className="login-demo-note">Local demo code: {demoOtp}</small>}<div className="login-resend">{resendCooldown > 0 ? <span>Resend sign-in code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void resendLoginCode()}>Resend code</button>}</div></>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : loginChallengeId ? 'Verify and sign in' : 'Send sign-in code'}</button>{!loginChallengeId && <p className="register-prompt">New to Partner Hub? <button type="button" className="link-button" onClick={onRegister}>Create a vendor account</button></p>}</> : <><h2>Email access</h2><p className="muted">Verify your email to create vendor access or reset your password.</p><button type="button" className="link-button login-switch" onClick={() => { setMode('password'); setEmailCodeSent(false); setSetupToken(''); setPassword(''); setError(''); setResendCooldown(0); }}>← Use password login</button><label className="field"><span>Email</span><input required type="email" value={email} disabled={emailCodeSent} onChange={(e) => setEmail(e.target.value)} /></label>{emailCodeSent && !setupToken && <label className="field"><span>6-digit email code</span><input required inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="123456" /></label>}{setupToken && <label className="field"><span>{activation ? 'Create password' : 'New password'}</span><input required type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" /></label>}{emailCodeSent && !setupToken && <div className="login-resend">{resendCooldown > 0 ? <span>Resend code in {resendCooldown}s</span> : <button type="button" className="link-button" disabled={busy} onClick={() => void requestEmailCode()}>Resend code</button>}</div>}<button className="btn primary wide" disabled={busy}>{busy ? 'Please wait...' : !emailCodeSent ? 'Send email code' : !setupToken ? 'Verify code' : activation ? 'Create account and continue' : 'Reset password and continue'}</button></>}
     {error && <div className="alert error">{error}</div>}{notice && <div className="alert info">{notice}</div>}{demoOtp && mode === 'email' && <small className="login-demo-note">Local demo only — the code is shown here because no email provider is configured.</small>}
     </form></dialog>
     <Register onRegistered={onLogin} onBack={() => { registrationDialog.current?.close(); openSignIn(); }} dialog={registrationDialog} loadOfferTypes={registrationVisited} />

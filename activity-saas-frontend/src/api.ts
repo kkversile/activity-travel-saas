@@ -1,3 +1,4 @@
+import { BrowserSession } from './browserSession';
 export type StaffChallenge = { id: string; step: 'verify' | 'enroll' };
 export type User = {
   staffRole?: string | null;
@@ -233,8 +234,8 @@ export class ApiError extends Error {
   constructor(status: number, message: string, code?: string, details?: unknown) { super(message); this.name = 'ApiError'; this.status = status; this.code = code; this.details = details; }
 }
 
-class ApiClient {
-  token = sessionStorage.getItem('voya-new_partner_session_token') || localStorage.getItem('voya-new_token');
+class ApiClient extends BrowserSession {
+  constructor() { super(API_BASE); }
   activeOutletId: string | null = null;
 
   setActiveOutletId(id: string | null) { this.activeOutletId = id; }
@@ -249,39 +250,24 @@ class ApiClient {
     return `${base}?${params.toString()}${hash ? `#${hash}` : ''}`;
   }
 
-  setToken(token: string | null) {
-    sessionStorage.removeItem('voya-new_partner_session_token');
-    this.token = token;
-    this.activeOutletId = null;
-    if (token) localStorage.setItem('voya-new_token', token);
-    else localStorage.removeItem('voya-new_token');
-  }
-
-  startPartnerSession(token: string) {
-    sessionStorage.setItem('voya-new_partner_session_token', token);
-    this.token = token;
+  override setToken(token: string | null) {
+    super.setToken(token);
     this.activeOutletId = null;
   }
 
-  restoreAdminSession() {
-    const legacyOriginal = sessionStorage.getItem('voya-new_impersonation_original_token');
-    const partnerSession = sessionStorage.getItem('voya-new_partner_session_token');
-    if (!legacyOriginal && !partnerSession) return false;
-    sessionStorage.removeItem('voya-new_impersonation_original_token');
-    this.setToken(legacyOriginal || localStorage.getItem('voya-new_token'));
-    return Boolean(this.token);
+  override startPartnerSession(token: string) {
+    super.startPartnerSession(token);
+    this.activeOutletId = null;
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const bodyIsFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
-    const res = await fetch(`${API_BASE}${this.scopedPath(path)}`, {
+    const signIn = ['/auth/login', '/auth/staff/verify', '/auth/vendor/login/verify',
+      '/auth/vendor/login/verify-link', '/auth/vendor/password', '/auth/register'].includes(path);
+    const res = await this.send(this.scopedPath(path), {
       ...init,
-      headers: {
-        ...(bodyIsFormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
-        ...(init.headers || {}),
-      },
-    });
+      headers: { ...(bodyIsFormData ? {} : { 'Content-Type': 'application/json' }), ...init.headers },
+    }, signIn);
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
       try {
@@ -299,7 +285,7 @@ class ApiClient {
   }
 
   async blob(path: string) {
-    const res = await fetch(`${API_BASE}${this.scopedPath(path)}`, { headers: this.token ? { Authorization: `Bearer ${this.token}` } : {} });
+    const res = await this.send(this.scopedPath(path), {}, false);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   }

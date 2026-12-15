@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { JwtAuthGuard, RecentLogin } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
 import { Permissions } from '../common/permissions.decorator';
@@ -25,6 +25,7 @@ export class ApprovedProfileController {
     return this.service.save(user, 'contacts', input);
   }
 
+  @RecentLogin()
   @Post('business')
   @Permissions('vendor.profile.edit')
   business(@CurrentUser() user: AuthUser, @Body() input: BusinessDto) {

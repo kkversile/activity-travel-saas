@@ -1,3 +1,4 @@
+import { PortalSessionService } from './portal-session.service';
 import { staffEmailReady, syncGuestLists } from '../vendor-tools/team-settings';
 import { readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
@@ -22,7 +23,8 @@ import { ChangePasswordDto, RegisterDto, SetVendorPasswordDto } from './register
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, @Optional() private readonly staff?: StaffSignInService) {}
+  constructor(private readonly prisma: PrismaService, private readonly jwt: JwtService, @Optional() private readonly staff?: StaffSignInService,
+    @Optional() private readonly sessions?: PortalSessionService) {}
 
   appearance() { return readPlatformTheme(this.prisma); }
 
@@ -67,7 +69,7 @@ export class AuthService {
       return this.staff.start(user);
     }
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    return this.issueToken(user, undefined, demoStaff);
+    return this.issueToken(user, request, undefined, demoStaff);
   }
 
   async enrollStaff(challengeId: string, setupCode: string) {
@@ -75,13 +77,13 @@ export class AuthService {
     return this.staff.beginEnrollment(challengeId, setupCode);
   }
 
-  async verifyStaff(challengeId: string, code: string) {
+  async verifyStaff(challengeId: string, code: string, request?: StaffRequest) {
     if (!this.staff) throw new ServiceUnavailableException('Staff sign-in is unavailable');
     const { user, factorVersion } = await this.staff.verify(challengeId, code);
-    return this.issueToken(user, factorVersion);
+    return this.issueToken(user, request, factorVersion);
   }
 
-  async verifyVendorLoginCode(challengeId: string, code: string, deviceToken: string) {
+  async verifyVendorLoginCode(challengeId: string, code: string, deviceToken: string, request?: StaffRequest) {
     const challenge = await this.prisma.emailAuthChallenge.findFirst({ where: { id: challengeId, purpose: EmailAuthChallengePurpose.LOGIN_VENDOR, consumedAt: null, expiresAt: { gt: new Date() } } });
     if (!challenge || challenge.attempts >= 5) throw new UnauthorizedException('Invalid or expired sign-in code');
     if (hashOtp(code.trim()) !== challenge.codeHash) {
@@ -102,10 +104,10 @@ export class AuthService {
       });
       await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } });
     });
-    return this.issueToken(user);
+    return this.issueToken(user, request);
   }
 
-  async verifyVendorLoginLink(token: string, deviceToken: string) {
+  async verifyVendorLoginLink(token: string, deviceToken: string, request?: StaffRequest) {
     const normalizedToken = token.trim();
     if (!/^[A-Za-z0-9_-]{43}$/.test(normalizedToken)) throw new UnauthorizedException('Invalid or expired verification link');
     const tokenHash = hashOtp(normalizedToken);
@@ -131,7 +133,7 @@ export class AuthService {
       });
       await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } });
     });
-    return this.issueToken(user);
+    return this.issueToken(user, request);
   }
 
   async requestVendorLoginCode(email: string) {
@@ -212,7 +214,7 @@ export class AuthService {
     return { setupToken, email: normalizedEmail, purpose: challenge.purpose };
   }
 
-  async setVendorPassword(dto: SetVendorPasswordDto) {
+  async setVendorPassword(dto: SetVendorPasswordDto, request?: StaffRequest) {
     const challenge = await this.prisma.emailAuthChallenge.findFirst({ where: { verificationTokenHash: hashOtp(dto.setupToken), verifiedAt: { not: null }, consumedAt: null, expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' } });
     if (!challenge) throw new UnauthorizedException('Your verification session has expired');
     const passwordHash = await hash(dto.password, 10);
@@ -234,10 +236,10 @@ export class AuthService {
       await tx.vendorProfile.create({ data: { tenantId: tenant.id, legalBusinessName: '', operatingCity: 'Not set', operatingRegion: 'Not set', voucherShortCode: await allocateVendorVoucherShortCode(tx) } });
       return created;
     });
-    return this.issueToken(user);
+    return this.issueToken(user, request);
   }
 
-  async register(dto: RegisterDto) {
+  async register(dto: RegisterDto, request?: StaffRequest) {
     const email = dto.email.toLowerCase();
     if (!dto.teamInviteToken) {
       if (!dto.category?.trim()) throw new BadRequestException('Select an active offer type before creating your account.');
@@ -279,7 +281,7 @@ export class AuthService {
         }
         return user;
       });
-      return this.issueToken(created);
+      return this.issueToken(created, request);
     }
     const slugBase = email.split('@')[0].replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vendor';
     const slug = `${slugBase}-${Date.now().toString().slice(-6)}`;
@@ -294,7 +296,7 @@ export class AuthService {
       return user;
     });
     const payload = { sub: created.id, email: created.email, role: created.role, tenantId: created.tenantId, organizationRole: created.organizationRole };
-    return this.issueToken(created);
+    return this.issueToken(created, request);
   }
 
   async previewVendorTeamInvitation(token: string) {
@@ -305,9 +307,12 @@ export class AuthService {
     return { email: invitation.mobile ? '' : invitation.email, mobileInvite: !!invitation.mobile, fullName: invitation.fullName, role: invitation.role, workspaceName: invitation.tenant.name, workspaceKind: invitation.tenant.kind, outlets: invitation.outletAssignments.map((assignment) => assignment.outlet), expiresAt: invitation.expiresAt };
   }
 
-  private async issueToken(user: { id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, staffFactorVersion?: number, demoStaff = false) {
+  private async issueToken(user: { passwordHash: string; id: string; email: string; fullName: string; role: UserRole; tenantId: string | null; organizationRole: any; staffRole?: string | null; active: boolean; mustChangePassword: boolean }, request?: StaffRequest, staffFactorVersion?: number, demoStaff = false) {
+    const session = request?.res && this.sessions ? await this.sessions.start(user, request, staffFactorVersion, demoStaff) : undefined;
     const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, mustChangePassword: user.mustChangePassword, ...(staffFactorVersion ? { staffFactorVersion } : {}), ...(demoStaff ? { demoStaff: true } : {}) };
-    return { accessToken: await this.jwt.signAsync(payload), user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, staffRole: user.staffRole, active: user.active, mustChangePassword: user.mustChangePassword } };
+    const accessToken = session ? await this.jwt.signAsync({ ...payload, sid: session.sid },
+      { expiresIn: session.browser ? '15m' : '8h' }) : await this.jwt.signAsync(payload);
+    return { accessToken, sessionId: session?.sid, user: { id: user.id, publicCode: await publicIdentifier(this.prisma, PublicEntity.USER, user.id), email: user.email, fullName: user.fullName, role: user.role, tenantId: user.tenantId, organizationRole: user.organizationRole, staffRole: user.staffRole, active: user.active, mustChangePassword: user.mustChangePassword } };
   }
 
   private vendorLoginVerificationUrl(token: string) {

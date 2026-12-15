@@ -19,7 +19,7 @@ describe('Demo staff password login', () => {
     'checks the password and binds the %s session to the configured account and network', async (role, id) => {
       const credentials = { email: role === 'ADMIN' ? 'admin-preview@voya.demo' : 'superadmin-preview@voya.demo', password: 'fixture-password' };
       const user = { id, role, active: true, email: credentials.email, passwordHash: await hash(credentials.password, 4) };
-      const db = { user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn() } };
+      const db = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) }, user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn() } };
       const jwt = { signAsync: jest.fn().mockResolvedValue('test'), verifyAsync: jest.fn() };
       const staff = { start: jest.fn().mockResolvedValue({ staffChallenge: {} }) };
       const auth = new AuthService(db as any, jwt as any, staff as any);
@@ -30,9 +30,9 @@ describe('Demo staff password login', () => {
       expect(staff.start).not.toHaveBeenCalled();
       const claims = jwt.signAsync.mock.calls[0][0];
       expect(claims.demoStaff).toBe(true);
-      jwt.verifyAsync.mockResolvedValue(claims);
+      jwt.verifyAsync.mockResolvedValue({ ...claims, sid: 'test' });
       await expect(guard.canActivate(context)).resolves.toBe(true);
-      jwt.verifyAsync.mockResolvedValueOnce({ ...claims, demoStaff: undefined });
+      jwt.verifyAsync.mockResolvedValueOnce({ ...claims, sid: 'test', demoStaff: undefined });
       await expect(guard.canActivate(context)).rejects.toMatchObject({status:401});
       const challenge = {staffChallenge:{}};
       await expect(auth.login(credentials, { ...request, socket: {remoteAddress:'192.0.2.11'} })).resolves.toEqual(challenge);
@@ -51,7 +51,7 @@ describe('Demo staff password login', () => {
       await expect(auth.login(credentials, client)).resolves.toMatchObject({ accessToken: 'test' });
       const previewClaims = jwt.signAsync.mock.calls.at(-1)![0];
       expect(previewClaims.demoStaff).toBe(true);
-      jwt.verifyAsync.mockResolvedValue(previewClaims);
+      jwt.verifyAsync.mockResolvedValue({ ...previewClaims, sid: 'test' });
       await expect(guard.canActivate(remoteContext)).resolves.toBe(true);
       for (const change of [{ id: 'other' }, { email: 'private@example.invalid' }, { role: role === 'ADMIN' ? 'SUPER_ADMIN' : 'ADMIN' }]) {
         db.user.findUnique.mockResolvedValueOnce({ ...user, ...change });

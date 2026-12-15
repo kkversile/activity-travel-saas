@@ -1,3 +1,4 @@
+import { SessionButton } from '../components/SessionDialogs';
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import type { AdminPage } from '../App';
 import { api } from '../api';
@@ -198,6 +199,7 @@ export default function AdminTopbar({ title, role, name, canOpen, hrefFor, navig
       <div className="admin-menu-row"><strong>{name}</strong><small>{role}</small></div>
       {canOpen('users') && <a className="admin-menu-row" href={hrefFor('users')} onClick={event => follow(event, 'users')}>Staff &amp; roles</a>}
       {canOpen('settings') && <a className="admin-menu-row" href={hrefFor('settings')} onClick={event => follow(event, 'settings')}>Settings</a>}
+      <SessionButton className="admin-menu-row" onOpen={close}/>
       <button type="button" className="admin-menu-row" onClick={logout}>Sign out</button>
     </section>}
   </header>;

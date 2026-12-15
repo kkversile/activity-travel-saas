@@ -2,6 +2,7 @@ import { OrganizationRole, UserRole } from '@prisma/client';
 
 export interface AuthUser {
   sub: string;
+  sid?: string;
   email: string;
   fullName?: string;
   role: UserRole;

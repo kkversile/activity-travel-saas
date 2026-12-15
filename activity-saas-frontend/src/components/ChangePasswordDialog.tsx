@@ -55,7 +55,7 @@ export default function ChangePasswordDialog({ onClose, required = false, onChan
             <label className="field"><span>Current password</span><input required type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
             <label className="field"><span>New password</span><input required minLength={8} type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
             <label className="field"><span>Confirm new password</span><input required minLength={8} type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>
-            <p className="muted password-help">Use at least 8 characters. Your current password is required to confirm this change.</p>
+            <p className="muted password-help">Use at least 8 characters. Confirm with your current password. Changing it signs you out on every device.</p>
           </div>
           <div className="modal-actions">
             {!required && <button type="button" className="btn" onClick={onClose}>Cancel</button>}

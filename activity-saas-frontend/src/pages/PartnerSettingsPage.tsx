@@ -1,3 +1,4 @@
+import { SessionButton } from '../components/SessionDialogs';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { ErrorBox } from '../components/Ui';
@@ -504,6 +505,7 @@ export function PartnerSettingsPage({ canManageTeam: manage = true }: { canManag
           </button>
         )}
       </header>
+      <SessionButton className="btn"/>
       {error && <ErrorBox error={error} />}
       {notice && (
         <div className="ts-info" role="status">

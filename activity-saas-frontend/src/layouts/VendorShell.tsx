@@ -1,3 +1,4 @@
+import { SessionButton } from '../components/SessionDialogs';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { VendorHelpContext, type HelpInfo } from '../vendorHelp';
@@ -122,8 +123,8 @@ export default function VendorShell({
       </nav>
       {showHelp && <button type="button" className="partner-sidebar-help" style={{ overflowWrap: 'anywhere' }} onClick={() => go('help')}>
         <b>Need help?</b>{help?.manager ? help.manager + ', your supply manager' : 'Voya Supply team'}
-        <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{help?.teamContact && help.manager && help.contact.phone && 'Team · '}
-          {help?.contact.phone || 'Help & support'}</span>
+        <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{help?.teamContact && help.manager && help.contact?.phone && 'Team · '}
+          {help?.contact?.phone || 'Help & support'}</span>
       </button>}
     </>;
   }
@@ -184,6 +185,7 @@ export default function VendorShell({
           {navItems.some(item => item.key === 'onboarding') && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('onboarding')}>Business profile &amp; KYC</button>}
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('settings')}>Team &amp; settings</button>
           {showHelp && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('help')}>Help &amp; support</button>}
+          <SessionButton/>
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={onChangePassword}>Change password</button>
           <button type="button" onClick={onSignOut}>Sign out</button>
         </div>

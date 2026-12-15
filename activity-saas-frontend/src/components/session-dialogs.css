@@ -1,0 +1,32 @@
+.session-dialog {
+  width: min(550px, 94vw);
+  max-height: 85dvh;
+  margin: auto;
+  border: 1px solid var(--voya-border);
+  background: var(--voya-surface);
+  color: var(--voya-surface-text, var(--voya-text));
+  box-shadow: 0 20px 70px #00132444;
+  padding: clamp(16px, 3vw, 26px);
+  border-radius: 18px;
+  font: 15px/1.5 system-ui,sans-serif;
+}
+.session-dialog::backdrop { background: #07142488; }
+.session-dialog header, .session-device { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+.session-dialog h2 { font-size: 20px; margin:0; }
+.session-dialog header button { background:none; color:inherit; border:none; font-size:24px; cursor:pointer; }
+.session-device { padding:14px 0; border-top:1px solid var(--voya-border); flex-wrap:wrap; }
+.session-device b { color:var(--voya-success); font-size:13px; }
+.session-dialog p, .session-device small { display:block; color:var(--voya-muted); }
+.session-dialog [role="alert"] { color:var(--voya-error); }
+.session-dialog [role="status"] { color:var(--voya-success); }
+.session-dialog .btn { margin: 8px 8px 0 0; }
+.session-dialog input { display:block; width:100%; padding:10px; border:1px solid var(--voya-control); border-radius:8px; margin:8px 0; }
+.login-page .session-remember { display:flex; align-items:flex-start; gap:10px; font-weight:600; text-align:left; font-size:14px; cursor:pointer; }
+.login-page .session-remember input[type="checkbox"] { width:17px; height:17px; min-height:0; margin:2px 0; padding:0; flex:none; accent-color:var(--voya-primary); }
+.session-remember small { display:block; margin-top:3px; font-weight:400; }
+
+.agent-topbar .agent-topbar-actions { flex-wrap:wrap; justify-content:flex-end; }
+@media (max-width:760px) {
+  .agent-topbar .agent-topbar-actions { gap:6px 12px; }
+  .agent-topbar .agent-topbar-actions .agent-text-button { white-space:normal; }
+}
