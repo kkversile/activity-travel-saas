@@ -58,6 +58,7 @@
     "rehearse:multi-outlet": "node scripts/rehearse-multi-outlet.cjs",
     "rehearse:staging-snapshot": "node scripts/rehearse-staging-snapshot.cjs",
     "verify:staging-copy": "node scripts/verify-staging-copy.cjs",
+    "db:migrate:fresh": "node scripts/bootstrap-fresh-database.cjs --replay",
     "db:bootstrap:fresh": "node scripts/bootstrap-fresh-database.cjs",
     "verify:release:matrix": "node scripts/verify-release-matrix.cjs",
     "verify:schema:alignment": "node scripts/verify-schema-alignment.cjs",
