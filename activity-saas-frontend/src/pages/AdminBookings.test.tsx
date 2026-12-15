@@ -526,7 +526,11 @@ describe('Admin bookings search and channels', () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path.startsWith('/admin/bookings?')) return { items: [current], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
       if (path.endsWith('/cancellation/preview')) return { eligible: true, financialState: 'CANCELLED_PENDING_FINANCIAL', bookingVersion: 3, bookingAmount: '1000', currency: 'INR' } as never;
-      if (path.endsWith('/cancellation')) { current = cancelled; return {} as never; }
+      if (path.endsWith('/cancellation')) {
+        current = cancelled;
+        const { financialState, refund, ...cancellation } = cancelled.cancellation;
+        return { id: cancelled.id, status: cancelled.status, financialState, cancellation, refund } as never;
+      }
       return current as never;
     });
     render(<AdminBookings />);
@@ -539,6 +543,51 @@ describe('Admin bookings search and channels', () => {
     await waitFor(() => expect(request).toHaveBeenCalledWith('/admin/bookings/booking-1/cancellation', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reasonCategory: 'OTHER', reason: 'Local flow verification', expectedBookingVersion: 3 }) })));
     expect(await dialog.findByText('Booking cancelled. Finance will determine the cancellation charge and refund.')).toBeInTheDocument();
     expect(dialog.getByText(/Financial status: CANCELLED PENDING FINANCIAL/)).toBeInTheDocument();
+  });
+
+  it.each(['unavailable', 'stale'])('keeps the cancellation receipt when the next booking read is %s', async failure => {
+    const confirmed = { ...booking, status: 'CONFIRMED', voucherCode: 'VOUCHER-1', refundWorkflow: null };
+    const { financialState, refund, ...cancellation } = {
+      id: 'cancel-1', initiator: 'ADMIN', reasonCategory: 'OTHER', reason: 'Local flow verification',
+      cancellationCharge: '0', refundEntitlement: '0', financialState: 'CANCELLED_PENDING_FINANCIAL', refund: null,
+    };
+    const receipt = { id: booking.id, status: 'CANCELLED', financialState, cancellation, refund };
+    let committed = false;
+    let readsAfterCommit = 0;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.startsWith('/admin/bookings?')) return {
+        items: [committed ? { ...confirmed, status: receipt.status } : confirmed],
+        pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+      } as never;
+      if (path.endsWith('/cancellation/preview')) return { eligible: true, bookingVersion: 3, currency: 'INR' } as never;
+      if (path.endsWith('/cancellation')) { committed = true; return receipt as never; }
+      if (!committed) return confirmed as never;
+      if (++readsAfterCommit === 1) {
+        if (failure === 'unavailable') throw new Error('Booking read failed');
+        return confirmed as never;
+      }
+      return { ...confirmed, status: receipt.status, voucherCode: null,
+        cancellation: { ...cancellation, financialState, refund }, notes: [{ id: 'new-note', reason: 'Updated staff note', createdAt: '2026-12-15T09:00:00Z' }],
+      } as never;
+    });
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Preview cancellation' }));
+    fireEvent.change(await drawer.findByLabelText('Reason'), { target: { value: 'Local flow verification' } });
+    fireEvent.click(drawer.getByRole('button', { name: 'Confirm admin cancellation' }));
+
+    expect(await drawer.findByText('Booking cancelled. Finance will determine the cancellation charge and refund.')).toBeVisible();
+    expect(drawer.getByText('Voucher voided')).toBeVisible();
+    expect(drawer.getByRole('link', { name: 'Open cancellation review' })).toHaveAttribute(
+      'href', '/admin/refunds?bookingId=booking-1&tab=review&cancellationId=cancel-1',
+    );
+    expect(drawer.queryByRole('region', { name: 'Administrator cancellation' })).toBeNull();
+    const refresh = await drawer.findByRole('button', { name: 'Refresh booking details' });
+    fireEvent.click(refresh);
+    expect(await drawer.findByText('Updated staff note')).toBeVisible();
+    expect(drawer.queryByRole('button', { name: 'Refresh booking details' })).toBeNull();
+    expect(request.mock.calls.filter(([path]) => path.endsWith('/cancellation'))).toHaveLength(1);
   });
 
   it('shows the website refund before confirmation and requires a fresh preview after a booking change', async () => {

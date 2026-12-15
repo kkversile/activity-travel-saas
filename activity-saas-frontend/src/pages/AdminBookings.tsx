@@ -7,7 +7,7 @@ import AdminBookingVendorContact from './AdminBookingVendorContact';
 import { rescheduleDayLabel } from '../components/BookingRescheduleDetails';
 import AdminBookingSummary from './AdminBookingSummary';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { api, ApiError, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
+import { api, ApiError, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingCancellation, type BookingView, type BookingFilterOptions } from '../api';
 import { downloadCsv } from '../downloadCsv';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
@@ -59,6 +59,12 @@ type CancellationPreview = {
   eligible: boolean; reasonCodes?: string[]; financialState?: string; bookingVersion?: number;
   bookingAmount?: string; currency?: string; websitePayment?: boolean;
   cancellationCharge?: string; refundEntitlement?: string;
+};
+type CancellationReceipt = {
+  status: 'CANCELLED';
+  financialState: BookingCancellation['financialState'];
+  cancellation: Omit<BookingCancellation, 'financialState' | 'refund'>;
+  refund: BookingCancellation['refund'];
 };
 const cancellationBlockers: Record<string, string> = {
   BOOKING_NOT_CANCELLABLE: 'The booking status does not allow cancellation.',
@@ -147,6 +153,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState('');
   const [cancelNotice, setCancelNotice] = useState('');
+  const [cancelDetailsUnavailable, setCancelDetailsUnavailable] = useState(false);
   const [manualBusy, setManualBusy] = useState(false);
   const [manualError, setManualError] = useState('');
   const [manualNotice, setManualNotice] = useState('');
@@ -316,29 +323,64 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     }
   }
 
+  async function refreshCancellationDetails(id: string) {
+    const isCurrent = () => new URLSearchParams(location.search).get('bookingId') === id;
+    try {
+      const updated = await api.request<AdminBooking>(`/admin/bookings/${id}`);
+      if (!isCurrent()) return;
+      if (updated.status === 'CANCELLED' && updated.cancellation) {
+        setSelected(updated);
+        setCancelDetailsUnavailable(false);
+      } else {
+        setCancelDetailsUnavailable(true);
+      }
+    } catch {
+      if (isCurrent()) setCancelDetailsUnavailable(true);
+    }
+  }
+
+  async function retryCancellationDetails(id: string) {
+    setCancelBusy(true);
+    try {
+      await refreshCancellationDetails(id);
+    } finally {
+      setCancelBusy(false);
+    }
+  }
+
   async function cancelAsAdmin() {
-    if (!selected || manualBusy || cancelBusy || !cancelPreview?.eligible || !cancelReason.trim()) return;
+    if (!selected || selected.cancellation || manualBusy || cancelBusy || !cancelPreview?.eligible || !cancelReason.trim()) return;
+    const id = selected.id;
+    const isCurrent = () => new URLSearchParams(location.search).get('bookingId') === id;
     setCancelBusy(true);
     setCancelError('');
     setCancelNotice('');
     try {
-      await api.request(`/admin/bookings/${selected.id}/cancellation`, {
+      const receipt = await api.request<CancellationReceipt>(`/admin/bookings/${id}/cancellation`, {
         method: 'POST',
         body: JSON.stringify({ reasonCategory: cancelCategory, reason: cancelReason.trim(), expectedBookingVersion: cancelPreview.bookingVersion }),
       });
+      if (isCurrent()) {
+        const cancellation: BookingCancellation = { ...receipt.cancellation, financialState: receipt.financialState, refund: receipt.refund };
+        setSelected(current => current?.id === id ? {
+          ...current, status: receipt.status, cancellation, voucherCode: null, refundWorkflow: undefined,
+          attentionReasons: current.attentionReasons?.filter(reason => reason === 'Open booking support ticket'),
+        } : current);
+        setCancelPreview(null);
+        setCancelReason('');
+        const outcome = cancellation.financialState;
+        const message = outcome === 'CANCELLED_PENDING_FINANCIAL' ? 'Finance will determine the cancellation charge and refund.'
+          : outcome === 'REFUNDED' ? 'The refund is recorded.'
+          : outcome === 'REFUND_PENDING' ? 'The refund was requested.'
+          : outcome === 'CANCELLED_NO_REFUND' ? 'No refund is due.' : '';
+        setCancelNotice(['Booking cancelled.', message].filter(Boolean).join(' '));
+      }
       refreshAdminNavigationCounts();
-      const updated = await api.request<AdminBooking>(`/admin/bookings/${selected.id}`);
-      setSelected(current => current?.id === updated.id ? updated : current);
-      setCancelPreview(null);
-      setCancelReason('');
-      const outcome = updated.cancellation?.financialState;
-      const message = outcome === 'CANCELLED_PENDING_FINANCIAL' ? 'Finance will determine the cancellation charge and refund.'
-        : outcome === 'REFUNDED' ? 'The refund is recorded.'
-        : outcome === 'REFUND_PENDING' ? 'The refund was requested.'
-        : outcome === 'CANCELLED_NO_REFUND' ? 'No refund is due.' : '';
-      setCancelNotice(['Booking cancelled.', message].filter(Boolean).join(' '));
-      await load();
+      const reload = load();
+      if (isCurrent()) await refreshCancellationDetails(id);
+      await reload;
     } catch (e) {
+      if (!isCurrent()) return;
       if (e instanceof ApiError && e.code === 'BOOKING_CHANGED') setCancelPreview(null);
       setCancelError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -355,6 +397,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     setCancelCategory('OTHER');
     setCancelError('');
     setCancelNotice('');
+    setCancelDetailsUnavailable(false);
     setManualError('');
     setManualNotice('');
     setRejecting(false);
@@ -469,7 +512,13 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           {canLogDispute && selected.recordType === 'CANONICAL' && !selected.hasOpenDispute &&
             <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id, action: 'log-dispute' })}>Log guest dispute</a>}
         </div>}
-      {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}<AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
+      {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}
+      {cancelDetailsUnavailable && <div className="alert warning" role="alert">
+        <p>Could not refresh the booking details.</p>
+        <button type="button" className="btn small" disabled={cancelBusy}
+          onClick={() => void retryCancellationDetails(selected.id)}>Refresh booking details</button>
+      </div>}
+      <AdminBookingSummary key={selected.id} booking={selected} canOperate={canOperate} onNoteSaved={note => saveBookingNote(selected.id, note)} />
       {manualNotice && <p className="alert success" role="status">{manualNotice}</p>}
       {manualError && <ErrorBox error={manualError} />}
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_MANUAL_REVIEW' && !manualNotice &&
