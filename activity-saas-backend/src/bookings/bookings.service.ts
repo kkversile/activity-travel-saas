@@ -46,6 +46,10 @@ const bookingInclude = { paymentOrder:{select:{method:true,state:true}}, resched
 
 const vendorBookingInclude = {
   ...bookingInclude,
+  settlementLines: { select: {
+    lineType: true, currency: true, netVendorPayable: true,
+    batch: { select: { batchCode: true, vendorTenantId: true, outletId: true, currency: true, status: true } },
+  } },
   productRevision: { select: { productName: true } },
   product: { select: { productCode: true, currentRevision: { select: { productName: true } } } },
 } as const satisfies Prisma.BookingInclude;
@@ -62,6 +66,7 @@ function exportVendorAmount(row: ReturnType<BookingProjectionService['forVendor'
   if (row.finalVendorPayable != null) return [row.finalVendorPayable, 'Final vendor payout'] as const;
   if (row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN') return [0, 'Final vendor payout'] as const;
   const amount = row.economics?.netVendorPayable ?? row.economics?.vendorPayable;
+  if (amount == null && row.archiveSettlement) return [row.archiveSettlement.amount, 'Settlement line'] as const;
   if (amount == null) return ['N/A', 'Vendor amount unavailable'] as const;
   const original = ['CANCELLED', 'WEATHER_RESCHEDULING', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(row.bookingStatus);
   return [amount, original ? 'Original vendor amount' : 'Vendor payable'] as const;
@@ -617,6 +622,8 @@ export class BookingsService {
         ...serviceDates,
         ...(search ? { OR: [
           { bookingCode: { contains: search, mode: 'insensitive' } },
+          { channel: { contains: search, mode: 'insensitive' } },
+          { agentTenant: { name: { contains: search, mode: 'insensitive' } } },
           { customerName: { contains: search, mode: 'insensitive' } },
           { customerEmail: { contains: search, mode: 'insensitive' } },
           { travellers: { some: { phone: { contains: search, mode: 'insensitive' } } } },
@@ -661,6 +668,7 @@ export class BookingsService {
         { customerEmail: { contains: search, mode: 'insensitive' } }, { travellers: { some: { phone: { contains: search, mode: 'insensitive' } } } },
         { vouchers: { some: { voucherCode: { contains: search, mode: 'insensitive' } } } }, { product: { productCode: { contains: search, mode: 'insensitive' } } },
         { travellers: { some: { fullName: { contains: search, mode: 'insensitive' } } } },
+        { channel: { contains: search, mode: 'insensitive' } },
         { agentTenant: { name: { contains: search, mode: 'insensitive' } } },
         { productRevision: { productName: { contains: search, mode: 'insensitive' } } },
         { product: { currentRevision: { productName: { contains: search, mode: 'insensitive' } } } },
@@ -703,7 +711,7 @@ export class BookingsService {
     rows.push(...first.items);
     for (let page = 2; page <= first.pagination.totalPages; page += 1) rows.push(...(await this.vendorPage(user, { ...query, page, limit: 100 })).items);
     const lines = [
-      ['Booking', 'Product', 'Service date', 'Agent', 'Status', 'Pax', 'Amount', 'Currency', 'Reference', 'Lead guest', 'Amount basis'],
+      ['Booking', 'Product', 'Service date', 'Agent', 'Status', 'Pax', 'Amount', 'Currency', 'Reference', 'Lead guest', 'Amount basis', 'Channel', 'Settlement', 'Settlement status'],
       ...rows.map(row => {
         const [amount, basis] = exportVendorAmount(row);
         const pax = row.travellers?.reduce((sum: number, t: any) => sum + Number(t.quantity || 1), 0)
@@ -712,6 +720,7 @@ export class BookingsService {
           row.publicCode || row.bookingCode, row.productName, exportServiceDate(row), row.agent?.name,
           row.status, pax, amount, row.economics?.currency || row.currency, row.publicCode ? row.bookingCode : '',
           row.travellers?.find((t: any) => t.isLead)?.fullName?.trim() || row.customerName, basis,
+          row.channel, row.archiveSettlement?.code, row.archiveSettlement?.status,
         ];
       }),
     ];
