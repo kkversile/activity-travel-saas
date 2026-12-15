@@ -79,6 +79,41 @@ describe('FinanceService settlement reconciliation', () => {
     ]).toFixed(2)).toBe('20.25');
   });
 
+  it('lists a batch hold breakdown using public booking references and keeps paid records historical', async () => {
+    const lines = [
+      { id: 'line-1', bookingId: 'booking-1', lineType: 'BOOKING', netVendorPayable: new Prisma.Decimal('120.25'),
+        booking: { bookingCode: 'old-booking-1' }, allocations: [
+          { financialEventId: 'held-event', financialEvent: { vendorAmount: '20.25' } },
+          { financialEventId: 'held-event', financialEvent: { vendorAmount: '20.25' } },
+        ] },
+      { id: 'line-2', bookingId: 'booking-2', lineType: 'BOOKING', netVendorPayable: new Prisma.Decimal('80.50'),
+        booking: { bookingCode: 'old-booking-2' }, allocations: [] },
+    ];
+    const row = { id: 'batch', netPayable: '200.75', vendorTenantId: 'vendor', status: 'READY_FOR_PAYOUT', lines,
+      payout: { id: 'payout', status: 'READY_TO_RELEASE' } };
+    const prisma = {
+      settlementBatch: { findMany: jest.fn().mockResolvedValue([row,
+        { ...row, id: 'historical', payout: { id: 'old-payout', status: 'PAID', amount: '163.00', heldAmount: '5.00' } },
+      ]) },
+      settlementHold: { findMany: jest.fn().mockResolvedValue([
+        { vendorTenantId: 'vendor', scope: 'FINANCIAL_EVENT', financialEventId: 'held-event' },
+        { vendorTenantId: 'vendor', scope: 'BOOKING', bookingId: 'booking-2' },
+        { vendorTenantId: 'other-vendor', scope: 'BOOKING', bookingId: 'booking-1' },
+      ]) },
+      publicIdentifier: { findMany: jest.fn(({ where }) => Promise.resolve(where.entityType === 'BOOKING'
+        ? [{ entityId: 'booking-1', publicCode: 'VY-101' }] : [])) },
+    };
+    const finance = new FinanceService(prisma as never, {} as never, {} as never);
+    const [open, paid] = await finance.listBatches();
+    expect(open).toMatchObject({ heldAmount: '100.75', netPayable: '100.00', heldLines: [
+      { id: 'line-1', bookingReference: 'VY-101', payable: '120.25', heldAmount: '20.25' },
+      { id: 'line-2', bookingReference: 'old-booking-2', payable: '80.5', heldAmount: '80.5' },
+    ] });
+    expect(open.heldLines?.[0]).not.toHaveProperty('allocations');
+    expect(paid).toMatchObject({ heldAmount: '5.00', netPayable: '163.00' });
+    expect(paid).not.toHaveProperty('heldLines');
+  });
+
   it('keeps unrelated blocked rows from changing eligible reconciliation lines', async () => {
     const eligible = event('eligible-1', FinancialEventType.BOOKING_CONFIRMED, '1000', booking('booking-eligible', '1000'));
     const blocked = event('blocked-1', FinancialEventType.BOOKING_CONFIRMED, '500', { ...booking('booking-blocked', '500'), cancellation: { financialState: 'REFUND_FAILED', refund: { status: 'FAILED' } } });
