@@ -1,4 +1,4 @@
-import { AgentCommercialChangeStatus, UserRole } from '@prisma/client';
+import { AgentCommercialChangeStatus, Prisma, UserRole } from '@prisma/client';
 import { AdminService } from './admin.service';
 
 const maker = { sub: 'admin-maker', email: 'maker@test', role: UserRole.ADMIN, tenantId: null } as any;
@@ -77,5 +77,24 @@ describe('Admin agent commercial maker-checker', () => {
       creditAging: { overdue: '0.00', oldestDaysOverdue: null, undatedBalance: '38400.00', statementDate: null, paid: 0, paidOnTime: 0 },
       gmv,
     });
+  });
+
+  it('links the approved statement only for staff who can open it and identifies a changed balance', async () => {
+    const s = setup();
+    const statement = { id: 'statement-1', reference: 'DEC-CREDIT-01', statementDate: new Date('2026-12-01'),
+      invoices: [], proposedBalance: new Prisma.Decimal(800), undatedBalance: new Prisma.Decimal(800) };
+    const profile = { creditLimit: '5000.00', creditOutstanding: new Prisma.Decimal(1000) };
+    const request = { ...s.request, proposedConfiguration: { creditLimit: 8000 },
+      tenant: { kind: 'TRAVEL_AGENT', agentCommercialProfile: profile, agentCreditStatements: [statement] } };
+    s.prisma.agentCommercialChangeRequest = { findFirst: jest.fn().mockResolvedValue(request) };
+    s.prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+    const financeReview = await s.service.agentCommercialReview(finance, request.id);
+    expect(financeReview.creditStatementEvidence).toEqual({
+      agencyId: request.tenantId, id: statement.id, reference: statement.reference, matchesOutstanding: false,
+    });
+    expect(financeReview.creditAging.undatedBalance).toBe('1000.00');
+    const agencyReview = await s.service.agentCommercialReview({ ...checker, staffRole: 'AGENT_MANAGER' }, request.id);
+    expect(agencyReview).not.toHaveProperty('creditStatementEvidence');
+    expect(agencyReview.creditAging).toEqual(financeReview.creditAging);
   });
 });

@@ -832,7 +832,7 @@ export class AdminController {
     return this.service.archiveProduct(user, id);
   }
   @Get("agents") @Permissions("admin.agent.directory") agents(@CurrentUser() user: AuthUser) {
-    return this.service.agents(hasPermission(user, 'agent.governance.view'));
+    return this.service.agents(hasPermission(user, 'agent.governance.view'), hasPermission(user, 'agent.credit.statement.manage'));
   }
   @Post("agents/invitations") @Permissions("agent.governance.edit")
   inviteAgency(@CurrentUser() user: AuthUser, @Body() dto: InviteAgencyDto) {

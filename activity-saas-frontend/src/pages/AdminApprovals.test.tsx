@@ -44,6 +44,30 @@ beforeEach(() => { window.history.replaceState(null, '', '/admin/approvals?view=
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, '', originalUrl); });
 
 describe('Admin work queue', () => {
+  it('links credit review evidence to the exact approved statement in a separate tab', async () => {
+    const row = { id: 'credit-1', type: 'AGENT_COMMERCIAL', title: 'Credit limit for Coast Travel', updatedAt: '2026-12-01T00:00:00Z' };
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') return [row] as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path.endsWith('/credit-1/review')) return {
+        changes: [{ field: 'creditLimit', current: '200000', proposed: '500000' }], gmv: [],
+        creditOutstanding: '38400', creditAging: {
+          overdue: '0', oldestDaysOverdue: null, undatedBalance: '38400', statementDate: '2026-12-01', paid: 1, paidOnTime: 1,
+        }, creditStatementEvidence: {
+          agencyId: 'agency-1', id: 'statement-1', reference: 'DEC-CREDIT-01', matchesOutstanding: false,
+        },
+      } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="checker" onNavigate={vi.fn()} />);
+    const item = await screen.findByRole('row', { name: /Credit limit for Coast Travel/ });
+    fireEvent.click(within(item).getByRole('button', { name: /^Review/ }));
+    const evidence = await screen.findByRole('link', { name: 'Open credit statement DEC-CREDIT-01' });
+    expect(evidence).toHaveAttribute('href', '/admin/settlements?tab=wallets&creditAgency=agency-1&creditStatement=statement-1');
+    expect(evidence).toHaveAttribute('target', '_blank');
+    expect(screen.getByText('Current balance differs from the approved statement.')).toBeVisible();
+  });
+
   it('opens the exact pending review from a staff alert link', async () => {
     const request = mockRequests();
     render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);

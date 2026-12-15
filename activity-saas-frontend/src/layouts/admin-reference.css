@@ -688,6 +688,7 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-promotions .promotion-limit-status { background: var(--warn-soft); color: var(--warn); }
 .agent-credit-overdue { color: var(--voya-danger, #b42318); font-weight: 650; }
 .agent-credit-overdue, .queue-review-details dd small, .agent-detail dd small { display: block; }
+.agent-credit-statement-link { color: var(--voya-primary); overflow-wrap: anywhere; }
 .modal-card:is(.agent-credit-statement-dialog, .coupon-redemption-dialog) {
   width: min(900px, calc(100% - 32px));
   max-width: none;
