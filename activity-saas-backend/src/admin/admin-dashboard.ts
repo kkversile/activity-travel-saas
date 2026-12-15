@@ -50,9 +50,6 @@ type CurrencyMarket = MoneyBasis & {
   channels: Map<string, { value: number; count: number; name?: string }>;
   vendors: Map<string, { name: string; city?: string | null; value: number; bookings: number }>;
 };
-const channelAliases: Record<string, string> = {
-  VOYA_WEBSITE: 'VOYA_WEB', VOYA_APP: 'VOYA_WEB', MAKE_MY_TRIP: 'MMT',
-};
 
 async function marketplace(prisma: PrismaService, start: Date, now: Date, compare: boolean, showRevenue: boolean, showDisputes: boolean) {
   const [bookings, previous] = await Promise.all([
@@ -80,7 +77,7 @@ async function marketplace(prisma: PrismaService, start: Date, now: Date, compar
       name: vendor.vendorProfile?.legalBusinessName || vendor.name, city: vendor.vendorProfile?.operatingCity, value: 0, bookings: 0,
     };
     const recordedCode = (booking.distributionChannel?.code ?? booking.channel).trim();
-    const source = reportingSource(channelAliases[recordedCode.toUpperCase()] ?? recordedCode);
+    const source = reportingSource(recordedCode);
     const channelCode = source?.key ?? recordedCode;
     const channel = market.channels.get(channelCode) ?? { value: 0, count: 0 };
     if (!source) channel.name ??= booking.distributionChannel?.name.trim() || undefined;
