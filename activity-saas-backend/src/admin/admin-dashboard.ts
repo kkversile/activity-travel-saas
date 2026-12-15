@@ -2,6 +2,7 @@ import { BookingStatus, Prisma } from '@prisma/client';
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
 import { productionBookingWhere } from '../common/booking-reporting';
+import { reportingSource } from '../distribution/reporting-source';
 import { referenceVendorAcceptance, referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
 import type { PrismaService } from '../prisma/prisma.service';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
@@ -46,12 +47,11 @@ async function liveProductHealth(prisma: PrismaService, start: Date, now: Date) 
 type MoneyBasis = { gmv: number; bookings: number; cancelled: number; netRevenue: number; revenueRecorded: number };
 type CurrencyMarket = MoneyBasis & {
   daily: Map<string, number>;
-  channels: Map<string, { value: number; count: number }>;
+  channels: Map<string, { value: number; count: number; name?: string }>;
   vendors: Map<string, { name: string; city?: string | null; value: number; bookings: number }>;
 };
 const channelAliases: Record<string, string> = {
-  VOYA_WEB: 'VOYA_WEB', VOYA_WEBSITE: 'VOYA_WEB', VOYA_APP: 'VOYA_WEB',
-  MMT: 'MMT', MAKE_MY_TRIP: 'MMT', MAKEMYTRIP: 'MMT',
+  VOYA_WEBSITE: 'VOYA_WEB', VOYA_APP: 'VOYA_WEB', MAKE_MY_TRIP: 'MMT',
 };
 
 async function marketplace(prisma: PrismaService, start: Date, now: Date, compare: boolean, showRevenue: boolean, showDisputes: boolean) {
@@ -59,6 +59,7 @@ async function marketplace(prisma: PrismaService, start: Date, now: Date, compar
     prisma.booking.findMany({
       where: { ...productionBookingWhere, createdAt: { gte: start, lte: now } },
       select: { id: true, vendorTenantId: true, createdAt: true, amount: true, currency: true, status: true, channel: true,
+        distributionChannel: { select: { code: true, name: true } },
         vendorTenant: { select: { name: true, vendorProfile: { select: { legalBusinessName: true, operatingCity: true } } } },
         ...(showRevenue ? { economicsSnapshot: { select: { voyaRevenue: true } } } : {}),
       },
@@ -78,8 +79,11 @@ async function marketplace(prisma: PrismaService, start: Date, now: Date, compar
     const vendorTotal = market.vendors.get(booking.vendorTenantId) ?? {
       name: vendor.vendorProfile?.legalBusinessName || vendor.name, city: vendor.vendorProfile?.operatingCity, value: 0, bookings: 0,
     };
-    const channelCode = channelAliases[booking.channel.toUpperCase()] ?? booking.channel;
+    const recordedCode = (booking.distributionChannel?.code ?? booking.channel).trim();
+    const source = reportingSource(channelAliases[recordedCode.toUpperCase()] ?? recordedCode);
+    const channelCode = source?.key ?? recordedCode;
     const channel = market.channels.get(channelCode) ?? { value: 0, count: 0 };
+    if (!source) channel.name ??= booking.distributionChannel?.name.trim() || undefined;
     vendorTotal.value += amount;
     vendorTotal.bookings++;
     channel.value += amount;

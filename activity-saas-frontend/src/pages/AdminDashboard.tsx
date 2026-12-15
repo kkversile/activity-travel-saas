@@ -8,7 +8,7 @@ type Market = {
   currency: string; gmv: number; bookings: number; cancelled: number; disputes?: number;
   netRevenue?: number | null; revenueRecorded?: number; changePercent: number | null;
   dailyGmv: { date: string; value: number }[];
-  channels: { channel: string; count: number; value: number }[];
+  channels: { channel: string; name?: string; count: number; value: number }[];
   vendors: { id: string; name: string; city?: string | null; value: number; bookings: number; rating?: number | null; acceptance?: number | null; decisions?: number }[];
 };
 type Health = { liveProducts?: number; revisedThisPeriod?: number; firstPublishedThisMonth?: number; verifiedVendors?: number; vendorOnboarding?: number;
@@ -20,7 +20,7 @@ const channelNames: Record<string, string> = {
   VOYA_AGENT: 'Agent portal', VENDOR_WEBSITE: 'Vendor website', VOYA_WEB: 'Website & app', VOYA_WEBSITE: 'Website & app', MMT: 'MakeMyTrip (API)',
   MAKE_MY_TRIP: 'MakeMyTrip (API)', MAKEMYTRIP: 'MakeMyTrip (API)',
 };
-const channelName = (code: string) => channelNames[code] || code.replaceAll('_', ' ');
+const channelName = (code: string, name?: string) => channelNames[code] || name || code.replaceAll('_', ' ');
 const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const percent = (value: number) => value.toFixed(1).replace(/\.0$/, '') + '%';
 
@@ -111,8 +111,8 @@ export default function AdminDashboard({ role, canNavigate, canOpenVendorDirecto
         </section>
         <section className="overview-card"><h3>By channel</h3>
           {market.channels.length ? market.channels.map(ch => <div className="channel-value" key={ch.channel}>
-            <b>{channelName(ch.channel)}</b>
-            <progress aria-label={channelName(ch.channel) + ' share of GMV'} value={ch.value} max={Math.max(1, market.gmv)} />
+            <b>{channelName(ch.channel, ch.name)}</b>
+            <progress aria-label={channelName(ch.channel, ch.name) + ' share of GMV'} value={ch.value} max={Math.max(1, market.gmv)} />
             <span>{money(ch.value)}</span>
           </div>) : <p className="muted">No bookings recorded for this period.</p>}
         </section>

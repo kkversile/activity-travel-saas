@@ -74,3 +74,21 @@ it('links the vendor count to its pipeline and keeps urgent alerts on their exac
   });
   expect(within(alerts).getByText('1 payout is waiting for your approval').parentElement).toHaveAttribute('data-severity', 'warning');
 });
+
+it('uses the sales channel name without exposing a configured partner code', async () => {
+  vi.spyOn(api, 'request').mockResolvedValue({
+    periodLabel: 'last 30 days', queue: { total: 0, overdue: 0, types: [] }, health: {},
+    market: [{ currency: 'INR', gmv: 3000, bookings: 3, cancelled: 0, changePercent: null,
+      dailyGmv: [], vendors: [], channels: [
+        { channel: 'VOYA_WEB', name: 'Configured storefront', count: 2, value: 2000 },
+        { channel: 'COASTAL_B2B', name: 'Coastal Tours API', count: 1, value: 1000 },
+      ],
+    }],
+  });
+  render(<AdminDashboard role="Admin" canNavigate={() => true}
+    onNavigate={vi.fn()} onOpenVendor={vi.fn()} onQueueLoaded={vi.fn()} />);
+
+  expect(await screen.findByRole('progressbar', { name: 'Coastal Tours API share of GMV' })).toHaveValue(1000);
+  expect(screen.getByRole('progressbar', { name: 'Website & app share of GMV' })).toHaveValue(2000);
+  expect(screen.queryByText(/COASTAL B2B/)).not.toBeInTheDocument();
+});
