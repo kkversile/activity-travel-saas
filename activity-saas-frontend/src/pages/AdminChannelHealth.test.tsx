@@ -61,7 +61,7 @@ it('shows one retryable feed event from either affected channel and from a scope
   fireEvent.click(screen.getByRole('button', { name: 'Retry all' }));
   expect(onRetryAll).toHaveBeenLastCalledWith(['mmt-event']);
   rerender(<AdminChannelHealth {...props} scope={{ productId: 'mmt-product', channelId: 'partner' }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(onProject).toHaveBeenLastCalledWith('mmt-event');
   expect(screen.queryByRole('button', { name: 'Retry all' })).not.toBeInTheDocument();
   rerender(<AdminChannelHealth {...props} issueFilter={{ channelId: 'elsewhere' }} />);
