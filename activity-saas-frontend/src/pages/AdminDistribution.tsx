@@ -56,7 +56,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
   const issueKind = query.get('issueKind');
   const issueFilter: ChannelIssueFilter | undefined = !scope && query.get('section') === 'sync-errors' ? {
     channelId: query.get('channelId') || undefined,
-    kind: issueKind === 'feed' || issueKind === 'category' ? issueKind : undefined,
+    kind: issueKind === 'feed' || issueKind === 'category' || issueKind === 'unassigned-feed' ? issueKind : undefined,
   } : undefined;
   const [productFeed, setProductFeed] = useState<ProductFeed>();
   const [productFeedError, setProductFeedError] = useState('');

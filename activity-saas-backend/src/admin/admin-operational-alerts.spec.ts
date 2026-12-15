@@ -13,7 +13,8 @@ function prisma(rows: unknown[], documents: unknown[] = []) {
   const db = {
     booking: { findMany: jest.fn().mockResolvedValue([{ id: 'booking-1' }, { id: 'booking-2' }]) },
     refund: { count: jest.fn().mockResolvedValue(0), findFirst: jest.fn().mockResolvedValue(null) },
-    distributionProjectionFailure: { count: jest.fn().mockResolvedValue(3) },
+    distributionProjectionFailure: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+    distributionChannel: { findMany: jest.fn().mockResolvedValue([]) },
     activityCategory: { findMany: jest.fn().mockResolvedValue([]) },
     productChannelMapping: { findMany: jest.fn().mockResolvedValue([]) },
     vendorDocument: { findMany: jest.fn().mockResolvedValue(documents) },
@@ -58,8 +59,19 @@ describe('Admin operational alerts', () => {
     expect(query).toContain('ANY(failure."affectedChannelIds")');
   });
 
-  it('directs staff with event access to the matching kind of sync issue', async () => {
+  it('scopes channel alerts by issue kind and includes rolled-back and unassigned events', async () => {
     const { db, client } = prisma([]);
+    db.distributionChannel.findMany.mockResolvedValue([
+      { id: 'mmt', code: 'MMT', name: 'MakeMyTrip feed' },
+      { id: 'partner', code: 'PARTNER', name: 'Other partner' },
+    ]);
+    db.distributionProjectionFailure.findMany.mockResolvedValue([
+      { channelId: 'mmt', affectedChannelIds: [] },
+      { channelId: null, affectedChannelIds: ['mmt', 'partner', 'partner'] },
+      { channelId: 'partner', affectedChannelIds: [] },
+      { channelId: null, affectedChannelIds: [] },
+      { channelId: null, affectedChannelIds: ['removed-channel'] },
+    ]);
     db.activityCategory.findMany.mockResolvedValue([{ id: 'cat-1', code: 'HERITAGE', name: 'Heritage walks',
       active: true, mmtCategoryCode: null }]);
     db.productChannelMapping.findMany.mockResolvedValue([{ productId: 'product-1', channelId: 'mmt',
@@ -67,9 +79,12 @@ describe('Admin operational alerts', () => {
         tenant: { name: 'Harbour Trails' } } }]);
     const alerts = (await readAdminOperationalAlerts(client, actor(), now)).filter(alert => alert.page === 'distribution');
     expect(alerts).toEqual([
-      expect.objectContaining({ count: 3, section: 'sync-errors', issueKind: 'feed' }),
-      expect.objectContaining({ count: 1, section: 'sync-errors', issueKind: 'category' }),
+      expect.objectContaining({ count: 2, plural: 'feed sync errors on MakeMyTrip', channelId: 'mmt', section: 'sync-errors', issueKind: 'feed' }),
+      expect.objectContaining({ count: 1, channelId: 'mmt', section: 'sync-errors', issueKind: 'category' }),
+      expect.objectContaining({ count: 2, channelId: 'partner', section: 'sync-errors', issueKind: 'feed' }),
+      expect.objectContaining({ count: 2, section: 'sync-errors', issueKind: 'unassigned-feed' }),
     ]);
+    expect(alerts[3].channelId).toBeUndefined();
   });
 
   it('does not query restricted data for QC', async () => {
@@ -77,6 +92,7 @@ describe('Admin operational alerts', () => {
     expect(await readAdminOperationalAlerts(client, actor('QC'), now)).toEqual([]);
     expect(db.booking.findMany).not.toHaveBeenCalled();
     expect(db.distributionProjectionFailure.count).not.toHaveBeenCalled();
+    expect(db.distributionProjectionFailure.findMany).not.toHaveBeenCalled();
     expect(db.refund.count).not.toHaveBeenCalled();
     expect(db.vendorDocument.findMany).not.toHaveBeenCalled();
     expect(db.$queryRaw).not.toHaveBeenCalled();

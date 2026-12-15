@@ -67,14 +67,17 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
     if (issueFilter?.kind === 'category' || (issueFilter?.channelId && !ids.includes(issueFilter.channelId))) return [];
     if (scope && ((ids.length && !ids.includes(scope.channelId)) ||
       (failure.product?.id !== scope.productId && !(failure.resourceType === 'Product' && failure.resourceId === scope.productId)))) return [];
-    return [{ ...failure, affectedChannels: health.channels.filter(channel => ids.includes(channel.id)) }];
+    const affectedChannels = health.channels.filter(channel => ids.includes(channel.id));
+    if (issueFilter?.kind === 'unassigned-feed' && affectedChannels.length > 0) return [];
+    return [{ ...failure, affectedChannels }];
   });
-  const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => issueFilter?.kind !== 'feed' &&
+  const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => issueFilter?.kind !== 'feed' && issueFilter?.kind !== 'unassigned-feed' &&
     (!issueFilter?.channelId || issue.channelId === issueFilter.channelId) &&
     (!scope || (issue.productId === scope.productId && issue.channelId === scope.channelId)));
   const filters = [
     issueFilter?.channelId && (channels.find(channel => channel.id === issueFilter.channelId)?.name || 'Selected channel'),
     issueFilter?.kind === 'feed' && 'Feed errors',
+    issueFilter?.kind === 'unassigned-feed' && 'Feed errors without an identified channel',
     issueFilter?.kind === 'category' && 'Category mapping',
   ].filter(Boolean);
   const otherSales = scope ? [] : health.legacySales.filter(s => !s.type);
