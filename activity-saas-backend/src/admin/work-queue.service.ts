@@ -26,6 +26,7 @@ import { productQcVendorSite } from '../catalogue/product-qc-vendor-site';
 import { readCommissionBoostHistory } from './admin-commission-boost-history';
 import { readVendorCommercialImpact } from './admin-vendor-commercial-impact';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
+import { canSelfApproveDemoCoupon } from './demo-coupon-approval';
 import { cancellationFinanceType, readCancellationFinanceWork } from './admin-cancellation-finance-work';
 import { selectionRuleReviewDetails, selectionScopeName } from './selection-rule-review';
 
@@ -339,16 +340,20 @@ export class WorkQueueService {
           ...(row.proposalReason ? { 'Proposal reason': row.proposalReason } : {}) },
           { maker: row.createdById, requesterName: row.createdBy.fullName || row.createdBy.email });
       }),
-      ...coupons.map(row => make('PLATFORM_COUPON', row, row.name, { Code: row.code,
-        Discount: row.discountType === 'PERCENT' ? row.discountValue + '%' : rupees.format(Number(row.discountValue)),
-        Channels: 'Website & app',
-        Validity: row.startsAt && row.endsAt ? date(row.startsAt) + ' – ' + date(row.endsAt) : 'Always',
-        Budget: row.budgetAmount == null ? 'Not set' : rupees.format(Number(row.budgetAmount)),
-        ...(row.discountCap != null ? { 'Maximum discount': rupees.format(Number(row.discountCap)) } : {}),
-        ...(row.minimumOrder != null ? { 'Minimum order': rupees.format(Number(row.minimumOrder)) } : {}),
-        Eligibility: row.firstBookingOnly ? 'First booking only' : 'All bookings',
-        'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited' },
-        { maker: row.createdById, requesterName: creators.get(row.createdById) })),
+      ...coupons.map(row => {
+        const item = make('PLATFORM_COUPON', row, row.name, {
+          Code: row.code,
+          Discount: row.discountType === 'PERCENT' ? row.discountValue + '%' : rupees.format(Number(row.discountValue)),
+          Channels: 'Website & app',
+          Validity: row.startsAt && row.endsAt ? date(row.startsAt) + ' – ' + date(row.endsAt) : 'Always',
+          Budget: row.budgetAmount == null ? 'Not set' : rupees.format(Number(row.budgetAmount)),
+          ...(row.discountCap != null ? { 'Maximum discount': rupees.format(Number(row.discountCap)) } : {}),
+          ...(row.minimumOrder != null ? { 'Minimum order': rupees.format(Number(row.minimumOrder)) } : {}),
+          Eligibility: row.firstBookingOnly ? 'First booking only' : 'All bookings',
+          'Redemption limit': row.maxRedemptions?.toString() || 'Unlimited',
+        }, { maker: row.createdById, requesterName: creators.get(row.createdById) });
+        return { ...item, canDecide: item.canDecide || canSelfApproveDemoCoupon(user, row) };
+      }),
       ...matches.map(row => ({
         ...make('PRODUCT_MATCH', row, row.existingMasterName ? `${row.source.name} → ${row.existingMasterName}` : row.source.name, {
           'Vendor product': productLabel(row.source),
@@ -446,9 +451,11 @@ export class WorkQueueService {
       readPlatformCouponUsage(this.db, [coupon]),
     ]);
     const { createdById, redeemedCount, ...terms } = coupon;
+    const demoSelfApproval = canSelfApproveDemoCoupon(user, coupon);
     return {
       ...terms, publicCode, queueCode, requesterName: requester?.fullName || requester?.email || null, usage,
-      canDecide: coupon.status === 'PENDING_APPROVAL' && createdById !== user.sub && canReviewApproval(user, 'PLATFORM_COUPON'),
+      canDecide: demoSelfApproval || (coupon.status === 'PENDING_APPROVAL' && createdById !== user.sub && canReviewApproval(user, 'PLATFORM_COUPON')),
+      demoSelfApproval,
       approvalBlocker: coupon.status === 'PENDING_APPROVAL' ? platformCouponActivationBlocker(coupon, usage) : null,
     };
   }

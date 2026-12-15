@@ -20,6 +20,7 @@ type CouponReview = {
   startsAt: string | null;
   endsAt: string | null;
   canDecide: boolean;
+  demoSelfApproval?: boolean;
   approvalBlocker: string | null;
   decisionReason?: string | null;
   usage: {
@@ -91,7 +92,8 @@ export default function AdminPlatformCouponReview({ id, onClose, onDecided }: {
 
   async function decide(decision: 'approve' | 'reject') {
     const reason = comment.trim();
-    if (busy || !coupon?.canDecide || (decision === 'approve' ? Boolean(coupon.approvalBlocker) : !reason)) return;
+    if (busy || !coupon?.canDecide ||
+      (decision === 'approve' ? Boolean(coupon.approvalBlocker) : coupon.demoSelfApproval || !reason)) return;
     setBusy(true);
     setDecisionError('');
     try {
@@ -121,13 +123,14 @@ export default function AdminPlatformCouponReview({ id, onClose, onDecided }: {
         <CouponTerms coupon={coupon} />
         {coupon.approvalBlocker && <p className="alert error" role="status">{coupon.approvalBlocker}</p>}
         {coupon.canDecide ? <>
-          <label className="field"><span>Comment (required to reject)</span>
-            <textarea placeholder="Visible to the submitter" maxLength={500} value={comment} disabled={busy}
-              onChange={event => setComment(event.target.value)} />
-          </label>
+          {coupon.demoSelfApproval ? <p className="muted">This demo coupon can be approved by its creator for the checkout test.</p>
+            : <label className="field"><span>Comment (required to reject)</span>
+              <textarea placeholder="Visible to the submitter" maxLength={500} value={comment} disabled={busy}
+                onChange={event => setComment(event.target.value)} />
+            </label>}
           <div className="modal-actions">
             <button type="button" className="btn primary" disabled={busy || Boolean(coupon.approvalBlocker)} onClick={() => void decide('approve')}>Approve coupon</button>
-            <button type="button" className="btn vendor-review-reject" disabled={busy || !comment.trim()} onClick={() => void decide('reject')}>Reject</button>
+            {!coupon.demoSelfApproval && <button type="button" className="btn vendor-review-reject" disabled={busy || !comment.trim()} onClick={() => void decide('reject')}>Reject</button>}
           </div>
         </> : <>
           <p>{coupon.status === 'PENDING_APPROVAL' ? 'A different Super Admin must review this coupon.' : statuses[coupon.status]}</p>

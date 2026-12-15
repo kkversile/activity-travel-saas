@@ -222,6 +222,29 @@ describe('Admin work queue', () => {
     });
   });
 
+  it('shows approval alone when the demo coupon creator can approve', async () => {
+    const before = window.location.href;
+    window.history.replaceState(null, '', '/admin/approvals?type=PLATFORM_COUPON&couponReview=demo-coupon');
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/platform-coupon/demo-coupon/review') return {
+        ...coupon, code: 'DEMOQA10', canDecide: true, demoSelfApproval: true, approvalBlocker: null,
+      } as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    try {
+      render(<AdminApprovals onNavigate={vi.fn()} />);
+      const review = within(await screen.findByRole('dialog', { name: 'Review coupon' }));
+      const approve = await review.findByRole('button', { name: 'Approve coupon' });
+      expect(review.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument();
+      fireEvent.click(approve);
+      expect(await screen.findByText('Coupon approved.')).toBeVisible();
+      expect(request).toHaveBeenCalledWith('/admin/work-queue/PLATFORM_COUPON/demo-coupon/decision', {
+        method: 'POST', body: JSON.stringify({ decision: 'approve' }),
+      });
+    } finally { window.history.replaceState(null, '', before); }
+  });
+
   it.each(['approve', 'reject'])('can %s a vendor commercial change from its review drawer', async decision => {
     const row = {
       id: 'vendor-change', title: 'Vendor commercial change', publicCode: 'APR-0139', type: 'VENDOR_COMMERCIAL',

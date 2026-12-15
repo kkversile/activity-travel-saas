@@ -41,6 +41,7 @@ import { issueStaffSetup, staffDirectoryEntry, staffDirectorySelect } from './ad
 import { agentTermChanges, changesOnlyAgentCredit } from './agent-commercial-review';
 import { agencyApplicationReady, agencyOwnerCounts, isAwaitingAgencyOwner, isOpenAgencyApplication } from './agent-application-readiness';
 import { platformCouponActivationBlocker, readPlatformCouponUsage } from './platform-coupon-usage';
+import { canSelfApproveDemoCoupon } from './demo-coupon-approval';
 import { readAdminDashboard } from './admin-dashboard';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
 import { readAdminNavigationCounts } from './admin-navigation-counts';
@@ -507,7 +508,8 @@ export class AdminService {
       const existing = await tx.platformCoupon.findUnique({ where: { id } });
       if (!existing) throw new NotFoundException('Platform coupon not found.');
       if (existing.status !== PlatformCouponStatus.PENDING_APPROVAL) throw new ConflictException('This coupon is no longer awaiting approval.');
-      if (existing.createdById === actor.sub) throw new ConflictException('A different Super Admin must review this coupon.');
+      const demoSelfApproval = decision === 'APPROVE' && canSelfApproveDemoCoupon(actor, existing);
+      if (existing.createdById === actor.sub && !demoSelfApproval) throw new ConflictException('A different Super Admin must review this coupon.');
       if (decision === 'APPROVE') await this.requireCouponCapacity(tx, existing);
       const status = decision === 'APPROVE' ? PlatformCouponStatus.ACTIVE : PlatformCouponStatus.REJECTED;
       const update = await tx.platformCoupon.updateMany({ where: { id, status: PlatformCouponStatus.PENDING_APPROVAL },
@@ -516,7 +518,8 @@ export class AdminService {
       const row = await tx.platformCoupon.findUniqueOrThrow({ where: { id } });
       const publicCode = await publicIdentifier(tx, PublicEntity.PLATFORM_COUPON, id);
       await this.audit.write(tx, { actor, action: decision === 'APPROVE' ? 'PLATFORM_COUPON_APPROVED' : 'PLATFORM_COUPON_REJECTED',
-        entityType: 'PlatformCoupon', entityId: id, reason, beforeState: { status: existing.status }, afterState: { publicCode, status } });
+        entityType: 'PlatformCoupon', entityId: id, reason, beforeState: { status: existing.status }, afterState: { publicCode, status },
+        ...(demoSelfApproval ? { metadata: { demoSelfApproval: true } } : {}) });
       return { ...row, publicCode };
     });
   }
