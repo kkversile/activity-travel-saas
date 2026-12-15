@@ -288,10 +288,19 @@ describe('Admin vendor list', () => {
 
   it('opens the onboarding tab from a dashboard link and follows a different tab from history', async () => {
     history.replaceState({}, '', '/admin/vendors?tab=onboarding');
-    vi.spyOn(api, 'request').mockResolvedValue([{ ...vendorRow, stage: 'FIRST_PRODUCTS' }]);
+    const onboardingTarget = { dueAt: '2026-12-14T07:30:00.000Z', elapsedDays: 15, pastDue: true };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/vendors'
+      ? [{ ...vendorRow, stage: 'FIRST_PRODUCTS', onboardingTarget }]
+      : { ...vendorOverview, stage: 'FIRST_PRODUCTS', onboardingTarget }) as never);
     render(<AdminVendors />);
     expect(screen.getByRole('button', { name: /^Onboarding/ })).toHaveAttribute('aria-pressed', 'true');
-    expect(await within(screen.getByRole('region', { name: 'First products' })).findByText('Coastal Adventures')).toBeVisible();
+    const firstProducts = within(screen.getByRole('region', { name: 'First products' }));
+    expect(await firstProducts.findByText('15 days · past target')).toBeVisible();
+    expect(screen.getByText('Lead-to-Live target is 14 days.')).toBeVisible();
+    fireEvent.click(firstProducts.getByRole('button', { name: /Coastal Adventures/ }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+    expect(drawer.getByText('14 Dec 2026')).toHaveAttribute('datetime', onboardingTarget.dueAt);
+    fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
 
     history.pushState({}, '', '/admin/vendors');
     fireEvent(window, new PopStateEvent('popstate'));

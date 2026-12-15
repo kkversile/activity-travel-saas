@@ -9,6 +9,11 @@ import { expiringCoverageAt, vendorDocumentExpiryDeadline } from './vendor-docum
 
 const liveDirectoryProducts = { status: 'LIVE', deletedAt: null, isTestData: false } satisfies Prisma.ProductWhereInput;
 const activeDirectoryVendors = { vendorProfile: { is: { verificationStatus: 'VERIFIED' } } } satisfies Prisma.TenantWhereInput;
+const publishedDirectoryProducts = {
+  isTestData: false, revisions: { some: { status: { in: ['PUBLISHED', 'SUPERSEDED'] } } },
+} satisfies Prisma.ProductWhereInput;
+const onboardingTargetDays = 14;
+const dayMs = 24 * 60 * 60 * 1000;
 
 export async function countVendorDirectoryStages(prisma: PrismaService) {
   const [active, onboarding] = await prisma.$transaction([
@@ -39,6 +44,11 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
         agreementSentAt: true, agreementAcceptedAt: true, agreementCountersignedAt: true,
       } },
       users: { where: { lastLoginAt: { not: null } }, take: 1, select: { lastLoginAt: true } },
+      _count: { select: { products: { where: publishedDirectoryProducts } } },
+      auditLogs: {
+        where: { action: { in: ['VENDOR_ONBOARDING_APPROVED', 'VENDOR_VERIFIED'] } },
+        select: { id: true }, take: 1,
+      },
       vendorDocuments: { orderBy: { type: 'asc' }, select: {
         type: true, currentStatus: true,
         versions: { orderBy: { versionNumber: 'desc' }, select: { expiresAt: true, status: true } },
@@ -95,6 +105,13 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       : onboarding?.agreementSentAt || onboarding?.agreementAcceptedAt ? 'CONTRACT'
       : row.vendorDocuments?.length || (onboarding?.currentStep ?? 0) >= 4 ? 'DOCUMENTS'
       : onboarding?.startedAt || onboarding?.phoneVerifiedAt || row.users?.length ? 'REGISTERED' : 'LEAD';
+    const pastPublication = (row._count?.products ?? 0) > 0;
+    const hasLaunchHistory = pastPublication && (verified || Boolean(row.auditLogs?.length));
+    const trackTarget = stage !== 'LIVE' && row.vendorProfile?.verificationStatus !== 'SUSPENDED' && !hasLaunchHistory;
+    const dueAt = new Date(row.createdAt.getTime() + onboardingTargetDays * dayMs);
+    const onboardingTarget = trackTarget ? {
+      dueAt, elapsedDays: Math.max(0, Math.floor((now.getTime() - row.createdAt.getTime()) / dayMs)), pastDue: now > dueAt,
+    } : null;
     const versions = row.products.flatMap(product => product.variants.flatMap(variant =>
       variant.ratePlans.flatMap(plan => plan.commercialVersions.map(version => ({
         supplierModel: version.supplierModel, supplierCommissionPercent: version.supplierCommissionPercent?.toString(),
@@ -107,7 +124,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
     const summary = {
       id: row.id, name: row.name, slug: row.slug, createdAt: row.createdAt,
       publicCode: publicCodes.get(row.id) ?? null, commercialModel: terms.model, commissionPercent: terms.commissionPercent,
-      commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage,
+      commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage, onboardingTarget,
       _count: { products: row.products.length }, sales30d: byVendor.get(row.id) ?? [],
       acceptanceRate: metrics.get(row.id)?.acceptance ?? null, acceptanceDecisions: metrics.get(row.id)?.decisions ?? 0,
       rating: metrics.get(row.id)?.rating ?? null, onboardingStatus: onboarding?.status ?? null,

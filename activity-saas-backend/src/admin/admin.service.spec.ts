@@ -478,30 +478,10 @@ describe('AdminService governance', () => {
 
   it('shows vendor onboarding commercial defaults until rate-plan terms take over', async () => {
     const prisma: any = {
-      tenant: { findMany: jest.fn().mockResolvedValue([{ id: 'tenant-1', name: 'Demo Vendor', vendorProfile: { defaultSupplierModel: 'NET_RATE', defaultSupplierCommissionPercent: 12.5 }, products: [], _count: { products: 0, vendorBookings: 0, payouts: 0 } }]) },
-      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
-      vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
-      booking: { groupBy: jest.fn().mockResolvedValue([]) },
-      $queryRaw: jest.fn().mockResolvedValue([]),
-    };
-    const service = new AdminService(prisma, {} as any, {} as any);
-
-    const [vendor] = await service.vendors();
-
-    expect(vendor).toMatchObject({ commercialModel: 'NET_RATE', commissionPercent: 12.5 });
-    expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
-  });
-
-  it('does not average vendor commissions across different effective contracts', async () => {
-    const prisma: any = {
       tenant: { findMany: jest.fn().mockResolvedValue([{
-        id: 'tenant-mixed', name: 'Mixed Vendor',
-        vendorProfile: { defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: 18 },
-        products: [{ variants: [{ ratePlans: [
-          { commercialVersions: [{ supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: 18 }] },
-          { commercialVersions: [{ supplierModel: 'NET_RATE', supplierCommissionPercent: null }] },
-        ] }] }],
-        _count: { products: 1, vendorBookings: 0, payouts: 0 },
+        id: 'tenant-1', name: 'Demo Vendor', createdAt: new Date('2026-12-01T00:00:00Z'),
+        vendorProfile: { verificationStatus: 'PENDING', defaultSupplierModel: 'NET_RATE', defaultSupplierCommissionPercent: 12.5 },
+        products: [], _count: { products: 0 }, auditLogs: [],
       }]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
       vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
@@ -512,7 +492,33 @@ describe('AdminService governance', () => {
 
     const [vendor] = await service.vendors();
 
-    expect(vendor).toMatchObject({ commercialModel: 'MIXED', commissionPercent: null, commissionVaries: true, commissionValues: [18] });
+    expect(vendor).toMatchObject({ commercialModel: 'NET_RATE', commissionPercent: 12.5,
+      onboardingTarget: { dueAt: new Date('2026-12-15T00:00:00Z') } });
+    expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
+  });
+
+  it('does not average vendor commissions across different effective contracts', async () => {
+    const prisma: any = {
+      tenant: { findMany: jest.fn().mockResolvedValue([{
+        id: 'tenant-mixed', name: 'Mixed Vendor', createdAt: new Date('2026-12-01T00:00:00Z'),
+        vendorProfile: { verificationStatus: 'VERIFIED', defaultSupplierModel: 'COMMISSIONABLE', defaultSupplierCommissionPercent: 18 },
+        products: [{ variants: [{ ratePlans: [
+          { commercialVersions: [{ supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: 18 }] },
+          { commercialVersions: [{ supplierModel: 'NET_RATE', supplierCommissionPercent: null }] },
+        ] }] }],
+        _count: { products: 1 }, auditLogs: [],
+      }]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
+      vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
+      booking: { groupBy: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+    const service = new AdminService(prisma, {} as any, {} as any);
+
+    const [vendor] = await service.vendors();
+
+    expect(vendor).toMatchObject({ commercialModel: 'MIXED', commissionPercent: null, commissionVaries: true, commissionValues: [18],
+      onboardingTarget: null });
     const versionsWhere = prisma.tenant.findMany.mock.calls[0][0].select.products.select.variants.select.ratePlans.select.commercialVersions.where;
     expect(versionsWhere).toMatchObject({ status: 'ACTIVE', effectiveFrom: { lte: expect.any(Date) } });
     expect(versionsWhere.OR).toHaveLength(2);
