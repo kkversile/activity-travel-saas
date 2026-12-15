@@ -130,7 +130,9 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
           <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h by default<small>
             Reminder halfway through the window. If the deadline passes, Voya reassigns to an eligible backup with the same booked terms or expires the booking and releases the hold.
           </small></Fact>
-          <Fact label="Pause products when licence expires"><span className="badge platform-setting-on">On</span><small>Affected products pause automatically</small></Fact>
+          <Fact label="Pause products when licence expires"><span className="badge platform-setting-on">On</span><small>
+            Verified renewals can restore products paused by this check if the listing is published and the vendor is still verified.
+          </small></Fact>
         </dl>
         <button type="button" className="btn small" disabled={busy} onClick={() => begin('sla')}>Edit review SLAs</button>
         {editing === 'sla' && <form className="platform-setting-form" onSubmit={save}>
