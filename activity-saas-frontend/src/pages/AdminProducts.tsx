@@ -38,6 +38,7 @@ type AdminProduct = {
   workingSubmittedAt?: string | null;
   workingRejectionReason?: string | null;
   vendorCity?: string | null;
+  city?: string | null;
   name: string;
   type?: string | null;
   subCategory?: string | null;
@@ -322,14 +323,16 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
           />
           <select aria-label="City" value={city} onChange={e => updateFilter(setCity, e.target.value)}>
             <option value="">All cities</option>
+            {city && !options.cities.includes(city) && <option>{city}</option>}
             {options.cities.map(value => <option key={value}>{value}</option>)}
           </select>
           <select aria-label="Category" value={category} onChange={e => updateFilter(setCategory, e.target.value)}>
             <option value="">All categories</option>
+            {category && !options.categories.includes(category) && <option value={category}>{category.replaceAll("_", " ")}</option>}
             {options.categories.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
           </select>
           <label className="check-row"><input type="checkbox" checked={hideTestData}
-            onChange={event => { setHideTestData(event.target.checked); setPage(1); setCity(""); setCategory(""); }} /> Hide test data</label>
+            onChange={event => { setHideTestData(event.target.checked); setPage(1); }} /> Hide test data</label>
           {vendorId && (
             <button className="btn small" onClick={() => updateFilter(setVendorId, "")}>
               Clear vendor filter
@@ -383,7 +386,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                       <td>
                         <b>{product.vendor.name}</b>
                         <small>
-                          {product.vendorCity || product.destination || '—'}
+                          {product.city || product.vendorCity || product.destination || '—'}
                         </small>
                       </td>
                       <td>

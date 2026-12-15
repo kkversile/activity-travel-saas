@@ -1482,15 +1482,25 @@ export class AdminService {
   }
   // Use the same revision as the product list, including drafts without a published revision.
   private productFilterSource() {
+    // Keep the displayed revision in step with listingRevisions. The latest
+    // candidate is still used for the review status and may be a rejection.
     return Prisma.sql`
       FROM "Product" p
       JOIN "Tenant" t ON t.id = p."tenantId" AND t.kind = 'VENDOR'
+      LEFT JOIN "ProductRevision" current_revision ON current_revision.id = p."currentRevisionId"
       LEFT JOIN LATERAL (
         SELECT r.id, r.status, r."versionNumber" FROM "ProductRevision" r
         WHERE r."productId" = p.id AND r.status IN ('DRAFT', 'UNDER_REVIEW', 'REJECTED')
         ORDER BY r."versionNumber" DESC LIMIT 1
       ) working ON true
-      JOIN "ProductRevision" display ON display.id = COALESCE(p."currentRevisionId", working.id)
+      LEFT JOIN LATERAL (
+        SELECT r.id FROM "ProductRevision" r
+        WHERE r."productId" = p.id AND r.status IN ('DRAFT', 'UNDER_REVIEW')
+        ORDER BY r."versionNumber" DESC LIMIT 1
+      ) draft_or_review ON working.status = 'REJECTED' AND current_revision.status IS DISTINCT FROM 'PUBLISHED'
+      JOIN "ProductRevision" display ON display.id = COALESCE(
+        CASE WHEN current_revision.status = 'PUBLISHED' THEN current_revision.id END,
+        draft_or_review.id, working.id, current_revision.id)
       WHERE p."deletedAt" IS NULL`;
   }
 
@@ -1552,7 +1562,8 @@ export class AdminService {
           SELECT p.id ${this.productFilterSource()}
           ${query.city ? Prisma.sql`AND display."cityName" = ${query.city}` : Prisma.empty}
           ${query.category ? Prisma.sql`AND display.category = ${query.category}` : Prisma.empty}
-          ${legacyNeedsChanges ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED' AND working."versionNumber" >= display."versionNumber"` : Prisma.empty}
+          ${legacyNeedsChanges ? Prisma.sql`AND p.status IN ('DRAFT', 'LIVE') AND working.status = 'REJECTED'
+            AND (current_revision.id IS NULL OR working."versionNumber" >= current_revision."versionNumber")` : Prisma.empty}
         `;
         conditions.push({ id: { in: matching.map(product => product.id) } });
       }
@@ -1568,7 +1579,7 @@ export class AdminService {
         const latest = await tx.$queryRaw<Array<{ id: string; status: ProductRevisionStatus }>>`
           SELECT p.id, working.status ${this.productFilterSource()}
           AND p.status IN ('DRAFT', 'LIVE') AND working.status IN ('UNDER_REVIEW', 'REJECTED')
-          AND working."versionNumber" >= display."versionNumber"
+          AND (current_revision.id IS NULL OR working."versionNumber" >= current_revision."versionNumber")
           ${query.vendorId ? Prisma.sql`AND p."tenantId" = ${query.vendorId}` : Prisma.empty}
           ${query.hideTestData === 'true' ? Prisma.sql`AND NOT p."isTestData"` : Prisma.empty}
         `;
@@ -1650,6 +1661,7 @@ export class AdminService {
         workingRejectionReason: workingRevision?.status === 'REJECTED' ? workingRevision.rejectionReason : null,
         name: revision?.productName || product.productCode, bookings30d: product._count.bookings,
         category: revision?.category || null, type: revision?.type || null, subCategory: revision?.subCategory || null,
+        city: revision?.cityName || null,
         destination: [revision?.cityName, revision?.stateName, revision?.countryName].filter(Boolean).join(', '),
         channels, priceQuotes, commissionBoosts: boostsByProduct.get(product.id) ?? [], sellPrice: singleQuote?.amount ?? null, sellCurrency: singleQuote?.currency ?? product.currency,
         netMargin: singleQuote?.marginPercent ?? null, contentScore,
