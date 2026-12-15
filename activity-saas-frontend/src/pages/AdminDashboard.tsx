@@ -52,6 +52,9 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
   const trend = market?.dailyGmv ?? [];
   const peak = Math.max(1, ...trend.map(day => day.value));
   const dateRange = trend.length ? dateLabel.formatRange(new Date(trend[0].date), new Date(trend[trend.length - 1].date)) : null;
+  const tickCount = Math.min(trend.length, 5);
+  const tickSpacing = (trend.length - 1) / Math.max(1, tickCount - 1);
+  const ticks = Array.from({ length: tickCount }, (_, position) => Math.round(position * tickSpacing));
   const overview = data.health ?? {};
   const acceptance = overview.vendorAcceptance;
   const queue = data.queue;
@@ -92,8 +95,16 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
         <section className="overview-card"><div className="overview-card-heading"><h3>GMV per day</h3>
           {dateRange && <small className="muted">{dateRange}</small>}</div>
           {trend.some(day => day.value !== 0) ? <>
-            <div className="overview-bars" role="img" aria-label={'Daily gross merchandise value, ' + periodLabel}>
+            <div className="overview-bars" role="img" aria-label={'Daily gross merchandise value, ' + periodLabel}
+              style={{ columnGap: `min(1px, ${20 / trend.length}%)` }}>
               {trend.map(day => <span key={day.date} title={day.date + ' · ' + money(day.value)} style={{ height: (100 * day.value / peak) + '%' }} />)}
+            </div>
+            <div className="overview-axis" aria-hidden="true">
+              {ticks.map(index => <time key={trend[index].date} dateTime={trend[index].date}
+                style={index > 0 && index < trend.length - 1
+                  ? { insetInlineStart: (100 * (index + 0.5) / trend.length) + '%' } : undefined}>
+                {dateLabel.format(new Date(trend[index].date))}
+              </time>)}
             </div>
             <details><summary>Daily amounts</summary><dl>{trend.map(day => <div key={day.date}><dt>{day.date}</dt><dd>{money(day.value)}</dd></div>)}</dl></details>
           </> : <p className="muted">No GMV recorded in this period.</p>}
@@ -133,14 +144,14 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
         </section>
         {showHealth && <section className="overview-card" aria-labelledby="admin-supply-health-title">
           <h3 id="admin-supply-health-title">Supply health</h3><dl>
-          {overview.liveProducts != null && <div><dt>Live products</dt><dd>
+          {overview.liveProducts != null && <div><dt>Live products</dt><dd className="overview-metric-value">
             {overview.liveProducts.toLocaleString('en-IN')}
             {overview.firstPublishedThisMonth != null &&
               <small className="overview-metric-detail muted">{overview.firstPublishedThisMonth.toLocaleString('en-IN')} first published this month</small>}
           </dd></div>}
           {overview.verifiedVendors != null && <div><dt>Verified vendors</dt><dd>{overview.verifiedVendors} · {overview.vendorOnboarding} pending</dd></div>}
           {overview.activeAgents != null && <div><dt>Active agents</dt><dd>{overview.activeAgents} · {overview.pendingApplications} applications</dd></div>}
-          {showQc && <div><dt>Average QC time</dt><dd>
+          {showQc && <div><dt>Average QC time</dt><dd className="overview-metric-value">
             {overview.averageQcHours == null ? 'No measured reviews' : `${overview.averageQcHours.toLocaleString('en-IN')} working h`}
             {overview.qcTargetHours != null && <small className="overview-metric-detail muted">Target {overview.qcTargetHours} working h</small>}
           </dd></div>}

@@ -144,10 +144,15 @@ html[data-default-midnight] .admin-shell {
 .overview-card dl > div { display: flex; justify-content: space-between; padding: 7px 0; gap: 10px; }
 .overview-card dl > div { border-bottom: 1px solid var(--voya-border); }
 .overview-card dd { margin: 0; font-weight: 600; }
-.overview-card .overview-metric-detail { display: block; text-align: right; }
-.overview-bars { height: 134px; display: flex; align-items: end; gap: 1px; overflow: hidden; border-bottom: 1px solid var(--voya-border); }
+.overview-card .overview-metric-value { text-align: right; }
+.overview-card .overview-metric-detail { display: block; }
+.overview-bars { height: 134px; display: flex; align-items: end; overflow: hidden; border-bottom: 1px solid var(--voya-border); }
 .overview-bars span { flex: 1; background: var(--voya-primary); border-radius: 2px 2px 0 0; min-width: 0; }
-.overview-bars + details { margin-top: 8px; }
+.overview-axis { position: relative; height: 1.4em; margin-top: 4px; color: var(--voya-muted); font-size: .75rem; }
+.overview-axis time { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.overview-axis time:first-child { inset-inline-start: 0; transform: none; }
+.overview-axis time:last-child:not(:first-child) { inset-inline-end: 0; transform: none; }
+.overview-axis + details { margin-top: 8px; }
 .channel-value { display: grid; grid-template-columns: minmax(0, 1fr) minmax(40px, 1fr) auto; align-items: center; gap: 8px; padding: 6px 0; }
 .channel-value progress { width: 100%; height: 9px; accent-color: var(--voya-primary); }
 .overview-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; }
