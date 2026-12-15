@@ -20,7 +20,7 @@ export type VendorDirectoryRow = {
     category?: string | null; voucherShortCode?: string; verificationStatus: VendorStatus;
     accountManagerName?: string | null; readinessScore?: number;
   } | null;
-  stage?: Stage; onboardingStatus?: string | null; agreementAcceptedAt?: string | null; agreementCountersignedAt?: string | null;
+  stage?: Stage; inOnboarding?: boolean; onboardingStatus?: string | null; agreementAcceptedAt?: string | null; agreementCountersignedAt?: string | null;
   onboardingTarget?: { dueAt: string; elapsedDays: number; pastDue: boolean } | null;
   commercialModel?: string | null; commissionPercent?: string | number | null; commissionVaries?: boolean;
   _count?: { products: number }; categories?: string[]; sales30d?: { currency: string; amount: string; count: number }[];
@@ -57,12 +57,14 @@ const isLicence = (type: string) => type.endsWith('_LICENSE') || type === 'VEHIC
 const name = (vendor: VendorDirectoryRow) => vendor.vendorProfile?.legalBusinessName || vendor.name;
 const status = (vendor: VendorDirectoryRow) => {
   if (vendor.vendorProfile?.verificationStatus === 'VERIFIED') return 'Active';
-  return vendor.vendorProfile?.verificationStatus === 'SUSPENDED' ? 'Suspended' : 'Onboarding';
+  if (vendor.vendorProfile?.verificationStatus === 'SUSPENDED') return 'Suspended';
+  return vendor.inOnboarding === false ? 'Verification pending' : 'Onboarding';
 };
 const stageOf = (vendor: VendorDirectoryRow): Stage => vendor.stage || (status(vendor) === 'Active' ? 'LIVE' : 'REGISTERED');
 const statusMatches = (vendor: VendorDirectoryRow, filter: VendorFilter) => filter === 'ALL' ||
   (filter === 'ACTIVE' && status(vendor) === 'Active') ||
-  (filter === 'VERIFY' && (status(vendor) === 'Onboarding' || status(vendor) === 'Active' && stageOf(vendor) === 'FIRST_PRODUCTS')) ||
+  (filter === 'VERIFY' && (vendor.inOnboarding ??
+    (status(vendor) === 'Onboarding' || status(vendor) === 'Active' && stageOf(vendor) === 'FIRST_PRODUCTS'))) ||
   (filter === 'SUSPENDED' && status(vendor) === 'Suspended');
 const percent = (value: number) => `${Number(value.toFixed(1))}%`;
 const number = (value: number | string) => Number(value).toLocaleString('en-IN', { maximumFractionDigits: 4 });
@@ -119,7 +121,8 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   const searched = vendors.filter(vendor => [name(vendor), vendor.name, vendor.publicCode, vendor.slug,
     vendor.vendorProfile?.operatingCity, vendor.vendorProfile?.voucherShortCode].filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const filtered = searched.filter(vendor => statusMatches(vendor, filter));
-  const visible = filter === 'VERIFY' ? searched.filter(vendor => status(vendor) !== 'Suspended') : filtered;
+  const visible = filter === 'VERIFY' ? searched.filter(vendor =>
+    statusMatches(vendor, 'VERIFY') || status(vendor) === 'Active' && stageOf(vendor) === 'LIVE') : filtered;
   return <>
     <div className="admin-hero"><div><h2>Vendors</h2><p className="muted">Open a supplier to see verification, commercial terms, products and performance.</p></div>
       <div className="admin-toolbar">{onOpenPricingRules && <button type="button" className="btn" onClick={onOpenPricingRules}>Pricing rules</button>}
@@ -132,7 +135,7 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
         </button>)}</div></div>
     {filter === 'VERIFY' ? <><div className="vendor-pipeline" aria-label="Vendor onboarding pipeline">
       {stages.map(([key, label]) => {
-        const stage = (key === 'LIVE' ? searched.filter(vendor => status(vendor) === 'Active') : filtered).filter(vendor => stageOf(vendor) === key);
+        const stage = visible.filter(vendor => stageOf(vendor) === key);
         return <section className="overview-card" key={key} aria-label={label}><h3>{label} <small>{stage.length}</small></h3>
           {stage.map(vendor => <button type="button" className="btn vendor-pipeline-card" key={vendor.id} onClick={() => onOpen(vendor.id)}>
             <strong>{name(vendor)}</strong><small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity].filter(Boolean).join(' · ')}</small>

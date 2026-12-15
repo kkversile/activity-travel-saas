@@ -289,13 +289,19 @@ describe('Admin vendor list', () => {
   it('opens the onboarding tab from a dashboard link and follows a different tab from history', async () => {
     history.replaceState({}, '', '/admin/vendors?tab=onboarding');
     const onboardingTarget = { dueAt: '2026-12-14T07:30:00.000Z', elapsedDays: 15, pastDue: true };
+    const launchedVendor = {
+      ...vendorRow, id: 'vendor-2', name: 'Harbour Tours', stage: 'FIRST_PRODUCTS', inOnboarding: false,
+      vendorProfile: { ...vendorRow.vendorProfile, legalBusinessName: 'Harbour Tours' },
+    };
     vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/vendors'
-      ? [{ ...vendorRow, stage: 'FIRST_PRODUCTS', onboardingTarget }]
+      ? [{ ...vendorRow, stage: 'FIRST_PRODUCTS', inOnboarding: true, onboardingTarget }, launchedVendor]
       : { ...vendorOverview, stage: 'FIRST_PRODUCTS', onboardingTarget }) as never);
     render(<AdminVendors />);
     expect(screen.getByRole('button', { name: /^Onboarding/ })).toHaveAttribute('aria-pressed', 'true');
     const firstProducts = within(screen.getByRole('region', { name: 'First products' }));
     expect(await firstProducts.findByText('15 days · past target')).toBeVisible();
+    expect(firstProducts.queryByRole('button', { name: /Harbour Tours/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Onboarding\s*1$/ })).toBeVisible();
     expect(screen.getByText('Lead-to-Live target is 14 days.')).toBeVisible();
     fireEvent.click(firstProducts.getByRole('button', { name: /Coastal Adventures/ }));
     const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
@@ -307,6 +313,7 @@ describe('Admin vendor list', () => {
     expect(screen.getByRole('button', { name: /^Active/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByRole('region', { name: 'First products' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Coastal Adventures' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Harbour Tours' })).toBeVisible();
   });
 
   it('disables repeat verification for a verified document and verifies a pending document once', async () => {

@@ -12,6 +12,11 @@ const activeDirectoryVendors = { vendorProfile: { is: { verificationStatus: 'VER
 const publishedDirectoryProducts = {
   isTestData: false, revisions: { some: { status: { in: ['PUBLISHED', 'SUPERSEDED'] } } },
 } satisfies Prisma.ProductWhereInput;
+const verificationHistory = { action: { in: ['VENDOR_ONBOARDING_APPROVED', 'VENDOR_VERIFIED'] } } satisfies Prisma.AuditLogWhereInput;
+const previouslyLaunched = {
+  products: { some: publishedDirectoryProducts },
+  OR: [activeDirectoryVendors, { auditLogs: { some: verificationHistory } }],
+} satisfies Prisma.TenantWhereInput;
 const onboardingTargetDays = 14;
 const dayMs = 24 * 60 * 60 * 1000;
 const submittedOnboardingStatuses = new Set(['SUBMITTED', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'APPROVED', 'REJECTED']);
@@ -19,11 +24,14 @@ const submittedOnboardingStatuses = new Set(['SUBMITTED', 'UNDER_REVIEW', 'CHANG
 export async function countVendorDirectoryStages(prisma: PrismaService) {
   const [active, onboarding] = await prisma.$transaction([
     prisma.tenant.count({ where: { kind: 'VENDOR', ...activeDirectoryVendors } }),
-    prisma.tenant.count({ where: { kind: 'VENDOR', OR: [
-      { vendorProfile: { is: null } },
-      { vendorProfile: { is: { verificationStatus: 'PENDING' } } },
-      { ...activeDirectoryVendors, products: { none: liveDirectoryProducts } },
-    ] } }),
+    prisma.tenant.count({ where: {
+      kind: 'VENDOR', NOT: previouslyLaunched,
+      OR: [
+        { vendorProfile: { is: null } },
+        { vendorProfile: { is: { verificationStatus: 'PENDING' } } },
+        { ...activeDirectoryVendors, products: { none: liveDirectoryProducts } },
+      ],
+    } }),
   ], { isolationLevel: 'RepeatableRead' });
   return { active, onboarding };
 }
@@ -46,10 +54,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       } },
       users: { where: { lastLoginAt: { not: null } }, take: 1, select: { lastLoginAt: true } },
       _count: { select: { products: { where: publishedDirectoryProducts } } },
-      auditLogs: {
-        where: { action: { in: ['VENDOR_ONBOARDING_APPROVED', 'VENDOR_VERIFIED'] } },
-        select: { id: true }, take: 1,
-      },
+      auditLogs: { where: verificationHistory, select: { id: true }, take: 1 },
       vendorDocuments: { orderBy: { type: 'asc' }, select: {
         type: true, currentStatus: true,
         versions: { orderBy: { versionNumber: 'desc' }, select: { expiresAt: true, status: true } },
@@ -111,9 +116,9 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
         ? 'REGISTERED' : 'LEAD';
     const pastPublication = (row._count?.products ?? 0) > 0;
     const hasLaunchHistory = pastPublication && (verified || Boolean(row.auditLogs?.length));
-    const trackTarget = stage !== 'LIVE' && row.vendorProfile?.verificationStatus !== 'SUSPENDED' && !hasLaunchHistory;
+    const inOnboarding = stage !== 'LIVE' && row.vendorProfile?.verificationStatus !== 'SUSPENDED' && !hasLaunchHistory;
     const dueAt = new Date(row.createdAt.getTime() + onboardingTargetDays * dayMs);
-    const onboardingTarget = trackTarget ? {
+    const onboardingTarget = inOnboarding ? {
       dueAt, elapsedDays: Math.max(0, Math.floor((now.getTime() - row.createdAt.getTime()) / dayMs)), pastDue: now > dueAt,
     } : null;
     const versions = row.products.flatMap(product => product.variants.flatMap(variant =>
@@ -128,7 +133,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
     const summary = {
       id: row.id, name: row.name, slug: row.slug, createdAt: row.createdAt,
       publicCode: publicCodes.get(row.id) ?? null, commercialModel: terms.model, commissionPercent: terms.commissionPercent,
-      commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage, onboardingTarget,
+      commissionVaries: terms.commissionVaries, commissionValues: terms.commissionValues, categories, stage, inOnboarding, onboardingTarget,
       _count: { products: row.products.length }, sales30d: byVendor.get(row.id) ?? [],
       acceptanceRate: metrics.get(row.id)?.acceptance ?? null, acceptanceDecisions: metrics.get(row.id)?.decisions ?? 0,
       rating: metrics.get(row.id)?.rating ?? null, onboardingStatus: onboarding?.status ?? null,
