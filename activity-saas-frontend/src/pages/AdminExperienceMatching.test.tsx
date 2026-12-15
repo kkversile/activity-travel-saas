@@ -141,7 +141,7 @@ describe('Admin experience offer mapping', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Master products' }));
     const linkButton = await waitFor(() => {
       const offer = screen.getAllByText(unlinkedProduct.name)
-        .map(element => element.closest('.matching-product-link-result'))
+        .map(element => element.closest<HTMLElement>('.matching-product-link-result'))
         .find(element => element !== null);
       expect(offer).toBeDefined();
       return within(offer!).getByRole('button', { name: 'Link offer' });
