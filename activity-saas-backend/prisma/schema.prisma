@@ -4538,6 +4538,7 @@ model DistributionTrafficDay {
 model DistributionProjectionFailure {
   sourceEventId String @id
   channelId String?
+  affectedChannelIds String[] @default([])
   resourceType String
   resourceId String
   errorCode String

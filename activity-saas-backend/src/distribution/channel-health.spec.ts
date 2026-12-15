@@ -55,20 +55,24 @@ describe('Channel health', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
-  it('records a failed feed event after rollback and clears it on a successful retry', async () => {
-    const event = { id: 'source', eventType: 'MAPPING_CHANGED', aggregateType: 'DistributionChannel', aggregateId: 'channel',
-      payload: { channelId: 'channel' }, createdAt: new Date() };
+  it('records all destinations of a rolled-back event and clears it on successful projection', async () => {
+    const event = { id: 'source', eventType: 'PRODUCT_FEED_REFRESH', aggregateType: 'Product', aggregateId: 'product',
+      payload: { targets: [{ channelId: 'first' }, { channelId: 'second' }, { channelId: 'third' }] }, createdAt: new Date() };
     const tx = { $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       outboxEvent: { findMany: jest.fn().mockResolvedValue([event]) },
       distributionProjectionCursor: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn() },
       distributionChannel: { findUnique: jest.fn().mockResolvedValue({ id: 'channel' }) },
-      distributionEvent: { createMany: jest.fn().mockRejectedValueOnce(new Error('database failure')).mockResolvedValue({ count: 1 }) },
+      distributionEvent: { createMany: jest.fn().mockResolvedValueOnce({ count: 1 })
+        .mockRejectedValueOnce(new Error('database failure')).mockResolvedValue({ count: 1 }) },
       distributionProjectionFailure: { upsert: jest.fn(), deleteMany: jest.fn() } };
     const projector = new DistributionEventProjectorService({ $transaction: (action: (db: typeof tx) => unknown) => action(tx) } as never);
     await expect(projector.project()).rejects.toThrow('database failure');
     expect(tx.distributionProjectionCursor.upsert).not.toHaveBeenCalled();
-    expect(tx.distributionProjectionFailure.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ sourceEventId: 'source', channelId: 'channel', errorCode: 'PROJECTION_FAILED' }) }));
-    await expect(projector.project()).resolves.toMatchObject({ inspected: 1, projected: 1 });
+    expect(tx.distributionProjectionFailure.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ sourceEventId: 'source', channelId: 'second',
+        affectedChannelIds: ['first', 'second', 'third'], errorCode: 'PROJECTION_FAILED' }),
+    }));
+    await expect(projector.project()).resolves.toMatchObject({ inspected: 1, projected: 3 });
     expect(tx.distributionEvent.createMany).toHaveBeenLastCalledWith(expect.objectContaining({ skipDuplicates: true }));
     expect(tx.distributionProjectionFailure.deleteMany).toHaveBeenCalledWith({ where: { sourceEventId: { in: ['source'] } } });
     expect(tx.distributionProjectionCursor.upsert).toHaveBeenCalledTimes(1);

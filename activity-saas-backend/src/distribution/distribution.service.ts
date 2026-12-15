@@ -16,6 +16,7 @@ import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distr
 import { feedVendorContext, requestFeedVendorFix } from './feed-vendor-follow-up';
 import { isMakeMyTripChannel, listMissingMmtMappings, liveFeedProduct } from './mmt-category-mappings';
 import { readProductFeedStatuses } from './product-feed-status';
+import { projectionFailureChannels } from './projection-failure-channels';
 
 import { reportingSource } from './reporting-source';
 
@@ -179,7 +180,7 @@ export class DistributionService {
     const recorded = new Map<string, { code: string; name: string; type: string | null }>();
     const errorCounts = new Map<string, number>();
     for (const failure of failures) {
-      if (failure.channelId) errorCounts.set(failure.channelId, (errorCounts.get(failure.channelId) ?? 0) + 1);
+      for (const id of projectionFailureChannels(failure)) errorCounts.set(id, (errorCounts.get(id) ?? 0) + 1);
     }
     const totals = new Map<string, Map<string, Prisma.Decimal>>();
     for (const row of sales) {
@@ -204,7 +205,7 @@ export class DistributionService {
       legacySales: Array.from(recorded, ([key, source]) => ({ ...source, gmv: gmv(key) })),
       mmtCategoryIssues: canSeeEvents ? mmtCategoryIssues : null,
       failures: canSeeEvents ? await Promise.all(failures.map(async failure => ({
-        ...failure, ...await feedVendorContext(this.prisma, failure),
+        ...failure, affectedChannelIds: projectionFailureChannels(failure), ...await feedVendorContext(this.prisma, failure),
       }))) : null,
     };
   }

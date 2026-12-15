@@ -11,6 +11,7 @@ type Channel = {
 export type ChannelHealth = {
   channels: Channel[]; legacySales: Array<{ code: string; name: string; type: string | null; gmv: Money }>;
   failures: Array<{ sourceEventId: string; resourceType: string; resourceId: string; channelId: string | null;
+    affectedChannelIds?: string[];
     errorCode: string; firstFailedAt: string; attempts: number;
     product?: { id?: string; title: string; code: string; vendor: string } | null; vendorRequest?: { code: string } | null }> | null;
   mmtCategoryIssues?: Array<{ productId: string; channelId: string; title: string; code: string; vendor: string;
@@ -61,10 +62,13 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
 }) {
   const [draft, setDraft] = useState<{ id: string; message: string }>();
   const channels = scope ? health.channels.filter(channel => channel.id === scope.channelId) : health.channels;
-  const failures = health.failures?.filter(failure => issueFilter?.kind !== 'category' &&
-    (!issueFilter?.channelId || failure.channelId === issueFilter.channelId) &&
-    (!scope || ((!failure.channelId || failure.channelId === scope.channelId)
-      && (failure.product?.id === scope.productId || (failure.resourceType === 'Product' && failure.resourceId === scope.productId)))));
+  const failures = health.failures?.flatMap(failure => {
+    const ids = failure.affectedChannelIds?.length ? failure.affectedChannelIds : failure.channelId ? [failure.channelId] : [];
+    if (issueFilter?.kind === 'category' || (issueFilter?.channelId && !ids.includes(issueFilter.channelId))) return [];
+    if (scope && ((ids.length && !ids.includes(scope.channelId)) ||
+      (failure.product?.id !== scope.productId && !(failure.resourceType === 'Product' && failure.resourceId === scope.productId)))) return [];
+    return [{ ...failure, affectedChannels: health.channels.filter(channel => ids.includes(channel.id)) }];
+  });
   const categoryIssues = (health.mmtCategoryIssues ?? []).filter(issue => issueFilter?.kind !== 'feed' &&
     (!issueFilter?.channelId || issue.channelId === issueFilter.channelId) &&
     (!scope || (issue.productId === scope.productId && issue.channelId === scope.channelId)));
@@ -128,8 +132,9 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
         </tr>)}
         {failures.map(f => <Fragment key={f.sourceEventId}>
           <tr><td>{f.product?.title || f.resourceType}<small>{f.product ? f.product.code + ' · ' + f.product.vendor : f.resourceId}</small></td>
-            <td>{channels.find(c => c.id === f.channelId)?.name || 'Distribution feed'}</td>
-            <td>Feed update failed{f.errorCode !== 'PROJECTION_FAILED' && <small>{f.errorCode}</small>}</td>
+            <td>{f.affectedChannels.map(channel => channel.name).join(', ') || 'Distribution feed'}</td>
+            <td>{f.affectedChannels.length > 1 ? 'Feed update rolled back' : 'Feed update failed'}
+              {f.errorCode !== 'PROJECTION_FAILED' && <small>{f.errorCode}</small>}</td>
             <td><time dateTime={f.firstFailedAt} title={time(f.firstFailedAt)}>{age(f.firstFailedAt, now)}</time>
               <small>{f.attempts} {f.attempts === 1 ? 'attempt' : 'attempts'}</small></td>
             {managing && <td><div className="status-actions">
