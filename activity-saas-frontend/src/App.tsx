@@ -426,6 +426,8 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     if (options?.queueView) params.set('view', options.queueView);
     if (options?.workItemId) params.set('workItemId', options.workItemId);
     if (options?.bookingId) params.set('bookingId', options.bookingId);
+    if (options?.productId) params.set('productId', options.productId);
+    if (options?.agentId) params.set('agentId', options.agentId);
     if (options?.payoutId) params.set('payoutId', options.payoutId);
     if (options?.refundId) params.set('refundId', options.refundId);
     if (options?.cancellationId) params.set('cancellationId', options.cancellationId);

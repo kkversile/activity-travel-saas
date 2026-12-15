@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminTopbar from './AdminTopbar';
+import type { AdminPage } from '../App';
 import { actionAlerts, staffAlertsChanged } from './adminAlerts';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -73,6 +74,31 @@ describe('Admin toolbar alerts', () => {
     expect(account.queryByRole('link', { name: 'Staff & roles' })).not.toBeInTheDocument();
     expect(account.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
   });
+});
+
+it.each([
+  ['VENDOR', 'vendors', { vendorId: 'record-1' }],
+  ['AGENT', 'agents', { agentId: 'record-1' }],
+  ['BOOKING', 'bookings', { bookingId: 'record-1' }],
+  ['PRODUCT', 'products', { productId: 'record-1' }],
+  ['VARIANT', 'products', { productId: 'parent-1' }],
+  ['RATE_PLAN', 'products', { productId: 'parent-1' }],
+] as const)('opens the record selected by %s search', async (entityType, page, destination) => {
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.startsWith('/admin/lookup')) return { items: [{
+      id: 'record-1', entityType, publicCode: 'REF-0001', title: 'Search result', detail: '', page,
+      ...(['VARIANT', 'RATE_PLAN'].includes(entityType) && { productId: 'parent-1' }),
+    }] } as never;
+    return (path === '/admin/operational-alerts' ? [] : { items: [], unread: 0 }) as never;
+  });
+  const navigate = vi.fn<(page: AdminPage, options?: unknown) => void>();
+  render(<AdminTopbar title="Products" role="Admin" name="Kunal Shah" navigate={navigate} hrefFor={() => '/admin'}
+    canOpen={() => true} queueSummary={null} mobileMenuOpen={false} mobileSearchOpen={false}
+    onOpenMenu={vi.fn()} onCloseSearch={vi.fn()} logout={vi.fn()} />);
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find by public ID' }), { target: { value: 'REF-0001' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Search result/ }));
+  expect(navigate).toHaveBeenCalledWith(page, destination);
 });
 
 function alertsForScreen() {

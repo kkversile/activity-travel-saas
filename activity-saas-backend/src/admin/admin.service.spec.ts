@@ -132,6 +132,23 @@ describe('AdminService governance', () => {
     expect(prisma.publicIdentifier.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { publicCode: { contains: 'TA-GA-0318', mode: 'insensitive' } }, take: 25 }));
   });
 
+  it('returns the parent activity for option and rate plan identifiers', async () => {
+    const product = { id: 'activity-1', currentRevision: { productName: 'Coastal Kayaking' } };
+    const prisma = lookupPrisma({
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([
+        { entityType: 'VARIANT', entityId: 'option-1', publicCode: 'OPT-0001' },
+        { entityType: 'RATE_PLAN', entityId: 'plan-1', publicCode: 'RATE-0001' },
+      ]) },
+      productVariant: { findUnique: jest.fn().mockResolvedValue({ name: 'Sunset kayak', product }) },
+      ratePlan: { findUnique: jest.fn().mockResolvedValue({ name: 'Sunset price', variant: { product } }) },
+    });
+    const service = new AdminService(prisma as any, {} as any, {} as any);
+    await expect(service.globalLookup('0001')).resolves.toMatchObject({ items: [
+      { id: 'option-1', productId: 'activity-1', page: 'products' },
+      { id: 'plan-1', productId: 'activity-1', page: 'products' },
+    ] });
+  });
+
   it('issues and renews a pending agency invitation without attaching it to an existing account', async () => {
     const tx = { $executeRaw: jest.fn(), user: { findUnique: jest.fn() }, tenant: { create: jest.fn().mockResolvedValue({ id: 'agency' }) },
       vendorTeamInvitation: { findFirst: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };

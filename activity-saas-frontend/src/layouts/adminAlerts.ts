@@ -4,6 +4,8 @@ export type AdminAlertNavigation = {
   q?: string;
   vendorId?: string;
   bookingId?: string;
+  productId?: string;
+  agentId?: string;
   refundId?: string;
   section?: OperationalAlert['section'] | 'second-approval';
   tab?: 'payouts' | 'failed' | 'onboarding';
