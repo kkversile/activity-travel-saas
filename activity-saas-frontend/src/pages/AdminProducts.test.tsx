@@ -12,13 +12,29 @@ vi.mock('../components/product-wizard/ExperienceWizardModal', () => ({
       data-publish={String(props.canPublishDirectly)}
       data-revision-id={String(props.preferredRevisionId)}
       data-vendor={String(props.vendorNameOverride)}
-    />
+    ><button onClick={() => (props.onDone as () => void)()}>Close preview</button></div>
   ),
 }));
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin product view parity', () => {
+  it('follows a linked historical revision in read-only mode and clears both ids on close', () => {
+    const original = window.location.href;
+    try {
+      window.history.replaceState({}, '', '/admin/products?productId=product-1&revisionId=historical-2');
+      vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
+        ? { items: [], pagination: { page: 1, total: 0, totalPages: 1 } } as never
+        : { cities: [], categories: [] } as never);
+      render(<AdminProducts />);
+      expect(screen.getByTestId('shared-product-wizard')).toHaveAttribute('data-view-only', 'true');
+      expect(screen.getByTestId('shared-product-wizard')).toHaveAttribute('data-revision-id', 'historical-2');
+      fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+      expect(window.location.search).toBe('');
+      expect(screen.queryByTestId('shared-product-wizard')).not.toBeInTheDocument();
+    } finally { window.history.replaceState({}, '', original); }
+  });
+
   it('opens the shared editable wizard with the role-specific publishing permission', async () => {
     vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
       ? { items: [{ id: 'draft', productStatus: 'DRAFT', name: 'Boating', vendor: { id: 'seller', name: 'Lake Tours' }, channels: [] }],

@@ -154,6 +154,8 @@ export default function ExperienceWizardModal({ product, initialStep = 1, prefer
       const loaded = await api.request<Product>(`/products/${id}`);
       if (sequence !== reloadSequenceRef.current) return;
       const working = selectProductRevision(loaded, preferredRevisionId);
+      if (viewOnly && preferredRevisionId && working?.id !== preferredRevisionId)
+        throw new Error('This product revision is no longer available.');
       // Older live API builds do not include bookingQuestions in GET /products/:id,
       // even though the records exist and the dedicated endpoint is available.
       // Enrich the revision from that endpoint so reopening the wizard does not

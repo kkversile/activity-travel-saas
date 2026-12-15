@@ -617,7 +617,7 @@ describe('AdminService governance', () => {
 describe('Admin catalogue usage', () => {
   it('counts live catalogue usage and includes a verified vendor with no listings', async () => {
     const revision = { countryName: 'IN', stateName: ' Kerala ', cityName: 'Cochin', category: 'Adventure',
-      subCategory: 'KAYAKING, River Kayaking', guideLanguages: ['English | Kannada', ' ENGLISH '],
+      subCategory: 'KAYAKING | River Kayaking | CAMPING', guideLanguages: ['English | Kannada', ' ENGLISH '],
       sourcePayload: { prototype: { guideLanguages: ['French'] } } };
     const findMany = jest.fn().mockResolvedValue([
       { tenantId: 'v1', currentRevision: revision },
@@ -633,7 +633,7 @@ describe('Admin catalogue usage', () => {
     const tx = {
       product: { findMany }, vendorProfile: { findMany: vendorFindMany },
       activityCategory: { findMany: async () => [{ code: 'ADVENTURE', name: 'Adventure',
-        subcategories: [{ code: 'KAYAKING', name: 'River Kayaking', id: 'kayak' }] }] },
+        subcategories: [{ code: 'KAYAKING', name: 'River Kayaking', id: 'kayak' }, { code: 'CAMPING', name: 'Camping', id: 'camping' }] }] },
     };
     const destinations = { list: async () => [
       { country: 'India', state: 'Kerala', city: 'Cochin' },
@@ -645,7 +645,7 @@ describe('Admin catalogue usage', () => {
       {} as never, {} as never, undefined, undefined, undefined, destinations as never);
     await expect(service.catalogueUsage()).resolves.toEqual({
       categories: { ADVENTURE: 2 },
-      subcategories: { kayak: 2 },
+      subcategories: { kayak: 2, camping: 2 },
       languages: { english: 2, kannada: 1, hindi: 1 },
       destinations: [
         { country: 'India', state: 'Kerala', city: 'Kochi', products: 2, vendors: 1 },

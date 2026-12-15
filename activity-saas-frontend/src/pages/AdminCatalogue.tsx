@@ -154,10 +154,11 @@ function CategoryMapping({ category, canEdit, openMapping, onSaved }: {
   </form></td></>;
 }
 
-export default function AdminCatalogue({ canManageDestinations, canManageSignup, canEditMapping, openLocations, initialSignup }: {
+export default function AdminCatalogue({ canManageDestinations, canManageSignup, canEditMapping, canOpenProducts = false, openLocations, initialSignup }: {
   canManageDestinations: boolean;
   canManageSignup: boolean;
   canEditMapping: boolean;
+  canOpenProducts?: boolean;
   openLocations?: () => void;
   initialSignup?: boolean;
 }) {
@@ -254,7 +255,7 @@ export default function AdminCatalogue({ canManageDestinations, canManageSignup,
           })}
         </tbody></table></div>}</>}
     </div>}
-    {reviewTarget && <AdminTaxonomyReview target={reviewTarget} canManage={canManageDestinations}
+    {reviewTarget && <AdminTaxonomyReview target={reviewTarget} canManage={canManageDestinations} canOpenProducts={canOpenProducts}
       onClose={() => setReviewTarget(undefined)} onSaved={active => {
         setMappingNotice(`${reviewTarget.name} ${active ? 'restored' : 'retired'}.`);
         setReviewTarget(undefined);

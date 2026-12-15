@@ -5,13 +5,17 @@ import { ErrorBox, Loading } from '../components/Ui';
 export type CatalogueReviewTarget =
   { categoryId: string; subcategoryId?: string; name: string }
   | { kind: 'destination' | 'language'; key: string; name: string };
+type ReferenceRevision = {
+  productId: string; revisionId: string; productName: string; productCode: string; version: number; status: string; canOpen: boolean;
+};
 type Usage = {
   name: string; active: boolean; parentActive?: boolean; used: boolean;
   counts: { drafts: number; published: number; historical: number; vendors: number };
+  revisions?: ReferenceRevision[];
 };
 
-export default function AdminTaxonomyReview({ target, canManage, onClose, onSaved }: {
-  target: CatalogueReviewTarget; canManage: boolean; onClose: () => void; onSaved: (active: boolean) => void;
+export default function AdminTaxonomyReview({ target, canManage, canOpenProducts, onClose, onSaved }: {
+  target: CatalogueReviewTarget; canManage: boolean; canOpenProducts: boolean; onClose: () => void; onSaved: (active: boolean) => void;
 }) {
   const title = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -75,6 +79,19 @@ export default function AdminTaxonomyReview({ target, canManage, onClose, onSave
         <div><dt>Historical revisions</dt><dd>{usage.counts.historical}</dd></div>
         {showVendors && <div><dt>Vendor profiles</dt><dd>{usage.counts.vendors}</dd></div>}
       </dl>
+      {usage.revisions && usage.revisions.length > 0 && <section aria-labelledby={title + '-revisions'}>
+        <h4 id={title + '-revisions'}>Matching revisions</h4>
+        {usage.revisions.length < usage.counts.drafts + usage.counts.published + usage.counts.historical &&
+          <p className="muted">Showing {usage.revisions.length} matching revisions.</p>}
+        <ul>{usage.revisions.map(row => <li key={row.revisionId}>
+          {canOpenProducts && row.canOpen
+            ? <a href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ productId: row.productId, revisionId: row.revisionId })}>
+              {row.productName} · Revision {row.version}
+            </a>
+            : <span>{row.productName} · Revision {row.version}</span>}
+          <small className="muted"> · {row.productCode} · {row.status.toLowerCase().replaceAll('_', ' ')}</small>
+        </li>)}</ul>
+      </section>}
       {usage.active ? <p>{usage.used ? 'This entry is in use. Retirement is unavailable.' : 'This entry can be retired.'}</p>
         : <p>{parentRetired ? 'Restore the parent category first.' : 'This entry is retired.'}</p>}
       {mayChange && <form onSubmit={event => void save(event)}>
