@@ -29,6 +29,7 @@ type Approval = {
   matchReview?: { version: string; existingMasterName: string | null };
   reviewState?: RefundReviewState | null;
   assigneeId?: string | null; assigneeName?: string | null; canAssign?: boolean; canClaim?: boolean; inMyQueue?: boolean;
+  assignmentUnavailable?: boolean;
   eligibleAssigneeIds?: string[];
   commissionBoost?: {
     agreement: number; offered: number; from: string; to?: string; weekdays: string[];
@@ -632,6 +633,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
           <th scope="col">Waiting</th><th scope="col">Assigned to</th><th scope="col" aria-label="Review actions" /></tr></thead>
         <tbody>{visible.slice(0, rowsShown).map(row => {
           const eligible = row.canAssign ? staff.filter(person => row.eligibleAssigneeIds?.includes(person.id)) : [];
+          const assigneeLabel = row.assigneeName || (row.assigneeId ? 'Assigned' : 'Unassigned');
           return <tr key={row.type + ':' + row.id}>
             <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
               {row.type === 'REFUND' && row.reviewState && <small>{refundReviewLabel(row.reviewState)}</small>}</td>
@@ -648,11 +650,12 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
                   onChange={event => void assign(row, event.target.value)}>
                   <option value="">Unassigned</option>
                   {row.assigneeId && !eligible.some(user => user.id === row.assigneeId) &&
-                    <option value={row.assigneeId}>{row.assigneeName || 'Unavailable staff member'}</option>}
+                    <option value={row.assigneeId}>{assigneeLabel}</option>}
                   {eligible.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
                 </select>
-                : row.assigneeName || (row.assigneeId ? 'Assigned' : 'Unassigned')}
-              {row.canClaim && !row.assigneeId && <button type="button" className="link-button queue-claim"
+                : assigneeLabel}
+              {row.assignmentUnavailable && <small>Reviewer unavailable</small>}
+              {row.canClaim && <button type="button" className="link-button queue-claim"
                 aria-label={'Assign to me · ' + row.title} disabled={Boolean(busyId)} onClick={() => void assign(row)}>
                 Assign to me
               </button>}
