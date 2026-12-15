@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import AdminVendors from './AdminVendors';
 
 afterEach(() => {
@@ -19,6 +19,67 @@ const vendorOverview = {
 };
 
 describe('Admin vendor list', () => {
+  it('filters out active assignments and updates the drawer and directory after saving a manager', async () => {
+    const active = { ...vendorRow, vendorProfile: { ...vendorRow.vendorProfile, hasActiveSupplyManager: true } };
+    const waiting = { id: 'vendor-2', name: 'River Outfitters', vendorProfile: {
+      ...vendorRow.vendorProfile, legalBusinessName: 'River Outfitters', hasActiveSupplyManager: false,
+    } };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/vendors') return [active, waiting] as never;
+      if (path.endsWith('/overview')) return { ...vendorOverview, ...waiting, managerAssignment: {
+        currentId: 'inactive-staff', choices: [{ id: 'supply-2', fullName: 'Meera Nair' }],
+      } } as never;
+      if (path.endsWith('/notes')) return { items: [], nextBefore: null } as never;
+      return { accountManagerId: 'supply-2', accountManagerName: 'Meera Nair' } as never;
+    });
+    render(<AdminVendors canManageNotes />);
+    await screen.findByRole('button', { name: 'River Outfitters' });
+    const filter = screen.getByRole('checkbox', { name: 'Needs a Supply manager' });
+    fireEvent.click(filter);
+    expect(screen.queryByRole('button', { name: 'Coastal Adventures' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'River Outfitters' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'River Outfitters' }));
+    expect(drawer.getByText('Needs reassignment')).toBeVisible();
+    fireEvent.click(drawer.getByRole('button', { name: 'Assign Supply manager' }));
+    fireEvent.change(drawer.getByRole('combobox', { name: 'Supply manager' }), { target: { value: 'supply-2' } });
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Supply manager' }));
+    expect(await drawer.findByRole('status')).toHaveTextContent('Supply manager assigned.');
+    expect(drawer.getByText('Meera Nair')).toBeVisible();
+    expect(drawer.getByRole('heading', { name: 'Staff notes' })).toBeVisible();
+    expect(drawer.queryByRole('form', { name: 'Supply manager assignment' })).not.toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith('/admin/vendors/vendor-2/account-manager', {
+      method: 'PATCH', body: JSON.stringify({ managerId: 'supply-2', expectedManagerId: 'inactive-staff' }),
+    });
+    fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('button', { name: 'River Outfitters' })).not.toBeInTheDocument();
+    fireEvent.click(filter);
+    expect(screen.getByRole('row', { name: /River Outfitters.*Meera Nair/ })).toBeVisible();
+  });
+
+  it('reloads another staff member’s assignment before allowing a retry', async () => {
+    let currentId: string | null = null;
+    const choices = [{ id: 'supply-1', fullName: 'Mira Rao' }, { id: 'supply-2', fullName: 'Meera Nair' }];
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/vendors') return [vendorRow] as never;
+      if (path.endsWith('/overview')) return { ...vendorOverview, vendorProfile: { ...vendorRow.vendorProfile,
+        accountManagerName: currentId && 'Mira Rao', hasActiveSupplyManager: Boolean(currentId) },
+        managerAssignment: { currentId, choices } } as never;
+      currentId = 'supply-1';
+      throw new ApiError(409, 'The Supply manager changed. Review the current assignment and try again.');
+    });
+    render(<AdminVendors />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+    fireEvent.click(drawer.getByRole('button', { name: 'Assign Supply manager' }));
+    fireEvent.change(drawer.getByRole('combobox', { name: 'Supply manager' }), { target: { value: 'supply-2' } });
+    fireEvent.click(drawer.getByRole('button', { name: 'Save Supply manager' }));
+    expect(await drawer.findByRole('alert')).toHaveTextContent('The Supply manager changed.');
+    expect(drawer.getByRole('combobox', { name: 'Supply manager' })).toBeDisabled();
+    fireEvent.click(drawer.getByRole('button', { name: 'Reload assignment' }));
+    expect(await drawer.findByRole('button', { name: 'Change Supply manager' })).toBeVisible();
+    expect(drawer.getByText('Mira Rao')).toBeVisible();
+  });
+
   it('opens and dismisses the dashboard drawer without fetching the directory', async () => {
     const close = vi.fn();
     const effectiveFrom = '2026-04-01T00:00:00.000Z';
@@ -37,6 +98,7 @@ describe('Admin vendor list', () => {
     expect(drawer.getByText('1 Apr 2026')).toHaveAttribute('datetime', effectiveFrom);
     expect(drawer.getByText('1 Apr 2027')).toHaveAttribute('datetime', renewalDate);
     expect(drawer.getByText(/Manual/)).toBeVisible();
+    expect(drawer.queryByRole('button', { name: /change supply manager/i })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledExactlyOnceWith('/admin/vendors/vendor-1/overview');
 
     fireEvent.click(drawer.getByRole('button', { name: 'Close' }));

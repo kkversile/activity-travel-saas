@@ -6,6 +6,7 @@ import { referenceVendorMetrics } from '../experience-matching/reference-selecti
 import { effectiveVersion, latestCoverageDecision, renewableDocumentTypes } from '../vendor/document-health';
 import { summarizeVendorCommercialTerms } from './vendor-metrics';
 import { expiringCoverageAt, vendorDocumentExpiryDeadline } from './vendor-document-expiry-window';
+import { activeSupplyManager } from './vendor-invitation';
 
 const liveDirectoryProducts = { status: 'LIVE', deletedAt: null, isTestData: false } satisfies Prisma.ProductWhereInput;
 const activeDirectoryVendors = { vendorProfile: { is: { verificationStatus: 'VERIFIED' } } } satisfies Prisma.TenantWhereInput;
@@ -44,8 +45,8 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       id: true, name: true, slug: true, createdAt: true,
       vendorProfile: { select: {
         legalBusinessName: true, operatingCity: true, operatingRegion: true, supplierType: true, category: true,
-        accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true,
-        accountManager: { select: { fullName: true } },
+        accountManagerId: Boolean(tenantId), accountManagerName: true, defaultSupplierModel: true, defaultSupplierCommissionPercent: true, voucherShortCode: true,
+        accountManager: { select: { fullName: true, role: true, staffRole: true, active: true } },
         verificationStatus: true, readinessScore: true,
       } },
       vendorOnboarding: { select: {
@@ -149,9 +150,13 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
           ...(tenantId && { expiringCoverageAt: expiringCoverageAt({ type, versions }, now, expiryDeadline) }) };
       }),
     };
-    if (!row.vendorProfile) return { ...summary, vendorProfile: null };
-    const { accountManager, ...profile } = row.vendorProfile;
-    return { ...summary, vendorProfile: { ...profile, accountManagerName: accountManager?.fullName || profile.accountManagerName } };
+    if (!row.vendorProfile) return { ...summary, ...(tenantId && { accountManagerId: null }), vendorProfile: null };
+    const { accountManager, accountManagerId, ...profile } = row.vendorProfile;
+    const hasActiveSupplyManager = accountManager?.active === activeSupplyManager.active &&
+      accountManager.role === activeSupplyManager.role && accountManager.staffRole === activeSupplyManager.staffRole;
+    return { ...summary, ...(tenantId && { accountManagerId }), vendorProfile: {
+      ...profile, accountManagerName: accountManager?.fullName || profile.accountManagerName, hasActiveSupplyManager,
+    } };
   });
 }
 

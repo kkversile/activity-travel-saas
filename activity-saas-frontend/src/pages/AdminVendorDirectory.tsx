@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, ApiError } from '../api';
 import PartnerSupportButton from '../components/PartnerSupportButton';
 import AdminVendorNotes from '../components/AdminVendorNotes';
 import { Badge } from '../components/Ui';
@@ -18,7 +19,7 @@ export type VendorDirectoryRow = {
   vendorProfile?: {
     legalBusinessName: string; operatingCity?: string; operatingRegion?: string; supplierType?: string | null;
     category?: string | null; voucherShortCode?: string; verificationStatus: VendorStatus;
-    accountManagerName?: string | null; readinessScore?: number;
+    accountManagerName?: string | null; hasActiveSupplyManager?: boolean; readinessScore?: number;
   } | null;
   stage?: Stage; inOnboarding?: boolean; onboardingStatus?: string | null; agreementAcceptedAt?: string | null; agreementCountersignedAt?: string | null;
   onboardingTarget?: { dueAt: string; elapsedDays: number; pastDue: boolean } | null;
@@ -37,8 +38,10 @@ export type VendorOverview = VendorDirectoryRow & {
   payoutPolicy?: { cycleMode: string; weeklyDay: number | null; active: boolean; reviewRequired: boolean } | null;
   agreement?: { effectiveFrom: string | null; renewalDate: string | null; autoRenews: boolean | null; signedPdfOnFile: boolean };
   ownerContact?: { name: string | null; phone: string | null };
+  managerAssignment?: { currentId: string | null; choices: Array<{ id: string; fullName: string; email?: string }> };
   suspensionReason?: string | null;
 };
+export type VendorManagerUpdate = { accountManagerId: string; accountManagerName: string };
 
 const words = (value: string) => value.replaceAll('_', ' ');
 const onboardingAge = (days: number) => `${days} ${days === 1 ? 'day' : 'days'}`;
@@ -92,6 +95,14 @@ function verification(vendor: VendorDirectoryRow) {
   return vendor.onboardingStatus ? words(vendor.onboardingStatus) : 'Pending';
 }
 
+function managerLabel(vendor: VendorDirectoryRow) {
+  return vendor.vendorProfile?.accountManagerName || 'Unassigned';
+}
+
+function needsManager(vendor: VendorDirectoryRow) {
+  return !(vendor.vendorProfile?.hasActiveSupplyManager ?? vendor.vendorProfile?.accountManagerName);
+}
+
 function exportVendors(rows: VendorDirectoryRow[]) {
   const headers = ['Vendor', 'Public ID', 'City', 'Categories', 'Commercials', 'Live products', 'Currency', 'GMV 30 d', 'Acceptance 90 d', 'KYC', 'Supply manager', 'Status'];
   const content = rows.flatMap(vendor => {
@@ -119,8 +130,10 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   query: string; onQuery: (query: string) => void; onOpen: (id: string) => void;
   canCreate: boolean; onCreate: () => void; onOpenPricingRules?: () => void;
 }) {
+  const [managerNeeded, setManagerNeeded] = useState(false);
   const searched = vendors.filter(vendor => [name(vendor), vendor.name, vendor.publicCode, vendor.slug,
-    vendor.vendorProfile?.operatingCity, vendor.vendorProfile?.voucherShortCode].filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    vendor.vendorProfile?.operatingCity, vendor.vendorProfile?.voucherShortCode, vendor.vendorProfile?.accountManagerName]
+    .filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase()) && (!managerNeeded || needsManager(vendor)));
   const filtered = searched.filter(vendor => statusMatches(vendor, filter));
   const visible = filter === 'VERIFY' ? searched.filter(vendor =>
     statusMatches(vendor, 'VERIFY') || status(vendor) === 'Active' && stageOf(vendor) === 'LIVE') : filtered;
@@ -133,14 +146,16 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
       <div className="chips" aria-label="Vendor status">{tabs.map(([key, label]) =>
         <button key={key} className={`chip ${filter === key ? 'active' : ''}`} aria-pressed={filter === key} onClick={() => onFilter(key)}>
           {label}<span className="directory-tab-count">{searched.filter(vendor => statusMatches(vendor, key)).length}</span>
-        </button>)}</div></div>
+        </button>)}</div>
+      <label className="wizard-check"><input type="checkbox" checked={managerNeeded}
+        onChange={event => setManagerNeeded(event.target.checked)} /> Needs a Supply manager</label></div>
     {filter === 'VERIFY' ? <><div className="vendor-pipeline" aria-label="Vendor onboarding pipeline">
       {stages.map(([key, label]) => {
         const stage = visible.filter(vendor => stageOf(vendor) === key);
         return <section className="overview-card" key={key} aria-label={label}><h3>{label} <small>{stage.length}</small></h3>
           {stage.map(vendor => <button type="button" className="btn vendor-pipeline-card" key={vendor.id} onClick={() => onOpen(vendor.id)}>
             <strong>{name(vendor)}</strong><small>{[vendor.publicCode, vendor.vendorProfile?.operatingCity].filter(Boolean).join(' · ')}</small>
-            <small>{verification(vendor)} · {vendor.vendorProfile?.accountManagerName || 'Unassigned'}</small>
+            <small>{verification(vendor)} · {managerLabel(vendor)}{needsManager(vendor) && vendor.vendorProfile?.accountManagerName && ' · Needs reassignment'}</small>
             {vendor.onboardingTarget && <small className={vendor.onboardingTarget.pastDue ? 'vendor-onboarding-overdue' : undefined}>
               {onboardingAge(vendor.onboardingTarget.elapsedDays)}{vendor.onboardingTarget.pastDue ? ' · past target' : ' in onboarding'}
             </small>}
@@ -157,7 +172,8 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
             {vendor.commissionVaries && vendor.commercialModel === 'MIXED' && <small>Varies</small>}</td>
           <td>{vendor._count?.products || 0}</td><td>{vendorSales(vendor)}</td>
           <td title={vendor.acceptanceDecisions ? vendor.acceptanceDecisions + ' recorded decisions' : undefined}>{vendorAcceptance(vendor)}</td>
-          <td><Badge value={verification(vendor)} /></td><td>{vendor.vendorProfile?.accountManagerName || 'Unassigned'}</td>
+          <td><Badge value={verification(vendor)} /></td><td>{managerLabel(vendor)}
+            {needsManager(vendor) && vendor.vendorProfile?.accountManagerName && <small>Needs reassignment</small>}</td>
           <td><Badge value={status(vendor)} /></td>
         </tr>)}</tbody>
       </table>{!filtered.length && <p className="empty">No vendors match these filters.</p>}</div>
@@ -165,11 +181,70 @@ export function VendorDirectory({ vendors, filter, onFilter, query, onQuery, onO
   </>;
 }
 
+function SupplyManagerEditor({ vendorId, assignment, assigned, onSaved, onReload }: {
+  vendorId: string; assignment: NonNullable<VendorOverview['managerAssignment']>; assigned: boolean;
+  onSaved: (vendorId: string, saved: VendorManagerUpdate) => void; onReload: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [managerId, setManagerId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const manager = assignment.choices.find(item => item.id === managerId);
+  const canSave = Boolean(manager && manager.id !== assignment.currentId && !busy && !conflict);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!canSave) return;
+    setBusy(true);
+    setError('');
+    try {
+      const saved = await api.request<VendorManagerUpdate>(`/admin/vendors/${encodeURIComponent(vendorId)}/account-manager`, {
+        method: 'PATCH', body: JSON.stringify({ managerId, expectedManagerId: assignment.currentId }),
+      });
+      setEditing(false);
+      setNotice('Supply manager assigned.');
+      onSaved(vendorId, saved);
+    } catch (cause) {
+      setConflict(cause instanceof ApiError && cause.status === 409);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="vendor-manager-assignment">
+    {!editing ? <button type="button" className="btn small" onClick={() => {
+      setManagerId(assignment.choices.find(item => item.id === assignment.currentId)?.id ?? '');
+      setNotice('');
+      setEditing(true);
+    }}>{assigned ? 'Change Supply manager' : 'Assign Supply manager'}</button> :
+    <form aria-label="Supply manager assignment" onSubmit={event => void save(event)}>
+      <label className="field"><span>Supply manager</span><select value={managerId} disabled={busy || conflict || !assignment.choices.length}
+        onChange={event => setManagerId(event.target.value)}>
+        <option value="">Choose an active Supply manager</option>
+        {assignment.choices.map(item => <option key={item.id} value={item.id}>{item.fullName}{item.email && ` · ${item.email}`}</option>)}
+      </select></label>
+      {!assignment.choices.length && <p>No active Supply managers are available.</p>}
+      {error && <p className="alert error" role="alert">{error}</p>}
+      <div className="status-actions">
+        {conflict ? <button type="button" className="btn" onClick={() => {
+          setEditing(false); setError(''); setConflict(false); onReload();
+        }}>Reload assignment</button> : <button type="submit" className="btn primary" disabled={!canSave}>{busy ? 'Saving…' : 'Save Supply manager'}</button>}
+        {!conflict && <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(false); setError(''); }}>Cancel</button>}
+      </div>
+    </form>}
+    {notice && <p role="status">{notice}</p>}
+  </div>;
+}
+
 export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, onProposeChange,
-  onChangeStatus, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError, showExpiringDocuments }: {
+  onChangeStatus, onManagerSaved, onReload, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError, showExpiringDocuments }: {
   vendor: VendorOverview | null; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
   canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; onProposeChange?: () => void;
   onChangeStatus?: () => void; pendingAction: string; detailError: string; showExpiringDocuments?: boolean;
+  onManagerSaved: (id: string, saved: VendorManagerUpdate) => void; onReload: (id: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const agreement = vendor?.agreement;
@@ -255,8 +330,11 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
         {vendor.ownerContact.name && <div>{vendor.ownerContact.name}</div>}
         {vendor.ownerContact.phone ? <a href={`tel:${vendor.ownerContact.phone}`}>{vendor.ownerContact.phone}</a> : 'No phone recorded'}
       </dd></div>}
-      <div><dt>Supply manager</dt><dd>{vendor.vendorProfile?.accountManagerName || 'Unassigned'}</dd></div>
+      <div><dt>Supply manager</dt><dd>{managerLabel(vendor)}
+        {needsManager(vendor) && vendor.vendorProfile?.accountManagerName && <small>Needs reassignment</small>}</dd></div>
     </dl>
+    {vendor.managerAssignment && <SupplyManagerEditor key={`manager:${vendor.id}`} vendorId={vendor.id} assignment={vendor.managerAssignment}
+      assigned={!needsManager(vendor)} onSaved={onManagerSaved} onReload={() => onReload(vendor.id)} />}
     {vendor.payouts && <><h4>Recent payouts</h4>{vendor.payouts.length ? vendor.payouts.map(payout =>
       <div className="agent-entry" key={payout.id}><span>{displayDate(payout.dueDate)} · {words(payout.status)}</span><b>{money(payout.amount, payout.currency)}</b></div>
     ) : <p>No payouts recorded.</p>}</>}

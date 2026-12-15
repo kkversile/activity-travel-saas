@@ -53,7 +53,7 @@ import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
 import { promotionModerationEvent } from '../common/notification-templates';
 import { latestAgentCreditStatement, summarizeAgentCredit } from './agent-credit-aging';
 import { addVendorStaffNote, listVendorStaffNotes } from './vendor-staff-notes';
-import { activeSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
+import { activeSupplyManager, canAssignSupplyManager, supplyManagerChoices, vendorInvitationPhone } from './vendor-invitation';
 import { vendorSetupUrl } from '../common/vendor-portal-url';
 import { CommercialService } from '../commercial/commercial.service';
 import { readAdminProductQuotes } from './admin-product-quotes';
@@ -607,7 +607,7 @@ export class AdminService {
   }
 
   private assertVendorInvitationAccess(actor: AuthUser) {
-    if (!canProposeVendorCommercial(actor) || !hasPermission(actor, 'vendor.profile.edit')) {
+    if (!canAssignSupplyManager(actor)) {
       throw new ForbiddenException('Only Supply and authorized admins can invite vendors.');
     }
   }
@@ -1441,10 +1441,12 @@ export class AdminService {
   async vendorOverview(actor: AuthUser, tenantId: string) {
     const [vendor] = await readVendorDirectory(this.prisma, tenantId);
     if (!vendor) throw new NotFoundException('Vendor not found');
+    const { accountManagerId, ...overview } = vendor;
     const canViewOwnerContact = hasPermission(actor, 'vendor.contact.admin');
     const canReadSuspension = hasPermission(actor, 'document.review') || hasPermission(actor, 'booking.manual.decide');
     const canReadAgreement = canManageVendorAgreementRecord(actor);
-    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension, agreement] = await Promise.all([
+    const canAssignManager = Boolean(vendor.vendorProfile) && canAssignSupplyManager(actor);
+    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension, agreement, managers] = await Promise.all([
       this.prisma.product.findMany({
         where: { tenantId, deletedAt: null, isTestData: false }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         select: { id: true, productCode: true, status: true, currentRevision: { select: { productName: true } } },
@@ -1476,15 +1478,17 @@ export class AdminService {
         where: { tenantId },
         select: { effectiveFrom: true, renewalDate: true, autoRenews: true, fileAsset: { select: { archivedAt: true } } },
       }) : null,
+      canAssignManager ? supplyManagerChoices(this.prisma) : null,
     ]);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, products.map(row => row.id));
     const phones = [onboarding?.phoneVerifiedAt ? onboarding.contactNumber : null, profile?.registrationMobile];
     const phone = phones.map(value => value?.trim().replace(/[\s().-]/g, ''))
       .find(value => value && /^\+?\d{7,15}$/.test(value));
-    return { ...vendor, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
+    return { ...overview, products: products.map(row => ({ ...row, publicCode: codes.get(row.id) ?? null })),
       payouts, payoutPolicy, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null,
       ...(canViewOwnerContact && { ownerContact: { name: owner?.fullName ?? null, phone: phone ?? null } }),
       ...(canReadSuspension && { suspensionReason: suspension?.reason ?? null }),
+      ...(managers && { managerAssignment: { currentId: accountManagerId ?? null, choices: managers } }),
       ...(agreement && { agreement: {
         effectiveFrom: agreement.effectiveFrom, renewalDate: agreement.renewalDate, autoRenews: agreement.autoRenews,
         signedPdfOnFile: Boolean(agreement.fileAsset && !agreement.fileAsset.archivedAt),
@@ -1940,7 +1944,7 @@ export class AdminService {
     });
     if (!profile) throw new NotFoundException('Vendor profile not found.');
     const canPropose = canProposeVendorCommercial(actor);
-    const canAssignManager = canPropose && hasPermission(actor, 'vendor.profile.edit');
+    const canAssignManager = canAssignSupplyManager(actor);
     const initialReview = isInitialVendorReview(profile.verificationStatus, profile.tenant);
     const [payout, change, managers, unapprovedCommission] = await Promise.all([
       this.prisma.vendorSettlementPolicy.findUnique({ where: { vendorTenantId: tenantId }, select: {
@@ -1973,7 +1977,7 @@ export class AdminService {
   }
 
   async setVendorAccountManager(actor: AuthUser, tenantId: string, input: VendorAccountManagerDto) {
-    if (!canProposeVendorCommercial(actor) || !hasPermission(actor, 'vendor.profile.edit'))
+    if (!canAssignSupplyManager(actor))
       throw new ForbiddenException('Only Supply can assign a vendor account manager.');
     return this.prisma.$transaction(async tx => {
       const profile = await tx.vendorProfile.findFirst({

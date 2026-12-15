@@ -1,6 +1,12 @@
 import { Prisma, UserRole } from '@prisma/client';
+import type { AuthUser } from '../common/auth.types';
+import { hasPermission } from '../common/permissions';
+import { canProposeVendorCommercial } from '../common/work-queue-approval-roles';
 
 export const activeSupplyManager = { role: UserRole.ADMIN, staffRole: 'SUPPLY', active: true } satisfies Prisma.UserWhereInput;
+
+export const canAssignSupplyManager = (actor: AuthUser) =>
+  canProposeVendorCommercial(actor) && hasPermission(actor, 'vendor.profile.edit');
 
 export async function supplyManagerChoices(db: Pick<Prisma.TransactionClient, 'user'>) {
   const managers = await db.user.findMany({
