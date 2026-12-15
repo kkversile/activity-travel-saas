@@ -1,3 +1,4 @@
+import { CollectionBanner } from './Collections';
 import Recoveries, { demoGateway } from './Recoveries';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -31,7 +32,7 @@ export default function Payouts() {
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [legacy, setLegacy] = useState<Payout[]>([]);
   const [summary, setSummary] = useState<SettlementSummary | null>(null);
-  const [tab, setTab] = useState<Tab>('settlements');
+  const [tab, setTab] = useState<Tab>(demoGateway&&new URLSearchParams(location.search).get('tab')==='recoveries'?'recoveries':'settlements');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -86,6 +87,7 @@ export default function Payouts() {
       <div><h1>Payments</h1><p>Track settlement statements, payout approvals and recorded payment evidence.</p></div>
       <div className="partner-page-actions"><a className="btn" href={VENDOR_BASE + "/vendor/reports#tax-certificates"}>TDS / TCS certificates</a><a className="btn" href={VENDOR_BASE + "/vendor/reports#commission-invoices"}>Commission invoices</a></div>
     </header>
+    {tab!=='recoveries'&&<CollectionBanner/>}
 
     <div className="kpi-row four">
       <div className="kpi-card"><span>Next payout</span><strong>{summary?.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{nextPayoutDetail}</small></div>

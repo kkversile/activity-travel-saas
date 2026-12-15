@@ -1,3 +1,4 @@
+import { Ageing, CaseTools, Protection, Schedule, Simulator, type Case, type CollectionsData } from './Collections';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { Panel, money, shortDate } from '../components/Ui';
@@ -5,23 +6,23 @@ import './recoveries.css';
 
 export const demoGateway = window.location.origin === 'https://demo.dhisoft.in';
 type Entry={amount:string;date:string;applied?:string;reference:string;net?:string;state:string};
-type Debt={id:string;booking:string;vendor:string;outlet:string;reason:string;cancelled:string;refundCode:string;
+type Debt=Case&{id:string;booking:string;vendor:string;outlet:string;reason:string;cancelled:string;refundCode:string;
   refund:string;original:string;final:string;payout:string;amount:string;recovered:string;reserved:string;balance:string;
   created:string;reminded?:string;escalated?:string;closed?:string;entries:Entry[]};
 type Run={id:string;code:string;status:string;bookings:string[];amount:string;adjustment:string;approval:string;request:string;maker:boolean};
-type Report={rows:Debt[];runs:Run[];canRepay:boolean;reminder:number;overdue:number};
+type Report=CollectionsData&{rows:Debt[];runs:Run[];canRepay:boolean;reminder:number;overdue:number};
 const cash=(v:string|number)=>money(v,'INR');
 const reason=(v:Debt)=>v.reason==='WEATHER'?'Weather':Number(v.final)>0?'Customer · Partial':'Customer · Full';
-const status=(v:Debt)=>v.closed?'Recovered':v.escalated?'Overdue':Number(v.recovered)>0?'Partial':'Outstanding';
+const status=(v:Debt)=>v.closed?(Number(v.writtenOff)?'Written off':'Recovered'):v.escalated?'Overdue':Number(v.recovered)>0?'Partial':'Outstanding';
 const free=(v:Debt)=>Math.max(0,Math.round((Number(v.balance)-Number(v.reserved))*100)/100);
-const filters=['All','Outstanding','Partial','Recovered','Overdue'];
+const filters=['All','Outstanding','Partial','Recovered','Overdue','Written off'];
 const message=(e:unknown)=>e instanceof Error?e.message:'Could not load recoveries.';
 
 export default function Recoveries({admin=false,configure=false,onSettlement}:{admin?:boolean;configure?:boolean;onSettlement?:()=>Promise<void>}) {
   const [data,set]=useState<Report>(),[filter,choose]=useState('All'),[search,query]=useState('');
   const [selected,select]=useState(''),[key,setKey]=useState(''),[amount,edit]=useState('');
   const [notice,say]=useState(''),[error,fail]=useState(''),[busy,work]=useState(false);
-  const [codes,type]=useState(''),[days,setDays]=useState(''),[limit,setLimit]=useState('');
+  const [codes,type]=useState(''),[view,show]=useState('Ledger');
   const endpoint=admin?'/admin/recoveries':'/settlements/recoveries';
   async function load(){
     try{const response=await api.request<Report>(endpoint);set(response);fail('')}
@@ -33,7 +34,7 @@ export default function Recoveries({admin=false,configure=false,onSettlement}:{a
     work(true);fail('');say('');
     try{
       const result=await api.request<{batch?:string;net?:string;adjustment?:string;reference?:string}>(path,{method:'POST',body:JSON.stringify(body)});
-      say(result.batch?result.batch+' · Recovery '+cash(Math.abs(Number(result.adjustment)))+' · Net payout '+cash(result.net??0):
+      say(result.batch?result.batch+' · Deductions '+cash(Math.abs(Number(result.adjustment)))+' · Net payout '+cash(result.net??0):
         success+(result.reference?' · '+result.reference:''));
       if(result.batch)type('');
       setKey('');await load();
@@ -47,6 +48,13 @@ export default function Recoveries({admin=false,configure=false,onSettlement}:{a
   const alerts=rows.filter(r=>!r.closed&&(r.reminded||r.escalated));
   return <div className="recovery">
     <Panel title={admin?'Vendor recoveries':'Recoveries'} action={<button className="btn small" onClick={()=>void load()}>Refresh recoveries</button>}>
+      {data?.policy&&<div className="collection-nav">{['Ledger',...(admin?['Ageing report','Simulate ageing']:[]),'Protection',...(configure?['Recovery rules']:[])].map(v=>
+        <button className="chip" key={v} aria-pressed={v===view} onClick={()=>{show(v);say('');fail('');setKey('')}}>{v}</button>)}</div>}
+      {data&&view==='Ageing report'&&<Ageing rows={rows} open={id=>{select(id);choose('All');query('');show('Ledger')}}/>}
+      {data&&view==='Simulate ageing'&&<Simulator policy={data.policy}/>}
+      {data&&view==='Protection'&&<Protection outlets={data.outlets} owner={data.canRepay} post={post} busy={busy}/>}
+      {data&&view==='Recovery rules'&&<Schedule policy={data.policy} post={post} busy={busy}/>}
+      {view==='Ledger'&&<>
       <p className="muted">Test payments · Voya deducts the oldest balance first from eligible earnings at the same outlet. Reserved deductions settle on payout release.</p>
       {alerts.length>0&&<p role="status" className="recovery-callout">{admin?'Finance follow-up':'Payment reminder'} · {alerts.length} open · {cash(sum('balance',true))} overdue. {admin?'Review the outstanding bookings below.':'Future payouts will cover the balance. You can also repay it here.'}</p>}
       {data&&<><div className="recovery-grid">
@@ -63,10 +71,11 @@ export default function Recoveries({admin=false,configure=false,onSettlement}:{a
            onClick={()=>{select(selected===r.id?'':r.id);setKey('');say('')}}>{selected===r.id?'Close':'Details'}</button></td></tr>)}</tbody>
       </table></div>{!visible.length&&<p className="empty">No matching recoveries.</p>}
       {active&&<section className="recovery-callout"><h3>{active.booking} · {reason(active)} · {active.outlet}</h3>
+        <CaseTools key={active.id+'-'+active.version} row={active} admin={admin} configure={configure} manage={admin?data.manage:data.canRepay} post={post} busy={busy}/>
         <p>Original payout {active.payout} · Vendor share {cash(active.original)} · Revised share {cash(active.final)}</p>
         <p>Cancelled {shortDate(active.cancelled)} · Refund {active.refundCode} · {cash(active.refund)} returned to the customer</p>
         {active.entries.map(e=><p key={e.reference}>{shortDate(e.applied??e.date)} · {e.reference} · {e.state.replaceAll('_',' ')} · {e.applied?'Recovered':'Reserved'} {cash(e.amount)}{e.net!=null?' · Net payout '+cash(e.net):''}</p>)}
-        {!active.entries.length&&<p>Waiting for the next eligible settlement.</p>}
+        {!active.closed&&!active.entries.length&&!active.paused&&<p>Waiting for the next eligible settlement.</p>}
         {active.closed&&<b>Cleared {shortDate(active.closed)}</b>}
         {data.canRepay&&free(active)>0&&(!key?<button className="btn primary" onClick={()=>{setKey(crypto.randomUUID());edit(free(active).toFixed(2))}}>Pay outstanding balance</button>:
           <div className="recovery-tools"><label>Test repayment (₹)<input value={amount} type="number" min="0.01" step="0.01" max={free(active)} onChange={e=>edit(e.target.value)}/></label>
@@ -75,15 +84,16 @@ export default function Recoveries({admin=false,configure=false,onSettlement}:{a
           <button className="btn" onClick={()=>setKey('')}>Cancel</button></div>)}
       </section>}
       </>}
+      </>}
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status" className="recovery-callout">{notice}</p>}
     </Panel>
-    {admin&&data&&<details className="booking-pay"><summary>Test payouts for confirmed bookings</summary>
+    {admin&&data&&view==='Ledger'&&<details className="booking-pay"><summary>Test payouts for confirmed bookings</summary>
       <p>Demo only. Prepare a separate payout for confirmed test bookings at one outlet. This uses confirmation before completion for these bookings only. Existing holds and separate approval still apply.</p>
       <div className="recovery-tools"><label>Test booking IDs<input value={codes} onChange={e=>type(e.target.value)} placeholder="AG-… , AG-…"/></label>
         <button className="btn primary" disabled={busy||!codes.trim()} onClick={()=>void post('/admin/recoveries/test-batches',{codes:codes.trim().toUpperCase().split(/[,\s]+/).filter(Boolean)},'Prepared')}>Prepare test settlement</button>
         <button className="btn" onClick={()=>void load()}>Refresh test payouts</button></div>
       {notice&&<p>{notice}</p>}{error&&<p>{error}</p>}
-      {data.runs.length>0&&<div className="table-wrap"><table><thead><tr><th>Payout</th><th>Test bookings</th><th>Recovery</th><th>Net payout</th><th>Status</th><th>Action</th></tr></thead>
+      {data.runs.length>0&&<div className="table-wrap"><table><thead><tr><th>Payout</th><th>Test bookings</th><th>Deductions</th><th>Net payout</th><th>Status</th><th>Action</th></tr></thead>
         <tbody>{data.runs.map(r=><tr key={r.id}><td>{r.code}</td><td>{r.bookings.join(', ')}</td><td>{cash(Math.abs(Number(r.adjustment)))}</td>
           <td>{cash(r.amount)}</td><td>{r.status.replaceAll('_',' ')}</td><td>
             {r.status==='READY_TO_RELEASE'&&r.approval==='PENDING'&&(r.maker?'Awaiting second approval':
@@ -92,11 +102,5 @@ export default function Recoveries({admin=false,configure=false,onSettlement}:{a
             {r.status==='RELEASED'&&configure&&<button className="btn small" disabled={busy} onClick={()=>void post('/admin/payouts/'+r.id+'/reconcile',{confirmedAmount:r.amount,reconciliationReference:'TEST-'+r.code},'Reconciled')}>Reconcile test transfer</button>}
           </td></tr>)}</tbody></table></div>}
     </details>}
-    {configure&&data&&<details className="booking-pay"><summary>Recovery reminders and escalation</summary>
-      <p>Open balances appear as in-app reminders and overdue Finance alerts. No external messages are sent.</p>
-      <div className="recovery-tools"><label>Remind after days<input type="number" min="1" max="365" value={days||data.reminder} onChange={e=>setDays(e.target.value)}/></label>
-        <label>Escalate after days<input type="number" min="2" max="730" value={limit||data.overdue} onChange={e=>setLimit(e.target.value)}/></label>
-        <button className="btn" disabled={busy||Number(days||data.reminder)>=Number(limit||data.overdue)} onClick={()=>void post('/admin/recoveries/schedule',{reminder:Number(days||data.reminder),overdue:Number(limit||data.overdue)},'Reminder schedule saved')}>Save recovery settings</button>
-      </div></details>}
   </div>
 }

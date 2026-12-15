@@ -1002,6 +1002,8 @@ model User {
 }
 
 model VendorOutlet {
+  reserveTerms ReserveTerms?
+  securityFunds SecurityFund[]
   id                    String                       @id @default(uuid())
   tenantId              String
   tenant                Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -4577,6 +4579,12 @@ model AdminReportSchedule {
 // Standalone Phase 11 records stay unlinked. New orders attach to a booking at capture.
 model PaymentGatewayConfig {
   recoveryReminderDays Int @default(7)
+  secondNoticeDays Int @default(15)
+  finalNoticeDays Int @default(25)
+  restrictDays Int @default(45)
+  suspensionReviewDays Int @default(60)
+  writeOffReviewDays Int @default(90)
+  repeatDays Int @default(7)
   recoveryOverdueDays Int @default(30)
   autoReject        Boolean @default(true)
   autoExpiry        Boolean @default(true)
@@ -4672,6 +4680,14 @@ model VendorRecovery {
   remindedAt DateTime?
   escalatedAt DateTime?
   closedAt DateTime?
+  writtenOff Decimal @default(0) @db.Decimal(18,4)
+  requestType String?
+  requestNote String?
+  decisionNote String?
+  extensionUntil DateTime?
+  suspendedAt DateTime?
+  version Int @default(0)
+  notices RecoveryNotice[]
   entries RecoveryEntry[]
   @@index([vendorTenantId,outletId,currency,closedAt])
 }
@@ -4688,4 +4704,42 @@ model RecoveryEntry {
   createdAt DateTime @default(now())
   appliedAt DateTime?
   @@unique([batchId,recoveryId])
+}
+
+model RecoveryNotice {
+  id String @id @default(uuid())
+  recoveryId String
+  recovery VendorRecovery @relation(fields:[recoveryId], references:[id], onDelete:Restrict)
+  milestone String
+  channels String[]
+  message String
+  createdAt DateTime @default(now())
+  @@unique([recoveryId,milestone])
+}
+
+model ReserveTerms {
+  outletId String @id
+  outlet VendorOutlet @relation(fields:[outletId], references:[id], onDelete:Restrict)
+  percent Int
+  days Int
+  acceptedBy String
+  acceptedAt DateTime @updatedAt
+}
+
+model SecurityFund {
+  id String @id @default(uuid())
+  outletId String
+  outlet VendorOutlet @relation(fields:[outletId], references:[id], onDelete:Restrict)
+  reference String @unique
+  currency String @default("INR")
+  kind String
+  amount Decimal @db.Decimal(18,4)
+  remaining Decimal @db.Decimal(18,4)
+  days Int?
+  fundedAt DateTime?
+  releaseAt DateTime?
+  returnedAt DateTime?
+  returned Decimal @default(0) @db.Decimal(18,4)
+  createdAt DateTime @default(now())
+  @@index([outletId,currency,returnedAt])
 }

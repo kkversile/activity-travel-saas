@@ -1,3 +1,4 @@
+import { allowNew } from '../finance/collections';
 import { weatherEnabled } from './automatic-refund';
 import { vendorQueueFilters, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
 import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
@@ -354,6 +355,7 @@ export class BookingsService {
     const code = await allocatePublicCode(tx, PublicEntity.BOOKING, 'WB-' + period, 4);
     const channel = await tx.distributionChannel.findUnique({ where: { code: 'VENDOR_WEBSITE' }, select: { id: true, active: true } });
     if (!channel?.active) throw new ConflictException('Website booking channels are temporarily unavailable.');
+    await allowNew(tx,tenantId,'booking');
     const booking = await tx.booking.create({ data: { bookingCode: code, recordType: BookingRecordType.CANONICAL,
       distributionChannelId: channel.id, idempotencyKey: input.orderId, requestFingerprint: input.context,
       vendorTenantId: tenantId, outletId: plan.variant.product.outletId, productId, productRevisionId: revision.id,
@@ -445,6 +447,7 @@ export class BookingsService {
         const publicBookingCode = await allocatePublicCode(tx, PublicEntity.BOOKING, `${bookingPrefix}-${bookingPeriod}`, 4);
         const productOutletId = plan.variant.product.outletId;
         if (!productOutletId || plan.variant.product.outlet?.status !== 'ACTIVE') throw new ConflictException('Selected supplier outlet is unavailable for new bookings.');
+        await allowNew(tx,vendor.id,'booking');
         const booking = await tx.booking.create({ data: { recordType: BookingRecordType.CANONICAL, bookingCode: `VY-${randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()}`, vendorTenantId: vendor.id, outletId: productOutletId, agentTenantId, agentUserId: user.sub, productId: plan.variant.product.id, productRevisionId: plan.variant.product.currentRevision?.id, variantId: plan.variant.id, ratePlanId: plan.id, sessionId: session.id, ...(dto.openDated ? { openValidFrom: session.serviceDate, openValidTo: addDays(session.serviceDate, Number((quoteBeforeLock as any).openDatedValidityDays) - 1) } : {}), distributionChannelId: channel.channel.id, bookingMode: quoteBeforeLock.bookingMode, channel: channel.channel.code, serviceDate: session.serviceDate, serviceTimezone: session.scheduleTemplate.timezone, pax: normalized.totalPax, paxBreakdown: normalized.quantitiesByType as Prisma.InputJsonValue, units: dto.units, capacityConsumption: capacity, amount: quoteBeforeLock.finalAmount ?? 0, currency: quoteBeforeLock.currency ?? plan.currency, status: BookingStatus.NEW, idempotencyKey: key, requestFingerprint, customerName: dto.customerName, customerEmail: dto.customerEmail } });
         if (searchSelectionLock) await tx.experienceSelectionLock.update({ where: { id: searchSelectionLock.id }, data: { bookingId: booking.id, consumedAt: new Date() } });
         await ensurePublicIdentifier(tx, PublicEntity.BOOKING, booking.id, publicBookingCode);

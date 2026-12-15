@@ -1,3 +1,4 @@
+import { CollectionBanner } from './Collections';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { api, type VendorBooking } from '../api';
 import RedeemVoucher from '../components/RedeemVoucher';
@@ -189,6 +190,7 @@ export default function PartnerDashboard({ onAddProduct, greetingName, businessN
   const kycAttention = summary.kycAttention ?? (summary.expiredDocuments || 0);
 
   return <div className="partner-dashboard-page">
+    <CollectionBanner/>
     {header}
     {error && <ErrorBox error={error} />}
     <div className="kpi-row four home-kpis">

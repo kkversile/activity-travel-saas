@@ -1,3 +1,4 @@
+import { allowNew } from '../finance/collections';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -690,6 +691,7 @@ export class VendorToolsService {
     if (fixed && new Set(products.map(p => p.currency)).size > 1) throw new BadRequestException('Fixed discounts require products in one currency.');
     const overlap = draft || !startsAt || !endsAt ? null : await this.prisma.promotion.findFirst({ where: { productId: { in: productIds }, active: true, draft: false, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } }, select: { id: true } });
     if (overlap) throw new BadRequestException('An active promotion already overlaps this product and activity window.');
+    await allowNew(this.prisma,scope.tenantId,'promotion');
     const rows = await this.prisma.$transaction(productIds.map((productId) => this.prisma.promotion.create({ data: { productId, name, promotionType, discountPercent: fixed ? 0 : discountPercent, discountAmount: fixed ? discountAmount : null, conditionValue, startsAt, endsAt, bookingStartsAt, bookingEndsAt, validWeekdays, stackWithPlatform: Boolean(input.stackWithPlatform), fundingOwner: 'SUPPLIER', maxDiscountedBookings, draft, active: !draft } })));
     return { ids: rows.map((row) => row.id) };
   }
