@@ -69,7 +69,10 @@ it('shows historical blockers and retires an unused sub-category through the rev
     if (path === '/vendor/activity-categories' || path === '/admin/catalogue/taxonomy') return [category] as never;
     if (path.includes('/usage?subcategoryId=')) {
       const item = path.endsWith('subcategoryId=used') ? used : unused;
-      return { ...item, parentActive: true, used: item === used,
+      return { ...item, parentActive: true, used: item === used, revisions: item === used ? [
+        { productId: 'p-1', revisionId: 'r-2', productName: 'Forest trail', productCode: 'VY-P-1', version: 2, status: 'SUPERSEDED', canOpen: true },
+        { productId: 'p-2', revisionId: 'r-3', productName: 'Old mountain hike', productCode: 'VY-P-2', version: 1, status: 'REJECTED', canOpen: false },
+      ] : [],
         counts: { drafts: 0, published: 0, historical: item === used ? 2 : 0, vendors: 0 } } as never;
     }
     if (path.endsWith('/status') && options?.method === 'PATCH') {
@@ -78,11 +81,15 @@ it('shows historical blockers and retires an unused sub-category through the rev
     }
     return { categories: {}, destinations: [] } as never;
   });
-  render(<AdminCatalogue canManageDestinations canManageSignup={false} canEditMapping={false} />);
+  render(<AdminCatalogue canManageDestinations canManageSignup={false} canEditMapping={false} canOpenProducts />);
   fireEvent.click(await screen.findByText('2 sub-categories'));
   fireEvent.click(screen.getByRole('button', { name: 'Check usage of Trekking' }));
   const historical = within(await screen.findByRole('dialog', { name: 'Trekking usage' }));
   expect(await historical.findByText('This entry is in use. Retirement is unavailable.')).toBeVisible();
+  expect(historical.getByRole('link', { name: 'Forest trail · Revision 2' }))
+    .toHaveAttribute('href', import.meta.env.BASE_URL + 'admin/products?productId=p-1&revisionId=r-2');
+  expect(historical.getByText('Old mountain hike · Revision 1')).toBeVisible();
+  expect(historical.queryByRole('link', { name: /Old mountain hike/ })).not.toBeInTheDocument();
   expect(historical.queryByRole('button', { name: 'Retire entry' })).not.toBeInTheDocument();
   fireEvent.click(historical.getByRole('button', { name: 'Close review' }));
   fireEvent.click(screen.getByRole('button', { name: 'Check usage of Camping' }));

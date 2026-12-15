@@ -160,7 +160,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [viewingProductId, setViewingProductId] = useState(() => new URLSearchParams(location.search).get('productId'));
-  const [viewingRevisionId, setViewingRevisionId] = useState<string | null>(null);
+  const [viewingRevisionId, setViewingRevisionId] = useState(() => new URLSearchParams(location.search).get('revisionId'));
   const [viewingVendorName, setViewingVendorName] = useState<string | undefined>();
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ProductAction | null>(
@@ -223,7 +223,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       setSearch(params.get('q') || '');
       setHideTestData(params.get('qa') !== 'include');
       setViewingProductId(params.get('productId'));
-      setViewingRevisionId(null);
+      setViewingRevisionId(params.get('revisionId'));
       setViewingVendorName(undefined);
       setRefreshKey(value => value + 1);
       setPage(1);
@@ -233,11 +233,13 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   }, []);
   function closeProductPreview() {
     const url = new URL(location.href);
-    if (url.searchParams.has('productId')) {
+    if (url.searchParams.has('productId') || url.searchParams.has('revisionId')) {
       url.searchParams.delete('productId');
+      url.searchParams.delete('revisionId');
       window.history.replaceState(window.history.state, '', url);
     }
     setViewingProductId(null);
+    setViewingRevisionId(null);
   }
   useEffect(() => {
     let active = true;
@@ -533,6 +535,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       </section>
       {viewingProductId && (
         <ExperienceWizardModal
+          key={`${viewingProductId}:${viewingRevisionId ?? ''}`}
           product={{ id: viewingProductId } as any}
           preferredRevisionId={viewingRevisionId}
           viewOnly
