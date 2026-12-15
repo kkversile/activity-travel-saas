@@ -78,7 +78,7 @@ export async function requestFeedVendorFix(db: PrismaService, audit: AuditServic
       data: {
         code: 'T-' + randomBytes(7).toString('hex').toUpperCase(),
         tenantId: product.tenantId, subject: ('Channel listing · ' + product.title).slice(0, 120),
-        source: 'VENDOR', topic: 'PRODUCT', status: 'WAITING_VENDOR', createdById: actor.sub,
+        source: 'VENDOR', topic: 'PRODUCT', status: 'WAITING_VENDOR', firstResponseRequestedAt: null, createdById: actor.sub,
         messages: { create: { authorId: actor.sub, authorName: actor.fullName || 'Voya Support', fromStaff: true,
           body: context + '\n\n' + reply } },
       }, select: { id: true, code: true },

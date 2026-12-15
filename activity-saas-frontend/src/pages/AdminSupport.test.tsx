@@ -30,6 +30,29 @@ it('shows the linked booking and channel in the inbox and opens the same booking
   expect(drawer.getByRole('link', { name: 'Open booking VY-261205-118' })).toHaveAttribute('href', '/admin/bookings?bookingId=booking-1');
 });
 
+it('marks the first response overdue only after the inbound request crosses its target', async () => {
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const base = { source: 'VENDOR', firstResponseAt: null, createdAt: '2026-12-14T12:00:00Z',
+    tenant: { name: 'Harbour Trails' }, priority: 'MEDIUM' };
+  vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.endsWith('/summary')) return { firstResponseMinutes: null, firstResponseTargetMinutes: 240, firstResponseOverdue: 1,
+      resolved: 0, openDisputes: 0, disputedBookingValue: [] } as never;
+    return [
+      { ...base, id: 'outbound', code: 'T-OUTBOUND', subject: 'Staff outreach', status: 'WAITING_VENDOR', firstResponseRequestedAt: null },
+      { ...base, id: 'recent', code: 'T-RECENT', subject: 'Vendor recently replied', status: 'OPEN', firstResponseRequestedAt: '2026-12-15T11:00:00Z' },
+      { ...base, id: 'late', code: 'T-LATE', subject: 'Vendor waiting for a response', status: 'OPEN', firstResponseRequestedAt: '2026-12-15T08:00:00Z' },
+    ] as never;
+  });
+  render(<AdminSupport canLogDispute />);
+  const overdue = within(await screen.findByRole('row', { name: /Vendor waiting for a response/ }));
+  expect(await overdue.findByText('First response overdue', { exact: true })).toBeVisible();
+  for (const pattern of [/Staff outreach/, /Vendor recently replied/]) {
+    const row = within(screen.getByRole('row', { name: pattern }));
+    expect(row.queryByText('First response overdue', { exact: true })).not.toBeInTheDocument();
+  }
+});
+
 it.each([
   ['AUTOMATIC', 'pending', false, 'Open automatic refund'],
   ['CHANNEL_MANAGED', 'pending', false, 'Open vendor website refund'],
