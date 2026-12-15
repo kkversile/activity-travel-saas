@@ -4,7 +4,10 @@ import { payoutAmountsForReview, settlementHeldAmount } from '../finance/settlem
 import { operatingPayoutWhere, testPaymentSettlement } from '../finance/test-payment-settlement';
 import { PrismaService } from '../prisma/prisma.service';
 
-export const payoutReportColumns = ['Batch', 'Payout ID', 'Vendor', 'Currency', 'Amount', 'Held amount', 'Status', 'Release reference'];
+export const payoutReportColumns = [
+  'Batch', 'Payout ID', 'Vendor', 'Currency', 'Amount', 'Held amount', 'Status', 'Release reference',
+  'Record created at (UTC)', 'Payout released at (UTC)', 'Bank-confirmed amount', 'Reconciliation reference', 'Reconciled at (UTC)',
+];
 
 const batchEvidence = {
   id: true,
@@ -29,6 +32,7 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
       select: {
         id: true, createdAt: true, recordType: true, status: true, reference: true, currency: true,
         amount: true, heldAmount: true, tenant: { select: { name: true } },
+        releasedAt: true, reconciledAmount: true, reconciliationReference: true, reconciledAt: true,
         settlementBatch: { select: batchEvidence },
       },
       orderBy: [...orderBy],
@@ -65,6 +69,8 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
         batch ? batchCodes.get(batch.id) || batch.batchCode : null,
         payoutCodes.get(payout.id) || payout.id,
         payout.tenant.name, payout.currency, amounts.amount.toNumber(), amounts.heldAmount.toNumber(), payout.status, payout.reference,
+        payout.createdAt.toISOString(), payout.releasedAt?.toISOString() ?? null, payout.reconciledAmount?.toNumber() ?? null,
+        payout.reconciliationReference, payout.reconciledAt?.toISOString() ?? null,
       ] };
     });
     for (const batch of unissued) {
@@ -73,6 +79,7 @@ export async function readPayoutReport(prisma: PrismaService, start: Date, end: 
       rows.push({ id: batch.id, createdAt: batch.createdAt, cells: [
         batchCodes.get(batch.id) || batch.batchCode, null, batch.vendorTenant.name, batch.currency,
         Prisma.Decimal.max(batch.netPayable.minus(held), 0).toNumber(), held.toNumber(), batch.status, null,
+        batch.createdAt.toISOString(), null, null, null, null,
       ] });
     }
     return rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)).map(row => row.cells);
