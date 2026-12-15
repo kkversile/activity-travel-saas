@@ -932,7 +932,8 @@ export class BookingsService {
   }
   async adminDetail(id: string) {
     const row = await this.prisma.booking.findUnique({
-      where: { id }, include: { ...bookingInclude, adminAttention: { select: { reasons: true } } },
+      where: { id }, include: { ...bookingInclude, adminAttention: { select: { reasons: true } },
+        distributionChannel: { select: { type: true } } },
     });
     if (!row) throw new NotFoundException('Booking not found');
     const [bookingCodes, productCodes, planCodes, notes, disputes] = await Promise.all([
@@ -948,7 +949,9 @@ export class BookingsService {
     const booking = { ...row, publicCode: bookingCodes.get(id) ?? null,
       product: row.product && { ...row.product, publicCode: productCodes.get(row.product.id) ?? null },
       ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
-    return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [], hasOpenDispute: disputes.has(id), notes };
+    const hasPartnerVoucherChannel = row.distributionChannel?.type === 'OTA' || row.distributionChannel?.type === 'PARTNER_API';
+    return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [],
+      hasOpenDispute: disputes.has(id), hasPartnerVoucherChannel, notes };
   }
 
   async adminVendorContact(id: string) {

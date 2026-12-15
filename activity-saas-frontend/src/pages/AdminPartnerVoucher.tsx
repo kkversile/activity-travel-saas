@@ -4,7 +4,9 @@ import { api } from '../api';
 type Delivery = { publishedAt: string; downloadedAt: string | null };
 type Preview = { partnerName: string | null; reason: string | null; latest: Delivery | null };
 
-export default function AdminPartnerVoucher({ bookingId }: { bookingId: string }) {
+export default function AdminPartnerVoucher({ bookingId, onDeliveryChanged, unpublished = false }: {
+  bookingId: string; onDeliveryChanged: () => Promise<void>; unpublished?: boolean;
+}) {
   const [preview, setPreview] = useState<Preview>();
   const [requestId, setRequestId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -17,6 +19,7 @@ export default function AdminPartnerVoucher({ bookingId }: { bookingId: string }
     try {
       setPreview(await api.request<Preview>(path));
       setRequestId(crypto.randomUUID());
+      if (preview) await onDeliveryChanged();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not check partner delivery.');
     } finally {
@@ -32,6 +35,7 @@ export default function AdminPartnerVoucher({ bookingId }: { bookingId: string }
       const latest = await api.request<Delivery>(path, { method: 'POST', body: JSON.stringify({ requestId }) });
       setPreview({ ...preview, latest });
       setRequestId('');
+      await onDeliveryChanged();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not publish the voucher.');
     } finally {
@@ -42,7 +46,7 @@ export default function AdminPartnerVoucher({ bookingId }: { bookingId: string }
   return <section aria-label="Partner voucher delivery">
     <div className="row-actions">
       <button className="btn" type="button" onClick={() => void previewDelivery()} disabled={busy}>
-        {preview ? 'Refresh voucher delivery' : 'Resend voucher'}
+        {preview ? 'Refresh voucher delivery' : unpublished ? 'Send voucher' : 'Resend voucher'}
       </button>
     </div>
     {error && <p role="alert">{error}</p>}
