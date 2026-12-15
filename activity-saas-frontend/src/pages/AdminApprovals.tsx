@@ -5,7 +5,7 @@ import AdminOnboardingReviewModal, { type VendorReviewDecision } from '../compon
 import AdminSpecialTerms from '../components/AdminSpecialTerms';
 import StaffSlaAlerts from '../components/StaffSlaAlerts';
 import ProductQcReview from '../components/ProductQcReview';
-import { money, type CreditAging } from './admin-agent-data';
+import { creditStatementHref, money, type CreditAging, type CreditStatementEvidence } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
 import AgentApplicationReview from './AdminAgentApplicationReview';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
@@ -134,6 +134,7 @@ type AgentCommercialReview = {
   gmv: { currency: string; amount: string }[];
   creditOutstanding: string;
   creditAging?: CreditAging;
+  creditStatementEvidence?: CreditStatementEvidence;
 };
 
 function termValue(field: AgentTerm, value: string) {
@@ -157,7 +158,7 @@ function AgentCreditReview({ review }: { review: AgentCommercialReview }) {
         ? `${review.creditAging.paidOnTime} of ${review.creditAging.paid} invoices paid in the last 12 months`
         : 'No recorded invoice payments in the last 12 months'}</dd></div>
       <div><dt>Currently overdue</dt><dd><OverdueAgentCredit aging={review.creditAging} outstanding={review.creditOutstanding}
-        empty={money(0)} includeStatement /></dd></div>
+        empty={money(0)} includeStatement evidence={review.creditStatementEvidence} /></dd></div>
     </dl>
   </>;
 }
@@ -481,8 +482,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       return;
     }
     if (row.type === 'AGENT_CREDIT_STATEMENT' && row.ownerId) {
-      const params = new URLSearchParams({ tab: 'wallets', creditAgency: row.ownerId, creditStatement: row.id });
-      window.location.assign(import.meta.env.BASE_URL + 'admin/settlements?' + params);
+      window.location.assign(creditStatementHref(row.ownerId, row.id));
       return;
     }
     if (row.type === 'COUPON_REDEMPTION' && row.ownerId) {

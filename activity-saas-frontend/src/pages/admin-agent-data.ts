@@ -14,11 +14,20 @@ export type CreditAging = {
   paid: number; paidOnTime: number;
 };
 
+export type CreditStatementEvidence = { agencyId: string; id: string; reference: string; matchesOutstanding: boolean };
+
 export type AgentCreditAccount = {
   creditAging?: CreditAging;
+  creditStatementEvidence?: CreditStatementEvidence;
   creditStatementPending?: boolean;
   agentCommercialProfile?: { creditOutstanding?: string | number } | null;
 };
+
+export function creditStatementHref(agencyId: string, statementId: string) {
+  return import.meta.env.BASE_URL + 'admin/settlements?' + new URLSearchParams({
+    tab: 'wallets', creditAgency: agencyId, creditStatement: statementId,
+  });
+}
 
 export type TravelAgent = {
   id: string;

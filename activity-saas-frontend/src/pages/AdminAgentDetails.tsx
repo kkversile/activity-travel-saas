@@ -49,7 +49,8 @@ export default function AgentDetails({ agent, busy, onClose, children }: {
     <Badge value={agentStatus(agent)} />
     <h4>Money</h4><dl className="booking-facts agent-money"><dt>Wallet balance</dt><dd>{money(profile?.walletBalance)}</dd>
       <dt>Credit limit / used</dt><dd>{Number(profile?.creditLimit) || Number(profile?.creditOutstanding) ? `${money(profile?.creditLimit)} / ${money(profile?.creditOutstanding)}` : 'Wallet only'}</dd>
-      <dt>Credit overdue</dt><dd><OverdueAgentCredit aging={agent.creditAging} outstanding={profile?.creditOutstanding} includeStatement /></dd>
+      <dt>Credit overdue</dt><dd><OverdueAgentCredit aging={agent.creditAging} outstanding={profile?.creditOutstanding}
+        includeStatement evidence={agent.creditStatementEvidence} /></dd>
       <dt>Commission</dt><dd>{profile ? `${Number(profile.commissionPercent)}%` : 'No agency terms recorded'}</dd></dl>
     {error ? <ErrorBox error={error} /> : !activity ? <Loading /> : <>
       <h4>Last wallet entries</h4>{activity.ledger.length ? activity.ledger.map(row => <div className="agent-entry" key={row.id}>
