@@ -12,6 +12,7 @@ import { readProductRegisterFeeds } from '../distribution/product-feed-status';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import type { OutboxStatus } from '@prisma/client';
 import { AgentCommercialChangeStatus, AgentVerificationStatus, AgentWalletCreditApprovalStatus, BookingStatus, DocumentReviewStatus, PayoutRecordType, PayoutReleaseApprovalStatus, PayoutStatus, PlatformCouponStatus, type PlatformCoupon, Prisma, ProductRevisionStatus, ProductStatus, RefundStatus, SupplierCommercialModel, TenantKind, UserRole, VendorCommercialChangeStatus, VendorOnboardingStatus, VendorVerificationStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
 import { canProposePlatformCoupon, canProposeVendorCommercial, requireApprovalReviewer } from '../common/work-queue-approval-roles';
@@ -307,10 +308,24 @@ export class AdminService {
   async promotions() {
     const rows = await this.prisma.promotion.findMany({ include: { product: { include: { currentRevision: { select: { productName: true } }, tenant: { select: { id: true, name: true, vendorProfile: { select: { legalBusinessName: true } } } } } } }, orderBy: [{ active: 'desc' }, { startsAt: 'desc' }] });
     const ids = rows.map(row => row.id);
-    const [codes, impact] = await Promise.all([
+    const paused = rows.filter(row => !row.active && row.adminPauseReason).map(row => row.id);
+    const [codes, impact, pauseEmails] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.PROMOTION, ids),
       vendorPromotionImpact(this.prisma, ids),
+      paused.length ? this.prisma.$queryRaw<Array<{ promotionId: string; status: OutboxStatus; accepted: boolean }>>`
+        SELECT DISTINCT ON (event."aggregateId") event."aggregateId" AS "promotionId", event.status::text,
+          CASE WHEN jsonb_typeof(event.payload->'reviewEmailReceipts') = 'array'
+            THEN jsonb_array_length(event.payload->'reviewEmailReceipts') > 0 ELSE FALSE END AS accepted
+        FROM "OutboxEvent" event
+        JOIN "Promotion" promotion ON promotion.id = event."aggregateId"
+        JOIN "Product" product ON product.id = promotion."productId" AND product."tenantId" = event."tenantId"
+        WHERE event."aggregateType" = 'Promotion' AND event."eventType" = ${promotionModerationEvent}
+          AND event."aggregateId" IN (${Prisma.join(paused)}) AND NOT promotion.active
+          AND event.payload->'active' = 'false'::jsonb AND event.payload->>'reason' = promotion."adminPauseReason"
+        ORDER BY event."aggregateId", event."createdAt" DESC, event.id DESC
+      ` : Promise.resolve([]),
     ]);
+    const pauseEmailByPromotion = new Map(pauseEmails.map(({ promotionId, status, accepted }) => [promotionId, { status, accepted }]));
     return rows.map(row => ({
       id: row.id, publicCode: codes.get(row.id) ?? null, name: row.name, productId: row.productId,
       productName: row.product.currentRevision?.productName || row.product.productCode, productCode: row.product.productCode,
@@ -322,6 +337,7 @@ export class AdminService {
       maxDiscountedBookings: row.maxDiscountedBookings, bookings: impact.get(row.id)?.bookings ?? 0,
       bookingLimitReached: row.maxDiscountedBookings != null && (impact.get(row.id)?.limitUses ?? 0) >= row.maxDiscountedBookings,
       active: row.active, draft: row.draft, adminPauseReason: row.adminPauseReason,
+      pauseEmail: row.adminPauseReason ? pauseEmailByPromotion.get(row.id) ?? null : null,
     }));
   }
 
