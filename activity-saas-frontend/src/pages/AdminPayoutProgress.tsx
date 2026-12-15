@@ -1,4 +1,5 @@
 import type { Payout } from './AdminSettlements';
+import { hasPreparedBankHandoff } from './AdminPayoutReview';
 
 function singleStaffName(payouts: Payout[], field: 'requestedBy' | 'reviewedBy') {
   const names = new Set(payouts.map(payout => payout.releaseApproval?.[field]?.fullName?.trim()));
@@ -18,10 +19,11 @@ export default function AdminPayoutProgress({ payouts }: { payouts: Payout[] }) 
   const pending = submitted.filter(payout => payout.status === 'READY_TO_RELEASE' &&
     payout.releaseApproval?.status === 'PENDING' && payout.authorizationCurrent !== false).length;
   const needsReview = submitted.filter(payout => payout.status === 'READY_TO_RELEASE' &&
-    payout.releaseApproval?.status !== 'REJECTED' && payout.authorizationCurrent === false).length;
-  const approved = submitted.filter(payout => payout.releaseApproval?.status === 'APPROVED' && payout.authorizationCurrent !== false);
+    payout.releaseApproval?.status !== 'REJECTED' && payout.authorizationCurrent === false && !hasPreparedBankHandoff(payout)).length;
+  const approved = submitted.filter(payout => payout.releaseApproval?.status === 'APPROVED' &&
+    (payout.authorizationCurrent !== false || hasPreparedBankHandoff(payout)));
   const checker = singleStaffName(approved, 'reviewedBy');
-  const handoffs = approved.filter(payout => Boolean(payout.releaseApproval?.handoffAt));
+  const handoffs = approved.filter(hasPreparedBankHandoff);
   const references = payouts.filter(hasBankReference).length;
   const waitingForReference = handoffs.filter(payout => payout.status === 'READY_TO_RELEASE' && !hasBankReference(payout)).length;
 
