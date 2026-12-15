@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { isMakeMyTripChannel, listMissingMmtMappings } from './mmt-category-mappings';
+import { projectionFailureChannels } from './projection-failure-channels';
 
 type ProductFeedInput = {
   id: string;
@@ -37,9 +38,10 @@ export async function readProductFeedStatuses(db: Prisma.TransactionClient, prod
       orderBy: { channel: { name: 'asc' } },
     }),
     db.distributionProjectionFailure.findMany({
-      where: { channelId, OR: [{ resourceType: 'Product', resourceId: { in: productIds } },
-        { resourceType: 'ProductRevision', resourceId: { in: revisionIds } }] },
-      select: { channelId: true, resourceId: true, errorCode: true },
+      where: { OR: [{ resourceType: 'Product', resourceId: { in: productIds } },
+        { resourceType: 'ProductRevision', resourceId: { in: revisionIds } }],
+        ...(channelId && { AND: [{ OR: [{ channelId }, { affectedChannelIds: { has: channelId } }] }] }) },
+      select: { channelId: true, affectedChannelIds: true, resourceId: true, errorCode: true },
       orderBy: { lastFailedAt: 'desc' },
     }),
   ]);
@@ -51,7 +53,7 @@ export async function readProductFeedStatuses(db: Prisma.TransactionClient, prod
     if (!product) return [];
     const visible = !product.isTestData && product.status === 'LIVE' && product.currentRevision?.status === 'PUBLISHED'
       && product.outlet?.status === 'ACTIVE' && product.tenant.vendorProfile?.verificationStatus === 'VERIFIED';
-    const failure = failures.find(item => item.channelId === channel.id && [productId, product.currentRevision?.id].includes(item.resourceId));
+    const failure = failures.find(item => projectionFailureChannels(item).includes(channel.id) && [productId, product.currentRevision?.id].includes(item.resourceId));
     const categoryIssue = categoryIssues.find(item => item.productId === productId && item.channelId === channel.id);
     const state = !channel.active || status === 'DISABLED' || status === 'RETIRED' ? 'Off' : status === 'DRAFT' ? 'Draft'
       : !channel.contracts.length ? 'No catalogue contract' : !visible ? 'Unavailable'

@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import type { AuditService } from '../audit/audit.service';
 import type { AuthUser } from '../common/auth.types';
 import type { PrismaService } from '../prisma/prisma.service';
+import { projectionFailureChannels } from './projection-failure-channels';
 
 const requestAction = 'CHANNEL_FEED_VENDOR_REQUESTED';
 
@@ -65,10 +66,13 @@ export async function requestFeedVendorFix(db: PrismaService, audit: AuditServic
     if (!product) throw new ConflictException('A vendor listing could not be identified for this feed error.');
     const prior = await existingRequest(tx, sourceEventId, product.tenantId);
     if (prior) return prior;
-    const channel = failure.channelId && await tx.distributionChannel.findUnique({
-      where: { id: failure.channelId }, select: { name: true },
-    });
-    const context = ['Activity ' + product.title + ' (' + product.code + ')', channel && 'Channel ' + channel.name]
+    const channelIds = projectionFailureChannels(failure);
+    const channels = channelIds.length ? await tx.distributionChannel.findMany({
+      where: { id: { in: channelIds } }, select: { name: true }, orderBy: { name: 'asc' },
+    }) : [];
+    const channelLabel = channels.length === 1 ? 'Channel ' : 'Channels ';
+    const context = ['Activity ' + product.title + ' (' + product.code + ')',
+      channels.length && channelLabel + channels.map(channel => channel.name).join(', ')]
       .filter(Boolean).join('\n');
     const ticket = await tx.vendorSupportTicket.create({
       data: {
@@ -80,7 +84,8 @@ export async function requestFeedVendorFix(db: PrismaService, audit: AuditServic
       }, select: { id: true, code: true },
     });
     await audit.write(tx, { actor, tenantId: product.tenantId, action: requestAction, entityType: 'VendorSupportTicket', entityId: ticket.id,
-      metadata: { sourceEventId, productId: product.id, channelId: failure.channelId }, afterState: { code: ticket.code, status: 'WAITING_VENDOR' } });
+      metadata: { sourceEventId, productId: product.id, channelId: failure.channelId, affectedChannelIds: channelIds },
+      afterState: { code: ticket.code, status: 'WAITING_VENDOR' } });
     return { code: ticket.code };
   });
 }

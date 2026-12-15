@@ -53,7 +53,9 @@ describe('Admin operational alerts', () => {
     expect(db.booking.findMany).not.toHaveBeenCalled();
     expect(db.distributionProjectionFailure.count).not.toHaveBeenCalled();
     expect(db.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(db.$queryRaw.mock.calls[0][0].join('')).toContain('JOIN "DistributionChannel"');
+    const query = db.$queryRaw.mock.calls[0][0].join('');
+    expect(query).toContain('FROM "DistributionChannel"');
+    expect(query).toContain('ANY(failure."affectedChannelIds")');
   });
 
   it('directs staff with event access to the matching kind of sync issue', async () => {

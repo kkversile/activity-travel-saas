@@ -47,3 +47,23 @@ it('shows mapping issues without retry actions when opened from a mapping alert'
   expect(screen.queryByRole('button', { name: 'Retry all' })).not.toBeInTheDocument();
   expect(screen.queryByText('Feed update failed')).not.toBeInTheDocument();
 });
+
+it('shows one retryable feed event from either affected channel and from a scoped product', () => {
+  const shared = { ...health.failures![0], affectedChannelIds: ['mmt', 'partner'] };
+  const multiChannelHealth = { ...health, failures: [shared], mmtCategoryIssues: [] };
+  const onRetryAll = vi.fn();
+  const onProject = vi.fn();
+  const props = { health: multiChannelHealth, credentials: [], managing: true, busy: false, feedback: '',
+    onFilterIssues: vi.fn(), onProject, onRetryAll, onPartner: vi.fn(), onAskVendor: vi.fn() };
+  const { rerender } = render(<AdminChannelHealth {...props} issueFilter={{ channelId: 'partner' }} />);
+  expect(screen.getByText('MakeMyTrip, Another partner')).toBeVisible();
+  expect(screen.getByText('Feed update rolled back')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry all' }));
+  expect(onRetryAll).toHaveBeenLastCalledWith(['mmt-event']);
+  rerender(<AdminChannelHealth {...props} scope={{ productId: 'mmt-product', channelId: 'partner' }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry', exact: true }));
+  expect(onProject).toHaveBeenLastCalledWith('mmt-event');
+  expect(screen.queryByRole('button', { name: 'Retry all' })).not.toBeInTheDocument();
+  rerender(<AdminChannelHealth {...props} issueFilter={{ channelId: 'elsewhere' }} />);
+  expect(screen.queryByText('Feed update rolled back')).not.toBeInTheDocument();
+});

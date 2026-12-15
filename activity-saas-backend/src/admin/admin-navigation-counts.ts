@@ -10,7 +10,10 @@ async function countFeedErrors(prisma: PrismaService, actor: AuthUser) {
   // Read-only channel health shows counts only for errors tied to a channel shown in the overview.
   const [row] = await prisma.$queryRaw<{ total: number }[]>`
     SELECT count(*)::int AS total FROM "DistributionProjectionFailure" failure
-    JOIN "DistributionChannel" channel ON channel.id=failure."channelId"
+    WHERE EXISTS (
+      SELECT 1 FROM "DistributionChannel" channel
+      WHERE channel.id = failure."channelId" OR channel.id = ANY(failure."affectedChannelIds")
+    )
   `;
   return row.total;
 }
