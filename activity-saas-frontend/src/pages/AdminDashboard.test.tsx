@@ -31,9 +31,12 @@ it('labels the GMV chart with dates from the selected reporting period', async (
     const dates = path.endsWith('fy') ? ['2026-04-01', '2026-07-12', '2026-12-15'] : december;
     return {
       periodLabel: path.endsWith('fy') ? 'FY to date' : 'last 30 days',
+      comparison: path.endsWith('fy') ? {
+        label: 'same point last FY', from: '2025-03-31T18:30:00Z', through: '2025-12-15T10:00:00Z',
+      } : { label: 'previous 30 days', from: '2026-10-16T18:30:00Z', through: '2026-11-15T10:00:00Z' },
       queue: { total: 0, overdue: 0, types: [], mine: { total: 0, overdue: 0, types: [] } },
       health: {},
-      market: [{ currency: 'INR', gmv: 2400, bookings: 1, cancelled: 0, changePercent: null,
+      market: [{ currency: 'INR', gmv: 2400, bookings: 1, cancelled: 0, changePercent: path.endsWith('fy') ? -25 : 20,
         dailyGmv: dates.map((date, i) => ({ date, value: i === 0 ? 2400 : 0 })), channels: [], vendors: [] }],
     } as never;
   });
@@ -42,9 +45,11 @@ it('labels the GMV chart with dates from the selected reporting period', async (
   const ticks = () => Array.from(container.querySelectorAll('.overview-axis time'), tick => tick.getAttribute('datetime'));
 
   await screen.findByRole('img', { name: 'Daily gross merchandise value, last 30 days' });
+  expect(screen.getByText('+20% vs previous 30 days')).toBeVisible();
   expect(ticks()).toEqual(['2026-12-01', '2026-12-03', '2026-12-04', '2026-12-06', '2026-12-07']);
   fireEvent.change(screen.getByRole('combobox', { name: 'Period' }), { target: { value: 'fy' } });
   await screen.findByRole('img', { name: 'Daily gross merchandise value, FY to date' });
+  expect(screen.getByText('-25% vs same point last FY')).toHaveAttribute('title', expect.stringContaining('IST'));
   expect(ticks()).toEqual(['2026-04-01', '2026-07-12', '2026-12-15']);
   expect(screen.getByText('Daily amounts')).toBeVisible();
 });

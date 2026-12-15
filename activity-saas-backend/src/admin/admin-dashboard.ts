@@ -27,6 +27,29 @@ function bounds(period: string, now: Date) {
   return { label: 'last 30 days', start: new Date(today - 29 * msPerDay) };
 }
 
+function gmvComparison(period: string, start: Date, now: Date) {
+  if (period !== 'month' && period !== 'fy') {
+    return {
+      label: 'previous 30 days',
+      from: new Date(start.getTime() - 30 * msPerDay),
+      through: new Date(now.getTime() - 30 * msPerDay),
+    };
+  }
+  const yearShift = period === 'fy' ? -1 : 0;
+  const monthShift = period === 'month' ? -1 : 0;
+  const periodStart = new Date(start.getTime() + indiaOffset);
+  const local = new Date(now.getTime() + indiaOffset);
+  const year = local.getUTCFullYear() + yearShift;
+  const month = local.getUTCMonth() + monthShift;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  local.setUTCFullYear(year, month, Math.min(local.getUTCDate(), lastDay));
+  return {
+    label: period === 'month' ? 'previous month to date' : 'same point last FY',
+    from: new Date(Date.UTC(periodStart.getUTCFullYear() + yearShift, periodStart.getUTCMonth() + monthShift, 1) - indiaOffset),
+    through: new Date(local.getTime() - indiaOffset),
+  };
+}
+
 const liveProducts = { status: 'LIVE', deletedAt: null, isTestData: false, tenant: { kind: 'VENDOR' } } satisfies Prisma.ProductWhereInput;
 
 async function liveProductHealth(prisma: PrismaService, start: Date, now: Date) {
@@ -51,7 +74,8 @@ type CurrencyMarket = MoneyBasis & {
   vendors: Map<string, { name: string; city?: string | null; value: number; bookings: number }>;
 };
 
-async function marketplace(prisma: PrismaService, start: Date, now: Date, compare: boolean, showRevenue: boolean, showDisputes: boolean) {
+async function marketplace(prisma: PrismaService, start: Date, now: Date,
+  comparison: ReturnType<typeof gmvComparison>, showRevenue: boolean, showDisputes: boolean) {
   const [bookings, previous] = await Promise.all([
     prisma.booking.findMany({
       where: { ...productionBookingWhere, createdAt: { gte: start, lte: now } },
@@ -61,10 +85,10 @@ async function marketplace(prisma: PrismaService, start: Date, now: Date, compar
         ...(showRevenue ? { economicsSnapshot: { select: { voyaRevenue: true } } } : {}),
       },
     }),
-    compare ? prisma.booking.groupBy({
-      by: ['currency'], where: { ...productionBookingWhere, createdAt: { gte: new Date(start.getTime() - 30 * msPerDay), lt: start } },
+    prisma.booking.groupBy({
+      by: ['currency'], where: { ...productionBookingWhere, createdAt: { gte: comparison.from, lte: comparison.through } },
       orderBy: { currency: 'asc' }, _sum: { amount: true },
-    }) : [],
+    }),
   ]);
   const previousAmount = new Map(previous.map(row => [row.currency, Number(row._sum.amount ?? 0)]));
   const rows = new Map<string, CurrencyMarket>();
@@ -143,8 +167,9 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
   const seeVendorHealth = hasPermission(actor, 'vendor.profile.view') || role === 'OPERATIONS' || role === 'FINANCE';
   const seeAgentHealth = hasPermission(actor, 'agent.governance.view') || role === 'OPERATIONS';
   const seeQc = unrestricted || role === 'SUPPLY' || role === 'QC';
+  const comparison = gmvComparison(period, start, now);
   const [market, supply, vendors, agents, pendingAgents, qc, alerts, vendorAcceptance] = await Promise.all([
-    showBookings ? marketplace(prisma, start, now, period === '30d', showRevenue, showDisputes) : undefined,
+    showBookings ? marketplace(prisma, start, now, comparison, showRevenue, showDisputes) : undefined,
     hasPermission(actor, 'product.view') ? liveProductHealth(prisma, start, now) : undefined,
     seeVendorHealth ? countVendorDirectoryStages(prisma) : undefined,
     seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED' } }) : undefined,
@@ -153,7 +178,7 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
     readAdminOperationalAlerts(prisma, actor, now),
     seeVendorHealth ? referenceVendorAcceptance(prisma, now) : undefined,
   ]);
-  return { periodLabel: label, market, alerts, health: {
+  return { periodLabel: label, market, comparison: showBookings ? comparison : undefined, alerts, health: {
     ...supply, verifiedVendors: vendors?.active, vendorOnboarding: vendors?.onboarding,
     activeAgents: agents, pendingApplications: pendingAgents, averageQcHours: qc?.averageQcHours ?? null,
     qcTargetHours: qc?.qcTargetHours, vendorAcceptance,
