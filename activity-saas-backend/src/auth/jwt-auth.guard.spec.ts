@@ -20,8 +20,8 @@ describe('JwtAuthGuard trusted user reload', () => {
   });
 
   it('uses organizationRole and active state from PostgreSQL', async () => {
-    const jwt = { verifyAsync: jest.fn().mockResolvedValue({ sub: 'u1', role: UserRole.VENDOR, tenantId: 't1' }) };
-    const prisma = { user: { findUnique: jest.fn().mockResolvedValue({ id: 'u1', email: 'v@example.com', fullName: 'Vendor', role: UserRole.VENDOR, tenantId: 't1', organizationRole: OrganizationRole.FINANCE, active: true }) } };
+    const jwt = { verifyAsync: jest.fn().mockResolvedValue({ sid: 'device', sub: 'u1', role: UserRole.VENDOR, tenantId: 't1' }) };
+    const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) }, user: { findUnique: jest.fn().mockResolvedValue({ id: 'u1', email: 'v@example.com', fullName: 'Vendor', role: UserRole.VENDOR, tenantId: 't1', organizationRole: OrganizationRole.FINANCE, active: true }) } };
     const request: any = { headers: { authorization: 'Bearer token' } };
     const context: any = { switchToHttp: () => ({ getRequest: () => request }) };
     await expect(new JwtAuthGuard(jwt as any, prisma as any).canActivate(context)).resolves.toBe(true);
@@ -31,9 +31,9 @@ describe('JwtAuthGuard trusted user reload', () => {
 
   it('requires a session tied to the current staff authenticator', async () => {
     const enabledAt = new Date();
-    const payload = { sub: 'staff', role: UserRole.ADMIN, tenantId: null };
+    const payload = { sid: 'device', sub: 'staff', role: UserRole.ADMIN, tenantId: null };
     const jwt = { verifyAsync: jest.fn().mockResolvedValue(payload) };
-    const prisma = {
+    const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
       user: { findUnique: jest.fn().mockResolvedValue({ ...payload, id: 'staff', active: true }) },
       staffAuthenticator: { findUnique: jest.fn().mockResolvedValue({ enabledAt }) },
     };
@@ -49,8 +49,8 @@ describe('JwtAuthGuard trusted user reload', () => {
   it('keeps impersonation read-only while allowing the session to end', async () => {
     const expiresAt = new Date(Date.now() + 60_000);
     const enabledAt = new Date();
-    const jwt = { verifyAsync: jest.fn().mockResolvedValue({ sub: 'vendor-1', role: UserRole.VENDOR, tenantId: 'tenant-1', isImpersonating: true, impersonationSessionId: 'session-1', impersonatorId: 'super-1', impersonatorStaffFactorVersion: enabledAt.getTime() }) };
-    const prisma = {
+    const jwt = { verifyAsync: jest.fn().mockResolvedValue({ sid: 'device', sub: 'vendor-1', role: UserRole.VENDOR, tenantId: 'tenant-1', isImpersonating: true, impersonationSessionId: 'session-1', impersonatorId: 'super-1', impersonatorStaffFactorVersion: enabledAt.getTime() }) };
+    const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
       user: {
         findUnique: jest.fn().mockResolvedValue({ id: 'vendor-1', email: 'v@example.com', fullName: 'Vendor', role: UserRole.VENDOR, tenantId: 'tenant-1', organizationRole: OrganizationRole.OWNER, active: true }),
         findFirst: jest.fn().mockResolvedValue({ id: 'super-1', email: 'super@example.com', role: UserRole.SUPER_ADMIN, authenticator: { enabledAt } }),
@@ -76,12 +76,12 @@ describe('JwtAuthGuard trusted user reload', () => {
     const enabledAt = new Date();
     const expiresAt = new Date(Date.now() + 60_000);
     const jwt = { verifyAsync: jest.fn().mockResolvedValue({
-      sub: 'vendor-owner', role: UserRole.VENDOR, tenantId: 'vendor-tenant',
+      sid: 'device', sub: 'vendor-owner', role: UserRole.VENDOR, tenantId: 'vendor-tenant',
       isImpersonating: true, partnerSupportPreview: true, impersonationSessionId: 'session-1',
       impersonatorId: 'staff-1', impersonatorStaffFactorVersion: enabledAt.getTime(),
     }) };
     const original = { id: 'staff-1', email: 'staff@example.com', role: UserRole.ADMIN, staffRole: 'SUPPLY', authenticator: { enabledAt } };
-    const prisma = {
+    const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
       user: {
         findUnique: jest.fn().mockResolvedValue({ id: 'vendor-owner', email: 'owner@example.com', fullName: 'Owner',
           role: UserRole.VENDOR, tenantId: 'vendor-tenant', organizationRole: OrganizationRole.OWNER, active: true }),

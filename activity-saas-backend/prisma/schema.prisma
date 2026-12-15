@@ -898,7 +898,32 @@ model Tenant {
   updatedAt                      DateTime                                 @updatedAt
 }
 
+model PortalSession {
+  id               String    @id
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role             UserRole
+  tenantId         String?
+  staffFactorAt    DateTime?
+  demoStaff        Boolean   @default(false)
+  device           String
+  persistent       Boolean
+  refreshHash      String?
+  failedChecks     Int       @default(0)
+  rotation         Int       @default(0)
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime
+  verifiedAt       DateTime
+  expiresAt        DateTime
+  absoluteExpiry   DateTime
+  revokedAt        DateTime?
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
 model User {
+  portalSessions PortalSession[]
   staffSlaLead Boolean @default(false)
   authenticator StaffAuthenticator?
   staffEnrollmentTicket StaffEnrollmentTicket?

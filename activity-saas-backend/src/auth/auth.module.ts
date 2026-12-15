@@ -1,3 +1,4 @@
+import { PortalSessionService } from './portal-session.service';
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -18,7 +19,7 @@ import { ImpersonationService } from './impersonation.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, StaffSignInService, JwtAuthGuard, ImpersonationService],
+  providers: [AuthService, PortalSessionService, StaffSignInService, JwtAuthGuard, ImpersonationService],
   exports: [JwtModule, JwtAuthGuard, ImpersonationService],
 })
 export class AuthModule {}

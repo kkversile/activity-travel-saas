@@ -60,6 +60,7 @@ export class ImpersonationService {
     const { session, accessToken } = await this.prisma.$transaction(async (tx) => {
       const created = await tx.impersonationSession.create({ data: { originalAdminId: actor.sub, targetUserId: target.id, reason, expiresAt } });
       const token = await this.jwt.signAsync({
+        sid: actor.sid,
         sub: target.id,
         email: sessionUser.email,
         role: target.role,

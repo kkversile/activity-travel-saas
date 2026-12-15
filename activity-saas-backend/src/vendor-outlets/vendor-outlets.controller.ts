@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { JwtAuthGuard, RecentLogin } from '../auth/jwt-auth.guard';
 import { AuthUser } from '../common/auth.types';
 import { CurrentUser } from '../common/current-user.decorator';
 import { Permissions } from '../common/permissions.decorator';
@@ -34,10 +34,12 @@ export class VendorOutletsController {
   @Permissions('vendor.bank.manage')
   bankAccounts(@CurrentUser() user: AuthUser) { return this.service.bankAccounts(user); }
 
+  @RecentLogin()
   @Post('bank-accounts')
   @Permissions('vendor.bank.manage')
   addBankAccount(@CurrentUser() user: AuthUser, @Body() body: CreateVendorBankAccountDto) { return this.service.createBankAccount(user, body); }
 
+  @RecentLogin()
   @Patch('outlets/:id/bank-account')
   @Permissions('vendor.bank.manage')
   assignBank(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: AssignOutletBankDto) { return this.service.assignBank(user, id, body); }
