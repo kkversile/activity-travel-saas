@@ -13,6 +13,10 @@ const unlinkedProduct = {
   type: 'ACTIVITY', destination: 'Goa', vendor: { id: 'vendor-two', name: 'Supplier Two' },
   status: 'LIVE', experienceMasterId: null,
 };
+const unlinkedCandidate = {
+  ...unlinkedProduct, id: 'product-candidate', productCode: 'P-CANDIDATE', name: 'Sunrise Harbour Kayak',
+  vendor: { id: 'vendor-one', name: 'Supplier One' },
+};
 const master = {
   id: 'master-one', canonicalName: 'Harbour Kayak', displayMode: 'ALL_OFFERS',
   selectionPolicy: 'CHEAPEST', products: [linkedProduct, { ...unlinkedProduct, id: 'product-existing-two', name: 'Harbour Kayak Sunset' }],
@@ -25,9 +29,14 @@ function mockApi(withPendingRules = false, insights: unknown[] = [], rules: Reco
     if (path.includes('/suggestions')) return [] as never;
     if (path.includes('/masters') && path.includes('/preview')) return { rulesStatus: 'ACTIVE', offers: [{ productId: 'product-linked', productVariantId: 'variant-1', productCode: 'P-LINKED', vendor: 'Supplier One', vendorId: 'vendor-one', offerName: 'Morning kayak', ratePlanCode: 'RP-1', price: 100, currency: 'INR', rating: 4.6, ratingAvailable: true, reliability: 97, reliabilityAvailable: true, connectionType: 'SUPPLIER_API', availableCapacity: 5, channelAvailable: true, score: 88, eligible: true, selected: true }], winnerProductId: 'product-linked', winnerRatePlanCode: 'RP-1' } as never;
     if (path.endsWith('/masters')) return [master] as never;
+    if (path.includes('/pair-comparison')) return {
+      confidence: 100, minimumConfidence: 72, matchVersion: 'a'.repeat(64), reason: null,
+      factors: { name: 82, category: 6, duration: 6, proximity: 6 },
+    } as never;
+    if (path.endsWith('/masters/pair')) return { ...master, canonicalName: unlinkedProduct.name } as never;
     if (path.includes('/experience-matching/products')) return {
-      items: [linkedProduct, unlinkedProduct],
-      pagination: { page: Number(new URL(`http://localhost${path}`).searchParams.get('page') || 1), limit: 25, total: 2, totalPages: 1 },
+      items: [linkedProduct, unlinkedProduct, unlinkedCandidate],
+      pagination: { page: Number(new URL(`http://localhost${path}`).searchParams.get('page') || 1), limit: 25, total: 3, totalPages: 1 },
     } as never;
     if (path.endsWith('/insights')) return insights as never;
     if (path === '/admin/vendors' || path === '/admin/agents') return [] as never;
@@ -128,13 +137,45 @@ describe('Admin experience offer mapping', () => {
 
   it('links and unlinks offers through the existing Admin API routes', async () => {
     const request = mockApi();
-    render(<AdminExperienceMatching />);
+    render(<AdminExperienceMatching canManageMasters />);
     fireEvent.click(screen.getByRole('tab', { name: 'Master products' }));
-    const linkButton = await screen.findByRole('button', { name: 'Link offer' });
+    const linkButton = await waitFor(() => {
+      const offer = screen.getAllByText(unlinkedProduct.name)
+        .map(element => element.closest('.matching-product-link-result'))
+        .find(element => element !== null);
+      expect(offer).toBeDefined();
+      return within(offer!).getByRole('button', { name: 'Link offer' });
+    });
     fireEvent.click(linkButton);
     await waitFor(() => expect(request.mock.calls.some(([path, init]) => String(path) === '/admin/experience-matching/masters/master-one/products' && init?.method === 'POST' && String(init.body).includes('product-unlinked'))).toBe(true));
     fireEvent.click(screen.getAllByRole('button', { name: 'Unlink' })[0]);
     await waitFor(() => expect(request.mock.calls.some(([path, init]) => String(path) === '/admin/experience-matching/masters/master-one/products/product-linked' && init?.method === 'DELETE')).toBe(true));
+  });
+
+  it.each([true, false])('uses the shared match score and gates master creation (can manage: %s)', async canManageMasters => {
+    const request = mockApi();
+    render(<AdminExperienceMatching canManageMasters={canManageMasters} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Master products' }));
+    const firstPicker = within(screen.getByRole('heading', { name: 'Product A' }).parentElement!);
+    const secondPicker = within(screen.getByRole('heading', { name: 'Product B' }).parentElement!);
+    fireEvent.click(await firstPicker.findByRole('button', { name: /Harbour Kayak Sunrise/ }));
+    fireEvent.click(await secondPicker.findByRole('button', { name: /Sunrise Harbour Kayak/ }));
+    expect(await screen.findByRole('heading', { name: 'Pair match score: 100%' })).toBeVisible();
+    expect(screen.getByText('Product name 82/82')).toBeVisible();
+    expect(request).toHaveBeenCalledWith('/admin/experience-matching/pair-comparison?productId=product-unlinked&candidateProductId=product-candidate');
+    const create = screen.queryByRole('button', { name: 'Create new master and link pair' });
+    if (canManageMasters) {
+      fireEvent.click(create!);
+      expect(await screen.findByText(/Created a new experience master/)).toBeVisible();
+      expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([[
+        '/admin/experience-matching/masters/pair', {
+          method: 'POST', body: JSON.stringify({ productId: 'product-unlinked', candidateProductId: 'product-candidate', matchVersion: 'a'.repeat(64) }),
+        },
+      ]]);
+    } else {
+      expect(create).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Link offer' })).toBeNull();
+    }
   });
 });
 

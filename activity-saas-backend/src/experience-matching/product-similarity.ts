@@ -57,16 +57,24 @@ function nearby(first: MatchRevision, second: MatchRevision) {
 
 export const minimumMatchConfidence = 72;
 
-export function productMatchConfidence(first: MatchRevision, second: MatchRevision) {
+export function compareProductMatch(first: MatchRevision, second: MatchRevision) {
   const location = matchLocation(first);
-  if (!location || location !== matchLocation(second)) return 0;
+  if (!location || location !== matchLocation(second)) {
+    return { confidence: 0, reason: 'LOCATION_OR_TYPE' as const, factors: null };
+  }
   const name = similarity(matchWords(first.productName), matchWords(second.productName));
-  if (name < 0.67) return 0;
+  if (name < 0.67) return { confidence: 0, reason: 'NAME' as const, factors: null };
   const categoryA = normalized(first.category || '');
   const categoryB = normalized(second.category || '');
   const category = categoryA && categoryB ? Number(categoryA === categoryB) : 0.5;
   const minutesA = duration(first);
   const minutesB = duration(second);
   const time = minutesA > 0 && minutesB > 0 ? Math.min(minutesA, minutesB) / Math.max(minutesA, minutesB) : 0.5;
-  return Math.round(82 * name + 6 * category + 6 * time + 6 * nearby(first, second));
+  const proximity = nearby(first, second);
+  const factors = { name: 82 * name, category: 6 * category, duration: 6 * time, proximity: 6 * proximity };
+  return { confidence: Math.round(factors.name + factors.category + factors.duration + factors.proximity), reason: null, factors };
+}
+
+export function productMatchConfidence(first: MatchRevision, second: MatchRevision) {
+  return compareProductMatch(first, second).confidence;
 }

@@ -17,6 +17,15 @@ export class CreateExperienceMasterDto {
   @IsOptional() @IsEnum(OfferSelectionPolicy) selectionPolicy?: OfferSelectionPolicy;
 }
 
+export class ExperienceProductPairDto {
+  @IsString() @MinLength(1) productId!: string;
+  @IsString() @MinLength(1) candidateProductId!: string;
+}
+
+export class CreateExperienceMasterPairDto extends ExperienceProductPairDto {
+  @Matches(/^[a-f0-9]{64}$/) matchVersion!: string;
+}
+
 export class LinkExperienceProductDto {
   @IsString() productId!: string;
   @IsOptional() @IsString() reason?: string;

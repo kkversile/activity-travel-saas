@@ -79,8 +79,10 @@ import {
 } from "../bookings/cancellation.dto";
 import {
   CreateExperienceMasterDto,
+  CreateExperienceMasterPairDto,
   DecideExperienceSuggestionDto,
   ExperiencePreviewQueryDto,
+  ExperienceProductPairDto,
   ExperienceProductSearchDto,
   LinkExperienceProductDto,
   MapMasterOptionDto,
@@ -677,6 +679,11 @@ export class AdminController {
   matchingProducts(@Query() query: ExperienceProductSearchDto) {
     return this.matching.products(query);
   }
+  @Get("experience-matching/pair-comparison")
+  @Permissions("product.view")
+  compareMatchingProducts(@Query() query: ExperienceProductPairDto) {
+    return this.matching.comparePair(query);
+  }
   @Get("experience-matching/suggestions")
   @Permissions("product.view")
   matchingSuggestions() {
@@ -755,6 +762,11 @@ export class AdminController {
     @Body() dto: CreateExperienceMasterDto,
   ) {
     return this.matching.createMaster(user, dto);
+  }
+  @Post("experience-matching/masters/pair")
+  @Permissions("product.publish")
+  createMatchingMasterPair(@CurrentUser() user: AuthUser, @Body() dto: CreateExperienceMasterPairDto) {
+    return this.matching.createMasterPair(user, dto);
   }
   @Patch("experience-matching/masters/:id")
   @Permissions("product.publish")

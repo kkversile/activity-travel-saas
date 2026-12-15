@@ -1,6 +1,6 @@
 import { SharedDatePicker } from '../components/SharedDatePicker';
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError } from "../api";
 import { ErrorBox, Field, Loading, Panel } from "../components/Ui";
 
 type Product = {
@@ -152,19 +152,18 @@ type MatchingInsight = {
   declines30d: number;
 };
 
-const normalize = (value: unknown) =>
-  String(value ?? "")
-    .trim()
-    .toLocaleLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+type PairComparison = {
+  confidence: number;
+  minimumConfidence: number;
+  matchVersion: string;
+  reason: "LOCATION_OR_TYPE" | "NAME" | null;
+  factors: Record<"name" | "category" | "duration" | "proximity", number> | null;
+};
 const scoreFields = [
-  { key: "name", label: "Product name", weight: 40 },
-  { key: "type", label: "Type", weight: 15 },
-  { key: "cityName", label: "City", weight: 15 },
-  { key: "stateName", label: "State", weight: 15 },
-  { key: "countryName", label: "Country", weight: 15 },
+  { key: "name", label: "Product name", max: 82 },
+  { key: "category", label: "Category", max: 6 },
+  { key: "duration", label: "Duration", max: 6 },
+  { key: "proximity", label: "Location", max: 6 },
 ] as const;
 
 function connectionLabel(value?: string | null) {
@@ -175,8 +174,9 @@ function connectionLabel(value?: string | null) {
   return 'Not configured';
 }
 
-export default function AdminExperienceMatching({ canApprove = false, canReadAgents = false, rulesOnly = false }: {
+export default function AdminExperienceMatching({ canApprove = false, canManageMasters = false, canReadAgents = false, rulesOnly = false }: {
   canApprove?: boolean;
+  canManageMasters?: boolean;
   canReadAgents?: boolean;
   rulesOnly?: boolean;
 }) {
@@ -212,6 +212,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   const [vendorB, setVendorB] = useState("");
   const [selectedProductA, setSelectedProductA] = useState("");
   const [selectedProductB, setSelectedProductB] = useState("");
+  const [pairResult, setPairResult] = useState<{ request: string; comparison?: PairComparison; error?: string } | null>(null);
+  const [pairRefresh, setPairRefresh] = useState(0);
   const [productPageA, setProductPageA] = useState(1);
   const [productPageB, setProductPageB] = useState(1);
   const [linkMasterId, setLinkMasterId] = useState("");
@@ -302,22 +304,22 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
     productA && productB && productA.vendor.id !== productB.vendor.id,
   );
   const pairReady = Boolean(productA && productB && differentVendors);
-  const matchScore = useMemo(() => {
-    if (!productA || !productB) return null;
-    const fields = scoreFields.map((field) => ({
-      ...field,
-      matched:
-        normalize(productA[field.key]) === normalize(productB[field.key]) &&
-        Boolean(normalize(productA[field.key])),
-    }));
-    return {
-      score: fields.reduce(
-        (total, field) => total + (field.matched ? field.weight : 0),
-        0,
-      ),
-      fields,
-    };
-  }, [productA, productB]);
+  const pairQuery = pairReady ? new URLSearchParams({ productId: selectedProductA, candidateProductId: selectedProductB }).toString() : "";
+  const pairRequest = `${pairQuery}#${pairRefresh}`;
+  const currentPair = pairResult?.request === pairRequest ? pairResult : null;
+  const matchScore = currentPair?.comparison;
+  const matchFactors = matchScore?.factors;
+  useEffect(() => {
+    if (!pairQuery) return;
+    let current = true;
+    setPairResult(null);
+    api.request<PairComparison>(`/admin/experience-matching/pair-comparison?${pairQuery}`).then(comparison => {
+      if (current) setPairResult({ request: pairRequest, comparison });
+    }).catch(e => {
+      if (current) setPairResult({ request: pairRequest, error: (e as Error).message });
+    });
+    return () => { current = false; };
+  }, [pairQuery, pairRequest]);
   useEffect(() => {
     if (rulesOnly) return;
     let active = true;
@@ -353,7 +355,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   }, [searchB, vendorB, productPageB, rulesOnly]);
 
   useEffect(() => {
-    if (rulesOnly) return;
+    if (rulesOnly || !canManageMasters) return;
     let active = true;
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({ page: String(linkPage), limit: "25" });
@@ -368,7 +370,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
       }).catch((e) => { if (active) setError((e as Error).message); });
     }, 200);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [linkSearch, linkVendorId, linkPage, linkRefreshKey, rulesOnly]);
+  }, [linkSearch, linkVendorId, linkPage, linkRefreshKey, rulesOnly, canManageMasters]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -407,33 +409,26 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
   }
 
   async function createMasterAndLinkPair() {
-    if (!productA || !productB || !differentVendors) return;
+    if (!canManageMasters || !pairReady || !matchScore) return;
     await run(async () => {
-      const created = await api.request<Master>(
-        "/admin/experience-matching/masters",
-        {
+      try {
+        const created = await api.request<Master>("/admin/experience-matching/masters/pair", {
           method: "POST",
           body: JSON.stringify({
-            productId: productA.id,
-            canonicalName: productA.name,
+            productId: selectedProductA,
+            candidateProductId: selectedProductB,
+            matchVersion: matchScore.matchVersion,
           }),
-        },
-      );
-      await api.request(
-        `/admin/experience-matching/masters/${created.id}/products`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            productId: productB.id,
-            reason: "Manually confirmed cross-vendor match",
-          }),
-        },
-      );
-      setSelectedProductA("");
-      setSelectedProductB("");
-      setNotice(
-        `Created a new experience master “${created.canonicalName}” with exactly these two vendor products.`,
-      );
+        });
+        setSelectedProductA("");
+        setSelectedProductB("");
+        setNotice(`Created a new experience master “${created.canonicalName}” with exactly these two vendor products.`);
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 409 || e.status === 404)) {
+          setPairRefresh(refresh => refresh + 1);
+        }
+        throw e;
+      }
     });
   }
 
@@ -859,7 +854,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                                 const isPinned = previewOptionCode
                                   ? Boolean(activePin && "productVariantId" in activePin && activePin.productVariantId === offer.productVariantId)
                                   : Boolean(activePin && "productId" in activePin && activePin.productId === offer.productId);
-                                return master ? <button className="btn small" disabled={busy || (Boolean(previewOptionCode) && !offer.masterOptionCode)} onClick={() => void pinOffer(master, offer.productId, !isPinned, previewOptionCode ? offer.productVariantId : undefined)}>{isPinned ? "Unpin" : "Pin supplier"}</button> : "—";
+                                if (!master || !canManageMasters) return isPinned ? "Pinned" : "—";
+                                return <button className="btn small" disabled={busy || (Boolean(previewOptionCode) && !offer.masterOptionCode)} onClick={() => void pinOffer(master, offer.productId, !isPinned, previewOptionCode ? offer.productVariantId : undefined)}>{isPinned ? "Unpin" : "Pin supplier"}</button>;
                               })()}
                               {preview.pin?.productId === offer.productId && !preview.pin.applied && <small className="muted">Pinned; currently ineligible</small>}
                             </td>
@@ -877,11 +873,9 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
             )}
           </Panel>
         )}
-        <Panel title="Create experience master from two products">
+        <Panel title={canManageMasters ? "Create experience master from two products" : "Compare two vendor products"}>
           <p className="muted">
-            Select exactly one product from each vendor. Each pair creates a
-            separate experience master, so the next pair can create another
-            master.
+            Select one product from each of two vendors to compare them.
           </p>
           <div className="matching-pair-grid">
             <div className="matching-pair-card">
@@ -914,7 +908,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     type="button"
                     className={`matching-product-option ${selectedProductA === item.id ? "selected" : ""}`}
                     key={item.id}
-                    disabled={Boolean(item.experienceMasterId)}
+                    aria-pressed={selectedProductA === item.id}
+                    disabled={busy || Boolean(item.experienceMasterId)}
                     onClick={() => setSelectedProductA(item.id)}
                   >
                     <b>{item.name}</b>
@@ -966,7 +961,8 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                     type="button"
                     className={`matching-product-option ${selectedProductB === item.id ? "selected" : ""}`}
                     key={item.id}
-                    disabled={Boolean(item.experienceMasterId)}
+                    aria-pressed={selectedProductB === item.id}
+                    disabled={busy || Boolean(item.experienceMasterId)}
                     onClick={() => setSelectedProductB(item.id)}
                   >
                     <b>{item.name}</b>
@@ -995,38 +991,41 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
               from the same vendor is not allowed.
             </div>
           )}
+          {pairReady && !currentPair && <p role="status">Comparing vendor products…</p>}
+          {pairReady && currentPair?.error && <div className="experience-footer-actions">
+            <ErrorBox error={currentPair.error} />
+            <button type="button" className="btn" onClick={() => setPairRefresh(refresh => refresh + 1)}>Retry comparison</button>
+          </div>}
           {pairReady && matchScore && (
             <div
-              className={`matching-score-card ${matchScore.score >= 80 ? "strong" : matchScore.score >= 50 ? "possible" : "weak"}`}
+              className={`matching-score-card ${matchScore.confidence >= matchScore.minimumConfidence ? "strong" : matchScore.reason ? "weak" : "possible"}`}
+              role="status"
             >
               <div>
-                <h3>Pair match score: {matchScore.score}%</h3>
-                <p>
-                  Score is advisory; the admin confirms whether this pair is the
-                  same real-world experience.
-                </p>
+                <h3>Pair match score: {matchScore.confidence}%</h3>
+                <p>Uses the same score as Suggested matches, which requires {matchScore.minimumConfidence}%.</p>
               </div>
               <div className="matching-score-fields">
-                {matchScore.fields.map((field) => (
-                  <span
-                    className={field.matched ? "matched" : "unmatched"}
-                    key={field.key}
-                  >
-                    {field.matched ? "✓" : "×"} {field.label} ({field.weight}%)
-                  </span>
-                ))}
+                {matchFactors && scoreFields.map(field => {
+                  const points = matchFactors[field.key];
+                  return <span className={points === field.max ? "matched" : "unmatched"} key={field.key}>
+                    {field.label} {Number(points.toFixed(1))}/{field.max}
+                  </span>;
+                })}
+                {matchScore.reason === "LOCATION_OR_TYPE" && <p>Suggested matches require the same activity type, city, state, and country.</p>}
+                {matchScore.reason === "NAME" && <p>The names are too different for a suggested match.</p>}
               </div>
             </div>
           )}
-          <div className="experience-footer-actions">
+          {canManageMasters && <div className="experience-footer-actions">
             <button
               className="btn primary"
-              disabled={busy || !pairReady}
+              disabled={busy || !matchScore}
               onClick={() => void createMasterAndLinkPair()}
             >
               Create new master and link pair
             </button>
-          </div>
+          </div>}
         </Panel>
         <div className={activeTab === "master" ? "" : "admin-tab-panel-hidden"}>
           <Panel title="Linked experience masters">
@@ -1051,6 +1050,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                         <Field label="Agent display">
                           <select
                             value={master.displayMode}
+                            disabled={!canManageMasters || busy}
                             onChange={(e) =>
                               void updateMaster(master, {
                                 displayMode: e.target.value,
@@ -1064,6 +1064,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                         <Field label="Selection policy">
                           <select
                             value={master.selectionPolicy}
+                            disabled={!canManageMasters || busy}
                             onChange={(e) =>
                               void updateMaster(master, {
                                 selectionPolicy: e.target.value,
@@ -1086,7 +1087,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                       {master.products.map((product) => (
                         <span key={product.id}>
                           {product.vendor.name}: {product.name}
-                          <button type="button" className="btn" disabled={busy || master.products.length <= 1} title={master.products.length <= 1 ? "A master must keep at least one linked product" : "Unlink this offer"} onClick={() => void unlinkOffer(master, product)}>Unlink</button>
+                          {canManageMasters && <button type="button" className="btn" disabled={busy || master.products.length <= 1} title={master.products.length <= 1 ? "A master must keep at least one linked product" : "Unlink this offer"} onClick={() => void unlinkOffer(master, product)}>Unlink</button>}
                         </span>
                       ))}
                     </div>
@@ -1096,14 +1097,14 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                           <b>{option.publicCode || "Option code pending"}</b> · {option.name}
                           {option.placements.map((placement) => {
                             const supplier = master.products.find((product) => product.id === placement.productVariant.productId);
-                            return <label key={placement.productVariantId} className="master-option-mapping">{supplier?.vendor.name || "Supplier"}: {placement.productVariant.name}<select aria-label={`Map ${placement.productVariant.name} to master option`} value={option.id} disabled={busy} onChange={(event) => void mapOption(option, placement.productVariantId, event.target.value)}>{(master.options || []).map((target) => <option key={target.id} value={target.id}>{target.publicCode || target.name} · {target.name}</option>)}</select></label>;
+                            return <label key={placement.productVariantId} className="master-option-mapping">{supplier?.vendor.name || "Supplier"}: {placement.productVariant.name}<select aria-label={`Map ${placement.productVariant.name} to master option`} value={option.id} disabled={!canManageMasters || busy} onChange={(event) => void mapOption(option, placement.productVariantId, event.target.value)}>{(master.options || []).map((target) => <option key={target.id} value={target.id}>{target.publicCode || target.name} · {target.name}</option>)}</select></label>;
                           })}
                           {!option.placements.length && <small className="muted">No supplier variants currently mapped</small>}
                         </span>
                       ))}
                       {!master.options?.length && <small className="muted">Options are generated from linked supplier variants when products are mapped.</small>}
                     </div>
-                    <div className="matching-add-offer">
+                    {canManageMasters && <div className="matching-add-offer">
                       <h4>Add supplier offer</h4>
                       <div className="form-grid two">
                         <Field label="Supplier">
@@ -1133,7 +1134,7 @@ export default function AdminExperienceMatching({ canApprove = false, canReadAge
                         <button type="button" className="btn" disabled={linkPage <= 1} onClick={() => setLinkPage((page) => page - 1)}>Previous</button>
                         <button type="button" className="btn" disabled={linkPage >= linkPagination.totalPages} onClick={() => setLinkPage((page) => page + 1)}>Next</button>
                       </div>
-                    </div>
+                    </div>}
                   </div>
                 ))}
               </div>

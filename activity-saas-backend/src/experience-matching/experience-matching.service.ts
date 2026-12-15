@@ -1,4 +1,4 @@
-import { matchLocation, minimumMatchConfidence, productMatchConfidence } from './product-similarity';
+import { compareProductMatch, matchLocation, minimumMatchConfidence, productMatchConfidence } from './product-similarity';
 import { Cron } from '@nestjs/schedule';
 import { requireApprovalReviewer, selectionRuleReviewType } from '../common/work-queue-approval-roles';
 import {
@@ -35,8 +35,10 @@ import { defaultCommissionRankWeightPercent } from './commission-rank-weight';
 import { matchingBookingOutcomes } from './matching-booking-outcomes';
 import {
   CreateExperienceMasterDto,
+  CreateExperienceMasterPairDto,
   DecideExperienceSuggestionDto,
   ExperiencePreviewQueryDto,
+  ExperienceProductPairDto,
   ExperienceProductSearchDto,
   LinkExperienceProductDto,
   MapMasterOptionDto,
@@ -68,6 +70,13 @@ const matchProductInclude = {
 } as const;
 
 type MatchProductState = { id: string; currentRevisionId: string | null; experienceMasterId: string | null };
+type MatchProduct = Prisma.ProductGetPayload<{ include: typeof matchProductInclude }>;
+type PairProduct = Pick<MatchProduct, 'id' | 'productCode' | 'currentRevisionId' | 'currentRevision'>;
+
+const matchableProduct = {
+  deletedAt: null, isTestData: false, status: { not: ProductStatus.ARCHIVED },
+  tenant: { kind: TenantKind.VENDOR }, currentRevisionId: { not: null },
+} satisfies Prisma.ProductWhereInput;
 
 function matchVersion(source: MatchProductState, candidate: MatchProductState) {
   const state = [source, candidate].map(row => [row.id, row.currentRevisionId, row.experienceMasterId]);
@@ -759,7 +768,7 @@ export class ExperienceMatchingService {
       const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(68156510) AS acquired`;
       if (!lock?.acquired) return;
       const products = await tx.product.findMany({
-        where: { deletedAt: null, isTestData: false, status: { not: ProductStatus.ARCHIVED }, tenant: { kind: TenantKind.VENDOR } },
+        where: matchableProduct,
         select: { id: true, tenantId: true, experienceMasterId: true, currentRevision: { select: {
           id: true, productName: true, type: true, cityName: true, stateName: true, countryName: true,
           category: true, durationValue: true, durationUnit: true, lat: true, lon: true,
@@ -822,9 +831,8 @@ export class ExperienceMatchingService {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const term = query.search?.trim();
-    const where: any = {
-      deletedAt: null,
-      tenant: { kind: TenantKind.VENDOR },
+    const where: Prisma.ProductWhereInput = {
+      ...matchableProduct,
       ...(query.vendorId ? { tenantId: query.vendorId } : {}),
     };
     if (term)
@@ -856,15 +864,13 @@ export class ExperienceMatchingService {
       this.prisma.product.findMany({
         where,
         include: productInclude,
-        orderBy: { updatedAt: "desc" },
+        orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
         skip: (page - 1) * limit,
         take: limit,
       }),
     ]);
     return {
-      items: rows
-        .filter((row: any) => row.currentRevision)
-        .map((row: any) => this.productSummary(row)),
+      items: rows.map(row => this.productSummary(row)),
       pagination: {
         page,
         limit,
@@ -903,9 +909,8 @@ export class ExperienceMatchingService {
   }
 
   async pendingSuggestions() {
-    const eligible = { isTestData: false, deletedAt: null, status: { not: ProductStatus.ARCHIVED }, tenant: { kind: TenantKind.VENDOR } };
     const rows = await this.prisma.productMatchSuggestion.findMany({
-      where: { status: ProductMatchSuggestionStatus.PENDING, sourceProduct: eligible, candidateProduct: eligible,
+      where: { status: ProductMatchSuggestionStatus.PENDING, sourceProduct: matchableProduct, candidateProduct: matchableProduct,
         OR: [{ sourceProduct: { experienceMasterId: null } }, { candidateProduct: { experienceMasterId: null } }] },
       include: {
         sourceProduct: { include: matchProductInclude },
@@ -1074,6 +1079,92 @@ export class ExperienceMatchingService {
       };
     }).sort((a, b) => b.mappedOffers - a.mappedOffers || (b.winRate ?? -1) - (a.winRate ?? -1) ||
       a.vendorName.localeCompare(b.vendorName) || a.vendorId.localeCompare(b.vendorId));
+  }
+
+  private async unlinkedPair(db: Pick<Prisma.TransactionClient, 'product'>, dto: ExperienceProductPairDto) {
+    const rows = await db.product.findMany({
+      where: { ...matchableProduct, id: { in: [dto.productId, dto.candidateProductId] } },
+      include: matchProductInclude,
+    });
+    const source = rows.find(product => product.id === dto.productId);
+    const candidate = rows.find(product => product.id === dto.candidateProductId);
+    if (!source?.currentRevision || !candidate?.currentRevision) {
+      throw new NotFoundException('One of the vendor products is no longer available for matching.');
+    }
+    if (source.tenantId === candidate.tenantId) {
+      throw new BadRequestException('Choose products from two different vendors.');
+    }
+    if (source.experienceMasterId || candidate.experienceMasterId) {
+      throw new ConflictException('One of the vendor products is already linked to a master. Choose another product.');
+    }
+    return { source, candidate, firstRevision: source.currentRevision, secondRevision: candidate.currentRevision };
+  }
+
+  async comparePair(dto: ExperienceProductPairDto) {
+    const pair = await this.unlinkedPair(this.prisma, dto);
+    return {
+      ...compareProductMatch(pair.firstRevision, pair.secondRevision),
+      minimumConfidence: minimumMatchConfidence,
+      matchVersion: matchVersion(pair.source, pair.candidate),
+    };
+  }
+
+  async createMasterPair(actor: AuthUser, dto: CreateExperienceMasterPairDto) {
+    const masterId = await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" IN (${dto.productId}, ${dto.candidateProductId}) ORDER BY "id" FOR NO KEY UPDATE`;
+      const { source, candidate } = await this.unlinkedPair(tx, dto);
+      if (dto.matchVersion !== matchVersion(source, candidate)) {
+        throw new ConflictException('The vendor products changed. Review the updated comparison before linking.');
+      }
+      const master = await this.createLinkedPair(tx, actor, source, candidate, undefined,
+        ['Initial canonical offer', 'Manually confirmed cross-vendor match']);
+      await this.audit.write(tx, {
+        actor, action: 'EXPERIENCE_MASTER_CREATED', entityType: 'ExperienceMaster', entityId: master.id,
+        afterState: { canonicalName: master.canonicalName, productId: source.id, productIds: [source.id, candidate.id] },
+      });
+      await this.audit.write(tx, {
+        actor, action: 'EXPERIENCE_PRODUCT_LINKED', entityType: 'ExperienceMaster', entityId: master.id,
+        afterState: { productId: candidate.id, reason: 'Manually confirmed cross-vendor match' },
+      });
+      return master.id;
+    });
+    return this.detail(masterId);
+  }
+
+  private async createLinkedPair(
+    tx: Prisma.TransactionClient, actor: AuthUser, source: PairProduct, candidate: PairProduct,
+    canonicalName: string | undefined, reasons: [string, string],
+  ) {
+    const revision = source.currentRevision;
+    if (!revision?.type || !revision.cityName || !revision.stateName || !revision.countryName) {
+      throw new ConflictException('Source product is missing required experience master identity fields');
+    }
+    const master = await tx.experienceMaster.create({
+      data: {
+        id: randomUUID(), canonicalName: (canonicalName?.trim() || revision.productName || source.productCode).trim(),
+        type: revision.type, subType: revision.subType || null,
+        cityName: revision.cityName, stateName: revision.stateName, countryName: revision.countryName,
+        displayMode: ExperienceDisplayMode.SINGLE_OFFER, selectionPolicy: OfferSelectionPolicy.CHEAPEST,
+        createdById: actor.sub, updatedById: actor.sub,
+      },
+    });
+    await ensurePublicIdentifier(tx, PublicEntity.MASTER_PRODUCT, master.id, await allocatePublicCode(tx, PublicEntity.MASTER_PRODUCT, 'MP-', 4));
+    const linked = await tx.product.updateMany({
+      where: {
+        ...matchableProduct, experienceMasterId: null,
+        OR: [source, candidate].map(product => ({ id: product.id, currentRevisionId: product.currentRevisionId })),
+      },
+      data: { experienceMasterId: master.id },
+    });
+    if (linked.count !== 2) throw new ConflictException('The vendor products changed before the pair could be linked.');
+    await tx.experienceOfferPlacement.createMany({
+      data: [source, candidate].map((product, index) => ({
+        experienceMasterId: master.id, productId: product.id, placementType: 'PREFERRED', priority: 0, reason: reasons[index],
+      })),
+    });
+    await this.ensureMasterOptionsForProduct(tx, master.id, source.id);
+    await this.ensureMasterOptionsForProduct(tx, master.id, candidate.id);
+    return master;
   }
 
   async createMaster(actor: AuthUser, dto: CreateExperienceMasterDto) {
@@ -1374,26 +1465,8 @@ export class ExperienceMatchingService {
           afterState: { experienceMasterId: existingMasterId, productIds: [source.id, candidate.id] } });
         return existingMasterId;
       }
-      const revision = source.currentRevision;
-      if (!revision?.type || !revision.cityName || !revision.stateName || !revision.countryName) throw new ConflictException('Source product is missing required experience master identity fields');
-      const master = await tx.experienceMaster.create({
-        data: {
-          id: randomUUID(), canonicalName: (dto.canonicalName?.trim() || revision.productName || source.productCode).trim(),
-          type: revision.type, subType: revision.subType || null,
-          cityName: revision.cityName, stateName: revision.stateName,
-          countryName: revision.countryName,
-          displayMode: ExperienceDisplayMode.SINGLE_OFFER, selectionPolicy: OfferSelectionPolicy.CHEAPEST,
-          createdById: actor.sub, updatedById: actor.sub,
-        },
-      });
-      await ensurePublicIdentifier(tx, PublicEntity.MASTER_PRODUCT, master.id, await allocatePublicCode(tx, PublicEntity.MASTER_PRODUCT, 'MP-', 4));
-      const linked = await tx.product.updateMany({ where: { experienceMasterId: null, deletedAt: null, isTestData: false, status: { not: ProductStatus.ARCHIVED },
-        OR: [source, candidate].map(product => ({ id: product.id, currentRevisionId: product.currentRevisionId })),
-      }, data: { experienceMasterId: master.id } });
-      if (linked.count !== 2) throw new ConflictException('A product was linked while this mapping decision was being saved');
-      await tx.experienceOfferPlacement.createMany({ data: [source.id, candidate.id].map((productId, index) => ({ experienceMasterId: master.id, productId, placementType: 'PREFERRED', priority: 0, reason: index === 0 ? 'Accepted mapping suggestion source' : 'Accepted mapping suggestion candidate' })) });
-      await this.ensureMasterOptionsForProduct(tx, master.id, source.id);
-      await this.ensureMasterOptionsForProduct(tx, master.id, candidate.id);
+      const master = await this.createLinkedPair(tx, actor, source, candidate, dto.canonicalName,
+        ['Accepted mapping suggestion source', 'Accepted mapping suggestion candidate']);
       await tx.productMatchSuggestion.update({ where: { id }, data: { status: ProductMatchSuggestionStatus.ACCEPTED, experienceMasterId: master.id } });
       await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_ACCEPTED', entityType: 'ProductMatchSuggestion', entityId: id, afterState: { experienceMasterId: master.id, productIds: [source.id, candidate.id] } });
       return master.id;
