@@ -516,7 +516,7 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-shell .admin-agent-groups form { margin: 12px 0; align-items: end; }
 @media (max-width: 720px) { .admin-shell .price-calculator-body { grid-template-columns: minmax(0, 1fr); } }
 
-.admin-shell .channel-health { display: grid; gap: 14px; margin-top: 14px; }
+.admin-shell .channel-health { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; }
 .admin-shell .channel-health-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .admin-shell .channel-health.scoped .channel-health-cards { grid-template-columns: minmax(0, 1fr); }
 .admin-shell .channel-health-cards .overview-card { min-width: 0; padding: 13px 14px; overflow-wrap: anywhere; }
