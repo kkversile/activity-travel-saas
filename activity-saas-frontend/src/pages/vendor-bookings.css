@@ -49,20 +49,8 @@
   align-items: center;
 }
 .vb-page .vb-filters input[type="search"] { flex: 1; min-width: min(200px, 100%); }
-.vb-page .vb-filters input[type="search"],
-.vb-page .vb-filters select {
-  height: 44px;
-  padding: 8px 11px;
-  border: 1px solid color-mix(in srgb, var(--voya-border) 70%, var(--voya-muted));
-  border-radius: 9px;
-  background: var(--voya-surface);
-  color: var(--voya-text);
-  font: inherit;
-}
-.vb-page .vb-filters select { width: min(256px, 100%); border: var(--vb-line); font-size: 14px; }
-.vendor-reference-shell .vb-page .vb-filters input[type="date"] {
-  width: 100%;
-  min-width: 0;
+.vendor-reference-shell .vb-page .vb-filters input[type="date"] { width: 100%; min-width: 0; }
+.vendor-reference-shell .vb-page .vb-filters input:is([type="search"], [type="date"]) {
   border: 1px solid color-mix(in srgb, var(--voya-border) 70%, var(--voya-muted));
   background: var(--voya-surface);
   color: var(--voya-text);
@@ -70,13 +58,22 @@
   border-radius: 8px;
   padding: 9px 11px;
 }
+.vendor-reference-shell .vb-page .vb-filters select {
+  width: min(256px, 100%);
+  height: 44px;
+  border: var(--vb-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--voya-surface);
+  color: var(--voya-text);
+  font: 400 14px/1.5 var(--partner-font);
+}
 @container (max-width: 600px) {
   .vendor-reference-shell .vb-page .vb-filters input[type="search"],
   .vendor-reference-shell .vb-page .vb-filters select {
     flex: 1 0 100%;
     width: 100%;
     min-width: 0;
-    font-size: 14px;
   }
 }
 .vb-page .vb-reference { white-space: nowrap; overflow-wrap: normal; }

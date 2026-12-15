@@ -161,7 +161,8 @@
     --hub-track: transparent;
   }
   :is(html:has(.vendor-reference-shell), .vendor-reference-shell .partner-sidebar .partner-nav) {
-    /* A non-auto theme colour overrides the custom scrollbar in Chromium. */
+    /* Chromium uses its native scrollbar when either standard property is non-auto. */
+    scrollbar-width: auto;
     scrollbar-color: auto;
     &::-webkit-scrollbar { width: var(--hub-scroll-size); }
     &::-webkit-scrollbar-track { background: var(--hub-track); }
@@ -233,7 +234,7 @@
 }
 .vendor-reference-shell :is(.partner-hub-search-options, .partner-topbar-popover) button:hover { background: var(--voya-raised); }
 .vendor-reference-shell .partner-topbar-spacer { flex: 0 1 16px; margin-left:auto; }
-.vendor-reference-shell .partner-sidebar, .vendor-reference-shell .partner-nav { scrollbar-width:thin; scrollbar-color:#4f837c transparent; }
+.vendor-reference-shell .partner-nav-drawer .partner-nav { scrollbar-width: thin; scrollbar-color: #4f837c transparent; }
 .vendor-reference-shell .partner-topbar .partner-hub-outlet { max-width:min(260px, 24vw); }
 .vendor-reference-shell .partner-topbar .partner-hub-search { flex:1 1 280px; }
 .vendor-reference-shell .partner-topbar .partner-profile-name { white-space:normal; line-height:1.2; overflow-wrap:anywhere; text-align:left; }

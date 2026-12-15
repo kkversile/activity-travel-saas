@@ -204,7 +204,7 @@ dialog.fc-drawer {
 .fc-queue tbody tr {
   cursor: pointer;
 }
-.fc-queue tbody tr:is(:hover, :focus-within) td {
+.partner-app-shell table.fc-queue tbody tr:is(:hover, :focus-within) td {
   background: color-mix(in srgb, var(--voya-raised) 40%, var(--voya-surface));
 }
 .fc-table .fc-code {
