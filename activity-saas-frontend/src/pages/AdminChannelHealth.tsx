@@ -17,7 +17,19 @@ export type ChannelHealth = {
   mmtCategoryIssues?: Array<{ productId: string; channelId: string; title: string; code: string; vendor: string;
     category: { id: string; name: string } }> | null;
 };
-type Credential = { channelId: string; keyPrefix: string; status: string; expiresAt?: string | null; scopes?: string[] };
+export type AdminChannelCredential = {
+  id: string; channelId: string; name: string; keyPrefix: string; status: string;
+  expiresAt?: string | null; scopes: string[];
+};
+export function credentialStatus(credential: AdminChannelCredential, now: number) {
+  return credential.status === 'ACTIVE' && credential.expiresAt && Date.parse(credential.expiresAt) <= now
+    ? 'EXPIRED' : credential.status;
+}
+export function partnerCredentialsHref(channelId?: string) {
+  const params = new URLSearchParams({ section: 'credentials' });
+  if (channelId) params.set('channelId', channelId);
+  return import.meta.env.BASE_URL + 'admin/distribution?' + params;
+}
 export type ChannelProductScope = { productId: string; channelId: string };
 export type ChannelIssueFilter = { channelId?: string; kind?: OperationalAlert['issueKind'] };
 const capabilityLabels: Record<string, string> = {
@@ -51,9 +63,17 @@ function status(channel: Channel) {
   return channel.lastFeedAt || channel.calls ? 'Healthy' : 'Configured';
 }
 
+function partnerStatus(channel: Channel, activeKeys: number, scopes: string[] | undefined) {
+  if (!channel.active) return 'Disabled';
+  if (!channel.contracted) return 'No active contract';
+  if (!activeKeys) return 'No active key';
+  if (scopes && !scopes.length) return 'No permitted scopes';
+  return status(channel);
+}
+
 export default function AdminChannelHealth({ health, credentials, managing, busy, feedback, onProject, onRetryAll, onPartner,
   onAskVendor, onViewVendorRequest, canOpenProducts = false, scope, issueFilter, onFilterIssues }: {
-  health: ChannelHealth; credentials: Credential[]; managing: boolean; busy: boolean; feedback: string;
+  health: ChannelHealth; credentials: AdminChannelCredential[]; managing: boolean; busy: boolean; feedback: string;
   onProject: (sourceEventId: string) => void; onRetryAll: (sourceEventIds: string[]) => void; onPartner: () => void;
   onAskVendor: (sourceEventId: string, message: string) => Promise<boolean>;
   onViewVendorRequest?: (sourceEventId: string) => void;
@@ -179,14 +199,17 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
         <th scope="col" className="num">Calls · 24 h</th><th scope="col" className="num">Errors</th><th scope="col">Status</th>
       </tr></thead>
         <tbody>{partners.map(c => {
-          const keys = credentials.filter(k => k.channelId === c.id && k.status === 'ACTIVE' && (!k.expiresAt || new Date(k.expiresAt).getTime() > now));
-          const access = c.active ? c.capabilities?.filter(capability => keys.some(key => key.scopes?.includes(capability))) : [];
+          const keys = credentials.filter(key => key.channelId === c.id && credentialStatus(key, now) === 'ACTIVE');
+          const access = c.active && c.contracted ? c.capabilities?.filter(capability => keys.some(key => key.scopes?.includes(capability))) : [];
+          const partnerHealth = partnerStatus(c, keys.length, access);
           return <tr key={c.id}><td><strong>{c.name}</strong><small>{c.code}</small>
             {access?.length ? <small>{access.map(capability => capabilityLabels[capability] || capability).join(', ')}</small> : null}</td>
-            <td>{keys.map(k => '••••' + k.keyPrefix.slice(-4)).join(', ') || '—'}</td><td className="num">{number.format(c.products)}</td>
+            <td>{keys.map(k => '••••' + k.keyPrefix.slice(-4)).join(', ') || '—'}
+              <small><a href={partnerCredentialsHref(c.id)} aria-label={'View credentials for ' + c.name}>View credentials</a></small>
+            </td><td className="num">{number.format(c.products)}</td>
             <td className="num">{number.format(c.calls)}</td><td className="num">
               {c.calls > 0 ? <>{errorRate.format(c.requestErrors / c.calls)}<small>{number.format(c.requestErrors)} errors</small></> : '—'}
-            </td><td><span data-health={status(c)}><Badge value={status(c)} /></span></td></tr>;
+            </td><td><span data-health={partnerHealth}><Badge value={partnerHealth} /></span></td></tr>;
         })}</tbody></table></div> : <p>No API partners configured.</p>}
     </Panel>}
   </div>;
