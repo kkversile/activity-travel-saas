@@ -45,9 +45,9 @@ export class AdminReportSchedulesService {
   async list(user: AuthUser) {
     const items = await this.prisma.adminReportSchedule.findMany({ where: { userId: user.sub },
       select: { reportId: true, format: true, enabled: true, nextRunAt: true, lastRunAt: true, lastStatus: true,
-        lastAttachmentName: true, lastEmailSubject: true, lastSmtpAcceptedAt: true, lastMessageId: true },
+        lastAttachmentName: true, lastEmailSubject: true, lastRecipientEmail: true, lastSmtpAcceptedAt: true, lastMessageId: true },
     });
-    return { deliveryAvailable: Boolean(this.smtp()), items };
+    return { deliveryAvailable: Boolean(this.smtp()), recipientEmail: user.email, items };
   }
 
   async enable(user: AuthUser, reportId: string, format: AdminReportScheduleFormat) {
@@ -104,7 +104,7 @@ export class AdminReportSchedulesService {
         const claimed = await this.prisma.adminReportSchedule.updateMany({
           where: { ...key, enabled: true, nextRunAt: schedule.nextRunAt, format: schedule.format },
           data: { nextRunAt: nextWeeklyRun(now), lastRunAt: startedAt, lastStatus: 'PREPARING',
-            lastAttachmentName: null, lastEmailSubject: null, lastSmtpAcceptedAt: null, lastMessageId: null },
+            lastAttachmentName: null, lastEmailSubject: null, lastRecipientEmail: null, lastSmtpAcceptedAt: null, lastMessageId: null },
         });
         if (!claimed.count) continue;
         const attempt = { ...key, lastRunAt: startedAt };
@@ -145,7 +145,7 @@ export class AdminReportSchedulesService {
           const readyToSend = await this.prisma.adminReportSchedule.updateMany({
             where: { ...preparation, enabled: true,
               user: { active: true, mustChangePassword: false, email: actor.email, role: actor.role, staffRole: actor.staffRole } },
-            data: { lastStatus: 'SENDING', lastAttachmentName: filename, lastEmailSubject: subject },
+            data: { lastStatus: 'SENDING', lastAttachmentName: filename, lastEmailSubject: subject, lastRecipientEmail: actor.email },
           });
           if (!readyToSend.count) {
             await this.prisma.adminReportSchedule.updateMany({ where: preparation, data: { lastStatus: 'CANCELLED' } });

@@ -78,6 +78,10 @@ describe('AdminReportSchedulesService cron', () => {
     await service.dispatch(now);
 
     expect(sendMail).toHaveBeenCalledTimes(1);
+    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'admin@example.test' }));
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ lastStatus: 'SENDING', lastRecipientEmail: 'admin@example.test' }),
+    }));
     expect(updateMany).toHaveBeenLastCalledWith({
       where: { userId: 'admin', reportId: 'vendors', lastRunAt: now, lastStatus: { in: ['PREPARING', 'SENDING'] } },
       data: { lastStatus: status },

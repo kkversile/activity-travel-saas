@@ -111,11 +111,12 @@ it('shows the last attempt email details for a paused schedule when mail is unav
   const accepted = '2026-12-14T03:30:01.000Z';
   vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/reports' ?
     [{ id: 'payouts', name: 'Payouts' }] : {
-      deliveryAvailable: false, items: [{
+      deliveryAvailable: false, recipientEmail: 'current-admin@example.test', items: [{
         reportId: 'payouts', enabled: false, format: 'XLSX', nextRunAt: '2026-12-21T03:30:00.000Z',
         lastRunAt: attempt, lastStatus: 'SENT', lastSmtpAcceptedAt: accepted,
         lastAttachmentName: 'voya-payouts-2026-12-07_2026-12-13.csv',
         lastEmailSubject: 'Voya Payouts · 2026-12-07 to 2026-12-13',
+        lastRecipientEmail: 'previous-admin@example.test',
         lastMessageId: '<payout-report@example.invalid>',
       }],
     }) as never);
@@ -125,7 +126,9 @@ it('shows the last attempt email details for a paused schedule when mail is unav
   fireEvent.click(manage);
   const dialog = within(screen.getByRole('dialog', { name: 'Manage schedule for Payouts' }));
   expect(dialog.getByText(/Accepted by the mail server/)).toBeVisible();
+  expect(within(dialog.getByLabelText('Scheduled email destination')).getByText('current-admin@example.test')).toBeVisible();
   const receipt = within(dialog.getByLabelText('Last attempt email details'));
+  expect(receipt.getByText('previous-admin@example.test')).toBeVisible();
   expect(receipt.getByText('voya-payouts-2026-12-07_2026-12-13.csv')).toBeVisible();
   expect(receipt.getByText('Voya Payouts · 2026-12-07 to 2026-12-13')).toBeVisible();
   expect(receipt.getByText('<payout-report@example.invalid>')).toBeVisible();

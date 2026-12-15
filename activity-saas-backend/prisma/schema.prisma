@@ -4577,6 +4577,7 @@ model AdminReportSchedule {
   lastStatus         AdminReportDeliveryStatus?
   lastAttachmentName String?
   lastEmailSubject   String?
+  lastRecipientEmail String?
   lastSmtpAcceptedAt DateTime?
   lastMessageId      String?
   createdAt          DateTime                   @default(now())
