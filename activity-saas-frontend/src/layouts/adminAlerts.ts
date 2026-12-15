@@ -8,8 +8,12 @@ export type AdminAlertNavigation = {
   agentId?: string;
   refundId?: string;
   section?: OperationalAlert['section'] | 'second-approval';
-  tab?: 'payouts' | 'failed' | 'onboarding';
+  tab?: 'payouts' | 'failed' | 'onboarding' | 'wallets' | 'invoices';
   payoutId?: string;
+  batchId?: string;
+  invoiceId?: string;
+  walletEntry?: string;
+  walletAgency?: string;
   queueType?: string;
   queueView?: 'mine' | 'all' | 'overdue';
   workItemId?: string;

@@ -5,7 +5,8 @@ import { api } from '../api';
 import { actionAlerts, staffAlertsChanged, type AdminAlertNavigation, type OperationalAlert, type QueueSummary } from './adminAlerts';
 import { adminNavigationCountsChanged } from './adminNavigation';
 
-type LookupRow = { id: string; entityType: string; publicCode: string; title: string; detail: string; page: AdminPage; productId?: string };
+type LookupRow = { id: string; entityType: string; publicCode: string; title: string; detail: string; page: AdminPage;
+  productId?: string; bookingId?: string; walletAgency?: string };
 type AlertRow = { id: string; title: string; workType: string; referenceId: string; readAt: string | null };
 type AlertResponse = { items: AlertRow[]; unread: number };
 
@@ -16,6 +17,11 @@ function lookupDestination(row: LookupRow): AdminAlertNavigation {
   if (row.page === 'products' && (row.entityType === 'PRODUCT' || row.productId)) {
     return { productId: row.productId ?? row.id };
   }
+  if (row.entityType === 'REFUND') return { refundId: row.id, bookingId: row.bookingId };
+  if (row.entityType === 'PAYOUT') return { payoutId: row.id, tab: 'payouts' };
+  if (row.entityType === 'WALLET_LEDGER') return { walletAgency: row.walletAgency, walletEntry: row.id, tab: 'wallets' };
+  if (row.entityType === 'SETTLEMENT_BATCH') return { batchId: row.id };
+  if (row.entityType === 'COMMISSION_INVOICE') return { invoiceId: row.id, tab: 'invoices' };
   return { q: row.publicCode };
 }
 

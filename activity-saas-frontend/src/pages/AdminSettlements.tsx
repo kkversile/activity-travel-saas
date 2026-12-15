@@ -26,7 +26,7 @@ type SettlementLine = {
   components?: { supplierCommission?: string | number | null; gstOnCommissionAmount?: string | number | null };
 };
 type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: Pick<Outlet, 'name'> | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
-type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; testPayment?: boolean; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
+type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; batchCode?: string; testPayment?: boolean; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
 type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationStatus?: string | null; vendorProfile?: { payoutBankName?: string | null; payoutAccountMasked?: string | null } | null };
 type HoldScope = 'VENDOR' | 'BOOKING' | 'FINANCIAL_EVENT';
 type Hold = {
@@ -203,7 +203,7 @@ function financeLocation() {
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get('tab');
   const tab: Tab = (demoGateway && requestedTab === 'recoveries') || requestedTab === 'refunds' || requestedTab === 'wallets' || requestedTab === 'reconciliation' ||
-    requestedTab === 'payouts' || requestedTab === 'holds' ? requestedTab : 'batch';
+    requestedTab === 'payouts' || requestedTab === 'holds' || requestedTab === 'invoices' ? requestedTab : 'batch';
   const walletEntry = params.get('walletEntry');
   const walletAgency = params.get('walletAgency');
   const walletLedgerSearch = tab === 'wallets' && walletEntry && walletAgency
@@ -211,6 +211,8 @@ function financeLocation() {
   return {
     tab, walletLedgerSearch,
     payoutId: params.get('payoutId'),
+    batchId: tab === 'batch' ? params.get('batchId') : null,
+    invoiceId: tab === 'invoices' ? params.get('invoiceId') : null,
     reviewScope: params.get('section') === 'second-approval' ? 'second-approval' as const : null,
   };
 }
@@ -234,6 +236,10 @@ function WalletEntries({ rows, focused }: { rows: AgentWalletLedgerRow[]; focuse
 
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
   const [payoutId, setPayoutId] = useState(() => financeLocation().payoutId);
+  const [batchId, setBatchId] = useState(() => financeLocation().batchId);
+  const [invoiceId, setInvoiceId] = useState(() => financeLocation().invoiceId);
+  const [focusedBatches, setFocusedBatches] = useState<Batch[]>([]);
+  const [focusedInvoices, setFocusedInvoices] = useState<CommissionInvoice[]>([]);
   const [reviewScope, setReviewScope] = useState<'second-approval' | 'existing-evidence' | null>(() => financeLocation().reviewScope);
   const [linkedCancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
   const [walletLedgerSearch, setWalletLedgerSearch] = useState(() => financeLocation().walletLedgerSearch);
@@ -252,6 +258,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       const location = financeLocation();
       setTab(location.tab);
       setPayoutId(location.payoutId);
+      setBatchId(location.batchId);
+      setInvoiceId(location.invoiceId);
       setReviewScope(location.reviewScope);
       setWalletLedgerSearch(location.walletLedgerSearch);
     }
@@ -263,7 +271,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     setError('');
     try {
       const [batches, directory, activeHolds, financialEvents, cancellations, payoutRecords, vendorPolicies,
-        configuration, ledger, agents, refunds, approvals, invoiceRecords] = await Promise.all([
+        configuration, ledger, agents, refunds, approvals, invoiceRecords, batchMatch, invoiceMatch] = await Promise.all([
         api.request<Batch[]>('/admin/settlements'),
         api.request<Array<Vendor & { vendorDocuments?: { currentStatus: string }[] }>>('/admin/finance/vendors'),
         api.request<Hold[]>('/admin/settlement-holds'),
@@ -277,6 +285,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         api.request<PrototypeRefund[]>('/admin/refunds'),
         api.request<WalletCreditApproval[]>('/admin/approvals?type=AGENT_WALLET_CREDIT'),
         api.request<CommissionInvoice[]>('/admin/commission-invoices'),
+        batchId ? api.request<Batch[]>('/admin/settlements?' + new URLSearchParams({ batchId })) : [],
+        invoiceId ? api.request<CommissionInvoice[]>('/admin/commission-invoices?' + new URLSearchParams({ invoiceId })) : [],
       ]);
       if (request !== loadSequence.current) return;
       setRows(batches);
@@ -287,6 +297,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       setPayouts(payoutRecords); setPolicies(vendorPolicies); setConfig(configuration);
       setWalletLedger(ledger); setAgentBalances(agents); setRefundRows(refunds);
       setWalletCreditApprovals(approvals); setInvoices(invoiceRecords); setReadError('');
+      setFocusedBatches(batchMatch);
+      setFocusedInvoices(invoiceMatch);
     } catch (cause) { if (request === loadSequence.current) setReadError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (request === loadSequence.current) setLoading(false); }
   }
@@ -294,7 +306,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     setLoading(true);
     void load();
     return () => { loadSequence.current++; };
-  }, [walletLedgerSearch]);
+  }, [walletLedgerSearch, batchId, invoiceId]);
   useEffect(() => { const selected = policies.find((p) => p.vendorTenantId === vendorId); if (selected) setPolicy({ cycleMode: selected.cycleMode, eligibilityTrigger: selected.eligibilityTrigger, settlementDelayDays: String(selected.settlementDelayDays), weeklyDay: selected.weeklyDay == null ? '' : String(selected.weeklyDay), active: selected.active, reviewRequired: selected.reviewRequired }); }, [vendorId, policies]);
   useEffect(() => {
     if (loading || tab !== 'reconciliation' || !linkedCancellationId || openedLiability.current) return;
@@ -469,6 +481,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     payout.canApproveRelease && payout.releaseApproval?.status === 'PENDING');
   const reviewable = awaitingApproval.filter(payout => (!week || listedPayouts.has(payout.id)) &&
     !payout.hasTestPayments && !payout.mockTransfer && !payout.releaseApproval?.authorization);
+  const visibleInvoices = invoiceId ? focusedInvoices.filter(invoice => invoice.id === invoiceId) : invoices;
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
   const payoutRows = reviewScope === 'second-approval' ? awaitingApproval : reviewScope === 'existing-evidence' ? reviewable : payouts;
   function clearPayoutSelection() {
@@ -482,11 +495,15 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     if(tab==='recoveries' && next!=='recoveries') void load();
     clearPayoutSelection();
     const url = new URL(window.location.href);
+    for (const key of ['batchId', 'invoiceId', 'walletEntry', 'walletAgency']) url.searchParams.delete(key);
     if (reviewScope === 'second-approval') url.searchParams.delete('section');
-    if (next === 'refunds' || next==='recoveries') url.searchParams.set('tab',next);
-    else if (['refunds','recoveries'].includes(url.searchParams.get('tab')||'')) url.searchParams.delete('tab');
+    if (next === 'batch') url.searchParams.delete('tab');
+    else url.searchParams.set('tab',next);
     if (url.search !== window.location.search) window.history.replaceState(window.history.state, '', url);
     setReviewScope(null);
+    setBatchId(null);
+    setInvoiceId(null);
+    setWalletLedgerSearch('');
     setTab(next);
   }
   const visibleLiabilities = linkedCancellationId ? liabilities.filter(row => row.cancellationId === linkedCancellationId) : liabilities;
@@ -511,7 +528,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     {tab === 'batch' && <><div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
       <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div>
       <AdminPayoutProgress payouts={visiblePayouts} />
-      <Panel title="Vendor payouts" className="finance-batch-register">
+      <Panel title={batchId ? 'Selected payout batch' : 'Vendor payouts'} className="finance-batch-register"
+        action={batchId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements'}>Show all batches</a>}>
         <div className="table-wrap"><table>
           <thead><tr>
             <th scope="col">Payout ID</th><th scope="col">Vendor</th><th scope="col" className="right">Bookings</th>
@@ -519,7 +537,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             <th scope="col" className="right">TDS + TCS</th><th scope="col" className="right">Adjustments</th>
             <th scope="col" className="right">Held</th><th scope="col" className="right">Net payout</th><th scope="col">Bank</th>
           </tr></thead>
-          <tbody>{listed.map(row => {
+          <tbody>{(batchId ? focusedBatches.filter(row => row.id === batchId) : listed).map(row => {
             const lines = row.lines || [];
             const gross = lines.reduce((sum, line) => sum + Number(line.grossBookingValue || 0), 0);
             const commissionAndGst = sumCompleteBookingComponents(lines, ['supplierCommission', 'gstOnCommissionAmount']);
@@ -541,6 +559,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
                 {payout && payoutReference ? <button type="button" className="link-button" aria-label={`Review payout ${payoutReference}`}
                   onClick={() => reviewPayout(payout)}>{payoutReference}</button> : payoutReference || 'Payout not created'}
                 <small>{payout ? payoutStage(payout).replaceAll('_', ' ') : row.status.replaceAll('_', ' ').toLowerCase()}</small>
+                {batchId && payout && <small>{row.publicCode || row.batchCode}</small>}
               </td>
               <td><b>{vendor?.name || row.vendorTenantId}</b>
                 <small>{row.outlet?.name || outlets.find(outlet => outlet.id === row.outletId)?.name || (row.outletId ? 'Outlet settlement' : 'Legacy vendor scope')}</small></td>
@@ -556,7 +575,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
                 {inactiveBank && !isTestBatch(row) && <small>Excluded until verified</small>}</td>
             </tr>;
           })}</tbody>
-        </table>{!listed.length && <div className="empty">No vendor payouts prepared.</div>}</div>
+        </table>{!(batchId ? focusedBatches.some(row => row.id === batchId) : listed.length) &&
+          <div className="empty">{batchId ? 'This payout batch is unavailable.' : 'No vendor payouts prepared.'}</div>}</div>
       </Panel>
       {weekNotice && <p role="status" className="alert success">{weekNotice}</p>}
       <div className="row-actions">
@@ -656,7 +676,58 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         })}</tbody></table>{!visibleRefunds.length && <div className="empty">No refunds recorded.</div>}</div>
       </>}
     </Panel>}
-    {tab === 'invoices' && <><FinanceTaxReports /><Panel title="Commission invoices"><p className="muted">Drafts use commission and GST amounts stored on the reconciled settlement batch. Issuing a draft requires a second Admin. Each invoice is linked to one batch and keeps a vendor and source-line snapshot.</p><div className="form-grid three"><Field label="Reconciled settlement batch"><select value={invoiceBatchId} onChange={(event) => setInvoiceBatchId(event.target.value)}><option value="">Select batch</option>{invoiceCandidates.filter((row) => !commissionInvoiceBlockReason(row)).map((row) => <option key={row.id} value={row.id}>{row.publicCode || row.batchCode} · {vendors.find((vendor) => vendor.id === row.vendorTenantId)?.name || row.vendorTenantId} · {money(row.netPayable, row.currency)}</option>)}</select></Field><button className="btn primary" disabled={!invoiceBatchId || busy} onClick={() => void createInvoiceDraft()}>Create draft invoice</button></div>{blockedInvoiceBatches.length > 0 && <div className="table-wrap"><table aria-label="Commission invoice eligibility"><thead><tr><th>Payout / batch</th><th>Vendor</th><th>Why an invoice is not available</th></tr></thead><tbody>{blockedInvoiceBatches.map((row) => <tr key={row.id}><td className="mono">{row.payout?.publicCode || row.publicCode || row.batchCode}<div className="muted">{row.publicCode || row.batchCode}</div></td><td>{vendors.find((vendor) => vendor.id === row.vendorTenantId)?.name || row.vendorTenantId}</td><td>{commissionInvoiceBlockReason(row)}</td></tr>)}</tbody></table></div>}<div className="table-wrap"><table><thead><tr><th>Invoice ID</th><th>Vendor</th><th>Batch</th><th>Supplier GSTIN</th><th className="right">Commission</th><th className="right">GST on commission</th><th className="right">Total</th><th>Status</th><th>Action</th></tr></thead><tbody>{invoices.map((invoice) => <tr key={invoice.id}><td className="mono">{invoice.invoiceNumber}<small>FY {invoice.financialYear}</small><button className="btn small" aria-label={`Copy ${invoice.invoiceNumber}`} onClick={() => void navigator.clipboard.writeText(invoice.invoiceNumber)}>Copy ID</button></td><td>{invoice.vendorLegalName}</td><td className="mono">{rows.find((row) => row.id === invoice.settlementBatchId)?.publicCode || invoice.settlementBatchId}</td><td className="mono">{invoice.vendorGstin || '—'}</td><td className="right">{money(invoice.commissionSubtotal, invoice.currency)}</td><td className="right">{money(invoice.gstOnCommissionAmount, invoice.currency)}</td><td className="right"><b>{money(invoice.totalAmount, invoice.currency)}</b></td><td><Badge value={invoice.status} />{invoice.testPayment && <small>Test payment</small>}</td><td>{invoice.status === 'DRAFT' && !invoice.testPayment && <button className="btn small primary" disabled={busy || !currentUserId || currentUserId === invoice.createdById} title={currentUserId === invoice.createdById ? 'The draft creator cannot issue their own invoice.' : undefined} onClick={() => void issueInvoice(invoice)}>Issue</button>}</td></tr>)}</tbody></table>{!invoices.length && <div className="empty">No commission invoices recorded.</div>}</div></Panel></>}
+    {tab === 'invoices' && <>
+      {!invoiceId && <FinanceTaxReports />}
+      <Panel title={invoiceId ? 'Selected commission invoice' : 'Commission invoices'}
+        action={invoiceId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements?tab=invoices'}>Show all invoices</a>}>
+        {!invoiceId && <>
+          <p className="muted">Drafts use commission and GST amounts stored on the reconciled settlement batch. Issuing a draft requires a second Admin. Each invoice is linked to one batch and keeps a vendor and source-line snapshot.</p>
+          <div className="form-grid three">
+            <Field label="Reconciled settlement batch">
+              <select value={invoiceBatchId} onChange={event => setInvoiceBatchId(event.target.value)}>
+                <option value="">Select batch</option>
+                {invoiceCandidates.filter(row => !commissionInvoiceBlockReason(row)).map(row => <option key={row.id} value={row.id}>
+                  {row.publicCode || row.batchCode} · {vendorDirectory.get(row.vendorTenantId)?.name || row.vendorTenantId} · {money(row.netPayable, row.currency)}
+                </option>)}
+              </select>
+            </Field>
+            <button className="btn primary" disabled={!invoiceBatchId || busy} onClick={() => void createInvoiceDraft()}>Create draft invoice</button>
+          </div>
+          {blockedInvoiceBatches.length > 0 && <div className="table-wrap">
+            <table aria-label="Commission invoice eligibility">
+              <thead><tr><th>Payout / batch</th><th>Vendor</th><th>Why an invoice is not available</th></tr></thead>
+              <tbody>{blockedInvoiceBatches.map(row => <tr key={row.id}>
+                <td className="mono">{row.payout?.publicCode || row.publicCode || row.batchCode}
+                  <div className="muted">{row.publicCode || row.batchCode}</div></td>
+                <td>{vendorDirectory.get(row.vendorTenantId)?.name || row.vendorTenantId}</td>
+                <td>{commissionInvoiceBlockReason(row)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+        </>}
+        <div className="table-wrap"><table>
+          <thead><tr><th>Invoice ID</th><th>Vendor</th><th>Batch</th><th>Supplier GSTIN</th>
+            <th className="right">Commission</th><th className="right">GST on commission</th>
+            <th className="right">Total</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>{visibleInvoices.map(invoice => <tr key={invoice.id}>
+            <td className="mono">{invoice.invoiceNumber}<small>FY {invoice.financialYear}</small>
+              <button className="btn small" aria-label={`Copy ${invoice.invoiceNumber}`}
+                onClick={() => void navigator.clipboard.writeText(invoice.invoiceNumber)}>Copy ID</button></td>
+            <td>{invoice.vendorLegalName}</td>
+            <td className="mono">{rows.find(row => row.id === invoice.settlementBatchId)?.publicCode || invoice.batchCode || invoice.settlementBatchId}</td>
+            <td className="mono">{invoice.vendorGstin || '—'}</td>
+            <td className="right">{money(invoice.commissionSubtotal, invoice.currency)}</td>
+            <td className="right">{money(invoice.gstOnCommissionAmount, invoice.currency)}</td>
+            <td className="right"><b>{money(invoice.totalAmount, invoice.currency)}</b></td>
+            <td><Badge value={invoice.status} />{invoice.testPayment && <small>Test payment</small>}</td>
+            <td>{invoice.status === 'DRAFT' && !invoice.testPayment && <button className="btn small primary"
+              disabled={busy || !currentUserId || currentUserId === invoice.createdById}
+              title={currentUserId === invoice.createdById ? 'The draft creator cannot issue their own invoice.' : undefined}
+              onClick={() => void issueInvoice(invoice)}>Issue</button>}</td>
+          </tr>)}</tbody>
+        </table>{!visibleInvoices.length && <div className="empty">{invoiceId ? 'This commission invoice is unavailable.' : 'No commission invoices recorded.'}</div>}</div>
+      </Panel>
+    </>}
     {tab === 'banks' && !financeStaff && <AdminBankReviews />}
     {tab === 'adjustments' && <Panel title="Adjustment outlet scope"><Field label="Adjustment outlet"><select value={adjustmentOutletId} onChange={(e) => setAdjustmentOutletId(e.target.value)}><option value="">Vendor-wide (default outlet settlement)</option>{adjustmentOutlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}</select></Field></Panel>}
     {tab === 'reconciliation' && <AdminStatementReconciliation />}

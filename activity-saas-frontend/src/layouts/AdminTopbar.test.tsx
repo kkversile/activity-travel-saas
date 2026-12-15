@@ -80,6 +80,11 @@ it.each([
   ['VENDOR', 'vendors', { vendorId: 'record-1' }],
   ['AGENT', 'agents', { agentId: 'record-1' }],
   ['BOOKING', 'bookings', { bookingId: 'record-1' }],
+  ['REFUND', 'refunds', { refundId: 'record-1', bookingId: 'booking-1' }],
+  ['WALLET_LEDGER', 'settlements', { walletEntry: 'record-1', walletAgency: 'agency-1', tab: 'wallets' }],
+  ['PAYOUT', 'settlements', { payoutId: 'record-1', tab: 'payouts' }],
+  ['SETTLEMENT_BATCH', 'settlements', { batchId: 'record-1' }],
+  ['COMMISSION_INVOICE', 'settlements', { invoiceId: 'record-1', tab: 'invoices' }],
   ['PRODUCT', 'products', { productId: 'record-1' }],
   ['VARIANT', 'products', { productId: 'parent-1' }],
   ['RATE_PLAN', 'products', { productId: 'parent-1' }],
@@ -88,6 +93,8 @@ it.each([
     if (path.startsWith('/admin/lookup')) return { items: [{
       id: 'record-1', entityType, publicCode: 'REF-0001', title: 'Search result', detail: '', page,
       ...(['VARIANT', 'RATE_PLAN'].includes(entityType) && { productId: 'parent-1' }),
+      ...(entityType === 'REFUND' && { bookingId: 'booking-1' }),
+      ...(entityType === 'WALLET_LEDGER' && { walletAgency: 'agency-1' }),
     }] } as never;
     return (path === '/admin/operational-alerts' ? [] : { items: [], unread: 0 }) as never;
   });
