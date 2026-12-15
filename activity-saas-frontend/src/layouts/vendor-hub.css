@@ -660,7 +660,8 @@ body:has(.partner-app-shell)::-webkit-scrollbar-thumb,.partner-app-shell *::-web
 .partner-app-shell .table-wrap table{background:var(--voya-surface, #161d2a);color:var(--voya-text, #e6e9f1)}
 .partner-app-shell .table-wrap th{background:var(--voya-raised, #1c2433);color:var(--voya-muted, #9aa3b6);border-color:var(--voya-border, #2a3345)}
 .partner-app-shell .table-wrap td{background:var(--voya-surface, #161d2a);color:var(--voya-text, #e6e9f1);border-color:var(--voya-border, #2a3345)}
-.partner-app-shell .table-wrap tbody tr:hover td{background:var(--voya-raised, #1c2433)}
+/* Guest rows are read-only. Keep their background uniform in the two-column drawer. */
+.partner-app-shell .table-wrap :where(table:not(.guest-manifest)) > tbody > tr:hover > td{background:var(--voya-raised, #1c2433)}
 .partner-app-shell .chip{background:var(--voya-surface, #161d2a);border-color:var(--voya-border, #2a3345);color:var(--voya-muted, #9aa3b6)}
 .partner-app-shell .chip.active{background:var(--voya-raised, #232c48);border-color:var(--voya-primary, #8d9df5);color:var(--voya-text, #e6e9f1)}
 .partner-app-shell .badge{background:var(--voya-raised, #1c2433);color:var(--voya-muted, #9aa3b6)}
