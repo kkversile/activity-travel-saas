@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
+import * as csv from '../downloadCsv';
 import AdminSettlements, { type Payout } from './AdminSettlements';
 
 afterEach(() => {
@@ -660,6 +661,56 @@ describe('Finance overview', () => {
     expect(request.mock.calls.map(([path]) => path)).not.toContain('/admin/vendors');
     expect(request.mock.calls.map(([path]) => path)).not.toContain('/admin/financial-events');
     expect(screen.queryByRole('button', { name: 'Bank verification' })).not.toBeInTheDocument();
+  });
+
+  it('previews only the visible verified payouts using their recorded masked bank details', async () => {
+    const makePayout = (id: string, beneficiarySnapshot: Payout['beneficiarySnapshot'], bankVerifiedForRelease = true) => ({
+      id, beneficiarySnapshot, bankVerifiedForRelease, status: 'READY_TO_RELEASE', dueDate: '2026-12-09',
+    });
+    const makeBatch = (id: string, payout: ReturnType<typeof makePayout>) => ({
+      id, batchCode: id, vendorTenantId: 'vendor', outletId: 'outlet', currency: 'INR', netPayable: '99',
+      status: 'READY_FOR_PAYOUT', lines: [], payout,
+    });
+    const partial = makeBatch('selected', makePayout('p-selected', { accountNumberMasked: '••••1111' }));
+    const recent = makeBatch('recent', makePayout('p-recent', { bankName: 'Recorded Bank', accountNumberMasked: '••••2222' }));
+    const legacy = { ...makeBatch('legacy', makePayout('p-legacy', null)), outletId: null };
+    const unverified = makeBatch('unverified', makePayout('p-unverified', { accountNumberMasked: '••••3333' }, false));
+    const unavailable = makeBatch('unavailable', makePayout('p-unavailable', { accountNumberMasked: '••••4444' }));
+    const test = { ...makeBatch('test', makePayout('p-test', { accountNumberMasked: '••••5555' })), hasTestPayments: true };
+    const responses: Record<string, unknown> = {
+      '/admin/settlements': [recent, legacy, unverified, unavailable, test],
+      '/admin/settlements?batchId=selected': [partial],
+      '/admin/settlements?batchId=legacy': [legacy],
+      '/admin/payouts': [partial, recent, legacy, unverified, test].map(row => row.payout),
+      '/admin/finance/vendors': [{ id: 'vendor', name: 'Coastal Adventures', bankVerificationStatus: 'VERIFIED',
+        vendorProfile: { payoutBankName: 'Current Vendor Bank', payoutAccountMasked: '••••9999' } }],
+    };
+    vi.spyOn(api, 'request').mockImplementation(async path => (responses[path] ?? []) as never);
+    const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+    const header = ['Batch', 'Vendor', 'Currency', 'Net payout', 'Bank', 'Masked account'];
+    const button = () => screen.getByRole('button', { name: 'Preview bank file' });
+    const selectBatch = (id: string) => {
+      window.history.pushState({}, '', '/admin/settlements?batchId=' + id);
+      fireEvent(window, new PopStateEvent('popstate'));
+    };
+
+    render(<AdminSettlements financeStaff />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview bank file' }));
+    expect(download).toHaveBeenLastCalledWith('voya-bank-file-preview.csv', [header,
+      ['recent', 'Coastal Adventures', 'INR', '99', 'Recorded Bank', '••••2222'],
+    ]);
+
+    selectBatch('selected');
+    await screen.findByText('selected', { exact: true });
+    fireEvent.click(button());
+    expect(download).toHaveBeenLastCalledWith('voya-bank-file-preview.csv', [header,
+      ['selected', 'Coastal Adventures', 'INR', '99', '', '••••1111'],
+    ]);
+
+    selectBatch('legacy');
+    await screen.findByText('legacy', { exact: true });
+    expect(button()).toBeDisabled();
+    expect(download).toHaveBeenCalledTimes(2);
   });
 });
 

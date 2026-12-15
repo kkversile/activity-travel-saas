@@ -106,17 +106,6 @@ function hasBankEvidence(row: Batch, vendor?: Vendor) {
     (!row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' && Boolean(vendor.vendorProfile?.payoutAccountMasked));
 }
 
-function previewBankFile(rows: Batch[], vendors: Map<string, Vendor>) {
-  const header = ['Batch', 'Vendor', 'Currency', 'Net payout', 'Bank', 'Masked account'];
-  const values = rows.map(row => {
-    const vendor = vendors.get(row.vendorTenantId);
-    const bank = row.payout?.beneficiarySnapshot;
-    return [row.publicCode || row.batchCode, vendor?.name || row.vendorTenantId, row.currency, row.netPayable,
-      bank?.bankName || vendor?.vendorProfile?.payoutBankName || '', bank?.accountNumberMasked || vendor?.vendorProfile?.payoutAccountMasked || ''];
-  });
-  downloadCsv('voya-bank-file-preview.csv', [header, ...values]);
-}
-
 function BatchHoldBreakdown({ batch, vendor, onClose }: { batch: Batch; vendor?: Vendor; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -538,6 +527,16 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const visibleInvoices = invoiceId ? focusedInvoices.filter(invoice => invoice.id === invoiceId) : invoices;
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
   const batchRows = batchId ? focusedBatches.filter(row => row.id === batchId) : listed;
+  const bankPreviewRows = batchRows.flatMap(row => {
+    if (row.status !== 'READY_FOR_PAYOUT' || row.payout?.status !== 'READY_TO_RELEASE' ||
+      !(Number(row.netPayable) > 0) || isTestBatch(row)) return [];
+    const payout = payoutsById.get(row.payout.id);
+    const bank = payout?.beneficiarySnapshot;
+    if (payout?.status !== 'READY_TO_RELEASE' || payout.bankVerifiedForRelease !== true ||
+      !bank?.accountNumberMasked) return [];
+    return [[row.publicCode || row.batchCode, vendorDirectory.get(row.vendorTenantId)?.name || row.vendorTenantId,
+      row.currency, row.netPayable, bank.bankName || '', bank.accountNumberMasked]];
+  });
   const heldBatch = batchRows.find(row => row.id === heldBatchId && row.heldLines?.length);
   const payoutRows = reviewScope === 'second-approval' ? awaitingApproval : reviewScope === 'existing-evidence' ? reviewable : payouts;
   function clearPayoutSelection() {
@@ -643,8 +642,10 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         {reviewable.length > 0 && <button className="btn" onClick={() => {
           setReviewScope('existing-evidence'); setTab('payouts'); if (reviewable.length === 1) reviewPayout(reviewable[0]);
         }}>Review existing bank evidence ({reviewable.length})</button>}
-        <button className="btn" disabled={!ready.length} onClick={() => previewBankFile(ready, vendorDirectory)}>Preview bank file</button></div>
-      <p className="muted">The preview uses masked bank details. Approved payouts can be downloaded together for the selected week.</p></>}
+        <button className="btn" disabled={!bankPreviewRows.length} onClick={() => downloadCsv('voya-bank-file-preview.csv', [
+          ['Batch', 'Vendor', 'Currency', 'Net payout', 'Bank', 'Masked account'], ...bankPreviewRows,
+        ])}>Preview bank file</button></div>
+      <p className="muted">The preview uses the masked bank details recorded on ready, verified payouts in this register.</p></>}
     {tab === 'batch' && heldBatch && <BatchHoldBreakdown batch={heldBatch} vendor={vendorDirectory.get(heldBatch.vendorTenantId)}
       onClose={() => setHeldBatchId(undefined)} />}
     {preparingWeek && <AdminPayoutWeekPreparation onClose={result => {
