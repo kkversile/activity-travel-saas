@@ -643,7 +643,11 @@ export class CommercialService {
   }
 
   async adminPricePreview(dto: AdminPricePreviewDto) {
-    const { commissionBoostVersionId, expectedBookings, previewAgentTier, ...selection } = dto;
+    const { commissionBoostVersionId, expectedBookings, previewAgentTier, previewSessionId, openDated, beforeAgencyTerms, ...selection } = dto;
+    if (beforeAgencyTerms && (selection.channel !== 'VOYA_AGENT' || selection.agentTenantId || previewAgentTier)) {
+      throw new BadRequestException('Choose the catalogue price without selecting an agency or tier.');
+    }
+    if (previewSessionId && openDated) throw new BadRequestException('Choose an open-dated ticket or a scheduled departure.');
     if (previewAgentTier != null && (selection.channel !== 'VOYA_AGENT' || selection.agentTenantId)) {
       throw new BadRequestException('Select an agent tier or an agency for an Agent portal preview.');
     }
@@ -655,12 +659,14 @@ export class CommercialService {
     }
     const requestedDate = new Date(selection.serviceDate);
     const requestedSlot = selection.slotCode?.trim();
-    const sessions = requestedSlot ? await this.prisma.serviceSession.findMany({
+    const sessions = requestedSlot || previewSessionId ? await this.prisma.serviceSession.findMany({
       where: {
         serviceDate: new Date(indiaServiceDay.format(requestedDate) + 'T00:00:00Z'),
         status: 'OPEN', archivedAt: null,
         scheduleTemplate: { status: 'ACTIVE', archivedAt: null, ratePlanMappings: { some: { ratePlanId: selection.ratePlanId, active: true } } },
-        OR: [{ sessionKey: requestedSlot }, { slotTemplate: { slotCode: requestedSlot } }],
+        AND: [{ OR: [{ slotTemplateId: null }, { slotTemplate: { active: true, archivedAt: null } }] }],
+        ...(previewSessionId ? { id: previewSessionId }
+          : { OR: [{ sessionKey: requestedSlot }, { slotTemplate: { slotCode: requestedSlot } }] }),
       },
       select: { serviceDate: true, startsAt: true, sessionKey: true, scheduleTemplateId: true,
         slotTemplate: { select: { slotCode: true } } },
@@ -668,10 +674,11 @@ export class CommercialService {
     }) : [];
     if (sessions.length > 1) throw new BadRequestException('More than one session matches this code and service day. Enter a unique session code.');
     const session = sessions[0];
+    if (previewSessionId && !session) throw new BadRequestException('The linked departure is no longer open for this rate plan and day.');
     const input = { ...selection, serviceDate: session?.serviceDate ?? requestedDate,
       slotCode: session?.slotTemplate?.slotCode ?? session?.sessionKey ?? requestedSlot,
-      agentFacingRequired: selection.channel === 'VOYA_AGENT' && !agentTier,
-      ...(session && { openDated: false, activityStartsAt: session.startsAt, scheduleTemplateId: session.scheduleTemplateId }),
+      openDated: session ? false : openDated, agentFacingRequired: selection.channel === 'VOYA_AGENT' && !agentTier && !beforeAgencyTerms,
+      ...(session && { activityStartsAt: session.startsAt, scheduleTemplateId: session.scheduleTemplateId }),
     };
     const preview = agentTier || commissionBoostVersionId ? {
       agentTier, ...(commissionBoostVersionId && { commissionBoost: { versionId: commissionBoostVersionId, expectedBookings } }),
@@ -690,18 +697,24 @@ export class CommercialService {
     const marginGuardrail = selection.channel === 'VENDOR_WEBSITE'
       ? { ...policy, netAmount: null, netPercent: null, feeAmount: null, status: 'NOT_APPLICABLE' as const }
       : margin;
-    const previewSlot = requestedSlot && { code: input.slotCode, matched: Boolean(session), startsAt: session?.startsAt ?? null };
+    const previewSlot = (session || requestedSlot) && { code: input.slotCode, matched: Boolean(session), startsAt: session?.startsAt ?? null };
     return { ...quote, marginGuardrail, ...(agentTier && { previewAgentTier: agentTier.name }), ...(previewSlot && { previewSlot }) };
   }
 
-  async calculatorOptions(search = '') {
+  async calculatorOptions(search = '', ratePlanId?: string) {
     const text = search.trim();
     const contains = { contains: text, mode: Prisma.QueryMode.insensitive };
-    const [plans, channels, agents, marginPolicy, tiers] = await Promise.all([
+    const availablePlans = {
+      status: 'ACTIVE', variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } },
+    } satisfies Prisma.RatePlanWhereInput;
+    const select = { id: true, name: true, ratePlanCode: true, validFrom: true, validTo: true,
+      variant: { select: { name: true, revision: { select: { productName: true } },
+        product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } },
+    } satisfies Prisma.RatePlanSelect;
+    const [plans, channels, agents, marginPolicy, tiers, selected] = await Promise.all([
       this.prisma.ratePlan.findMany({
         where: {
-          status: 'ACTIVE',
-          variant: { status: { not: 'ARCHIVED' }, product: { deletedAt: null, tenant: { kind: TenantKind.VENDOR } } },
+          ...availablePlans,
           ...(text ? { OR: [
             { name: contains }, { ratePlanCode: contains }, { variant: { name: contains } },
             { variant: { product: { productCode: contains } } },
@@ -709,9 +722,7 @@ export class CommercialService {
             { variant: { revision: { productName: contains } } },
           ] } : {}),
         },
-        select: { id: true, name: true, ratePlanCode: true, validFrom: true, validTo: true,
-          variant: { select: { name: true, revision: { select: { productName: true } },
-            product: { select: { productCode: true, currentRevision: { select: { productName: true } } } } } } },
+        select,
         orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 51,
       }),
       this.prisma.distributionChannel.findMany({ where: { active: true }, select: { id: true, code: true, name: true, type: true, active: true }, orderBy: { name: 'asc' } }),
@@ -719,13 +730,16 @@ export class CommercialService {
         select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
       readPlatformMarginPolicy(this.prisma),
       commercialAgentTierDefaults(this.prisma),
+      ratePlanId ? this.prisma.ratePlan.findFirst({ where: { ...availablePlans, id: ratePlanId }, select }) : null,
     ]);
+    const option = (p: typeof plans[number]) => ({
+      id: p.id, code: p.ratePlanCode, name: p.name, option: p.variant.name,
+      product: p.variant.revision?.productName || p.variant.product.currentRevision?.productName || p.variant.product.productCode,
+      validFrom: p.validFrom, validTo: p.validTo,
+    });
     return {
-      plans: plans.slice(0, 50).map(p => ({
-        id: p.id, code: p.ratePlanCode, name: p.name, option: p.variant.name,
-        product: p.variant.revision?.productName || p.variant.product.currentRevision?.productName || p.variant.product.productCode,
-        validFrom: p.validFrom, validTo: p.validTo,
-      })), morePlans: plans.length > 50,
+      plans: plans.slice(0, 50).map(option), morePlans: plans.length > 50,
+      selectedPlan: selected ? option(selected) : null,
       channels: channels.map(({ active, ...channel }) => ({ ...channel, supportsChannelMarkup: supportsChannelMarkup({ ...channel, active }) })),
       agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
       tiers: tiers.map(tier => ({ name: tier.name, commissionPercent: Number(tier.commissionPercent) })),

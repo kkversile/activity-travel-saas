@@ -2,10 +2,36 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import AdminCommercial from './AdminCommercial';
+import { productQuoteHref } from './admin-product-quote-link';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); window.history.replaceState({}, '', '/'); });
 
 describe('Admin commercial page permissions', () => {
+  it('loads a linked open-dated catalogue quote with its selected plan, currency-independent basis and full party', async () => {
+    const quote = { ratePlanId: 'linked-plan', channel: 'VOYA_AGENT', serviceDate: '2026-12-25', openDated: true,
+      units: 2, travellers: [{ travellerType: 'ADULT' as const, quantity: 3 }, { travellerType: 'INFANT' as const, quantity: 1 }] };
+    window.history.replaceState({}, '', productQuoteHref(quote));
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path.startsWith('/admin/commercial/quote-options?')) return {
+        plans: [], selectedPlan: { id: quote.ratePlanId, code: 'OPEN', name: 'Open pass', option: 'Entry', product: 'Kayak tour',
+          validFrom: '2020-01-01', validTo: '2099-01-01' }, channels: [], agents: [], morePlans: true,
+      } as never;
+      if (path === '/admin/commercial/price-preview') return { ready: true, currency: 'USD', ratePlanCommercialVersionId: 'v1',
+        finalAmount: '100', supplier: { model: 'NET_RATE', vendorPayable: '70', commission: '0' }, voya: { revenue: '30' },
+        agent: { commission: '0' }, tax: { amount: '0' }, appliedRules: [], reasonCodes: [] } as never;
+      return [] as never;
+    });
+    render(<AdminCommercial />);
+    expect(await screen.findByText('Catalogue estimate before agency-specific terms.')).toBeVisible();
+    expect(screen.getByText('Open-dated ticket')).toBeVisible();
+    expect(await screen.findByRole('option', { name: /Kayak tour · Entry · Open pass/ })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Product and rate plan' })).toHaveValue('linked-plan');
+    expect(screen.getByRole('spinbutton', { name: 'Infants' })).toHaveValue(1);
+    expect(request).toHaveBeenCalledWith('/admin/commercial/quote-options?q=&ratePlanId=linked-plan');
+    const sent = request.mock.calls.find(([path]) => path === '/admin/commercial/price-preview')?.[1]?.body;
+    expect(JSON.parse(String(sent))).toEqual({ ...quote, serviceDate: '2026-12-25T00:00:00.000Z', beforeAgencyTerms: true });
+  });
+
   it('shows when the price comes from a matching service session', async () => {
     vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
       if (path.startsWith('/admin/commercial/quote-options?')) return {

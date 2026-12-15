@@ -222,7 +222,8 @@ it('keeps the activity city and category selected when changing test data visibi
 });
 
 it('keeps each currency paired with its margin and floor status without showing absent margin evidence', async () => {
-  const baseQuote = { ratePlanName: 'Standard', channel: { code: 'VOYA_WEB', name: 'Website & App' },
+  const baseQuote = { ratePlanId: 'plan', ratePlanName: 'Standard', channel: { code: 'VOYA_WEB', name: 'Website & App' },
+    slotCode: 'MORNING', sessionId: 'session', units: 1,
     serviceDate: '2026-12-21', openDated: false, travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
   const product = { id: 'kayak', productCode: 'PR-219', name: 'Kayak tour', productStatus: 'LIVE', vendor: { id: 'v', name: 'Vendor' } };
   vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
@@ -238,7 +239,7 @@ it('keeps each currency paired with its margin and floor status without showing 
     ], pagination: { page: 1, total: 3, totalPages: 1 } } as never
     : { cities: [], categories: [] } as never);
 
-  render(<AdminProducts />);
+  const { rerender } = render(<AdminProducts />);
   const kayak = within(await screen.findByRole('row', { name: /Kayak tour/ }));
   expect(kayak.getByText('₹1,095.50')).toBeVisible();
   expect(kayak.getByText('-1.8%').parentElement).toHaveTextContent('INR');
@@ -255,4 +256,13 @@ it('keeps each currency paired with its margin and floor status without showing 
   expect(boat.queryByText(/floor|Margin unverified/)).not.toBeInTheDocument();
   expect(boat.queryByText(/boost 20%/)).not.toBeInTheDocument();
   expect(within(screen.getByRole('row', { name: /Museum tour/ })).getByText('Margin unverified')).toBeVisible();
+  expect(kayak.queryByRole('link', { name: 'Review INR quote for Kayak tour' })).not.toBeInTheDocument();
+  rerender(<AdminProducts canOpenPricing />);
+  const link = kayak.getByRole('link', { name: 'Review INR quote for Kayak tour' });
+  expect(link).toHaveAttribute('target', '_blank');
+  const encoded = new URL(link.getAttribute('href')!, window.location.href).searchParams.get('quote');
+  expect(JSON.parse(encoded!)).toEqual({
+    ratePlanId: 'plan', channel: 'VOYA_WEB', serviceDate: '2026-12-21', slotCode: 'MORNING', sessionId: 'session',
+    openDated: false, units: 1, travellers: [{ travellerType: 'ADULT', quantity: 2 }],
+  });
 });

@@ -22,7 +22,7 @@ import { RolesGuard } from "../common/roles.guard";
 import {
   AdminPricePreviewDto,
   AgentGroupMemberDto,
-  CalculatorOptionsDto,
+  PriceCalculatorOptionsDto,
   CreateAgentGroupDto,
   CreateCommercialRuleDto,
   CreateCommercialRuleVersionDto,
@@ -197,8 +197,8 @@ export class CommercialController {
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @Permissions("commercial.quote.internal")
   @Header("Cache-Control", "private, no-store")
-  calculatorOptions(@Query() query: CalculatorOptionsDto) {
-    return this.service.calculatorOptions(query.q);
+  calculatorOptions(@Query() query: PriceCalculatorOptionsDto) {
+    return this.service.calculatorOptions(query.q, query.ratePlanId);
   }
 
   @Post("admin/commercial/price-preview")
