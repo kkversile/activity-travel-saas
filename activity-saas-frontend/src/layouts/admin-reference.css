@@ -432,7 +432,7 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-shell .admin-products-filter-row > select { width: auto; max-width: 100%; }
 .admin-shell .admin-products-filter-row > :is(input, select) { background: var(--voya-surface); }
 .admin-products-filter-row > .check-row { flex: 0 0 auto; white-space: nowrap; }
-.admin-shell .admin-products-table .table-wrap { margin: 0; }
+.admin-shell .admin-products-table .table-wrap { position: relative; margin: 0; }
 .admin-shell .admin-products-table table { min-width: 790px; }
 .admin-shell .admin-products-table th {
   background: var(--voya-surface); letter-spacing: normal; text-transform: none; font-size: 12px;
