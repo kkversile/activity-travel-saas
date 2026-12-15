@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { BookingStatus, PayoutRecordType, PayoutStatus, ProductStatus, Prisma, SettlementHoldStatus } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
-import { vendorQueueFilters } from '../bookings/vendor-booking-queues';
+import { scopedVendorQueues } from '../bookings/vendor-booking-queues';
 import { indiaDay } from '../vendor-tools/report-delivery';
 import { settlementHeldAmount } from '../finance/settlement-hold-amount';
 import { requireTenant } from '../common/tenant';
@@ -24,7 +24,7 @@ export class DashboardService {
     const productWhere = { tenantId, ...(outletScope.outletIds ? { outletId: { in: outletScope.outletIds } } : {}) };
     const now = new Date();
     const today = new Date(indiaDay(now) + 'T00:00:00.000Z');
-    const queues = vendorQueueFilters(now);
+    const queues = await scopedVendorQueues(this.prisma, bookingWhere, now);
     const tomorrow = new Date(today); tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const previousMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
@@ -47,7 +47,7 @@ export class DashboardService {
     };
     const [todayBookings, todayGuestRows, nextSevenDayRows, netVendorRevenue, baseVendorRevenue, previousNetVendorRevenue, previousBaseVendorRevenue, nextPayout, vendorActionRequiredBookings, manualReviewPendingBookings, legacyPendingBookings, totalBookings, cancelled, listings, liveListings, draftListings, rejectedListings, vendorDocuments, profile, recentBookings, upcomingDepartures, todayDepartures, quality, reviewsToReply, averageReviewRating, reviewWindow, vendorCancellationsMtd] = await Promise.all([
       this.prisma.booking.count({ where: { ...bookingWhere, createdAt: { gte: indiaMidnight(today), lt: indiaMidnight(tomorrow) } } }),
-      this.prisma.booking.findMany({ where: { ...bookingWhere, ...queues.TODAY, serviceDate: { gte: today, lt: tomorrow }, status: { notIn: [BookingStatus.CANCELLED, BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED, BookingStatus.CONFIRMATION_EXPIRED] } }, select: { pax: true } }),
+      this.prisma.booking.findMany({ where: { ...bookingWhere, ...queues.TODAY, status: { notIn: [BookingStatus.CANCELLED, BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED, BookingStatus.CONFIRMATION_EXPIRED] } }, select: { pax: true } }),
       this.prisma.booking.findMany({ where: { ...bookingWhere, serviceDate: { gte: today, lt: sevenDays }, status: { notIn: [BookingStatus.CANCELLED, BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED, BookingStatus.CONFIRMATION_EXPIRED] } }, select: { pax: true } }),
       this.prisma.bookingEconomicsSnapshot.aggregate({
         _sum: { netVendorPayable: true },

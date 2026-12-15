@@ -11,12 +11,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function openBooking(percentage?: number, status = 'CONFIRMED') {
+function openBooking(percentage?: number, status = 'CONFIRMED', overrides = {}) {
   const row = {
     id: 'b', publicCode: 'AG-1', bookingCode: 'VY-1', recordType: 'CANONICAL', status,
     confirmationDueAt: new Date(Date.now() + 3600000).toISOString(),
     serviceDate: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(new Date()),
-    currency: 'INR', travellers: [], timeline: [],
+    currency: 'INR', travellers: [], timeline: [], ...overrides,
   };
   const request = vi.spyOn(api, 'request').mockImplementation(async path => {
     if (path.includes('/page?')) return { items: [row], pagination: { total: 1, page: 1, totalPages: 1 } } as never;
@@ -136,4 +136,27 @@ it('prepares the selected session PDF and waits for a separate explicit share ge
   expect(share).not.toHaveBeenCalled();
   fireEvent.click(button);
   await waitFor(() => expect(share).toHaveBeenCalledWith(expect.objectContaining({ files: [expect.any(File)] })));
+});
+
+it.each([
+  ['COMPLETED', 'REDEEMED', 'Completed'],
+  ['NO_SHOW', 'CONFIRMED', 'No-show'],
+  ['CONFIRMATION_EXPIRED', 'PENDING_VENDOR_CONFIRMATION', 'Expired'],
+])('shows the %s outcome and its explanation without admission controls', async (status, bookingStatus, label) => {
+  openBooking(undefined, status, { bookingStatus, outcomeNote: 'Service window ended.', serviceDate: '2026-12-10' });
+  fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
+  expect(await screen.findByText('Service window ended.')).toBeVisible();
+  expect(screen.getAllByText(label).length).toBeGreaterThan(1);
+  if (bookingStatus === 'REDEEMED') expect(screen.getByRole('button', { name: 'Confirm completion' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: /Accept booking|Check in guests|Complete service|Cancel service|Mark no-show|Decline/ })).toBeNull();
+});
+
+it('shows the recorded no-show with its original financial outcome', async () => {
+  openBooking(undefined, 'NO_SHOW', { bookingStatus: 'CANCELLED',
+    cancellation: { noShow: true, financialState: 'CANCELLED_NO_REFUND', reason: 'Absent at gate', reasonCategory: 'OTHER', initiator: 'VENDOR' },
+    timeline: [{ eventType: 'GUEST_NO_SHOW', createdAt: '2026-12-14T10:00:00Z' }] });
+  fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
+  expect(await screen.findByText('Guest no show')).toBeVisible();
+  expect(screen.getByText(/Financial status: CANCELLED NO REFUND/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Check in guests' })).toBeNull();
 });

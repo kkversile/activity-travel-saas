@@ -1,6 +1,6 @@
 import { allowNew } from '../finance/collections';
 import { weatherEnabled } from './automatic-refund';
-import { vendorQueueFilters, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
+import { serviceWindowPassed, scopedVendorQueues, vendorQueueOrder, vendorQueues, type VendorQueue } from './vendor-booking-queues';
 import { adminBookingViewFilters, adminBookingViews, pendingConfirmationDueSoon, type AdminBookingView } from './admin-booking-views';
 import { isOldVendorGuestDefault } from '../common/guest-question-presets';
 import { pickupOffer, resolvePickup } from '../common/pickup-options';
@@ -657,7 +657,8 @@ export class BookingsService {
         ...(publicMatches.length ? [{ id: { in: publicMatches.map((row: any) => row.entityId) } }] : []),
       ] } : {}),
     };
-    const filters = vendorQueueFilters();
+    const now = new Date();
+    const filters = await scopedVendorQueues(this.prisma, scope, now);
     const whereFor = (queue?: VendorQueue): Prisma.BookingWhereInput =>
       queue && queue !== 'ALL' ? { AND: [base, filters[queue]] } : base;
     const where = whereFor(query.queue);
@@ -679,7 +680,7 @@ export class BookingsService {
     const counts = typeof totals === 'number' ? undefined : Object.fromEntries(totals);
     const total = typeof totals === 'number' ? totals : counts![query.queue ?? 'ALL'];
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, (items as any[]).map((row) => row.id));
-    const rows = (items as any[]).map((row) => { row.publicCode = publicCodes.get(row.id) || null; return this.projection.forVendor(row); });
+    const rows = (items as any[]).map((row) => { row.publicCode = publicCodes.get(row.id) || null; return this.projection.forVendor(row, now); });
     return { items: rows,
       ...(counts ? { counts, outletActions: unfilteredActions ?? counts.ACTION } : {}),
       ...(products ? { products: products.map(product => ({ id: product.id, name: product.currentRevision?.productName || product.productCode })) } : {}),
@@ -717,6 +718,7 @@ export class BookingsService {
       const booking = await this.lockBooking(tx, id);
       if (booking.vendorTenantId !== vendorTenantId || !scope.outletIds?.includes(booking.outletId || '')) throw new NotFoundException('Booking not found');
       if (booking.recordType !== BookingRecordType.CANONICAL || booking.status !== BookingStatus.PENDING_VENDOR_CONFIRMATION) throw new ConflictException(`Booking cannot be confirmed from ${booking.status}`);
+      if (serviceWindowPassed(booking, now)) throw new ConflictException('This service date has passed.');
       if (!booking.confirmationDueAt || now >= booking.confirmationDueAt) {
         await this.expireLocked(tx, booking, null, 'confirmation deadline reached', now);
         return { outcome: 'EXPIRED' as const };
@@ -775,6 +777,7 @@ export class BookingsService {
     const result = await this.prisma.$transaction(async (tx) => {
       const booking = await this.lockBooking(tx, id);
       if (booking.recordType !== BookingRecordType.CANONICAL || booking.status !== BookingStatus.PENDING_MANUAL_REVIEW) throw new ConflictException(`Booking cannot be confirmed from ${booking.status}`);
+      if (serviceWindowPassed(booking, now)) throw new ConflictException('This service date has passed.');
       if (!booking.confirmationDueAt || now >= booking.confirmationDueAt) {
         await this.expireLocked(tx, booking, null, 'confirmation deadline reached', now);
         return { outcome: 'EXPIRED' as const };

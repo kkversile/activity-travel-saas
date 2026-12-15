@@ -1,4 +1,6 @@
 import { agentPromotion } from '../commercial/agent-promotion';
+import { localPurchaseDate } from './open-dated';
+import { serviceWindowPassed } from './vendor-booking-queues';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -22,6 +24,38 @@ export class BookingProjectionService {
       } : null,
     };
   }
-  forVendor(booking: any) { const result = this.base(booking); const economics = booking.economicsSnapshot; return { ...result, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
+  // Attendance is a vendor view. Never issue a refund, release inventory or
+  // advance settlement simply because a booking passed its service date.
+  forVendor(booking: any, now = new Date()) {
+    const result = this.base(booking);
+    const economics = booking.economicsSnapshot;
+    let outcomeNote: string | undefined;
+    if (result.cancellation?.noShow) {
+      result.status = 'NO_SHOW';
+      for (const event of result.timeline) {
+        if (event.eventType === 'VENDOR_CANCELLED') event.eventType = 'GUEST_NO_SHOW';
+      }
+    } else if (booking.status === 'COMPLETED') {
+      const completion = result.timeline.find((event: any) => event.eventType === 'BOOKING_COMPLETED');
+      if (completion && result.serviceDate) {
+        const actual = localPurchaseDate(completion.createdAt, booking.serviceTimezone || 'Asia/Kolkata');
+        if (actual < result.serviceDate) {
+          outcomeNote = 'Completed early. Originally scheduled for ' + result.serviceDate.toISOString().slice(0, 10) + '.';
+          result.serviceDate = actual;
+        }
+      }
+    } else if (serviceWindowPassed(booking, now)) {
+      if (booking.status === 'REDEEMED' || booking.status === 'FULFILLED') {
+        result.status = 'COMPLETED';
+        outcomeNote = 'Service day ended after check-in. Completion shown automatically.';
+      } else if (booking.status === 'CONFIRMED') {
+        result.status = 'NO_SHOW';
+        outcomeNote = 'No check-in recorded by the end of the service day. Automatic status only. Refunds and payouts are unchanged.';
+      } else if (['NEW', 'PENDING', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION'].includes(booking.status)) {
+        result.status = 'CONFIRMATION_EXPIRED';
+        outcomeNote = 'The service window ended before confirmation.';
+      }
+    }
+    return { ...result, bookingStatus: booking.status, outcomeNote, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
   forAdmin(booking: any) { return { ...this.base(booking), rescheduleRequest: booking.rescheduleRequests?.[0] ?? null, amount: Number(booking.amount), currency: booking.currency, vendorTenant: booking.vendorTenant, agentTenant: booking.agentTenant, agentUser: booking.agentUser, product: booking.product, ratePlan: booking.ratePlan, economicsSnapshot: booking.economicsSnapshot, inventoryHolds: booking.inventoryHolds, inventoryAllocations: booking.inventoryAllocations }; }
 }

@@ -29,3 +29,45 @@ it('preserves the confirmed promotion without exposing private rules or funding 
   expect(projection.forAgent({ ...booking, economicsSnapshot: { finalAmount: '187.00' } }).economics)
     .not.toHaveProperty('promotion');
 });
+
+describe('vendor service outcomes', () => {
+  const projection = new BookingProjectionService();
+  const now = new Date('2026-12-14T18:30:00Z');
+  const row = { serviceDate: new Date('2026-12-14'), status: 'CONFIRMED', events: [] };
+
+  it.each([
+    ['CONFIRMED', 'NO_SHOW'], ['REDEEMED', 'COMPLETED'], ['FULFILLED', 'COMPLETED'],
+    ['PENDING', 'CONFIRMATION_EXPIRED'], ['PENDING_VENDOR_CONFIRMATION', 'CONFIRMATION_EXPIRED'],
+  ])('shows %s as %s at local midnight without changing settlement state', (status, expected) => {
+    const source = { ...row, status };
+    expect(projection.forVendor(source, now)).toMatchObject({ status: expected, bookingStatus: status, outcomeNote: expect.any(String) });
+    expect(projection.forVendor(source, new Date(+now - 1)).status).toBe(status);
+    expect(projection.forAdmin(source).status).toBe(status);
+    expect(projection.forAgent(source).status).toBe(status);
+  });
+
+  it('uses service timezone and the inclusive validity end for open tickets', () => {
+    expect(projection.forVendor({ ...row, serviceTimezone: 'Europe/London' }, now).status).toBe('CONFIRMED');
+    const ticket = { ...row, openValidFrom: row.serviceDate, openValidTo: new Date('2026-12-15') };
+    expect(projection.forVendor(ticket, now).status).toBe('CONFIRMED');
+    expect(projection.forVendor(ticket, new Date(+now + 86400000)).status).toBe('NO_SHOW');
+    expect(projection.forVendor({ ...ticket, sessionId: 'fixed' }, now).status).toBe('NO_SHOW');
+  });
+
+  it('distinguishes recorded no-shows from ordinary cancellations without changing event history', () => {
+    const source = { ...row, status: 'CANCELLED', events: [{ eventType: 'VENDOR_CANCELLED' }],
+      cancellation: { calculationSnapshot: { policy: 'NO_SHOW' }, financialState: 'CANCELLED_NO_REFUND' } };
+    expect(projection.forVendor(source, now)).toMatchObject({ status: 'NO_SHOW', bookingStatus: 'CANCELLED',
+      timeline: [{ eventType: 'GUEST_NO_SHOW' }], cancellation: { noShow: true, financialState: 'CANCELLED_NO_REFUND' } });
+    expect(projection.forAgent(source).timeline[0].eventType).toBe('VENDOR_CANCELLED');
+    expect(projection.forVendor({ ...source, cancellation: {} }, now).status).toBe('CANCELLED');
+  });
+
+  it('uses the actual day of an early completion and preserves the scheduled date in the note', () => {
+    const source = { status: 'COMPLETED', serviceDate: new Date('2026-12-16'),
+      events: [{ eventType: 'BOOKING_COMPLETED', createdAt: now }] };
+    expect(projection.forVendor(source, now)).toMatchObject({ serviceDate: new Date('2026-12-15'),
+      outcomeNote: expect.stringContaining('2026-12-16') });
+    expect(source.serviceDate).toEqual(new Date('2026-12-16'));
+  });
+});

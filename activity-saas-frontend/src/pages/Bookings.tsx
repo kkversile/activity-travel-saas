@@ -123,7 +123,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
         setProducts(result.products || []);
         setNow(Date.now());
         setSelected((prev) =>
-          prev?.status === 'PENDING_VENDOR_CONFIRMATION' &&
+          prev && ['PENDING_VENDOR_CONFIRMATION', 'CONFIRMED', 'REDEEMED'].includes(prev.status) &&
           !result.items.some((r) => r.id === prev.id && r.status === prev.status)
             ? null
             : prev,
@@ -456,7 +456,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   const due = remaining(row, now);
                   const code = row.publicCode || row.bookingCode;
                   const amountHidden = ['CANCELLED', 'VENDOR_REJECTED', 'MANUAL_REJECTED', 'CONFIRMATION_EXPIRED'].includes(
-                    row.status,
+                    row.cancellation?.noShow ? 'CANCELLED' : row.status,
                   );
                   return (
                     <tr
@@ -812,7 +812,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
               )}
               <div>
                 <dt>
-                  {['CANCELLED', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(selected.status)
+                  {['CANCELLED', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(selected.cancellation?.noShow ? 'CANCELLED' : selected.status)
                     ? 'Original vendor amount:'
                     : selected.status === 'WEATHER_RESCHEDULING' ? 'Original vendor amount'
                     : selected.status === 'PENDING_VENDOR_CONFIRMATION'
@@ -855,8 +855,12 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   {event.reason && <div>{event.reason}</div>}
                 </li>
               ))}
+              {selected.outcomeNote && <li>
+                <b>{statuses[selected.status as keyof typeof statuses] || readable(selected.status)}</b>
+                <div>{selected.outcomeNote}</div>
+              </li>}
             </ol>
-            {!selected.timeline.length && <small>No events recorded.</small>}
+            {!selected.timeline.length && !selected.outcomeNote && <small>No events recorded.</small>}
           </div>
           <footer>
             {selected.recordType === 'CANONICAL' && <>
@@ -909,7 +913,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   Voucher
                 </button>
               )}
-              {selected.status === 'REDEEMED' && (
+              {(selected.bookingStatus || selected.status) === 'REDEEMED' && (
                 <button
                   className="btn primary"
                   onClick={() => {
@@ -917,7 +921,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                     void openCompletion(selected);
                   }}
                 >
-                  Complete service
+                  {selected.status === 'COMPLETED' ? 'Confirm completion' : 'Complete service'}
                 </button>
               )}
             </>}
