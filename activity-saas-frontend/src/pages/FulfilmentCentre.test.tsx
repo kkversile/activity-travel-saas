@@ -76,8 +76,8 @@ it('shows a shared pickup address once and keeps contact details with each booki
   expect(second.queryByText('+919000000001')).not.toBeInTheDocument();
 });
 
-it('isolates pending uploads, file selection and reference by booking, including late responses', async () => {
-  const items = ['A', 'B'].map((id) => ({
+function queueRows() {
+  return ['A', 'B'].map((id) => ({
     bookingId: id,
     bookingCode: 'VY-' + id,
     publicCode: 'AG-' + id,
@@ -89,6 +89,35 @@ it('isolates pending uploads, file selection and reference by booking, including
     vouchers: [],
     booking: { status: 'CONFIRMED', serviceDate: '2026-12-15', pax: 1 },
   }));
+}
+
+it('opens a row from its booking button and preserves a quick Tab before the close event', async () => {
+  const items = queueRows();
+  vi.spyOn(api, 'request').mockResolvedValue({ ...emptyPage, items } as never);
+  let opener: Element | null = null;
+  vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) {
+    opener = document.activeElement;
+    this.open = true;
+  });
+
+  render(<FulfilmentCentre canManage={false} />);
+  const first = await screen.findByRole('button', { name: 'AG-A' });
+  const next = screen.getByRole('button', { name: 'AG-B' });
+  fireEvent.click(within(first.closest('tr')!).getByText('Automatic'));
+  const dialog = screen.getByRole('dialog') as HTMLDialogElement;
+  expect(opener).toBe(first);
+
+  // Escape restores the opener before the browser dispatches the queued close event.
+  dialog.open = false;
+  first.focus();
+  next.focus();
+  fireEvent(dialog, new Event('close'));
+  expect(dialog).not.toBeInTheDocument();
+  expect(next).toHaveFocus();
+});
+
+it('isolates pending uploads, file selection and reference by booking, including late responses', async () => {
+  const items = queueRows();
   let finish!: () => void;
   const wait = new Promise<void>((resolve) => {
     finish = resolve;

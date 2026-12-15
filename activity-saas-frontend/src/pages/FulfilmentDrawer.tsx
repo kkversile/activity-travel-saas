@@ -387,7 +387,7 @@ export function FulfilmentDrawer({
         <footer className="fc-tools">
           {canManage && !!current && booking.status === 'CONFIRMED' && serviceToday(booking) && (
             <RedeemVoucher primary booking={{ id: row.bookingId, bookingCode: row.bookingCode, publicCode: row.publicCode }}
-              onRedeemed={() => { close(); refresh(); }} />
+              onRedeemed={() => { dialog.current?.close(); refresh(); }} />
           )}
           <a className="btn small" href={import.meta.env.BASE_URL + 'vendor/bookings?' + query}>
             Booking details &amp; actions
