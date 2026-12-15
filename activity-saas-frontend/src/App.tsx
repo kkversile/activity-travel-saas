@@ -275,7 +275,7 @@ function PartnerApp() {
     else if (page === 'edit-product') content = <PartnerEditProductPage productId={vendorProductIdFromPath(window.location.pathname) || ''} onDone={() => navigateVendor('products')} onChanged={() => undefined} />;
     else if (page === 'fulfilment') content = <FulfilmentCentre canManage={!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)} />;
     else if (page === 'bookings') content = <PartnerBookingsPage onActions={syncBookingCount} />;
-    else if (page === 'payouts') content = <PartnerPaymentsPage />;
+    else if (page === 'payouts') content = <PartnerPaymentsPage readOnly={Boolean(user.isImpersonating)} />;
     else if (page === 'onboarding') content = <PartnerOnboardingPage onNavigate={() => navigateVendor('products')} onStatusChange={setOnboardingStatus} />;
     else if (page === 'add-product') content = addProductOutlets.some(outlet => outlet.id === activeOutletId)
       ? <PartnerAddProductPage onDone={() => navigateVendor('products')} onChanged={() => undefined} />

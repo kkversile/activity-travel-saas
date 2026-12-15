@@ -29,7 +29,7 @@ export function PartnerAddProductPage({ onDone, onChanged }: { onDone: () => voi
 export function PartnerBookingsPage({ onActions }: { onActions?: (count: number) => void }) {
   return <Suspense fallback={<Loading />}><Bookings onActions={onActions} /></Suspense>;
 }
-export function PartnerPaymentsPage() { return <Suspense fallback={<Loading />}><Payouts /></Suspense>; }
+export function PartnerPaymentsPage({ readOnly = false }: { readOnly?: boolean }) { return <Suspense fallback={<Loading />}><Payouts readOnly={readOnly} /></Suspense>; }
 export function PartnerOnboardingPage({ onNavigate, onStatusChange }: { onNavigate?: (page: 'products') => void; onStatusChange?: (status: string) => void }) { return <Suspense fallback={<Loading />}><Onboarding onNavigate={onNavigate} onStatusChange={onStatusChange} /></Suspense>; }
 
 export function PartnerBulkUploadPage({onEditRoute}: {onEditRoute?: (id:string)=>void} = {}) {

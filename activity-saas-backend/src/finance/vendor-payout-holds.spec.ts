@@ -41,3 +41,22 @@ describe('Vendor hold projections', () => {
     expect(Number(result.payouts[0].amount)).toBe(50);
   });
 });
+it('shows only matching booking hold reasons, public references and the active policy', async () => {
+  const f = fixture([{...eventHold,reason:'Review refund'}, {...eventHold,financialEventId:'elsewhere',reason:'Other outlet'}]);
+  const batch = (await f.prisma.settlementBatch.findMany())[0];
+  batch.lines[0].bookingId='booking-1';
+  batch.lines[0].booking={bookingCode:'BK-1',economicsSnapshot:{
+    supplierCommercialModel:'NET_RATE',voyaRevenueModel:'MARKUP_PERCENT',voyaRevenue:new Prisma.Decimal(10),finalAmount:new Prisma.Decimal(110),
+  }};
+  batch.lines[0].grossBookingValue=new Prisma.Decimal(110);
+  batch.lines[0].lineType='BOOKING';
+  f.prisma.vendorSettlementPolicy={findUnique:jest.fn().mockResolvedValue({cycleMode:'WEEKLY',weeklyDay:2,active:true})};
+  const result=await f.service.vendorSettlements({role:UserRole.VENDOR,tenantId:vendorId} as any,'outlet-1');
+  expect(result.summary.policy).toMatchObject({weeklyDay:2});
+  expect(result.batches[0].holdReasons).toEqual(['BK-1 · Review refund']);
+  expect(result.batches[0].lines[0]).toMatchObject({markup:'10',bookingCode:'BK-1'});
+  expect(result.batches[0].lines[0]).not.toHaveProperty('booking');
+  expect(f.prisma.settlementBatch.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where:{vendorTenantId:vendorId,outletId:{in:['outlet-1']}},
+  }));
+});
