@@ -204,7 +204,9 @@ export class SupportService {
       }),
       row.bookingId ? this.db.booking.findUnique({
         where: { id: row.bookingId }, select: { id: true, channel: true, bookingCode: true,
-          cancellation: { select: { id: true, financialState: true, refund: { select: { id: true, status: true, reviewDecision: true } } } },
+          cancellation: { select: { id: true, financialState: true, refund: {
+            select: { id: true, status: true, reviewDecision: true, autoReason: true },
+          } } },
         },
       }) : null,
     ]);
@@ -219,6 +221,7 @@ export class SupportService {
     const linkedBooking = booking ? { id: booking.id, code: code || booking.bookingCode, channel: booking.channel,
       canOpen: hasPermission(actor, 'admin.booking.read'),
       refundTab: canSeeRefund ? refundTab : null,
+      refundReviewState: canSeeRefund && refundTab !== 'review' ? review : null,
       cancellationId: canSeeRefund && refundTab === 'review' ? cancellation?.id : null,
       refundId: canSeeRefund && refundTab !== 'review' ? refund?.id ?? null : null,
       openRefundApproval: canSeeRefund && (refundTab === 'pending' && review === 'AWAITING_REVIEW' || refundTab === 'rejected'),

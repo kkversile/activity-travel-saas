@@ -4,6 +4,7 @@ import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SupportMessages, supportStatusLabels, type SupportMessage, type SupportSource, type SupportStatus } from './PartnerSupport';
 import { bookingDisplayChannel } from './admin-booking-presentation';
+import type { RefundReviewState } from './AdminRefundCompletion';
 
 type Priority = 'HIGH' | 'MEDIUM' | 'LOW';
 type StaffMember = { id: string; fullName: string };
@@ -16,6 +17,7 @@ type Ticket = {
 type CaseBooking = {
   id: string; code: string; channel: string; canOpen: boolean; refundTab: string | null;
   cancellationId?: string | null; refundId?: string | null; openRefundApproval?: boolean;
+  refundReviewState?: RefundReviewState | null;
 };
 type Detail = Ticket & {
   assignees: StaffMember[]; messages: SupportMessage[];
@@ -316,7 +318,10 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
         {ticket.booking && <div className="status-actions">
           {ticket.booking.canOpen ? <a className="btn small" href={bookingPath(ticket.booking.id)}>Open booking {ticket.booking.code}</a> : <span>Booking {ticket.booking.code}</span>}
           {ticket.booking.refundTab && <a className="btn small" href={refundPath(ticket.booking, ticket.id, ticket.booking.refundTab)}>
-            {ticket.booking.openRefundApproval ? 'Open refund approval' : ticket.booking.refundTab === 'review' ? 'Open cancellation review' : 'Open refund record'}
+            {ticket.booking.openRefundApproval ? 'Open refund review'
+              : ticket.booking.refundTab === 'review' ? 'Open cancellation review'
+              : ticket.booking.refundReviewState === 'AUTOMATIC' ? 'Open automatic refund'
+              : ticket.booking.refundReviewState === 'CHANNEL_MANAGED' ? 'Open vendor website refund' : 'Open refund record'}
           </a>}
         </div>}
         <SupportMessages messages={ticket.messages} source={ticket.source} />

@@ -99,6 +99,42 @@ describe('Admin support inbox search', () => {
   });
 });
 
+describe('Support case refund links', () => {
+  const operations: AuthUser = { ...staff, staffRole: 'OPERATIONS' };
+  const pending = { id: 'refund', status: 'PENDING', reviewDecision: null, autoReason: null };
+  const cases = [
+    { name: 'a new manual refund', refund: pending, channel: 'VOYA_AGENT', tab: 'pending', review: 'AWAITING_REVIEW', open: true },
+    { name: 'an approved refund', refund: { ...pending, reviewDecision: 'APPROVED' }, channel: 'VOYA_AGENT', tab: 'pending', review: 'APPROVED', open: false },
+    { name: 'a rejected refund review', refund: { ...pending, reviewDecision: 'REJECTED' }, channel: 'VOYA_AGENT', tab: 'rejected', review: 'REJECTED', open: true },
+    { name: 'an automatic refund', refund: { ...pending, autoReason: 'CONFIRMATION_EXPIRED' }, channel: 'VOYA_AGENT', tab: 'pending', review: 'AUTOMATIC', open: false },
+    { name: 'a vendor website refund', refund: pending, channel: 'VENDOR_WEBSITE', tab: 'pending', review: 'CHANNEL_MANAGED', open: false },
+  ];
+
+  it.each(cases)('routes $name to the matching Finance lane', async ({ refund, channel, tab, review, open }) => {
+    const db = {
+      vendorSupportTicket: { findFirst: jest.fn().mockResolvedValue({ bookingId: 'booking' }) },
+      user: { findMany: jest.fn().mockResolvedValue([]) },
+      booking: { findUnique: jest.fn().mockResolvedValue({
+        id: 'booking', channel, bookingCode: 'VY-1001',
+        cancellation: { id: 'cancellation', financialState: 'REFUND_PENDING', refund },
+      }) },
+    };
+    const service = new SupportService(db as never, {} as never, {} as never);
+    await expect(service.detail(operations, true, 'ticket')).resolves.toMatchObject({
+      booking: { refundId: 'refund', refundTab: tab, refundReviewState: review, openRefundApproval: open },
+    });
+    expect(db.booking.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({
+        cancellation: { select: { id: true, financialState: true,
+          refund: { select: { id: true, status: true, reviewDecision: true, autoReason: true } } } },
+      }),
+    }));
+    await expect(service.detail(staff, true, 'ticket')).resolves.toMatchObject({
+      booking: { refundId: null, refundTab: null, refundReviewState: null, openRefundApproval: false },
+    });
+  });
+});
+
 describe('Vendor help', () => {
   const actor: AuthUser = { ...staff, role: 'VENDOR', organizationRole: 'OWNER', tenantId: 'tenant-a' };
   const manager = { id: 'alice', role: 'ADMIN', active: true, staffRole: 'SUPPLY', fullName: 'Alice Clark' };
