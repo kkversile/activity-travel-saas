@@ -71,6 +71,15 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
   const requestId = useRef(0);
   const detailsId = useRef(0);
   const drawer = useRef<HTMLDialogElement>(null);
+  const decisionDialog = useRef<HTMLDialogElement>(null);
+  const decisionId = actionDialog?.bookingId ?? completion?.id;
+  function dismissDecision() {
+    if (actionBusy || completionBusy) return;
+    setActionDialog(null);
+    setCompletion(null);
+    setError('');
+    setCompletionError('');
+  }
   const trigger = useRef<HTMLButtonElement | null>(null);
   function apply(changes: Partial<Filters>, queue = filter) {
     setQuery((prev) => ({ ...prev, search, ...changes }));
@@ -159,6 +168,17 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
       trigger.current?.focus({ preventScroll: true });
     };
   }, [selected?.id]);
+  useEffect(() => {
+    const dialog = decisionDialog.current;
+    if (!decisionId || !dialog) return;
+    const opener = trigger.current;
+    dialog.showModal();
+    dialog.querySelector('textarea')?.focus();
+    return () => {
+      dialog.close();
+      opener?.focus({ preventScroll: true });
+    };
+  }, [decisionId]);
   useEffect(() => {
     if (!selected || !(selected.status === 'WEATHER_RESCHEDULING' ||
         (selected.cancellation?.refund?.autoReason && selected.cancellation.refund.status === 'PENDING'))) return;
@@ -510,99 +530,158 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
           </div>}
         </>
       )}
-      {actionDialog && (
-        <div className="modal-backdrop" onClick={() => !actionBusy && setActionDialog(null)}>
-          <div
-            className="voucher-modal booking-detail"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="booking-action-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-head">
-              <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Mark no-show' : 'Cancel service'}</h3>
-              <button type="button" className="btn small" disabled={actionBusy} onClick={() => setActionDialog(null)}>
-                Close
-              </button>
-            </div>
-            {error && <ErrorBox error={error} />}
-            <p className="muted">
-              {actionDialog.action === 'reject'
-                ? 'Add a reason so the booking record explains why you cannot accept this reservation.'
-                : 'Review the cancellation preview, then provide the supplier reason.'}
-            </p>
-            {actionDialog.refundMessage && <p className="booking-pay" role="status">{actionDialog.refundMessage}</p>}
-            {actionDialog.action === 'cancel' &&
-              actionDialog.preview &&
-              (['WEATHER', 'SAFETY'].includes(actionDialog.reasonCategory) && actionDialog.preview.weatherPolicy ? (
-                <p role="status">
-                  {actionDialog.preview.weatherPolicy === 'RESCHEDULE_ONLY'
-                    ? actionDialog.preview.websitePayment
-                      ? 'The guest can reschedule from the website booking confirmation at the original price.'
-                      : 'The agent can move this booking at the original price. The original voucher is void when you send the offer.'
-                    : actionDialog.preview.weatherPolicy === 'RESCHEDULE_OR_REFUND'
+      {(actionDialog || completion) && (
+        <dialog
+          ref={decisionDialog}
+          className="vb-decision"
+          aria-labelledby={actionDialog ? 'booking-action-title' : 'booking-completion-title'}
+          onKeyDown={event => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            dismissDecision();
+          }}
+          onCancel={event => { event.preventDefault(); dismissDecision(); }}
+          onClick={event => { if (event.target === event.currentTarget) dismissDecision(); }}
+        >
+          {actionDialog && (
+            <div className="voucher-modal booking-detail">
+              <div className="modal-head">
+                <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Mark no-show' : 'Cancel service'}</h3>
+                <button type="button" className="btn small" disabled={actionBusy} onClick={() => setActionDialog(null)}>
+                  Close
+                </button>
+              </div>
+              {error && <ErrorBox error={error} />}
+              <p className="muted">
+                {actionDialog.action === 'reject'
+                  ? 'Add a reason so the booking record explains why you cannot accept this reservation.'
+                  : 'Review the cancellation preview, then provide the supplier reason.'}
+              </p>
+              {actionDialog.action === 'cancel' && actionDialog.reasonCategory !== 'NO_SHOW' && (
+                <p className="vb-cancellation-warning">
+                  Frequent cancellations can affect your ranking. For weather or safety issues, select the matching reason to review the applicable refund or rescheduling terms.
+                </p>
+              )}
+              {actionDialog.refundMessage && <p className="booking-pay" role="status">{actionDialog.refundMessage}</p>}
+              {actionDialog.action === 'cancel' &&
+                actionDialog.preview &&
+                (['WEATHER', 'SAFETY'].includes(actionDialog.reasonCategory) && actionDialog.preview.weatherPolicy ? (
+                  <p role="status">
+                    {actionDialog.preview.weatherPolicy === 'RESCHEDULE_ONLY'
                       ? actionDialog.preview.websitePayment
-                        ? 'The guest can choose a new departure or a full Razorpay refund from the website booking confirmation.'
-                        : actionDialog.preview.autoWeather && actionDialog.reasonCategory === 'WEATHER'
-                        ? 'The original voucher will be void. Payouts are paused until the guest chooses a new date or a full automatic refund.'
-                        : 'The agent can choose a replacement date at the original price or request a full refund.'
-                      : actionDialog.preview.autoDirectWeather && actionDialog.reasonCategory==='WEATHER'
-                        ? 'The full refund will be processed automatically against the captured test payment.'
-                        : 'The full refund will be sent to Finance for review.'}
-                </p>
-              ) : actionDialog.reasonCategory === 'NO_SHOW' ? (
-                <p role="status">No-show refund: {actionDialog.preview.noShowRefundPct}%.</p>
-              ) : actionDialog.preview.financialState === 'CANCELLED_PENDING_FINANCIAL' ? (
-                <p role="status">
-                  Finance will review the customer refund and vendor settlement after cancellation. No refund amount has been
-                  decided yet.
-                </p>
-              ) : (
-                <p>
-                  <b>Estimated refund:</b>{' '}
-                  {money(actionDialog.preview.refundEntitlement || 0, actionDialog.preview.currency)}
-                </p>
-              ))}
-            {actionDialog.action === 'cancel' && (
+                        ? 'The guest can reschedule from the website booking confirmation at the original price.'
+                        : 'The agent can move this booking at the original price. The original voucher is void when you send the offer.'
+                      : actionDialog.preview.weatherPolicy === 'RESCHEDULE_OR_REFUND'
+                        ? actionDialog.preview.websitePayment
+                          ? 'The guest can choose a new departure or a full Razorpay refund from the website booking confirmation.'
+                          : actionDialog.preview.autoWeather && actionDialog.reasonCategory === 'WEATHER'
+                          ? 'The original voucher will be void. Payouts are paused until the guest chooses a new date or a full automatic refund.'
+                          : 'The agent can choose a replacement date at the original price or request a full refund.'
+                        : actionDialog.preview.autoDirectWeather && actionDialog.reasonCategory==='WEATHER'
+                          ? 'The full refund will be processed automatically against the captured test payment.'
+                          : 'The full refund will be sent to Finance for review.'}
+                  </p>
+                ) : actionDialog.reasonCategory === 'NO_SHOW' ? (
+                  <p role="status">No-show refund: {actionDialog.preview.noShowRefundPct}%.</p>
+                ) : actionDialog.preview.financialState === 'CANCELLED_PENDING_FINANCIAL' ? (
+                  <p role="status">
+                    Finance will review the customer refund and vendor settlement after cancellation. No refund amount has been
+                    decided yet.
+                  </p>
+                ) : (
+                  <p>
+                    <b>Estimated refund:</b>{' '}
+                    {money(actionDialog.preview.refundEntitlement || 0, actionDialog.preview.currency)}
+                  </p>
+                ))}
+              {actionDialog.action === 'cancel' && (
+                <label className="field">
+                  <span>Reason category</span>
+                  <select
+                    value={actionDialog.reasonCategory}
+                    onChange={(event) => setActionDialog({ ...actionDialog, reasonCategory: event.target.value })}
+                  >
+                    <option value="WEATHER">Weather</option>
+                    <option value="SAFETY">Safety</option>
+                    <option value="VENDOR_OPERATIONAL">Vendor operational</option>
+                    <option value="OTHER">Other</option>
+                    {actionDialog.preview?.noShowRefundPct != null && <option value="NO_SHOW">Guest no-show</option>}
+                  </select>
+                </label>
+              )}
               <label className="field">
-                <span>Reason category</span>
-                <select
-                  value={actionDialog.reasonCategory}
-                  onChange={(event) => setActionDialog({ ...actionDialog, reasonCategory: event.target.value })}
-                >
-                  <option value="WEATHER">Weather</option>
-                  <option value="SAFETY">Safety</option>
-                  <option value="VENDOR_OPERATIONAL">Vendor operational</option>
-                  <option value="OTHER">Other</option>
-                  {actionDialog.preview?.noShowRefundPct != null && <option value="NO_SHOW">Guest no-show</option>}
-                </select>
+                <span>{actionDialog.action === 'reject' ? 'Reason for declining' : 'Supplier cancellation reason'}</span>
+                <textarea
+                  autoFocus
+                  required
+                  rows={4}
+                  value={actionDialog.reason}
+                  onChange={(event) => setActionDialog({ ...actionDialog, reason: event.target.value })}
+                />
               </label>
-            )}
-            <label className="field">
-              <span>{actionDialog.action === 'reject' ? 'Reason for declining' : 'Supplier cancellation reason'}</span>
-              <textarea
-                autoFocus
-                required
-                rows={4}
-                value={actionDialog.reason}
-                onChange={(event) => setActionDialog({ ...actionDialog, reason: event.target.value })}
-              />
-            </label>
-            <div className="actions">
-              <button type="button" className="btn" disabled={actionBusy} onClick={() => setActionDialog(null)}>
-                Keep booking
-              </button>
-              <button
-                type="button"
-                className="btn accent"
-                disabled={actionBusy || !actionDialog.reason.trim()}
-                onClick={() => void submitBookingAction()}
-              >
-                {actionBusy ? 'Saving…' : actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Confirm no-show' : 'Confirm cancellation'}
-              </button>
+              <div className="actions">
+                <button type="button" className="btn" disabled={actionBusy} onClick={() => setActionDialog(null)}>
+                  Keep booking
+                </button>
+                <button
+                  type="button"
+                  className="btn accent"
+                  disabled={actionBusy || !actionDialog.reason.trim()}
+                  onClick={() => void submitBookingAction()}
+                >
+                  {actionBusy ? 'Saving…' : actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Confirm no-show' : 'Confirm cancellation'}
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
+          )}
+          {completion && (
+            <div className="voucher-modal booking-detail">
+              <div className="modal-head">
+                <h3 id="booking-completion-title">Complete service</h3>
+                <button className="btn small" disabled={completionBusy} onClick={() => setCompletion(null)}>
+                  Close
+                </button>
+              </div>
+              <p>
+                <b>{completion.publicCode || completion.bookingCode}</b> · {completion.snapshot?.productSnapshot?.productName}
+              </p>
+              <p>
+                Confirm that the redeemed booking's service has finished. This records completion; it does not release a
+                payout.
+              </p>
+              {completion.snapshot?.sessionSnapshot?.endsAt && (
+                <p>
+                  <b>Scheduled end:</b> {new Date(completion.snapshot.sessionSnapshot.endsAt).toLocaleString()}
+                </p>
+              )}
+              {completionError && (
+                <div className="alert error" role="alert">
+                  {completionError}
+                </div>
+              )}
+              <label className="field">
+                <span>
+                  {completion.snapshot?.sessionSnapshot?.endsAt
+                    ? 'Completion note (optional)'
+                    : 'Completion reason (required)'}
+                </span>
+                <textarea rows={3} value={completionReason} onChange={(e) => setCompletionReason(e.target.value)} />
+              </label>
+              <div className="actions">
+                <button className="btn" disabled={completionBusy} onClick={() => setCompletion(null)}>
+                  Keep redeemed
+                </button>
+                <button
+                  className="btn accent"
+                  disabled={completionBusy || (!completion.snapshot?.sessionSnapshot?.endsAt && !completionReason.trim())}
+                  onClick={() => void completeBooking()}
+                >
+                  {completionBusy ? 'Completing…' : 'Confirm completion'}
+                </button>
+              </div>
+            </div>
+          )}
+        </dialog>
       )}
       {selected && (
         <dialog
@@ -845,60 +924,6 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             <a className="btn" href={helpLink(selected.publicCode || selected.bookingCode)}>Report a problem</a>
           </footer>
         </dialog>
-      )}
-      {completion && (
-        <div className="modal-backdrop">
-          <div
-            className="voucher-modal booking-detail"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="booking-completion-title"
-          >
-            <div className="modal-head">
-              <h3 id="booking-completion-title">Complete service</h3>
-              <button className="btn small" disabled={completionBusy} onClick={() => setCompletion(null)}>
-                Close
-              </button>
-            </div>
-            <p>
-              <b>{completion.publicCode || completion.bookingCode}</b> · {completion.snapshot?.productSnapshot?.productName}
-            </p>
-            <p>
-              Confirm that the redeemed booking's service has finished. This records completion; it does not release a
-              payout.
-            </p>
-            {completion.snapshot?.sessionSnapshot?.endsAt && (
-              <p>
-                <b>Scheduled end:</b> {new Date(completion.snapshot.sessionSnapshot.endsAt).toLocaleString()}
-              </p>
-            )}
-            {completionError && (
-              <div className="alert error" role="alert">
-                {completionError}
-              </div>
-            )}
-            <label className="field">
-              <span>
-                {completion.snapshot?.sessionSnapshot?.endsAt
-                  ? 'Completion note (optional)'
-                  : 'Completion reason (required)'}
-              </span>
-              <textarea rows={3} value={completionReason} onChange={(e) => setCompletionReason(e.target.value)} />
-            </label>
-            <div className="actions">
-              <button className="btn" disabled={completionBusy} onClick={() => setCompletion(null)}>
-                Keep redeemed
-              </button>
-              <button
-                className="btn accent"
-                disabled={completionBusy || (!completion.snapshot?.sessionSnapshot?.endsAt && !completionReason.trim())}
-                onClick={() => void completeBooking()}
-              >
-                {completionBusy ? 'Completing…' : 'Confirm completion'}
-              </button>
-            </div>
-          </div>
-        </div>
       )}
       {voucherPreview && <FilePreviewDialog file={voucherPreview} onClose={() => setVoucherPreview(null)} />}
     </div>

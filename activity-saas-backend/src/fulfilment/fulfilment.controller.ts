@@ -63,8 +63,8 @@ export class ManifestController {
   @Get('recipients') @Permissions('manifest.view')
   staff(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) { return this.service.recipients(user, outletId); }
   @Post('whatsapp') @Permissions('manifest.view')
-  send(@CurrentUser() user: AuthUser, @Query('serviceDate') date: string, @Query() filters: any, @Body('staffId') staffId: string) {
-    return this.service.shareManifest(user, date, filters, staffId);
+  send(@CurrentUser() user: AuthUser, @Query('serviceDate') date: string, @Query() filters: any, @Body('staffId') staffId: string, @Body('simulated') simulated?: boolean) {
+    return this.service.shareManifest(user, date, filters, staffId, simulated === true);
   }
   @Get('export.csv') @Permissions('manifest.view') async csv(@CurrentUser() user: AuthUser, @Query('serviceDate') serviceDate: string, @Query() filters: any, @Res() response: Response) { if (!serviceDate) throw new BadRequestException('serviceDate is required'); response.setHeader('Content-Type', 'text/csv; charset=utf-8'); response.setHeader('Content-Disposition', `attachment; filename="manifest-${serviceDate}.csv"`); response.send(await this.service.manifestCsv(user, serviceDate, filters)); }
   @SetMetadata('voya.checkIn', true)

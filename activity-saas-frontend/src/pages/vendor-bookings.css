@@ -200,6 +200,32 @@
   display: flex;
   flex-direction: column;
 }
+.vb-page dialog.vb-decision {
+  width: min(520px, calc(100vw - 32px));
+  max-width: 100%;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  padding: 0;
+}
+.vb-page .vb-decision .voucher-modal {
+  width: 100%;
+  padding: 20px;
+  margin: 0;
+  box-sizing: border-box;
+  border-radius: 14px;
+}
+.vb-cancellation-warning {
+  background: #fff4db;
+  color: #744200;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.vb-decision::backdrop,
 .vb-drawer::backdrop {
   background: rgba(8,20,18,.35);
 }

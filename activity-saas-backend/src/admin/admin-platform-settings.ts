@@ -13,6 +13,7 @@ import {
   readNotificationTemplates, renderNotification, templateIssue, type MailTemplate, type NotificationEvent,
 } from '../common/notification-templates';
 import type { PrismaService } from '../prisma/prisma.service';
+import { simulationAvailable } from '../bookings/payment-flow';
 import { whatsappReady } from '../vendor-tools/report-delivery';
 import { reviewWhatsAppConfig } from '../vendor-reviews/review-whatsapp';
 
@@ -60,6 +61,7 @@ export async function platformSettingsSnapshot(db: PrismaService) {
       reviewReminders: reviewTemplates?.has('REMINDER') ?? false,
       reviewReplies: reviewTemplates?.has('REPLY') ?? false,
       guestManifests: whatsappReady(),
+      ...(simulationAvailable() ? { manualManifestDemo: true } : {}),
     },
     notificationTemplateCount: Object.keys(notificationNames).length,
   };
