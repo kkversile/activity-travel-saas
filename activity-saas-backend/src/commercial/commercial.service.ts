@@ -79,6 +79,7 @@ function estimateCommissionBoost(boost: CommissionBoostPreview, result: Calculat
   };
 }
 const dateWindow = (date: Date) => ({ effectiveFrom: { lte: date }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: date } }] });
+const indiaServiceDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short' });
 const localDayCode = (date: Date, timezone?: string) => {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: timezone || 'UTC', weekday: 'short' }).format(date).toUpperCase().slice(0, 3); }
   catch { return ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][date.getUTCDay()]; }
@@ -652,7 +653,26 @@ export class CommercialService {
       Number(agentTier.commissionPercent) < 0 || Number(agentTier.commissionPercent) > 100)) {
       throw new BadRequestException('Select a configured agent tier.');
     }
-    const input = { ...selection, serviceDate: new Date(selection.serviceDate), agentFacingRequired: selection.channel === 'VOYA_AGENT' && !agentTier };
+    const requestedDate = new Date(selection.serviceDate);
+    const requestedSlot = selection.slotCode?.trim();
+    const sessions = requestedSlot ? await this.prisma.serviceSession.findMany({
+      where: {
+        serviceDate: new Date(indiaServiceDay.format(requestedDate) + 'T00:00:00Z'),
+        status: 'OPEN', archivedAt: null,
+        scheduleTemplate: { status: 'ACTIVE', archivedAt: null, ratePlanMappings: { some: { ratePlanId: selection.ratePlanId, active: true } } },
+        OR: [{ sessionKey: requestedSlot }, { slotTemplate: { slotCode: requestedSlot } }],
+      },
+      select: { serviceDate: true, startsAt: true, sessionKey: true, scheduleTemplateId: true,
+        slotTemplate: { select: { slotCode: true } } },
+      take: 2,
+    }) : [];
+    if (sessions.length > 1) throw new BadRequestException('More than one session matches this code and service day. Enter a unique session code.');
+    const session = sessions[0];
+    const input = { ...selection, serviceDate: session?.serviceDate ?? requestedDate,
+      slotCode: session?.slotTemplate?.slotCode ?? session?.sessionKey ?? requestedSlot,
+      agentFacingRequired: selection.channel === 'VOYA_AGENT' && !agentTier,
+      ...(session && { openDated: false, activityStartsAt: session.startsAt, scheduleTemplateId: session.scheduleTemplateId }),
+    };
     const preview = agentTier || commissionBoostVersionId ? {
       agentTier, ...(commissionBoostVersionId && { commissionBoost: { versionId: commissionBoostVersionId, expectedBookings } }),
     } : undefined;
@@ -670,7 +690,8 @@ export class CommercialService {
     const marginGuardrail = selection.channel === 'VENDOR_WEBSITE'
       ? { ...policy, netAmount: null, netPercent: null, feeAmount: null, status: 'NOT_APPLICABLE' as const }
       : margin;
-    return { ...quote, marginGuardrail, ...(agentTier && { previewAgentTier: agentTier.name }) };
+    const previewSlot = requestedSlot && { code: input.slotCode, matched: Boolean(session), startsAt: session?.startsAt ?? null };
+    return { ...quote, marginGuardrail, ...(agentTier && { previewAgentTier: agentTier.name }), ...(previewSlot && { previewSlot }) };
   }
 
   async calculatorOptions(search = '') {

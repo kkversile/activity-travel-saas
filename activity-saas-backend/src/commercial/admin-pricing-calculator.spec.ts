@@ -15,6 +15,36 @@ describe('Admin pricing calculator', () => {
     expect(evaluateInternal.mock.calls[1][0]).toMatchObject({ channel: 'VOYA_AGENT', agentTenantId: 'agency', agentFacingRequired: true });
   });
 
+  it('uses the selected service session for date and departure pricing, and keeps unmatched codes as estimates', async () => {
+    const session = { serviceDate: new Date('2026-12-25'), startsAt: new Date('2026-12-25T02:30:00Z'),
+      sessionKey: 'CHRISTMAS-MORNING', scheduleTemplateId: 'winter', slotTemplate: { slotCode: 'MORNING' } };
+    const findMany = jest.fn().mockResolvedValueOnce([session]).mockResolvedValueOnce([]).mockResolvedValueOnce([session, session]);
+    const service = new CommercialService({ serviceSession: { findMany } } as unknown as PrismaService, {} as never, {} as never, {} as never);
+    const evaluate = jest.spyOn(service, 'evaluateInternal').mockResolvedValue({ finalAmount: '1500.00' } as never);
+    const selection = { serviceDate: '2026-12-24T21:00:00Z', ratePlanId: 'rp', units: 1, travellers: [],
+      channel: 'VOYA_WEB', slotCode: 'CHRISTMAS-MORNING' };
+
+    await expect(service.adminPricePreview(selection)).resolves.toMatchObject({
+      previewSlot: { code: 'MORNING', matched: true, startsAt: session.startsAt },
+    });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      serviceDate: session.serviceDate, status: 'OPEN', archivedAt: null,
+      scheduleTemplate: { status: 'ACTIVE', archivedAt: null, ratePlanMappings: { some: { ratePlanId: 'rp', active: true } } },
+      OR: [{ sessionKey: 'CHRISTMAS-MORNING' }, { slotTemplate: { slotCode: 'CHRISTMAS-MORNING' } }],
+    }, take: 2 }));
+    expect(evaluate.mock.calls[0][0]).toMatchObject({
+      serviceDate: session.serviceDate, activityStartsAt: session.startsAt, scheduleTemplateId: 'winter', slotCode: 'MORNING', openDated: false,
+    });
+
+    await expect(service.adminPricePreview({ ...selection, slotCode: 'FUTURE' })).resolves.toMatchObject({
+      previewSlot: { code: 'FUTURE', matched: false, startsAt: null },
+    });
+    expect(evaluate.mock.calls[1][0]).toMatchObject({ serviceDate: new Date(selection.serviceDate), slotCode: 'FUTURE' });
+    expect(evaluate.mock.calls[1][0]).not.toHaveProperty('scheduleTemplateId');
+    await expect(service.adminPricePreview(selection)).rejects.toThrow('More than one session matches');
+    expect(evaluate).toHaveBeenCalledTimes(2);
+  });
+
   it('prices a tier before agency-specific terms and uses an approved tier rule when applicable', async () => {
     const version = { id: 'terms', status: 'ACTIVE', versionNumber: 1, effectiveFrom: new Date('2026-01-01'),
       currency: 'INR', pricingUnit: 'PER_PERSON', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '20',
