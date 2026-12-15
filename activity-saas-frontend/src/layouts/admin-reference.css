@@ -233,16 +233,20 @@ html[data-default-midnight] .admin-shell {
 .vendor-reason-dialog { border: 1px solid var(--line); }
 .vendor-reason-dialog::backdrop { background: rgb(8 20 18 / 35%); }
 .platform-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
-.platform-settings-grid .panel { min-width: 0; padding: 16px; }
-.platform-settings-grid :is(.panel-head, .panel-body) { padding: 0; }
-.platform-settings-grid .panel-head { background: var(--voya-surface); border-bottom: 0; margin-bottom: 6px; }
-.platform-settings-grid .panel-head h3 { font-size: 16px; }
+.admin-platform-controls .panel { min-width: 0; padding: 16px; }
+.admin-platform-controls > .panel { margin-top: 14px; }
+.admin-platform-controls :is(.panel-head, .panel-body) { padding: 0; }
+.admin-platform-controls .panel-head { background: var(--voya-surface); border-bottom: 0; margin-bottom: 6px; }
+.admin-platform-controls .panel-head h3 { font-size: 16px; }
 .admin-platform-controls { margin-bottom: 18px; }
 .platform-settings-facts { margin: 0 0 10px; }
 .platform-settings-facts > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
 .platform-settings-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .platform-settings-facts ul { padding: 0; margin: 0; list-style: none; }
 .platform-settings-facts .platform-setting-on { background: var(--good-soft); color: var(--good); }
+.platform-setting-details { margin-bottom: 10px; font-size: 13px; }
+.platform-setting-details summary { cursor: pointer; }
+.platform-setting-details :is(p, ul) { margin: 6px 0; }
 .platform-setting-form { display: grid; gap: 10px; margin-top: 14px; }
 .platform-setting-form code { margin-left: 6px; }
 .admin-shell .platform-template-drawer { padding: 20px; }

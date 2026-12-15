@@ -100,6 +100,8 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
     <button type="button" className="btn" disabled={busy} onClick={() => setEditing(undefined)}>Cancel</button>
     <button className="btn primary" disabled={busy}>Save settings</button>
   </div>;
+  const whatsApp = data.whatsApp;
+  const configuredWhatsApp = whatsApp ? whatsappWorkflows.filter(([key]) => whatsApp[key]).length : 0;
 
   return <div className="admin-platform-controls">
     {error && <div><ErrorBox error={error} /><button type="button" className="btn small" disabled={busy} onClick={async () => {
@@ -134,14 +136,14 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
           <Fact label="QC review">{data.sla.qcHours} business hours</Fact>
           <Fact label="Vendor KYC review">{data.sla.vendorKycHours} business hours</Fact>
           <Fact label="Support first response">{data.sla.supportFirstResponseHours} hours</Fact>
-          <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h by default<small>
-            Reminder halfway through the window. If the deadline passes, Voya can reassign to an eligible backup on the same terms.
-            Otherwise the booking expires and the hold is released. Bookings shows the outcome of any refund recorded for the expiry.
-          </small></Fact>
-          <Fact label="Pause products when licence expires"><span className="badge platform-setting-on">On</span><small>
-            Verified renewals can restore products paused by this check if the listing is published and the vendor is still verified.
-          </small></Fact>
+          <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h by default</Fact>
+          <Fact label="Pause products when licence expires"><span className="badge platform-setting-on">On</span></Fact>
         </dl>
+        <details className="platform-setting-details">
+          <summary>Automation details</summary>
+          <p>Voya sends a reminder halfway through the vendor acceptance window. After the deadline, Voya can reassign the booking to an eligible backup on the same terms. Otherwise the booking expires and the hold is released. Bookings shows any refund recorded for the expiry.</p>
+          <p>A verified licence renewal can restore a product paused by this check if the listing is published and the vendor is still verified.</p>
+        </details>
         <button type="button" className="btn small" disabled={busy} onClick={() => begin('sla')}>Edit review SLAs</button>
         {editing === 'sla' && <form className="platform-setting-form" onSubmit={save}>
           {slaFields.map(([key, label]) => <label className="field" key={key}><span>{label} ({key === 'supportFirstResponseHours' ? 'hours' : 'business hours'})</span>
@@ -162,14 +164,17 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
       <Panel title="Notifications & templates" id="notification-templates">
         <dl className="platform-settings-facts">
           <Fact label="Email delivery">{data.emailConfigured ? 'SMTP configured' : 'SMTP unconfigured'}</Fact>
-          <Fact label="WhatsApp provider">{data.whatsApp ? <ul>{whatsappWorkflows.map(([key, label]) => <li key={key}>
-            {label} · {data.whatsApp[key] ? 'Configured' : 'Unconfigured'}
-          </li>)}{data.whatsApp.manualManifestDemo && <li>Manual guest manifest sends · Simulated (demo)</li>}</ul> : 'Status unavailable'}</Fact>
+          <Fact label="WhatsApp provider">{whatsApp ? `${configuredWhatsApp} of ${whatsappWorkflows.length} workflows configured` : 'Status unavailable'}</Fact>
           <Fact label="Email templates">{data.notificationTemplateCount}</Fact>
         </dl>
+        {whatsApp && <details className="platform-setting-details">
+          <summary>WhatsApp workflow status</summary>
+          <ul>{whatsappWorkflows.map(([key, label]) => <li key={key}>
+            {label} · {whatsApp[key] ? 'Configured' : 'Unconfigured'}
+          </li>)}{whatsApp.manualManifestDemo && <li>Manual guest manifest sends · Simulated (demo)</li>}</ul>
+        </details>}
         <button type="button" className="btn small" onClick={onEditTemplates}>Edit templates</button>
       </Panel>
-      <SupplyContacts />
       <Panel title="Data">
         <dl className="platform-settings-facts">
           <Fact label="Test products">{data.testProducts} flagged</Fact>
@@ -178,6 +183,7 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
         <a className="btn small" href={import.meta.env.BASE_URL + 'admin/products?qa=include'}>Review test products</a>
       </Panel>
     </div>
+    <SupplyContacts />
   </div>;
 }
 
