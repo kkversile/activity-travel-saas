@@ -7,6 +7,7 @@ export type AdminAlertNavigation = {
   productId?: string;
   agentId?: string;
   refundId?: string;
+  channelId?: string;
   section?: OperationalAlert['section'] | 'second-approval';
   tab?: 'payouts' | 'failed' | 'onboarding' | 'wallets' | 'invoices';
   payoutId?: string;
@@ -28,9 +29,10 @@ export type OperationalAlert = {
   vendorId?: string;
   bookingId?: string;
   refundId?: string;
+  channelId?: string;
   section?: 'confirmation-due' | 'sync-errors' | 'automatic-refunds' | 'expiring-documents';
   tab?: 'failed';
-  issueKind?: 'feed' | 'category';
+  issueKind?: 'feed' | 'category' | 'unassigned-feed';
 };
 
 type QueueCounts = { total: number; overdue: number; types: { type: string; count: number; overdue: number }[] };
@@ -45,11 +47,11 @@ export type QueueSummary = QueueCounts & {
 type AdminAlert = { id: string; label: string; page: AdminPage; severity: 'warning' | 'error'; options?: AdminAlertNavigation };
 
 export function actionAlerts(operational: OperationalAlert[], queue: QueueSummary | null | undefined) {
-  const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, refundId, section, tab, issueKind }) => ({
-    id: [page, vendorId || singular].join(':'), label: `${count} ${count === 1 ? singular : plural}`, page,
+  const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, refundId, channelId, section, tab, issueKind }) => ({
+    id: [page, vendorId || channelId || singular, issueKind].join(':'), label: `${count} ${count === 1 ? singular : plural}`, page,
     severity: page === 'distribution' || page === 'refunds' ? 'error' : 'warning',
     options: { vendorId, section, ...(bookingId && { bookingId }), ...(refundId && { refundId }),
-      ...(tab && { tab }), ...(issueKind && { issueKind }) },
+      ...(tab && { tab }), ...(channelId && { channelId }), ...(issueKind && { issueKind }) },
   }));
   const overdue = queue?.reviewAlerts?.overdueProducts;
   const productReviews = overdue?.count ?? queue?.types?.find(group => group.type === 'PRODUCT')?.overdue ?? 0;

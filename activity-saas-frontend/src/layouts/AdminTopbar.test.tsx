@@ -37,7 +37,8 @@ describe('Admin toolbar alerts', () => {
     let unread = 1;
     vi.spyOn(api, 'request').mockImplementation(async path => {
       if (path === '/admin/operational-alerts') return [
-        { count: 2, singular: 'feed sync error', plural: 'feed sync errors', page: 'distribution', section: 'sync-errors', issueKind: 'feed' },
+        { count: 2, singular: 'feed sync error on MakeMyTrip', plural: 'feed sync errors on MakeMyTrip',
+          page: 'distribution', channelId: 'mmt', section: 'sync-errors', issueKind: 'feed' },
         { count: 1, singular: 'vendor document expires', plural: 'vendor documents expire', page: 'vendors', vendorId: 'vendor-1' },
       ] as never;
       return { unread, items: [{
@@ -54,10 +55,10 @@ describe('Admin toolbar alerts', () => {
     fireEvent.click(bell);
     const alerts = within(screen.getByRole('region', { name: 'Alerts' }));
     expect(alerts.queryByText('1 vendor document expires')).not.toBeInTheDocument();
-    const feed = alerts.getByRole('link', { name: '2 feed sync errors' });
+    const feed = alerts.getByRole('link', { name: '2 feed sync errors on MakeMyTrip' });
     expect(feed).toHaveAttribute('href', '/admin/distribution');
     fireEvent.click(feed);
-    expect(navigate).toHaveBeenLastCalledWith('distribution', { section: 'sync-errors', issueKind: 'feed', vendorId: undefined });
+    expect(navigate).toHaveBeenLastCalledWith('distribution', { channelId: 'mmt', section: 'sync-errors', issueKind: 'feed', vendorId: undefined });
     fireEvent.click(bell);
     fireEvent.click(alertsForScreen().getByRole('link', { name: '1 product review is past SLA' }));
     expect(navigate).toHaveBeenLastCalledWith('approvals', { queueType: 'PRODUCT', queueView: 'overdue' });
