@@ -307,13 +307,13 @@ export class FulfilmentService {
     const row: any = await this.loadVendor(user, bookingId);
     return this.generation.retry(row.id, user);
   }
-  async retryAdmin(user: AuthUser, bookingId: string) {
+  async retryAdmin(user: AuthUser, bookingId: string, options?: { failedOnly: boolean }) {
     const row: any = await this.prisma.bookingFulfilment.findUnique({
       where: { bookingId },
       include: { booking: true },
     });
     if (!row) throw new NotFoundException('Fulfilment not found');
-    return this.generation.retry(row.id, user);
+    return this.generation.retry(row.id, user, options);
   }
 
   async voucher(user: AuthUser, bookingId: string) {

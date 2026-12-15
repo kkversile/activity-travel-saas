@@ -44,6 +44,11 @@ export class AdminFulfilmentController {
   @Get() @Permissions('fulfilment.view.admin') list(@Query() query: FulfilmentQueryDto) { return this.service.adminList(query); }
   @Get(':bookingId') @Permissions('fulfilment.view.admin') detail(@Param('bookingId') id: string) { return this.service.adminDetail(id); }
   @Post(':bookingId/voucher/retry') @Permissions('fulfilment.retry.admin') retry(@CurrentUser() user: AuthUser, @Param('bookingId') id: string) { return this.service.retryAdmin(user, id); }
+  @Post(':bookingId/voucher/retry-failed') @Permissions('fulfilment.retry.admin')
+  async retryFailed(@CurrentUser() user: AuthUser, @Param('bookingId') id: string) {
+    const { generationStatus } = await this.service.retryAdmin(user, id, { failedOnly: true });
+    return { generationStatus };
+  }
 }
 
 @Controller('vendor/manifest') @ApiTags('Vendor Manifest') @UseGuards(JwtAuthGuard, RolesGuard, PermissionsGuard) @Roles(UserRole.VENDOR)

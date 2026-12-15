@@ -1,4 +1,5 @@
 import AdminPartnerVoucher from './AdminPartnerVoucher';
+import AdminBookingVoucherRecovery from './AdminBookingVoucherRecovery';
 import AdminBookingBackup from './AdminBookingBackup';
 import AdminBookingAmendment from './AdminBookingAmendment';
 import AdminBookingReschedule from './AdminBookingReschedule';
@@ -100,8 +101,8 @@ function continueInDrawer(event: MouseEvent<HTMLElement>) {
   return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
-export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false, canLogDispute = false }: {
-  canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean; canLogDispute?: boolean;
+export default function AdminBookings({ canOperate = true, canOpenRefunds = true, canOpenSupport = false, canLogDispute = false, canRetryVoucher = false }: {
+  canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean; canLogDispute?: boolean; canRetryVoucher?: boolean;
 }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
   const [dueSoon, setDueSoon] = useState(() => new URLSearchParams(location.search).get('section') === 'confirmation-due');
@@ -375,6 +376,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   const confirmationExpired = selected?.status === 'CONFIRMATION_EXPIRED';
   const expiryRefund = confirmationExpired ? selected.cancellation?.refund : null;
   const unpublishedVoucher = selected?.attentionReasons?.includes('Partner voucher not published');
+  const canSendVoucher = Boolean(selected?.voucherCode) ||
+    !['FAILED', 'PENDING', 'PROCESSING'].includes(selected?.voucherGenerationStatus ?? '');
   const pages = Math.max(1, pagination.totalPages);
   return <>{error && <ErrorBox error={error} />}{detailError && <ErrorBox error={detailError} />}
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
@@ -517,7 +520,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           refreshAdminNavigationCounts();
           void load();
         }} />}
-    {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
+    {selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED' && <AdminBookingVoucherRecovery
+      key={'generation:' + selected.id} bookingId={selected.id} status={selected.voucherGenerationStatus} canRetry={canRetryVoucher}
+      onQueued={voucherGenerationStatus => setSelected(current => current?.id === selected.id ? { ...current, voucherGenerationStatus } : current)}
+      onRefresh={() => refreshBooking(selected.id)} />}
+    {canOperate && canSendVoucher && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
       && (selected.hasPartnerVoucherChannel ?? (['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
         || ['MMT', 'MAKEMYTRIP', 'API'].includes(String(selected.channel || '').toUpperCase())))
       && <AdminPartnerVoucher key={'voucher:' + selected.id} bookingId={selected.id} unpublished={unpublishedVoucher}

@@ -37,13 +37,19 @@ export class VoucherGenerationService {
     }
   }
 
-  async retry(fulfilmentId: string, actor: any = null) {
+  async retry(fulfilmentId: string, actor: any = null, { failedOnly = false } = {}) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "public"."BookingFulfilment" WHERE "id" = ${fulfilmentId} FOR UPDATE`);
       const fulfilment: any = await tx.bookingFulfilment.findUnique({ where: { id: fulfilmentId }, include: { booking: { include: { operationalSnapshot: true, redemption: true } }, evidence: true, vouchers: { where: { status: VoucherVersionStatus.CURRENT } } } });
       if (!fulfilment) throw new ConflictException('Fulfilment not found');
       if (fulfilment.status === BookingFulfilmentStatus.VOIDED || [BookingStatus.CANCELLED, BookingStatus.VENDOR_REJECTED, BookingStatus.MANUAL_REJECTED, BookingStatus.CONFIRMATION_EXPIRED].includes(fulfilment.booking.status)) throw new ConflictException('BOOKING_CANCELLED');
       if (fulfilment.generationStatus === VoucherGenerationStatus.PENDING) return fulfilment;
+      if (failedOnly) {
+        if (fulfilment.generationStatus === VoucherGenerationStatus.PROCESSING) return fulfilment;
+        if (fulfilment.generationStatus !== VoucherGenerationStatus.FAILED) {
+          throw new ConflictException('Voucher generation is no longer marked failed. Refresh the booking to check its status.');
+        }
+      }
       const policy = fulfilment.booking.operationalSnapshot?.fulfilmentPolicySnapshot;
       const initialRequest = fulfilment.generationStatus === VoucherGenerationStatus.NOT_REQUESTED &&
         fulfilment.status === BookingFulfilmentStatus.READY_FOR_VOUCHER && !fulfilment.vouchers.length;

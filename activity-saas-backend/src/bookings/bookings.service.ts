@@ -1013,6 +1013,7 @@ export class BookingsService {
       ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
     const hasPartnerVoucherChannel = isPartnerVoucherChannel(row.channel, row.distributionChannel);
     return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [],
+      voucherGenerationStatus: row.fulfilment?.generationStatus ?? null,
       sourceChannel: row.distributionChannel ? { ...row.distributionChannel, publicCode: channelCodes.get(row.distributionChannel.id) ?? null } : null,
       hasOpenDispute: disputes.has(id), hasPartnerVoucherChannel, notes };
   }

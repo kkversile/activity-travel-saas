@@ -19,6 +19,37 @@ const booking = {
 };
 
 describe('Admin bookings search and channels', () => {
+  it('recovers a failed voucher from the booking drawer and enables partner delivery after it is ready', async () => {
+    let generationStatus = 'FAILED';
+    const retryPath = '/admin/fulfilment/booking-1/voucher/retry-failed';
+    const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      if (path === retryPath && options?.method === 'POST') {
+        generationStatus = 'PENDING';
+        return { generationStatus } as never;
+      }
+      const current = { ...booking, status: 'CONFIRMED', channel: 'MMT', hasPartnerVoucherChannel: true,
+        voucherGenerationStatus: generationStatus, voucherCode: generationStatus === 'SUCCEEDED' ? 'VOY-1111' : null,
+        attentionReasons: generationStatus === 'FAILED' ? ['Voucher generation failed']
+          : generationStatus === 'SUCCEEDED' ? ['Partner voucher not published'] : [] };
+      return (path.includes('?') ? { items: current.attentionReasons.length ? [current] : [],
+        pagination: { page: 1, limit: 25, total: current.attentionReasons.length, totalPages: 1 } } : current) as never;
+    });
+    render(<AdminBookings canRetryVoucher />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    expect(drawer.queryByRole('region', { name: 'Partner voucher delivery' })).not.toBeInTheDocument();
+    fireEvent.click(drawer.getByRole('button', { name: 'Retry voucher generation' }));
+    expect(await drawer.findByText('Voucher generation queued.')).toBeVisible();
+    expect(request).toHaveBeenCalledWith(retryPath, { method: 'POST' });
+
+    generationStatus = 'SUCCEEDED';
+    await waitFor(() => expect(drawer.getByRole('button', { name: 'Refresh voucher status' })).toBeEnabled());
+    fireEvent.click(drawer.getByRole('button', { name: 'Refresh voucher status' }));
+    expect(await drawer.findByText('Voucher ready.')).toBeVisible();
+    expect(drawer.getByText('VOY-1111')).toBeVisible();
+    expect(drawer.getByRole('button', { name: 'Send voucher' })).toBeEnabled();
+  });
+
   it('updates attention after partner publication and keeps the download receipt open', async () => {
     const unpublished = 'Partner voucher not published';
     const waiting = 'Partner voucher awaiting download';

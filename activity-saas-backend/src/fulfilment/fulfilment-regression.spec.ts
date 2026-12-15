@@ -119,6 +119,20 @@ it('recovers only eligible unrequested vouchers and deduplicates pending request
   expect(row.generationStatus).toBe('PENDING');
   expect(outbox.enqueue).toHaveBeenCalledTimes(1);
 });
+it('starts a failed retry once and leaves existing successful vouchers untouched', async () => {
+  const { booking, row, generation, outbox } = setup();
+  const options = { failedOnly: true };
+  row.generationStatus = 'SUCCEEDED';
+  await expect(generation.retry('f', vendor, options)).rejects.toThrow('no longer marked failed');
+  row.generationStatus = 'FAILED';
+  await expect(generation.retry('f', vendor, options)).resolves.toMatchObject({ generationStatus: 'PENDING' });
+  await expect(generation.retry('f', vendor, options)).resolves.toMatchObject({ generationStatus: 'PENDING' });
+  row.generationStatus = 'PROCESSING';
+  await expect(generation.retry('f', vendor, options)).resolves.toMatchObject({ generationStatus: 'PROCESSING' });
+  booking.status = 'CANCELLED';
+  await expect(generation.retry('f', vendor, options)).rejects.toThrow('BOOKING_CANCELLED');
+  expect(outbox.enqueue).toHaveBeenCalledTimes(1);
+});
 it('rejects spoofed evidence and files over the limit', () => {
   const { service } = setup();
   const detect = (buffer: Buffer, mimetype: string, size = buffer.length) =>
