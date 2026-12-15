@@ -81,6 +81,34 @@ describe('Admin vendor list', () => {
     }
   });
 
+  it('shows expired coverage and its date even when a renewal has a future expiry', async () => {
+    const expiry = '2026-11-30T23:59:59.999Z';
+    const documents = [
+      { type: 'TRADE_LICENSE', currentStatus: 'PENDING', expiresAt: '2027-11-30T23:59:59.999Z',
+        coverageExpiresAt: expiry, coverageExpired: true },
+      { type: 'PUBLIC_LIABILITY_INSURANCE', currentStatus: 'REJECTED', expiresAt: '2026-11-21T23:59:59.999Z',
+        coverageExpiresAt: '2027-02-08T23:59:59.999Z', coverageExpired: false },
+    ];
+    const other = { ...vendorRow, id: 'vendor-2',
+      vendorProfile: { ...vendorRow.vendorProfile, legalBusinessName: 'Forest Adventures' },
+      documents: [documents[1]] };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/vendors' ? [
+      { ...vendorRow, documents }, other,
+    ] : { ...vendorOverview, documents }) as never);
+    render(<AdminVendors />);
+    expect(await screen.findByRole('row', { name: /Coastal Adventures.*Licence expired.*Active/ })).toBeVisible();
+    expect(screen.getByRole('row', { name: /Forest Adventures.*Verified.*Active/ })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Coastal Adventures' }));
+    const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
+    const licence = within(drawer.getByText('TRADE LICENSE').parentElement!);
+    expect(licence.getByText('Expired')).toBeVisible();
+    expect(licence.getByText('30 Nov 2026')).toHaveAttribute('datetime', expiry);
+    expect(licence.getByText(/Renewal pending/)).toBeVisible();
+    const insurance = within(drawer.getByText('PUBLIC LIABILITY INSURANCE').parentElement!);
+    expect(insurance.getByText('Verified')).toBeVisible();
+    expect(insurance.getByText(/Renewal rejected/)).toBeVisible();
+  });
+
   it('creates a categorized vendor with a Supply manager and retries email without creating a second account', async () => {
     let attempts = 0;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options?: RequestInit) => {

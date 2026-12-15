@@ -14,13 +14,17 @@ export const documentVersions = {
 type Version = { id?: string; status: string; expiresAt: Date | null; rejectionReason?: string | null };
 type DocumentHistory = { type: string; versions: Version[] };
 
+export function latestCoverageDecision<T extends Version>(versions: T[]): T | undefined {
+  return versions.find(version => version.status === 'VERIFIED' || version.status === 'EXPIRED');
+}
+
 // Newest first. A replacement under review does not revoke the previous licence.
 // Never search past an explicit expiry or a superseding verification.
 export function effectiveVersion<T extends Version>(document: { type: string; versions: T[] }): T | undefined {
   const latest = document.versions[0];
   if (latest?.status === 'VERIFIED') return latest;
   if (!renewableDocumentTypes.has(document.type)) return;
-  const previous = document.versions.find(version => version.status === 'VERIFIED' || version.status === 'EXPIRED');
+  const previous = latestCoverageDecision(document.versions);
   if (previous?.status === 'VERIFIED' && previous.expiresAt) return previous;
 }
 

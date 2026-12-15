@@ -24,7 +24,10 @@ export type VendorDirectoryRow = {
   commercialModel?: string | null; commissionPercent?: string | number | null; commissionVaries?: boolean;
   _count?: { products: number }; categories?: string[]; sales30d?: { currency: string; amount: string; count: number }[];
   acceptanceRate?: number | null; acceptanceDecisions?: number; rating?: number | null;
-  documents?: { type: string; currentStatus: string; expiresAt: string | null; expiringCoverageAt?: string | null }[];
+  documents?: {
+    type: string; currentStatus: string; expiresAt: string | null;
+    coverageExpiresAt?: string | null; coverageExpired?: boolean; expiringCoverageAt?: string | null;
+  }[];
 };
 export type VendorOverview = VendorDirectoryRow & {
   bankVerificationStatus: string | null;
@@ -47,6 +50,8 @@ function payoutCycle(policy: VendorOverview['payoutPolicy']) {
     policy.reviewRequired && 'Review required'].filter(Boolean).join(' · ');
 }
 const displayDate = (value: string) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(value));
+const documentDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' });
+const isLicence = (type: string) => type.endsWith('_LICENSE') || type === 'VEHICLE_PERMIT' || type === 'TOURISM_REGISTRATION';
 const name = (vendor: VendorDirectoryRow) => vendor.vendorProfile?.legalBusinessName || vendor.name;
 const status = (vendor: VendorDirectoryRow) => {
   if (vendor.vendorProfile?.verificationStatus === 'VERIFIED') return 'Active';
@@ -75,7 +80,9 @@ function commercial(vendor: VendorDirectoryRow) {
   return '—';
 }
 function verification(vendor: VendorDirectoryRow) {
-  if (vendor.documents?.some(document => document.expiresAt && Date.parse(document.expiresAt) < Date.now())) return 'Document expired';
+  const expired = vendor.documents?.filter(document => document.coverageExpired) ?? [];
+  if (expired.some(document => isLicence(document.type))) return 'Licence expired';
+  if (expired.length) return 'Document expired';
   if (vendor.vendorProfile?.verificationStatus === 'VERIFIED') return 'Verified';
   return vendor.onboardingStatus ? words(vendor.onboardingStatus) : 'Pending';
 }
@@ -176,7 +183,7 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
     {showExpiringDocuments && <section aria-labelledby="vendor-document-expiry-title">
       <h4 id="vendor-document-expiry-title">Documents expiring within 30 days</h4>
       {expiring.length ? <dl className="vendor-overview-facts">{expiring.map(document => <div key={document.type}>
-        <dt>{words(document.type)}</dt><dd><time dateTime={document.expiresAt}>Expires {displayDate(document.expiresAt)}</time></dd>
+        <dt>{words(document.type)}</dt><dd><time dateTime={document.expiresAt}>Expires {documentDate.format(new Date(document.expiresAt))}</time></dd>
       </div>)}</dl> : <p>No verified documents are currently due to expire within 30 days.</p>}
     </section>}
     {status(vendor) === 'Suspended' && vendor.suspensionReason &&
@@ -197,9 +204,18 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
     <h4>KYC &amp; documents</h4><dl className="vendor-overview-facts">
       <div><dt>Verification</dt><dd><Badge value={verification(vendor)} /></dd></div>
       {vendor.bankVerificationStatus && <div><dt>Bank verification</dt><dd><Badge value={vendor.bankVerificationStatus} /></dd></div>}
-      {vendor.documents?.map(document => <div key={document.type}>
-        <dt>{words(document.type)}</dt><dd><Badge value={document.currentStatus} />{document.expiresAt ? ' · ' + displayDate(document.expiresAt) : ''}</dd>
-      </div>)}
+      {vendor.documents?.map(document => {
+        const status = document.coverageExpired ? 'Expired' : document.coverageExpiresAt ? 'Verified' : document.currentStatus;
+        const expiry = document.coverageExpiresAt ?? document.expiresAt;
+        const renewal = document.coverageExpiresAt &&
+          (document.currentStatus === 'PENDING' || document.currentStatus === 'REJECTED');
+        return <div key={document.type}>
+          <dt>{words(document.type)}</dt><dd><Badge value={status} />
+            {expiry && <> · <time dateTime={expiry}>{documentDate.format(new Date(expiry))}</time></>}
+            {renewal && <> · Renewal {document.currentStatus.toLowerCase()}</>}
+          </dd>
+        </div>;
+      })}
     </dl>
     <h4>Products ({vendor.products.length})</h4>{vendor.products.length ? vendor.products.map(product => {
       const paused = status(vendor) === 'Suspended' && product.status === 'LIVE';
