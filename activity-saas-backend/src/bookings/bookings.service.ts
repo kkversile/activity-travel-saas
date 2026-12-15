@@ -43,6 +43,7 @@ import { isPartnerVoucherChannel } from '../distribution/partner-voucher-channel
 import { snapshotBookingTaxDeductions } from '../finance/booking-tax-snapshot';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { vendorConfirmationReminder } from '../common/notification-templates';
+import { supportStaffScope } from '../vendor-growth/support.service';
 
 const bookingInclude = { paymentOrder:{select:{method:true,state:true}}, rescheduleRequests: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: bookingRescheduleSummary }, weatherReschedules: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, reason: true, refundAllowed: true, createdAt: true, resolvedAt: true } }, events: { orderBy: { createdAt: 'asc' } }, travellers: { orderBy: { sequence: 'asc' } }, operationalSnapshot: true, economicsSnapshot: true, inventoryHolds: true, inventoryAllocations: true, fulfilment: { include: { vouchers: { where: { status: 'CURRENT' }, select: { voucherCode: true } } } }, cancellation: { include: { refund: true, financialEvents: true, vendorSettlementResolution: {select:{finalVendorPayable:true}} } }, vendorTenant: { select: { id: true, name: true } }, agentTenant: { select: { id: true, name: true } }, agentUser: { select: { id: true, fullName: true, email: true } }, product: { select: { id: true, productCode: true } }, ratePlan: { select: { id: true, ratePlanCode: true, name: true } } } as const satisfies Prisma.BookingInclude;
 
@@ -999,7 +1000,8 @@ export class BookingsService {
         settlementLines: { ...bookingSettlementLines, take: 2 } },
     });
     if (!row) throw new NotFoundException('Booking not found');
-    const [bookingCodes, productCodes, planCodes, channelCodes, notes, disputes] = await Promise.all([
+    const supportScope = actor && supportStaffScope(actor);
+    const [bookingCodes, productCodes, planCodes, channelCodes, notes, disputes, openDispute] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [id]),
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, row.product ? [row.product.id] : []),
       publicIdentifierMap(this.prisma, PublicEntity.RATE_PLAN, row.ratePlan ? [row.ratePlan.id] : []),
@@ -1009,6 +1011,11 @@ export class BookingsService {
         select: { id: true, createdAt: true, reason: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       }),
       this.openDisputedBookingIds([id]),
+      supportScope ? this.prisma.vendorSupportTicket.findFirst({
+        where: { AND: [supportScope, { bookingId: id, source: 'DISPUTE', status: { not: 'RESOLVED' } }] },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, code: true },
+      }) : null,
     ]);
     const booking = { ...row, publicCode: bookingCodes.get(id) ?? null,
       product: row.product && { ...row.product, publicCode: productCodes.get(row.product.id) ?? null },
@@ -1018,7 +1025,7 @@ export class BookingsService {
       refundWorkflow: actor && hasPermission(actor, 'refund.view') ? bookingRefundWorkflow(row) : null,
       voucherGenerationStatus: row.fulfilment?.generationStatus ?? null,
       sourceChannel: row.distributionChannel ? { ...row.distributionChannel, publicCode: channelCodes.get(row.distributionChannel.id) ?? null } : null,
-      hasOpenDispute: disputes.has(id), hasPartnerVoucherChannel, notes };
+      hasOpenDispute: Boolean(openDispute) || disputes.has(id), openDispute, hasPartnerVoucherChannel, notes };
   }
 
   async adminVendorContact(id: string) {

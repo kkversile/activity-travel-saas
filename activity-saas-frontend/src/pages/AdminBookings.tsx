@@ -430,6 +430,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
 
   const detailQuery = new URLSearchParams(window.location.search);
   const supportTicketId = canOpenSupport && selected?.id === detailQuery.get('bookingId') ? detailQuery.get('supportTicketId') : null;
+  const openDispute = canOpenSupport ? selected?.openDispute : null;
   const refundWorkflow = selected && canOpenRefunds ? bookingRefundWorkflow(selected) : null;
   const refundLink = selected && refundWorkflow ? <a className="btn primary"
     href={refundWorkflowHref(selected.id, refundWorkflow, supportTicketId)}>{refundWorkflowLabel(refundWorkflow)}</a> : null;
@@ -504,12 +505,15 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
         if (event.target === event.currentTarget && event.clientX < bounds.left) closeBooking();
       }}>
       <div className="modal-head"><h3 id="admin-booking-title">{selected.publicCode || selected.bookingCode}</h3><button type="button" className="admin-drawer-close" aria-label="Close" disabled={cancelBusy || manualBusy} onClick={closeBooking}>×</button></div>
-      {canOpenSupport && (supportTicketId || selected.attentionReasons?.includes('Open booking support ticket') || canLogDispute && selected.recordType === 'CANONICAL') &&
+      {canOpenSupport && (supportTicketId || openDispute || selected.attentionReasons?.includes('Open booking support ticket') || canLogDispute && selected.recordType === 'CANONICAL') &&
         <div className="status-actions">
           {supportTicketId ? <a className="btn small" href={supportCaseHref(selected.id, supportTicketId)}>Back to support case</a>
           : selected.attentionReasons?.includes('Open booking support ticket') &&
             <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id })}>Open support requests</a>}
-          {canLogDispute && selected.recordType === 'CANONICAL' && !selected.hasOpenDispute &&
+          {openDispute && openDispute.id !== supportTicketId && (
+            <a className="btn small" href={supportCaseHref(selected.id, openDispute.id)}>Open guest dispute {openDispute.code}</a>
+          )}
+          {canLogDispute && selected.recordType === 'CANONICAL' && !selected.hasOpenDispute && !openDispute &&
             <a className="btn small" href={import.meta.env.BASE_URL + 'admin/support?' + new URLSearchParams({ bookingId: selected.id, action: 'log-dispute' })}>Log guest dispute</a>}
         </div>}
       {cancelNotice && <div className="alert success" role="status">{cancelNotice}</div>}
