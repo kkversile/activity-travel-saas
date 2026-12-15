@@ -1,5 +1,7 @@
 import { Prisma, PrismaClient, AgentVerificationStatus, BookingMode, BookingStatus, ChargeType, CommercialRuleKind, CommercialRuleVersionStatus, CommercialScopeType, CommercialStackingMode, CommercialVersionStatus, EvidenceMatchMode, FulfilmentEvidenceKind, FulfilmentMode, OrganizationRole, PricingUnit, PayoutStatus, ProductRevisionStatus, ProductStatus, ProductType, RatePlanStatus, SupplierCommercialModel, TenantKind, TravellerType, UserRole, VendorVerificationStatus, VariantStatus } from '@prisma/client';
 import { hash } from 'bcryptjs';
+import { PDFDocument } from 'pdf-lib';
+import { renewableDocumentTypes } from '../src/vendor/document-health';
 import { mkdir, writeFile } from 'fs/promises';
 import { join, resolve } from 'path';
 import { zonedTimeToUtc } from '../src/schedules/schedule-utils';
@@ -32,15 +34,32 @@ async function main() {
   await prisma.agentProfile.upsert({ where: { tenantId: agentTenant.id }, update: { legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' }, create: { tenantId: agentTenant.id, legalBusinessName: 'Demo Travel Agent', verificationStatus: AgentVerificationStatus.APPROVED, reviewReason: 'Controlled Phase 5 demo fixture' } });
   const existingVendorProfile = await prisma.vendorProfile.findUnique({ where: { tenantId: tenant.id }, select: { id: true, voucherShortCode: true } });
   const voucherShortCode = existingVendorProfile?.voucherShortCode || await allocateVendorVoucherShortCode(prisma);
-  const profile = await prisma.vendorProfile.upsert({ where: { tenantId: tenant.id }, update: {}, create: { tenantId: tenant.id, voucherShortCode: voucherShortCode!, legalBusinessName: 'Blue Mountain Adventures Pvt. Ltd.', operatingCity: 'Munnar', operatingRegion: 'Kerala', gstin: '32AACCB1234F1Z5', category: 'Trekking, Nature & Wildlife', verificationStatus: VendorVerificationStatus.VERIFIED, readinessScore: 81, payoutAccountMasked: 'HDFC •••• 4821', documentStatus: { gstin: { status: 'VERIFIED' }, pan: { status: 'VERIFIED' }, bankProof: { status: 'VERIFIED' }, tradeLicense: { status: 'VERIFIED' } } } });
+  const profile = await prisma.vendorProfile.upsert({ where: { tenantId: tenant.id }, update: {}, create: { tenantId: tenant.id, voucherShortCode: voucherShortCode!, legalBusinessName: 'Blue Mountain Adventures Pvt. Ltd.', operatingCity: 'Munnar', operatingRegion: 'Kerala', gstin: '32AACCB1234F1Z5', category: 'Trekking, Nature & Wildlife', verificationStatus: VendorVerificationStatus.VERIFIED, readinessScore: 81, payoutAccountMasked: 'HDFC •••• 4821', documentStatus: { gstin: { status: 'VERIFIED' }, pan: { status: 'VERIFIED' }, bankProof: { status: 'VERIFIED' }, tradeLicense: { status: 'VERIFIED' }, publicLiabilityInsurance: { status: 'VERIFIED' }, vehiclePermit: { status: 'VERIFIED' } } } });
   await mkdir(join(storageRoot, 'private', 'vendor-documents'), { recursive: true });
-  const demoPdf = Buffer.from('%PDF-1.4\n% Voya demo document\n');
-  for (const [type, label] of [['GSTIN', 'gstin-certificate.pdf'], ['PAN', 'pan-card.pdf'], ['BANK_PROOF', 'bank-proof.pdf'], ['TRADE_LICENSE', 'trade-license.pdf']] as const) {
+  const demoDocuments = [
+    ['GSTIN', 'gstin-certificate.pdf'], ['PAN', 'pan-card.pdf'], ['BANK_PROOF', 'bank-proof.pdf'],
+    ['TRADE_LICENSE', 'trade-license.pdf'], ['PUBLIC_LIABILITY_INSURANCE', 'liability-insurance.pdf'],
+    ['VEHICLE_PERMIT', 'vehicle-permit.pdf'],
+  ] as const;
+  for (const [type, label] of demoDocuments) {
+    const doc = await prisma.vendorDocument.upsert({
+      where: { tenantId_type: { tenantId: tenant.id, type } }, update: {},
+      create: { tenantId: tenant.id, type, currentStatus: 'VERIFIED' },
+    });
+    if (doc.currentStatus !== 'VERIFIED' || await prisma.vendorDocumentVersion.findFirst({ where: { vendorDocumentId: doc.id } })) continue;
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([595, 842]);
+    page.drawText('VOYA DEMO ONLY - NO LEGAL VALIDITY', { x: 48, y: 745, size: 18 });
+    page.drawText('Synthetic test data / ' + type, { x: 48, y: 705, size: 14 });
+    const demoPdf = await pdf.save();
     const storageKey = `private/vendor-documents/demo-${type.toLowerCase()}.pdf`;
     await writeFile(join(storageRoot, storageKey), demoPdf);
     const asset = await prisma.fileAsset.upsert({ where: { storageKey }, update: {}, create: { tenantId: tenant.id, storageKey, originalName: label, mimeType: 'application/pdf', sizeBytes: demoPdf.length, visibility: 'PRIVATE', purpose: 'VENDOR_DOCUMENT', entityType: 'VendorDocument', createdById: vendorUser.id } });
-    const doc = await prisma.vendorDocument.upsert({ where: { tenantId_type: { tenantId: tenant.id, type } }, update: {}, create: { tenantId: tenant.id, type, currentStatus: 'VERIFIED' } });
-    if (!(await prisma.vendorDocumentVersion.findFirst({ where: { vendorDocumentId: doc.id } }))) await prisma.vendorDocumentVersion.create({ data: { vendorDocumentId: doc.id, versionNumber: 1, fileAssetId: asset.id, status: 'VERIFIED', createdById: vendorUser.id, reviewedById: adminUser.id, reviewedAt: new Date() } });
+    await prisma.vendorDocumentVersion.create({ data: {
+      vendorDocumentId: doc.id, versionNumber: 1, fileAssetId: asset.id, status: 'VERIFIED',
+      expiresAt: renewableDocumentTypes.has(type) ? days(365) : null,
+      createdById: vendorUser.id, reviewedById: adminUser.id, reviewedAt: new Date(),
+    } });
   }
   // The portal checks the application separately from the vendor profile.
   // Only supply the missing demo fixture. Preserve any existing review or draft.

@@ -1,4 +1,6 @@
 // Integration test for the disposable, freshly migrated PostgreSQL database only.
+require('tsx/cjs');
+const { documentHealth, documentVersions } = require('../src/vendor/document-health.ts');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
@@ -35,7 +37,22 @@ async function verify() {
     assert(approved.reviewedAt && approved.reviewedById);
     assert.equal(await db.vendorOnboardingApplication.count(), 1);
 
+    const products = await db.product.findMany({
+      where: { tenantId, deletedAt: null, status: { not: 'ARCHIVED' } },
+      select: { currentRevision: { select: { type: true, subType: true, category: true, subCategory: true } } },
+    });
+    const documents = () => db.vendorDocument.findMany({
+      where: { tenantId }, orderBy: { type: 'asc' }, include: { versions: documentVersions },
+    });
+    const initial = await documents();
+    const health = documentHealth(approved, products, initial);
+    assert.equal(health.percent, 100);
+    assert(health.rows.every(row => row.status === 'VERIFIED'));
+    assert.equal(approved.bankVerificationStatus, 'PENDING');
+    assert.equal(approved.agreementAcceptedAt, null);
+
     seed();
+    assert.deepEqual(await documents(), initial);
     assert.deepEqual(await application(), approved);
     const reviewed = await db.vendorOnboardingApplication.update({
       where: { tenantId }, data: { status: 'CHANGES_REQUESTED', reviewReason: 'Preserve this review' },
