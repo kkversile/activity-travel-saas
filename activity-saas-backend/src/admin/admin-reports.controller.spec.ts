@@ -33,6 +33,20 @@ describe('Admin report access and date ranges', () => {
     await expect(reports.download(admin, 'revenue', '2026-01-01', '2026-01-31')).rejects.toThrow(/10,000 rows/);
   });
 
+  it('exports feed failures separately from period API traffic without widening report access', async () => {
+    const cells = ['MMT', null, null, null, null, null, null, null, 2, 1, '2025-12-31T00:00:00.000Z'];
+    query.mockResolvedValueOnce([{ cells }]);
+    const report = await reports.download(admin, 'channels', '2026-01-01', '2026-01-31');
+    expect(report.columns.slice(-4)).toEqual([
+      'Days with recorded API traffic', 'Open feed failures (at export)',
+      'Open feed failures first seen in period', 'Oldest open feed failure (UTC)',
+    ]);
+    expect(report.rows).toEqual([cells]);
+    await expect(reports.download({ ...admin, staffRole: 'SUPPLY' }, 'channels', '2026-01-01', '2026-01-31'))
+      .rejects.toThrow(ForbiddenException);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it('evaluates completed QC against the policy in force at review and keeps direct publication out of SLA results', async () => {
     const friday = new Date('2026-12-11T11:30:00Z'); // Friday, 17:00 IST
     const monday = new Date('2026-12-14T05:30:00Z'); // Monday, 11:00 IST

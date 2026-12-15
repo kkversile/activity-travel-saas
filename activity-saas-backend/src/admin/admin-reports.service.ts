@@ -84,20 +84,34 @@ const reports: Report[] = [
       WHERE NOT p."isTestData" AND (v.n IS NOT NULL OR b.n IS NOT NULL) ORDER BY 1,p.id` },
   { id: 'agents', name: 'Agent performance', description: 'GMV, wallet, credit and progress toward the next tier',
     permissions: ['agent.governance.view','booking.view.admin'], columns: agentPerformanceColumns },
-  { id: 'channels', name: 'Channel report', description: 'Bookings, API requests and errors by channel', permissions: ['distribution.view','booking.view.admin'],
-    columns: ['Channel', 'Booking status', 'Currency', 'Bookings', 'GMV', 'API calls recorded', 'API errors recorded', 'Days with recorded API traffic'],
+  { id: 'channels', name: 'Channel report', description: 'Bookings, API requests and errors, and open feed failures by channel', permissions: ['distribution.view','booking.view.admin'],
+    columns: ['Channel', 'Booking status', 'Currency', 'Bookings', 'GMV', 'API calls recorded', 'API errors recorded', 'Days with recorded API traffic',
+      'Open feed failures (at export)', 'Open feed failures first seen in period', 'Oldest open feed failure (UTC)'],
+    // Projection retries remove recovered failures. Export the open queue separately from period API traffic.
     query: period => sql`WITH sales AS (
       SELECT ${bookingChannel}, b.status::text, b.currency, count(*)::int, sum(b.amount),
-        NULL::bigint, NULL::bigint, NULL::int
+        NULL::bigint, NULL::bigint, NULL::int, NULL::int, NULL::int, NULL::text
       FROM "Booking" b LEFT JOIN "DistributionChannel" ch ON ch.id = b."distributionChannelId"
       WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3
     ), api AS (
       SELECT ${reportingChannelSql(sql`ch.code`)}, NULL::text, NULL::text, NULL::int, NULL::numeric,
-        sum(d.calls)::bigint, sum(d.errors)::bigint, count(DISTINCT d.day)::int
+        sum(d.calls)::bigint, sum(d.errors)::bigint, count(DISTINCT d.day)::int, NULL::int, NULL::int, NULL::text
       FROM "DistributionTrafficDay" d JOIN "DistributionChannel" ch ON ch.id = d."channelId"
       WHERE ${period(sql`d.day`)} GROUP BY 1
+    ), open_feed AS (
+      SELECT COALESCE(${reportingChannelSql(sql`ch.code`)}, 'Channel unavailable'),
+        NULL::text, NULL::text, NULL::int, NULL::numeric, NULL::bigint, NULL::bigint, NULL::int,
+        count(DISTINCT f."sourceEventId")::int,
+        count(DISTINCT f."sourceEventId") FILTER (WHERE ${period(sql`f."firstFailedAt"`)})::int,
+        to_char(min(f."firstFailedAt"), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      FROM "DistributionProjectionFailure" f
+      LEFT JOIN LATERAL unnest(CASE WHEN cardinality(f."affectedChannelIds") > 0 THEN f."affectedChannelIds"
+        ELSE ARRAY[f."channelId"] END) AS impact("channelId") ON true
+      LEFT JOIN "DistributionChannel" ch ON ch.id = impact."channelId"
+      GROUP BY 1
     )
-    SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
+    SELECT * FROM sales UNION ALL SELECT * FROM api UNION ALL SELECT * FROM open_feed
+    ORDER BY 1,2 NULLS LAST,3,6 DESC NULLS LAST` },
   { id: 'payouts', name: 'Payouts', description: 'Batches, holds, release references and bank reconciliation',
     permissions: ['payout.view','settlement.view','reconciliation.view'],
     columns: payoutReportColumns },
