@@ -5,9 +5,19 @@ import { api } from '../api';
 import { actionAlerts, staffAlertsChanged, type AdminAlertNavigation, type OperationalAlert, type QueueSummary } from './adminAlerts';
 import { adminNavigationCountsChanged } from './adminNavigation';
 
-type LookupRow = { id: string; entityType: string; publicCode: string; title: string; detail: string; page: AdminPage };
+type LookupRow = { id: string; entityType: string; publicCode: string; title: string; detail: string; page: AdminPage; productId?: string };
 type AlertRow = { id: string; title: string; workType: string; referenceId: string; readAt: string | null };
 type AlertResponse = { items: AlertRow[]; unread: number };
+
+function lookupDestination(row: LookupRow): AdminAlertNavigation {
+  if (row.page === 'bookings') return { bookingId: row.id };
+  if (row.page === 'vendors' && ['VENDOR', 'VENDOR_SHORT_CODE'].includes(row.entityType)) return { vendorId: row.id };
+  if (row.page === 'agents' && row.entityType === 'AGENT') return { agentId: row.id };
+  if (row.page === 'products' && (row.entityType === 'PRODUCT' || row.productId)) {
+    return { productId: row.productId ?? row.id };
+  }
+  return { q: row.publicCode };
+}
 
 export default function AdminTopbar({ title, role, name, canOpen, hrefFor, navigate, logout, queueSummary, mobileMenuOpen, onOpenMenu, mobileSearchOpen, onCloseSearch }: {
   title: string;
@@ -152,7 +162,7 @@ export default function AdminTopbar({ title, role, name, canOpen, hrefFor, navig
       </form>
       {panel === 'search' && <section className="admin-bar-popover" aria-label="Search results" aria-live="polite">
         {loadingOrError ?? (rows.length ? rows.map(row =>
-          <button key={row.entityType + row.id} onClick={() => { close(); onCloseSearch(); navigate(row.page, row.page === 'bookings' ? { bookingId: row.id } : { q: row.publicCode }); }}>
+          <button key={row.entityType + row.id} onClick={() => { close(); onCloseSearch(); navigate(row.page, lookupDestination(row)); }}>
             {row.title} · {row.publicCode}<small>{row.detail}</small>
           </button>) : <span>No matching records.</span>)}
       </section>}

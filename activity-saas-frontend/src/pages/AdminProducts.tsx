@@ -160,7 +160,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [viewingProductId, setViewingProductId] = useState<string | null>(null);
+  const [viewingProductId, setViewingProductId] = useState(() => new URLSearchParams(location.search).get('productId'));
   const [viewingRevisionId, setViewingRevisionId] = useState<string | null>(null);
   const [viewingVendorName, setViewingVendorName] = useState<string | undefined>();
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -218,16 +218,28 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
     finally { setAgentSalesBusy(null); }
   }
   useEffect(() => {
-    const syncVendorFromUrl = () => {
-      const nextVendorId =
-        new URLSearchParams(window.location.search).get("vendorId") || "";
-      setVendorId(nextVendorId);
+    const followProductLink = () => {
+      const params = new URLSearchParams(location.search);
+      setVendorId(params.get('vendorId') || '');
+      setSearch(params.get('q') || '');
+      setHideTestData(params.get('qa') !== 'include');
+      setViewingProductId(params.get('productId'));
+      setViewingRevisionId(null);
+      setViewingVendorName(undefined);
       setRefreshKey(value => value + 1);
       setPage(1);
     };
-    window.addEventListener("popstate", syncVendorFromUrl);
-    return () => window.removeEventListener("popstate", syncVendorFromUrl);
+    window.addEventListener('popstate', followProductLink);
+    return () => window.removeEventListener('popstate', followProductLink);
   }, []);
+  function closeProductPreview() {
+    const url = new URL(location.href);
+    if (url.searchParams.has('productId')) {
+      url.searchParams.delete('productId');
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setViewingProductId(null);
+  }
   useEffect(() => {
     let active = true;
     api.request<typeof options>(`/admin/products/filter-options?hideTestData=${hideTestData}`)
@@ -515,7 +527,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
           viewOnly
           adminContext
           vendorNameOverride={viewingVendorName}
-          onDone={() => setViewingProductId(null)}
+          onDone={closeProductPreview}
           onChanged={() => setRefreshKey((value) => value + 1)}
         />
       )}

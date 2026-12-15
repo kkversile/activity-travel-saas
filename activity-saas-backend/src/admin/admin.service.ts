@@ -1706,6 +1706,7 @@ export class AdminService {
     const items = await Promise.all(identifiers.map(async (identifier: any) => {
       const { entityType, entityId, publicCode } = identifier;
       let title = publicCode; let detail = entityType; let page: string | null = null;
+      let productId: string | undefined;
       switch (entityType) {
         case PublicEntity.VENDOR: {
           const row = await this.prisma.tenant.findUnique({ where: { id: entityId }, select: { name: true, vendorProfile: { select: { legalBusinessName: true, operatingCity: true } } } });
@@ -1725,11 +1726,11 @@ export class AdminService {
         }
         case PublicEntity.VARIANT: {
           const row = await this.prisma.productVariant.findUnique({ where: { id: entityId }, select: { name: true, product: { select: { id: true, currentRevision: { select: { productName: true } } } } } });
-          if (!row) return null; title = row.name || row.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; break;
+          if (!row) return null; title = row.name || row.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; productId = row.product.id; break;
         }
         case PublicEntity.RATE_PLAN: {
-          const row = await this.prisma.ratePlan.findUnique({ where: { id: entityId }, select: { name: true, variant: { select: { product: { select: { currentRevision: { select: { productName: true } } } } } } } });
-          if (!row) return null; title = row.name || row.variant.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; break;
+          const row = await this.prisma.ratePlan.findUnique({ where: { id: entityId }, select: { name: true, variant: { select: { product: { select: { id: true, currentRevision: { select: { productName: true } } } } } } } });
+          if (!row) return null; title = row.name || row.variant.product.currentRevision?.productName || publicCode; detail = publicCode; page = 'products'; productId = row.variant.product.id; break;
         }
         case PublicEntity.MASTER_PRODUCT: {
           const row = await this.prisma.experienceMaster.findUnique({ where: { id: entityId }, select: { canonicalName: true, cityName: true } });
@@ -1797,7 +1798,7 @@ export class AdminService {
         }
         default: return null;
       }
-      return { id: entityId, entityType, publicCode, title, detail, page };
+      return { id: entityId, entityType, publicCode, title, detail, page, ...(productId && { productId }) };
     }));
     const [vendorShortCodes, voucherVersions] = await Promise.all([
       canReadVendor ? this.prisma.vendorProfile.findMany({
