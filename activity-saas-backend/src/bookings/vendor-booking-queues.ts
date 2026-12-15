@@ -1,4 +1,4 @@
-import type { Booking, Prisma } from '@prisma/client';
+import { type Booking, Prisma } from '@prisma/client';
 import { localPurchaseDate } from './open-dated';
 
 type ServiceWindow = Pick<Booking, 'openValidFrom' | 'openValidTo' | 'sessionId' | 'serviceDate' | 'serviceTimezone'>;
@@ -25,8 +25,12 @@ export function vendorQueueFilters(now = new Date(), zones: string[] = []): Reco
   const otherDays = zones.map(zone => ({ zone, date: localPurchaseDate(now, zone) }))
     .filter(({ date }) => +date !== +today);
   const cancelled = ['CANCELLED', 'VENDOR_REJECTED', 'MANUAL_REJECTED', 'CONFIRMATION_EXPIRED'] as const;
-  // A recorded no-show is a cancellation for settlement only. Negate the
-  // whole relation so cancellations with missing policy JSON still match.
+  // A recorded no-show is a cancellation for settlement only.
+  // PostgreSQL NOT (policy = 'NO_SHOW') is unknown when the JSON key
+  // is missing. Include missing and JSON-null policies explicitly.
+  const missingPolicy: Prisma.BookingWhereInput = {
+    cancellation: { is: { calculationSnapshot: { path: ['policy'], equals: Prisma.AnyNull } } },
+  };
   const recordedNoShow: Prisma.BookingWhereInput = {
     status: 'CANCELLED', cancellation: { is: { calculationSnapshot: { path: ['policy'], equals: 'NO_SHOW' } } },
   };
@@ -62,7 +66,7 @@ export function vendorQueueFilters(now = new Date(), zones: string[] = []): Reco
       { status: { notIn: [...terminal, ...pending] }, OR: elapsed },
     ] },
     CANCELLED: { OR: [
-      { status: { in: [...cancelled] }, NOT: recordedNoShow },
+      { status: { in: [...cancelled] }, OR: [{ NOT: recordedNoShow }, missingPolicy] },
       { status: { in: [...pending] }, OR: elapsed },
     ] },
     ALL: {},
