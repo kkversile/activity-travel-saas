@@ -41,8 +41,8 @@ export class PlatformCouponRedemptionsController {
   }
 
   @Get(':id') @Header('Cache-Control', 'private, no-store')
-  details(@Param('couponId', ParseUUIDPipe) couponId: string, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.details(couponId, id);
+  details(@CurrentUser() actor: AuthUser, @Param('couponId', ParseUUIDPipe) couponId: string, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.details(actor, couponId, id);
   }
 
   @Post()

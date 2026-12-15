@@ -97,8 +97,12 @@ it('keeps the coupon and the exact evidence in the URL without showing stale rev
     status: 'ACTIVE', redeemedCount: 0, pendingRedemptions: 2 };
   const first = { id: 'receipt-1', bookingReference: 'VY-100', sourceReference: 'First source receipt',
     amount: '40', createdAt: '2026-12-01T00:00:00Z', status: 'PENDING', alreadyCounted: false,
-    reportedById: 'maker', reportedBy: { fullName: 'Revenue owner' } };
-  const second = { ...first, id: 'receipt-2', bookingReference: 'VY-200', sourceReference: 'Second source receipt' };
+    reportedById: 'maker', reportedBy: { fullName: 'Revenue owner' },
+    terms: { discountType: 'FIXED', discountValue: '50', minimumOrder: '1500', discountCap: null,
+      firstBookingOnly: true, startsAt: null, endsAt: null },
+    bookingEvidence: { bookedAt: '2026-12-01T00:00:00Z', channel: 'VOYA_WEB', total: '1500', postedVoyaFunding: '50' } };
+  const second = { ...first, id: 'receipt-2', bookingReference: 'VY-200', sourceReference: 'Second source receipt',
+    approvalBlocker: 'The funding record changed. Submit the updated evidence for review.' };
   let finishSecond!: (value: typeof second) => void;
   const waiting = new Promise<typeof second>(resolve => { finishSecond = resolve; });
   const lookup = '/admin/platform-coupons/coupon-1/redemptions';
@@ -116,6 +120,8 @@ it('keeps the coupon and the exact evidence in the URL without showing stale rev
   const dialog = within(screen.getByRole('dialog', { name: 'FIRSTTRIP redemptions' }));
   fireEvent.click(await dialog.findByRole('button', { name: 'Open evidence for VY-100' }));
   expect(await dialog.findByRole('button', { name: 'Verify redemption' })).toBeEnabled();
+  expect(dialog.getByText('First booking only')).toBeVisible();
+  expect(dialog.getByText('Currently posted Voya funding')).toBeVisible();
   expect(location.search).toBe('?couponId=coupon-1&redemptionId=receipt-1');
 
   history.pushState({}, '', '/admin/promotions?couponId=coupon-1&redemptionId=receipt-2');
@@ -125,6 +131,9 @@ it('keeps the coupon and the exact evidence in the URL without showing stale rev
   expect(dialog.queryByRole('button', { name: 'Verify redemption' })).not.toBeInTheDocument();
   finishSecond(second);
   expect(await dialog.findByText('Second source receipt')).toBeVisible();
+  expect(dialog.getByRole('alert')).toHaveTextContent('The funding record changed.');
+  expect(dialog.getByRole('button', { name: 'Verify redemption' })).toBeDisabled();
+  expect(dialog.getByRole('button', { name: 'Reject evidence' })).toBeVisible();
   fireEvent.click(dialog.getByRole('button', { name: 'Back to redemptions' }));
   expect(location.search).toBe('?couponId=coupon-1');
   expect(await dialog.findByRole('button', { name: 'Open evidence for VY-200' })).toBeVisible();
