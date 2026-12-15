@@ -218,7 +218,7 @@ export function FulfilmentDrawer({
           </dd>
           <dt>Lead guest</dt>
           <dd>
-            {booking.leadName || '—'} · {booking.pax} guests
+            {booking.leadName || '—'} · {booking.pax} {booking.pax === 1 ? 'guest' : 'guests'}
           </dd>
           {canManage && (
             <>

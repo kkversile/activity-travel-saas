@@ -117,6 +117,7 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
   }, [result?.counts.PROCESSING]);
 
   const guests = manifest?.sessions.flatMap((session) => session.pickupGroups.flatMap((group) => group.bookings));
+  const totalGuests = guests?.reduce((n, row) => n + row.pax, 0);
   const counts = result?.counts;
   const pages = Math.max(1, Math.ceil((counts?.[queue] || 0) / (result?.take || 20)));
   function filter(key: Queue) {
@@ -145,7 +146,7 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
           <div>
             Bookings on guest list<strong>{guests?.length ?? '—'}</strong>
             <small>
-              {dateLabel(date)} · {guests?.reduce((n, row) => n + row.pax, 0) ?? '—'} guests
+              {dateLabel(date)} · {totalGuests ?? '—'} {totalGuests === 1 ? 'guest' : 'guests'}
             </small>
           </div>
         )}
@@ -234,7 +235,7 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
                       <td data-label="Product · lead guest">
                         {row.booking.snapshot?.productSnapshot?.productName || 'Experience'}
                         <small>
-                          {row.booking.leadName} · {row.booking.pax} guests
+                          {row.booking.leadName} · {row.booking.pax} {row.booking.pax === 1 ? 'guest' : 'guests'}
                         </small>
                       </td>
                       <td data-label="Service">
@@ -260,7 +261,7 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
             </div>
             <footer className="fc-tools">
               <small aria-live="polite">
-                Page {page} of {pages} · {counts?.[queue]} results
+                Page {page} of {pages} · {counts?.[queue]} {counts?.[queue] === 1 ? 'result' : 'results'}
               </small>
               <button className="btn small" disabled={loading || page <= 1} onClick={() => setPage(page - 1)}>
                 Previous
