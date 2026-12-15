@@ -36,7 +36,9 @@ export class AdminReportSchedulesService {
 
   async list(user: AuthUser) {
     const items = await this.prisma.adminReportSchedule.findMany({ where: { userId: user.sub },
-      select: { reportId: true, format: true, enabled: true, nextRunAt: true, lastRunAt: true, lastStatus: true } });
+      select: { reportId: true, format: true, enabled: true, nextRunAt: true, lastRunAt: true, lastStatus: true,
+        lastAttachmentName: true, lastEmailSubject: true, lastSmtpAcceptedAt: true, lastMessageId: true },
+    });
     return { deliveryAvailable: Boolean(this.smtp()), items };
   }
 
@@ -93,7 +95,8 @@ export class AdminReportSchedulesService {
         const startedAt = new Date();
         const claimed = await this.prisma.adminReportSchedule.updateMany({
           where: { ...key, enabled: true, nextRunAt: schedule.nextRunAt, format: schedule.format },
-          data: { nextRunAt: nextWeeklyRun(now), lastRunAt: startedAt, lastStatus: 'PREPARING' },
+          data: { nextRunAt: nextWeeklyRun(now), lastRunAt: startedAt, lastStatus: 'PREPARING',
+            lastAttachmentName: null, lastEmailSubject: null, lastSmtpAcceptedAt: null, lastMessageId: null },
         });
         if (!claimed.count) continue;
         const attempt = { ...key, lastRunAt: startedAt };
@@ -124,29 +127,34 @@ export class AdminReportSchedulesService {
             workbook.addWorksheet('Report').addRows(rows);
             attachment = Buffer.from(await workbook.xlsx.writeBuffer());
           }
+          const ext = schedule.format.toLowerCase();
+          const snapshot = 'asOf' in data ? data.asOf : null;
+          const suffix = snapshot ? snapshot.slice(0, 10) : `${from}_${to}`;
+          const periodLabel = snapshot ? 'Current as of ' + suffix : from + ' to ' + to;
+          const subject = `Voya ${report.name} · ${periodLabel}`;
+          const filename = `voya-${report.id}-${suffix}.${ext}`;
           const readyToSend = await this.prisma.adminReportSchedule.updateMany({
             where: { ...preparation, enabled: true,
               user: { active: true, mustChangePassword: false, email: actor.email, role: actor.role, staffRole: actor.staffRole } },
-            data: { lastStatus: 'SENDING' },
+            data: { lastStatus: 'SENDING', lastAttachmentName: filename, lastEmailSubject: subject },
           });
           if (!readyToSend.count) {
             await this.prisma.adminReportSchedule.updateMany({ where: preparation, data: { lastStatus: 'CANCELLED' } });
             continue;
           }
-          const ext = schedule.format.toLowerCase();
-          const snapshot = 'asOf' in data ? data.asOf : null;
-          const suffix = snapshot ? snapshot.slice(0, 10) : `${from}_${to}`;
-          const periodLabel = snapshot ? 'Current as of ' + suffix : from + ' to ' + to;
-          await transporter.sendMail({
+          const info = await transporter.sendMail({
             from: { name: process.env.SMTP_FROM_NAME || 'Voya', address: process.env.SMTP_FROM_EMAIL || options.auth.user },
             to: actor.email,
-            subject: `Voya ${report.name} · ${periodLabel}`,
+            subject,
             text: `Your weekly Voya report is attached. ${periodLabel} (UTC). Manage delivery in Admin Reports.`,
-            attachments: [{ filename: `voya-${report.id}-${suffix}.${ext}`, content: attachment }],
+            attachments: [{ filename, content: attachment }],
           });
-          smtpAccepted = true;
+          smtpAccepted = info.accepted.length > 0;
           await this.prisma.adminReportSchedule.updateMany({
-            where: { ...attempt, lastStatus: { in: ['SENDING', 'UNCONFIRMED'] } }, data: { lastStatus: 'SENT' },
+            where: { ...attempt, lastStatus: { in: ['SENDING', 'UNCONFIRMED'] } },
+            data: smtpAccepted
+              ? { lastStatus: 'SENT', lastSmtpAcceptedAt: new Date(), lastMessageId: info.messageId || null }
+              : { lastStatus: 'UNCONFIRMED' },
           });
         } catch {
           this.log.warn(`Could not complete weekly report delivery for ${schedule.reportId}`);

@@ -69,7 +69,7 @@ it('schedules weekly delivery, edits the attachment format, and pauses it', asyn
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pause weekly email' }));
   expect(await screen.findByText('Weekly delivery paused for Agent performance.')).toBeVisible();
   expect(request).toHaveBeenCalledWith('/admin/report-schedules/agents/pause', { method: 'PATCH' });
-  const reopen = await screen.findByRole('button', { name: 'Schedule Agent performance' });
+  const reopen = await screen.findByRole('button', { name: 'Manage schedule for Agent performance' });
   await vi.waitFor(() => expect(reopen).toBeEnabled());
   fireEvent.click(reopen);
   expect(within(screen.getByRole('dialog')).getByText(/Stopped before sending/)).toBeVisible();
@@ -104,6 +104,33 @@ it('refreshes the recorded delivery outcome without changing the schedule or a d
   expect(format).toHaveValue('XLSX');
   expect(dialog.queryByRole('alert')).not.toBeInTheDocument();
   expect(request.mock.calls.some(([, options]) => options?.method)).toBe(false);
+});
+
+it('shows the last attempt email details for a paused schedule when mail is unavailable', async () => {
+  const attempt = '2026-12-14T03:30:00.000Z';
+  const accepted = '2026-12-14T03:30:01.000Z';
+  vi.spyOn(api, 'request').mockImplementation(async path => (path === '/admin/reports' ?
+    [{ id: 'payouts', name: 'Payouts' }] : {
+      deliveryAvailable: false, items: [{
+        reportId: 'payouts', enabled: false, format: 'XLSX', nextRunAt: '2026-12-21T03:30:00.000Z',
+        lastRunAt: attempt, lastStatus: 'SENT', lastSmtpAcceptedAt: accepted,
+        lastAttachmentName: 'voya-payouts-2026-12-07_2026-12-13.csv',
+        lastEmailSubject: 'Voya Payouts · 2026-12-07 to 2026-12-13',
+        lastMessageId: '<payout-report@example.invalid>',
+      }],
+    }) as never);
+  render(<AdminReports />);
+  const manage = await screen.findByRole('button', { name: 'Manage schedule for Payouts' });
+  await vi.waitFor(() => expect(manage).toBeEnabled());
+  fireEvent.click(manage);
+  const dialog = within(screen.getByRole('dialog', { name: 'Manage schedule for Payouts' }));
+  expect(dialog.getByText(/Accepted by the mail server/)).toBeVisible();
+  const receipt = within(dialog.getByLabelText('Last attempt email details'));
+  expect(receipt.getByText('voya-payouts-2026-12-07_2026-12-13.csv')).toBeVisible();
+  expect(receipt.getByText('Voya Payouts · 2026-12-07 to 2026-12-13')).toBeVisible();
+  expect(receipt.getByText('<payout-report@example.invalid>')).toBeVisible();
+  expect(receipt.getByText(/14 Dec 2026/)).toHaveAttribute('datetime', accepted);
+  expect(dialog.getByRole('button', { name: 'Resume weekly email' })).toBeDisabled();
 });
 
 it('downloads the current supply gaps even with an incomplete custom date range', async () => {
