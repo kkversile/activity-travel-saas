@@ -253,6 +253,50 @@ describe('Admin bookings search and channels', () => {
     await waitFor(() => expect(request.mock.calls.some(([path]) => path.includes('view=UPCOMING') && path.includes('vendorTenantId=v') && path.includes('channel=MakeMyTrip'))).toBe(true));
   });
 
+  it('retains the selected register filters in booking links and restores them after a deadline alert', async () => {
+    const page = {
+      items: [booking],
+      filterOptions: { vendors: [{ id: 'v', name: 'Supplier One' }], channels: ['MakeMyTrip'] },
+      pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+    };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?') ? page : booking) as never);
+    const first = render(<AdminBookings />);
+    await screen.findByRole('table');
+    fireEvent.click(screen.getByRole('button', { name: 'Upcoming' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Channel' }), { target: { value: 'source:MakeMyTrip' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Vendor' }), { target: { value: 'v' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Booking status' }), { target: { value: 'REJECTED' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search bookings' }), { target: { value: 'Guest phone search' } });
+    const link = await screen.findByRole('link', { name: booking.publicCode });
+    const detailUrl = link.getAttribute('href')!;
+    const params = new URL(detailUrl, location.origin).searchParams;
+    expect(Object.fromEntries(params)).toEqual({
+      view: 'upcoming', channel: 'source:MakeMyTrip', vendorId: 'v', status: 'REJECTED', bookingId: booking.id,
+    });
+
+    const register = location.href;
+    window.history.pushState({}, '', '/admin/bookings?section=confirmation-due');
+    fireEvent(window, new PopStateEvent('popstate'));
+    await waitFor(() => expect(request.mock.lastCall?.[0]).toContain('view=ALL&confirmationDueSoon=1'));
+    window.history.replaceState({}, '', register);
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(screen.getByRole('button', { name: 'Upcoming' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('combobox', { name: 'Vendor' })).toHaveValue('v');
+    expect(screen.getByRole('combobox', { name: 'Channel' })).toHaveValue('source:MakeMyTrip');
+    expect(screen.getByRole('combobox', { name: 'Booking status' })).toHaveValue('REJECTED');
+    expect(screen.queryByText('Vendor confirmation due in the next 2 hours')).not.toBeInTheDocument();
+    await waitFor(() => expect(request.mock.lastCall?.[0]).toContain('view=UPCOMING&vendorTenantId=v&statusGroup=REJECTED&channel=MakeMyTrip'));
+
+    first.unmount();
+    window.history.replaceState({}, '', detailUrl);
+    render(<AdminBookings />);
+    expect(await screen.findByRole('dialog', { name: booking.publicCode })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Upcoming' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('textbox', { name: 'Search bookings' })).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(location.href).toBe(register);
+  });
+
   it('starts a guest dispute with the exact booking selected', async () => {
     vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
       ? { items: [booking], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : booking) as never);
