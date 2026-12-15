@@ -939,14 +939,14 @@ export class ExperienceMatchingService {
     const visible = rows.flatMap(row => {
       const { sourceProduct, candidateProduct } = row;
       if (sourceProduct.tenantId === candidateProduct.tenantId || !sourceProduct.currentRevision || !candidateProduct.currentRevision) return [];
-      const confidence = productMatchConfidence(sourceProduct.currentRevision, candidateProduct.currentRevision);
+      const { confidence, factors } = compareProductMatch(sourceProduct.currentRevision, candidateProduct.currentRevision);
       if (confidence < minimumMatchConfidence) return [];
       const master = sourceProduct.experienceMaster ?? candidateProduct.experienceMaster;
       const [source, candidate] = sourceProduct.experienceMaster ? [candidateProduct, sourceProduct] : [sourceProduct, candidateProduct];
       if (candidate.experienceMasterId && masterVendors.has(candidate.experienceMasterId + ':' + source.tenantId)) return [];
       const link = suggestedMasterLink(source, candidate);
       if (link && rejected.has(masterMatchKey(link))) return [];
-      return [{ id: row.id, confidence, fingerprint: row.fingerprint, createdAt: row.createdAt,
+      return [{ id: row.id, confidence, factors, fingerprint: row.fingerprint, createdAt: row.createdAt,
         matchVersion: matchVersion(sourceProduct, candidateProduct),
         source: this.productSummary(source), candidate: this.productSummary(candidate), existingMasterName: master?.canonicalName ?? null }];
     }).sort((left, right) => right.confidence - left.confidence ||

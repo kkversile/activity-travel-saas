@@ -20,6 +20,7 @@ type Product = {
 type Suggestion = {
   id: string;
   confidence: number;
+  factors?: PairComparison["factors"];
   fingerprint: string;
   matchVersion?: string;
   existingMasterName?: string | null;
@@ -165,6 +166,21 @@ const scoreFields = [
   { key: "duration", label: "Duration", max: 6 },
   { key: "proximity", label: "Location", max: 6 },
 ] as const;
+
+function MatchScoreFactors({ factors }: { factors: NonNullable<PairComparison["factors"]> }) {
+  return (
+    <div className="matching-score-fields">
+      {scoreFields.map(field => {
+        const points = factors[field.key];
+        return (
+          <span className={points === field.max ? "matched" : "unmatched"} key={field.key}>
+            {field.label} {Number(points.toFixed(1))}/{field.max}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 
 function connectionLabel(value?: string | null) {
   if (value === 'SUPPLIER_API') return 'Supplier API';
@@ -644,8 +660,17 @@ export default function AdminExperienceMatching({ canApprove = false, canManageM
                 <tbody>{suggestions.map(item => <tr key={item.id}>
                   <td><b>{item.source.name}</b><small>{item.source.vendor.name} · {item.source.destination}</small></td>
                   <td><b>{item.existingMasterName || item.candidate.name}</b>
-                    <small>{item.candidate.vendor.name} · {item.candidate.destination}</small></td>
-                  <td>{item.confidence}%</td>
+                    <small>{item.candidate.vendor.name} · {item.candidate.destination}</small>
+                    {item.existingMasterName && item.existingMasterName !== item.candidate.name && (
+                      <small>Compared offer · {item.candidate.name}</small>
+                    )}
+                  </td>
+                  <td>{item.factors ? (
+                    <details className="matching-suggestion-score">
+                      <summary aria-label={`${item.confidence}% similarity breakdown`}>{item.confidence}%</summary>
+                      <MatchScoreFactors factors={item.factors} />
+                    </details>
+                  ) : <>{item.confidence}%</>}</td>
                   {canApprove && <td><div className="row-actions">
                     <button className="btn primary small" disabled={busy} onClick={() => void accept(item)}>
                       {item.existingMasterName ? "Link" : "Create master"}
@@ -1005,16 +1030,9 @@ export default function AdminExperienceMatching({ canApprove = false, canManageM
                 <h3>Pair match score: {matchScore.confidence}%</h3>
                 <p>Uses the same score as Suggested matches, which requires {matchScore.minimumConfidence}%.</p>
               </div>
-              <div className="matching-score-fields">
-                {matchFactors && scoreFields.map(field => {
-                  const points = matchFactors[field.key];
-                  return <span className={points === field.max ? "matched" : "unmatched"} key={field.key}>
-                    {field.label} {Number(points.toFixed(1))}/{field.max}
-                  </span>;
-                })}
-                {matchScore.reason === "LOCATION_OR_TYPE" && <p>Suggested matches require the same activity type, city, state, and country.</p>}
-                {matchScore.reason === "NAME" && <p>The names are too different for a suggested match.</p>}
-              </div>
+              {matchFactors && <MatchScoreFactors factors={matchFactors} />}
+              {matchScore.reason === "LOCATION_OR_TYPE" && <p>Suggested matches require the same activity type, city, state, and country.</p>}
+              {matchScore.reason === "NAME" && <p>The names are too different for a suggested match.</p>}
             </div>
           )}
           {canManageMasters && <div className="experience-footer-actions">

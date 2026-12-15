@@ -184,7 +184,7 @@ it('shows live weights and lets QC link a suggestion without access to agent acc
   const candidate = { id: 'candidate', name: 'Kayak at sunset', destination: 'Panjim', vendor: { name: 'Vendor B' } };
   const request = vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
     if (path.endsWith('/suggestions')) return [{ id: 'suggestion', confidence: 92, source, candidate, existingMasterName: 'Sunset kayak experience',
-      matchVersion: 'a'.repeat(64) }] as never;
+      factors: { name: 82, category: 6, duration: 1, proximity: 3 }, matchVersion: 'a'.repeat(64) }] as never;
     if (path.includes('/selection-rules')) return { scope: 'GLOBAL', status: 'LIVE', objective: 'MARGIN', priceWeight: 40, ratingWeight: 25,
       reliabilityWeight: 20, inventoryWeight: 10, contractWeight: 5, lockMinutes: 15, allocation: 'WINNER_TAKES_ALL' } as never;
     if (path.endsWith('/decide')) return { canonicalName: 'Sunset kayak experience' } as never;
@@ -193,7 +193,14 @@ it('shows live weights and lets QC link a suggestion without access to agent acc
     return [] as never;
   });
   render(<AdminExperienceMatching canApprove />);
-  expect(await screen.findByText('92%')).toBeVisible();
+  const row = await screen.findByRole('row', { name: /Sunset kayak experience/ });
+  expect(within(row).getByText('Compared offer · Kayak at sunset')).toBeVisible();
+  const similarity = within(row).getByText('92%');
+  expect(similarity).toBeVisible();
+  fireEvent.click(similarity);
+  expect(within(row).getByText('Product name 82/82')).toBeVisible();
+  expect(within(row).getByText('Duration 1/6')).toBeVisible();
+  expect(within(row).getByText('Location 3/6')).toBeVisible();
   expect(screen.getByRole('meter', { name: 'Weight for Our net margin' })).toHaveAttribute('value', '40');
   fireEvent.click(screen.getByRole('button', { name: 'Link' }));
   expect(await screen.findByText('Linked Sunset kayak trip to Sunset kayak experience.')).toBeVisible();
