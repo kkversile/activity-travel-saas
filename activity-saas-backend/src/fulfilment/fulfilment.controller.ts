@@ -54,8 +54,20 @@ export class ManifestController {
 
   constructor(private readonly service: FulfilmentService) {}
   @Get() @Permissions('manifest.view') manifest(@CurrentUser() user: AuthUser, @Query('serviceDate') serviceDate: string, @Query() filters: any) { if (!serviceDate) throw new BadRequestException('serviceDate is required'); return this.service.manifest(user, serviceDate, filters); }
+  @Get('export.pdf') @Permissions('manifest.view')
+  async pdf(@CurrentUser() user: AuthUser, @Query('serviceDate') date: string, @Query() filters: any, @Res() response: Response) {
+    const file = await this.service.manifestPdf(user, date, filters);
+    response.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="guest-list-' + date + '.pdf"', 'Cache-Control': 'private, no-store' });
+    response.send(file);
+  }
+  @Get('recipients') @Permissions('manifest.view')
+  staff(@CurrentUser() user: AuthUser, @Query('outletId') outletId?: string) { return this.service.recipients(user, outletId); }
+  @Post('whatsapp') @Permissions('manifest.view')
+  send(@CurrentUser() user: AuthUser, @Query('serviceDate') date: string, @Query() filters: any, @Body('staffId') staffId: string) {
+    return this.service.shareManifest(user, date, filters, staffId);
+  }
   @Get('export.csv') @Permissions('manifest.view') async csv(@CurrentUser() user: AuthUser, @Query('serviceDate') serviceDate: string, @Query() filters: any, @Res() response: Response) { if (!serviceDate) throw new BadRequestException('serviceDate is required'); response.setHeader('Content-Type', 'text/csv; charset=utf-8'); response.setHeader('Content-Disposition', `attachment; filename="manifest-${serviceDate}.csv"`); response.send(await this.service.manifestCsv(user, serviceDate, filters)); }
   @SetMetadata('voya.checkIn', true)
-  @Post('bookings/:id/check-in') @Permissions('manifest.checkin') checkIn(@CurrentUser() user: AuthUser, @Param('id') id: string, @Headers('x-check-in-note') note?: string) { return this.service.checkIn(user, id, note); }
+  @Post('bookings/:id/check-in') @Permissions('manifest.checkin') checkIn(@CurrentUser() user: AuthUser, @Param('id') id: string, @Headers('x-check-in-note') note?: string, @Body('voucherCode') code?: string) { return this.service.checkIn(user, id, note, code); }
   @Post('bookings/:id/complete') @Permissions('manifest.checkin') complete(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() dto: CompleteBookingDto) { return this.service.complete(user, id, dto); }
 }

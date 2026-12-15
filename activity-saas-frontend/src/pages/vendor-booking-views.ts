@@ -50,10 +50,10 @@ export function remaining(row: VendorBooking, now: number) {
   if (row.status !== 'PENDING_VENDOR_CONFIRMATION' || !row.confirmationDueAt) return null;
   const seconds = Math.ceil((Date.parse(row.confirmationDueAt) - now) / 1000);
   if (seconds <= 0) return 'Deadline passed';
-  if (seconds < 60) return 'Expires in ' + seconds + 's';
-  return 'Expires in ' + (seconds >= 3600 ? Math.floor(seconds / 3600) + 'h ' : '') + (Math.floor(seconds / 60) % 60) + 'm';
+  if (seconds < 60) return 'expires in ' + seconds + 's';
+  return 'expires in ' + (seconds >= 3600 ? Math.floor(seconds / 3600) + 'h ' : '') + (Math.floor(seconds / 60) % 60) + 'm';
 }
-export const leadName = (row: VendorBooking) => row.customerName || row.travellers.find((t) => t.isLead)?.fullName || '—';
+export const leadName = (row: VendorBooking) => row.travellers?.find((t) => t.isLead)?.fullName?.trim() || row.customerName || '—';
 export function guestCount(row: VendorBooking) {
   return (
     row.travellers.reduce((n, t) => n + Number(t.quantity || 1), 0) ||
@@ -62,5 +62,8 @@ export function guestCount(row: VendorBooking) {
 }
 export function payout(row: VendorBooking) {
   const amount = row.economics?.netVendorPayable ?? row.economics?.vendorPayable;
-  return amount == null ? '—' : money(amount, row.economics?.currency || row.currency);
+  const currency = row.economics?.currency || row.currency;
+  if (amount == null) return '—';
+  const formatted = money(amount, currency);
+  return currency === 'INR' ? formatted.replace(/\.00$/, '') : formatted;
 }

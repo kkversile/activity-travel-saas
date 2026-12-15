@@ -131,7 +131,7 @@ export default function VendorShell({
 
   return <div className={[
     'partner-app-shell', 'vendor-reference-shell',
-    (['promotions', 'reviews', 'bookings'].includes(activeKey) ||
+    (['promotions', 'reviews'].includes(activeKey) ||
       (activeKey === 'onboarding' && onboardingStatus === 'APPROVED')) && 'partner-configured-shell',
     activeKey === 'promotions' && 'partner-promotions-shell',
     activeKey === 'reviews' && 'partner-reviews-shell',
@@ -183,6 +183,7 @@ export default function VendorShell({
         <div className="partner-topbar-popover" id="partner-account-menu" popover="auto">
           <b>{vendorName}</b><p>{[vendorLocation, statusLabel].filter(Boolean).join(' · ')}</p>
           {navItems.some(item => item.key === 'onboarding') && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('onboarding')}>Business profile &amp; KYC</button>}
+          {navItems.some(item => item.key === 'agreement') && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('agreement')}>Agreement</button>}
           <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('settings')}>Team &amp; settings</button>
           {showHelp && <button type="button" popoverTarget="partner-account-menu" popoverTargetAction="hide" onClick={() => go('help')}>Help &amp; support</button>}
           <SessionButton/>

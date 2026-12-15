@@ -1,0 +1,368 @@
+.fc-page,
+dialog.fc-drawer {
+  font: 400 15px/1.5 var(--partner-font, system-ui);
+  color: var(--voya-text);
+  min-width: 0;
+}
+.fc-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.fc-page :is(h1, h2),
+.fc-drawer :is(h2, h3) {
+  margin: 0;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: normal;
+}
+.fc-page h1 {
+  font-size: clamp(24px, 2.3vw, 32px);
+}
+.fc-page h2,
+.fc-drawer h2 {
+  font-size: 19px;
+}
+.fc-drawer h3 {
+  font-size: 16px;
+  margin-bottom: 6px;
+}
+.fc-head,
+.fc-tools,
+.fc-share,
+.fc-line,
+.fc-session {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fc-head,
+.fc-line,
+.fc-session {
+  justify-content: space-between;
+}
+.fc-head p,
+.fc-drawer p {
+  margin: 4px 0;
+  font-size: 14px;
+  color: var(--voya-muted);
+}
+.fc-page small,
+.fc-drawer small,
+.fc-table small {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--voya-muted);
+}
+.fc-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 14px;
+}
+.fc-panel,
+.fc-metrics > * {
+  border-radius: 14px;
+  background: var(--voya-surface);
+  border: 1px solid var(--voya-border);
+  padding: 16px;
+  min-width: 0;
+  text-align: left;
+}
+.fc-metrics > * {
+  font: 500 13px/1.5 var(--partner-font);
+  color: var(--voya-muted);
+}
+.fc-metrics strong {
+  display: block;
+  color: var(--voya-text);
+  font-size: 28px;
+  line-height: 1.3;
+  font-weight: 650;
+}
+.fc-metrics button:hover {
+  border-color: var(--voya-primary);
+}
+.fc-tools :is(h2, small) {
+  margin-right: auto;
+}
+.fc-page .fc-tools .btn,
+.fc-drawer .fc-tools .btn,
+.home-guest-dialog .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: auto;
+  min-height: 40px;
+  width: auto;
+  padding: 8px 13px;
+  font-size: 14px;
+  line-height: 1.25;
+  border-radius: 8px;
+}
+.fc-page .fc-tools .btn.small,
+.fc-drawer .fc-tools .btn.small,
+.home-guest-dialog .btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.fc-share {
+  flex-basis: 100%;
+  color: var(--voya-muted);
+  font-size: 14px;
+}
+.fc-panel .fc-tools input[type='search'] {
+  width: min(100%, 350px);
+  height: 40px;
+}
+.fc-panel .table-wrap {
+  margin: 14px 0 0;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+}
+.fc-panel footer {
+  margin-top: 12px;
+}
+.fc-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0;
+}
+.fc-tabs button {
+  border: 1px solid var(--voya-border);
+  border-radius: 24px;
+  padding: 6px 11px;
+  color: var(--voya-text);
+  background: var(--voya-surface);
+  font: 500 13px/1.5 var(--partner-font);
+}
+.fc-tabs button[aria-pressed='true'] {
+  color: var(--voya-primary-text);
+  background: var(--voya-primary);
+  border-color: var(--voya-primary);
+}
+.fc-tabs b {
+  margin-left: 3px;
+  font-weight: 600;
+}
+.partner-app-shell .table-wrap table.fc-table {
+  width: 100%;
+  min-width: 0;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.partner-app-shell table.fc-table :is(th, td) {
+  text-transform: none;
+  letter-spacing: normal;
+  padding: 10px;
+  height: auto;
+  line-height: 1.42;
+  border-bottom: 1px solid var(--voya-border);
+  white-space: normal;
+  text-align: left;
+  vertical-align: middle;
+}
+.partner-app-shell table.fc-table th {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--voya-muted);
+  background: transparent;
+}
+.partner-app-shell table.fc-table .guest-manifest-location th {
+  background: color-mix(in srgb, var(--voya-raised) 55%, var(--voya-surface));
+  color: var(--voya-text);
+  padding: 7px 10px;
+}
+.fc-session {
+  font-size: 14px;
+}
+.fc-session progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  accent-color: var(--voya-primary);
+  margin-top: 4px;
+}
+.partner-app-shell table.fc-table .fc-num {
+  text-align: right;
+}
+.fc-queue tbody tr {
+  cursor: pointer;
+}
+.fc-queue tbody tr:is(:hover, :focus-within) td {
+  background: color-mix(in srgb, var(--voya-raised) 55%, var(--voya-surface));
+}
+.fc-table .fc-code {
+  white-space: nowrap;
+}
+.fc-table button.fc-code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--voya-primary);
+  font: 600 14px/1.5 var(--partner-font);
+}
+.fc-tag {
+  display: inline-block;
+  width: fit-content;
+  border-radius: 16px;
+  padding: 2px 9px;
+  font: 600 12px/1.5 var(--partner-font);
+}
+.fc-tag.ok {
+  color: var(--voya-success);
+  background: var(--voya-success-soft);
+}
+.fc-tag.bad,
+.fc-drawer [role='alert'] {
+  color: var(--voya-error);
+  background: var(--voya-error-soft);
+}
+.fc-tag.wait {
+  color: var(--voya-warning);
+  background: var(--voya-warning-soft);
+}
+.fc-tag.info {
+  color: light-dark(#245690, #a7d2ff);
+  background: light-dark(#e7f1fe, #14365b);
+}
+dialog.fc-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  width: min(520px, 100vw);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  border: none;
+  border-radius: 0;
+  background: var(--voya-surface);
+  box-shadow: -10px 0 38px #08141221;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+dialog.fc-drawer::backdrop {
+  background: rgba(8, 20, 18, 0.35);
+}
+body:has(.fc-drawer[open]) {
+  overflow: hidden;
+}
+.fc-drawer article {
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.fc-drawer .fc-head {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.fc-close {
+  flex: none;
+  height: 32px;
+  width: 32px;
+  font-size: 22px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--voya-text);
+  background: var(--voya-raised);
+}
+.fc-drawer dl {
+  display: grid;
+  grid-template-columns: 100px 1fr;
+  gap: 6px;
+  font-size: 14px;
+}
+.fc-drawer dd {
+  margin: 0;
+}
+.fc-drawer dt {
+  color: var(--voya-muted);
+}
+.fc-drawer section,
+.fc-drawer footer {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--voya-border);
+}
+.fc-drawer .fc-tools {
+  margin: 10px 0;
+}
+.fc-drawer .fc-tools select {
+  width: auto;
+}
+.fc-drawer .fc-tools input {
+  flex: 1;
+  min-width: 125px;
+}
+.fc-drawer input[type='file'] {
+  padding: 7px;
+  max-width: 100%;
+  min-height: 0;
+  font-size: 13px;
+  margin-top: 6px;
+}
+.fc-line {
+  padding: 5px 0;
+  font-size: 14px;
+}
+@media (max-width: 800px) {
+  .fc-panel,
+  .fc-metrics > * {
+    padding: 12px;
+  }
+  .fc-metrics {
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fc-metrics > div {
+    grid-column: 1/-1;
+  }
+  .fc-tools h2 {
+    flex-basis: 100%;
+  }
+  .fc-table,
+  .fc-table tbody {
+    display: block;
+  }
+  .fc-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .fc-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--voya-border);
+  }
+  .fc-table tbody .guest-manifest-location th {
+    grid-column: 1/-1;
+  }
+  .partner-app-shell table.fc-table td,
+  .partner-app-shell table.fc-table td.fc-num {
+    border: 0;
+    padding: 7px 4px;
+    text-align: left;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .fc-table td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--voya-muted);
+    font-size: 12px;
+  }
+  .fc-table .fc-code {
+    white-space: normal;
+  }
+  .fc-drawer article {
+    padding: 16px;
+  }
+}

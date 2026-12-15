@@ -3,7 +3,7 @@ import { FulfilmentService } from './fulfilment.service';
 describe('Vendor booking completion', () => {
   const vendor: any = { sub: 'vendor-user', tenantId: 'supplier-1', role: 'VENDOR' };
   function setup(status = 'REDEEMED', endsAt: string | null = '2026-01-01T10:00:00Z') {
-    const booking: any = { id: 'booking-1', vendorTenantId: 'supplier-1', bookingCode: 'VY-1', status, operationalSnapshot: { sessionSnapshot: endsAt ? { endsAt } : {} } };
+    const booking: any = { id: 'booking-1', vendorTenantId: 'supplier-1', bookingCode: 'VY-1', serviceDate: new Date('2026-01-01'), status, operationalSnapshot: { sessionSnapshot: endsAt ? { endsAt } : {} } };
     const tx: any = { reviewInvite: { upsert: jest.fn() }, $queryRawUnsafe: jest.fn().mockResolvedValue([{ id: booking.id }]), booking: { findFirst: jest.fn().mockImplementation(({ where }) => where.vendorTenantId === booking.vendorTenantId ? booking : null), update: jest.fn().mockImplementation(({ data }) => Object.assign(booking, { status: data.status })) }, bookingEvent: { create: jest.fn() } };
     const audit: any = { write: jest.fn() }, outbox: any = { enqueue: jest.fn() };
     const service = new FulfilmentService({ $transaction: (fn: any) => fn(tx) } as any, {} as any, audit, outbox, {} as any, {} as any);

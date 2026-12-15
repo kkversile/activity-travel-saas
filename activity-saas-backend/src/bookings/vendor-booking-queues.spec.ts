@@ -8,6 +8,8 @@ it('includes today in Upcoming at the Indian date boundary without counting open
   expect(filters.TODAY.serviceDate).toEqual(today);
   expect(filters.UPCOMING.OR![0]).toMatchObject({ serviceDate: { gte: today }, OR: filters.TODAY.OR });
   expect(filters.UPCOMING.OR![1]).toMatchObject({ sessionId: null, openValidTo: { gte: today } });
+  expect(filters.UPCOMING.status).toMatchObject({ notIn: expect.arrayContaining(['COMPLETED']) });
+  expect(filters.PAST.OR).toContainEqual({ status: 'COMPLETED' });
   expect(filters.PAST.OR![0]).toMatchObject({ serviceDate: { lt: today } });
   expect(filters.CANCELLED.status).toEqual({ in: expect.arrayContaining(['VENDOR_REJECTED','CONFIRMATION_EXPIRED','CANCELLED']) });
   expect(filters.ACTION).toMatchObject({ status: 'PENDING_VENDOR_CONFIRMATION' });

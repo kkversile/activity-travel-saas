@@ -16,6 +16,7 @@ type List = {
 };
 type Voucher = {
   bookingId: string;
+  publicCode?: string;
   bookingCode: string;
   guestName: string;
   productName: string;
@@ -48,8 +49,8 @@ export function CheckInDesk({ logout, readOnly, change }: { logout: () => void; 
       if (!match) {
         setMatch(await api.request<Voucher>('/vendor/fulfilment/voucher-lookup/' + encodeURIComponent(code.trim())));
       } else {
-        await api.request('/vendor/manifest/bookings/' + match.bookingId + '/check-in', { method: 'POST' });
-        setNotice('Checked in · ' + match.bookingCode);
+        await api.request('/vendor/manifest/bookings/' + match.bookingId + '/check-in', { method: 'POST', body: JSON.stringify({ voucherCode: code.trim() }) });
+        setNotice('Checked in · ' + (match.publicCode || match.bookingCode));
         setMatch(undefined);
         setCode('');
         await load();
@@ -100,7 +101,7 @@ export function CheckInDesk({ logout, readOnly, change }: { logout: () => void; 
         ) : (
           <>
             <p>
-              {match.guestName} · {match.bookingCode} · {match.productName}
+              {match.guestName} · {match.publicCode || match.bookingCode} · {match.productName}
             </p>
             {match.redeemed || match.status !== 'CONFIRMED' ? (
               <strong>{match.redeemed ? 'Already checked in' : match.status}</strong>

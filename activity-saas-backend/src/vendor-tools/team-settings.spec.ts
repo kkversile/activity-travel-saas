@@ -68,8 +68,8 @@ describe('Team and booking settings', () => {
   it('keeps check-in staff out of settings, completion and historical manifests', async () => {
     expect([...permissionsFor(staff)]).toEqual(['manifest.view', 'manifest.checkin']);
     const guard = new JwtAuthGuard(
-      { verifyAsync: async () => staff } as any,
-      { user: { findUnique: async () => staff } } as any,
+      { verifyAsync: async () => ({ ...staff, sid: 'session' }) } as any,
+      { portalSession: { findFirst: async () => ({ verifiedAt: new Date() }) }, user: { findUnique: async () => staff } } as any,
     );
     const act = (handler: Function) =>
       guard.canActivate({
@@ -80,6 +80,9 @@ describe('Team and booking settings', () => {
       ManifestController.prototype.complete,
       ManifestController.prototype.manifest,
       ManifestController.prototype.csv,
+      ManifestController.prototype.pdf,
+      ManifestController.prototype.staff,
+      ManifestController.prototype.send,
     ]) {
       await expect(act(method)).rejects.toThrow(ForbiddenException);
     }
@@ -99,7 +102,7 @@ describe('Team and booking settings', () => {
     const svc = Object.assign(Object.create(FulfilmentService.prototype), { prisma: { voucherVersion: { findFirst } } });
     await expect(svc.lookupVendorVoucher(staff, 'x')).rejects.toThrow();
     expect(findFirst.mock.calls[0][0].where.booking).toMatchObject({
-      serviceDate: expect.any(Date),
+      OR: expect.arrayContaining([{ serviceTimezone: 'Asia/Kolkata', serviceDate: expect.any(Date) }]),
       vendorTenantId: 't',
       outlet: { status: 'ACTIVE', userAccess: { some: { active: true, userId: 'u' } } },
     });

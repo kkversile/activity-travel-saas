@@ -66,7 +66,7 @@ describe('vendor bookings prototype parity', () => {
     const row = within(table).getByRole('row', { name: /TA-BK-1/ });
     expect(within(row).getByText('Sophie Fernandes')).toBeInTheDocument();
     expect(within(row).getByText('3')).toBeInTheDocument();
-    expect(within(row).getByText('₹2,450.00')).toBeInTheDocument();
+    expect(within(row).getByText('₹2,450')).toBeInTheDocument();
     expect(within(row).getByText('Private boat')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'More filters' })).not.toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Product' })).toHaveValue('');

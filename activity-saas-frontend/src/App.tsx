@@ -273,6 +273,7 @@ function PartnerApp() {
     else if (['reviews', 'availability', 'website', 'social'].includes(page) && !canViewCatalogue) content = <div className="alert info" role="status">Your workspace role does not have access to this page.</div>;
     else if (page === 'products') content = <PartnerProductsPage onEditRoute={openVendorProduct} onBulkUploadRoute={() => navigateVendor('bulk-upload')} onAddProductRoute={() => navigateVendor('add-product')} />;
     else if (page === 'edit-product') content = <PartnerEditProductPage productId={vendorProductIdFromPath(window.location.pathname) || ''} onDone={() => navigateVendor('products')} onChanged={() => undefined} />;
+    else if (page === 'fulfilment') content = <FulfilmentCentre canManage={!user.organizationRole || ['OWNER', 'OPERATIONS'].includes(user.organizationRole)} />;
     else if (page === 'bookings') content = <PartnerBookingsPage onActions={syncBookingCount} />;
     else if (page === 'payouts') content = <PartnerPaymentsPage />;
     else if (page === 'onboarding') content = <PartnerOnboardingPage onNavigate={() => navigateVendor('products')} onStatusChange={setOnboardingStatus} />;
@@ -289,7 +290,7 @@ function PartnerApp() {
     else if (page === 'developer-notes') content = <DeveloperNotesPage />;
     else content = <div className="partner-legacy-page"><LegacyComponent /></div>;
     const counts: Record<string, number> = { ...hubCounts, onboarding: hubCounts.kyc };
-    const hubNav = partnerHubNavigation.filter(item => (item.key !== 'agreement' || canViewAgreement)
+    const hubNav = partnerHubNavigation.filter(item => item.section !== 'internal' && (item.key !== 'agreement' || canViewAgreement)
       && (canViewCatalogue || !['reviews', 'availability', 'website', 'social'].includes(item.key)))
       .map(item => ({ ...item, count: counts[item.key] }));
     app = <VendorShell key={workspace + ':' + (activeOutletId || 'all-outlets')} onboardingStatus={onboardingStatus} activeKey={page === 'fulfilment' ? 'bookings' : page} navItems={hubNav} vendorName={vendorName} vendorLocation={[profile?.operatingCity, profile?.operatingRegion].filter(Boolean).join(', ') || user.email} statusLabel={statusLabel} outlets={addProductOutlets} outletAccess={outletAccess || undefined} activeOutletId={activeOutletId} onOutletChange={soleProductOutletId ? undefined : changeVendorOutlet} onNavigate={(key) => navigateVendor(key as VendorPage)} onSignOut={logout} onChangePassword={() => setChangePasswordOpen(true)}><Suspense fallback={<Loading />}>{content}</Suspense></VendorShell>;

@@ -1,5 +1,5 @@
 /* Authenticated Partner Hub follows the vendor reference palette and layout. */
-/* Promotions, Reviews and Bookings inherit the platform palette, including custom colours. */
+/* Promotions and Reviews inherit the platform palette, including custom colours. */
 .vendor-reference-shell.partner-app-shell:where(:not(.partner-configured-shell)) {
   --partner-side: light-dark(#0d3f39, #0a1c19);
   --voya-page: light-dark(#eef5f3, #0d1514);
@@ -232,7 +232,11 @@
   border-radius: 8px; color: var(--voya-text); padding: 9px 10px; box-shadow: none;
 }
 .vendor-reference-shell :is(.partner-hub-search-options, .partner-topbar-popover) button:hover { background: var(--voya-raised); }
-.vendor-reference-shell .partner-topbar-spacer { flex: 1; }
+.vendor-reference-shell .partner-topbar-spacer { flex: 0 1 16px; margin-left:auto; }
+.vendor-reference-shell .partner-sidebar, .vendor-reference-shell .partner-nav { scrollbar-width:thin; scrollbar-color:#4f837c transparent; }
+.vendor-reference-shell .partner-topbar .partner-hub-outlet { max-width:min(260px, 24vw); }
+.vendor-reference-shell .partner-topbar .partner-hub-search { flex:1 1 280px; }
+.vendor-reference-shell .partner-topbar .partner-profile-name { white-space:normal; line-height:1.2; overflow-wrap:anywhere; text-align:left; }
 .vendor-reference-shell :is(.partner-topbar-icon, .partner-topbar-profile, .partner-menu-toggle, .partner-drawer-close) {
   position: relative;
   flex-shrink: 0;

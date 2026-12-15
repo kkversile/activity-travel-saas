@@ -3,6 +3,9 @@ import { Transform } from 'class-transformer';
 import { IsBoolean, IsDateString, IsEmail, IsEnum, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class FulfilmentQueryDto {
+  @IsOptional() @Matches(/^[1-9]\d{0,6}$/) page?: string;
+  @IsOptional() @Matches(/^(ALL|EVIDENCE|PROCESSING|FAILED|READY|TODAY|REVIEW)$/) queue?: string;
+  @IsOptional() @IsString() @MaxLength(150) q?: string;
   @IsOptional() @IsString() outletId?: string;
   @IsOptional() @IsEnum(BookingFulfilmentStatus) status?: BookingFulfilmentStatus;
   @IsOptional() @IsEnum(VoucherGenerationStatus) generationStatus?: VoucherGenerationStatus;

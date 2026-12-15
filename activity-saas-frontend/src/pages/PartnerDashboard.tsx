@@ -3,7 +3,7 @@ import { api, type VendorBooking } from '../api';
 import RedeemVoucher from '../components/RedeemVoucher';
 import { Badge, ErrorBox, Loading, Panel, money, shortDate } from '../components/Ui';
 import { helpLink, VendorHelpContext } from '../vendorHelp';
-import DayGuestList, { type GuestManifest } from './DayGuestList';
+import DayGuestList, { GuestActions, type GuestManifest } from './DayGuestList';
 import { remaining } from './vendor-booking-views';
 import './vendor-home.css';
 
@@ -293,6 +293,7 @@ export default function PartnerDashboard({ onAddProduct, greetingName, businessN
         {manifest ? <DayGuestList manifest={manifest} /> : !guestError && <Loading text="Loading guest list…" />}
         <div className="partner-page-actions">
           <a className="btn small" href={vendorLink('fulfilment')}>Day’s guest list</a>
+          <GuestActions key={guestSlot.manifestUrl} query={guestSlot.manifestUrl.split('?')[1]} />
           <button className="btn small" disabled={downloading} onClick={() => void downloadManifest(guestSlot)}>{downloading ? 'Downloading…' : 'Export CSV'}</button>
         </div>
       </>}

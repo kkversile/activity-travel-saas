@@ -15,6 +15,7 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed }: {
   const [voucherCode, setVoucherCode] = useState('');
   const [voucherResult, setVoucherResult] = useState<{
     bookingId: string;
+    publicCode?: string;
     bookingCode: string;
     status: string;
     serviceDate: string;
@@ -56,7 +57,7 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed }: {
     setVoucherBusy(true);
     setVoucherError('');
     try {
-      await api.request(`/vendor/manifest/bookings/${voucherResult.bookingId}/check-in`, { method: 'POST' });
+      await api.request(`/vendor/manifest/bookings/${voucherResult.bookingId}/check-in`, { method: 'POST', body: JSON.stringify({ voucherCode: voucherCode.trim() }) });
       setVoucherResult((current) =>
         current?.bookingId === voucherResult.bookingId ? { ...current, redeemed: true, status: 'REDEEMED' } : current,
       );
@@ -107,7 +108,7 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed }: {
         </div>
       )}
       <p className="muted">
-        Enter the code printed on the guest’s voucher. Check the booking details before confirming check-in.
+        Scan the QR with your phone camera and paste the code, or enter the printed voucher code. Check the guest and date before admission.
       </p>
       <div className="booking-voucher-lookup">
         <label htmlFor={codeId}>Voucher code</label>
@@ -140,7 +141,7 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed }: {
           <div>
             <b>{voucherResult.productName}</b>
             <span>
-              {voucherResult.bookingCode} · {bookingVisitLabel(voucherResult)} · {voucherResult.guestName || 'Guest'}
+              {voucherResult.publicCode || voucherResult.bookingCode} · {bookingVisitLabel(voucherResult)} · {voucherResult.guestName || 'Guest'}
             </span>
           </div>
           {voucherResult.status === 'COMPLETED' ? (
