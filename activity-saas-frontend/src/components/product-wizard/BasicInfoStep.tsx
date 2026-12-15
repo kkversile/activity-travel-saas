@@ -4,6 +4,7 @@ import { editorCategories, type Taxonomy } from './editorChoices';
 import ActivityLocationFields from './ActivityLocationFields';
 import ActivityTitleField from './ActivityTitleField';
 import DestinationPicker, { type useDestinationCatalogue } from './DestinationPicker';
+import { activityTaxonomyTags, indexActivityLabels } from '../../../../activity-saas-backend/src/common/activity-taxonomy-labels';
 import { STANDARD_GUIDE_LANGUAGES } from '../../../../activity-saas-backend/src/common/guide-languages';
 import { locationToken, PRODUCT_SUBTYPES } from '../../../../activity-saas-backend/src/common/product-entry-contract';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -37,6 +38,13 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
   const subtypeOptions = subTypeOptions[form.type] || [];
   const unsupportedLegacySubtype = Boolean(form.subType && !subtypeOptions.includes(form.subType));
   const selectedCategory = taxonomy.find((item) => item.code === form.category);
+  const recordedCategory = viewOnly ? indexActivityLabels(taxonomy)(form.category) : null;
+  const lookupRecordedTag = indexActivityLabels(recordedCategory?.subcategories ?? []);
+  const recordedTags = viewOnly ? [...new Set(activityTaxonomyTags(snapshot.revision ?? undefined).flatMap(value => {
+    if (typeof value !== 'string' || !value.trim()) return [];
+    const catalogueTag = lookupRecordedTag(value);
+    return [catalogueTag?.name ?? value.trim()];
+  }))] : [];
   const guideLanguages = form.guideLanguages.split(',').map((value) => value.trim()).filter(Boolean);
   const languageChoices = [...new Set([...catalogue.guideLanguages, ...guideLanguages])];
   const primaryGuideLanguages = languageChoices.filter(language => STANDARD_GUIDE_LANGUAGES.includes(language));
@@ -93,15 +101,17 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
       </div>
       {vendorPicker || <Field label="Operated by" hint="🔒 Your business, shown on the listing."><input value={vendorName} readOnly /></Field>}
       <Field label="Product code" hint="🔒 Generated automatically when the draft is created. Can't be edited."><input className="mono-input" value={snapshot.product?.publicCode || snapshot.product?.productCode || 'Generated when the draft is created'} readOnly /></Field>
-      <Field label="Category *" error={fieldErrors?.category}><select value={form.category} onChange={(e) => { set('category', e.target.value); set('subCategory', ''); set('subCategories', []); if (editorV2 && e.target.value) {
+      {viewOnly ? <Field label="Category"><input value={recordedCategory?.name || form.category || '—'} readOnly /></Field>
+      : <Field label="Category *" error={fieldErrors?.category}><select value={form.category} onChange={(e) => { set('category', e.target.value); set('subCategory', ''); set('subCategories', []); if (editorV2 && e.target.value) {
          const categoryName = taxonomy.find(item => item.code === e.target.value)?.name || '';
          const ticket = /attractions|theme.*water|shows.*events/i.test(categoryName);
          const typeCard = productTypeCards[ticket ? 0 : 2];
          selectProductType(ticket ? 'ATTRACTION' : typeCard[4], typeCard[3] as typeof form.type);
          set('meetingModel', 'FIXED_MEETING_POINT');
          if (!snapshot.product) set('followItinerary', false);
-       } }} disabled={locked}><option value="">Select a category</option>{taxonomy.filter(item => !editorV2 || editorCategories.has(item.code) || item.code === form.category).map((item) => <option key={item.id} value={item.code}>{item.name}</option>)}</select></Field>
-      <div className={editorV2 ? 'form-full' : undefined}>
+       } }} disabled={locked}><option value="">Select a category</option>{taxonomy.filter(item => !editorV2 || editorCategories.has(item.code) || item.code === form.category).map((item) => <option key={item.id} value={item.code}>{item.name}</option>)}</select></Field>}
+      {viewOnly ? <Field label="Sub-categories"><input value={recordedTags.join(', ') || '—'} readOnly /></Field>
+      : <div className={editorV2 ? 'form-full' : undefined}>
         <fieldset className="field vendor-subcategories"><legend>{singleProduct ? 'Sub-categories *' : 'Sub-category tags'}</legend>
           <div className="product-tags" data-invalid-field={fieldErrors?.subCategories ? true : undefined} aria-describedby={fieldErrors?.subCategories ? "product-subcategory-error" : undefined}>{selectedCategory?.subcategories.filter(item => !editorV2 || !['THEME_PARK', 'WATER_PARK'].includes(item.code)).map(item => {
             const selected = form.subCategories.includes(item.code);
@@ -115,7 +125,7 @@ export default function BasicInfoStep({ revisionForm: form, onRevisionChange: se
           <small className="experience-help">{singleProduct ? 'Choose one to three.' : 'Select all that apply.'}</small>
           {fieldErrors?.subCategories && <small className="field-error" id="product-subcategory-error" role="alert">{fieldErrors.subCategories}</small>}
         </fieldset>
-      </div>
+      </div>}
       {editorV2
         ? <ActivityLocationFields form={form} locked={locked} onChange={set} onSaveMeetingPoint={onSaveMeetingPoint} catalogue={catalogue} fieldErrors={fieldErrors} />
         : <DestinationPicker form={form} locked={locked} onChange={set} fieldErrors={fieldErrors} catalogue={catalogue} />}
