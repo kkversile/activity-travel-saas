@@ -1,3 +1,4 @@
+import { lockPlan, reservePlan, completeOffsets } from './recovery';
 import { Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { simulationAvailable, gatewayId, gatewayBusinessDate } from '../bookings/payment-flow';
@@ -124,7 +125,7 @@ export class FinanceService {
         const dto={vendorTenantId,outletId,currency:'INR'};
         const now=new Date();
         const week=isoWeekInfo(now);
-        const existing=await this.prisma.payout.findFirst({where:{tenantId:vendorTenantId,outletId,recordType:'CANONICAL',
+        const existing=await this.prisma.payout.findFirst({where:{tenantId:vendorTenantId,outletId,recordType:'CANONICAL',mockOnDemand:false,
           createdAt:{gte:week.start,lt:week.end}},select:{id:true}});
         if(existing) continue;
         const preview=await this.buildPreview(this.prisma,user,dto,true);
@@ -139,6 +140,26 @@ export class FinanceService {
     }
   }
 
+  // Explicit demo checkout only. Real payouts never enter this code path.
+  async prepareDemoBookings(user:AuthUser,codes:string[]) {
+    if(!simulationAvailable() || user.isImpersonating) throw new ForbiddenException();
+    const ids=await this.prisma.publicIdentifier.findMany({where:{entityType:PublicEntity.BOOKING,publicCode:{in:codes}}});
+    const bookings=await this.prisma.booking.findMany({where:{id:{in:ids.map(x=>x.entityId)},mockPayment:true,
+      channel:'VOYA_AGENT',status:'CONFIRMED',currency:'INR',paymentOrder:{provider:gatewayId,state:'CAPTURED'}},
+      select:{id:true,vendorTenantId:true,outletId:true}});
+    const first=bookings[0];
+    if(!first?.outletId || bookings.length!==codes.length ||
+       bookings.some(b=>b.vendorTenantId!==first.vendorTenantId || b.outletId!==first.outletId))
+      throw new ConflictException('Select confirmed test bookings at one outlet.');
+    const scope={vendorTenantId:first.vendorTenantId,outletId:first.outletId,currency:'INR'};
+    const preview=await this.buildPreview(this.prisma,user,scope,true,true);
+    const lines=preview.eligibleLines.filter((l:any)=>bookings.some(b=>b.id===l.bookingId));
+    if(lines.length!==codes.length) throw new ConflictException('Booking held, ineligible or already allocated.');
+    const batch=await this.createSettlementBatch(user,{...scope,expectedPreviewFingerprint:preview.previewFingerprint,
+      selectedSourceEventIds:lines.flatMap((l:any)=>l.sourceEventIds)},undefined,true,true);
+    return {batch:batch?.batchCode,net:batch?.netPayable,adjustment:batch?.adjustmentTotal,status:batch?.status};
+  }
+
   async transferMock(user:AuthUser,id:string) {
     return this.payoutTransition(user,id,async(tx:Prisma.TransactionClient,payout:PayoutRow)=>{
       if(!payout.mockTransfer || !simulationAvailable() || payout.bankAccountId) throw new ForbiddenException();
@@ -149,6 +170,7 @@ export class FinanceService {
         throw new ConflictException('PAYOUT_AUTHORIZATION_CHANGED');
       const reference='MOCK-UTR-'+payout.id;
       const released=await this.finalizePayoutEvidence(tx,user,payout,amounts,reference,'Simulated transfer. No bank handoff.');
+      await completeOffsets(tx,this.audit,user,payout.settlementBatchId!);
       await tx.payoutReleaseApprovalRequest.update({where:{id:request.id},data:{externalReference:reference}});
       await this.audit.write(tx,{actor:user,tenantId:payout.tenantId,action:'MOCK_TRANSFER_RECORDED',entityType:'Payout',entityId:id,
         metadata:{reference,approval:request.id}});
@@ -323,7 +345,7 @@ export class FinanceService {
   private async buildPreview(
     client: any,
     user: AuthUser,
-    dto: SettlementPreviewDto, mock=false,
+    dto: SettlementPreviewDto, mock=false, onDemand=false,
   ) {
     const vendorTenantId = this.scopeVendor(user, dto.vendorTenantId);
     const currency = this.requireCurrency(dto.currency);
@@ -348,7 +370,7 @@ export class FinanceService {
     // Apply a fallback policy only to the gateway's linked bookings, never to historical unpaid sales.
     const policy=storedPolicy ?? (mock?{vendorTenantId,active:true,reviewRequired:false,cycleMode:settings.cycle,
       weeklyDay:settings.weekday, settlementDelayDays:0,version:settings.updatedAt.toISOString(),provider:gatewayId,
-      eligibilityTrigger:settings.trigger==='CONFIRMED'?'BOOKING_CONFIRMED':settings.trigger==='REDEEMED'?'SERVICE_REDEEMED':'SERVICE_COMPLETED'}:null);
+      eligibilityTrigger:onDemand || settings.trigger==='CONFIRMED'?'BOOKING_CONFIRMED':settings.trigger==='REDEEMED'?'SERVICE_REDEEMED':'SERVICE_COMPLETED'}:null);
     const events: any[] = await client.financialEvent.findMany({
       where: {
         vendorTenantId,
@@ -692,8 +714,8 @@ export class FinanceService {
 
   private createSettlementBatch(user: AuthUser, dto: SettlementBatchDto): Promise<CreatedSettlement | null>;
   private createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly: PrepareWeeklyPayoutDto): Promise<WeeklyPayoutReceipt>;
-  private createSettlementBatch(user:AuthUser,dto:SettlementBatchDto,weekly:undefined,mock:true):Promise<CreatedSettlement|null>;
-  private async createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly?: PrepareWeeklyPayoutDto,mock=false) {
+  private createSettlementBatch(user:AuthUser,dto:SettlementBatchDto,weekly:undefined,mock:true,onDemand?:boolean):Promise<CreatedSettlement|null>;
+  private async createSettlementBatch(user: AuthUser, dto: SettlementBatchDto, weekly?: PrepareWeeklyPayoutDto,mock=false,onDemand=false) {
     if (!dto.expectedPreviewFingerprint)
       throw new ConflictException("SETTLEMENT_PREVIEW_FINGERPRINT_REQUIRED");
     const currency = this.requireCurrency(dto.currency);
@@ -703,7 +725,7 @@ export class FinanceService {
     const initial: any = await this.buildPreview(this.prisma, user, {
       ...dto,
       currency,
-    },mock);
+    },mock,onDemand);
     if (initial.previewFingerprint !== dto.expectedPreviewFingerprint)
       throw new ConflictException("SETTLEMENT_PREVIEW_STALE");
     const allIds: string[] = initial.eligibleLines.flatMap(
@@ -759,7 +781,7 @@ export class FinanceService {
           const authoritative: any = await this.buildPreview(tx, user, {
             ...dto,
             currency,
-          },mock);
+          },mock,onDemand);
           if (
             authoritative.previewFingerprint !== dto.expectedPreviewFingerprint
           )
@@ -767,7 +789,19 @@ export class FinanceService {
           const selectedPreview = this.selectPreview(authoritative, selected);
           if (!selectedPreview.eligibleLines.length)
             throw new ConflictException("SETTLEMENT_NO_ELIGIBLE_EVENTS");
-          const net = this.decimal(selectedPreview.totals.netPayable);
+          const earnings = this.decimal(selectedPreview.totals.netPayable);
+          const recovery = mock && initial.outletId
+            ? await lockPlan(tx,vendorTenantId,initial.outletId,currency,earnings) : null;
+          const net = recovery?.net ?? earnings;
+          if(recovery?.deducted.gt(0)){
+            selectedPreview.totals.adjustmentTotal=this.decimal(selectedPreview.totals.adjustmentTotal).minus(recovery.deducted).toString();
+            selectedPreview.totals.netPayable=net.toString();
+            selectedPreview.eligibleLines.push({
+              lineType:'ADJUSTMENT',bookingId:null,sourceEventIds:[],grossBookingValue:'0',vendorPayableBase:'0',
+              adjustmentAmount:recovery.deducted.negated().toString(),netVendorPayable:recovery.deducted.negated().toString(),
+              taxInformational:'0',components:{adjustmentKind:'VENDOR_RECOVERY',count:recovery.slices.length}
+            });
+          }
           if (net.lt(0)) throw new ConflictException("NEGATIVE_NET_PAYABLE");
           const config = await tx.financeConfiguration.findUniqueOrThrow({
             where: { id: "default" },
@@ -797,7 +831,7 @@ export class FinanceService {
               ? SettlementBatchStatus.READY_FOR_PAYOUT
               : SettlementBatchStatus.PAYOUT_BLOCKED;
           let receipt: WeeklyPayoutReceipt | undefined;
-          if (status === SettlementBatchStatus.READY_FOR_PAYOUT) {
+          if (!onDemand && status === SettlementBatchStatus.READY_FOR_PAYOUT) {
             await this.assertNoWeeklyVendorPayout(tx, vendorTenantId, payoutWeek, initial.outletId ?? null);
           }
           if(mock && (!simulationAvailable() || settlementOutlet?.status!=='ACTIVE' || !authoritative.policy?.active))
@@ -837,6 +871,7 @@ export class FinanceService {
             ? await allocatePublicCode(tx, PublicEntity.SETTLEMENT_BATCH, `${batchDateCode}-`, 2)
             : batchDateCode;
           await ensurePublicIdentifier(tx, PublicEntity.SETTLEMENT_BATCH, batch.id, batchPublicCode);
+          if(recovery?.slices.length) await reservePlan(tx,this.audit,user,batch.id,recovery);
           for (const line of selectedPreview.eligibleLines) {
             const created: any = await tx.settlementLine.create({
               data: {
@@ -891,7 +926,7 @@ export class FinanceService {
               data: {
                 tenantId: vendorTenantId,
                 outletId: initial.outletId ?? null,
-                mockTransfer:mock, bankAccountId:mock ? null : settlementOutlet?.bankAccount?.id ?? null,
+                mockTransfer:mock, mockOnDemand:onDemand, bankAccountId:mock ? null : settlementOutlet?.bankAccount?.id ?? null,
                 beneficiarySnapshot: mock?{provider:gatewayId,bankName:"Mock transfer",accountNumberMasked:"TEST",currency}:settlementOutlet?.bankAccount ? { bankAccountId: settlementOutlet.bankAccount.id, accountNumberMasked: settlementOutlet.bankAccount.accountNumberMasked, bankName: settlementOutlet.bankAccount.bankName, ifsc: settlementOutlet.bankAccount.ifsc, accountHolder: settlementOutlet.bankAccount.accountHolder, currency: settlementOutlet.bankAccount.currency } : undefined,
                 recordType: PayoutRecordType.CANONICAL,
                 settlementBatchId: batch.id,
@@ -902,8 +937,9 @@ export class FinanceService {
                 createdAt: payoutCreatedAt,
               },
             });
-            await ensurePublicIdentifier(tx, PublicEntity.PAYOUT, payout.id, payoutPublicCode);
-            if(mock) await this.requestReleaseLocked(tx,user,payout,'Scheduled mock payout · no bank handoff');
+            await ensurePublicIdentifier(tx, PublicEntity.PAYOUT, payout.id,
+              onDemand ? await allocatePublicCode(tx,PublicEntity.PAYOUT,payoutPublicCode+'-TEST-',3) : payoutPublicCode);
+            if(mock) await this.requestReleaseLocked(tx,user,payout,onDemand?'Selected demo bookings · no bank handoff':'Scheduled mock payout · no bank handoff');
             if (weekly) {
               const approval = await this.requestReleaseLocked(tx, user, payout, 'Prepared from the weekly payout batch');
               receipt = { payoutId: payout.id, payoutCode: payoutPublicCode, approvalId: approval.id };
@@ -2027,7 +2063,15 @@ export class FinanceService {
         !(await tx.paymentGatewayConfig.findUnique({where:{id:gatewayId}}))?.enabled ||
         !await tx.vendorOutlet.findFirst({where:{id:payout.outletId,tenantId:payout.tenantId,status:'ACTIVE'}}))
         throw new ConflictException('Test transfer unavailable');
-      const lines=await tx.settlementLine.findMany({where:{batchId:payout.settlementBatchId},include:{booking:{include:{paymentOrder:true,cancellation:true}}}});
+      await tx.$queryRawUnsafe('SELECT b.id FROM "Booking" b JOIN "SettlementLine" s ON s."bookingId"=b.id WHERE s."batchId"=$1 ORDER BY b.id FOR UPDATE OF b',payout.settlementBatchId);
+      const allLines=await (tx as Prisma.TransactionClient).settlementLine.findMany({where:{batchId:payout.settlementBatchId},include:{booking:{include:{paymentOrder:true,cancellation:true}}}});
+      const lines=allLines.filter(line=>line.bookingId || (line.components as any)?.adjustmentKind!=='VENDOR_RECOVERY');
+      if(lines.length!==allLines.length){
+        const pending=await tx.recoveryEntry.aggregate({where:{batchId:payout.settlementBatchId,appliedAt:null,
+          recovery:{vendorTenantId:payout.tenantId,outletId:payout.outletId!,currency:payout.currency}},_sum:{amount:true}});
+        const adjustment=allLines.filter(line=>!line.bookingId).reduce((sum,line)=>sum.minus(line.netVendorPayable),this.zero());
+        if(!adjustment.gt(0) || !pending._sum.amount?.eq(adjustment)) throw new ConflictException('Recovery evidence changed');
+      }
       if(!lines.length || lines.some((line:any)=>!line.booking?.mockPayment || line.booking.cancellation || line.booking.status==='WEATHER_RESCHEDULING' ||
         line.booking.paymentOrder?.provider!==gatewayId || line.booking.paymentOrder?.state!=='CAPTURED'))
         throw new ConflictException('Test payout needs a new review');

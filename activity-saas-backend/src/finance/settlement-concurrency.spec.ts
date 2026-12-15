@@ -9,7 +9,7 @@ describe('settlement concurrency contracts', () => {
     };
     const week = { start: new Date('2026-11-02T00:00:00Z'), end: new Date('2026-11-09T00:00:00Z') };
 
-    await (service as any).assertNoWeeklyVendorPayout(tx, 'vendor-tenant-1', week);
+    await (service as any).assertNoWeeklyVendorPayout(tx, 'vendor-tenant-1', week, 'outlet-1');
 
     expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(
       'SELECT "id" FROM "Tenant" WHERE "id" = $1 FOR UPDATE',
@@ -17,7 +17,7 @@ describe('settlement concurrency contracts', () => {
     );
     expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(tx.payout.findFirst.mock.invocationCallOrder[0]);
     expect(tx.payout.findFirst).toHaveBeenCalledWith({
-      where: { tenantId: 'vendor-tenant-1', recordType: 'CANONICAL', createdAt: { gte: week.start, lt: week.end } },
+      where: { tenantId: 'vendor-tenant-1', outletId:'outlet-1', mockTransfer:false, OR:expect.arrayContaining([{settlementBatchId:null}]), recordType: 'CANONICAL', createdAt: { gte: week.start, lt: week.end } },
       select: { id: true },
     });
   });

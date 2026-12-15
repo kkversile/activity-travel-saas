@@ -1,3 +1,4 @@
+import Recoveries, { demoGateway } from './Recoveries';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import './booking-payment.css';
@@ -5,10 +6,10 @@ import PayoutAttemptHistory, { type PayoutAttempt } from '../components/PayoutAt
 import { Badge, ErrorBox, Loading, Panel, money, shortDate } from '../components/Ui';
 
 type Payout = { mockTransfer?:boolean; heldAmount?: number | string; failureReason?: string | null; attempts?: PayoutAttempt[]; id: string; amount: number | string; status: string; dueDate: string; reference?: string | null; currency?: string; settlementBatch?: { batchCode?: string; periodFrom?: string | null; periodTo?: string | null } | null };
-type SettlementLine = { bookingId?: string | null; grossBookingValue: string; vendorPayableBase: string; adjustmentAmount: string; netVendorPayable: string; taxInformational: string; components?: { supplierCommission?: string | number | null }; gstOnCommissionAmount?: string | null; tds194OAmount?: string | null; gstTcsAmount?: string | null };
+type SettlementLine = { bookingId?: string | null; grossBookingValue: string; vendorPayableBase: string; adjustmentAmount: string; netVendorPayable: string; taxInformational: string; components?: { adjustmentKind?: string; supplierCommission?: string | number | null }; gstOnCommissionAmount?: string | null; tds194OAmount?: string | null; gstTcsAmount?: string | null };
 type Batch = { id: string; batchCode: string; netPayable: string; currency: string; status: string; createdAt: string; periodFrom?: string | null; periodTo?: string | null; lines?: SettlementLine[] };
 type SettlementSummary = { paidInSelectedMonth: number; onHold: number; nextPayout: { amount: number; heldAmount?: number; dueDate: string; currency: string; periodFrom?: string | null; periodTo?: string | null } | null; payoutAccount: { masked: string | null; holder: string | null; bankName: string | null; currency: string | null; verificationStatus: string } };
-type Tab = 'settlements' | 'releases' | 'legacy';
+type Tab = 'recoveries' | 'settlements' | 'releases' | 'legacy';
 const VENDOR_BASE = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
 
 function batchActivityDates(batch: Batch) {
@@ -67,7 +68,8 @@ export default function Payouts() {
       <td className="r">{lineTax(batch, 'gstOnCommissionAmount')}</td>
       <td className="r">{lineTax(batch, 'tds194OAmount')}</td>
       <td className="r">{lineTax(batch, 'gstTcsAmount')}</td>
-      <td className="r">{money(batch.netPayable, batch.currency)}</td>
+      <td className="r">{money(batch.netPayable, batch.currency)}
+        {batch.lines?.filter(l=>l.components?.adjustmentKind==='VENDOR_RECOVERY').map(l=><small key="offset">Recovery {money(l.adjustmentAmount,batch.currency)}</small>)}</td>
       <td><Badge value={batch.status} /></td>
       <td><button className="btn small" onClick={() => void downloadStatement(batch)}>Statement</button></td>
     </tr>;
@@ -95,7 +97,9 @@ export default function Payouts() {
       <button className={`chip ${tab === 'settlements' ? 'active' : ''}`} onClick={() => setTab('settlements')}>Settlement history</button>
       <button className={`chip ${tab === 'releases' ? 'active' : ''}`} onClick={() => setTab('releases')}>Payout release history</button>
       <button className={`chip ${tab === 'legacy' ? 'active' : ''}`} onClick={() => setTab('legacy')}>Legacy payout history</button>
+      {demoGateway&&<button className={'chip '+(tab==='recoveries'?'active':'')} onClick={()=>setTab('recoveries')}>Recoveries</button>}
     </div></div>
+    {tab==='recoveries'&&demoGateway&&<Recoveries/>}
     {tab === 'settlements' && <Panel title="Settlement history">
       <p className="muted">Gross, commission and tax values come from canonical settlement evidence. Tax fields show “—” when they were not captured separately.</p>
       <div className="table-wrap"><table>

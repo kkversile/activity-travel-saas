@@ -1,3 +1,4 @@
+import { openRecovery } from '../finance/recovery';
 import { enabledPolicy, policyEvidence, policyRefundInclude, policySettings, PolicyRow, PolicyReason } from './policy-refund';
 import { scriptedRefund, qaPartial, qaWeather, historicalInclude, inspectHistory, ReconcileWeatherDto, requireDemoAdmin } from './historical-weather';
 import { refundAt, type ActivityRefundPolicy } from '../common/activity-refund-policy';
@@ -641,7 +642,7 @@ export class CancellationService {
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRawUnsafe<any[]>(`SELECT "id" FROM "public"."Refund" WHERE "id" = $1 FOR UPDATE`, id);
       if (!locked[0]) throw new NotFoundException('Refund not found');
-      const refund = await tx.refund.findUniqueOrThrow({ where: { id }, include: { cancellation: true, booking: true } });
+      const refund = await tx.refund.findUniqueOrThrow({ where: { id }, include: { cancellation: {include:{vendorSettlementResolution:true}}, booking: true } });
       const automatic = jobVersion !== undefined;
       if (automatic && (!refund.autoReason || refund.version !== jobVersion || refund.status !== 'PENDING' ||
           !refund.nextAttemptAt || refund.nextAttemptAt > new Date())) return refund;
@@ -735,6 +736,10 @@ export class CancellationService {
       await tx.bookingCancellation.update({ where: { id: refund.cancellationId }, data: { financialState: confirmed ? CancellationFinancialState.REFUNDED : CancellationFinancialState.REFUND_FAILED } });
       if (refund.cancellation.reasonCategory === 'WEATHER' && refund.booking.channel === 'VOYA_AGENT')
         await this.weatherProgress(tx, refund.bookingId, confirmed ? 'REFUNDED' : 'REFUND_FAILED');
+      if (confirmed && automatic && refund.booking.mockPayment && funder===RefundFunder.VOYA &&
+          refund.cancellation.vendorSettlementResolution?.reference?.includes('_RECOVERY:')) {
+        await openRecovery(tx,this.audit,id,refund.cancellationId);
+      }
       const eventType = confirmed ? FinancialEventType.REFUND_CONFIRMED : FinancialEventType.REFUND_FAILED;
       await this.addFinancialEvent(tx, { eventKey: `refund:${id}:${confirmed ? 'confirmed' : 'failed'}:${refund.version + 1}`, bookingId: refund.bookingId, cancellationId: refund.cancellationId, refundId: id, type: eventType, status: confirmed ? FinancialEventStatus.POSTED : FinancialEventStatus.FAILED, currency: refund.currency, amount: refund.amount, components: { refundId: id, status: confirmed ? 'CONFIRMED' : 'FAILED', ...(funder ? { funder } : {}) }, reason: confirmed ? note : value, reference: confirmed ? value : undefined, actorUserId: user?.sub, occurredAt: now });
       await tx.bookingEvent.create({ data: { bookingId: refund.bookingId, eventType: confirmed ? 'REFUND_CONFIRMED' : 'REFUND_FAILED', fromStatus: refund.booking.status, toStatus: refund.booking.status, actorUserId: user?.sub, actorRole: user?.role, reason: confirmed ? note : value, metadata: { refundId: id } } });
