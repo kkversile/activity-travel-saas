@@ -139,6 +139,15 @@ function currentFeedIssue(feed: ProductFeed) {
   return feed.error && ["Live", "Needs mapping", "Sync error"].includes(feed.state) ? productFeedIssueLabel(feed.error) : null;
 }
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
+
+function feedProductReference(product: AdminProduct) {
+  return [product.publicCode || product.productCode, product.vendor.name].filter(Boolean).join(" · ");
+}
+
+function FeedProductIdentity({ product }: { product: AdminProduct }) {
+  return <><strong>{product.name}</strong><small className="muted">{feedProductReference(product)}</small></>;
+}
+
 export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false, canOpenPricing = false,
   canEdit = false, canPause = false, createAction }: {
   canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean; canOpenPricing?: boolean;
@@ -178,7 +187,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
   const pushDialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { if (submission && !pushDialog.current?.open) pushDialog.current?.showModal(); }, [submission]);
   const [pushError, setPushError] = useState("");
-  const [feedResults, setFeedResults] = useState<Array<FeedResult & { name: string }>>([]);
+  const [feedResults, setFeedResults] = useState<Array<FeedResult & { product?: AdminProduct }>>([]);
   const selectable = data?.items.filter(product => product.productStatus === "LIVE" && !product.isTestData) ?? [];
   useEffect(() => { setSelected([]); }, [page, city, category, vendorId, status, search, hideTestData]);
   async function pushToChannels() {
@@ -189,9 +198,11 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       const { items } = await api.request<{ items: FeedResult[] }>("/admin/distribution/products/push", {
         method: "POST", body: JSON.stringify({ requestId: submission.id, productIds: submission.products.map(product => product.id) }),
       });
-      const names = new Map(submission.products.map(product => [product.id, product.name]));
-      setFeedResults(items.map(row => ({ ...row, name: names.get(row.productId) ?? row.productId })));
-      setSelected([]); setSubmission(null);
+      const products = new Map(submission.products.map(product => [product.id, product]));
+      setFeedResults(items.map(row => ({ ...row, product: products.get(row.productId) })));
+      setSelected([]);
+      setSubmission(null);
+      setRefreshKey(value => value + 1);
     } catch (cause) { setPushError(cause instanceof Error ? cause.message : "Channel push failed."); }
     finally { setPushing(false); }
   }
@@ -311,7 +322,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
         <div><h2>Products</h2><p className="muted">All activities from all vendors, with channel status and margin.</p></div>
         <div className="admin-products-actions">
           {canManageChannels && <button className="btn" disabled={loading || !selectable.some(product => selected.includes(product.id))}
-            onClick={() => { setFeedResults([]); setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
+            onClick={() => { setPushError(""); setSubmission({ id: crypto.randomUUID(), products: selectable.filter(product => selected.includes(product.id)) }); }}>
             Push to channels{selected.length > 0 && ` (${selected.length})`}
           </button>}
           {createAction}
@@ -319,12 +330,23 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
       </div>
       {error && <ErrorBox error={error} />}{notice && <div className="alert success" role="status">{notice}</div>}
       {filterError && <ErrorBox error={filterError} />}
-      {feedResults.length > 0 && <section className="overview-card" aria-label="Channel push results"><h3>Channel push results</h3><ul>{feedResults.map(row =>
-        <li key={row.productId}><strong>{row.name}</strong> · {row.reason ?? `Published to ${row.channels.join(", ")}`}</li>)}</ul></section>}
+      {feedResults.length > 0 && (
+        <section className="overview-card" aria-label="Channel push results">
+          <h3>Channel push results</h3>
+          <ul className="product-feed-list">{feedResults.map(row => (
+            <li key={row.productId}>
+              {row.product ? <FeedProductIdentity product={row.product} /> : <strong>{row.productId}</strong>}
+              <div>{row.reason ? "Skipped · " + row.reason : `Published to ${row.channels.join(", ")}`}</div>
+            </li>
+          ))}</ul>
+        </section>
+      )}
       {submission && <dialog ref={pushDialog} className="modal-card product-feed-dialog" aria-label="Push to channels" onCancel={event => { event.preventDefault(); if (!pushing) setSubmission(null); }}>
         <div className="modal-head"><h3>Push to channels</h3></div>
         <div className="modal-body"><p>Publish a catalogue update to each selected product’s active, contracted channel feeds.</p>
-          <ul>{submission.products.map(product => <li key={product.id}>{product.name}</li>)}</ul>
+          <ul className="product-feed-list">{submission.products.map(product => (
+            <li key={product.id}><FeedProductIdentity product={product} /></li>
+          ))}</ul>
           {pushError && <p role="alert">{pushError}</p>}</div>
         <div className="modal-foot"><button className="btn" autoFocus disabled={pushing} onClick={() => setSubmission(null)}>Cancel</button>
           <button className="btn primary" disabled={pushing} onClick={() => void pushToChannels()}>{pushing ? "Publishing…" : "Publish updates"}</button></div>
@@ -401,6 +423,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                   return (
                     <tr key={product.id}>
                       {canManageChannels && <td><input type="checkbox" aria-label={`Select ${product.name} for channel push`}
+                        aria-description={feedProductReference(product)}
                         disabled={loading || product.productStatus !== "LIVE" || product.isTestData} checked={selected.includes(product.id)}
                         onChange={event => setSelected(current => event.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /></td>}
                       <td>

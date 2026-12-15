@@ -121,14 +121,19 @@ it('keeps the status counts above the search filters and requests the selected r
 
 it('retries a bulk publication with the same receipt and shows the outcome for each product', async () => {
   const requests: Array<{ requestId: string; productIds: string[] }> = [];
+  const productReads: string[] = [];
   const products = ['one', 'two', 'draft'].map(id => ({
-    id, productCode: id, name: id, productStatus: id === 'draft' ? 'DRAFT' : 'LIVE', vendor: { id: 'v', name: 'Vendor' },
+    id, productCode: id, publicCode: id === 'one' ? 'ACT-101' : null, name: id === 'draft' ? id : 'Sunrise kayak tour',
+    productStatus: id === 'draft' ? 'DRAFT' : 'LIVE', vendor: { id, name: 'Supplier ' + id },
     feeds: id === 'one' ? [{ id: 'c', code: 'MMT', name: 'MakeMyTrip', state: 'Live', error: null }] : [], channels: [],
     optionCount: 1, ratePlanCount: 1, updatedAt: '2026-12-01',
   }));
   vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
     if (path.startsWith('/admin/products/filter-options')) return { cities: [], categories: [] } as never;
-    if (path.startsWith('/admin/products?')) return { items: products, pagination: { page: 1, total: 3, totalPages: 1 } } as never;
+    if (path.startsWith('/admin/products?')) {
+      productReads.push(path);
+      return { items: products, pagination: { page: 1, total: 3, totalPages: 1 } } as never;
+    }
     if (path === '/admin/distribution/products/push') {
       requests.push(JSON.parse(String(options?.body)));
       if (requests.length === 1) throw new Error('Please retry');
@@ -137,16 +142,25 @@ it('retries a bulk publication with the same receipt and shows the outcome for e
     return {} as never;
   });
   render(<AdminProducts canManageChannels canOpenDistribution />);
-  const channel = await screen.findByRole('link', { name: 'MakeMyTrip · Live for one' });
+  const channel = await screen.findByRole('link', { name: 'MakeMyTrip · Live for Sunrise kayak tour' });
   expect(channel).toHaveAttribute('href', import.meta.env.BASE_URL + 'admin/distribution?productId=one&channelId=c');
   expect(screen.getByRole('checkbox', { name: 'Select draft for channel push' })).toBeDisabled();
   fireEvent.click(screen.getByLabelText('Select all live products on this page'));
   fireEvent.click(screen.getByRole('button', { name: 'Push to channels (2)' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Publish updates' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Push to channels' }));
+  expect(dialog.getAllByText('Sunrise kayak tour')).toHaveLength(2);
+  expect(dialog.getByText('ACT-101 · Supplier one')).toBeVisible();
+  expect(dialog.getByText('two · Supplier two')).toBeVisible();
+  fireEvent.click(dialog.getByRole('button', { name: 'Publish updates' }));
   expect(await screen.findByText('Please retry')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Publish updates' }));
-  expect(await screen.findByText(/Published to MakeMyTrip/)).toBeVisible();
-  expect(screen.getByText(/No active feed/)).toBeVisible();
+  const results = within(await screen.findByRole('region', { name: 'Channel push results' }));
+  const [published, skipped] = results.getAllByRole('listitem').map(row => within(row));
+  expect(published.getByText('ACT-101 · Supplier one')).toBeVisible();
+  expect(published.getByText('Published to MakeMyTrip')).toBeVisible();
+  expect(skipped.getByText('two · Supplier two')).toBeVisible();
+  expect(skipped.getByText('Skipped · No active feed.')).toBeVisible();
+  await vi.waitFor(() => expect(productReads).toEqual([productReads[0], productReads[0]]));
   expect(requests[0].productIds).toEqual(['one', 'two']);
   expect(requests[1]).toEqual(requests[0]);
 });
