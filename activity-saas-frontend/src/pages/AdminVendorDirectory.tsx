@@ -35,6 +35,7 @@ export type VendorOverview = VendorDirectoryRow & {
   products: { id: string; publicCode?: string | null; productCode: string; status: string; currentRevision?: { productName?: string } | null }[];
   payouts: { id: string; amount: string; currency: string; status: string; dueDate: string }[] | null;
   payoutPolicy?: { cycleMode: string; weeklyDay: number | null; active: boolean; reviewRequired: boolean } | null;
+  agreement?: { effectiveFrom: string | null; renewalDate: string | null; autoRenews: boolean | null; signedPdfOnFile: boolean };
   ownerContact?: { name: string | null; phone: string | null };
   suspensionReason?: string | null;
 };
@@ -171,6 +172,7 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
   onChangeStatus?: () => void; pendingAction: string; detailError: string; showExpiringDocuments?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const agreement = vendor?.agreement;
   const expiring = (vendor?.documents ?? []).flatMap(({ type, expiringCoverageAt }) =>
     expiringCoverageAt ? [{ type, expiresAt: expiringCoverageAt }] : [])
     .sort((first, second) => first.expiresAt.localeCompare(second.expiresAt));
@@ -210,8 +212,19 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
     <h4>Commercial terms</h4><dl className="vendor-overview-facts">
       <div><dt>Model</dt><dd>{commercial(vendor)}</dd></div>
       <div><dt>Payout cycle</dt><dd>{payoutCycle(vendor.payoutPolicy)}</dd></div>
-      <div><dt>Agreement</dt><dd>{vendor.agreementCountersignedAt ? 'Countersigned ' + displayDate(vendor.agreementCountersignedAt)
-        : vendor.agreementAcceptedAt ? 'Accepted ' + displayDate(vendor.agreementAcceptedAt) : 'No signed agreement recorded'}</dd></div>
+      <div><dt>Agreement</dt><dd>
+        {vendor.agreementCountersignedAt ? 'Countersigned ' + displayDate(vendor.agreementCountersignedAt)
+          : vendor.agreementAcceptedAt ? 'Accepted ' + displayDate(vendor.agreementAcceptedAt)
+          : agreement?.signedPdfOnFile ? 'Signed PDF on file' : 'No onboarding signature recorded'}
+        {agreement?.signedPdfOnFile && (vendor.agreementCountersignedAt || vendor.agreementAcceptedAt) && <small>Signed PDF on file</small>}
+      </dd></div>
+      {agreement?.effectiveFrom && <div><dt>Agreement effective</dt><dd>
+        <time dateTime={agreement.effectiveFrom}>{documentDate.format(new Date(agreement.effectiveFrom))}</time>
+      </dd></div>}
+      {(agreement?.renewalDate || agreement?.autoRenews != null) && <div><dt>Agreement renewal</dt><dd>
+        {agreement.renewalDate && <time dateTime={agreement.renewalDate}>{documentDate.format(new Date(agreement.renewalDate))}</time>}
+        {agreement.autoRenews != null && <span>{agreement.renewalDate && ' · '}{agreement.autoRenews ? 'Automatic' : 'Manual'}</span>}
+      </dd></div>}
     </dl>
     {onProposeChange && <button type="button" className="btn small" onClick={onProposeChange} disabled={Boolean(pendingAction)}>Propose change</button>}
     <h4>KYC &amp; documents</h4><dl className="vendor-overview-facts">

@@ -21,12 +21,22 @@ const vendorOverview = {
 describe('Admin vendor list', () => {
   it('opens and dismisses the dashboard drawer without fetching the directory', async () => {
     const close = vi.fn();
-    const request = vi.spyOn(api, 'request').mockResolvedValue(vendorOverview as never);
+    const effectiveFrom = '2026-04-01T00:00:00.000Z';
+    const renewalDate = '2027-04-01T00:00:00.000Z';
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      ...vendorOverview, agreementAcceptedAt: '2026-03-28T12:00:00.000Z',
+      agreement: { effectiveFrom, renewalDate, autoRenews: false, signedPdfOnFile: true },
+    } as never);
 
     render(<AdminVendors dashboardDrawer={{ vendorId: vendorRow.id, onClose: close }} />);
     expect(screen.getByRole('dialog', { name: 'Vendor overview' })).toHaveTextContent('Opening vendor');
     const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
     expect(drawer.getByText('Vendor Owner')).toBeVisible();
+    expect(drawer.getByText(/Accepted 28 Mar 2026/)).toBeVisible();
+    expect(drawer.getByText(/Signed PDF on file/)).toBeVisible();
+    expect(drawer.getByText('1 Apr 2026')).toHaveAttribute('datetime', effectiveFrom);
+    expect(drawer.getByText('1 Apr 2027')).toHaveAttribute('datetime', renewalDate);
+    expect(drawer.getByText(/Manual/)).toBeVisible();
     expect(request).toHaveBeenCalledExactlyOnceWith('/admin/vendors/vendor-1/overview');
 
     fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
@@ -184,6 +194,8 @@ describe('Admin vendor list', () => {
     const drawer = within(await screen.findByRole('dialog', { name: 'Coastal Adventures' }));
     expect(drawer.getByText('Weekly · Tuesday')).toBeInTheDocument();
     expect(drawer.queryByText('Owner')).not.toBeInTheDocument();
+    expect(drawer.queryByText('Agreement effective')).not.toBeInTheDocument();
+    expect(drawer.queryByText('Agreement renewal')).not.toBeInTheDocument();
     expect(drawer.queryByRole('button', { name: /Manage vendor|Propose change|Suspend vendor|Create activity/ })).not.toBeInTheDocument();
     expect(request).not.toHaveBeenCalledWith('/admin/vendors/vendor-1');
   });
