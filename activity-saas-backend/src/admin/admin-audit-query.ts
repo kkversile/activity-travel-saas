@@ -19,6 +19,7 @@ type AuditRow = Omit<AuditLog, 'payload'> & {
   targetCode: string | null;
   targetContext: string | null;
   targetProductId: string | null;
+  targetNavigation: Prisma.JsonValue;
 };
 
 const peopleFilters: Record<string, Prisma.Sql> = {
@@ -173,6 +174,19 @@ const auditTarget = Prisma.sql`
     'ADMIN_WORK_CLAIMED', 'ADMIN_WORK_ASSIGNED', 'COMMISSION_BOOST_FLAGGED', 'COMMISSION_BOOST_ACKNOWLEDGED')
 `;
 
+const auditNavigation = Prisma.sql`
+  CASE
+    WHEN target_product.id IS NOT NULL THEN json_build_object(
+      'kind', 'product', 'productId', target_product.id,
+      'revisionId', CASE WHEN a."entityType" = 'ProductRevision' THEN a."entityId" END
+    )
+    WHEN target.kind = 'BOOKING' THEN json_build_object('kind', 'booking', 'bookingId', target.key)
+    WHEN target_refund.id IS NOT NULL THEN json_build_object('kind', 'refund', 'refundId', target_refund.id, 'bookingId', target_refund."bookingId")
+    WHEN target_payout.id IS NOT NULL THEN json_build_object('kind', 'payout', 'payoutId', target_payout.id)
+    WHEN target.kind = 'SETTLEMENT_BATCH' THEN json_build_object('kind', 'batch', 'batchId', target.key)
+  END
+`;
+
 const sensitiveValue = /^(?:authorization|cookie|setcookie|credentials?|secrets?|privatekey|apikey|webhooksecret|signingsecret|clientsecret|password(?:hash|proof)?|(?:temporary|new|current)password|(?:access|refresh|session|enrollment|device|verification|api|auth|reset|bearer)?token(?:hash)?|sessionid|setupcode|setupkey|otp(?:hash|code)?|pincode|(?:bank)?accountnumber(?:encrypted|ciphertext)?|iban|cardnumber|cvv)$/;
 
 function redactState(value: Prisma.JsonValue): Prisma.JsonValue {
@@ -226,7 +240,8 @@ export async function listAdminAudit(db: PrismaService, input: AuditFilters) {
       evt."publicCode" AS "publicCode",
       COALESCE(target.name, a."afterState"->>'productName', a."beforeState"->>'productName') AS "targetName",
       COALESCE(target_ref."publicCode", target.code) AS "targetCode",
-      COALESCE(target.context, tenant.name) AS "targetContext", target_product.id AS "targetProductId"
+      COALESCE(target.context, tenant.name) AS "targetContext", target_product.id AS "targetProductId",
+      ${auditNavigation} AS "targetNavigation"
     FROM ${source}
       LEFT JOIN "User" actor ON actor.id = a."actorId"
       LEFT JOIN "Tenant" tenant ON tenant.id = a."tenantId"
@@ -236,6 +251,8 @@ export async function listAdminAudit(db: PrismaService, input: AuditFilters) {
       LEFT JOIN "PublicIdentifier" target_ref ON target_ref."entityType" = target.kind AND target_ref."entityId" = target.key
       LEFT JOIN "RatePlan" target_plan ON target.kind = 'RATE_PLAN' AND target_plan.id = target.key
       LEFT JOIN "ProductVariant" target_variant ON target_variant.id = target_plan."variantId"
+      LEFT JOIN "Refund" target_refund ON target.kind = 'REFUND' AND target_refund.id = target.key
+      LEFT JOIN "Payout" target_payout ON target.kind = 'PAYOUT' AND target_payout.id = target.key AND target_payout."recordType" = 'CANONICAL'
       LEFT JOIN "Product" target_product ON target_product.id = CASE
         WHEN target.kind = 'PRODUCT' THEN target.key ELSE target_variant."productId"
       END AND target_product."deletedAt" IS NULL

@@ -1,4 +1,14 @@
 import { staffRoles } from '../components/staffRoles';
+import { bookingRecordHref } from './admin-refund-navigation';
+
+type AuditNavigation =
+  | { kind: 'product'; productId: string; revisionId?: string | null }
+  | { kind: 'booking'; bookingId: string }
+  | { kind: 'refund'; bookingId: string; refundId: string }
+  | { kind: 'payout'; payoutId: string }
+  | { kind: 'batch'; batchId: string };
+
+export type AuditTargetPage = 'products' | 'bookings' | 'refunds' | 'settlements';
 
 export type AuditEvent = {
   id: string;
@@ -14,6 +24,7 @@ export type AuditEvent = {
   targetCode: string | null;
   targetContext: string | null;
   targetProductId?: string | null;
+  targetNavigation?: AuditNavigation | null;
   reason: string | null;
   beforeState: unknown;
   afterState: unknown;
@@ -21,6 +32,30 @@ export type AuditEvent = {
   correlationId: string | null;
   createdAt: string;
 };
+
+export function auditTargetLink(event: AuditEvent): { page: AuditTargetPage; label: string; href: string } | undefined {
+  const target = event.targetNavigation;
+  const adminPath = import.meta.env.BASE_URL + 'admin/';
+  if (target?.kind === 'booking') return { page: 'bookings', label: 'Open booking', href: bookingRecordHref(target.bookingId) };
+  if (target?.kind === 'refund') {
+    const query = new URLSearchParams({ bookingId: target.bookingId, refundId: target.refundId, openReview: '1' });
+    return { page: 'refunds', label: 'Open refund', href: adminPath + 'refunds?' + query };
+  }
+  if (target?.kind === 'payout') {
+    const query = new URLSearchParams({ tab: 'payouts', payoutId: target.payoutId });
+    return { page: 'settlements', label: 'Open payout', href: adminPath + 'settlements?' + query };
+  }
+  if (target?.kind === 'batch') {
+    const query = new URLSearchParams({ tab: 'batch', batchId: target.batchId });
+    return { page: 'settlements', label: 'Open settlement batch', href: adminPath + 'settlements?' + query };
+  }
+  const productId = target?.kind === 'product' ? target.productId : event.targetProductId;
+  if (!productId) return undefined;
+  const query = new URLSearchParams({ productId });
+  const revisionId = target?.kind === 'product' ? target.revisionId : undefined;
+  if (revisionId) query.set('revisionId', revisionId);
+  return { page: 'products', label: revisionId ? 'Open product revision' : 'Open product', href: adminPath + 'products?' + query };
+}
 
 const labels: Record<string, string> = {
   PRODUCT_CHANGES_REQUESTED: 'Requested product changes',
