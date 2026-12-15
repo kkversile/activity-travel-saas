@@ -11,7 +11,8 @@ import {
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
 import { payoutAmountsForReview, settlementHeldAmount, settlementLineHeldAmounts } from "./settlement-hold-amount";
-import { batchHasTestPayments, operatingPayoutWhere, testPaymentSettlement, testPaymentSettlementSelect } from "./test-payment-settlement";
+import { batchHasTestPayments, operatingPayoutWhere, testPaymentSettlementSelect } from "./test-payment-settlement";
+import { isSimulatedInvoice, issuedInvoiceScope, simulatedInvoiceEligible, simulatedSeries } from './commission-invoice-scope';
 import { isTestBooking, productionBookingWhere, testBookingSelect } from '../common/booking-reporting';
 import { csvCell } from '../common/csv';
 import {
@@ -1968,6 +1969,7 @@ export class FinanceService {
       return {
         ...row,
         hasTestPayments: batchHasTestPayments(row),
+        simulatedInvoiceEligible: simulatedInvoiceEligible(row),
         lines: row.lines.map(({ allocations, booking, ...line }) => line),
         ...(heldLines.length > 0 && { heldLines: heldLines.map(({ line, heldAmount }) => ({
           id: line.id, bookingId: line.bookingId, lineType: line.lineType,
@@ -1982,21 +1984,25 @@ export class FinanceService {
     });
   }
 
-  issuedInvoices(month: string) {
+  async issuedInvoices(month: string) {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new BadRequestException('Select a valid report month.');
     const start = new Date(month + '-01T00:00:00.000Z');
     const end = new Date(start);
     end.setUTCMonth(end.getUTCMonth() + 1);
-    return this.prisma.commissionInvoice.findMany({
-      where: { status: 'ISSUED', issuedAt: { gte: start, lt: end }, settlementBatch: { NOT: testPaymentSettlement } },
+    const issued = await this.prisma.commissionInvoice.findMany({
+      where: { ...issuedInvoiceScope(), issuedAt: { gte: start, lt: end } },
       orderBy: [{ issuedAt: 'asc' }, { id: 'asc' }],
       select: { invoiceNumber: true, issuedAt: true, vendorLegalName: true, currency: true, commissionSubtotal: true, gstOnCommissionAmount: true, totalAmount: true },
     });
+    return issued.map(row => ({ ...row, simulated: isSimulatedInvoice(row.invoiceNumber) }));
   }
 
   async commissionInvoices(invoiceId?: string) {
     const rows = await this.prisma.commissionInvoice.findMany({
-      ...(invoiceId && { where: { id: invoiceId } }),
+      where: {
+        ...(invoiceId && { id: invoiceId }),
+        ...(!simulationAvailable() && { NOT: { invoiceNumber: { startsWith: simulatedSeries } } }),
+      },
       include: { vendorTenant: { select: { name: true } }, settlementBatch: { select: { batchCode: true, ...testPaymentSettlementSelect } } },
       orderBy: { createdAt: "desc" },
       take: 200,
@@ -2004,6 +2010,8 @@ export class FinanceService {
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.COMMISSION_INVOICE, rows.map((row) => row.id));
     return rows.map(({ settlementBatch, ...row }) => ({
       ...row, batchCode: settlementBatch.batchCode, testPayment: batchHasTestPayments(settlementBatch),
+      simulated: isSimulatedInvoice(row.invoiceNumber),
+      canIssueSimulation: isSimulatedInvoice(row.invoiceNumber) && simulatedInvoiceEligible(settlementBatch),
       publicCode: codes.get(row.id) || row.invoiceNumber,
     }));
   }
@@ -2022,9 +2030,13 @@ export class FinanceService {
       if (!batch) throw new NotFoundException("Settlement batch not found");
       if (batch.status !== SettlementBatchStatus.RECONCILED)
         throw new ConflictException("COMMISSION_INVOICE_REQUIRES_RECONCILED_BATCH");
-      if (batchHasTestPayments(batch)) throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
+      const simulated = simulatedInvoiceEligible(batch);
+      if (batchHasTestPayments(batch) && !simulated) throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
       const existingInvoice = await tx.commissionInvoice.findUnique({ where: { settlementBatchId: batch.id } });
-      if (existingInvoice) return { ...existingInvoice, publicCode: existingInvoice.invoiceNumber };
+      if (existingInvoice) {
+        if (simulated !== isSimulatedInvoice(existingInvoice.invoiceNumber)) throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
+        return { ...existingInvoice, publicCode: existingInvoice.invoiceNumber, simulated };
+      }
 
       const bookingLines = batch.lines.filter((line) => line.lineType !== "ADJUSTMENT");
       if (!bookingLines.length) throw new ConflictException("COMMISSION_INVOICE_HAS_NO_BOOKING_LINES");
@@ -2050,7 +2062,7 @@ export class FinanceService {
 
       const now = new Date();
       const financialYear = indianFinancialYear(now);
-      const prefix = `INV/${financialYear}/`;
+      const prefix = `${simulated ? simulatedSeries : 'INV/'}${financialYear}/`;
       const invoiceNumber = await allocatePublicCode(tx, PublicEntity.COMMISSION_INVOICE, prefix, 6);
       const invoice = await tx.commissionInvoice.create({
         data: {
@@ -2071,8 +2083,8 @@ export class FinanceService {
         },
       });
       await ensurePublicIdentifier(tx, PublicEntity.COMMISSION_INVOICE, invoice.id, invoiceNumber);
-      await this.audit.write(tx, { actor: user, tenantId: batch.vendorTenantId, action: "COMMISSION_INVOICE_DRAFT_CREATED", entityType: "CommissionInvoice", entityId: invoice.id, afterState: { invoiceNumber, settlementBatchId: batch.id, commissionSubtotal: commissionSubtotal.toString(), gstOnCommissionAmount: gstOnCommissionAmount.toString(), totalAmount: commissionSubtotal.plus(gstOnCommissionAmount).toString() } });
-      return { ...invoice, publicCode: invoiceNumber };
+      await this.audit.write(tx, { actor: user, tenantId: batch.vendorTenantId, action: "COMMISSION_INVOICE_DRAFT_CREATED", entityType: "CommissionInvoice", entityId: invoice.id, afterState: { invoiceNumber, simulated, settlementBatchId: batch.id, commissionSubtotal: commissionSubtotal.toString(), gstOnCommissionAmount: gstOnCommissionAmount.toString(), totalAmount: commissionSubtotal.plus(gstOnCommissionAmount).toString() } });
+      return { ...invoice, publicCode: invoiceNumber, simulated };
     });
   }
 
@@ -2084,12 +2096,14 @@ export class FinanceService {
       });
       if (!existing) throw new NotFoundException("Commission invoice not found");
       if (existing.status !== CommissionInvoiceStatus.DRAFT) throw new ConflictException(`COMMISSION_INVOICE_IS_${existing.status}`);
-      if (batchHasTestPayments(existing.settlementBatch)) throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
+      const simulated = isSimulatedInvoice(existing.invoiceNumber);
+      if (simulated ? !simulatedInvoiceEligible(existing.settlementBatch) : batchHasTestPayments(existing.settlementBatch))
+        throw new ConflictException("COMMISSION_INVOICE_TEST_PAYMENT");
       if (existing.createdById === user.sub) throw new ConflictException("A different Admin must issue this commission invoice");
       const issuedAt = new Date();
       const row = await tx.commissionInvoice.update({ where: { id: invoiceId }, data: { status: CommissionInvoiceStatus.ISSUED, issuedById: user.sub, issuedAt } });
-      await this.audit.write(tx, { actor: user, tenantId: row.vendorTenantId, action: "COMMISSION_INVOICE_ISSUED", entityType: "CommissionInvoice", entityId: row.id, beforeState: { status: existing.status }, afterState: { invoiceNumber: row.invoiceNumber, status: row.status, issuedAt } });
-      return { ...row, publicCode: row.invoiceNumber };
+      await this.audit.write(tx, { actor: user, tenantId: row.vendorTenantId, action: "COMMISSION_INVOICE_ISSUED", entityType: "CommissionInvoice", entityId: row.id, beforeState: { status: existing.status }, afterState: { invoiceNumber: row.invoiceNumber, simulated, status: row.status, issuedAt } });
+      return { ...row, publicCode: row.invoiceNumber, simulated };
     });
   }
   private heldAmountForBatch(batch: any, holds: any[]) {

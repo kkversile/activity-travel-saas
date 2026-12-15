@@ -388,6 +388,38 @@ describe('Commission invoice register', () => {
     expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
   });
 
+  it('issues a simulated invoice and refreshes the separate monthly totals without a reload', async () => {
+    const invoice = { id: 'sim', invoiceNumber: 'SIM/2627/000001', settlementBatchId: 'batch', vendorLegalName: 'Coastal Adventures',
+      simulated: true, canIssueSimulation: true, testPayment: true, currency: 'INR', commissionSubtotal: '200', gstOnCommissionAmount: '36',
+      totalAmount: '236', status: 'DRAFT', createdById: 'first' };
+    const exported = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+    vi.spyOn(api, 'request').mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/admin/finance/configuration') return { baseCurrency: 'INR', version: 1 } as never;
+      if (path === '/admin/commission-invoices') return [{ ...invoice }] as never;
+      if (path === '/admin/commission-invoices/sim/issue' && init?.method === 'POST') {
+        invoice.status = 'ISSUED';
+        return invoice as never;
+      }
+      if (path.startsWith('/admin/reports/tax?')) return { columns: ['Booking', 'Currency', 'TDS 194-O', 'GST TCS'], rows: [] } as never;
+      if (path.startsWith('/admin/finance/issued-invoices?')) return [
+        { invoiceNumber: 'INV/2627/000001', currency: 'INR', gstOnCommissionAmount: '90' },
+        ...(invoice.status === 'ISSUED' ? [invoice] : []),
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminSettlements currentUserId="second" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Invoices & tax' }));
+    expect(await screen.findByText(/1 issued · GST .*90/)).toBeInTheDocument();
+    expect(screen.queryByText(/1 simulated/)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Issue simulated invoice' }));
+    expect(await screen.findByText(/1 simulated · GST .*36/)).toBeInTheDocument();
+    expect(screen.getByText(/1 issued · GST .*90/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download invoices' }));
+    expect(exported).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([
+      expect.arrayContaining(['SIM/2627/000001', 'Simulated · Demo only · Not a tax invoice']),
+    ]));
+  });
+
   it('creates a draft from a reconciled batch and shows the persisted invoice ID', async () => {
     let stored: any[] = [];
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, init?: RequestInit) => {

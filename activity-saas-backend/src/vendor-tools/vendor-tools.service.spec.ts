@@ -320,6 +320,16 @@ describe('VendorToolsService persistence and ownership', () => {
     expect(result).toMatchObject({ id: 'export-1', status: 'PENDING', downloadUrl: '/api/vendor/reports/export-1/download' });
   });
 
+  it('omits drafts and void invoices from previously stored vendor downloads', async () => {
+    const rows = [['Invoice number', 'Status'], ['A', 'DRAFT'], ['B', 'ISSUED'], ['C', 'VOID']];
+    const findFirst = jest.fn().mockResolvedValue({ rows, type: 'COMMISSION_INVOICES', format: 'CSV', createdAt: new Date(), status: 'READY' });
+    const service = new VendorToolsService({ vendorReportExport: { findFirst } } as any);
+    const download = await service.downloadReport(owner, 'export-1');
+    expect(download.body.toString()).toContain('ISSUED');
+    expect(download.body.toString()).not.toMatch(/DRAFT|VOID/);
+    expect(rows).toHaveLength(4);
+  });
+
   it('exports persisted commission invoice records rather than settlement summaries', async () => {
     const invoice = { invoiceNumber: 'INV/2627/001', financialYear: '2627', settlementBatch: { batchCode: 'SET-01' }, periodFrom: new Date('2026-11-01'), periodTo: new Date('2026-11-07'), currency: 'INR', commissionSubtotal: '100', gstOnCommissionAmount: '18', totalAmount: '118', status: 'ISSUED', issuedAt: new Date('2026-11-08T10:00:00Z') };
     const findMany = jest.fn().mockResolvedValue([invoice]);
@@ -327,12 +337,12 @@ describe('VendorToolsService persistence and ownership', () => {
     const report = await service.createReport(owner, { type: 'COMMISSION_INVOICES' });
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
-        vendorTenantId: 'vendor-1',
+        vendorTenantId: 'vendor-1', status: 'ISSUED', NOT: { invoiceNumber: { startsWith: 'SIM/' } },
         settlementBatch: { NOT: testPaymentSettlement },
       },
       include: { settlementBatch: { select: { batchCode: true } } },
     }));
-    expect(report.rows[1]).toEqual(['INV/2627/001', '2627', 'SET-01', '2026-11-01', '2026-11-07', 'INR', '100', '18', '118', 'ISSUED', '2026-11-08T10:00:00.000Z']);
+    expect(report.rows[1]).toEqual(['INV/2627/001', '2627', 'SET-01', '2026-11-01', '2026-11-07', 'INR', '100', '18', '118', 'ISSUED', '2026-11-08T10:00:00.000Z', 'Standard']);
   });
 
   it('exports tenant-scoped persisted review records and vendor replies', async () => {

@@ -27,8 +27,8 @@ type SettlementLine = {
   components?: { supplierCommission?: string | number | null; gstOnCommissionAmount?: string | number | null };
 };
 type HeldLine = { id: string; bookingId: string | null; bookingReference: string | null; lineType: string; payable: string; heldAmount: string };
-type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: { name: string; bankAccount?: OutletBank | null } | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; heldLines?: HeldLine[]; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
-type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; batchCode?: string; testPayment?: boolean; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
+type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: { name: string; bankAccount?: OutletBank | null } | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; heldLines?: HeldLine[]; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; simulatedInvoiceEligible?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
+type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; batchCode?: string; testPayment?: boolean; simulated?: boolean; canIssueSimulation?: boolean; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
 type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationStatus?: string | null; vendorProfile?: { payoutBankName?: string | null; payoutAccountMasked?: string | null } | null };
 type HoldScope = 'VENDOR' | 'BOOKING' | 'FINANCIAL_EVENT';
 type Hold = {
@@ -182,8 +182,9 @@ export function sumCompleteBookingComponents(lines: any[], keys: string[]): numb
   return numbers.every(Number.isFinite) ? numbers.reduce((sum, value) => sum + value, 0) : null;
 }
 
-export function commissionInvoiceBlockReason(batch: Pick<Batch, 'lines' | 'hasTestPayments' | 'payout'>): string | null {
-  if (batch.hasTestPayments || batch.payout?.mockTransfer) return testPaymentInvoiceMessage;
+export function commissionInvoiceBlockReason(batch: Pick<Batch, 'lines' | 'hasTestPayments' | 'payout' | 'simulatedInvoiceEligible'>): string | null {
+  const simulation = batch.simulatedInvoiceEligible && batch.payout?.mockTransfer;
+  if (!simulation && (batch.hasTestPayments || batch.payout?.mockTransfer)) return testPaymentInvoiceMessage;
   const bookingLines = (batch.lines || []).filter((line) => line.lineType !== 'ADJUSTMENT');
   if (!bookingLines.length) return 'Adjustments only. No commission invoice applies; use the Vendor settlement statement.';
   if (bookingLines.some((line) => [line.components?.supplierCommission, line.components?.gstOnCommissionAmount].some((value) => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0))) return 'Recorded booking commission and GST are required. Review the source evidence.';
@@ -281,6 +282,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   const [heldBatchId, setHeldBatchId] = useState<string>();
   const [invoiceId, setInvoiceId] = useState(() => financeLocation().invoiceId);
   const [focusedBatches, setFocusedBatches] = useState<Batch[]>([]);
+  const [invoiceRevision, setInvoiceRevision] = useState(0);
   const [focusedInvoices, setFocusedInvoices] = useState<CommissionInvoice[]>([]);
   const [reviewScope, setReviewScope] = useState<'second-approval' | 'existing-evidence' | null>(() => financeLocation().reviewScope);
   const [linkedCancellationId] = useState(() => new URLSearchParams(window.location.search).get('cancellationId'));
@@ -468,7 +470,12 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   }
   async function decideWalletCredit(approval: WalletCreditApproval, decision: 'approve' | 'reject') { if (approval.canDecide === false) return; const reason = decision === 'reject' ? window.prompt(`Reason for rejecting ${approval.title}`)?.trim() : ''; if (decision === 'reject' && !reason) return; await run(() => post(`/admin/agent-wallet-credit-requests/${approval.id}/${decision}`, decision === 'reject' ? { reason } : {})); }
   async function createInvoiceDraft() { const selected = rows.find((row) => row.id === invoiceBatchId); if (!selected || selected.status !== 'RECONCILED' || commissionInvoiceBlockReason(selected)) return; await run(async () => { await post('/admin/commission-invoices', { settlementBatchId: invoiceBatchId }); setInvoiceBatchId(''); }); }
-  async function issueInvoice(invoice: CommissionInvoice) { await run(() => post(`/admin/commission-invoices/${invoice.id}/issue`, {})); }
+  async function issueInvoice(invoice: CommissionInvoice) {
+    await run(async () => {
+      await post(`/admin/commission-invoices/${invoice.id}/issue`, {});
+      setInvoiceRevision(value => value + 1);
+    });
+  }
   if (loading) return <Loading />;
   if (readError) return <><ErrorBox error={readError} /><button className="btn" onClick={() => void load()}>Retry loading finance</button></>;
   const baseCurrency = config?.baseCurrency || 'INR';
@@ -563,6 +570,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
   }
   const visibleLiabilities = linkedCancellationId ? liabilities.filter(row => row.cancellationId === linkedCancellationId) : liabilities;
   const invoiceCandidates = rows.filter((row) => row.status === 'RECONCILED' && !row.commissionInvoice && !invoices.some((invoice) => invoice.settlementBatchId === row.id));
+  const simulatedDraft = invoiceCandidates.find(row => row.id === invoiceBatchId)?.simulatedInvoiceEligible;
   const blockedInvoiceBatches = invoiceCandidates.filter((row) => commissionInvoiceBlockReason(row));
   return <div className="admin-finance">
     {canConfigure && <GatewaySettings/>}
@@ -737,7 +745,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       </>}
     </Panel>}
     {tab === 'invoices' && <>
-      {!invoiceId && <FinanceTaxReports />}
+      {!invoiceId && <FinanceTaxReports invoiceRevision={invoiceRevision} />}
       <Panel title={invoiceId ? 'Selected commission invoice' : 'Commission invoices'}
         action={invoiceId && <a className="btn small" href={import.meta.env.BASE_URL + 'admin/settlements?tab=invoices'}>Show all invoices</a>}>
         {!invoiceId && <>
@@ -747,11 +755,11 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
               <select value={invoiceBatchId} onChange={event => setInvoiceBatchId(event.target.value)}>
                 <option value="">Select batch</option>
                 {invoiceCandidates.filter(row => !commissionInvoiceBlockReason(row)).map(row => <option key={row.id} value={row.id}>
-                  {row.publicCode || row.batchCode} · {vendorDirectory.get(row.vendorTenantId)?.name || row.vendorTenantId} · {money(row.netPayable, row.currency)}
+                  {row.publicCode || row.batchCode} · {vendorDirectory.get(row.vendorTenantId)?.name || row.vendorTenantId} · {money(row.netPayable, row.currency)}{row.simulatedInvoiceEligible && ' · Simulated (demo only)'}
                 </option>)}
               </select>
             </Field>
-            <button className="btn primary" disabled={!invoiceBatchId || busy} onClick={() => void createInvoiceDraft()}>Create draft invoice</button>
+            <button className="btn primary" disabled={!invoiceBatchId || busy} onClick={() => void createInvoiceDraft()}>{simulatedDraft ? 'Create simulated draft' : 'Create draft invoice'}</button>
           </div>
           {blockedInvoiceBatches.length > 0 && <div className="table-wrap">
             <table aria-label="Commission invoice eligibility">
@@ -779,11 +787,11 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             <td className="right">{money(invoice.commissionSubtotal, invoice.currency)}</td>
             <td className="right">{money(invoice.gstOnCommissionAmount, invoice.currency)}</td>
             <td className="right"><b>{money(invoice.totalAmount, invoice.currency)}</b></td>
-            <td><Badge value={invoice.status} />{invoice.testPayment && <small>Test payment</small>}</td>
-            <td>{invoice.status === 'DRAFT' && !invoice.testPayment && <button className="btn small primary"
+            <td><Badge value={invoice.status} />{invoice.simulated ? <small>Simulated · Not a tax invoice</small> : invoice.testPayment && <small>Test payment</small>}</td>
+            <td>{invoice.status === 'DRAFT' && (invoice.simulated ? invoice.canIssueSimulation : !invoice.testPayment) && <button className="btn small primary"
               disabled={busy || !currentUserId || currentUserId === invoice.createdById}
               title={currentUserId === invoice.createdById ? 'The draft creator cannot issue their own invoice.' : undefined}
-              onClick={() => void issueInvoice(invoice)}>Issue</button>}</td>
+              onClick={() => void issueInvoice(invoice)}>{invoice.simulated ? 'Issue simulated invoice' : 'Issue'}</button>}</td>
           </tr>)}</tbody>
         </table>{!visibleInvoices.length && <div className="empty">{invoiceId ? 'This commission invoice is unavailable.' : 'No commission invoices recorded.'}</div>}</div>
       </Panel>
