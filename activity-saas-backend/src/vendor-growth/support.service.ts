@@ -31,7 +31,7 @@ const ticketFields = {
   id: true, code: true, subject: true, topic: true, source: true, status: true, createdAt: true, updatedAt: true,
 } satisfies Prisma.VendorSupportTicketSelect;
 const staffFields = {
-  priority: true, firstResponseAt: true, resolvedAt: true,
+  priority: true, firstResponseRequestedAt: true, firstResponseAt: true, resolvedAt: true,
   tenant: { select: { name: true } },
   assignee: { select: { id: true, fullName: true } },
 } satisfies Prisma.VendorSupportTicketSelect;
@@ -61,7 +61,7 @@ function overdueFirstResponse(now: Date, targetMinutes: number): Prisma.VendorSu
   return {
     status: { not: 'RESOLVED' },
     firstResponseAt: null,
-    createdAt: { lte: new Date(now.getTime() - targetMinutes * 60_000) },
+    firstResponseRequestedAt: { lte: new Date(now.getTime() - targetMinutes * 60_000) },
   };
 }
 
@@ -166,8 +166,8 @@ export class SupportService {
     const firstResponseTargetMinutes = sla.supportFirstResponseHours * 60;
     const [responses, resolved, disputes, firstResponseOverdue] = await Promise.all([
       this.db.vendorSupportTicket.findMany({
-        where: { AND: [scope, { firstResponseAt: { gte: since, lte: now } }] },
-        select: { createdAt: true, firstResponseAt: true },
+        where: { AND: [scope, { firstResponseRequestedAt: { not: null }, firstResponseAt: { gte: since, lte: now } }] },
+        select: { firstResponseRequestedAt: true, firstResponseAt: true },
       }),
       this.db.vendorSupportTicket.count({ where: { AND: [scope, { status: 'RESOLVED', resolvedAt: { gte: since, lte: now } }] } }),
       this.db.vendorSupportTicket.findMany({
@@ -179,7 +179,8 @@ export class SupportService {
     const values = bookingIds.length ? await this.db.booking.groupBy({
       by: ['currency'], where: { id: { in: bookingIds } }, orderBy: { currency: 'asc' }, _sum: { amount: true },
     }) : [];
-    const minutes = responses.reduce((sum, row) => sum + (row.firstResponseAt!.getTime() - row.createdAt.getTime()) / 60000, 0);
+    const minutes = responses.reduce((sum, row) =>
+      sum + (row.firstResponseAt!.getTime() - row.firstResponseRequestedAt!.getTime()) / 60000, 0);
     return { firstResponseMinutes: responses.length ? Math.round(minutes / responses.length) : null,
       firstResponseTargetMinutes, firstResponseOverdue, resolved, openDisputes: disputes.length,
       disputedBookingValue: values.map(row => ({ currency: row.currency, amount: row._sum.amount?.toString() ?? '0' })) };
@@ -194,7 +195,7 @@ export class SupportService {
     });
     if (!row) throw new NotFoundException('Support ticket not found.');
     if (!staff) {
-      const { assignee, priority, firstResponseAt, resolvedAt, ...partnerRow } = row;
+      const { assignee, priority, firstResponseRequestedAt, firstResponseAt, resolvedAt, ...partnerRow } = row;
       return partnerRow;
     }
     const [candidates, booking] = await Promise.all([
@@ -255,8 +256,9 @@ export class SupportService {
       bookingId = booking.id;
     }
     const ticket = await this.db.$transaction(async tx => {
+      const now = new Date();
       const row = await tx.vendorSupportTicket.create({ data: { code: this.ticketCode(),
-        tenantId, bookingId, source, topic: input.topic, subject, createdById: actor.sub,
+        tenantId, bookingId, source, topic: input.topic, subject, createdAt: now, firstResponseRequestedAt: now, createdById: actor.sub,
         messages: { create: { body, authorId: actor.sub, authorName: actor.fullName || (source === 'AGENT' ? 'Travel agent' : 'Vendor'), fromStaff: false } },
       } });
       await this.audit.write(tx, { actor, tenantId, action: 'SUPPORT_TICKET_OPENED', entityType: 'VendorSupportTicket', entityId: row.id, metadata: { source, topic: row.topic } });
@@ -291,9 +293,11 @@ export class SupportService {
         where: { bookingId: booking.id, source: 'DISPUTE', status: { not: 'RESOLVED' } }, select: { id: true, code: true },
       });
       if (ongoing) return { ...ongoing, alreadyOpen: true };
+      const now = new Date();
       const row = await tx.vendorSupportTicket.create({
         data: { code: this.ticketCode(), tenantId: booking.vendorTenantId, bookingId: booking.id, subject,
           source: 'DISPUTE', topic: 'BOOKING', priority: 'HIGH', createdById: actor?.sub ?? 'guest',
+          createdAt: now, firstResponseRequestedAt: now,
           messages: { create: { authorId: actor?.sub ?? 'guest', authorName: actor?.fullName || 'Guest', body, fromStaff: false } },
         }, select: { id: true, code: true },
       });
@@ -329,7 +333,9 @@ export class SupportService {
       const dispute = row.source === 'DISPUTE';
       const status = !staff ? 'OPEN' : input.status || (body && !dispute && row.status !== 'RESOLVED' ? 'WAITING_VENDOR' : row.status);
       const resolvedAt = status === 'RESOLVED' ? row.resolvedAt ?? now : null;
-      const firstResponseAt = row.firstResponseAt ?? (staff && body && (!dispute || input.recordFirstResponse) ? now : null);
+      const firstResponseRequestedAt = row.firstResponseRequestedAt ?? (!staff ? now : null);
+      const firstResponseAt = row.firstResponseAt ??
+        (firstResponseRequestedAt && staff && body && (!dispute || input.recordFirstResponse) ? now : null);
       if (dispute && row.bookingId && row.status === 'RESOLVED' && status !== 'RESOLVED') {
         await tx.$queryRaw`SELECT id FROM "Booking" WHERE id = ${row.bookingId} FOR UPDATE`;
         if (await tx.vendorSupportTicket.count({ where: { bookingId: row.bookingId, source: 'DISPUTE', status: { not: 'RESOLVED' } } })) {
@@ -339,7 +345,8 @@ export class SupportService {
       const priority = staff ? input.priority ?? row.priority : row.priority;
       const assigneeId = staff && input.assigneeId !== undefined ? input.assigneeId : row.assigneeId;
       try {
-        await tx.vendorSupportTicket.update({ where: { id }, data: { status, priority, assigneeId, firstResponseAt, resolvedAt, updatedAt: now,
+        await tx.vendorSupportTicket.update({ where: { id }, data: {
+          status, priority, assigneeId, firstResponseRequestedAt, firstResponseAt, resolvedAt, updatedAt: now,
           ...(body && { messages: { create: { body, authorId: actor.sub, authorName: actor.fullName || (staff ? 'Voya Support' : row.source === 'AGENT' ? 'Travel agent' : 'Vendor'), fromStaff: staff } } }),
         } });
       } catch (error) {
@@ -350,8 +357,9 @@ export class SupportService {
       }
       await this.audit.write(tx, { actor, tenantId: row.tenantId, action: body ? 'SUPPORT_TICKET_REPLIED' : 'SUPPORT_TICKET_STATUS_CHANGED',
         entityType: 'VendorSupportTicket', entityId: id,
-        beforeState: { status: row.status, priority: row.priority, assigneeId: row.assigneeId },
-        afterState: { status, priority, assigneeId, firstResponseAt, resolvedAt } });
+        beforeState: { status: row.status, priority: row.priority, assigneeId: row.assigneeId,
+          firstResponseRequestedAt: row.firstResponseRequestedAt },
+        afterState: { status, priority, assigneeId, firstResponseRequestedAt, firstResponseAt, resolvedAt } });
     });
     return this.detail(actor, staff, id);
   }

@@ -4339,6 +4339,7 @@ model VendorSupportTicket {
   status       VendorSupportStatus @default(OPEN)
   assigneeId   String?
   assignee     User? @relation("SupportAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  firstResponseRequestedAt DateTime? @default(now())
   firstResponseAt DateTime?
   resolvedAt      DateTime?
   createdById  String

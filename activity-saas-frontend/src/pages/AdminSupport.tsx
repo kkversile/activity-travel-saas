@@ -10,7 +10,7 @@ type Priority = 'HIGH' | 'MEDIUM' | 'LOW';
 type StaffMember = { id: string; fullName: string };
 type Ticket = {
   id: string; code: string; subject: string; source: SupportSource; priority: Priority; status: SupportStatus;
-  createdAt: string; updatedAt: string; firstResponseAt: string | null; resolvedAt: string | null;
+  createdAt: string; updatedAt: string; firstResponseRequestedAt?: string | null; firstResponseAt: string | null; resolvedAt: string | null;
   tenant: { name: string }; assignee: StaffMember | null;
   bookingReference?: string; bookingChannel?: string;
 };
@@ -277,7 +277,9 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
         <thead><tr><th>Request</th><th>From</th><th>Type</th><th>Priority</th><th>Waiting</th><th>Assigned</th><th>Status</th></tr></thead>
         <tbody>{tickets.map(row => {
           const minutes = ((row.resolvedAt ? Date.parse(row.resolvedAt) : Date.now()) - Date.parse(row.createdAt)) / 60000;
-          const overdue = target && minutes >= target && !row.firstResponseAt && row.status !== 'RESOLVED';
+          const requested = row.firstResponseRequestedAt === undefined ? row.createdAt : row.firstResponseRequestedAt;
+          const overdue = requested && target && Date.now() - Date.parse(requested) >= target * 60000 &&
+            !row.firstResponseAt && row.status !== 'RESOLVED';
           return <tr key={row.id}>
             <td><button type="button" className="link-button" disabled={busy} onClick={() => void run(async () => {
               const detail = await api.request<Detail>(path + '/' + row.id);

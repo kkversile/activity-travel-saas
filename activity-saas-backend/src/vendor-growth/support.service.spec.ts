@@ -75,7 +75,7 @@ describe('Admin support inbox search', () => {
   it('uses the same role-scoped first-response cutoff for the overdue count and inbox filter', async () => {
     const now = new Date('2026-12-15T10:00:00Z');
     const overdue = {
-      status: { not: 'RESOLVED' }, firstResponseAt: null, createdAt: { lte: new Date('2026-12-15T08:00:00Z') },
+      status: { not: 'RESOLVED' }, firstResponseAt: null, firstResponseRequestedAt: { lte: new Date('2026-12-15T08:00:00Z') },
     };
     const db = {
       globalSetting: { findUnique: jest.fn().mockResolvedValue({ value: { sla: { supportFirstResponseHours: 2 } } }) },
