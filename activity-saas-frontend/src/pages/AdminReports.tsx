@@ -27,7 +27,10 @@ const deliveryLabels: Record<DeliveryStatus, string> = {
   CANCELLED: 'Stopped before sending',
   UNCONFIRMED: 'Mail server acceptance unconfirmed',
 };
-type ExportData = { columns: string[]; rows: Array<Array<string | number | null>>; asOf?: string; gapCount?: number };
+type ExportData = {
+  columns: string[]; rows: Array<Array<string | number | null>>; asOf?: string; gapCount?: number;
+  revenueCoverage?: { recorded: number; bookings: number };
+};
 type Period = 'Last 30 days' | 'This month' | 'Last month' | 'FY to date' | 'Custom';
 const periods: Period[] = ['Last 30 days', 'This month', 'Last month', 'FY to date', 'Custom'];
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -137,6 +140,10 @@ export default function AdminReports() {
       if (currentCoverage && data.gapCount !== undefined) {
         const gap = data.gapCount === 1 ? 'gap' : 'gaps';
         setMessage(`${report.name} downloaded with ${data.gapCount} supply ${gap} across ${data.rows.length} city and category pairs.`);
+      } else if (data.revenueCoverage?.bookings) {
+        const { bookings, recorded } = data.revenueCoverage;
+        const label = bookings === 1 ? 'booking' : 'bookings';
+        setMessage(`${report.name} downloaded. Revenue was recorded for ${recorded.toLocaleString('en-IN')} of ${bookings.toLocaleString('en-IN')} ${label}.`);
       } else {
         const rows = data.rows.length === 1 ? 'row' : 'rows';
         setMessage(`${report.name} downloaded with ${data.rows.length} data ${rows}.`);

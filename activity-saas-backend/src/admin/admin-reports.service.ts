@@ -30,11 +30,19 @@ const reportReference = (type: PublicEntityType, id: Prisma.Sql, fallback: Prism
   (SELECT identifier."publicCode" FROM "PublicIdentifier" identifier
    WHERE identifier."entityType" = ${type} AND identifier."entityId" = ${id}), ${fallback})`;
 const bookingReference = reportReference(PublicEntity.BOOKING, sql`b.id`, sql`b."bookingCode"`);
+const revenueColumns = ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue', 'Bookings with recorded revenue'];
 const reports: Report[] = [
-  { id: 'revenue', name: 'GMV & revenue', description: 'By UTC booking day, channel, city and category', permissions: ['booking.view.admin', 'commercial.internal.view'],
-    columns: ['Day', 'Channel', 'City', 'Category', 'Currency', 'Bookings', 'GMV', 'Voya revenue'],
-    query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, ${bookingChannel}, r."cityName" city, r.category, b.currency, count(*)::int bookings,
-      sum(b.amount) gmv, sum(e."voyaRevenue") revenue FROM "Booking" b LEFT JOIN "ProductRevision" r ON r.id=b."productRevisionId"
+  { id: 'revenue', name: 'GMV & revenue', description: 'By UTC booking day, channel, booked city and category, with recorded revenue coverage', permissions: ['booking.view.admin', 'commercial.internal.view'],
+    columns: revenueColumns,
+    query: period => sql`SELECT to_char(b."createdAt", 'YYYY-MM-DD') AS booking_day, ${bookingChannel},
+      COALESCE(NULLIF(trim(snapshot."productSnapshot" #>> '{destination,city}'), ''), NULLIF(trim(r."cityName"), '')) AS city,
+      COALESCE(NULLIF(trim(snapshot."productSnapshot" ->> 'category'), ''), NULLIF(trim(r.category), '')) AS category,
+      b.currency, count(*)::int bookings, sum(b.amount) gmv, sum(e."voyaRevenue") revenue, count(e."voyaRevenue")::int recorded
+      FROM "Booking" b
+      LEFT JOIN "BookingSnapshot" snapshot ON snapshot."bookingId"=b.id
+        AND (b."productRevisionId" IS NULL OR snapshot."productRevisionId"=b."productRevisionId")
+        AND COALESCE(snapshot."productSnapshot" ->> 'productId', b."productId")=b."productId"
+      LEFT JOIN "ProductRevision" r ON r.id=COALESCE(b."productRevisionId", snapshot."productRevisionId") AND r."productId"=b."productId"
       LEFT JOIN "DistributionChannel" ch ON ch.id=b."distributionChannelId"
       LEFT JOIN "BookingEconomicsSnapshot" e ON e."bookingId"=b.id WHERE ${period(bookingDate)} AND ${productionBookingSql} GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5` },
   { id: 'vendors', name: 'Vendor performance', description: 'GMV, vendor acceptance, cancellations and rating', permissions: ['booking.view.admin', 'vendor.profile.view'],
@@ -194,6 +202,15 @@ export class AdminReportsService {
           ? await readPayoutReport(this.prisma, start, end, exportRowLimit + 1)
           : await readProductQcReport(this.prisma, start, end, exportRowLimit + 1);
     if (rows.length > exportRowLimit) throw new BadRequestException('This export exceeds 10,000 rows. Select a shorter period.');
+    if (report.id === 'revenue') {
+      const bookings = revenueColumns.indexOf('Bookings');
+      const recorded = revenueColumns.indexOf('Bookings with recorded revenue');
+      const revenueCoverage = rows.reduce((total, row) => ({
+        bookings: total.bookings + Number(row[bookings]),
+        recorded: total.recorded + Number(row[recorded]),
+      }), { bookings: 0, recorded: 0 });
+      return { columns: report.columns, rows, revenueCoverage };
+    }
     return { columns: report.columns, rows };
   }
 
