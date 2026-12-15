@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../api";
+import { api, productFeedIssueLabel } from "../api";
 import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
 import ProductQcReview from "../components/ProductQcReview";
@@ -27,6 +27,8 @@ type ProductCommissionBoost = {
   status: string;
 };
 
+type ProductFeed = { id: string | null; code: string; name: string; shortName?: string; state: string; error: string | null };
+
 type AdminProduct = {
   id: string;
   productCode: string;
@@ -44,7 +46,7 @@ type AdminProduct = {
   subCategory?: string | null;
   destination: string;
   channels?: string[];
-  feeds?: Array<{ id: string; code: string; name: string; state: string; error: string | null }>;
+  feeds?: ProductFeed[];
   priceQuotes?: ProductPriceQuote[];
   commissionBoosts?: ProductCommissionBoost[];
   sellPrice?: number | null;
@@ -128,7 +130,15 @@ function reviewAge(value: string | null | undefined) {
   return hours < 24 ? `In QC ${hours} h` : `In QC ${Math.floor(hours / 24)} d`;
 }
 
-const feedCode: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT" };
+const feedCodes: Record<string, string> = { WEBSITE_APP: "VOYA_WEB", TRAVEL_AGENTS: "VOYA_AGENT", MAKEMYTRIP: "MMT" };
+function feedCode(code: string) {
+  const key = code.trim().toUpperCase();
+  return feedCodes[key] || key;
+}
+
+function currentFeedIssue(feed: ProductFeed) {
+  return feed.error && ["Live", "Needs mapping", "Sync error"].includes(feed.state) ? productFeedIssueLabel(feed.error) : null;
+}
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
 export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false,
   canEdit = false, canPause = false, createAction }: {
@@ -371,6 +381,10 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                   const age = underReview ? reviewAge(product.workingSubmittedAt) : null;
                   const canActivateAgent = canManageChannels && live && !product.isTestData;
                   const canDeactivate = canPause && live;
+                  const feedIssues = product.feeds?.flatMap(feed => {
+                    const issue = currentFeedIssue(feed);
+                    return issue ? [{ id: feed.id || feed.code, label: (feed.shortName || feed.name) + " · " + issue }] : [];
+                  });
                   return (
                     <tr key={product.id}>
                       {canManageChannels && <td><input type="checkbox" aria-label={`Select ${product.name} for channel push`}
@@ -382,6 +396,7 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                           {product.name}
                         </button>{product.isTestData && <small>Test data</small>}
                         <small className="mono">{[product.publicCode || product.productCode, product.category?.replaceAll("_", " "), product.subCategory].filter(Boolean).join(" · ")}</small>
+                        {feedIssues?.map(issue => <small className="admin-product-feed-issue" key={issue.id}>{issue.label}</small>)}
                       </td>
                       <td>
                         <b>{product.vendor.name}</b>
@@ -392,14 +407,20 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                       <td>
                         <div className="admin-product-chips">
                           {product.feeds?.map(feed => {
-                            const label = `${feed.name} · ${feed.state}${feed.error ? ` · ${feed.error.replaceAll("_", " ").toLowerCase()}` : ""}`;
-                            const className = feed.error ? "feed-error" : feed.state === "Live" ? "feed-live" : feed.state === "Off" ? "feed-off" : "";
-                            return canOpenDistribution
-                              ? <a key={feed.id} className={className} href={import.meta.env.BASE_URL + 'admin/distribution?' +
-                                new URLSearchParams({ productId: product.id, channelId: feed.id })} aria-label={`${label} for ${product.name}`}>{label}</a>
-                              : <span key={feed.id} className={className}>{label}</span>;
+                            const issue = currentFeedIssue(feed);
+                            const state = issue && feed.state === "Live" ? "Sync error" : feed.state;
+                            const label = `${feed.name} · ${state}${issue ? ` · ${issue}` : ""}`;
+                            const short = issue || state === "Live" || state === "Off";
+                            const caption = feed.shortName ? feed.shortName + (short ? "" : ` · ${state}`) : label;
+                            const className = issue ? "feed-error" : state === "Live" ? "feed-live" : state === "Off" ? "feed-off" : "";
+                            return canOpenDistribution && feed.id
+                              ? <a key={feed.id} className={className} title={label} href={import.meta.env.BASE_URL + 'admin/distribution?' +
+                                new URLSearchParams({ productId: product.id, channelId: feed.id })} aria-label={`${label} for ${product.name}`}>{caption}</a>
+                              : <span key={feed.id || feed.code} className={className} title={label}>
+                                {caption}{caption !== label && <span className="sr-only"> {label}</span>}
+                              </span>;
                           })}
-                          {product.channels?.filter(channel => !product.feeds?.some(feed => feed.code === (feedCode[channel] || channel)))
+                          {product.channels?.filter(channel => !product.feeds?.some(feed => feedCode(feed.code) === feedCode(channel)))
                             .map(channel => <span key={channel}>{channelLabel(channel)}{product.feeds && " · Requested"}</span>)}
                           {!product.feeds?.length && !product.channels?.length && <span className="muted">No channels selected</span>}
                         </div>
