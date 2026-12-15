@@ -6,7 +6,7 @@ import AdminVendorNotes from '../components/AdminVendorNotes';
 import AdminVendorInvitation from './AdminVendorInvitation';
 import VendorCommercialEffectiveDate, { vendorCommercialDate } from '../components/VendorCommercialEffectiveDate';
 import { VendorDirectory, VendorOverviewDrawer, vendorAcceptance, vendorDisplayRating, vendorSales,
-  type VendorDirectoryRow, type VendorFilter, type VendorOverview } from './AdminVendorDirectory';
+  type VendorDirectoryRow, type VendorFilter, type VendorManagerUpdate, type VendorOverview } from './AdminVendorDirectory';
 
 type ReasonModal = { kind: 'onboarding'; status: 'CHANGES_REQUESTED' | 'REJECTED'; expectedUpdatedAt: string } | { kind: 'suspend'; fromOverview?: boolean } | { kind: 'document'; versionId: string } | { kind: 'commercial'; requestId: string };
 import AdminProfileChange from '../components/AdminProfileChange';
@@ -115,6 +115,18 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
     } catch (e) {
       if (vendorSelection.current === selection) setError((e as Error).message);
     }
+  }
+  function managerSaved(id: string, saved: VendorManagerUpdate) {
+    function withManager<T extends VendorDirectoryRow>(vendor: T): T {
+      if (vendor.id !== id || !vendor.vendorProfile) return vendor;
+      return { ...vendor, vendorProfile: {
+        ...vendor.vendorProfile, accountManagerName: saved.accountManagerName, hasActiveSupplyManager: true,
+      } };
+    }
+    setVendors(current => current.map(withManager));
+    setOverview(current => current?.id === id && current.managerAssignment ? {
+      ...withManager(current), managerAssignment: { ...current.managerAssignment, currentId: saved.accountManagerId },
+    } : current);
   }
   function closeOverview() {
     vendorSelection.current++;
@@ -312,6 +324,7 @@ export default function AdminVendors({ canImpersonate = false, canResetPassword 
       onCreate={() => { setError(''); setInvitation({}); }} />}
     {!selected && (dashboardDrawer || overview || showExpiringDocuments) && <VendorOverviewDrawer vendor={overview} onClose={closeOverview}
       showExpiringDocuments={dashboardDrawer?.showExpiringDocuments ?? showExpiringDocuments}
+      onManagerSaved={managerSaved} onReload={id => { void openOverview(id); void load(); }}
       pendingAction={overviewAction} detailError={overview ? overviewError : error}
       onCreateActivity={canReviewVendor ? onCreateActivity : undefined}
       onManageVendor={canReviewVendor && overview ? () => void open(overview.id, 'manage') : undefined}

@@ -97,6 +97,7 @@ const labels: Record<string, string> = {
   ADMIN_WORK_CLAIMED: 'Assigned work to self',
   ADMIN_WORK_ASSIGNED: 'Changed work assignment',
   COMMISSION_BOOST_FLAGGED: 'Flagged commission boost to Supply manager',
+  VENDOR_ACCOUNT_MANAGER_UPDATED: 'Updated the vendor’s Supply manager',
   COMMISSION_BOOST_ACKNOWLEDGED: 'Acknowledged commission boost',
 };
 
