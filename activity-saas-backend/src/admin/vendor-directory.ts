@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import { productionBookingWhere } from '../common/booking-reporting';
 import { publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
@@ -5,6 +6,21 @@ import { referenceVendorMetrics } from '../experience-matching/reference-selecti
 import { effectiveVersion, latestCoverageDecision, renewableDocumentTypes } from '../vendor/document-health';
 import { summarizeVendorCommercialTerms } from './vendor-metrics';
 import { expiringCoverageAt, vendorDocumentExpiryDeadline } from './vendor-document-expiry-window';
+
+const liveDirectoryProducts = { status: 'LIVE', deletedAt: null, isTestData: false } satisfies Prisma.ProductWhereInput;
+const activeDirectoryVendors = { vendorProfile: { is: { verificationStatus: 'VERIFIED' } } } satisfies Prisma.TenantWhereInput;
+
+export async function countVendorDirectoryStages(prisma: PrismaService) {
+  const [active, onboarding] = await prisma.$transaction([
+    prisma.tenant.count({ where: { kind: 'VENDOR', ...activeDirectoryVendors } }),
+    prisma.tenant.count({ where: { kind: 'VENDOR', OR: [
+      { vendorProfile: { is: null } },
+      { vendorProfile: { is: { verificationStatus: 'PENDING' } } },
+      { ...activeDirectoryVendors, products: { none: liveDirectoryProducts } },
+    ] } }),
+  ], { isolationLevel: 'RepeatableRead' });
+  return { active, onboarding };
+}
 
 export async function readVendorDirectory(prisma: PrismaService, tenantId?: string, now = new Date()) {
   const expiryDeadline = vendorDocumentExpiryDeadline(now);
@@ -28,7 +44,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
         versions: { orderBy: { versionNumber: 'desc' }, select: { expiresAt: true, status: true } },
       } },
       products: {
-        where: { status: 'LIVE', deletedAt: null, isTestData: false },
+        where: liveDirectoryProducts,
         select: {
           currentRevision: { select: { category: true } },
           variants: {

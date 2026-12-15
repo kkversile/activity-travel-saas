@@ -6,7 +6,7 @@ export type AdminAlertNavigation = {
   bookingId?: string;
   refundId?: string;
   section?: OperationalAlert['section'] | 'second-approval';
-  tab?: 'payouts' | 'failed';
+  tab?: 'payouts' | 'failed' | 'onboarding';
   payoutId?: string;
   queueType?: string;
   queueView?: 'mine' | 'all' | 'overdue';
@@ -36,11 +36,12 @@ export type QueueSummary = QueueCounts & {
   };
 };
 
-type AdminAlert = { id: string; label: string; page: AdminPage; options?: AdminAlertNavigation };
+type AdminAlert = { id: string; label: string; page: AdminPage; severity: 'warning' | 'error'; options?: AdminAlertNavigation };
 
 export function actionAlerts(operational: OperationalAlert[], queue: QueueSummary | null | undefined) {
   const alerts: AdminAlert[] = operational.map(({ page, count, singular, plural, vendorId, bookingId, refundId, section, tab, issueKind }) => ({
     id: [page, vendorId || singular].join(':'), label: `${count} ${count === 1 ? singular : plural}`, page,
+    severity: page === 'distribution' || page === 'refunds' ? 'error' : 'warning',
     options: { vendorId, section, ...(bookingId && { bookingId }), ...(refundId && { refundId }),
       ...(tab && { tab }), ...(issueKind && { issueKind }) },
   }));
@@ -51,14 +52,14 @@ export function actionAlerts(operational: OperationalAlert[], queue: QueueSummar
     alerts.push({
       id: 'overdue-products', label: item ? item.title + ' review is past SLA'
         : `${productReviews} ${productReviews === 1 ? 'product review is' : 'product reviews are'} past SLA`,
-      page: 'approvals', options: { queueType: 'PRODUCT', queueView: 'overdue', ...(item && { workItemId: item.id }) },
+      page: 'approvals', severity: 'error', options: { queueType: 'PRODUCT', queueView: 'overdue', ...(item && { workItemId: item.id }) },
     });
   }
   const payouts = queue?.reviewAlerts?.payoutApprovals;
   if (payouts?.count) {
     alerts.push({
       id: 'payouts', label: `${payouts.count} ${payouts.count === 1 ? 'payout is' : 'payouts are'} waiting for your approval`,
-      page: 'settlements', options: { tab: 'payouts', section: 'second-approval', ...(payouts.payoutId && { payoutId: payouts.payoutId }) },
+      page: 'settlements', severity: 'warning', options: { tab: 'payouts', section: 'second-approval', ...(payouts.payoutId && { payoutId: payouts.payoutId }) },
     });
   }
   return alerts;

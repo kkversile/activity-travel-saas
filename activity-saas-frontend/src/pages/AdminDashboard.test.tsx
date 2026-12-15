@@ -48,3 +48,29 @@ it('labels the GMV chart with dates from the selected reporting period', async (
   expect(ticks()).toEqual(['2026-04-01', '2026-07-12', '2026-12-15']);
   expect(screen.getByText('Daily amounts')).toBeVisible();
 });
+
+it('links the vendor count to its pipeline and keeps urgent alerts on their exact work item', async () => {
+  vi.spyOn(api, 'request').mockResolvedValue({
+    periodLabel: 'last 30 days',
+    queue: { total: 2, overdue: 1, types: [], reviewAlerts: {
+      overdueProducts: { count: 1, item: { id: 'revision-1', title: 'Lake kayaking' } },
+      payoutApprovals: { count: 1, payoutId: 'payout-1' },
+    } },
+    health: { verifiedVendors: 3, vendorOnboarding: 6 },
+  });
+  const navigate = vi.fn();
+  render(<AdminDashboard role="Admin" canNavigate={() => true} canOpenVendorDirectory
+    onNavigate={navigate} onOpenVendor={vi.fn()} onQueueLoaded={vi.fn()} />);
+  expect(await screen.findByText('Active vendors')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '6 in onboarding' }));
+  expect(navigate).toHaveBeenLastCalledWith('vendors', { tab: 'onboarding' });
+
+  const alerts = screen.getByRole('region', { name: 'Alerts' });
+  const overdue = within(alerts).getByText('Lake kayaking review is past SLA').parentElement!;
+  expect(overdue).toHaveAttribute('data-severity', 'error');
+  fireEvent.click(within(overdue).getByRole('button', { name: 'Open' }));
+  expect(navigate).toHaveBeenLastCalledWith('approvals', {
+    queueType: 'PRODUCT', queueView: 'overdue', workItemId: 'revision-1',
+  });
+  expect(within(alerts).getByText('1 payout is waiting for your approval').parentElement).toHaveAttribute('data-severity', 'warning');
+});

@@ -158,7 +158,7 @@ html[data-default-midnight] .admin-shell {
 .overview-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; }
 .overview-alert > span { flex: 1; }
 .overview-alert::before { content: ''; flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--voya-warning); }
-.overview-alert.sync-alert::before { background: var(--voya-danger, #b42318); }
+.overview-alert[data-severity=error]::before { background: var(--voya-error); }
 .overview-alert + .overview-alert { border-top: 1px solid var(--line); }
 .admin-overview .overview-card dd .queue-sla { margin-left: 8px; }
 .overview-card .table-wrap { overflow-x: auto; }
