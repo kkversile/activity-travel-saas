@@ -43,7 +43,7 @@
 .home-slot:last-child, .home-todo:last-child { border-bottom: 0; }
 .home-slot {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(62px, max-content) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
 }
@@ -152,6 +152,9 @@
   overflow-y: auto;
 }
 .vendor-reference-shell dialog.home-guest-dialog::backdrop { background: rgba(8,20,18,.35); }
+/* Keep the manifest inside the drawer padding rather than bleeding into the date and actions. */
+.vendor-reference-shell .home-guest-dialog .table-wrap { margin: 12px 0 0; }
+.vendor-reference-shell .home-guest-dialog .partner-voucher-dialog-header h2 { font-size: 20px; }
 .home-guest-dialog .partner-page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .home-guest-dialog .partner-page-actions { margin-top: 12px; }
 

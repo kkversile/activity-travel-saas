@@ -409,25 +409,62 @@
 .vendor-reference-shell .partner-home-columns { margin-block: 14px; }
 .vendor-reference-shell .partner-home-columns .partner-task { background: transparent; border-width: 0 0 1px; border-radius: 0; }
 .vendor-reference-shell .partner-home-columns .partner-task:last-child { border-bottom: 0; }
+.vendor-reference-shell.partner-midnight-operations {
+  color-scheme: light dark;
+  --voya-color-scheme: light dark;
+  --ux-success-text: var(--voya-success);
+  --ux-success-surface: var(--voya-success-soft);
+  --ux-warning-text: var(--voya-warning);
+  --ux-warning-surface: var(--voya-warning-soft);
+  --ux-error-text: var(--voya-error);
+  --ux-error-surface: var(--voya-error-soft);
+  color: var(--voya-text);
+}
+.partner-midnight-operations .partner-content .btn.small {
+  min-height: 34px;
+  padding: 5px 11px;
+  font-size: 13.5px;
+}
+.partner-midnight-operations :is(.partner-voucher-dialog-header, .vb-drawer > header, .vb-decision .modal-head) .btn[aria-label^="Close"],
+.partner-midnight-operations .fc-drawer .fc-close {
+  flex: none;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font: 400 22px/1 var(--partner-font);
+  background: transparent;
+  border: 0;
+  color: var(--voya-muted);
+}
+.partner-midnight-operations .home-guest-dialog { box-shadow: -10px 0 30px rgb(0 0 0 / 15%); }
+.vendor-reference-shell .booking-voucher-result .voucher-prior-entry {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--voya-warning);
+  background: var(--voya-warning-soft);
+}
 .vendor-reference-shell .partner-voucher-dialog {
   width: min(520px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  max-height: min(90dvh, calc(100dvh - 32px));
   margin: auto;
-  padding: 18px;
-  border: 1px solid var(--voya-border);
-  border-radius: 14px;
+  padding: 20px;
+  border: 0;
+  border-radius: 16px;
   background: var(--voya-surface);
   color: var(--voya-text);
   box-shadow: 0 16px 48px rgb(0 0 0 / 20%);
 }
-.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgba(8,20,18,.35); }
+.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgba(8,20,18,.4); }
 .vendor-reference-shell #partner-alerts button small { display: block; margin-top: 3px; color: var(--voya-muted); font-size: 12px; }
-.vendor-reference-shell .voucher-date-warning { color: #844500; background: #fff4db; border: 1px solid #f3cc86; padding: 10px; border-radius: 8px; }
+.vendor-reference-shell .voucher-date-warning { color: var(--voya-warning); background: var(--voya-warning-soft); border: 1px solid var(--voya-warning); padding: 10px; border-radius: 8px; }
 .vendor-reference-shell .booking-voucher-result { flex-wrap: wrap; overflow-wrap: anywhere; }
 .vendor-reference-shell .booking-voucher-result label { display: grid; gap: 4px; margin-top: 8px; font-size: 13px; }
 .vendor-reference-shell .booking-voucher-result input { min-width: 0; width: 100%; }
 .vendor-reference-shell .partner-voucher-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.vendor-reference-shell .partner-voucher-dialog-header h2 { margin: 0; font: 700 18px/1.4 var(--partner-font); }
+.vendor-reference-shell .partner-voucher-dialog-header h2 { margin: 0; font: 700 19px/1.4 var(--partner-font); }
 .vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup { display: flex; flex-wrap: wrap; gap: 8px; }
 .vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup input { flex: 1; min-width: 10rem; }
 .vendor-reference-shell .partner-calendar-side { padding: 16px; }

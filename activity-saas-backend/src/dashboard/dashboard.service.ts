@@ -106,7 +106,7 @@ export class DashboardService {
           id: true, bookingCode: true, serviceDate: true, productId: true, sessionId: true, pax: true, status: true,
           variant: { select: { name: true } },
           operationalSnapshot: { select: { productSnapshot: true, variantSnapshot: true } },
-          session: { select: { localStartTime: true, scheduleTemplate: { select: { capacityUnit: true } }, inventoryState: { select: { totalCapacity: true } } } },
+          session: { select: { sessionKey: true, localStartTime: true, scheduleTemplate: { select: { capacityUnit: true } }, inventoryState: { select: { totalCapacity: true } } } },
           product: { select: { productCode: true, currentRevision: { select: { productName: true, meetingPoint: true } } } },
         },
       }),
@@ -183,7 +183,7 @@ export class DashboardService {
         return {
           id: booking.id, bookingCode: booking.bookingCode, serviceDate: booking.serviceDate,
           productId: booking.productId, sessionId: booking.sessionId,
-          time: booking.session?.localStartTime || '—', pax: booking.pax, status: booking.status,
+          time: booking.session?.sessionKey === 'DATE' ? 'Date only' : booking.session?.localStartTime || '—', pax: booking.pax, status: booking.status,
           capacity: booking.session?.scheduleTemplate.capacityUnit === 'PERSON' ? booking.session.inventoryState?.totalCapacity ?? null : null,
           product: productSnapshot?.productName || booking.product.currentRevision?.productName || booking.product.productCode,
           option: variantSnapshot?.name || booking.variant?.name || 'Standard option',

@@ -15,6 +15,17 @@ describe('Vendor voucher lookup', () => {
     await expect(service.lookupVendorVoucher(vendor, ' VOY-1 ')).resolves.toMatchObject({ bookingId: 'booking-1', status: 'CONFIRMED', redeemed: false });
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { voucherCode: 'VOY-1', booking: { vendorTenantId: 'supplier-1', recordType: 'CANONICAL' } } }));
   });
+  it('retains the local check-in timestamp when a redeemed service was completed', async () => {
+    const { service, findFirst } = setup();
+    const redeemedAt = new Date('2026-11-15T09:20:00Z');
+    findFirst.mockResolvedValueOnce({ status: 'CURRENT', booking: {
+      id: 'finished', bookingCode: 'VY-2', status: 'COMPLETED', serviceTimezone: 'Asia/Kolkata',
+      serviceDate: new Date('2026-11-15'), redemption: { id: 'entry', redeemedAt },
+    } });
+    await expect(service.lookupVendorVoucher(vendor, 'VOY-2')).resolves.toMatchObject({
+      status: 'COMPLETED', redeemed: true, redeemedAt, serviceTimezone: 'Asia/Kolkata',
+    });
+  });
   it('explains that a cancelled booking cannot be used for entry', async () => {
     const { service } = setup('VOID', 'CANCELLED');
     await expect(service.lookupVendorVoucher(vendor, 'VOY-1')).rejects.toThrow('This booking was cancelled. Its voucher is void and cannot be used for entry.');

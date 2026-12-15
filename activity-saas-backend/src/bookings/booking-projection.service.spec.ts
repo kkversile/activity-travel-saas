@@ -79,3 +79,12 @@ it('prioritises the saved product name over later catalogue changes', () => {
   expect(view.forVendor(row).productName).toBe('Original');
   expect(view.forVendor({ ...row, operationalSnapshot: { productSnapshot: { productName: 'Sold as' } } }).productName).toBe('Sold as');
 });
+
+it('labels only explicitly free QA records without inventing vendor economics', () => {
+  const projection = new BookingProjectionService();
+  const row = { channel: 'QA_ONLY', amount: '0.00', status: 'PENDING_VENDOR_CONFIRMATION', events: [], travellers: [] };
+  expect(projection.forVendor(row)).toMatchObject({ qaNoCharge: true, economics: null });
+  for (const overrides of [{ amount: 100 }, { amount: null }, { channel: 'WEBSITE' }, { mockPayment: true }, { economicsSnapshot: { vendorPayable: 0 } }]) {
+    expect(projection.forVendor({ ...row, ...overrides })).not.toHaveProperty('qaNoCharge');
+  }
+});

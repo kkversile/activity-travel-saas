@@ -489,6 +489,8 @@ export class FulfilmentService {
       guestName: voucher.booking.travellers?.[0]?.fullName || voucher.booking.customerName,
       productName: product?.productName || voucher.booking.product?.currentRevision?.productName || 'Experience',
       redeemed: Boolean(voucher.booking.redemption),
+      redeemedAt: voucher.booking.redemption?.redeemedAt,
+      serviceTimezone: voucher.booking.serviceTimezone,
     };
   }
 

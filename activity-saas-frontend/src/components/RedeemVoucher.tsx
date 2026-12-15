@@ -2,10 +2,18 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api';
 import { Badge, bookingVisitLabel } from './Ui';
 
-export function serviceToday(row: {
+type ServiceWindow = {
   serviceDate?: string | null; serviceTimezone?: string | null; openValidFrom?: string; openValidTo?: string;
-}, now = new Date()) {
-  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: row.serviceTimezone || 'Asia/Kolkata' }).format(now);
+};
+function localDate(row: ServiceWindow, now: Date) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: row.serviceTimezone || 'Asia/Kolkata' }).format(now);
+}
+export function serviceFuture(row: ServiceWindow, now = new Date()) {
+  const start = row.serviceDate || row.openValidFrom;
+  return !!start && start.slice(0, 10) > localDate(row, now);
+}
+export function serviceToday(row: ServiceWindow, now = new Date()) {
+  const date = localDate(row, now);
   if (row.serviceDate) return row.serviceDate.slice(0, 10) === date;
   return !!row.openValidFrom && !!row.openValidTo && row.openValidFrom.slice(0, 10) <= date && row.openValidTo.slice(0, 10) >= date;
 }
@@ -32,6 +40,8 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed, booki
     guestName: string | null;
     productName: string;
     redeemed: boolean;
+    redeemedAt?: string;
+    serviceTimezone?: string | null;
     ticketMix?: string;
     localStartTime?: string;
     requiresVoucherCode?: boolean;
@@ -180,10 +190,21 @@ export default function RedeemVoucher({ primary, openFromHash, onRedeemed, booki
               </label>
             )}
           </div>
-          {voucherResult.status === 'COMPLETED' ? (
-            <Badge value="COMPLETED" />
-          ) : voucherResult.redeemed ? (
-            <strong>Already checked in</strong>
+          {voucherResult.redeemed ? (
+            <div className="voucher-prior-entry">
+              <strong>Already checked in</strong>
+              {voucherResult.redeemedAt && (
+                <time dateTime={voucherResult.redeemedAt}>
+                  {new Intl.DateTimeFormat('en-GB', {
+                    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+                    timeZone: voucherResult.serviceTimezone || 'Asia/Kolkata', timeZoneName: 'short',
+                  }).format(new Date(voucherResult.redeemedAt))}
+                </time>
+              )}
+              {voucherResult.status === 'COMPLETED' && <span>Completed</span>}
+            </div>
+          ) : voucherResult.status === 'COMPLETED' ? (
+            <span>Completed</span>
           ) : voucherResult.status === 'CONFIRMED' ? (
             <button type="button" className="btn accent small" disabled={voucherBusy || (voucherResult.requiresVoucherCode && !proof.trim())} onClick={() => void redeemVoucher()}>
               Confirm check-in

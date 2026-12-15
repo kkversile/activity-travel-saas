@@ -60,22 +60,26 @@
   font: inherit;
 }
 .vb-page .vb-filters select { width: min(256px, 100%); border: var(--vb-line); font-size: 14px; }
-.vb-page .vb-filters .shared-date-picker { flex-basis: 100%; }
-.vendor-reference-shell .vb-page .vb-filters .shared-date-picker-trigger {
-  flex-direction: row-reverse;
-  justify-content: space-between;
+.vendor-reference-shell .vb-page .vb-filters input[type="date"] {
+  width: 100%;
+  min-width: 0;
   border: 1px solid color-mix(in srgb, var(--voya-border) 70%, var(--voya-muted));
   background: var(--voya-surface);
   color: var(--voya-text);
   font: 400 16px/1.5 var(--partner-font);
-  min-height: 46px;
-  padding-inline: 12px;
+  border-radius: 8px;
+  padding: 9px 11px;
 }
-.vb-page .vb-filters .shared-date-picker-icon { color: currentColor; }
-@container (max-width: 520px) {
-  .vb-page .vb-filters input[type="search"] { flex-basis: 100%; }
-  .vb-page .vb-filters > select { height: 38px; }
+@container (max-width: 600px) {
+  .vendor-reference-shell .vb-page .vb-filters input[type="search"],
+  .vendor-reference-shell .vb-page .vb-filters select {
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
+    font-size: 14px;
+  }
 }
+.vb-page .vb-reference { white-space: nowrap; overflow-wrap: normal; }
 .vb-page .vb-footer,
 .vb-page .vb-footer > div { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .vb-page .vb-list {
@@ -125,7 +129,7 @@
   cursor: pointer;
 }
 .vendor-reference-shell .vb-page .vb-list tbody tr:is(:hover, :focus-within) td {
-  background: color-mix(in srgb, var(--voya-primary) 7%, var(--voya-surface));
+  background: color-mix(in srgb, var(--voya-raised) 40%, var(--voya-surface));
 }
 .vb-page .vb-list td small,
 .vb-page .vb-drawer small,
@@ -170,7 +174,12 @@
   background: var(--ux-error-surface);
   color: var(--ux-error-text);
 }
-.vb-page .vb-status:is(.REDEEMED, .COMPLETED, .FULFILLED) {
+.vb-page .vb-status.CONFIRMED {
+  color: light-dark(#2456a6, #9fbff2);
+  background: light-dark(#e8effb, #18243a);
+}
+.vb-page .vb-status.COMPLETED { color: var(--voya-muted); }
+.vb-page .vb-status:is(.REDEEMED, .FULFILLED) {
   background: var(--ux-success-surface);
   color: var(--ux-success-text);
 }
@@ -195,6 +204,7 @@
   border: none;
   font: 400 14px/1.5 var(--partner-font);
   overflow-wrap: anywhere;
+  box-shadow: -10px 0 30px rgb(0 0 0 / 15%);
 }
 .vb-page .vb-drawer[open] {
   display: flex;
@@ -203,10 +213,10 @@
 .vb-page dialog.vb-decision {
   width: min(520px, calc(100vw - 32px));
   max-width: 100%;
-  max-height: calc(100dvh - 32px);
+  max-height: min(90dvh, calc(100dvh - 32px));
   margin: auto;
   border: 0;
-  border-radius: 14px;
+  border-radius: 16px;
   background: transparent;
   padding: 0;
 }
@@ -215,17 +225,20 @@
   padding: 20px;
   margin: 0;
   box-sizing: border-box;
-  border-radius: 14px;
+  border-radius: 16px;
+  color: var(--voya-text);
+  background: var(--voya-surface);
 }
+.vb-page .vb-decision .modal-head h3 { font-size: 19px; }
 .vb-cancellation-warning {
-  background: #fff4db;
-  color: #744200;
+  background: var(--voya-warning-soft);
+  color: var(--voya-warning);
   border-radius: 8px;
   padding: 10px 12px;
   font-size: 14px;
   line-height: 1.45;
 }
-.vb-decision::backdrop,
+.vb-decision::backdrop { background: rgba(8,20,18,.4); }
 .vb-drawer::backdrop {
   background: rgba(8,20,18,.35);
 }
@@ -247,7 +260,7 @@
   display: none;
 }
 .vb-page .vb-drawer h2 {
-  font: 700 21px/1.3 var(--partner-font);
+  font: 700 20px/1.3 var(--partner-font);
   margin: 0 0 4px;
 }
 .vb-page .vb-drawer h3,
