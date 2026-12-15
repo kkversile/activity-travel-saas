@@ -8,7 +8,7 @@ import { readCatalogueUsage } from './admin-catalogue-usage';
 import { listAdminTaxonomy, readTaxonomyRetirement, setTaxonomyActive } from './admin-taxonomy-retirement';
 import { lockActivityTaxonomy } from '../common/activity-taxonomy-lock';
 import { refreshVendorProductFeeds } from '../distribution/vendor-availability-feed';
-import { readProductFeedStatuses } from '../distribution/product-feed-status';
+import { readProductRegisterFeeds } from '../distribution/product-feed-status';
 import { PLATFORM_THEME_KEY, PLATFORM_THEMES, PlatformTheme, PlatformThemeColors, normalizePlatformTheme, normalizePlatformThemeColors, readPlatformTheme } from '../common/platform-theme';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
@@ -1618,7 +1618,13 @@ export class AdminService {
       ]);
       return { total, rows, statusCounts: counts };
     }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
-    const listings = rows.map(product => ({ product, revision: listingRevisions(product).display }));
+    const listings = rows.map(product => {
+      const revision = listingRevisions(product).display;
+      const sourceAdmin = (revision?.sourcePayload as any)?.admin;
+      const selected = revision?.channels?.length ? revision.channels : sourceAdmin?.channels;
+      const channels = Array.isArray(selected) ? selected.filter((value): value is string => typeof value === 'string') : [];
+      return { product, revision, channels };
+    });
     const productPlans = listings.map(({ product, revision }) => ({
       id: product.id,
       previewOnly: product.status !== 'LIVE' || revision?.status !== 'PUBLISHED',
@@ -1628,7 +1634,7 @@ export class AdminService {
     }));
     const productByPlan = new Map(productPlans.flatMap(product => product.planIds.map(id => [id, product.id] as const)));
     const [productFeeds, publicCodes, quotesByProduct, boosts] = await Promise.all([
-      includeFeedStatus ? readProductFeedStatuses(this.prisma, rows) : [],
+      includeFeedStatus ? readProductRegisterFeeds(this.prisma, listings) : null,
       publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, rows.map(product => product.id)),
       this.commercial ? readAdminProductQuotes(this.prisma, this.commercial, productPlans, includeMargin) : null,
       includeBoosts && this.commercial && productByPlan.size ? this.commercial.commissionBoosts([...productByPlan.keys()]) : [],
@@ -1641,17 +1647,14 @@ export class AdminService {
       productBoosts.push(boost);
       boostsByProduct.set(productId, productBoosts);
     }
-    const items = await Promise.all(listings.map(async ({ product, revision }) => {
+    const items = await Promise.all(listings.map(async ({ product, revision, channels }) => {
       const latest = product.revisions[0];
       const workingRevision = latest && (!product.currentRevision || latest.versionNumber >= product.currentRevision.versionNumber) ? latest : product.currentRevision;
       const plans = product.variants.flatMap(variant => variant.ratePlans);
       const priceQuotes = quotesByProduct?.get(product.id) ?? [];
       const singleQuote = priceQuotes.length === 1 ? priceQuotes[0] : null;
-      const sourceAdmin = (revision?.sourcePayload as any)?.admin || {};
-      const channels = revision?.channels?.length ? revision.channels : sourceAdmin.channels || [];
       const contentScore = productContentScore(revision).score;
-      const feeds = productFeeds.filter(feed => feed.productId === product.id)
-        .map(({ id, code, name, state, error }) => ({ id, code, name, state, error }));
+      const feeds = productFeeds?.get(product.id);
       return {
         ...(includeFeedStatus ? { feeds } : {}),
         id: product.id, isTestData: product.isTestData, productCode: product.productCode,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, ApiError, productFeedIssueLabel } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
@@ -327,7 +327,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
         <div><dt>Product code</dt><dd>{productFeed.product.code}{productFeed.product.isTestData ? ' · Test data' : ''}</dd></div>
         <div><dt>Partner product code</dt><dd>{productFeed.mapping?.externalCode || '—'}</dd></div>
         <div><dt>Product channel status</dt><dd><Badge value={productFeed.mapping?.state || 'No product mapping'} /></dd></div>
-        {productFeed.mapping?.error && <div><dt>Issue</dt><dd>{productFeed.mapping.error.replaceAll('_', ' ').toLowerCase()}</dd></div>}
+        {productFeed.mapping?.error && <div><dt>Issue</dt><dd>{productFeedIssueLabel(productFeed.mapping.error)}</dd></div>}
       </dl>
     </Panel> : !productFeedError && !error && <Loading text="Loading product channel details…" />}
     {health && productFeed && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy}

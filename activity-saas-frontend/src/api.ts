@@ -126,6 +126,10 @@ export const distributionReasonLabel: Record<string, string> = {
   CHANNEL_RATE_PLAN_MAPPING_DISABLED: 'Rate-plan connection to Agent Marketplace disabled',
   CHANNEL_INVENTORY_NOT_EXPOSED: 'Inventory not available to Agent Marketplace',
 };
+export function productFeedIssueLabel(code: string) {
+  const words = code.replaceAll('_', ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 export type ProductLifecycleAction = 'OPEN' | 'FIX' | 'EDIT' | 'SUBMIT' | 'DELETE' | 'WITHDRAW' | 'DEACTIVATE' | 'REACTIVATE' | 'ARCHIVE';
 export type ProductListingItem = { id: string; productCode: string; publicCode?: string | null; experienceName: string; type: string | null; subType: string | null; destination: string | null; optionCount: number; bookings30d: number; minDurationMinutes?: number | null; maxDurationMinutes?: number | null; startingPrice?: number | null; startingPriceCurrency?: string | null; startingPrices?: { amount: number; currency: string }[]; productStatus: Product['status']; displayStatus: 'PUBLISHED' | 'UNDER_REVIEW' | 'DRAFT' | 'NEEDS_CHANGES' | 'SUSPENDED' | 'ARCHIVED'; currentRevisionId: string | null; workingRevisionId: string | null; workingRevisionStatus: ProductRevision['status'] | null; updatedAt: string; bookability: { status: 'BOOKABLE' | 'NOT_BOOKABLE' | 'LOW_INVENTORY' | 'NOT_EVALUATED'; reasonCodes: string[] }; distribution?: ProductDistribution; quality: { score: number | null; status: 'SCORED' | 'NOT_SCORED' }; action: 'OPEN' | 'FIX'; actions?: ProductLifecycleAction[] };
 export type ProductListingResponse = { items: ProductListingItem[]; summary: { live: number; review: number; draft: number }; pagination: { page: number; limit: number; total: number; totalPages: number } };

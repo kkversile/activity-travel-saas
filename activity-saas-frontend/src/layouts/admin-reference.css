@@ -1013,9 +1013,10 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-finance .admin-finance-operations-label { margin-top: 22px; }
 .finance-tax-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 12px 0; }
 
-.admin-product-chips .feed-live { color: #135d41; background: #e5f4ec; }
+.admin-product-chips .feed-live { color: var(--voya-success); background: var(--voya-success-soft); }
 .admin-product-chips .feed-off { text-decoration: line-through; }
-.admin-product-chips .feed-error { color: #932c28; background: #fceae7; }
+.admin-product-chips .feed-error { color: var(--voya-error); background: var(--voya-error-soft); }
+.admin-products-table .admin-product-feed-issue { display: block; color: var(--voya-error); }
 .admin-product-chips a:hover { text-decoration: underline; }
 .admin-product-chips .feed-off:hover { text-decoration: line-through underline; }
 

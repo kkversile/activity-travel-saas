@@ -135,6 +135,31 @@ it('retries a bulk publication with the same receipt and shows the outcome for e
   expect(requests[1]).toEqual(requests[0]);
 });
 
+it('shows compact channel states, inline sync issues, and the exact configured feed link', async () => {
+  const product = {
+    id: 'lake', productCode: 'ACT-101', name: 'Lake kayaking', productStatus: 'LIVE',
+    vendor: { id: 'v', name: 'Vendor' }, channels: ['WEBSITE_APP', 'TRAVEL_AGENTS', 'MAKEMYTRIP'],
+    feeds: [
+      { id: 'web', code: 'VOYA_WEB', name: 'Website & app', shortName: 'Web', state: 'Live', error: null },
+      { id: null, code: 'VOYA_AGENT', name: 'Agent portal', shortName: 'Agents', state: 'Off', error: null },
+      { id: 'mmt', code: 'MMT', name: 'MakeMyTrip', shortName: 'MMT', state: 'Sync error', error: 'CHILD_PRICE_MISSING' },
+    ],
+  };
+  vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
+    ? { items: [product], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } }
+    : { cities: [], categories: [] });
+  render(<AdminProducts canOpenDistribution />);
+  const row = within(await screen.findByRole('row', { name: /Lake kayaking/ }));
+  expect(row.getByRole('link', { name: 'Website & app · Live for Lake kayaking' })).toHaveTextContent('Web');
+  expect(row.getByTitle('Agent portal · Off')).toHaveClass('feed-off');
+  expect(row.queryByRole('link', { name: /Agent portal/ })).not.toBeInTheDocument();
+  expect(row.getByRole('link', { name: 'MakeMyTrip · Sync error · Child price missing for Lake kayaking' }))
+    .toHaveAttribute('href', import.meta.env.BASE_URL + 'admin/distribution?productId=lake&channelId=mmt');
+  expect(row.getByText('MMT · Child price missing')).toBeVisible();
+  expect(row.queryByText('Travel agents · Requested')).not.toBeInTheDocument();
+  expect(row.queryByText('MAKEMYTRIP · Requested')).not.toBeInTheDocument();
+});
+
 it('hides marked rows by default and lets staff inspect and clear a flag', async () => {
   const product = { id: 'qa', name: 'QA hiking', productCode: 'QA-1', productStatus: 'LIVE', isTestData: true,
     vendor: { id: 'v', name: 'Vendor' }, channels: [], optionCount: 0, ratePlanCount: 0, updatedAt: '2026-12-01' };
