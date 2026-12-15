@@ -18,10 +18,10 @@ type Snapshot = Controls & {
 
 const path = '/admin/settings/platform-controls';
 const whatsappWorkflows = [
-  ['reviewInvitations', 'Guest review invitations'],
-  ['reviewReminders', 'Guest review reminders'],
-  ['reviewReplies', 'Vendor reply notifications'],
-  ['guestManifests', 'Scheduled guest manifests'],
+  ['reviewInvitations', 'Review invitations'],
+  ['reviewReminders', 'Review reminders'],
+  ['reviewReplies', 'Vendor replies'],
+  ['guestManifests', 'Guest manifests'],
 ] as const;
 const cycleNames: Record<string, string> = { DAILY: 'Daily', WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', POST_SERVICE: 'After service', MANUAL: 'Manual' };
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
