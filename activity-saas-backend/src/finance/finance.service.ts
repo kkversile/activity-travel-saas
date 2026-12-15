@@ -1921,7 +1921,12 @@ export class FinanceService {
           },
         },
         payout: true,
-        outlet: { select: { id: true, name: true, outletCode: true } },
+        outlet: { select: {
+          id: true, name: true, outletCode: true,
+          bankAccount: { select: {
+            bankName: true, accountNumberMasked: true, verificationStatus: true, active: true, currency: true,
+          } },
+        } },
         commissionInvoice: { select: { id: true, invoiceNumber: true, status: true } },
       },
       orderBy: { createdAt: "desc" },

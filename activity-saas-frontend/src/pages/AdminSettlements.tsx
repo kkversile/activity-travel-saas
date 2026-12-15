@@ -20,13 +20,14 @@ import PayoutAttemptHistory, { type PayoutAttempt } from '../components/PayoutAt
 import { Badge, ErrorBox, Field, Loading, Panel, money } from '../components/Ui';
 
 type Beneficiary = { bankName?: string; accountNumberMasked?: string };
+type OutletBank = { bankName: string; accountNumberMasked: string; verificationStatus: string; active: boolean; currency: string };
 type Outlet = { id: string; name: string; status: string };
 type SettlementLine = {
   lineType: string; bookingId?: string | null; grossBookingValue?: string | number; adjustmentAmount?: string | number;
   components?: { supplierCommission?: string | number | null; gstOnCommissionAmount?: string | number | null };
 };
 type HeldLine = { id: string; bookingId: string | null; bookingReference: string | null; lineType: string; payable: string; heldAmount: string };
-type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: Pick<Outlet, 'name'> | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; heldLines?: HeldLine[]; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
+type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: { name: string; bankAccount?: OutletBank | null } | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; heldLines?: HeldLine[]; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
 type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; batchCode?: string; testPayment?: boolean; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
 type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationStatus?: string | null; vendorProfile?: { payoutBankName?: string | null; payoutAccountMasked?: string | null } | null };
 type HoldScope = 'VENDOR' | 'BOOKING' | 'FINANCIAL_EVENT';
@@ -76,6 +77,28 @@ function payoutWeek(row: Batch) {
   if (!Number.isFinite(day.getTime())) return '';
   day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
   return day.toISOString().slice(0, 10);
+}
+
+// Current outlet details are for display only. Payouts must retain their recorded beneficiary.
+function batchBankDisplay(row: Batch, vendor: Vendor | undefined, inactiveBank: boolean) {
+  const snapshot = row.payout?.beneficiarySnapshot;
+  if (snapshot?.accountNumberMasked) {
+    return { status: inactiveBank ? 'Pending verification' : 'Snapshot recorded',
+      details: [snapshot.bankName, snapshot.accountNumberMasked].filter(Boolean).join(' · ') };
+  }
+  if (row.outletId) {
+    if (row.payout) return { status: 'Pending verification', details: 'No bank snapshot' };
+    const bank = row.outlet?.bankAccount;
+    if (!bank) return { status: 'Not configured', details: 'No outlet bank account' };
+    const status = !bank.active ? 'Inactive' : bank.verificationStatus === 'REJECTED' ? 'Rejected'
+      : bank.verificationStatus !== 'VERIFIED' ? 'Pending verification'
+      : bank.currency !== row.currency ? 'Currency mismatch' : 'Verified';
+    return { status, details: [bank.bankName, bank.accountNumberMasked].filter(Boolean).join(' · ') };
+  }
+  return {
+    status: !inactiveBank && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification',
+    details: vendor?.vendorProfile?.payoutBankName || vendor?.vendorProfile?.payoutAccountMasked || 'Bank details pending',
+  };
 }
 
 function hasBankEvidence(row: Batch, vendor?: Vendor) {
@@ -581,12 +604,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             const payout = payoutsById.get(row.payout?.id ?? '');
             const payoutReference = payout?.publicCode || row.payout?.publicCode || row.publicCode || row.payout?.id;
             const inactiveBank = payout?.status === 'READY_TO_RELEASE' && payout.bankVerifiedForRelease === false;
-            const bankSnapshot = row.payout?.beneficiarySnapshot;
-            const bankStatus = isTestBatch(row) ? 'Test data batch' : inactiveBank ? 'Pending verification' : bankSnapshot?.accountNumberMasked ? 'Snapshot recorded'
-              : !row.outletId && vendor?.bankVerificationStatus === 'VERIFIED' ? 'Verified' : 'Pending verification';
-            const bankDetails = bankSnapshot ? [bankSnapshot.bankName, bankSnapshot.accountNumberMasked].filter(Boolean).join(' · ')
-              : row.outletId ? 'Outlet bank details pending'
-              : vendor?.vendorProfile?.payoutBankName || vendor?.vendorProfile?.payoutAccountMasked || 'Bank details pending';
+            const bank = batchBankDisplay(row, vendor, inactiveBank);
+            const testBatch = isTestBatch(row);
             return <tr key={row.id}>
               <td className="mono">
                 {payout && payoutReference ? <button type="button" className="link-button" aria-label={`Review payout ${payoutReference}`}
@@ -607,8 +626,10 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
                 {money(row.heldAmount || 0, row.currency)}
               </button> : money(row.heldAmount || 0, row.currency)}</td>
               <td className="right"><b>{money(row.netPayable, row.currency)}</b></td>
-              <td><Badge value={bankStatus} /><small>{bankDetails}</small>
-                {inactiveBank && !isTestBatch(row) && <small>Excluded until verified</small>}</td>
+              <td>{testBatch && <Badge value="Test data batch" />}
+                {(!testBatch || (row.outletId && !row.payout)) && <Badge value={bank.status} />}
+                <small>{bank.details}</small>
+                {inactiveBank && !testBatch && <small>Excluded until verified</small>}</td>
             </tr>;
           })}</tbody>
         </table>{!batchRows.length &&

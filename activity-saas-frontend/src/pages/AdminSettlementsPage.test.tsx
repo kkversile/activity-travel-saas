@@ -96,6 +96,42 @@ describe('Finance configuration role controls', () => {
 });
 
 describe('Finance payout bank verification mapping', () => {
+  it('shows the assigned outlet bank before payout without borrowing another account or replacing a snapshot', async () => {
+    const bank = { bankName: 'Outlet Bank', accountNumberMasked: '••••4821', active: true, currency: 'INR', verificationStatus: 'VERIFIED' };
+    const batch = (id: string, bankAccount: typeof bank | null) => ({
+      id, batchCode: id, vendorTenantId: 'vendor-1', outletId: id, outlet: { name: id, bankAccount },
+      currency: 'INR', status: 'READY_FOR_PAYOUT', netPayable: '1764', lineCount: 1,
+    });
+    const rows = [
+      { ...batch('Main', bank), hasTestPayments: true },
+      batch('Branch', bank), batch('Missing', null), batch('Inactive', { ...bank, active: false }),
+      batch('Review', { ...bank, verificationStatus: 'PENDING' }), batch('Declined', { ...bank, verificationStatus: 'REJECTED' }),
+      batch('Foreign', { ...bank, currency: 'USD' }),
+      { ...batch('Historical', bank), payout: { id: 'paid', status: 'PAID', amount: '1764',
+        beneficiarySnapshot: { bankName: 'Original Bank', accountNumberMasked: '••••1234' } } },
+    ];
+    vi.spyOn(api, 'request').mockImplementation(async path => ({
+      '/admin/settlements': rows,
+      '/admin/finance/vendors': [{ id: 'vendor-1', name: 'River Trails', vendorProfile: { payoutBankName: 'Other Bank' },
+        vendorDocuments: [{ currentStatus: 'VERIFIED' }] }],
+    }[path] ?? []) as never);
+    render(<AdminSettlements financeStaff />);
+    const row = (name: string) => within(screen.getByRole('row', { name: new RegExp(name) }));
+    await screen.findByText('Test data batch');
+    for (const name of ['Main', 'Branch']) {
+      expect(row(name).getByText('Verified')).toBeVisible();
+      expect(row(name).getByText('Outlet Bank · ••••4821')).toBeVisible();
+    }
+    expect(row('Missing').getByText('Not configured')).toBeVisible();
+    expect(row('Inactive').queryByText('Verified')).toBeNull();
+    expect(row('Review').getByText('Pending verification')).toBeVisible();
+    expect(row('Declined').getByText('Rejected')).toBeVisible();
+    expect(row('Foreign').getByText('Currency mismatch')).toBeVisible();
+    expect(row('Historical').getByText('Original Bank · ••••1234')).toBeVisible();
+    expect(screen.queryByText('Other Bank')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Preview bank file' })).toBeDisabled();
+  });
+
   it('shows held settlement lines for the selected batch and links to the recorded booking', async () => {
     const batch = { id: 'batch', batchCode: 'SET-01', vendorTenantId: 'vendor-1', currency: 'INR',
       status: 'READY_FOR_PAYOUT', netPayable: '250.00', heldAmount: '120.25', lineCount: 2, heldLines: [
