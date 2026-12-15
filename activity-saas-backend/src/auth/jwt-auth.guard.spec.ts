@@ -32,18 +32,25 @@ describe('JwtAuthGuard trusted user reload', () => {
   it('requires a session tied to the current staff authenticator', async () => {
     const enabledAt = new Date();
     const payload = { sid: 'device', sub: 'staff', role: UserRole.ADMIN, tenantId: null };
+    const staff = { ...payload, id: 'staff', active: true, lastActiveAt: null };
     const jwt = { verifyAsync: jest.fn().mockResolvedValue(payload) };
     const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
-      user: { findUnique: jest.fn().mockResolvedValue({ ...payload, id: 'staff', active: true }) },
+      user: { findUnique: jest.fn().mockResolvedValue(staff) },
       staffAuthenticator: { findUnique: jest.fn().mockResolvedValue({ enabledAt }) },
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     const context: any = { switchToHttp: () => ({ getRequest: () => ({ headers: { authorization: 'Bearer token' } }) }) };
     const guard = new JwtAuthGuard(jwt as any, prisma as any);
     await expect(guard.canActivate(context)).rejects.toMatchObject({ status: 401 });
     jwt.verifyAsync.mockResolvedValue({ ...payload, staffFactorVersion: enabledAt.getTime() - 1 });
     await expect(guard.canActivate(context)).rejects.toMatchObject({ status: 401 });
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
     jwt.verifyAsync.mockResolvedValue({ ...payload, staffFactorVersion: enabledAt.getTime() });
     await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(prisma.$executeRaw).toHaveBeenCalledWith(expect.anything(), expect.any(Date), 'staff', expect.any(Date));
+    prisma.user.findUnique.mockResolvedValue({ ...staff, lastActiveAt: new Date() });
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
   });
 
   it('keeps impersonation read-only while allowing the session to end', async () => {
@@ -53,9 +60,10 @@ describe('JwtAuthGuard trusted user reload', () => {
     const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
       user: {
         findUnique: jest.fn().mockResolvedValue({ id: 'vendor-1', email: 'v@example.com', fullName: 'Vendor', role: UserRole.VENDOR, tenantId: 'tenant-1', organizationRole: OrganizationRole.OWNER, active: true }),
-        findFirst: jest.fn().mockResolvedValue({ id: 'super-1', email: 'super@example.com', role: UserRole.SUPER_ADMIN, authenticator: { enabledAt } }),
+        findFirst: jest.fn().mockResolvedValue({ id: 'super-1', email: 'super@example.com', role: UserRole.SUPER_ADMIN, lastActiveAt: null, authenticator: { enabledAt } }),
       },
       impersonationSession: { findUnique: jest.fn().mockResolvedValue({ id: 'session-1', originalAdminId: 'super-1', targetUserId: 'vendor-1', status: ImpersonationSessionStatus.ACTIVE, expiresAt }) },
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     const createContext = (method: string, originalUrl: string) => {
       const request: any = { headers: { authorization: 'Bearer token' }, method, originalUrl };
@@ -66,8 +74,10 @@ describe('JwtAuthGuard trusted user reload', () => {
 
     const read = createContext('GET', '/products');
     await expect(guard.canActivate(read.context)).resolves.toBe(true);
+    expect(prisma.$executeRaw).toHaveBeenCalledWith(expect.anything(), expect.any(Date), 'super-1', expect.any(Date));
     const write = createContext('POST', '/products/drafts');
     await expect(guard.canActivate(write.context)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     const end = createContext('POST', '/auth/impersonation/end');
     await expect(guard.canActivate(end.context)).resolves.toBe(true);
   });
@@ -80,7 +90,7 @@ describe('JwtAuthGuard trusted user reload', () => {
       isImpersonating: true, partnerSupportPreview: true, impersonationSessionId: 'session-1',
       impersonatorId: 'staff-1', impersonatorStaffFactorVersion: enabledAt.getTime(),
     }) };
-    const original = { id: 'staff-1', email: 'staff@example.com', role: UserRole.ADMIN, staffRole: 'SUPPLY', authenticator: { enabledAt } };
+    const original = { id: 'staff-1', email: 'staff@example.com', role: UserRole.ADMIN, staffRole: 'SUPPLY', lastActiveAt: new Date(), authenticator: { enabledAt } };
     const prisma = { portalSession: { findFirst: jest.fn().mockResolvedValue({ verifiedAt: new Date() }) },
       user: {
         findUnique: jest.fn().mockResolvedValue({ id: 'vendor-owner', email: 'owner@example.com', fullName: 'Owner',

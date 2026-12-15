@@ -943,6 +943,7 @@ model User {
   active                          Boolean                            @default(true)
   mustChangePassword              Boolean                            @default(false)
   lastLoginAt                     DateTime?
+  lastActiveAt                    DateTime?
   trustedVendorDevices            VendorTrustedDevice[]
   createdFileAssets               FileAsset[]
   createdDocumentVersions         VendorDocumentVersion[]            @relation("DocumentVersionCreatedBy")

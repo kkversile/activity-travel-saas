@@ -25,7 +25,7 @@ export type VendorOutletList = { access: 'ALL' | 'ASSIGNED'; outlets: VendorOutl
 
 export type PlatformStaff = {
   id: string; email: string; fullName: string; role: 'SUPER_ADMIN' | 'ADMIN'; staffRole: string | null;
-  active: boolean; lastLoginAt: string | null; twoStepEnabled: boolean; setupExpiresAt: string | null;
+  active: boolean; lastLoginAt: string | null; lastActiveAt?: string | null; twoStepEnabled: boolean; setupExpiresAt: string | null;
 };
 export type ImpersonationTarget = { id: string; publicCode?: string | null; email: string; fullName: string; role: 'ADMIN' | 'VENDOR' | 'TRAVEL_AGENT'; tenantId: string | null; organizationRole?: User['organizationRole']; active: boolean; createdAt: string };
 
