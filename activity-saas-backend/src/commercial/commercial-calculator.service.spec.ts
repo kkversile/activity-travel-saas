@@ -17,7 +17,7 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
     const terms = input({ agentFacingRequired: false, travellers: [{ travellerType: 'ADULT', quantity: 1 }] });
     const base = calculator.calculate({ ...terms, channel: 'VOYA_WEB' }, plan, rules);
     const mmt = calculator.calculate({ ...terms, channel: 'MMT' }, plan, [...rules, channel]);
-    expect(base).toMatchObject({ finalAmount: '1176.00', voya: { revenue: '120.00' } });
+    expect(base).toMatchObject({ finalAmount: '1176.00', voya: { revenue: '120.00', revenueSource: 'PRICING_RULE' } });
     expect(base).not.toHaveProperty('channelMarkup');
     expect(mmt).toMatchObject({
       finalAmount: '1270.08', tax: { amount: '60.48' }, supplier: { vendorPayable: '1000.00' },
@@ -35,7 +35,7 @@ describe('CommercialCalculatorService Phase 3.1 correctness', () => {
     }), plan, [voya(), channel, tax()]);
     expect(quote).toMatchObject({
       ready: true, finalAmount: '1550.00', supplier: { commission: '225.00', vendorPayable: '1275.00' },
-      voya: { revenue: '275.00' }, channelMarkup: { percent: '8', amount: '50.00', capped: true },
+      voya: { revenue: '275.00', revenueSource: 'VENDOR_AGREEMENT' }, channelMarkup: { percent: '8', amount: '50.00', capped: true },
     });
   });
 

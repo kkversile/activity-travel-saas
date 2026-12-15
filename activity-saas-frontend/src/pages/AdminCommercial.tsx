@@ -250,7 +250,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
           <button type="button" className="btn primary" onClick={() => { setRuleError(""); setRuleDialogOpen(true); ruleDialog.current?.showModal(); }}>+ New rule</button>
         </div>
       </div>
-      <AdminPriceCalculator revision={revision} onChannels={setChannels} onMarginPolicy={setMarginPolicy} />
+      <AdminPriceCalculator revision={revision} rules={rules} onChannels={setChannels} onMarginPolicy={setMarginPolicy} />
       {guardrails && <Panel title="Commercial guardrails">
         <p className="muted">Active values are used by marketplace eligibility, booking quotes, and the multi-supplier preview. Changes require a different Super Admin to approve.</p>
         <div className="form-grid three">
@@ -379,7 +379,7 @@ export default function AdminCommercial({ canApprove = false, canManageGuardrail
       </Panel>
       <dialog className="admin-pricing-dialog" ref={boostDialog} aria-label="Estimate extra revenue" onClose={() => setSelectedBoost(undefined)}>
         <Panel title="Estimate extra revenue" action={<button type="button" className="btn small" onClick={() => boostDialog.current?.close()}>Close</button>}>
-          {selectedBoost && <AdminPriceCalculator key={selectedBoost.id} revision={revision} boost={selectedBoost} onUseEstimate={estimate => {
+          {selectedBoost && <AdminPriceCalculator key={selectedBoost.id} revision={revision} rules={rules} boost={selectedBoost} onUseEstimate={estimate => {
             setBoostEstimates(current => ({ ...current, [selectedBoost.id]: estimate }));
             boostDialog.current?.close();
           }} />}
