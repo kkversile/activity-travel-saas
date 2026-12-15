@@ -184,7 +184,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [vendorCommercial, setVendorCommercial] = useState<{ id: string; data?: VendorCommercialReview; error?: string }>();
   const [commercialReadAttempt, setCommercialReadAttempt] = useState(0);
   const [reviewReason, setReviewReason] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [queueLoadState, setQueueLoadState] = useState<'LOADING' | 'READY' | 'FAILED'>('LOADING');
+  const queueRead = useRef(0);
+  const loading = queueLoadState === 'LOADING';
   const [busyId, setBusyId] = useState('');
   const [verifyingDocumentId, setVerifyingDocumentId] = useState<string | null>(null);
   const [documentActionError, setDocumentActionError] = useState('');
@@ -194,10 +196,19 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   const [vendorReview, setVendorReview] = useState<{ row: Approval; vendorName: string; application: VendorOnboardingApplication | null; loading: boolean; error: string } | null>(null);
 
   async function load() {
-    setLoading(true); setError('');
-    try { setRows(await api.request<Approval[]>('/admin/work-queue')); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setLoading(false); }
+    const read = ++queueRead.current;
+    setQueueLoadState('LOADING');
+    setError('');
+    try {
+      const nextRows = await api.request<Approval[]>('/admin/work-queue');
+      if (read !== queueRead.current) return;
+      setRows(nextRows);
+      setQueueLoadState('READY');
+    } catch (e) {
+      if (read !== queueRead.current) return;
+      setError(e instanceof Error ? e.message : String(e));
+      setQueueLoadState('FAILED');
+    }
   }
 
   async function loadStaff() {
@@ -502,7 +513,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
 
   const openedItem = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (loading) return;
+    if (queueLoadState !== 'READY') return;
     if (!workItemId) {
       openedItem.current = undefined;
       return;
@@ -524,7 +535,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     if (target) openTarget(target);
     else if (type === 'COMMISSION_BOOST') void openFlaggedBoost(workItemId);
     else setQueueNotice('This item is no longer in your work queue.');
-  }, [workItemId, type, loading, rows]);
+  }, [workItemId, type, queueLoadState, rows]);
 
   async function decide(row: Approval, decision: 'approve' | 'reject') {
     if (busyId) return;
@@ -624,7 +635,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     {queueNotice && <p role="status" className="alert success">{queueNotice}</p>}
     <div className="admin-hero">
       <div><h2>Work queue</h2><p className="muted">Everything that needs a decision, oldest-first by SLA. Every decision is logged.</p></div>
-      <button type="button" className="btn small" onClick={() => { void load(); void loadStaff(); }}>Refresh</button>
+      <button type="button" className="btn small" disabled={loading || Boolean(busyId)}
+        onClick={() => { void load(); void loadStaff(); }}>Refresh</button>
     </div>
     <div className="queue-filters" role="group" aria-label="Filter work queue">
       <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
@@ -669,7 +681,9 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
             <td><button type="button" className="btn primary small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
           </tr>;
         })}
-        {!visible.length && <tr><td className="empty" colSpan={6}>No work items match this filter.</td></tr>}
+        {!visible.length && <tr><td className="empty" colSpan={6}>
+          {queueLoadState === 'FAILED' ? 'Use Refresh to try loading the queue again.' : 'No work items match this filter.'}
+        </td></tr>}
         </tbody>
       </table></div>}
       {!loading && rowsShown < visible.length && <button type="button" className="btn small"

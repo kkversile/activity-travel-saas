@@ -578,6 +578,42 @@ describe('Admin work queue', () => {
     expect(onNavigate).toHaveBeenCalledWith(destination, selection);
   });
 
+  it('keeps a review link after a queue read fails and opens the item on Refresh', async () => {
+    const url = '/admin/approvals?type=PRODUCT&view=overdue&workItemId=' + product.id;
+    window.history.replaceState(null, '', url);
+    let queueReads = 0;
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue') {
+        if (++queueReads === 1) throw new Error('Work queue temporarily unavailable');
+        return [{ ...product, ageMinutes: 3000, slaHours: 48, sla: 'OVERDUE' }] as never;
+      }
+      if (path === reviewPath) return detail as never;
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      return [] as never;
+    });
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Work queue temporarily unavailable');
+    expect(screen.queryByText('This item is no longer in your work queue.')).toBeNull();
+    expect(screen.queryByText('No work items match this filter.')).toBeNull();
+    expect(window.location.pathname + window.location.search).toBe(url);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const dialog = await screen.findByRole('dialog', { name: product.title });
+    expect(await within(dialog).findByText('Meet at the eastern gate')).toBeVisible();
+    expect(window.location.search).toBe('?type=PRODUCT&view=overdue');
+    expect(request.mock.calls.filter(([path]) => path === reviewPath)).toHaveLength(1);
+  });
+
+  it('clears a review link after the queue successfully confirms the item is absent', async () => {
+    window.history.replaceState(null, '', '/admin/approvals?type=PRODUCT&workItemId=' + product.id);
+    const request = vi.spyOn(api, 'request').mockImplementation(async path =>
+      (path === '/admin/work-queue/alerts' ? { items: [], unread: 0 } : []) as never);
+    render(<AdminApprovals onNavigate={vi.fn()} />);
+    expect(await screen.findByText('This item is no longer in your work queue.')).toBeVisible();
+    expect(window.location.search).toBe('?type=PRODUCT');
+    expect(request).not.toHaveBeenCalledWith(reviewPath);
+  });
+
   it('opens the submitted revision and shows the diff in place', async () => {
     const request = mockRequests();
     const onNavigate = vi.fn();
