@@ -548,7 +548,7 @@ function CredentialTable({ rows, channels, onRevoke }: {
       <td>{channels.find(channel => channel.id === row.channelId)?.code}</td><td>{row.name}</td><td className="mono">{row.keyPrefix}</td>
       <td>{row.scopes.join(', ')}</td><td>{row.expiresAt ? contractDate.format(new Date(row.expiresAt)) : 'Never'}</td>
       <td><Badge value={credentialStatus(row, now)} /></td>
-      <td>{row.status === 'ACTIVE' && <button type="button" onClick={() => onRevoke(row.id)}>Revoke</button>}</td>
+      <td>{row.status === 'ACTIVE' && <button className="btn small" type="button" onClick={() => onRevoke(row.id)}>Revoke</button>}</td>
     </tr>)}</tbody>
   </table></div>;
 }

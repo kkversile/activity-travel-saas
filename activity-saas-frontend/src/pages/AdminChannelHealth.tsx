@@ -205,7 +205,7 @@ export default function AdminChannelHealth({ health, credentials, managing, busy
           return <tr key={c.id}><td><strong>{c.name}</strong><small>{c.code}</small>
             {access?.length ? <small>{access.map(capability => capabilityLabels[capability] || capability).join(', ')}</small> : null}</td>
             <td>{keys.map(k => '••••' + k.keyPrefix.slice(-4)).join(', ') || '—'}
-              <small><a href={partnerCredentialsHref(c.id)} aria-label={'View credentials for ' + c.name}>View credentials</a></small>
+              <small><a className="link-button" href={partnerCredentialsHref(c.id)} aria-label={'View credentials for ' + c.name}>View credentials</a></small>
             </td><td className="num">{number.format(c.products)}</td>
             <td className="num">{number.format(c.calls)}</td><td className="num">
               {c.calls > 0 ? <>{errorRate.format(c.requestErrors / c.calls)}<small>{number.format(c.requestErrors)} errors</small></> : '—'}
