@@ -84,3 +84,24 @@ it('rejects cross-tenant and reserved amounts and replays the same mock receipt'
     expect(row.recovered.toNumber()).toBe(750);
   }finally{process.env=before}
 });
+
+it('issues one in-app reminder and one escalation only for eligible open balances',async()=>{
+  const before=process.env;
+  try{
+    process.env={...before,NODE_ENV:'development',DISABLE_SCHEDULED_WORKERS:'false',VOYA_NEW_PUBLIC_URL:demoHost,VENDOR_PORTAL_URL:demoHost};
+    const debtAt=(age:number,closedAt:Date|null=null)=>({id:String(age),vendorTenantId:'v',createdAt:new Date(Date.now()-age*86400000),closedAt,remindedAt:null,escalatedAt:null});
+    const records=[debtAt(3),debtAt(10),debtAt(31),debtAt(32,new Date())];
+    const eligible=(row:any,w:any)=>!w.closedAt&&!row.closedAt&&row.createdAt<=w.createdAt.lte&&
+      (w.remindedAt!==null||!row.remindedAt)&&(w.escalatedAt!==null||!row.escalatedAt);
+    const db:any={paymentGatewayConfig:{findUnique:async()=>({enabled:true,recoveryReminderDays:7,recoveryOverdueDays:30})},
+      vendorRecovery:{findMany:async({where}:any)=>records.filter(r=>eligible(r,where)),
+        updateMany:async({where,data}:any)=>{const row=records.find(r=>r.id===where.id&&eligible(r,where));if(row)Object.assign(row,data);return {count:row?1:0}}},
+      $transaction:(fn:any)=>fn(db)};
+    const log={write:jest.fn()};
+    const c=new RecoveryController(db,log as any,{} as any,{} as any);
+    await c.reminders();await c.reminders();
+    expect(log.write.mock.calls.map(([,event])=>event.action)).toEqual(['VENDOR_RECOVERY_REMINDER','VENDOR_RECOVERY_REMINDER','VENDOR_RECOVERY_ESCALATED']);
+    expect(records[2].escalatedAt).toBeInstanceOf(Date);
+    expect(records[3].remindedAt).toBeNull();
+  }finally{process.env=before}
+});

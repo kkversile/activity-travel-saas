@@ -1,4 +1,5 @@
 // @vitest-environment-options {"url":"https://demo.dhisoft.in/voya/"}
+import { refundVendorRecoveryLabel } from './AdminRefundCompletion';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi, afterEach } from 'vitest';
 import { api } from '../api';
@@ -27,4 +28,11 @@ it('shows overdue balances and never offers a vendor payment in Finance',async()
   fireEvent.click(screen.getByLabelText('Details AG-11112222'));
   expect(screen.queryByText('Pay outstanding balance')).toBeNull();
   expect(screen.getByText(/Original payout PO-123/)).toBeInTheDocument();
+});
+
+it('uses the open balance, reservations and receipt after an offset',()=>{
+  const vendorRecovery={amount:'850',recovered:'425',reserved:'250'};
+  const refund={id:'test',status:'CONFIRMED',amount:935,currency:'INR',booking:{bookingCode:'AG-1'},vendorRecovery};
+  expect(refundVendorRecoveryLabel(refund)).toBe('Due ₹425.00 · Reserved ₹250.00');
+  expect(refundVendorRecoveryLabel({...refund,vendorRecovery:{amount:850,recovered:850,reserved:0,closedAt:'2026-12-15'}})).toBe('Recovered ₹850.00');
 });
