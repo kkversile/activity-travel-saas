@@ -137,7 +137,7 @@ export function auditValue(value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
 }
 
-export function auditCsv(events: AuditEvent[]) {
+export function auditCsv(events: AuditEvent[], includeHeader = true) {
   const escape = (value: unknown) => {
     const text = String(value ?? '');
     const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
@@ -150,5 +150,6 @@ export function auditCsv(events: AuditEvent[]) {
     event.actorName, event.reason, JSON.stringify(event.beforeState ?? {}), JSON.stringify(event.afterState ?? {}),
     actionName(event.action), targetLabel(event), event.targetCode, actorLabel(event),
   ]);
-  return '\uFEFF' + [header, ...rows].map(row => row.map(escape).join(',')).join('\r\n');
+  return (includeHeader ? '\uFEFF' : '') +
+    (includeHeader ? [header, ...rows] : rows).map(row => row.map(escape).join(',')).join('\r\n');
 }

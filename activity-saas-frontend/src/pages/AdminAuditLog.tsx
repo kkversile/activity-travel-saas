@@ -4,6 +4,7 @@ import { ErrorBox, Loading } from '../components/Ui';
 import { actionName, actorLabel, auditCsv, auditLabel, auditValue, changedFields, targetLabel, type AuditEvent } from './admin-audit-event';
 
 const pageSize = 100;
+const exportPageSize = 200;
 const timestamp = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata',
 });
@@ -54,8 +55,12 @@ export default function AdminAuditLog() {
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [exportCount, setExportCount] = useState<number>();
   const [selected, setSelected] = useState<AuditEvent>();
   const sequence = useRef(0);
+  const exportRequest = useRef<AbortController | null>(null);
   const searchPending = searchText.trim() !== search;
 
   useEffect(() => {
@@ -63,17 +68,21 @@ export default function AdminAuditLog() {
     return () => window.clearTimeout(timer);
   }, [searchText]);
 
-  async function load(before?: string) {
-    const request = ++sequence.current;
-    if (before) setUpdating(true); else setLoading(true);
-    setError('');
-    const params = new URLSearchParams({ limit: String(pageSize) });
+  function auditPage(size: number, before?: string, signal?: AbortSignal) {
+    const params = new URLSearchParams({ limit: String(size) });
     if (people) params.set('people', people);
     if (search) params.set('q', search);
     if (category) params.set('category', category);
     if (before) params.set('before', before);
+    return api.request<AuditEvent[]>(`/admin/audit-log?${params}`, { signal });
+  }
+
+  async function load(before?: string) {
+    const request = ++sequence.current;
+    if (before) setUpdating(true); else setLoading(true);
+    setError('');
     try {
-      const result = await api.request<AuditEvent[]>(`/admin/audit-log?${params}`);
+      const result = await auditPage(pageSize, before);
       if (request !== sequence.current) return;
       setRows(current => before ? [...current, ...result] : result);
       setCanLoadMore(result.length === pageSize);
@@ -87,23 +96,66 @@ export default function AdminAuditLog() {
   }
 
   useEffect(() => {
+    setExportError('');
+    setExportCount(undefined);
+    setExporting(false);
     void load();
-    return () => { sequence.current++; };
+    return () => {
+      sequence.current++;
+      exportRequest.current?.abort();
+      exportRequest.current = null;
+    };
   }, [people, search, category]);
 
-  function exportCsv() {
-    const url = URL.createObjectURL(new Blob([auditCsv(rows)], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'voya-admin-audit-log.csv';
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  async function exportCsv() {
+    if (exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExporting(true);
+    setExportError('');
+    setExportCount(undefined);
+
+    try {
+      const parts: string[] = [];
+      let count = 0;
+      let cursor: string | undefined;
+      do {
+        const events = await auditPage(exportPageSize, cursor, controller.signal);
+        if (controller.signal.aborted) return;
+        if (events.length) {
+          if (count) parts.push('\r\n');
+          parts.push(auditCsv(events, count === 0));
+          count += events.length;
+        }
+        cursor = events.length === exportPageSize ? events.at(-1)?.id : undefined;
+      } while (cursor);
+
+      if (count) {
+        const url = URL.createObjectURL(new Blob(parts, { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'voya-admin-audit-log.csv';
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      setExportCount(count);
+    } catch (cause) {
+      if (!controller.signal.aborted) setExportError((cause as Error).message);
+    } finally {
+      if (exportRequest.current === controller) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
+    }
   }
 
   return <div className="admin-audit-page">
     <div className="admin-hero"><div><h2>Audit log</h2><p className="muted">Changes made by staff, vendors, agents and the system.</p></div>
-      <button type="button" className="btn" onClick={exportCsv} disabled={searchPending || loading || updating || !rows.length}
-        aria-label="Export audit log CSV" title="Export shown events as CSV">Export</button></div>
+      <button type="button" className="btn" onClick={() => void exportCsv()} disabled={searchPending || loading || exporting || !rows.length}
+        aria-label="Export audit log CSV" title="Export all events matching the filters as CSV">{exporting ? 'Exporting…' : 'Export'}</button></div>
+    {exportError && <div className="alert error" role="alert">{exportError}</div>}
+    {exportCount !== undefined && <p className="alert success" role="status">{exportCount === 0 ? 'No matching events to export.' :
+      `Exported ${exportCount.toLocaleString('en-IN')} audit ${exportCount === 1 ? 'event' : 'events'}.`}</p>}
     <form className="admin-audit-filters" aria-label="Audit log filters" onSubmit={event => { event.preventDefault(); setSearch(searchText.trim()); }}>
       <input type="search" aria-label="Search audit log" placeholder="Search vendor, product, booking, person" maxLength={160}
         value={searchText} onChange={e => setSearchText(e.target.value)} />
