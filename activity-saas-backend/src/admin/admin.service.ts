@@ -44,6 +44,7 @@ import { readAdminDashboard } from './admin-dashboard';
 import { readAdminOperationalAlerts } from './admin-operational-alerts';
 import { readAdminNavigationCounts } from './admin-navigation-counts';
 import { readVendorDirectory } from './vendor-directory';
+import { canManageVendorAgreementRecord } from '../vendor-tools/vendor-agreement-record.service';
 import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
 import { supplyContacts, updateSupplyContact, platformSettingsSnapshot, platformTemplates, previewPlatformTemplate, updatePlatformControls, updatePlatformTemplate } from './admin-platform-settings';
 import type { SupplyContactDto, CompanySettingsDto, NotificationDraftDto, NotificationTemplateDto, ReviewSlaDto } from './admin-platform-settings.dto';
@@ -1442,7 +1443,8 @@ export class AdminService {
     if (!vendor) throw new NotFoundException('Vendor not found');
     const canViewOwnerContact = hasPermission(actor, 'vendor.contact.admin');
     const canReadSuspension = hasPermission(actor, 'document.review') || hasPermission(actor, 'booking.manual.decide');
-    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension] = await Promise.all([
+    const canReadAgreement = canManageVendorAgreementRecord(actor);
+    const [products, payouts, onboarding, payoutPolicy, owner, profile, suspension, agreement] = await Promise.all([
       this.prisma.product.findMany({
         where: { tenantId, deletedAt: null, isTestData: false }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         select: { id: true, productCode: true, status: true, currentRevision: { select: { productName: true } } },
@@ -1470,6 +1472,10 @@ export class AdminService {
           where: { tenantId, entityType: 'VendorProfile', action: 'VENDOR_SUSPENDED' },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { reason: true },
         }) : null,
+      canReadAgreement ? this.prisma.vendorAgreementRecord.findUnique({
+        where: { tenantId },
+        select: { effectiveFrom: true, renewalDate: true, autoRenews: true, fileAsset: { select: { archivedAt: true } } },
+      }) : null,
     ]);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.PRODUCT, products.map(row => row.id));
     const phones = [onboarding?.phoneVerifiedAt ? onboarding.contactNumber : null, profile?.registrationMobile];
@@ -1479,6 +1485,10 @@ export class AdminService {
       payouts, payoutPolicy, bankVerificationStatus: onboarding?.bankVerificationStatus ?? null,
       ...(canViewOwnerContact && { ownerContact: { name: owner?.fullName ?? null, phone: phone ?? null } }),
       ...(canReadSuspension && { suspensionReason: suspension?.reason ?? null }),
+      ...(agreement && { agreement: {
+        effectiveFrom: agreement.effectiveFrom, renewalDate: agreement.renewalDate, autoRenews: agreement.autoRenews,
+        signedPdfOnFile: Boolean(agreement.fileAsset && !agreement.fileAsset.archivedAt),
+      } }),
     };
   }
   // Use the same revision as the product list, including drafts without a published revision.

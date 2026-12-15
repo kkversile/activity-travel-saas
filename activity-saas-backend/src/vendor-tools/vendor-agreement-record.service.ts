@@ -19,12 +19,16 @@ export const agreementRecordSelect = {
   fileAsset: { select: { originalName: true, archivedAt: true } },
 } satisfies Prisma.VendorAgreementRecordSelect;
 
+export function canManageVendorAgreementRecord(user: Pick<AuthUser, 'role' | 'staffRole'>) {
+  return user.role === UserRole.SUPER_ADMIN || (user.role === UserRole.ADMIN && user.staffRole === 'SUPPLY');
+}
+
 @Injectable()
 export class VendorAgreementRecordService {
   constructor(private readonly db: PrismaService, private readonly storage: StorageService, private readonly audit: AuditService) {}
 
   private authorizeStaff(user: AuthUser) {
-    if (user.role !== UserRole.SUPER_ADMIN && !(user.role === UserRole.ADMIN && user.staffRole === 'SUPPLY'))
+    if (!canManageVendorAgreementRecord(user))
       throw new ForbiddenException('Only Supply or Super Admin can manage the vendor agreement record.');
   }
 
