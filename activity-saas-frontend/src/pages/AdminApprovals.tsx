@@ -197,6 +197,11 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     finally { setLoading(false); }
   }
 
+  async function loadStaff() {
+    try { setStaff(await api.request<typeof staff>('/admin/work-queue/staff')); }
+    catch { /* Previously loaded names remain available while the roster is unreachable. */ }
+  }
+
   useEffect(() => { void load(); }, []);
   useEffect(() => {
     function followQueueLink() {
@@ -208,9 +213,7 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
     window.addEventListener('popstate', followQueueLink);
     return () => window.removeEventListener('popstate', followQueueLink);
   }, []);
-  useEffect(() => {
-    void api.request<typeof staff>('/admin/work-queue/staff').then(setStaff).catch(() => undefined);
-  }, []);
+  useEffect(() => { void loadStaff(); }, []);
   const agentReviewId = decisionRow?.type === 'AGENT_COMMERCIAL' ? decisionRow.id : undefined;
   const vendorCommercialId = decisionRow?.type === 'VENDOR_COMMERCIAL' ? decisionRow.id : undefined;
   const tierReviewId = decisionRow?.type === 'AGENT_TIER_DEFAULTS' ? decisionRow.id : undefined;
@@ -285,7 +288,8 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       await load();
       setQueueNotice(claim ? `Assigned ${row.title} to you.` : `Updated the assignment for ${row.title}.`);
     } catch (cause) {
-      if (cause instanceof ApiError && [400, 404, 409].includes(cause.status)) await load();
+      if (cause instanceof ApiError && cause.status === 400) await Promise.all([load(), loadStaff()]);
+      else if (cause instanceof ApiError && [404, 409].includes(cause.status)) await load();
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusyId(''); }
   }
@@ -611,7 +615,10 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
   return <div className="admin-products-page admin-work-queue">
     {error && <div role="alert" className="alert error">{error}</div>}
     {queueNotice && <p role="status" className="alert success">{queueNotice}</p>}
-    <div className="admin-hero"><div><h2>Work queue</h2><p className="muted">Review submissions and track work due.</p></div><button className="btn small" onClick={() => void load()}>Refresh</button></div>
+    <div className="admin-hero">
+      <div><h2>Work queue</h2><p className="muted">Everything that needs a decision, oldest-first by SLA. Every decision is logged.</p></div>
+      <button type="button" className="btn small" onClick={() => { void load(); void loadStaff(); }}>Refresh</button>
+    </div>
     <div className="queue-filters" role="group" aria-label="Filter work queue">
       <button aria-pressed={queueView === 'MINE'} onClick={() => selectQueue('MINE')}>Mine</button>
       <button aria-pressed={queueView === 'OVERDUE'} onClick={() => selectQueue('OVERDUE')}>Overdue</button>
@@ -619,39 +626,43 @@ export default function AdminApprovals({ onNavigate, currentUserId, canManageSta
       <button aria-pressed={queueView === 'ALL' && !type} onClick={() => selectQueue('ALL')}>All</button>
     </div>
     {type && queueView !== 'ALL' && <p className="muted queue-filter-scope">{queueLabels[type] || type} only</p>}
-    <Panel title={`${visible.length} waiting`}>
-      {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table>
-        <thead><tr><th>Item</th><th>Type</th><th>Submitted by</th><th>Waiting</th><th>Assigned to</th><th>Review</th></tr></thead>
+    <Panel className="queue-register">
+      {loading ? <Loading text="Loading work queue…" /> : <div className="table-wrap"><table aria-label="Work items">
+        <thead><tr><th scope="col">Item</th><th scope="col">Type</th><th scope="col">Submitted by</th>
+          <th scope="col">Waiting</th><th scope="col">Assigned to</th><th scope="col" aria-label="Review actions" /></tr></thead>
         <tbody>{visible.slice(0, rowsShown).map(row => {
           const eligible = row.canAssign ? staff.filter(person => row.eligibleAssigneeIds?.includes(person.id)) : [];
           return <tr key={row.type + ':' + row.id}>
-          <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
-            {row.type === 'REFUND' && row.reviewState && <div><small>{refundReviewLabel(row.reviewState)}</small></div>}</td>
-          <td>{queueLabels[queueTab(row)] || row.type}</td>
-          <td>{row.requesterName || row.ownerName || '—'}</td>
-          <td title={new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}>
-            <span className={'queue-sla ' + (row.sla || '').toLowerCase()}>
-              {queueWaiting(row.ageMinutes)}{row.sla === 'OVERDUE' ? ' · Overdue' : row.sla === 'DUE_SOON' ? ' · Due soon' : ''}
-            </span><small>SLA {row.slaHours || 48} h</small>
-          </td>
-          <td><div className="queue-assignment">
-            {row.canAssign && (eligible.length > 0 || row.assigneeId)
-              ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={Boolean(busyId)}
-                onChange={event => void assign(row, event.target.value)}>
-                <option value="">Unassigned</option>
-                {row.assigneeId && !eligible.some(user => user.id === row.assigneeId) &&
-                  <option value={row.assigneeId}>{row.assigneeName || 'Unavailable staff member'}</option>}
-                {eligible.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
-              </select>
-              : row.assigneeName || (row.assigneeId ? 'Assigned' : 'Unassigned')}
-            {row.canClaim && !row.assigneeId && <button type="button" className="btn small queue-claim"
-              aria-label={'Assign to me · ' + row.title} disabled={Boolean(busyId)} onClick={() => void assign(row)}>
-              Assign to me
-            </button>}
-          </div></td>
-          <td><button type="button" className="btn small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
-        </tr>;
-        })}</tbody></table>{!visible.length && <div className="empty">No work items match this filter.</div>}</div>}
+            <td><b>{row.title}</b>{row.publicCode && <small>{row.publicCode}</small>}
+              {row.type === 'REFUND' && row.reviewState && <small>{refundReviewLabel(row.reviewState)}</small>}</td>
+            <td><span className="queue-type">{queueLabels[queueTab(row)] || row.type}</span></td>
+            <td>{row.requesterName || row.ownerName || '—'}</td>
+            <td title={new Date(row.updatedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })}>
+              <span className={'queue-sla ' + (row.sla || '').toLowerCase()}>
+                {queueWaiting(row.ageMinutes)}{row.sla === 'OVERDUE' ? ' · Overdue' : row.sla === 'DUE_SOON' ? ' · Due soon' : ''}
+              </span><small>SLA {row.slaHours || 48} h</small>
+            </td>
+            <td><div className="queue-assignment">
+              {row.canAssign && (eligible.length > 0 || row.assigneeId)
+                ? <select aria-label={'Assignee for ' + row.title} value={row.assigneeId || ''} disabled={Boolean(busyId)}
+                  onChange={event => void assign(row, event.target.value)}>
+                  <option value="">Unassigned</option>
+                  {row.assigneeId && !eligible.some(user => user.id === row.assigneeId) &&
+                    <option value={row.assigneeId}>{row.assigneeName || 'Unavailable staff member'}</option>}
+                  {eligible.map(user => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+                </select>
+                : row.assigneeName || (row.assigneeId ? 'Assigned' : 'Unassigned')}
+              {row.canClaim && !row.assigneeId && <button type="button" className="link-button queue-claim"
+                aria-label={'Assign to me · ' + row.title} disabled={Boolean(busyId)} onClick={() => void assign(row)}>
+                Assign to me
+              </button>}
+            </div></td>
+            <td><button type="button" className="btn primary small" aria-label={'Review ' + row.title} onClick={() => openTarget(row)}>Review</button></td>
+          </tr>;
+        })}
+        {!visible.length && <tr><td className="empty" colSpan={6}>No work items match this filter.</td></tr>}
+        </tbody>
+      </table></div>}
       {!loading && rowsShown < visible.length && <button type="button" className="btn small"
         onClick={() => setRowsShown(count => count + queuePageSize)}>Show more work items</button>}
     </Panel>
