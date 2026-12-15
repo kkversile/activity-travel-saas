@@ -383,6 +383,7 @@ describe('Admin work queue', () => {
       if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
       if (path === '/admin/work-queue/staff') return [
         { id: currentId, fullName: 'Current reviewer' }, { id: reviewerId, fullName: 'Next reviewer' },
+        { id: 'submitter', fullName: 'Item submitter' }, { id: 'finance', fullName: 'Finance reviewer' },
       ] as never;
       if (path.endsWith('/claim')) { assigneeId = currentId; return {} as never; }
       if (path.endsWith('/assignment')) {
@@ -392,7 +393,8 @@ describe('Admin work queue', () => {
         return {} as never;
       }
       if (path === '/admin/work-queue') return [
-        { ...product, canAssign: true, canClaim: assigneeId === null, assigneeId, slaHours: 48, ageMinutes: 300 },
+        { ...product, canAssign: true, canClaim: assigneeId === null, assigneeId, slaHours: 48, ageMinutes: 35,
+          eligibleAssigneeIds: [currentId, reviewerId] },
         { ...other, canClaim: false, canAssign: false },
       ] as never;
       return [] as never;
@@ -400,12 +402,40 @@ describe('Admin work queue', () => {
     render(<AdminApprovals currentUserId={currentId} onNavigate={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Mine' }));
     expect(screen.queryByText(other.title)).not.toBeInTheDocument();
+    expect(await screen.findByText('35 min')).toBeVisible();
+    const picker = within(await screen.findByRole('combobox', { name: 'Assignee for ' + product.title }));
+    expect(picker.getByRole('option', { name: 'Next reviewer' })).toBeInTheDocument();
+    expect(picker.queryByRole('option', { name: 'Item submitter' })).not.toBeInTheDocument();
+    expect(picker.queryByRole('option', { name: 'Finance reviewer' })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: `Assign to me · ${product.title}` }));
     await screen.findByText(`Assigned ${product.title} to you.`);
     expect(screen.queryByRole('button', { name: /^Assign to me/ })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/admin/work-queue/PRODUCT/' + product.id + '/claim', { method: 'POST' });
     fireEvent.change(screen.getByRole('combobox', { name: 'Assignee for ' + product.title }), { target: { value: reviewerId } });
     await screen.findByText('No work items match this filter.');
+  });
+
+  it('refreshes the assignee choices when a reviewer becomes ineligible', async () => {
+    let eligible = true;
+    vi.spyOn(api, 'request').mockImplementation(async path => {
+      if (path === '/admin/work-queue/alerts') return { items: [], unread: 0 } as never;
+      if (path === '/admin/work-queue/staff') return [
+        { id: 'current', fullName: 'Current reviewer' }, { id: 'next', fullName: 'Other reviewer' },
+      ] as never;
+      if (path.endsWith('/assignment')) {
+        eligible = false;
+        throw new ApiError(400, 'Choose an active staff member who can review this work.');
+      }
+      if (path === '/admin/work-queue') return [
+        { ...product, canAssign: true, canClaim: true, eligibleAssigneeIds: eligible ? ['current', 'next'] : ['current'] },
+      ] as never;
+      return [] as never;
+    });
+    render(<AdminApprovals currentUserId="current" onNavigate={vi.fn()} />);
+    const name = 'Assignee for ' + product.title;
+    fireEvent.change(await screen.findByRole('combobox', { name }), { target: { value: 'next' } });
+    expect(await screen.findByText('Choose an active staff member who can review this work.')).toBeVisible();
+    expect(within(screen.getByRole('combobox', { name })).queryByRole('option', { name: 'Other reviewer' })).not.toBeInTheDocument();
   });
 
   it('refreshes a stale claim and shows the reviewer who claimed it first', async () => {
