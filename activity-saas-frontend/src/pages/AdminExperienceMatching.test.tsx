@@ -22,12 +22,17 @@ const master = {
   selectionPolicy: 'CHEAPEST', products: [linkedProduct, { ...unlinkedProduct, id: 'product-existing-two', name: 'Harbour Kayak Sunset' }],
 };
 
-function mockApi(withPendingRules = false, insights: unknown[] = [], rules: Record<string, unknown> = {}) {
+function mockApi(
+  withPendingRules = false,
+  insights: unknown[] = [],
+  rules: Record<string, unknown> = {},
+  preview: Record<string, unknown> = {},
+) {
   let submitted = withPendingRules;
   const request = vi.spyOn(api, 'request').mockImplementation(async (path: string, options) => {
     if (path.includes('/selection-rules') && options?.method === 'PATCH') submitted = true;
     if (path.includes('/suggestions')) return [] as never;
-    if (path.includes('/masters') && path.includes('/preview')) return { rulesStatus: 'ACTIVE', offers: [{ productId: 'product-linked', productVariantId: 'variant-1', productCode: 'P-LINKED', vendor: 'Supplier One', vendorId: 'vendor-one', offerName: 'Morning kayak', ratePlanCode: 'RP-1', price: 100, currency: 'INR', rating: 4.6, ratingAvailable: true, reliability: 97, reliabilityAvailable: true, connectionType: 'SUPPLIER_API', availableCapacity: 5, channelAvailable: true, score: 88, eligible: true, selected: true }], winnerProductId: 'product-linked', winnerRatePlanCode: 'RP-1' } as never;
+    if (path.includes('/masters') && path.includes('/preview')) return { rulesStatus: 'ACTIVE', offers: [{ productId: 'product-linked', productVariantId: 'variant-1', productCode: 'P-LINKED', vendor: 'Supplier One', vendorId: 'vendor-one', offerName: 'Morning kayak', ratePlanCode: 'RP-1', price: 100, currency: 'INR', rating: 4.6, ratingAvailable: true, reliability: 97, reliabilityAvailable: true, connectionType: 'SUPPLIER_API', availableCapacity: 5, channelAvailable: true, score: 88, eligible: true, selected: true }], winnerProductId: 'product-linked', winnerRatePlanCode: 'RP-1', ...preview } as never;
     if (path.endsWith('/masters')) return [master] as never;
     if (path.includes('/pair-comparison')) return {
       confidence: 100, minimumConfidence: 72, matchVersion: 'a'.repeat(64), reason: null,
@@ -113,7 +118,7 @@ describe('Admin experience offer mapping', () => {
     render(<AdminExperienceMatching rulesOnly />);
     fireEvent.click(await screen.findByRole('button', { name: 'Submit for approval' }));
     const link = await screen.findByRole('link', { name: 'Review in Work queue' });
-    expect(link).toHaveFocus();
+    await waitFor(() => expect(link).toHaveFocus());
   });
 
   it('shows measured rating, reliability, and persisted connection signals in the supplier selection preview', async () => {
@@ -123,6 +128,20 @@ describe('Admin experience offer mapping', () => {
     expect(await screen.findByText('4.6')).toBeInTheDocument();
     expect(await screen.findByText('97%')).toBeInTheDocument();
     expect(await screen.findByText('Supplier API')).toBeInTheDocument();
+  });
+
+  it.each([
+    [7.5, '7.5%'],
+    [undefined, '6.25%'],
+  ])('uses the approved floor in both travel-agent preview messages (%s)', async (previewFloor, expected) => {
+    mockApi(false, [], {}, { provisional: true, marginFloorPercent: previewFloor });
+    render(<AdminExperienceMatching canReadAgents />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Master products' }));
+    const channel = await screen.findByRole('combobox', { name: 'Channel' });
+    fireEvent.change(channel, { target: { value: 'AGENT' } });
+    const floor = expected + ' net-margin floor';
+    expect(await screen.findByText('This result is provisional.', { exact: false })).toHaveTextContent(floor);
+    expect(screen.getByText('Choose an approved agent', { exact: false })).toHaveTextContent(floor);
   });
 
   it('searches the API with pagination and prevents creating a second master from an already linked product', async () => {
