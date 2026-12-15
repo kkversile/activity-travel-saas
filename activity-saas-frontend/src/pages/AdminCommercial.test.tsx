@@ -6,6 +6,46 @@ import AdminCommercial from './AdminCommercial';
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
+  it('links the quote to the specific rule and explains when the agreement sets revenue', async () => {
+    const plan = { id: 'net-plan', code: 'NET', name: 'Standard', option: 'Adult', product: 'Munnar walk',
+      validFrom: '2020-01-01', validTo: '2099-01-01' };
+    const config = { model: 'MARKUP_PERCENT', percent: '12' };
+    const rule = { id: 'region-rule', code: 'MUNNAR', name: 'Munnar activity margin', kind: 'VOYA_REVENUE', scopeType: 'CATEGORY_CITY',
+      scopeLabel: 'Adventure · Munnar', versions: [{ id: 'selected-version', versionNumber: 2, status: 'ACTIVE',
+        effectiveFrom: '2020-01-01', priority: 1, config }] };
+    vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path === '/admin/commercial-rules') return [rule] as never;
+      if (path.startsWith('/admin/commercial/quote-options?')) return {
+        plans: [plan, { ...plan, id: 'agreement-plan', code: 'AGR', name: 'Vendor terms' }], channels: [], agents: [],
+      } as never;
+      if (path === '/admin/commercial/price-preview') {
+        const agreement = JSON.parse(String(init?.body)).ratePlanId === 'agreement-plan';
+        return {
+          ready: true, currency: 'INR', ratePlanCommercialVersionId: 'terms-id', finalAmount: '1120.00',
+          supplier: { grossBasis: '1000.00', vendorPayable: '1000.00', commission: '120.00', model: agreement ? 'COMMISSIONABLE' : 'NET_RATE' },
+          voya: { revenue: '120.00', revenueSource: agreement ? 'VENDOR_AGREEMENT' : 'PRICING_RULE' },
+          agent: { commission: '0.00' }, tax: { amount: '0.00', mode: 'NONE' }, reasonCodes: [],
+          appliedRules: [{ ruleId: rule.id, ruleVersionId: rule.versions[0].id, kind: rule.kind, scope: rule.scopeType, config }],
+          calculationOutputs: {},
+        } as never;
+      }
+      return [] as never;
+    });
+    render(<AdminCommercial />);
+    expect((await screen.findByText('Vendor price basis')).nextElementSibling).toHaveTextContent('₹1,000.00');
+    (screen.getByText('Calculation details').closest('details') as HTMLDetailsElement).open = true;
+    const terms = within(screen.getByRole('list', { name: 'Pricing terms for this quote' }));
+    const link = terms.getByRole('link', { name: rule.name });
+    expect(link).toHaveAttribute('href', '#pricing-rule-selected-version');
+    expect(document.getElementById('pricing-rule-selected-version')).toHaveTextContent(rule.name);
+    expect(terms.getByText('Add 12% to the vendor payable as Voya revenue.')).toBeVisible();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Product and rate plan' }), { target: { value: 'agreement-plan' } });
+    const agreement = await screen.findByText('Vendor agreement', { exact: true });
+    (screen.getByText('Calculation details').closest('details') as HTMLDetailsElement).open = true;
+    expect(agreement).toBeVisible();
+    expect(screen.queryByRole('link', { name: rule.name })).not.toBeInTheDocument();
+  });
+
   it('submits the named category and clears a selected target when the scope changes', async () => {
     const categoryCity = { category: 'ADVENTURE', cityName: 'Munnar', stateName: 'Kerala', countryName: 'India' };
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Field, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
+import { describeRule, pricingRuleScope, ruleKindLabels, ruleScopeLabels, type PricingRule } from './AdminPricingRules';
 
 type Plan = { id: string; name: string; code: string; option: string; product: string; validFrom: string; validTo: string };
 export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API'; supportsChannelMarkup?: boolean };
@@ -12,12 +13,14 @@ export type SavedBoostEstimate = { total: string; currency: string; expectedBook
 type BoostEstimate =
   | { status: 'OUTSIDE_BOOST' | 'QUOTE_UNAVAILABLE' }
   | { status: 'READY'; currency: string; perBooking: string; expectedBookings?: number; total?: string };
+type QuotedRule = { ruleId: string; ruleVersionId: string; kind: string; scope: string; config?: Record<string, unknown> };
 type Quote = {
   ready: boolean; currency: string; ratePlanCommercialVersionId?: string; finalAmount: string;
   supplier: { model?: string; vendorPayable: string; commission: string; grossBasis: string };
-  voya: { revenue: string }; channelMarkup?: { percent: string; amount: string; capped: boolean }; agent: { commission: string; facingAmount: string; markup?: string };
-  tax: { amount: string }; promotionFundingBreakdown?: Record<string, string>; reasonCodes: string[];
-  appliedRules: unknown[]; calculationOutputs: Record<string, unknown>; commercialEligibility: string;
+  voya: { revenue: string; revenueSource?: 'VENDOR_AGREEMENT' | 'PRICING_RULE' };
+  channelMarkup?: { percent: string; amount: string; capped: boolean }; agent: { commission: string; facingAmount: string; markup?: string };
+  tax: { amount: string; mode?: string }; promotionFundingBreakdown?: Record<string, string>; reasonCodes: string[];
+  appliedRules: QuotedRule[]; calculationOutputs: Record<string, unknown>; commercialEligibility: string;
   commissionBoostEstimate?: BoostEstimate;
   marginGuardrail?: PriceMarginPolicy & { status: 'PASS' | 'FAIL' | 'UNVERIFIED' | 'NOT_APPLICABLE';
     netAmount: number | null; netPercent: number | null; feeAmount: number | null };
@@ -41,8 +44,39 @@ function firstBoostDate(boost: BoostScenario) {
   return first + 'T12:00';
 }
 
-export default function AdminPriceCalculator({ revision, onChannels, onMarginPolicy, boost, onUseEstimate }: {
+function QuotePricingDetails({ quote, rules, linkToRules }: { quote: Quote; rules: PricingRule[]; linkToRules: boolean }) {
+  const agreement = quote.voya.revenueSource === 'VENDOR_AGREEMENT';
+  const terms = quote.appliedRules.filter(rule => !(agreement && rule.kind === 'VOYA_REVENUE') &&
+    !(quote.commercialEligibility === 'NOT_APPLICABLE' && rule.kind === 'ELIGIBILITY'));
+  return <details>
+    <summary>Calculation details</summary>
+    {agreement && <p><b>Vendor agreement</b> · The agreed vendor commission supplies Voya’s base revenue.</p>}
+    {terms.length > 0 && <ul aria-label="Pricing terms for this quote" className="quote-rule-list">
+      {terms.map(rule => {
+        const saved = rules.find(item => item.id === rule.ruleId);
+        const version = saved?.versions.find(item => item.id === rule.ruleVersionId);
+        const scope = saved ? pricingRuleScope(saved) : ruleScopeLabels[rule.scope as keyof typeof ruleScopeLabels];
+        const campaign = rule.ruleId.startsWith('vendor-promotion:') && typeof rule.config?.vendorPromotionName === 'string'
+          ? rule.config.vendorPromotionName : undefined;
+        const label = saved?.name || campaign ||
+          ruleKindLabels[rule.kind as keyof typeof ruleKindLabels] || 'Pricing rule';
+        const config = rule.kind === 'TAX' && quote.tax.mode ? { ...rule.config, mode: quote.tax.mode } : rule.config ?? {};
+        return <li key={rule.ruleId}>
+          {version && linkToRules ? <a href={'#pricing-rule-' + version.id}>{label}</a> : <b>{label}</b>}
+          {scope && <small className="muted"> · {scope}</small>}
+          <div>{describeRule(rule.kind, config)}</div>
+        </li>;
+      })}
+    </ul>}
+    <details><summary>Technical details</summary><pre className="json-preview">{JSON.stringify({
+      eligibility: quote.commercialEligibility, rules: quote.appliedRules, amounts: quote.calculationOutputs,
+    }, null, 2)}</pre></details>
+  </details>;
+}
+
+export default function AdminPriceCalculator({ revision, onChannels, onMarginPolicy, boost, onUseEstimate, rules = [] }: {
   revision: number;
+  rules?: PricingRule[];
   onChannels?: (channels: PriceChannel[]) => void;
   onMarginPolicy?: (policy: PriceMarginPolicy) => void;
   boost?: BoostScenario;
@@ -160,15 +194,19 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
             : 'The agreement and boosted quotes must both be available to estimate revenue.'}</p>}
         </>}
         {quote.ratePlanCommercialVersionId && <dl>
+          {quote.supplier.grossBasis != null && <><dt>Vendor price basis</dt><dd>{money(quote.supplier.grossBasis)}</dd></>}
           <dt>Vendor receives</dt><dd>{money(quote.supplier.vendorPayable)}</dd>
-          <dt>{quote.supplier.model === 'COMMISSIONABLE' ? 'Vendor commission' : channelMarkup ? 'Voya base margin' : 'Voya revenue'}</dt>
-          <dd>{money(quote.supplier.model === 'COMMISSIONABLE' ? quote.supplier.commission : Number(quote.voya.revenue) - Number(channelMarkup?.amount ?? 0))}</dd>
+          {quote.supplier.model === 'COMMISSIONABLE' && <><dt>Vendor commission</dt><dd>{money(quote.supplier.commission)}</dd></>}
+          {(quote.supplier.model !== 'COMMISSIONABLE' || quote.voya.revenueSource === 'PRICING_RULE') && <>
+            <dt>{channelMarkup ? 'Voya base margin' : 'Voya revenue'}</dt>
+            <dd>{money(Number(quote.voya.revenue) - Number(channelMarkup?.amount ?? 0))}</dd>
+          </>}
           {channelMarkup && <>
             <dt>{channels.find(item => item.code === channel)?.name ?? channel} markup ({channelMarkup.percent}% rule)</dt>
             <dd>{money(channelMarkup.amount)}{channelMarkup.capped && <small> · Limited by ticket MRP</small>}</dd>
           </>}
           {Number(quote.agent.markup ?? 0) !== 0 && <><dt>Agent markup</dt><dd>{money(quote.agent.markup ?? 0)}</dd></>}
-          <dt>Tax</dt><dd>{money(quote.tax.amount)}</dd>
+          <dt>{quote.tax.mode === 'INCLUSIVE' ? 'Tax included' : quote.tax.mode === 'EXCLUSIVE' ? 'Tax added' : 'Tax'}</dt><dd>{money(quote.tax.amount)}</dd>
           <dt><b>Customer price including tax</b></dt><dd><b>{money(quote.finalAmount)}</b></dd>
           {(isAgent || Number(quote.agent.commission) !== 0) && <><dt>Agent commission</dt><dd>{money(quote.agent.commission)}</dd></>}
           {promotionFunding > 0 && <><dt>Voya-funded promotion</dt><dd>{money(promotionFunding)}</dd></>}
@@ -183,7 +221,7 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
             : `${margin.minimumPercent}% net margin floor · Quote unavailable for evaluation`}
         </p>}
         {!quote.ready && <p>Quote unavailable for booking. {quote.reasonCodes.map(code => code.toLowerCase().replaceAll('_', ' ')).join(', ')}.</p>}
-        <details><summary>Calculation details</summary><pre className="json-preview">{JSON.stringify({ eligibility: quote.commercialEligibility, rules: quote.appliedRules, amounts: quote.calculationOutputs }, null, 2)}</pre></details>
+        <QuotePricingDetails quote={quote} rules={rules} linkToRules={!boost} />
       </> : <p>{request ? 'Calculating quote…' : !bookingCountValid ? 'Enter a whole number from 1 to 1,000,000 expected bookings.' : isAgent && !agent ? 'Select an agency to apply its commercial terms.' : !planId ? 'Select a rate plan to preview its price.' : 'Enter a valid service date, units and travellers.'}</p>}
     </div></div>
   </>;

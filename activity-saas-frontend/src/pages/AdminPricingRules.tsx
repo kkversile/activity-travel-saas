@@ -73,7 +73,7 @@ function amount(value: unknown) {
 }
 const funders: Record<string, string> = { SUPPLIER: 'the supplier', VOYA: 'Voya', AGENT: 'the agent', SHARED: 'the participating parties' };
 
-function describeRule(kind: string, config: Record<string, unknown>) {
+export function describeRule(kind: string, config: Record<string, unknown>) {
   switch (kind) {
     case 'VOYA_REVENUE':
       if (config.model === 'MARKUP_FIXED') return `Add a fixed markup of ${amount(config.fixedAmount)} in the rate plan currency.`;
@@ -90,7 +90,7 @@ function describeRule(kind: string, config: Record<string, unknown>) {
     case 'TAX': {
       if (config.mode === 'NONE') return 'Apply no tax.';
       const bases: Record<string, string> = {
-        AGENT_PRE_TAX: 'the agent price before tax', SUPPLIER_BASIS: 'the supplier price', VENDOR_PAYABLE: 'the vendor payable',
+        AGENT_PRE_TAX: 'the selling price before tax', SUPPLIER_BASIS: 'the supplier price', VENDOR_PAYABLE: 'the vendor payable',
         EXPLICIT_BASE: `a fixed base of ${amount(config.explicitBase)} in the rate plan currency`,
       };
       const base = bases[String(config.taxableBase)];
@@ -125,6 +125,12 @@ function scopeName(rule: PricingRule) {
   return [rule.vendorTenant?.name, rule.product?.currentRevision?.productName || rule.product?.productCode,
     rule.variant?.name, rule.ratePlan?.name, rule.agentGroup?.name, rule.agentTenant?.name,
     rule.distributionChannel?.name].filter(Boolean).join(' · ');
+}
+
+export function pricingRuleScope(rule: PricingRule) {
+  const scope = ruleScopeLabels[rule.scopeType as keyof typeof ruleScopeLabels] || 'Selected scope';
+  const subject = rule.scopeType === 'GLOBAL' && !rule.distributionChannel ? '' : rule.scopeLabel || scopeName(rule);
+  return [scope, subject].filter(Boolean).join(' · ');
 }
 
 function versionStatus(version: Version, now: number) {
@@ -168,11 +174,9 @@ export default function AdminPricingRules({ rules, minimumMarginPercent, canAppr
         {selected.map(({ rule, version, status }) => {
           const draft = version.status === 'DRAFT';
           const maker = version.createdById === currentUserId;
-          const scope = ruleScopeLabels[rule.scopeType as keyof typeof ruleScopeLabels] || 'Selected scope';
-          const subject = rule.scopeType === 'GLOBAL' && !rule.distributionChannel ? '' : rule.scopeLabel || scopeName(rule);
-          return <article key={version.id} className={draft ? 'pricing-rule-card pending' : 'pricing-rule-card'}>
+          return <article key={version.id} id={'pricing-rule-' + version.id} className={draft ? 'pricing-rule-card pending' : 'pricing-rule-card'}>
             <div className="pricing-rule-card-heading"><b>{rule.name}</b><Badge value={status.replaceAll(' ', '_')} /></div>
-            <p>{[scope, subject].filter(Boolean).join(' · ')} · {describeRule(rule.kind, version.config)}</p>
+            <p>{pricingRuleScope(rule)} · {describeRule(rule.kind, version.config)}</p>
             <p className="muted">
               {[version.createdBy?.fullName && `${draft ? 'Proposed by' : 'Created by'} ${version.createdBy.fullName}`,
                 version.activatedBy?.fullName && `Approved by ${version.activatedBy.fullName}`,
