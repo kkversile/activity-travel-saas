@@ -421,6 +421,7 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     if (options?.action) params.set('action', options.action);
     if (options?.q) params.set('q', options.q);
     if (options?.section) params.set('section', options.section);
+    if (options?.issueKind) params.set('issueKind', options.issueKind);
     if (options?.queueType) params.set('type', options.queueType);
     if (options?.queueView) params.set('view', options.queueView);
     if (options?.workItemId) params.set('workItemId', options.workItemId);

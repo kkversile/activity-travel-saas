@@ -1,0 +1,49 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import AdminChannelHealth, { type ChannelHealth } from './AdminChannelHealth';
+
+const channel = { type: 'OTA', active: true, contracted: true, products: 1, calls: 0, requestErrors: 0,
+  syncErrors: 1, lastFeedAt: null, gmv: [] };
+const health: ChannelHealth = {
+  channels: [
+    { ...channel, id: 'mmt', code: 'MMT', name: 'MakeMyTrip', categoryIssues: 1 },
+    { ...channel, id: 'partner', code: 'PARTNER', name: 'Another partner' },
+  ],
+  legacySales: [],
+  failures: [
+    { sourceEventId: 'mmt-event', resourceId: 'mmt-product', resourceType: 'Product', channelId: 'mmt',
+      errorCode: 'PROJECTION_FAILED', firstFailedAt: '2026-12-14T00:00:00Z', attempts: 1 },
+    { sourceEventId: 'partner-event', resourceId: 'partner-product', resourceType: 'Product', channelId: 'partner',
+      errorCode: 'PROJECTION_FAILED', firstFailedAt: '2026-12-14T00:00:00Z', attempts: 1 },
+  ],
+  mmtCategoryIssues: [{ channelId: 'mmt', productId: 'mmt-product', code: 'P-100', vendor: 'Harbour Trails',
+    title: 'Fort Kochi Heritage Walk', category: { id: 'cat-1', name: 'Heritage walks' } }],
+};
+
+it('opens a channel filter, retries only its feed errors and retains the exact category mapping destination', () => {
+  const onFilterIssues = vi.fn();
+  const onRetryAll = vi.fn();
+  render(<AdminChannelHealth health={health} credentials={[]} managing busy={false} feedback=""
+    issueFilter={{ channelId: 'mmt' }} onFilterIssues={onFilterIssues}
+    onProject={vi.fn()} onRetryAll={onRetryAll} onPartner={vi.fn()} onAskVendor={vi.fn()} />);
+  expect(screen.getByText('Showing MakeMyTrip')).toBeVisible();
+  expect(screen.queryByText('partner-product')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Map category' })).toHaveAttribute('href',
+    '/admin/catalogue?mapCategory=cat-1&returnProduct=mmt-product&returnChannel=mmt');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry all' }));
+  expect(onRetryAll).toHaveBeenCalledWith(['mmt-event']);
+  fireEvent.click(screen.getByRole('button', { name: 'View Another partner sync errors' }));
+  expect(onFilterIssues).toHaveBeenCalledWith('partner');
+  fireEvent.click(screen.getByRole('button', { name: 'Show all errors' }));
+  expect(onFilterIssues).toHaveBeenLastCalledWith();
+});
+
+it('shows mapping issues without retry actions when opened from a mapping alert', () => {
+  render(<AdminChannelHealth health={health} credentials={[]} managing busy={false} feedback=""
+    issueFilter={{ kind: 'category' }} onFilterIssues={vi.fn()} onProject={vi.fn()}
+    onRetryAll={vi.fn()} onPartner={vi.fn()} onAskVendor={vi.fn()} />);
+  expect(screen.getByText('Showing Category mapping')).toBeVisible();
+  expect(screen.getByText('Fort Kochi Heritage Walk')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Retry all' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Feed update failed')).not.toBeInTheDocument();
+});

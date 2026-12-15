@@ -15,6 +15,7 @@ function prisma(rows: unknown[], documents: unknown[] = []) {
     refund: { count: jest.fn().mockResolvedValue(0), findFirst: jest.fn().mockResolvedValue(null) },
     distributionProjectionFailure: { count: jest.fn().mockResolvedValue(3) },
     activityCategory: { findMany: jest.fn().mockResolvedValue([]) },
+    productChannelMapping: { findMany: jest.fn().mockResolvedValue([]) },
     vendorDocument: { findMany: jest.fn().mockResolvedValue(documents) },
     $queryRaw: jest.fn().mockResolvedValue(rows),
   };
@@ -53,6 +54,20 @@ describe('Admin operational alerts', () => {
     expect(db.distributionProjectionFailure.count).not.toHaveBeenCalled();
     expect(db.$queryRaw).toHaveBeenCalledTimes(1);
     expect(db.$queryRaw.mock.calls[0][0].join('')).toContain('JOIN "DistributionChannel"');
+  });
+
+  it('directs staff with event access to the matching kind of sync issue', async () => {
+    const { db, client } = prisma([]);
+    db.activityCategory.findMany.mockResolvedValue([{ id: 'cat-1', code: 'HERITAGE', name: 'Heritage walks',
+      active: true, mmtCategoryCode: null }]);
+    db.productChannelMapping.findMany.mockResolvedValue([{ productId: 'product-1', channelId: 'mmt',
+      product: { productCode: 'P-100', currentRevision: { productName: 'Fort Kochi walk', category: 'HERITAGE' },
+        tenant: { name: 'Harbour Trails' } } }]);
+    const alerts = (await readAdminOperationalAlerts(client, actor(), now)).filter(alert => alert.page === 'distribution');
+    expect(alerts).toEqual([
+      expect.objectContaining({ count: 3, section: 'sync-errors', issueKind: 'feed' }),
+      expect.objectContaining({ count: 1, section: 'sync-errors', issueKind: 'category' }),
+    ]);
   });
 
   it('does not query restricted data for QC', async () => {

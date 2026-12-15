@@ -4,7 +4,7 @@ import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 
-import AdminChannelHealth, { type ChannelHealth, type ChannelProductScope } from './AdminChannelHealth';
+import AdminChannelHealth, { type ChannelHealth, type ChannelIssueFilter, type ChannelProductScope } from './AdminChannelHealth';
 
 const tabs = ['Overview', 'Channels', 'Contracts', 'Mappings', 'Inventory Rules', 'API Credentials', 'Event Feed', 'Readiness Inspector'] as const;
 type Tab = typeof tabs[number];
@@ -47,12 +47,17 @@ type ProductFeed = {
 
 export default function AdminDistribution({ managing = true }: { managing?: boolean }) {
   const [queryString, setQueryString] = useState(window.location.search);
+  const query = useMemo(() => new URLSearchParams(queryString), [queryString]);
   const scope = useMemo<ChannelProductScope | undefined>(() => {
-    const query = new URLSearchParams(queryString);
     const productId = query.get('productId');
     const channelId = query.get('channelId');
     if (productId && channelId) return { productId, channelId };
-  }, [queryString]);
+  }, [query]);
+  const issueKind = query.get('issueKind');
+  const issueFilter: ChannelIssueFilter | undefined = !scope && query.get('section') === 'sync-errors' ? {
+    channelId: query.get('channelId') || undefined,
+    kind: issueKind === 'feed' || issueKind === 'category' ? issueKind : undefined,
+  } : undefined;
   const [productFeed, setProductFeed] = useState<ProductFeed>();
   const [productFeedError, setProductFeedError] = useState('');
   const [health, setHealth] = useState<ChannelHealth>();
@@ -102,10 +107,24 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     if (partnerSetup?.step && partnerSetup.step !== 'channel') setupHeading.current?.focus();
   }, [partnerSetup?.step]);
   useEffect(() => {
-    if (health && tab === 'Overview' && new URLSearchParams(queryString).get('section') === 'sync-errors') {
+    if (health && tab === 'Overview' && query.get('section') === 'sync-errors') {
       document.getElementById('sync-errors')?.scrollIntoView({ block: 'start' });
     }
-  }, [health, tab, queryString]);
+  }, [health, tab, query]);
+  function filterIssues(channelId?: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('section', 'sync-errors');
+    url.searchParams.delete('productId');
+    url.searchParams.delete('issueKind');
+    if (channelId) url.searchParams.set('channelId', channelId);
+    else url.searchParams.delete('channelId');
+    if (url.search === queryString) {
+      document.getElementById('sync-errors')?.scrollIntoView({ block: 'start' });
+      return;
+    }
+    window.history.pushState(window.history.state, '', url);
+    setQueryString(url.search);
+  }
   function selectTab(next: Tab) {
     if (next !== tab) {
       setPartnerSetup(undefined);
@@ -116,6 +135,8 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
       const url = new URL(window.location.href);
       if (url.searchParams.get('section') === 'sync-errors') {
         url.searchParams.delete('section');
+        url.searchParams.delete('issueKind');
+        if (!scope) url.searchParams.delete('channelId');
         window.history.replaceState(window.history.state, '', url);
         setQueryString(url.search);
       }
@@ -333,7 +354,8 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     </section>}
     {tab === 'Overview' ? <>
       {health && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy}
-        feedback={feedback} onProject={project} onRetryAll={retryAll} onPartner={newPartner} onAskVendor={askVendor} />}
+        feedback={feedback} onProject={project} onRetryAll={retryAll} onPartner={newPartner} onAskVendor={askVendor}
+        issueFilter={issueFilter} onFilterIssues={filterIssues} />}
       <details className="distribution-settings">
         <summary>Distribution settings</summary>
         <div className="admin-underlined-tabs" role="group" aria-label="Distribution settings">{settingsButtons}</div>
