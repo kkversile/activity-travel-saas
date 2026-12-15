@@ -8,7 +8,11 @@ Install each project with npm ci. Copy each .env.example to .env and configure y
 
 From the backend, run `npm run prisma:generate`. For a new empty database, follow the [fresh migration runbook](docs/RELEASE_READINESS_OPERATIONS.md#database-paths) and use `npm run db:migrate:fresh`. It runs the original SQL in dependency order. A bare Prisma deploy from empty still sorts Phase 11.1 before Phase 11. Existing installations continue to use `npx prisma migrate deploy`. Never reset an existing database or edit applied migrations.
 
-For a disposable demonstration DB only, set NODE_ENV=development and DEMO_PASSWORD, then run npm run prisma:seed. On a fresh database the seeded Blue Mountain Adventures vendor is verified and approved, so signing in opens its dashboard directly. Sample documents are marked as demo-only. Bank verification and agreement signing remain separate. Reseeding preserves existing onboarding decisions. The seed resets demo credentials and must never run against a shared or production database. Start the backend with npm run start:dev (API http://localhost:4007/api, Swagger /api/docs), and frontend with npm run dev (http://localhost:3007). Frontend local configuration uses VITE_API_BASE_URL=http://localhost:4007/api.
+For a fresh, disposable database only, set NODE_ENV=development or NODE_ENV=demo, set DEMO_PASSWORD and use the same ONBOARDING_ENCRYPTION_KEY as the local API. Run npm run prisma:seed. Any existing tenant or user skips the entire seed, preserving credentials, vendor data and review decisions. Never seed a shared or production database.
+
+Blue Mountain Adventures opens directly on the dashboard. The business identity, contacts with working hours, location, KYC samples and assigned INR account are fictional. The weekly settlement preference stays inactive and requires review. Payout examples are simulated. No agreement is signed or transfer requested.
+
+Start the backend with npm run start:dev (API http://localhost:4007/api, Swagger /api/docs), and frontend with npm run dev (http://localhost:3007). Frontend local configuration uses VITE_API_BASE_URL=http://localhost:4007/api.
 
 ## Verification and handover
 
