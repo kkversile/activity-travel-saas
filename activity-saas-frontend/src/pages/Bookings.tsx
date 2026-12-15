@@ -413,7 +413,12 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             if (e.key === 'Enter') apply({});
           }}
         />
-        <select aria-label="Product" value={query.productId} onChange={(e) => apply({ productId: e.target.value })}>
+        <select
+          aria-label="Product"
+          title={products.find(product => product.id === query.productId)?.name}
+          value={query.productId}
+          onChange={(e) => apply({ productId: e.target.value })}
+        >
           <option value="">All products</option>
           {products.map((p) => (
             <option key={p.id} value={p.id}>

@@ -700,18 +700,29 @@ export class BookingsService {
       this.prisma.booking.findMany({ where, include: vendorBookingInclude, orderBy: vendorQueueOrder(query.queue), skip: (page - 1) * limit, take: limit }),
       query.filterOptions ? this.prisma.product.findMany({
         where: { tenantId: vendorTenantId, bookings: { some: scope } },
-        select: { id: true, productCode: true, currentRevision: { select: { productName: true } } },
-        orderBy: [{ currentRevision: { productName: 'asc' } }, { id: 'asc' }],
+        select: {
+          id: true, productCode: true, currentRevision: { select: { productName: true } },
+          // Imported bookings can reference products with no published revision.
+          // Never use an unrelated draft or another outlet's booking as the label.
+          revisions: {
+            where: { bookings: { some: scope }, productName: { not: '' } },
+            orderBy: { versionNumber: 'desc' }, take: 1, select: { productName: true },
+          },
+        },
       }) : undefined,
       query.counts && filtered ? this.prisma.booking.count({ where: { ...scope, ...filters.ACTION } }) : undefined,
     ]);
     const counts = typeof totals === 'number' ? undefined : Object.fromEntries(totals);
     const total = typeof totals === 'number' ? totals : counts![query.queue ?? 'ALL'];
+    const productOptions = products?.map(product => ({
+      id: product.id,
+      name: product.currentRevision?.productName.trim() || product.revisions[0]?.productName.trim() || product.productCode,
+    })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const publicCodes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, (items as any[]).map((row) => row.id));
     const rows = (items as any[]).map((row) => { row.publicCode = publicCodes.get(row.id) || null; return this.projection.forVendor(row, now); });
     return { items: rows,
       ...(counts ? { counts, outletActions: unfilteredActions ?? counts.ACTION } : {}),
-      ...(products ? { products: products.map(product => ({ id: product.id, name: product.currentRevision?.productName || product.productCode })) } : {}),
+      ...(productOptions ? { products: productOptions } : {}),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
   }
   async vendorCsv(user: AuthUser, query: BookingListQueryDto) {
