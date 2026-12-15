@@ -10,6 +10,7 @@ import { selectedBands, type VisitorRow } from '../common/visitor-rates';
 import { refundPolicySummary, validateRefundPolicy } from '../common/activity-refund-policy';
 import { amendmentIssue, amendmentSummary } from '../common/amendment-terms';
 import { applyDateRateTerms } from './rate-plan-calendar-pricing';
+import type { AgentTierDefault } from '../common/agent-tier-defaults';
 import { commissionBoostVersionWhere, currentCommissionBoost } from './current-commission-boost';
 import { openDatedValidity } from "../bookings/open-dated";
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -29,7 +30,7 @@ import { validateRuleConfig } from './commercial-validation';
 import { selectEffectiveVersion } from './commercial-resolution';
 import { fingerprint } from '../bookings/booking-fingerprint';
 import { OptionSpecialTermsService } from './option-special-terms.service';
-import { categoryCityKey, categoryCitySelect, categoryCityTarget, commercialAgentTiers, commercialRuleScopeOptions,
+import { categoryCityKey, categoryCitySelect, categoryCityTarget, commercialAgentTierDefaults, commercialAgentTiers, commercialRuleScopeOptions,
   pricingScopeLabel, publishedCategoryCity, scopeRelations, scopeTargetFields } from './commercial-rule-targets';
 
 // `include` automatically returns scalar columns such as sourcePayload. Only
@@ -55,7 +56,8 @@ export function cacheQuoteReads(): QuoteRead {
 }
 const loadQuoteData: QuoteRead = (_key, lookup) => lookup();
 type CommissionBoostPreview = { versionId: string; expectedBookings?: number };
-type CommercialPreview = { vendorPromotion?: VendorPromotionPreviewDto | null; commissionBoost?: CommissionBoostPreview };
+type CommercialPreview = { vendorPromotion?: VendorPromotionPreviewDto | null; commissionBoost?: CommissionBoostPreview;
+  agentTier?: Pick<AgentTierDefault, 'name' | 'commissionPercent'> };
 type CalculatedQuote = ReturnType<CommercialCalculatorService['calculate']>;
 type CommissionBoostEstimate =
   | { status: 'OUTSIDE_BOOST' | 'QUOTE_UNAVAILABLE' }
@@ -224,7 +226,7 @@ export class CommercialService {
   }
 
   private async resolveRules(input: QuoteDto, client: PrismaService | Prisma.TransactionClient = this.prisma,
-    read: QuoteRead = loadQuoteData) {
+    read: QuoteRead = loadQuoteData, previewAgentTier?: string) {
     const date = new Date(input.serviceDate);
     const channel = input.channel ? await read('channel:' + input.channel, () =>
       client.distributionChannel.findUnique({ where: { code: input.channel }, select: { id: true, code: true, type: true, active: true } })) : null;
@@ -251,7 +253,7 @@ export class CommercialService {
       ? await read('commercial-scope-tier:' + agentTenantId, () => client.agentCommercialProfile.findUnique({
           where: { tenantId: agentTenantId }, select: { tier: true },
         })) : null;
-    const tier = agent?.tier.trim().toLowerCase();
+    const tier = (previewAgentTier ?? agent?.tier)?.trim().toLowerCase();
     const ids: Record<string, string | undefined> = { VENDOR: plan.variant.product.tenantId, PRODUCT: plan.variant.productId,
       VARIANT: plan.variantId, RATE_PLAN: plan.id, AGENT: agentTenantId };
     const specificity: Record<CommercialScopeType, number> = {
@@ -417,7 +419,15 @@ export class CommercialService {
     if (version?.bookingMode === 'VENDOR_CONFIRMATION' && (plan.sourcePayload as { vendorEditorV2?: boolean })?.vendorEditorV2) {
       version = { ...version, confirmationSlaMinutes: vendorConfirmationMinutes };
     }
-    let rules = await this.resolveRules({ ...input, serviceDate: day } as QuoteDto, client, read);
+    let rules = await this.resolveRules({ ...input, serviceDate: day } as QuoteDto, client, read, preview?.agentTier?.name);
+    if (preview?.agentTier && !rules.some(item => item.rule.kind === 'AGENT_COMMERCIAL' && item.rule.scopeType === 'AGENT_TIER')) {
+      // A tier-only estimate uses the tier default unless an approved tier rule applies.
+      rules = rules.filter(item => item.rule.kind !== 'AGENT_COMMERCIAL');
+      rules.push({
+        rule: { id: 'preview-agent-tier-default', kind: CommercialRuleKind.AGENT_COMMERCIAL, scopeType: CommercialScopeType.AGENT_TIER },
+        config: { model: 'SELLING_PRICE_COMMISSION', commissionPercent: String(preview.agentTier.commissionPercent) },
+      });
+    }
     const qaOverride = await getQaOnlyEligibilityOverride(client, plan.variant.productId, input.agentTenantId, new Date(), plan.id);
     if (qaOverride && input.channel === 'VOYA_AGENT') {
       rules = rules.filter((item) => item.rule.kind !== CommercialRuleKind.VOYA_REVENUE && item.rule.kind !== CommercialRuleKind.AGENT_COMMERCIAL);
@@ -632,11 +642,22 @@ export class CommercialService {
   }
 
   async adminPricePreview(dto: AdminPricePreviewDto) {
-    const { commissionBoostVersionId, expectedBookings, ...selection } = dto;
-    const input = { ...selection, serviceDate: new Date(selection.serviceDate), agentFacingRequired: selection.channel === 'VOYA_AGENT' };
+    const { commissionBoostVersionId, expectedBookings, previewAgentTier, ...selection } = dto;
+    if (previewAgentTier != null && (selection.channel !== 'VOYA_AGENT' || selection.agentTenantId)) {
+      throw new BadRequestException('Select an agent tier or an agency for an Agent portal preview.');
+    }
+    const tiers = previewAgentTier != null ? await commercialAgentTierDefaults(this.prisma) : undefined;
+    const agentTier = tiers?.find(tier => tier.name.trim().toLowerCase() === previewAgentTier?.trim().toLowerCase());
+    if (previewAgentTier != null && (!agentTier || !Number.isFinite(Number(agentTier.commissionPercent)) ||
+      Number(agentTier.commissionPercent) < 0 || Number(agentTier.commissionPercent) > 100)) {
+      throw new BadRequestException('Select a configured agent tier.');
+    }
+    const input = { ...selection, serviceDate: new Date(selection.serviceDate), agentFacingRequired: selection.channel === 'VOYA_AGENT' && !agentTier };
+    const preview = agentTier || commissionBoostVersionId ? {
+      agentTier, ...(commissionBoostVersionId && { commissionBoost: { versionId: commissionBoostVersionId, expectedBookings } }),
+    } : undefined;
     const [quote, policy] = await Promise.all([
-      this.evaluateInternal(input, undefined, undefined, commissionBoostVersionId
-        ? { commissionBoost: { versionId: commissionBoostVersionId, expectedBookings } } : undefined),
+      this.evaluateInternal(input, undefined, undefined, preview),
       readPlatformMarginPolicy(this.prisma),
     ]);
     const margin = checkPlatformMargin({
@@ -649,13 +670,13 @@ export class CommercialService {
     const marginGuardrail = selection.channel === 'VENDOR_WEBSITE'
       ? { ...policy, netAmount: null, netPercent: null, feeAmount: null, status: 'NOT_APPLICABLE' as const }
       : margin;
-    return { ...quote, marginGuardrail };
+    return { ...quote, marginGuardrail, ...(agentTier && { previewAgentTier: agentTier.name }) };
   }
 
   async calculatorOptions(search = '') {
     const text = search.trim();
     const contains = { contains: text, mode: Prisma.QueryMode.insensitive };
-    const [plans, channels, agents, marginPolicy] = await Promise.all([
+    const [plans, channels, agents, marginPolicy, tiers] = await Promise.all([
       this.prisma.ratePlan.findMany({
         where: {
           status: 'ACTIVE',
@@ -676,6 +697,7 @@ export class CommercialService {
       this.prisma.tenant.findMany({ where: { kind: TenantKind.TRAVEL_AGENT, users: { some: { active: true } } },
         select: { id: true, name: true, agentCommercialProfile: { select: { tier: true } } }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
       readPlatformMarginPolicy(this.prisma),
+      commercialAgentTierDefaults(this.prisma),
     ]);
     return {
       plans: plans.slice(0, 50).map(p => ({
@@ -685,6 +707,7 @@ export class CommercialService {
       })), morePlans: plans.length > 50,
       channels: channels.map(({ active, ...channel }) => ({ ...channel, supportsChannelMarkup: supportsChannelMarkup({ ...channel, active }) })),
       agents: agents.map(a => ({ id: a.id, name: a.name, tier: a.agentCommercialProfile?.tier })),
+      tiers: tiers.map(tier => ({ name: tier.name, commissionPercent: Number(tier.commissionPercent) })),
       marginPolicy,
     };
   }

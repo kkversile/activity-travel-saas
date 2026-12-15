@@ -48,6 +48,7 @@ export class CommercialRuleScopeOptionsDto extends CalculatorOptionsDto {
 }
 export class QuoteDto { @IsString() ratePlanId!: string; @IsDateString() serviceDate!: string; @Type(() => Number) @IsInt() @Min(1) units = 1; @IsArray() @ValidateNested({ each: true }) @Type(() => QuoteTravellerDto) travellers!: QuoteTravellerDto[]; @IsOptional() @IsString() slotCode?: string; @IsOptional() @IsIn(['INDIAN', 'FOREIGN', 'SAARC']) visitorCategory?: 'INDIAN' | 'FOREIGN' | 'SAARC'; @IsOptional() @IsBoolean() visitorEligibilityVerified?: boolean; @IsOptional() @IsString() agentTenantId?: string; @IsOptional() @IsString() channel?: string; }
 export class AdminPricePreviewDto extends QuoteDto {
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(120) previewAgentTier?: string;
   @IsOptional() @IsString() @MaxLength(100) commissionBoostVersionId?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000) expectedBookings?: number;
 }

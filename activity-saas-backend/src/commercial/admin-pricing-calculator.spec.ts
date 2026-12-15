@@ -15,6 +15,51 @@ describe('Admin pricing calculator', () => {
     expect(evaluateInternal.mock.calls[1][0]).toMatchObject({ channel: 'VOYA_AGENT', agentTenantId: 'agency', agentFacingRequired: true });
   });
 
+  it('prices a tier before agency-specific terms and uses an approved tier rule when applicable', async () => {
+    const version = { id: 'terms', status: 'ACTIVE', versionNumber: 1, effectiveFrom: new Date('2026-01-01'),
+      currency: 'INR', pricingUnit: 'PER_PERSON', supplierModel: 'COMMISSIONABLE', supplierCommissionPercent: '20',
+      bookingMode: 'INSTANT', supplierBaseAmount: '1000', travellerPrices: [{ travellerType: 'ADULT', amount: '1000' }],
+      sourcePayload: { agreementPricing: true } };
+    const rule = (id: string, kind: string, config: unknown, scope = {}) => ({
+      id, kind, scopeType: 'GLOBAL', ...scope, versions: [{ id: id + '-v1', priority: 0, config }],
+    });
+    const commission = (commissionPercent: string) => ({ model: 'SELLING_PRICE_COMMISSION', commissionPercent });
+    const db = {
+      globalSetting: { findFirst: jest.fn().mockResolvedValue({ value: { tiers: [
+        { name: 'Silver', commissionPercent: 4 }, { name: 'Gold', commissionPercent: 9 },
+      ] } }) }, ratePlan: { findUnique: async () => ({ id: 'rp', variant: { productId: 'product', product: { tenantId: 'vendor' } } }) },
+      ratePlanCommercialVersion: { findMany: async () => [version] },
+      distributionChannel: { findUnique: async () => ({ id: 'agent-channel' }) },
+      agentGroupMember: { findMany: jest.fn().mockResolvedValue([]) },
+      agentCommercialProfile: { findUnique: jest.fn().mockResolvedValue({ tier: 'Gold' }) },
+      commercialRule: { findMany: async () => [rule('tax', 'TAX', { mode: 'NONE', rate: '0' }),
+        rule('platform', 'VOYA_REVENUE', { model: 'COMMISSION_PERCENT', percent: '12' }),
+        rule('base-agent', 'AGENT_COMMERCIAL', commission('2')),
+        rule('gold', 'AGENT_COMMERCIAL', commission('7'), { scopeType: 'AGENT_TIER', agentTier: 'Gold' }),
+        rule('agency', 'AGENT_COMMERCIAL', commission('3'), { scopeType: 'AGENT', agentTenantId: 'agency' }),
+        rule('allow', 'ELIGIBILITY', { decision: 'ALLOW' }),
+      ] },
+    };
+    const service = new CommercialService(db as unknown as PrismaService, {} as never, {} as never, new CommercialCalculatorService());
+    const input = { ratePlanId: 'rp', serviceDate: '2026-12-24T12:00:00Z', units: 1,
+      travellers: [{ travellerType: 'ADULT' as const, quantity: 1 }], channel: 'VOYA_AGENT' };
+    const silver = await service.adminPricePreview({ ...input, previewAgentTier: 'silver' });
+    expect(silver).toMatchObject({ ready: true, previewAgentTier: 'Silver', finalAmount: '1000.00',
+      agent: { commission: '40.00' }, commercialEligibility: 'NOT_APPLICABLE' });
+    expect(silver.appliedRules).toContainEqual(expect.objectContaining({ ruleId: 'preview-agent-tier-default' }));
+    const gold = await service.adminPricePreview({ ...input, previewAgentTier: 'Gold' });
+    expect(gold).toMatchObject({ ready: true, previewAgentTier: 'Gold', finalAmount: '1000.00', agent: { commission: '70.00' } });
+    expect(gold.appliedRules).toContainEqual(expect.objectContaining({ ruleVersionId: 'gold-v1' }));
+    expect(db.agentGroupMember.findMany).not.toHaveBeenCalled();
+    expect(db.agentCommercialProfile.findUnique).not.toHaveBeenCalled();
+    const agency = await service.adminPricePreview({ ...input, agentTenantId: 'agency' });
+    expect(agency).toMatchObject({ agent: { commission: '30.00' }, commercialEligibility: 'ALLOWED' });
+    expect(agency).not.toHaveProperty('previewAgentTier');
+    await expect(service.adminPricePreview({ ...input, previewAgentTier: 'Bronze' })).rejects.toMatchObject({ status: 400 });
+    await expect(service.adminPricePreview({ ...input, channel: 'VOYA_WEB', previewAgentTier: 'Gold' })).rejects.toMatchObject({ status: 400 });
+    await expect(service.adminPricePreview({ ...input, agentTenantId: 'agency', previewAgentTier: 'Gold' })).rejects.toMatchObject({ status: 400 });
+  });
+
   it('applies the approved floor to the exact channel quote after fees, commission and voucher funding', async () => {
     const findUnique = jest.fn().mockResolvedValue({
       minimumNetMarginPercent: 5, websiteGatewayFeePercent: 2.5,

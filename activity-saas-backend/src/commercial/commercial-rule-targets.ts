@@ -64,12 +64,16 @@ export function pricingScopeLabel(rule: Pick<NamedRule, keyof typeof scopeRelati
     || (rule.scopeType === 'GLOBAL' ? 'All applicable bookings' : rule.scopeType.replaceAll('_', ' '));
 }
 
-export async function commercialAgentTiers(db: Prisma.TransactionClient) {
+export async function commercialAgentTierDefaults(db: Prisma.TransactionClient) {
   const setting = await db.globalSetting.findFirst({
     where: { tenantId: null, key: AGENT_TIERS_SETTING_KEY }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
     select: { value: true },
   });
-  return readAgentTierDefaults(setting?.value).map(tier => tier.name.trim());
+  return readAgentTierDefaults(setting?.value);
+}
+
+export async function commercialAgentTiers(db: Prisma.TransactionClient) {
+  return (await commercialAgentTierDefaults(db)).map(tier => tier.name.trim());
 }
 
 export function publishedCategoryCity(db: Prisma.TransactionClient, target: CommercialCategoryCityDto) {

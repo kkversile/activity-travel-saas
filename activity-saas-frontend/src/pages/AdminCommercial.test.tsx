@@ -6,6 +6,42 @@ import AdminCommercial from './AdminCommercial';
 afterEach(() => vi.restoreAllMocks());
 
 describe('Admin commercial page permissions', () => {
+  it('switches between configured tier estimates and an existing agency quote', async () => {
+    const plan = { id: 'plan', code: 'RATE', name: 'Standard', option: 'Adult', product: 'Munnar walk',
+      validFrom: '2020-01-01', validTo: '2099-01-01' };
+    const requests: Array<{ channel: string; previewAgentTier?: string; agentTenantId?: string }> = [];
+    vi.spyOn(api, 'request').mockImplementation(async (path, init) => {
+      if (path.startsWith('/admin/commercial/quote-options?')) return {
+        plans: [plan], channels: [], agents: [{ id: 'agency', name: 'Travels One', tier: 'Gold' }],
+        tiers: [{ name: 'Silver', commissionPercent: 4 }, { name: 'Gold', commissionPercent: 9 }],
+      } as never;
+      if (path === '/admin/commercial/price-preview') {
+        const payload = JSON.parse(String(init?.body));
+        requests.push(payload);
+        return { ready: true, currency: 'INR', ratePlanCommercialVersionId: 'active', finalAmount: '1000',
+          supplier: { vendorPayable: '800', commission: '200', model: 'COMMISSIONABLE' }, voya: { revenue: '200' },
+          agent: { commission: payload.agentTenantId ? '30' : payload.previewAgentTier === 'Gold' ? '70' : '40' },
+          tax: { amount: '0' }, appliedRules: [], reasonCodes: [], previewAgentTier: payload.previewAgentTier,
+        } as never;
+      }
+      return [] as never;
+    });
+    render(<AdminCommercial />);
+    const calculator = within(await screen.findByText('Price calculator').then(node => node.closest('.admin-price-calculator') as HTMLElement));
+    fireEvent.change(calculator.getByRole('combobox', { name: 'Channel' }), { target: { value: 'VOYA_AGENT' } });
+    const tier = await calculator.findByRole('combobox', { name: 'Agent tier' });
+    expect(await calculator.findByText(/Silver tier estimate/)).toBeVisible();
+    expect(requests.at(-1)).toMatchObject({ channel: 'VOYA_AGENT', previewAgentTier: 'Silver' });
+    expect(requests.at(-1)).not.toHaveProperty('agentTenantId');
+    fireEvent.change(tier, { target: { value: 'Gold' } });
+    expect(await calculator.findByText(/Gold tier estimate/)).toBeVisible();
+    expect(calculator.getByText('Agent commission').nextElementSibling).toHaveTextContent('₹70.00');
+    fireEvent.change(calculator.getByRole('combobox', { name: 'Agent pricing basis' }), { target: { value: 'agency' } });
+    fireEvent.change(calculator.getByRole('combobox', { name: 'Agent and tier' }), { target: { value: 'agency' } });
+    expect(await calculator.findByText('₹30.00')).toBeVisible();
+    expect(requests.at(-1)).toMatchObject({ channel: 'VOYA_AGENT', agentTenantId: 'agency' });
+    expect(requests.at(-1)).not.toHaveProperty('previewAgentTier');
+  });
   it('links the quote to the specific rule and explains when the agreement sets revenue', async () => {
     const plan = { id: 'net-plan', code: 'NET', name: 'Standard', option: 'Adult', product: 'Munnar walk',
       validFrom: '2020-01-01', validTo: '2099-01-01' };
