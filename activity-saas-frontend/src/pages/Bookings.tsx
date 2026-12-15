@@ -64,6 +64,8 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState({ ...initialFilters, search: initialSearch });
   const [search, setSearch] = useState(initialSearch);
+  const requestKey = bookingParams(query, filter, page).toString();
+  const [loadedKey, setLoadedKey] = useState('');
   const [counts, setCounts] = useState<Partial<Record<Queue, number>>>({});
   const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
   const [now, setNow] = useState(Date.now);
@@ -103,19 +105,19 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
         setError('');
       }
       try {
-        const params = bookingParams(query, filter, page);
         const result = await api.request<{
           items: VendorBooking[];
           pagination: typeof pagination;
           counts?: typeof counts;
           outletActions?: number;
           products?: typeof products;
-        }>(`/vendor/bookings/page?${params}`);
+        }>(`/vendor/bookings/page?${requestKey}`);
         if (seq !== requestId.current) return;
         if (page > Math.max(1, result.pagination.totalPages)) {
           setPage(Math.max(1, result.pagination.totalPages));
           return;
         }
+        setLoadedKey(requestKey);
         setRows(result.items);
         setPagination(result.pagination);
         setCounts(result.counts || {});
@@ -150,7 +152,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
       window.clearInterval(poll);
       document.removeEventListener('visibilitychange', reload);
     };
-  }, [query, filter, page, revision, onActions]);
+  }, [requestKey, page, revision, onActions]);
   const hasPending = rows.some((row) => row.status === 'PENDING_VENDOR_CONFIRMATION');
   useEffect(() => {
     if (!hasPending) return;
@@ -422,7 +424,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
         <input type="date" aria-label="Service date to" value={query.to} min={query.from || undefined}
           onChange={e => { if (e.currentTarget.reportValidity()) apply({ to: e.target.value }); }} />
       </div>
-      {loading && !rows.length ? (
+      {!error && (loadedKey !== requestKey || (loading && !rows.length)) ? (
         <Loading />
       ) : (
         <>
