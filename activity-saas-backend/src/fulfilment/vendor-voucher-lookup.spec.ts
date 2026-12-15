@@ -27,6 +27,25 @@ describe('Vendor voucher lookup', () => {
     const { service } = setup('VOID');
     await expect(service.lookupVendorVoucher(vendor, 'VOY-1')).rejects.toThrow('This voucher is void and cannot be used for entry.');
   });
+  it('looks up a public reference without widening staff scope or disclosing the admission code', async () => {
+    const findFirst = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+      status: 'CURRENT', voucherCode: 'SECRET', booking: {
+        id: 'booking-1', bookingCode: 'VY-1', status: 'CONFIRMED', serviceDate: new Date('2026-11-16'),
+        paxBreakdown: { ADULT: 1, CHILD: 2 }, operationalSnapshot: {
+          productSnapshot: { productName: 'Booked name' }, sessionSnapshot: { localStartTime: '09:30' },
+        },
+      },
+    });
+    const findMany = jest.fn().mockResolvedValue([{ entityId: 'booking-1', publicCode: 'AG-1' }]);
+    const service = new FulfilmentService({ voucherVersion: { findFirst }, publicIdentifier: { findMany } } as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const result = await service.lookupVendorVoucher({ ...vendor, organizationRole: 'CHECK_IN' }, 'ag-1');
+    expect(result).toMatchObject({ requiresVoucherCode: true, ticketMix: '1 adult, 2 children', localStartTime: '09:30', productName: 'Booked name' });
+    expect(result).not.toHaveProperty('voucherCode');
+    expect(findFirst.mock.calls[1][0].where).toMatchObject({ status: 'CURRENT', booking: {
+      vendorTenantId: vendor.tenantId, OR: expect.any(Array), outlet: { userAccess: { some: { userId: vendor.sub } } },
+      AND: [{ OR: [{ bookingCode: 'AG-1' }, { id: 'booking-1' }] }],
+    } });
+  });
   it('does not disclose vouchers absent from the supplier-scoped lookup', async () => {
     const { service, findFirst } = setup(); findFirst.mockResolvedValue(null);
     await expect(service.lookupVendorVoucher(vendor, 'OTHER-SUPPLIER')).rejects.toThrow('Voucher not found for this supplier account');

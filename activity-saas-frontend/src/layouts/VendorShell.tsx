@@ -61,6 +61,14 @@ export default function VendorShell({
   const canSwitch = Boolean(onOutletChange && (outlets.length > 1 || (outletAccess === 'ALL' && outlets.length)));
   const activeOutlet = outlets.find((outlet) => outlet.id === activeOutletId);
   const outletLabel = activeOutlet?.name || (outletAccess === 'ASSIGNED' ? outlets[0]?.name || 'No outlet assigned' : 'All outlets');
+  const alertActions: Record<string, string> = {
+    bookings: 'Review requests before they expire.',
+    onboarding: 'Check your details and documents.',
+    reviews: 'Read guest feedback and reply.',
+    products: 'Check product updates and feedback.',
+    fulfilment: 'Check evidence and voucher readiness.',
+    help: 'View updates on your support requests.',
+  };
   const alerts = navItems.filter(item => (item.count ?? 0) > 0);
   const alertCount = alerts.reduce((sum, item) => sum + (item.count ?? 0), 0);
 
@@ -124,7 +132,7 @@ export default function VendorShell({
       {showHelp && <button type="button" className="partner-sidebar-help" style={{ overflowWrap: 'anywhere' }} onClick={() => go('help')}>
         <b>Need help?</b>{help?.manager ? help.manager + ', your supply manager' : 'Voya Supply team'}
         <span style={{ display: 'block', overflowWrap: 'anywhere' }}>{help?.teamContact && help.manager && help.contact?.phone && 'Team · '}
-          {help?.contact?.phone || 'Help & support'}</span>
+          {help?.contact?.phone || help?.contact?.whatsapp || help?.contact?.email || 'Help & support'}</span>
       </button>}
     </>;
   }
@@ -173,7 +181,9 @@ export default function VendorShell({
         </button>
         <div className="partner-topbar-popover" id="partner-alerts" popover="auto">
           <b>Notifications</b>
-          {alerts.length ? alerts.map(item => <button key={item.key} type="button" popoverTarget="partner-alerts" popoverTargetAction="hide" onClick={() => go(item.key)}>{item.label} · {item.count} to review</button>)
+          {alerts.length ? alerts.map(item => <button key={item.key} type="button" popoverTarget="partner-alerts" popoverTargetAction="hide" onClick={() => go(item.key)}>{item.label} · {item.count} to review
+            <small>{alertActions[item.key] || 'Open ' + item.label.toLowerCase() + ' for details.'}</small>
+          </button>)
             : <p>No items need your attention.</p>}
         </div>
         <button type="button" className="partner-topbar-profile" popoverTarget="partner-account-menu" aria-label="Account menu">

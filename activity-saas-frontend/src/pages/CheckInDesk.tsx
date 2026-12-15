@@ -21,11 +21,15 @@ type Voucher = {
   guestName: string;
   productName: string;
   redeemed: boolean;
+  requiresVoucherCode?: boolean;
+  ticketMix?: string;
+  localStartTime?: string;
   status: string;
 };
 export function CheckInDesk({ logout, readOnly, change }: { logout: () => void; readOnly: boolean; change: () => void }) {
   const [data, setData] = useState<List>();
   const [code, setCode] = useState('');
+  const [proof, setProof] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -47,9 +51,10 @@ export function CheckInDesk({ logout, readOnly, change }: { logout: () => void; 
     setNotice('');
     try {
       if (!match) {
+        setProof('');
         setMatch(await api.request<Voucher>('/vendor/fulfilment/voucher-lookup/' + encodeURIComponent(code.trim())));
       } else {
-        await api.request('/vendor/manifest/bookings/' + match.bookingId + '/check-in', { method: 'POST', body: JSON.stringify({ voucherCode: code.trim() }) });
+        await api.request('/vendor/manifest/bookings/' + match.bookingId + '/check-in', { method: 'POST', body: JSON.stringify({ voucherCode: (match.requiresVoucherCode ? proof : code).trim() }) });
         setNotice('Checked in · ' + (match.publicCode || match.bookingCode));
         setMatch(undefined);
         setCode('');
@@ -83,7 +88,7 @@ export function CheckInDesk({ logout, readOnly, change }: { logout: () => void; 
         }}
       >
         <label>
-          Voucher code
+          Voucher code or booking ID
           <input
             required
             value={code}
@@ -101,12 +106,17 @@ export function CheckInDesk({ logout, readOnly, change }: { logout: () => void; 
         ) : (
           <>
             <p>
-              {match.guestName} · {match.publicCode || match.bookingCode} · {match.productName}
+              {match.guestName} · {match.publicCode || match.bookingCode} · {[match.productName, match.ticketMix, match.localStartTime].filter(Boolean).join(' · ')}
             </p>
+            {match.requiresVoucherCode && !match.redeemed && match.status === 'CONFIRMED' && (
+              <label>Guest’s current voucher code
+                <input value={proof} disabled={busy || readOnly} onChange={e => setProof(e.target.value)} />
+              </label>
+            )}
             {match.redeemed || match.status !== 'CONFIRMED' ? (
               <strong>{match.redeemed ? 'Already checked in' : match.status}</strong>
             ) : (
-              <button type="button" className="btn primary" disabled={busy || readOnly} onClick={() => void submit()}>
+              <button type="button" className="btn primary" disabled={busy || readOnly || (match.requiresVoucherCode && !proof.trim())} onClick={() => void submit()}>
                 Confirm check-in
               </button>
             )}

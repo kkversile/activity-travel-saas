@@ -5,7 +5,7 @@ import { bookingVisitLabel } from '../components/Ui';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { api, type VendorBooking } from '../api';
 import './booking-payment.css';
-import { Badge, ErrorBox, Loading, money } from '../components/Ui';
+import { ErrorBox, Loading, money } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import FilePreviewDialog from '../components/FilePreviewDialog';
 
@@ -23,14 +23,14 @@ import {
   type Queue,
 } from './vendor-booking-views';
 import './vendor-bookings.css';
-import RedeemVoucher from '../components/RedeemVoucher';
+import RedeemVoucher, { serviceToday } from '../components/RedeemVoucher';
 
 const compactDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 
 function BookingStatus({ row }: { row: VendorBooking }) {
   return (
     <span className={'vb-status ' + row.status}>
-      {statuses[row.status as keyof typeof statuses] || readable(row.status)}
+      {row.cancellation?.noShow ? 'No-show' : statuses[row.status as keyof typeof statuses] || readable(row.status)}
     </span>
   );
 }
@@ -234,17 +234,26 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
     setError('');
     setSelected(null);
   }
-  async function cancelService(id: string) {
+  async function cancelService(id: string, noShow = false) {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setError('');
     try {
       const preview = await api.request<any>(`/vendor/bookings/${id}/cancellation/preview`, { method: 'POST' });
       if (!preview.eligible) {
         setError((preview.reasonCodes || ['Booking cannot be cancelled']).join(', '));
         return;
       }
+      if (noShow && preview.noShowRefundPct == null) {
+        setError('A no-show requires a saved no-show policy and a service start time or date-only cutoff that has passed. The booking is unchanged.');
+        return;
+      }
       setSelected(null);
-      setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: 'OTHER', preview: {...preview, autoWeather:selected?.autoWeather,autoDirectWeather:selected?.autoDirectWeather} });
+      setActionDialog({ bookingId: id, action: 'cancel', reason: '', reasonCategory: noShow ? 'NO_SHOW' : 'OTHER', preview: {...preview, autoWeather:selected?.autoWeather,autoDirectWeather:selected?.autoDirectWeather} });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setActionBusy(false);
     }
   }
   async function submitBookingAction() {
@@ -270,6 +279,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
         if (saved.status === 'WEATHER_RESCHEDULING')
           setNotice('Weather offer sent to the booking agent. The original voucher is void.');
       }
+      if (actionDialog.reasonCategory === 'NO_SHOW') setNotice('Booking marked as a no-show.');
       if (actionDialog.action === 'reject') setNotice('Booking rejected.');
       setActionDialog(null);
       refresh();
@@ -510,7 +520,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-head">
-              <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Decline booking' : 'Cancel service'}</h3>
+              <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Mark no-show' : 'Cancel service'}</h3>
               <button type="button" className="btn small" disabled={actionBusy} onClick={() => setActionDialog(null)}>
                 Close
               </button>
@@ -588,7 +598,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                 disabled={actionBusy || !actionDialog.reason.trim()}
                 onClick={() => void submitBookingAction()}
               >
-                {actionBusy ? 'Saving…' : actionDialog.action === 'reject' ? 'Decline booking' : 'Confirm cancellation'}
+                {actionBusy ? 'Saving…' : actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Confirm no-show' : 'Confirm cancellation'}
               </button>
             </div>
           </div>
@@ -738,6 +748,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             {selected.cancellation && (
               <section>
                 <h4>Cancellation</h4>
+                {selected.cancellation.noShow && <strong>Guest no-show</strong>}
                 <p>{selected.cancellation.reason}</p>
                 {selected.cancellation.financialState === 'CANCELLED_PENDING_FINANCIAL' ? (
                   <p>Finance review is pending. Cancellation charge and refund entitlement have not been decided.</p>
@@ -770,6 +781,16 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
           </div>
           <footer>
             {selected.recordType === 'CANONICAL' && <>
+              {selected.status === 'CONFIRMED' && serviceToday(selected) && <>
+                <RedeemVoucher primary booking={selected} onRedeemed={() => {
+                  setNotice((selected.publicCode || selected.bookingCode) + ' checked in.');
+                  setSelected(null);
+                  refresh();
+                }} />
+                <button className="btn small" disabled={actionBusy} onClick={() => void cancelService(selected.id, true)}>
+                  Mark no-show
+                </button>
+              </>}
               {selected.status === 'CONFIRMED' && (
                 <button
                   className="btn small"

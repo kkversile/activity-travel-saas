@@ -56,10 +56,20 @@ import { FulfilmentReadinessService } from './fulfilment-readiness.service';
 import { VoucherGenerationService } from './voucher-generation.service';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 
+function ticketSummary(breakdown: unknown) {
+  return Object.entries(breakdown ?? {})
+      .filter(([, count]) => Number(count) > 0)
+      .map(([type, count]) => {
+        const name = type.toLowerCase().replace(/_/g, ' ');
+        return count + ' ' + (Number(count) === 1 ? name : name === 'child' ? 'children' : name + 's');
+      })
+      .join(', ');
+}
+
 function assertServiceDay(
   booking: {
     serviceDate: Date;
-    serviceTimezone: string;
+    serviceTimezone: string | null;
     sessionId?: string | null;
     openValidFrom?: Date | null;
     openValidTo?: Date | null;
@@ -407,32 +417,38 @@ export class FulfilmentService {
   async lookupVendorVoucher(user: AuthUser, voucherCode: string) {
     const code = voucherCode.trim();
     if (!code) throw new NotFoundException('Voucher not found');
-    const voucher: any = await this.prisma.voucherVersion.findFirst({
-      where: {
-        voucherCode: code,
-        booking: { vendorTenantId: this.vendor(user), recordType: 'CANONICAL', ...checkInScope(user) },
-      },
-      select: {
-        status: true,
-        booking: {
-          select: {
-            id: true,
-            outletId: true,
-            bookingCode: true,
-            status: true,
-            serviceDate: true,
-            serviceTimezone: true,
-            travellers: { where: { isLead: true }, select: { fullName: true }, take: 1 },
-            sessionId: true,
-            openValidFrom: true,
-            openValidTo: true,
-            customerName: true,
-            redemption: { select: { id: true, redeemedAt: true } },
-            product: { select: { currentRevision: { select: { productName: true } } } },
-          },
+    const scope = { vendorTenantId: this.vendor(user), recordType: 'CANONICAL' as const, ...checkInScope(user) };
+    const select = {
+      status: true,
+      booking: {
+        select: {
+          id: true, outletId: true, bookingCode: true, status: true,
+          serviceDate: true, serviceTimezone: true, pax: true, paxBreakdown: true,
+          travellers: { where: { isLead: true }, select: { fullName: true }, take: 1 },
+          sessionId: true, openValidFrom: true, openValidTo: true, customerName: true,
+          session: { select: { localStartTime: true, sessionKey: true } },
+          operationalSnapshot: { select: { productSnapshot: true, sessionSnapshot: true } },
+          redemption: { select: { id: true, redeemedAt: true } },
+          product: { select: { currentRevision: { select: { productName: true } } } },
         },
       },
-    });
+    } satisfies Prisma.VoucherVersionSelect;
+    // A printed code takes priority, even when the voucher is void or replaced.
+    let voucher = await this.prisma.voucherVersion.findFirst({ where: { voucherCode: code, booking: scope }, select });
+    const requiresVoucherCode = !voucher;
+    if (!voucher) {
+      const ref = code.toUpperCase();
+      const identifiers = await this.prisma.publicIdentifier?.findMany({
+        where: { entityType: PublicEntity.BOOKING, publicCode: ref }, select: { entityId: true },
+      });
+      voucher = await this.prisma.voucherVersion.findFirst({
+        where: {
+          status: VoucherVersionStatus.CURRENT,
+          booking: { ...scope, AND: [{ OR: [{ bookingCode: ref }, ...(identifiers ?? []).map(({ entityId }) => ({ id: entityId }))] }] },
+        },
+        select,
+      });
+    }
     if (!voucher?.booking) throw new NotFoundException('Voucher not found for this supplier account');
     if (this.outletAccess)
       await this.outletAccess.resolve(user, voucher.booking.outletId, { mutation: true, existingObligation: true });
@@ -445,7 +461,12 @@ export class FulfilmentService {
       throw new ConflictException('This voucher is void and cannot be used for entry.');
     if (user.organizationRole !== 'CHECK_IN' && !voucher.booking.redemption) assertServiceDay(voucher.booking);
     const codes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [voucher.booking.id]);
+    const product = voucher.booking.operationalSnapshot?.productSnapshot as { productName?: string } | null;
+    const session = voucher.booking.operationalSnapshot?.sessionSnapshot as { localStartTime?: string } | null;
     return {
+      requiresVoucherCode,
+      ticketMix: ticketSummary(voucher.booking.paxBreakdown) || (voucher.booking.pax ? voucher.booking.pax + (voucher.booking.pax === 1 ? ' guest' : ' guests') : ''),
+      localStartTime: voucher.booking.session?.sessionKey === 'DATE' ? 'Date only' : session?.localStartTime || voucher.booking.session?.localStartTime || null,
       bookingId: voucher.booking.id,
       publicCode: codes.get(voucher.booking.id),
       bookingCode: voucher.booking.bookingCode,
@@ -455,7 +476,7 @@ export class FulfilmentService {
         ? { openValidFrom: voucher.booking.openValidFrom, openValidTo: voucher.booking.openValidTo }
         : {}),
       guestName: voucher.booking.travellers?.[0]?.fullName || voucher.booking.customerName,
-      productName: voucher.booking.product?.currentRevision?.productName || 'Experience',
+      productName: product?.productName || voucher.booking.product?.currentRevision?.productName || 'Experience',
       redeemed: Boolean(voucher.booking.redemption),
     };
   }
@@ -570,6 +591,7 @@ export class FulfilmentService {
         booking: {
           include: {
             ...include.booking.include,
+            productRevision: { select: { meetingPoint: true, address: true } },
             session: {
               select: {
                 localStartTime: true,
@@ -628,6 +650,12 @@ export class FulfilmentService {
       }
       const manifestBooking = this.manifestBooking(row, codes.get(row.bookingId));
       const location = guestListLocation(manifestBooking.meetingPoint, manifestBooking.pickup);
+      if (location.kind === 'venue' && !location.address) {
+        const product = session.product;
+        const meeting = typeof product.meetingPoint === 'string' && product.meetingPoint.trim() || booking.productRevision?.meetingPoint;
+        const address = typeof product.address === 'string' && product.address.trim() || booking.productRevision?.address;
+        location.address = [...new Set([meeting, address].filter(Boolean))].join(' · ') || undefined;
+      }
       const key = JSON.stringify([location.kind, normalized(location.address), location.postalCode ?? '']);
       let group = session.groups.get(key);
       if (!group) {
@@ -1186,7 +1214,8 @@ export class FulfilmentService {
         redeemedAt: redemption?.redeemedAt,
         openValidFrom: !sessionId ? openValidFrom : null,
         openValidTo,
-        serviceDate: row.booking.serviceDate,
+        serviceDate: !sessionId && openValidFrom ? null : row.booking.serviceDate,
+        serviceTimezone: row.booking.serviceTimezone,
         status: row.booking.status,
         pax: row.booking.pax,
         snapshot: row.booking.operationalSnapshot,
@@ -1195,13 +1224,7 @@ export class FulfilmentService {
   }
   private manifestBooking(row: any, publicCode?: string) {
     const lead = row.booking.travellers.find((item: any) => item.isLead);
-    const ticketMix = Object.entries(row.booking.paxBreakdown ?? {})
-      .filter(([, count]) => Number(count) > 0)
-      .map(([type, count]) => {
-        const name = type.toLowerCase().replace(/_/g, ' ');
-        return count + ' ' + (Number(count) === 1 ? name : name === 'child' ? 'children' : name + 's');
-      })
-      .join(', ');
+    const ticketMix = ticketSummary(row.booking.paxBreakdown);
     const currentEvidence = row.evidence.filter((item: any) => item.status === FulfilmentEvidenceStatus.CURRENT);
     const readiness = this.readiness.evaluate({ booking: row.booking, fulfilment: row, evidence: currentEvidence });
     const pnr = currentEvidence.find(

@@ -335,6 +335,12 @@ body:has(.fc-drawer[open]) {
   .fc-tools h2 {
     flex-basis: 100%;
   }
+  .fc-drawer article {
+    padding: 16px;
+  }
+}
+.table-wrap:has(.fc-table) { container-type: inline-size; }
+@container (max-width: 800px) {
   .fc-table,
   .fc-table tbody {
     display: block;
@@ -370,8 +376,5 @@ body:has(.fc-drawer[open]) {
   }
   .fc-table .fc-code {
     white-space: normal;
-  }
-  .fc-drawer article {
-    padding: 16px;
   }
 }

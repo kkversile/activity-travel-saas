@@ -1,0 +1,87 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { api } from '../api';
+import Bookings from './Bookings';
+import { serviceToday } from '../components/RedeemVoucher';
+import { GuestActions } from './DayGuestList';
+
+afterEach(() => {
+  api.setActiveOutletId(null);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function openBooking(percentage?: number) {
+  const row = {
+    id: 'b', publicCode: 'AG-1', bookingCode: 'VY-1', recordType: 'CANONICAL', status: 'CONFIRMED',
+    serviceDate: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(new Date()),
+    currency: 'INR', travellers: [], timeline: [],
+  };
+  const request = vi.spyOn(api, 'request').mockImplementation(async path => {
+    if (path.includes('/page?')) return { items: [row], pagination: { total: 1, page: 1, totalPages: 1 } } as never;
+    if (path.endsWith('/preview')) return { eligible: true, noShowRefundPct: percentage, bookingVersion: 3 } as never;
+    if (path.endsWith('/voucher-lookup/AG-1')) return {
+      ...row, bookingId: 'b', productName: 'Garden tour', guestName: 'Asha', ticketMix: '2 adults',
+      localStartTime: '12:30', requiresVoucherCode: true,
+    } as never;
+    return row as never;
+  });
+  render(<Bookings />);
+  return request;
+}
+
+it('checks local midnight and open ticket validity before showing service-day actions', () => {
+  const now = new Date('2026-12-14T18:31:00Z');
+  expect(serviceToday({ serviceDate: '2026-12-15' }, now)).toBe(true);
+  expect(serviceToday({ serviceDate: '2026-12-15', serviceTimezone: 'Europe/London' }, now)).toBe(false);
+  expect(serviceToday({ openValidFrom: '2026-12-10', openValidTo: '2026-12-15' }, now)).toBe(true);
+  expect(serviceToday({ openValidFrom: '2026-12-16', openValidTo: '2026-12-21' }, now)).toBe(false);
+});
+
+it('requires the printed code after a reference lookup and submits it against that booking', async () => {
+  const request = openBooking();
+  fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check in guests' }));
+  expect(await screen.findByText('2 adults · 12:30')).toBeInTheDocument();
+  const confirm = screen.getByRole('button', { name: 'Confirm check-in' });
+  expect(confirm).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Guest’s current voucher code'), { target: { value: ' CODE ' } });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/manifest/bookings/b/check-in',
+    { method: 'POST', body: JSON.stringify({ voucherCode: 'CODE' }) }));
+});
+
+it('does not turn an unavailable no-show into an ordinary cancellation', async () => {
+  const request = openBooking();
+  fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Mark no-show' }));
+  expect(await screen.findByText(/The booking is unchanged/)).toBeInTheDocument();
+  expect(request.mock.calls.some(([path]) => path.endsWith('/cancellation'))).toBe(false);
+});
+
+it('confirms an eligible zero refund no-show only with a reason and preview version', async () => {
+  const request = openBooking(0);
+  fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Mark no-show' }));
+  const confirm = await screen.findByRole('button', { name: 'Confirm no-show' });
+  expect(confirm).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Supplier cancellation reason'), { target: { value: 'Absent at cutoff' } });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/b/cancellation',
+    expect.objectContaining({ body: JSON.stringify({ reason: 'Absent at cutoff', reasonCategory: 'OTHER', noShow: true, expectedBookingVersion: 3 }) })));
+});
+
+it('prepares the selected session PDF and waits for a separate explicit share gesture', async () => {
+  const share = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { share, canShare: () => true });
+  api.setActiveOutletId('outlet');
+  vi.spyOn(api, 'request').mockResolvedValue([]);
+  const blob = vi.spyOn(api, 'blob').mockResolvedValue(new Blob(['%PDF']));
+  render(<GuestActions query="serviceDate=2026-12-15&sessionId=morning" />);
+  fireEvent.click(screen.getByText('Send to staff on WhatsApp'));
+  const button = await screen.findByText('Share PDF');
+  expect(blob).toHaveBeenCalledWith('/vendor/manifest/export.pdf?serviceDate=2026-12-15&sessionId=morning');
+  expect(share).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(() => expect(share).toHaveBeenCalledWith(expect.objectContaining({ files: [expect.any(File)] })));
+});

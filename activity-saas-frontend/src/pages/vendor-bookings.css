@@ -201,7 +201,7 @@
   flex-direction: column;
 }
 .vb-drawer::backdrop {
-  background: rgb(0 0 0 / 40%);
+  background: rgba(8,20,18,.35);
 }
 .vb-page .vb-drawer > :is(header, footer) {
   display: flex;

@@ -420,7 +420,12 @@
   color: var(--voya-text);
   box-shadow: 0 16px 48px rgb(0 0 0 / 20%);
 }
-.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.vendor-reference-shell .partner-voucher-dialog::backdrop { background: rgba(8,20,18,.35); }
+.vendor-reference-shell #partner-alerts button small { display: block; margin-top: 3px; color: var(--voya-muted); font-size: 12px; }
+.vendor-reference-shell .voucher-date-warning { color: #844500; background: #fff4db; border: 1px solid #f3cc86; padding: 10px; border-radius: 8px; }
+.vendor-reference-shell .booking-voucher-result { flex-wrap: wrap; overflow-wrap: anywhere; }
+.vendor-reference-shell .booking-voucher-result label { display: grid; gap: 4px; margin-top: 8px; font-size: 13px; }
+.vendor-reference-shell .booking-voucher-result input { min-width: 0; width: 100%; }
 .vendor-reference-shell .partner-voucher-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .vendor-reference-shell .partner-voucher-dialog-header h2 { margin: 0; font: 700 18px/1.4 var(--partner-font); }
 .vendor-reference-shell .partner-voucher-dialog .booking-voucher-lookup { display: flex; flex-wrap: wrap; gap: 8px; }
