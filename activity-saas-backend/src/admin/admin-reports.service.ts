@@ -43,25 +43,31 @@ const reports: Report[] = [
     query: (period, start, end) => sql`WITH ratings AS (
       SELECT review."tenantId", avg(review.rating) rating FROM "VendorReview" review
       JOIN "Product" product ON product.id=review."productId" AND NOT product."isTestData"
-      WHERE review.status='PUBLISHED' AND ${period(sql`review."reviewedAt"`)} GROUP BY 1
+      WHERE review.status='PUBLISHED' AND review.rating BETWEEN 1 AND 5 AND ${period(sql`review."reviewedAt"`)} GROUP BY 1
     ), sales AS (
       SELECT b."vendorTenantId" AS "vendorId", b.currency, count(*)::int bookings, sum(b.amount) gmv,
         count(b."confirmedAt")::int confirmed, count(*) FILTER (WHERE b.status='CANCELLED')::int cancelled
       FROM "Booking" b WHERE ${period(bookingDate)} AND ${productionBookingSql}
       GROUP BY 1,2
-    ), outcomes AS (${vendorConfirmationDecisionsSql(start, end)}), vendor_rows AS (
-      SELECT COALESCE(s."vendorId", o."vendorId") AS "vendorId", s.currency, s.bookings, s.gmv, s.confirmed, s.cancelled,
-        o.decisions, o.accepted,
+    ), outcomes AS (${vendorConfirmationDecisionsSql(start, end)}), reporting_vendors AS (
+      SELECT "vendorId" FROM sales
+      UNION SELECT "vendorId" FROM outcomes
+      UNION SELECT "tenantId" FROM ratings
+    ), vendor_rows AS (
+      SELECT v."vendorId", s.currency, s.bookings, s.gmv, s.confirmed, s.cancelled, o.decisions, o.accepted,
         -- Report vendor-wide decisions once, even when sales span several currencies.
-        row_number() OVER (PARTITION BY COALESCE(s."vendorId", o."vendorId")
-          ORDER BY (s.currency = 'INR') DESC NULLS LAST, s.currency) AS vendor_row
-      FROM sales s FULL JOIN outcomes o ON o."vendorId"=s."vendorId"
+        row_number() OVER (PARTITION BY v."vendorId" ORDER BY (s.currency = 'INR') DESC NULLS LAST, s.currency) AS vendor_row
+      FROM reporting_vendors v
+      LEFT JOIN sales s ON s."vendorId"=v."vendorId"
+      LEFT JOIN outcomes o ON o."vendorId"=v."vendorId"
     )
-    SELECT t.id, t.name, v.currency, COALESCE(v.bookings,0), v.gmv, COALESCE(v.confirmed,0), COALESCE(v.cancelled,0), round(r.rating,2),
+    SELECT ${reportReference(PublicEntity.VENDOR, sql`t.id`, sql`t.slug`)}, COALESCE(NULLIF(trim(p."legalBusinessName"),''), t.name),
+      v.currency, COALESCE(v.bookings,0), v.gmv, COALESCE(v.confirmed,0), COALESCE(v.cancelled,0), round(r.rating,2),
       CASE WHEN v.vendor_row=1 THEN COALESCE(v.decisions,0) END,
       CASE WHEN v.vendor_row=1 THEN COALESCE(v.accepted,0) END,
       CASE WHEN v.vendor_row=1 THEN round(100.0*v.accepted/NULLIF(v.decisions,0),2) END
     FROM vendor_rows v JOIN "Tenant" t ON t.id=v."vendorId" AND t.kind='VENDOR'
+    LEFT JOIN "VendorProfile" p ON p."tenantId"=t.id
     LEFT JOIN ratings r ON r."tenantId"=t.id ORDER BY 2,1,3` },
   { id: 'funnel', name: 'Product funnel', description: 'Agent portal views and booking rate, with bookings across all channels', permissions: ['product.view','booking.view.admin'],
     columns: ['Product code','Product','Agent portal views','Bookings (all channels)','Agent portal bookings','Agent portal bookings per 100 views'],
