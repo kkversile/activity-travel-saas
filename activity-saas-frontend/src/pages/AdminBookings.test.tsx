@@ -142,6 +142,28 @@ describe('Admin bookings search and channels', () => {
       .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=pending');
   });
 
+  it.each([
+    ['PENDING', null, 'Expiry refund pending', 'Refund awaiting Finance', 'pending'],
+    ['PENDING', 'CONFIRMATION_EXPIRED', null, 'Automatic refund queued', 'pending'],
+    ['FAILED', 'CONFIRMATION_EXPIRED', 'Expiry refund failed', 'Refund attempt failed', 'failed'],
+    ['CONFIRMED', null, null, 'Refund recorded', 'refunded'],
+  ])('shows the %s expiry refund outcome and routes to Finance', async (status, autoReason, reason, outcome, tab) => {
+    const detail = { ...booking, status: 'CONFIRMATION_EXPIRED', attentionReasons: reason ? [reason] : [], cancellation: {
+      initiator: 'ADMIN', reasonCategory: 'VENDOR_OPERATIONAL', reason: 'Confirmation deadline reached',
+      refund: { id: 'expiry-refund', status, autoReason, amount: 1000, currency: 'INR' },
+    } };
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) =>
+      (path.includes('?') ? { items: [detail], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : detail) as never);
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog'));
+    const refund = within(drawer.getByRole('region', { name: 'Refund after confirmation expiry' }));
+    expect(refund.getByText(new RegExp(outcome))).toBeVisible();
+    expect(refund.getByRole('link', { name: 'Open refund request' }))
+      .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=' + tab);
+    expect(drawer.getByText('No active voucher')).toBeVisible();
+  });
+
   it('opens with attention reasons and carries the selected tab, vendor and source to the server', async () => {
     const request = vi.spyOn(api, 'request').mockResolvedValue({
       items: [{ ...booking, attentionReasons: ['Open booking support ticket'] }],

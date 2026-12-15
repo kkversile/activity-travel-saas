@@ -128,7 +128,8 @@ export default function AdminPlatformControls({ onEditTemplates }: { onEditTempl
           <Fact label="Vendor KYC review">{data.sla.vendorKycHours} business hours</Fact>
           <Fact label="Support first response">{data.sla.supportFirstResponseHours} hours</Fact>
           <Fact label="Vendor booking acceptance">{data.vendorConfirmationHours} h by default<small>
-            Reminder halfway through the window. If the deadline passes, Voya reassigns to an eligible backup with the same booked terms or expires the booking and releases the hold.
+            Reminder halfway through the window. If the deadline passes, Voya can reassign to an eligible backup on the same terms.
+            Otherwise the booking expires and the hold is released. Bookings shows the outcome of any refund recorded for the expiry.
           </small></Fact>
           <Fact label="Pause products when licence expires"><span className="badge platform-setting-on">On</span><small>
             Verified renewals can restore products paused by this check if the listing is published and the vendor is still verified.

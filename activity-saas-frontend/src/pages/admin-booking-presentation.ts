@@ -25,6 +25,10 @@ export function bookingStatus(status: string) {
   return { label, tone };
 }
 
+export function bookingAttentionIsUrgent(reason: string, hasOpenDispute?: boolean) {
+  return hasOpenDispute || reason.startsWith('Voucher') || reason.startsWith('Partner voucher') || reason === 'Expiry refund failed';
+}
+
 export function bookingDisplayStatus(booking: AdminBooking) {
   return booking.hasOpenDispute ? { label: 'Disputed', tone: 'danger' } : bookingStatus(booking.status);
 }

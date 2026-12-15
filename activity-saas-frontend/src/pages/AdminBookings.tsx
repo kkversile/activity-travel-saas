@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { api, ApiError, type AdminBooking, type AdminBookingNote, type AdminBookingPage, type BookingView, type BookingFilterOptions } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { ErrorBox, Loading, Panel, money } from '../components/Ui';
-import { bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
+import { bookingAttentionIsUrgent, bookingDeadlineLabel, bookingDisplayChannel, bookingDisplayStatus, bookingRegisterDate, bookingStatus, bookingTestPaymentLabel } from './admin-booking-presentation';
 
 const queues = ['ALL', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION', 'CONFIRMED', 'REDEEMED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'CONFIRMATION_EXPIRED', 'LEGACY'] as const;
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
@@ -357,6 +357,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }
 
   const refundReview = selected && canOpenRefunds ? refundReviewPath(selected) : null;
+  const confirmationExpired = selected?.status === 'CONFIRMATION_EXPIRED';
+  const expiryRefund = confirmationExpired ? selected.cancellation?.refund : null;
   const unpublishedVoucher = selected?.attentionReasons?.includes('Partner voucher not published');
   const pages = Math.max(1, pagination.totalPages);
   return <>{error && <ErrorBox error={error} />}{detailError && <ErrorBox error={detailError} />}
@@ -407,7 +409,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
               : money(Number(row.economicsSnapshot.voyaRevenue), row.economicsSnapshot.currency || row.currency)}</td>
             <td><span className={`admin-booking-status is-${status.tone}`}>{status.label}</span>{row.attentionReasons?.map(reason => {
               const request = row.rescheduleRequest;
-              return <small className={`admin-booking-attention${row.hasOpenDispute || reason.startsWith('Voucher') || reason.startsWith('Partner voucher') ? ' is-urgent' : ''}`} key={reason}>
+              return <small className={`admin-booking-attention${bookingAttentionIsUrgent(reason, row.hasOpenDispute) ? ' is-urgent' : ''}`} key={reason}>
                 {reason === 'Vendor confirmation due' ? bookingDeadlineLabel(row.confirmationDueAt)
                 : reason === 'Reschedule request pending' && request?.status === 'PENDING'
                 ? `Reschedule request · ${rescheduleDayLabel(request.originalSession)} → ${rescheduleDayLabel(request.requestedSession)}`
@@ -462,7 +464,17 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'PENDING_VENDOR_CONFIRMATION' &&
         <AdminBookingVendorContact key={'contact:' + selected.id + ':' + (selected.vendorTenant?.id || '')}
           bookingId={selected.id} onNoteSaved={note => saveBookingNote(selected.id, note)} />}
-      {refundReview && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
+      {refundReview && !confirmationExpired && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
+      {confirmationExpired && <section aria-label="Refund after confirmation expiry">
+        <h4>Refund after confirmation expiry</h4>
+        {expiryRefund ? <p>{expiryRefund.status === 'CONFIRMED' ? 'Refund recorded'
+          : expiryRefund.status === 'FAILED' ? 'Refund attempt failed'
+          : expiryRefund.autoReason ? 'Automatic refund queued'
+          : 'Refund awaiting Finance'} · {money(expiryRefund.amount, expiryRefund.currency)}</p>
+          : <p>{selected.cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL'
+            ? 'Finance review is pending.' : 'No refund has been recorded for this booking.'}</p>}
+        {refundReview && <div className="row-actions booking-refund-actions"><a className="btn primary" href={refundReview}>Open refund request</a></div>}
+      </section>}
       {canOperate && selected.channel === 'VOYA_AGENT' && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
         && !selected.openValidFrom && !selected.cancellation && selected.rescheduleRequest?.status !== 'PENDING'
         && (selected.snapshot?.productSnapshot?.amendmentPolicy === 'DATE_CHANGE_24H' || selected.snapshot?.productSnapshot?.amendmentPolicy === 'CUSTOM') && !selected.snapshot.productSnapshot.qaOnlyTestFixture
@@ -497,7 +509,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
       && <AdminPartnerVoucher key={'voucher:' + selected.id} bookingId={selected.id} unpublished={unpublishedVoucher}
         onDeliveryChanged={() => refreshBooking(selected.id)} />}
       {cancelError && <ErrorBox error={cancelError} />}
-      {selected.cancellation && <section>
+      {selected.cancellation && !confirmationExpired && <section>
         <h4>Cancellation</h4>
         <p>{selected.cancellation.initiator} · {selected.cancellation.reasonCategory.replaceAll('_', ' ')}</p>
         <p>{selected.cancellation.reason}</p>
