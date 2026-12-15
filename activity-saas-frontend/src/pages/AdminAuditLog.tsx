@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { ErrorBox, Loading } from '../components/Ui';
-import { actionName, actorLabel, auditCsv, auditLabel, auditValue, changedFields, targetLabel, type AuditEvent } from './admin-audit-event';
+import { actionName, actorLabel, auditCsv, auditFieldValue, auditLabel, auditValue, changedFields, ratePriceChanges, targetLabel, type AuditEvent } from './admin-audit-event';
 
 const pageSize = 100;
 const exportPageSize = 200;
@@ -9,7 +9,7 @@ const timestamp = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata',
 });
 
-function AuditChange({ event, onClose }: { event: AuditEvent; onClose: () => void }) {
+function AuditChange({ event, canOpenProducts, onClose }: { event: AuditEvent; canOpenProducts: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const fields = changedFields(event);
   const actor = event.actorName || (event.actorId ? actorLabel(event) : 'System');
@@ -28,11 +28,13 @@ function AuditChange({ event, onClose }: { event: AuditEvent; onClose: () => voi
       <strong>{actionName(event.action)}</strong>
       <p className="muted">{actor} · {timestamp.format(new Date(event.createdAt))} IST</p>
       {event.reason && <p>{event.reason}</p>}
+      {canOpenProducts && event.targetProductId && <a className="btn small" target="_blank" rel="noopener"
+        href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ productId: event.targetProductId })}>Open product</a>}
     </div>
     {fields.length ? <div className="table-wrap admin-audit-changes"><table>
       <thead><tr><th scope="col">Field</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
       <tbody>{fields.map(field => <tr key={field.key}><th scope="row">{auditLabel(field.key)}</th>
-        <td><pre>{auditValue(field.before)}</pre></td><td><pre>{auditValue(field.after)}</pre></td></tr>)}</tbody>
+        <td><pre>{auditFieldValue(field.key, field.before)}</pre></td><td><pre>{auditFieldValue(field.key, field.after)}</pre></td></tr>)}</tbody>
     </table></div> : <p className="muted">No before-and-after values were recorded for this event.</p>}
     <details className="admin-audit-reference"><summary>Event information</summary>
       <dl><dt>Event</dt><dd>{event.publicCode || event.id}</dd>
@@ -45,7 +47,7 @@ function AuditChange({ event, onClose }: { event: AuditEvent; onClose: () => voi
   </dialog>;
 }
 
-export default function AdminAuditLog() {
+export default function AdminAuditLog({ canOpenProducts = false }: { canOpenProducts?: boolean }) {
   const [rows, setRows] = useState<AuditEvent[]>([]);
   const [people, setPeople] = useState('');
   const [searchText, setSearchText] = useState('');
@@ -180,6 +182,9 @@ export default function AdminAuditLog() {
             <td>{actionName(event.action)}</td>
             <td><span>{targetLabel(event)}</span>{event.targetName && event.targetCode && <small>{event.targetCode}</small>}</td>
             <td>{event.reason && <div className="admin-audit-reason">{event.reason}</div>}
+              {ratePriceChanges(event).slice(0, 2).map(field => <div key={field.key} className="admin-audit-reason">
+                {auditLabel(field.key)} {auditFieldValue(field.key, field.before)} → {auditFieldValue(field.key, field.after)}
+              </div>)}
               <button type="button" className="link-button" onClick={() => setSelected(event)} aria-label={`View change for ${targetLabel(event)}`}>View change</button></td>
           </tr>)}</tbody>
         </table></div>
@@ -188,6 +193,6 @@ export default function AdminAuditLog() {
           onClick={() => void load(rows.at(-1)?.id)}>{updating ? 'Loading…' : 'Load older events'}</button></div>}
       </>}
     </section>
-    {selected && <AuditChange event={selected} onClose={() => setSelected(undefined)} />}
+    {selected && <AuditChange event={selected} canOpenProducts={canOpenProducts} onClose={() => setSelected(undefined)} />}
   </div>;
 }

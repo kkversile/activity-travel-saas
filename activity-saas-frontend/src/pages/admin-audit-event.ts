@@ -13,6 +13,7 @@ export type AuditEvent = {
   targetName: string | null;
   targetCode: string | null;
   targetContext: string | null;
+  targetProductId?: string | null;
   reason: string | null;
   beforeState: unknown;
   afterState: unknown;
@@ -32,6 +33,10 @@ const labels: Record<string, string> = {
   PRODUCT_AUTO_PAUSED_DOCUMENT_EXPIRY: 'Paused product after document expiry',
   RATEPLAN_UPDATED: 'Updated rates',
   RATE_PLAN_CALENDAR_UPDATED: 'Updated rates calendar',
+  ACTIVITY_EDITOR_COMMERCIAL_VERSION_ACTIVATED: 'Published rate changes',
+  COMMERCIAL_VERSION_ACTIVATED: 'Published rate changes',
+  COMMERCIAL_VERSION_CREATED: 'Created draft rates',
+  COMMERCIAL_VERSION_UPDATED: 'Edited draft rates',
   VENDOR_CREATED: 'Created vendor',
   VENDOR_INVITATION_EMAILED: 'Sent vendor setup invitation',
   VENDOR_COMMERCIAL_CHANGE_REQUESTED: 'Proposed vendor commercial terms',
@@ -102,6 +107,8 @@ const labels: Record<string, string> = {
 };
 
 export function auditLabel(value: string) {
+  if (value === 'effectiveToExclusive') return 'End date (exclusive)';
+  if (value === 'supplierBaseAmount') return 'Supplier base price';
   const text = value.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('_', ' ').toLowerCase();
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -136,6 +143,21 @@ export function auditValue(value: unknown): string {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'string') return value || '—';
   return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
+}
+
+export function auditFieldValue(key: string, value: unknown): string {
+  if (key === 'rateWindows' && Array.isArray(value)) {
+    return value.map(window => Object.entries(fields(window))
+      .map(([field, entry]) => `${auditLabel(field)} ${auditFieldValue(field, entry)}`).join('\n')).join('\n\n');
+  }
+  if (typeof value === 'string' && ['supplierModel', 'pricingUnit', 'bookingMode'].includes(key)) return auditLabel(value);
+  return auditValue(value);
+}
+
+export function ratePriceChanges(event: AuditEvent) {
+  if (event.entityType !== 'RatePlanCommercialVersion') return [];
+  return changedFields(event).filter(field => (field.key.endsWith('Price') || field.key === 'supplierBaseAmount') &&
+    typeof field.before === 'string' && typeof field.after === 'string');
 }
 
 export function auditCsv(events: AuditEvent[], includeHeader = true) {
