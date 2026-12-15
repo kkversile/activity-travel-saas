@@ -85,7 +85,8 @@ describe('Admin experience offer mapping', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Vendor win rates' }));
     expect(await screen.findByRole('columnheader', { name: 'Saved by backup' })).toBeVisible();
     expect(within(screen.getByText('Saved by backup · 30 days').parentElement!).getByText('3')).toBeVisible();
-    expect(within(screen.getByRole('row', { name: /Supplier One/ })).getAllByRole('cell').at(-2)).toHaveTextContent(/^1$/);
+    const rates = within(screen.getByRole('columnheader', { name: 'Saved by backup' }).closest('table')!);
+    expect(within(rates.getByRole('row', { name: /Supplier One/ })).getAllByRole('cell').at(-2)).toHaveTextContent(/^1$/);
     fireEvent.click(screen.getByRole('tab', { name: 'Selection rules' }));
     expect(screen.getByText(/Net margin meets the 6.25% floor/)).toBeVisible();
   });

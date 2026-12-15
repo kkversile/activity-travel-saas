@@ -23,7 +23,9 @@ export type PolicyInput = {
 
 export function validateFulfilmentPolicy(policy: PolicyInput | null | undefined) {
   if (!policy || !policy.mode) return { valid: false, reason: FULFILMENT_REASON.POLICY_MISSING };
+  if (!Object.values(FulfilmentMode).includes(policy.mode)) return { valid: false, reason: FULFILMENT_REASON.POLICY_INVALID };
   const kinds = policy.requiredEvidenceKinds ?? [];
+  if (!Array.isArray(kinds) || kinds.some(kind => !Object.values(FulfilmentEvidenceKind).includes(kind))) return { valid: false, reason: FULFILMENT_REASON.POLICY_INVALID };
   if (policy.mode === FulfilmentMode.AUTO && kinds.length) return { valid: false, reason: FULFILMENT_REASON.POLICY_INVALID };
   if (policy.mode === FulfilmentMode.PNR_ONLY && (kinds.length !== 1 || kinds[0] !== FulfilmentEvidenceKind.PNR_REFERENCE)) return { valid: false, reason: FULFILMENT_REASON.POLICY_INVALID };
   if (policy.mode === FulfilmentMode.TICKET_QR && (!kinds.length || kinds.some((kind) => !([FulfilmentEvidenceKind.TICKET_FILE, FulfilmentEvidenceKind.QR_TOKEN] as string[]).includes(kind)))) return { valid: false, reason: FULFILMENT_REASON.POLICY_INVALID };

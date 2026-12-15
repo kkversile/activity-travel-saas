@@ -638,9 +638,11 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                 <dt>Lead guest</dt>
                 <dd>{leadName(selected)}</dd>
               </div>
+              {selected.customerName && selected.customerName !== leadName(selected) &&
+                <div><dt>Purchaser</dt><dd>{selected.customerName}</dd></div>}
               {selected.customerPhone && (
                 <div>
-                  <dt>Phone</dt>
+                  <dt>Lead phone</dt>
                   <dd>
                     {selected.customerPhone} <a href={'tel:' + selected.customerPhone.replace(/[^+0-9]/g, '')}>Call</a>
                   </dd>

@@ -15,13 +15,14 @@ export function vendorQueueFilters(now = new Date()): Record<VendorQueue, Prisma
   return {
     ACTION: { status: 'PENDING_VENDOR_CONFIRMATION', recordType: 'CANONICAL' },
     TODAY: { ...scheduled, serviceDate: today },
-    UPCOMING: { ...active, OR: [
+    UPCOMING: { status: { notIn: [...cancelled, 'COMPLETED'] }, OR: [
       { ...scheduled, serviceDate: { gte: today } },
       { sessionId: null, openValidFrom: { not: null }, openValidTo: { gte: today } },
     ] },
     PAST: { ...active, OR: [
       { ...scheduled, serviceDate: { lt: today } },
       { sessionId: null, openValidFrom: { not: null }, openValidTo: { lt: today } },
+      { status: 'COMPLETED' },
     ] },
     CANCELLED: { status: { in: [...cancelled] } },
     ALL: {},

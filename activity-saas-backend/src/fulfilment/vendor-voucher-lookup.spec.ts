@@ -1,6 +1,8 @@
 import { FulfilmentService } from './fulfilment.service';
 
 describe('Vendor voucher lookup', () => {
+  beforeEach(() => { jest.useFakeTimers().setSystemTime(new Date('2026-11-16T05:00:00Z')); });
+  afterEach(() => { jest.useRealTimers(); });
   const vendor: any = { sub: 'vendor-user', tenantId: 'supplier-1', role: 'VENDOR' };
   function setup(status = 'CURRENT', bookingStatus = 'CONFIRMED') {
     const booking = { id: 'booking-1', bookingCode: 'VY-1', status: bookingStatus, customerName: 'Arun Menon', serviceDate: new Date('2026-11-16'), redemption: null, product: { currentRevision: { productName: 'Sunset walk' } } };

@@ -11,6 +11,7 @@ export class FulfilmentReadinessService {
     if (booking?.status === BookingStatus.CANCELLED) return this.result(false, [FULFILMENT_REASON.BOOKING_CANCELLED], evidence);
     if (![BookingStatus.CONFIRMED, BookingStatus.REDEEMED, BookingStatus.COMPLETED].includes(booking?.status)) return this.result(false, [FULFILMENT_REASON.BOOKING_NOT_CONFIRMED], evidence);
     if (!policy?.mode) return this.result(false, [FULFILMENT_REASON.SNAPSHOT_MISSING], evidence);
+    if (!Object.values(FulfilmentMode).includes(policy.mode) || (input.fulfilment?.mode && policy.mode !== input.fulfilment.mode)) return this.result(false, [FULFILMENT_REASON.POLICY_INVALID], evidence);
     if (policy.reviewRequired) return this.result(false, [FULFILMENT_REASON.POLICY_REVIEW], evidence);
     const current = new Set(evidence.filter((item: any) => item.status === 'CURRENT').map((item: any) => item.kind));
     if (policy.mode === FulfilmentMode.AUTO) return this.result(true, [], evidence);
