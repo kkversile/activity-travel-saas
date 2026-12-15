@@ -193,6 +193,10 @@ html[data-default-midnight] .admin-shell {
 .vendor-overview-facts > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 7px 0; }
 .vendor-overview-facts > div, .vendor-directory-drawer .agent-entry { border-bottom: 1px dashed var(--line); }
 .vendor-overview-facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.admin-shell :is(.admin-vendors-table, .vendor-overview-facts) .badge.expired {
+  background: var(--console-error-bg);
+  color: var(--console-error);
+}
 .vendor-overview-actions { margin-top: 14px; }
 .vendor-reason-dialog { border: 1px solid var(--line); }
 .vendor-reason-dialog::backdrop { background: rgb(8 20 18 / 35%); }

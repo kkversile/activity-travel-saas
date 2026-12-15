@@ -2,6 +2,7 @@ import type { PrismaService } from '../prisma/prisma.service';
 import { productionBookingWhere } from '../common/booking-reporting';
 import { publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
 import { referenceVendorMetrics } from '../experience-matching/reference-selection-metrics';
+import { effectiveVersion, latestCoverageDecision, renewableDocumentTypes } from '../vendor/document-health';
 import { summarizeVendorCommercialTerms } from './vendor-metrics';
 import { expiringCoverageAt, vendorDocumentExpiryDeadline } from './vendor-document-expiry-window';
 
@@ -24,7 +25,7 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       users: { where: { lastLoginAt: { not: null } }, take: 1, select: { lastLoginAt: true } },
       vendorDocuments: { orderBy: { type: 'asc' }, select: {
         type: true, currentStatus: true,
-        versions: { orderBy: { versionNumber: 'desc' }, take: tenantId ? undefined : 1, select: { expiresAt: true, status: true } },
+        versions: { orderBy: { versionNumber: 'desc' }, select: { expiresAt: true, status: true } },
       } },
       products: {
         where: { status: 'LIVE', deletedAt: null, isTestData: false },
@@ -96,9 +97,13 @@ export async function readVendorDirectory(prisma: PrismaService, tenantId?: stri
       rating: metrics.get(row.id)?.rating ?? null, onboardingStatus: onboarding?.status ?? null,
       agreementAcceptedAt: onboarding?.agreementAcceptedAt ?? null, agreementCountersignedAt: onboarding?.agreementCountersignedAt ?? null,
       documents: (row.vendorDocuments || []).map(({ type, currentStatus, versions }) => {
-        const version = versions[0];
-        const expiresAt = version?.expiresAt ?? null;
-        return { type, currentStatus, expiresAt,
+        const expiresAt = versions[0]?.expiresAt ?? null;
+        const effectiveExpiry = effectiveVersion({ type, versions })?.expiresAt ?? null;
+        const lastDecision = renewableDocumentTypes.has(type) ? latestCoverageDecision(versions) : undefined;
+        const coverageExpiresAt = lastDecision?.status === 'EXPIRED' ? lastDecision.expiresAt : effectiveExpiry;
+        const coverageExpired = currentStatus === 'EXPIRED' || lastDecision?.status === 'EXPIRED' ||
+          Boolean(effectiveExpiry && effectiveExpiry < now);
+        return { type, currentStatus, expiresAt, coverageExpiresAt, coverageExpired,
           ...(tenantId && { expiringCoverageAt: expiringCoverageAt({ type, versions }, now, expiryDeadline) }) };
       }),
     };
