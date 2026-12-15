@@ -56,6 +56,19 @@ describe('Admin report access and date ranges', () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
+  it('exports the cancellation reason separately from the refund handling and limits the report to refund viewers', async () => {
+    const row = ['VY-101', 'ADMIN', 'VENDOR_OPERATIONAL', 'INR', 0, 4800, 4800, 'PENDING',
+      null, null, null, null, null, 'Automatic', 'Vendor confirmation deadline expired.'];
+    query.mockResolvedValueOnce([{ cells: row }]);
+    const result = await reports.download({ ...admin, staffRole: 'FINANCE' }, 'refunds', '2026-01-01', '2026-01-01');
+    expect(result.columns.slice(-2)).toEqual(['Finance review', 'Cancellation reason']);
+    expect(result.columns).toHaveLength(row.length);
+    expect(result.rows).toEqual([row]);
+    await expect(reports.download({ ...admin, staffRole: 'SUPPLY' }, 'refunds', '2026-01-01', '2026-01-01'))
+      .rejects.toThrow(ForbiddenException);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it('evaluates completed QC against the policy in force at review and keeps direct publication out of SLA results', async () => {
     const friday = new Date('2026-12-11T11:30:00Z'); // Friday, 17:00 IST
     const monday = new Date('2026-12-14T05:30:00Z'); // Monday, 11:00 IST
