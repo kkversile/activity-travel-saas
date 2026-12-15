@@ -19,6 +19,43 @@ const booking = {
 };
 
 describe('Admin bookings search and channels', () => {
+  it('updates attention after partner publication and keeps the download receipt open', async () => {
+    const unpublished = 'Partner voucher not published';
+    const waiting = 'Partner voucher awaiting download';
+    let reasons = [unpublished];
+    const publishedAt = '2026-11-03T01:00:00Z';
+    const downloadedAt = '2026-11-03T01:15:00Z';
+    vi.spyOn(api, 'request').mockImplementation(async (path, options) => {
+      const current = { ...booking, channel: 'OTHER_PARTNER', status: 'CONFIRMED',
+        hasPartnerVoucherChannel: true, attentionReasons: reasons };
+      if (path.includes('?')) return { items: reasons.length ? [current] : [],
+        pagination: { page: 1, total: reasons.length, totalPages: 1, limit: 25 } } as never;
+      if (!path.endsWith('/partner-voucher')) return current as never;
+      if (options?.method === 'POST') {
+        reasons = [waiting];
+        return { publishedAt, downloadedAt: null } as never;
+      }
+      const latest = reasons.includes(waiting) ? { publishedAt, downloadedAt } : null;
+      if (latest) reasons = [];
+      return { partnerName: 'Other partner', reason: null, latest } as never;
+    });
+    render(<AdminBookings />);
+    const row = { name: new RegExp(booking.publicCode) };
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    expect(drawer.getByText(unpublished)).toBeVisible();
+    fireEvent.click(drawer.getByRole('button', { name: 'Send voucher' }));
+    fireEvent.click(await drawer.findByRole('button', { name: 'Send to partner feed' }));
+    expect(await drawer.findByText(waiting)).toBeVisible();
+    expect(await screen.findByRole('row', { name: new RegExp(booking.publicCode + '.*' + waiting) })).toBeInTheDocument();
+    fireEvent.click(drawer.getByRole('button', { name: 'Refresh voucher delivery' }));
+    expect(await drawer.findByText(/Partner downloaded the voucher/)).toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByRole('row', row)).not.toBeInTheDocument();
+      expect(drawer.queryByText(waiting)).not.toBeInTheDocument();
+    });
+  });
+
   it('opens and clears the server-side deadline filter when following a bell alert', async () => {
     const start = window.location.href;
     const request = vi.spyOn(api, 'request').mockResolvedValue({

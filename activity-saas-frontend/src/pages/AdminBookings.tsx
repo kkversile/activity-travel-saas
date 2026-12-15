@@ -357,6 +357,7 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }
 
   const refundReview = selected && canOpenRefunds ? refundReviewPath(selected) : null;
+  const unpublishedVoucher = selected?.attentionReasons?.includes('Partner voucher not published');
   const pages = Math.max(1, pagination.totalPages);
   return <>{error && <ErrorBox error={error} />}{detailError && <ErrorBox error={detailError} />}
     <div className="admin-hero"><div><h2>Bookings</h2><p className="muted">Every booking on every channel. Problems first.</p></div>
@@ -491,9 +492,10 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           void load();
         }} />}
     {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
-      && (['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
+      && (selected.hasPartnerVoucherChannel || ['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
         || ['MMT', 'MAKEMYTRIP', 'API'].includes(String(selected.channel || '').toUpperCase()))
-      && <AdminPartnerVoucher key={selected.id} bookingId={selected.id} />}
+      && <AdminPartnerVoucher key={'voucher:' + selected.id} bookingId={selected.id} unpublished={unpublishedVoucher}
+        onDeliveryChanged={() => refreshBooking(selected.id)} />}
       {cancelError && <ErrorBox error={cancelError} />}
       {selected.cancellation && <section>
         <h4>Cancellation</h4>

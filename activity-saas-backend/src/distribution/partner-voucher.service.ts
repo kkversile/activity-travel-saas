@@ -49,7 +49,7 @@ export class PartnerVoucherService {
     const event = await this.prisma.distributionEvent.findFirst({
       where: { channelId: channel.id, resourceType: 'Booking', resourceId: id,
         AND: [{ payload: { path: ['eventType'], equals: kind } }, { payload: { path: ['voucherVersionId'], equals: voucher.id } }],
-      }, orderBy: { createdAt: 'desc' }, select: { id: true, createdAt: true },
+      }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, createdAt: true },
     });
     const receipt = event && await this.prisma.auditLog.findFirst({
       where: { action: 'PARTNER_VOUCHER_DOWNLOADED', entityType: 'DistributionEvent', entityId: event.id },
