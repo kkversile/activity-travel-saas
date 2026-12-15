@@ -73,6 +73,13 @@ type MatchProductState = { id: string; currentRevisionId: string | null; experie
 type MatchProduct = Prisma.ProductGetPayload<{ include: typeof matchProductInclude }>;
 type PairProduct = Pick<MatchProduct, 'id' | 'productCode' | 'currentRevisionId' | 'currentRevision'>;
 
+function matchAuditNames(source: PairProduct, candidate: PairProduct) {
+  return {
+    sourceProductName: source.currentRevision?.productName || source.productCode,
+    candidateProductName: candidate.currentRevision?.productName || candidate.productCode,
+  };
+}
+
 const matchableProduct = {
   deletedAt: null, isTestData: false, status: { not: ProductStatus.ARCHIVED },
   tenant: { kind: TenantKind.VENDOR }, currentRevisionId: { not: null },
@@ -1423,7 +1430,8 @@ export class ExperienceMatchingService {
       }
       const changed = await tx.productMatchSuggestion.update({ where: { id },
         data: { status: ProductMatchSuggestionStatus.REJECTED } });
-      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_REJECTED', entityType: 'ProductMatchSuggestion', entityId: id, reason, afterState: link ?? undefined });
+      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_REJECTED', entityType: 'ProductMatchSuggestion', entityId: id, reason,
+        afterState: link ?? undefined, metadata: matchAuditNames(suggestion.sourceProduct, suggestion.candidateProduct) });
       return changed;
     });
   }
@@ -1462,13 +1470,14 @@ export class ExperienceMatchingService {
         await this.ensureMasterOptionsForProduct(tx, existingMasterId, linkedProduct.id);
         await tx.productMatchSuggestion.update({ where: { id }, data: { status: ProductMatchSuggestionStatus.ACCEPTED, experienceMasterId: existingMasterId } });
         await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_ACCEPTED', entityType: 'ProductMatchSuggestion', entityId: id,
-          afterState: { experienceMasterId: existingMasterId, productIds: [source.id, candidate.id] } });
+          afterState: { experienceMasterId: existingMasterId, productIds: [source.id, candidate.id] }, metadata: matchAuditNames(source, candidate) });
         return existingMasterId;
       }
       const master = await this.createLinkedPair(tx, actor, source, candidate, dto.canonicalName,
         ['Accepted mapping suggestion source', 'Accepted mapping suggestion candidate']);
       await tx.productMatchSuggestion.update({ where: { id }, data: { status: ProductMatchSuggestionStatus.ACCEPTED, experienceMasterId: master.id } });
-      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_ACCEPTED', entityType: 'ProductMatchSuggestion', entityId: id, afterState: { experienceMasterId: master.id, productIds: [source.id, candidate.id] } });
+      await this.audit.write(tx, { actor, action: 'EXPERIENCE_MATCH_ACCEPTED', entityType: 'ProductMatchSuggestion', entityId: id,
+        afterState: { experienceMasterId: master.id, productIds: [source.id, candidate.id] }, metadata: matchAuditNames(source, candidate) });
       return master.id;
     });
     return this.detail(masterId);
