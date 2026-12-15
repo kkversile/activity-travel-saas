@@ -36,6 +36,7 @@ import { BookingSnapshotService } from './booking-snapshot.service';
 import { bookingRescheduleSummary } from './booking-reschedule.service';
 import { FulfilmentLifecycleService } from '../fulfilment/fulfilment-lifecycle.service';
 import { ChannelEligibilityService } from '../distribution/channel-eligibility.service';
+import { isPartnerVoucherChannel } from '../distribution/partner-voucher-channel';
 import { snapshotBookingTaxDeductions } from '../finance/booking-tax-snapshot';
 import { VendorOutletAccessService } from '../vendor-outlets/vendor-outlet-access.service';
 import { vendorConfirmationReminder } from '../common/notification-templates';
@@ -933,7 +934,7 @@ export class BookingsService {
   async adminDetail(id: string) {
     const row = await this.prisma.booking.findUnique({
       where: { id }, include: { ...bookingInclude, adminAttention: { select: { reasons: true } },
-        distributionChannel: { select: { type: true } } },
+        distributionChannel: { select: { code: true, type: true } } },
     });
     if (!row) throw new NotFoundException('Booking not found');
     const [bookingCodes, productCodes, planCodes, notes, disputes] = await Promise.all([
@@ -949,7 +950,7 @@ export class BookingsService {
     const booking = { ...row, publicCode: bookingCodes.get(id) ?? null,
       product: row.product && { ...row.product, publicCode: productCodes.get(row.product.id) ?? null },
       ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
-    const hasPartnerVoucherChannel = row.distributionChannel?.type === 'OTA' || row.distributionChannel?.type === 'PARTNER_API';
+    const hasPartnerVoucherChannel = isPartnerVoucherChannel(row.channel, row.distributionChannel);
     return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [],
       hasOpenDispute: disputes.has(id), hasPartnerVoucherChannel, notes };
   }

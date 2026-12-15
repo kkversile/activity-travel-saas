@@ -56,6 +56,18 @@ describe('Admin bookings search and channels', () => {
     });
   });
 
+  it('keeps the partner voucher action off legacy Agent portal bookings', async () => {
+    const agent = { ...booking, status: 'CONFIRMED', hasPartnerVoucherChannel: false,
+      snapshot: { ...booking.snapshot, channelSnapshot: { code: 'VOYA_AGENT', type: 'PARTNER_API' } } };
+    vi.spyOn(api, 'request').mockImplementation(async path => (path.includes('?')
+      ? { items: [agent], pagination: { page: 1, total: 1, totalPages: 1, limit: 25 } }
+      : agent) as never);
+    render(<AdminBookings />);
+    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    const drawer = within(await screen.findByRole('dialog', { name: booking.publicCode }));
+    expect(drawer.queryByRole('region', { name: 'Partner voucher delivery' })).not.toBeInTheDocument();
+  });
+
   it('opens and clears the server-side deadline filter when following a bell alert', async () => {
     const start = window.location.href;
     const request = vi.spyOn(api, 'request').mockResolvedValue({

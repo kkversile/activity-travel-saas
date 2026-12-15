@@ -7,6 +7,7 @@ import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { DistributionAuthContext } from './distribution.types';
+import { isPartnerVoucherChannel } from './partner-voucher-channel';
 
 const kind = 'BOOKING_VOUCHER_RESENT';
 const privateVoucher = { purpose: 'BOOKING_VOUCHER', visibility: 'PRIVATE', mimeType: 'application/pdf', archivedAt: null } as const;
@@ -23,8 +24,8 @@ export class PartnerVoucherService {
     const booking = await db.booking.findUnique({
       where: { id },
       select: {
-        id: true, bookingCode: true, status: true, recordType: true, vendorTenantId: true,
-        distributionChannel: { select: { id: true, name: true, type: true, active: true,
+        id: true, bookingCode: true, status: true, recordType: true, vendorTenantId: true, channel: true,
+        distributionChannel: { select: { id: true, code: true, name: true, type: true, active: true,
           contracts: { where: { status: 'ACTIVE', effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
             capabilities: { has: 'EVENT_READ' } }, select: { id: true }, take: 1 },
         } },
@@ -37,7 +38,7 @@ export class PartnerVoucherService {
         where: { bookingId: id, status: 'CURRENT', fileAsset: { ...privateVoucher, tenantId: booking.vendorTenantId } },
         select: { id: true, versionNumber: true },
       }) : null;
-    const reason = !channel || !['OTA', 'PARTNER_API'].includes(channel.type) ? 'This booking has no connected partner feed.'
+    const reason = !isPartnerVoucherChannel(booking.channel, channel) ? 'This booking has no connected partner feed.'
       : !channel.active || !channel.contracts.length ? 'The partner feed does not have active event access.'
       : !voucher ? 'A current PDF voucher is required for this confirmed booking.' : null;
     return { booking, channel, voucher, reason };
@@ -94,9 +95,11 @@ export class PartnerVoucherService {
     const voucher = await this.prisma.voucherVersion.findFirst({
       where: { id: version, bookingId: event.resourceId, status: 'CURRENT', fileAsset: privateVoucher,
         booking: { distributionChannelId: auth.channelId, recordType: 'CANONICAL', status: 'CONFIRMED' } },
-      select: { fileAsset: { select: { storageKey: true, tenantId: true } }, booking: { select: { vendorTenantId: true } } },
+      select: { fileAsset: { select: { storageKey: true, tenantId: true } },
+        booking: { select: { vendorTenantId: true, channel: true, distributionChannel: { select: { code: true, type: true } } } } },
     });
-    if (!voucher || voucher.fileAsset.tenantId !== voucher.booking.vendorTenantId) throw new NotFoundException('Voucher not found.');
+    if (!voucher || voucher.fileAsset.tenantId !== voucher.booking.vendorTenantId
+      || !isPartnerVoucherChannel(voucher.booking.channel, voucher.booking.distributionChannel)) throw new NotFoundException('Voucher not found.');
     return { buffer: await this.storage.read(voucher.fileAsset.storageKey), tenantId: voucher.booking.vendorTenantId };
   }
 

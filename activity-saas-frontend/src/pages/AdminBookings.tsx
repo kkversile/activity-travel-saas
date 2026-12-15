@@ -492,8 +492,8 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
           void load();
         }} />}
     {canOperate && selected.recordType === 'CANONICAL' && selected.status === 'CONFIRMED'
-      && (selected.hasPartnerVoucherChannel || ['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
-        || ['MMT', 'MAKEMYTRIP', 'API'].includes(String(selected.channel || '').toUpperCase()))
+      && (selected.hasPartnerVoucherChannel ?? (['OTA', 'PARTNER_API'].includes(selected.snapshot?.channelSnapshot?.type || '')
+        || ['MMT', 'MAKEMYTRIP', 'API'].includes(String(selected.channel || '').toUpperCase())))
       && <AdminPartnerVoucher key={'voucher:' + selected.id} bookingId={selected.id} unpublished={unpublishedVoucher}
         onDeliveryChanged={() => refreshBooking(selected.id)} />}
       {cancelError && <ErrorBox error={cancelError} />}
