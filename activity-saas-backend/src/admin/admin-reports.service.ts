@@ -98,7 +98,8 @@ const reports: Report[] = [
       WHERE ${period(sql`d.day`)} GROUP BY 1
     )
     SELECT * FROM sales UNION ALL SELECT * FROM api ORDER BY 1,2 NULLS LAST,3` },
-  { id: 'payouts', name: 'Payouts', description: 'Batches, amounts held and release references', permissions: ['payout.view','settlement.view'],
+  { id: 'payouts', name: 'Payouts', description: 'Batches, holds, release references and bank reconciliation',
+    permissions: ['payout.view','settlement.view','reconciliation.view'],
     columns: payoutReportColumns },
   { id: 'tax', name: 'Tax', description: 'Commission GST, TDS 194-O and GST TCS', permissions: ['reconciliation.view','settlement.view'],
     columns: ['Booking','Currency','GST on commission','TDS 194-O','GST TCS'],
