@@ -481,7 +481,8 @@ describe('AdminService governance', () => {
       tenant: { findMany: jest.fn().mockResolvedValue([{
         id: 'tenant-1', name: 'Demo Vendor', createdAt: new Date('2026-12-01T00:00:00Z'),
         vendorProfile: { verificationStatus: 'PENDING', defaultSupplierModel: 'NET_RATE', defaultSupplierCommissionPercent: 12.5 },
-        products: [], _count: { products: 0 }, auditLogs: [],
+        products: [], _count: { products: 0 }, auditLogs: [], vendorDocuments: [],
+        vendorOnboarding: { status: 'UNDER_REVIEW', currentStep: 1, submittedAt: null },
       }]) },
       publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) },
       vendorReview: { groupBy: jest.fn().mockResolvedValue([]) },
@@ -492,7 +493,7 @@ describe('AdminService governance', () => {
 
     const [vendor] = await service.vendors();
 
-    expect(vendor).toMatchObject({ commercialModel: 'NET_RATE', commissionPercent: 12.5,
+    expect(vendor).toMatchObject({ commercialModel: 'NET_RATE', commissionPercent: 12.5, stage: 'DOCUMENTS',
       onboardingTarget: { dueAt: new Date('2026-12-15T00:00:00Z') } });
     expect(prisma.tenant.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ vendorProfile: expect.objectContaining({ select: expect.objectContaining({ defaultSupplierModel: true, defaultSupplierCommissionPercent: true }) }) }) }));
   });
