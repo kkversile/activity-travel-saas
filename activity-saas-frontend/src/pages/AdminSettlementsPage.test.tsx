@@ -147,8 +147,9 @@ describe('Finance payout bank verification mapping', () => {
       },
     };
     const stale = {
-      ...handoff, id: 'stale', publicCode: 'PO-004', authorizationCurrent: false, bankVerifiedForRelease: false,
-      releaseApproval: { ...handoff.releaseApproval, id: 'stale-review' },
+      ...handoff, id: 'stale', publicCode: 'PO-004', amount: '0', heldAmount: '250',
+      authorizationCurrent: false, bankVerifiedForRelease: false,
+      releaseApproval: { ...handoff.releaseApproval, id: 'stale-review', requestedAmount: '250' },
     };
     let approvals: Payout[] = [pending, handoff, recorded, stale];
     const batches = approvals.map(payout => ({
@@ -163,7 +164,15 @@ describe('Finance payout bank verification mapping', () => {
       if (path === '/admin/finance/vendors') return [{ id: 'vendor-1', name: 'River Trails' }] as never;
       if (path === '/admin/payouts') return approvals as never;
       if (path === '/admin/payout-release-requests/pending-review/approve') {
-        approvals = [{ ...pending, releaseApproval: { ...pending.releaseApproval, status: 'APPROVED', reviewedBy: reviewer } }, handoff, recorded, stale];
+        approvals = approvals.map(row => row.id === pending.id
+          ? { ...row, releaseApproval: { ...pending.releaseApproval, status: 'APPROVED', reviewedBy: reviewer } } : row);
+        return {} as never;
+      }
+      if (path === '/admin/payouts/stale/record-release') {
+        approvals = approvals.map(row => row.id === stale.id ? {
+          ...stale, status: 'RELEASED', amount: '250', heldAmount: '0', authorizationCurrent: null,
+          releaseApproval: { ...stale.releaseApproval, externalReference: 'UTR-AFTER-HANDOFF' },
+        } : row);
         return {} as never;
       }
       return [] as never;
@@ -173,14 +182,22 @@ describe('Finance payout bank verification mapping', () => {
     const week = await screen.findByRole('combobox', { name: 'Payout week' });
     const workflow = within(screen.getByRole('list', { name: 'Payout workflow' }));
     fireEvent.change(week, { target: { value: '2031-03-17' } });
-    expect(workflow.getByText('1 payout needs a fresh review')).toBeVisible();
-    expect(workflow.getByText('0 prepared')).toBeVisible();
+    expect(workflow.getByText('1 prepared')).toBeVisible();
+    expect(workflow.getByText('0 recorded · 1 awaiting reference')).toBeVisible();
     expect(screen.getByText('Excluded until verified')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Preview bank file' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Review payout PO-004' }));
     const staleReview = within(screen.getByRole('dialog', { name: 'Review payout PO-004' }));
     expect(staleReview.getByRole('button', { name: 'Download handoff again' })).toBeDisabled();
-    expect(staleReview.getByRole('status')).toHaveTextContent('Payout details changed');
+    expect(staleReview.getByRole('status')).toHaveTextContent('original authorized transfer');
+    expect(staleReview.getByText('Authorized amount').parentElement).toHaveTextContent('₹250.00');
+    expect(staleReview.getByText('Current payable').parentElement).toHaveTextContent('₹0.00');
+    fireEvent.change(staleReview.getByRole('textbox', { name: 'Bank reference or UTR' }), { target: { value: ' UTR-AFTER-HANDOFF ' } });
+    fireEvent.click(staleReview.getByRole('button', { name: 'Record bank reference' }));
+    await waitFor(() => expect(workflow.getByText('1 recorded · 0 awaiting reference')).toHaveTextContent('1 recorded'));
+    expect(request).toHaveBeenCalledWith('/admin/payouts/stale/record-release', {
+      method: 'POST', body: JSON.stringify({ externalReference: 'UTR-AFTER-HANDOFF' }),
+    });
     fireEvent.click(staleReview.getByRole('button', { name: 'Close' }));
 
     fireEvent.change(week, { target: { value: '2031-03-10' } });

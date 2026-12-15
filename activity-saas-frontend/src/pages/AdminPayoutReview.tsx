@@ -4,14 +4,21 @@ import type { Payout } from './AdminSettlements';
 
 export type PayoutReviewAction = 'request-authorization' | 'approve' | 'reject' | 'handoff' | 'record-release' | 'mock-transfer' | 'reconcile';
 
+export function hasPreparedBankHandoff(payout: Payout) {
+  const approval = payout.releaseApproval;
+  return !payout.mockTransfer && !payout.hasTestPayments && approval?.status === 'APPROVED' &&
+    Boolean(approval.authorization && approval.handoffAt);
+}
+
 export function payoutStage(payout: Payout) {
   if (payout.status !== 'READY_TO_RELEASE') return payout.status;
+  if (hasPreparedBankHandoff(payout)) return 'Bank reference needed';
   if (Number(payout.amount) <= 0 && Number(payout.heldAmount ?? 0) > 0) return 'On hold';
   const approval = payout.releaseApproval;
   if (approval && approval.status !== 'REJECTED' && payout.authorizationCurrent === false) return 'Approval needs a fresh review';
   if (approval?.status === 'PENDING') return 'Awaiting second approval';
   if (approval?.status === 'APPROVED' && approval.authorization)
-    return payout.mockTransfer?'Mock transfer approved':approval.handoffAt ? 'Bank reference needed' : 'Handoff approved';
+    return payout.mockTransfer ? 'Mock transfer approved' : 'Handoff approved';
   return approval?.status === 'REJECTED' ? 'Approval rejected' : 'Ready for approval';
 }
 
@@ -35,6 +42,7 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
   const canRequest = ready && !qaBooking && (!approval || approval.status === 'REJECTED');
   const canReview = ready && approval?.status === 'PENDING' && payout.canApproveRelease;
   const handoff = ready && approval?.status === 'APPROVED' && Boolean(approval.authorization);
+  const prepared = hasPreparedBankHandoff(payout);
   const bank = payout.beneficiarySnapshot;
   return <dialog ref={dialog} className="admin-payout-drawer" aria-labelledby="payout-review-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
@@ -51,7 +59,7 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       <div><dt>Vendor</dt><dd>{vendorName || '—'}</dd></div>
       <div><dt>Bank account</dt><dd>{[bank?.bankName, bank?.accountNumberMasked].filter(Boolean).join(' · ') || 'Unavailable'}</dd></div>
       <div><dt>Held</dt><dd>{money(payout.heldAmount || 0, payout.currency)}</dd></div>
-      <div><dt>{approval ? 'Amount submitted' : 'Amount to release'}</dt>
+      <div><dt>{prepared ? 'Authorized amount' : approval ? 'Amount submitted' : 'Amount to release'}</dt>
         <dd><strong>{money(approval?.requestedAmount ?? payout.amount, payout.currency)}</strong></dd></div>
       {ready && stale && <div><dt>Current payable</dt><dd>{money(payout.amount, payout.currency)}</dd></div>}
       {approval?.requestedBy?.fullName && <div><dt>Prepared by</dt><dd>{approval.requestedBy.fullName}</dd></div>}
@@ -60,7 +68,9 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
     </dl>
     {error && <ErrorBox error={error} />}
     {payout.failureReason && <p>{payout.failureReason}</p>}
-    {ready && stale && <p role="status">Payout details changed after submission. Review the current amount, holds and bank details.</p>}
+    {ready && stale && <p role="status">{prepared
+      ? 'Payout details changed after the bank handoff. Record the bank reference only for the original authorized transfer.'
+      : 'Payout details changed after submission. Review the current amount, holds and bank details.'}</p>}
     {approval?.reviewReason && <p>{approval.reviewReason}</p>}
     {approval?.note && <p>{approval.note}</p>}
     {['RECONCILIATION_REQUIRED', 'RELEASE_FAILED'].includes(payout.status) &&
@@ -90,11 +100,12 @@ export default function AdminPayoutReview({ payout, vendorName, busy, error, onC
       <button className="btn" disabled={busy || stale || qaBooking} onClick={() => onAction('handoff', {})}>
         {approval?.handoffAt ? 'Download handoff again' : 'Download approved handoff'}
       </button>
-      {approval?.handoffAt ? <>
-        <label className="field"><span>Bank reference or UTR</span><input value={reference} disabled={busy || stale} onChange={event => setReference(event.target.value)} /></label>
-        <button className="btn primary" disabled={busy || stale || !reference.trim()}
+      {prepared && !approval?.externalReference && <>
+        <label className="field"><span>Bank reference or UTR</span><input value={reference} disabled={busy} onChange={event => setReference(event.target.value)} /></label>
+        <button className="btn primary" disabled={busy || !reference.trim()}
           onClick={() => onAction('record-release', { externalReference: reference.trim() })}>Record bank reference</button>
-      </> : <>
+      </>}
+      {!approval?.handoffAt && <>
         <label className="field"><span>Reason to withdraw</span><textarea value={reason} onChange={event => setReason(event.target.value)} /></label>
         <button className="btn" disabled={busy || !reason.trim()} onClick={() => onAction('reject', { reason: reason.trim() })}>Withdraw approval</button>
       </>}

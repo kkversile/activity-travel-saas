@@ -119,8 +119,14 @@ describe('payout release maker-checker', () => {
     expect(s.audit.write.mock.calls.filter(([, event]: any) => event.action === 'PAYOUT_BANK_HANDOFF_PREPARED')).toHaveLength(1);
     expect(s.tx.financialEvent.create).not.toHaveBeenCalled();
     await expect(s.service.rejectRelease(checker, 'request-1', 'Outdated authorization')).rejects.toThrow('PAYOUT_RELEASE_REQUEST_NOT_PENDING');
+    s.tx.settlementHold.findMany.mockResolvedValue([
+      { id: 'new-hold', scope: 'FINANCIAL_EVENT', vendorTenantId: 'vendor-1', financialEventId: 'event-1' },
+    ]);
+    await expect(s.service.prepareBankHandoff(maker, 'payout-1')).rejects.toThrow('PAYOUT_AMOUNT_FULLY_HELD');
     await expect(s.service.recordRelease(maker, 'payout-1', { externalReference: 'UTR-1' })).resolves.toMatchObject({ status: 'RELEASED' });
     expect(s.tx.financialEvent.create).toHaveBeenCalledTimes(1);
+    const recorded = s.tx.financialEvent.create.mock.calls[0][0].data;
+    expect(recorded.amount.toString()).toBe('1250');
     expect(requests.update).toHaveBeenLastCalledWith({ where: { id: 'request-1' }, data: { externalReference: 'UTR-1' } });
   });
 
