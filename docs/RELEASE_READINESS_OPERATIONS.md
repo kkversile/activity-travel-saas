@@ -43,10 +43,11 @@ Run PowerShell from `activity-saas-backend`. Dedicated Docker PostgreSQL 16 list
 ```powershell
 $env:DATABASE_URL='postgresql://voya_local@127.0.0.1:55439/voya_readiness_clean_20261119?schema=public'
 npm run db:bootstrap:fresh -- --expect-database=voya_readiness_clean_20261119 --apply
-$env:NODE_ENV='test'
+$env:NODE_ENV='development'
 $env:DEMO_PASSWORD='ReadinessLocal@20261119'
 $env:STORAGE_ROOT=Join-Path $env:TEMP 'voya-readiness-storage-20261119'
 npm run prisma:seed
+$env:NODE_ENV='test'
 npm run build
 node scripts/prepare-readiness-fixture.cjs
 npm run verify:release:matrix
