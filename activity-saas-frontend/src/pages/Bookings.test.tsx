@@ -125,3 +125,40 @@ it('removes old booking actions immediately when switching queues', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Cancelled 1' }));
   expect(screen.queryByRole('button', { name: 'View AG-1' })).toBeNull();
 });
+
+describe('archived vendor bookings', () => {
+  const row = { id: 'archive', bookingCode: 'DEMO-HOLD-1215', recordType: 'LEGACY', status: 'COMPLETED',
+    channel: 'Demo offline archive', serviceDate: '2026-12-13', createdAt: '2026-12-15T07:09:00Z', currency: 'INR',
+    travellers: [], timeline: [], archiveSettlement: { amount: '1764', code: 'DEMO-SET-HOLD-1215', status: 'READY_FOR_PAYOUT' } };
+
+  async function showArchive(item: typeof row | Record<string, unknown>) {
+    vi.spyOn(api, 'request').mockImplementation(async path => path.includes('/page?')
+      ? { items: [item], pagination: { page: 1, totalPages: 1, total: 1, limit: 25 } } as never : item as never);
+    render(<Bookings />);
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByText(String(item.channel))).toBeInTheDocument();
+    fireEvent.click(table.getByRole('button', { name: 'View ' + item.bookingCode }));
+    return within(await screen.findByRole('dialog'));
+  }
+
+  it('labels the statement amount separately from payment or booking time', async () => {
+    const drawer = await showArchive(row);
+    expect(drawer.getByText('Statement amount')).toBeInTheDocument();
+    expect(drawer.getByText('Added to Voya')).toBeInTheDocument();
+    expect(drawer.getByText('DEMO-SET-HOLD-1215')).toBeInTheDocument();
+    expect(drawer.getByText('Ready for payout')).toBeInTheDocument();
+    expect(drawer.getByText(/1,764/)).toBeInTheDocument();
+    expect(drawer.queryByText('Booked on')).not.toBeInTheDocument();
+    expect(drawer.queryByText('Paid')).not.toBeInTheDocument();
+  });
+
+  it.each(['Viator', 'Klook', 'GetYourGuide', 'MakeMyTrip'])('keeps the %s source without an agent', async channel => {
+    const drawer = await showArchive({ ...row, channel, status: 'CANCELLED', bookingCode: 'BK-77275',
+      archiveSettlement: undefined, outcomeNote: 'Imported as cancelled. The original cancellation reason and refund outcome are unavailable.' });
+    expect(drawer.getByText(channel)).toBeInTheDocument();
+    expect(screen.queryByText('Direct booking')).not.toBeInTheDocument();
+    expect(drawer.getByText(/refund outcome are unavailable/)).toBeInTheDocument();
+    expect(drawer.queryByText('No events recorded.')).not.toBeInTheDocument();
+    expect(drawer.queryByText(/Refund entitlement/)).not.toBeInTheDocument();
+  });
+});

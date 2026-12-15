@@ -1,7 +1,30 @@
 import { agentPromotion } from '../commercial/agent-promotion';
 import { localPurchaseDate } from './open-dated';
 import { vendorAttendance } from './vendor-booking-queues';
+import type { Booking, SettlementBatch, SettlementLine } from '@prisma/client';
 import { Injectable } from '@nestjs/common';
+
+// Imported bookings may predate pricing snapshots. Only a single matching
+// statement line is unambiguous. Its amount is not proof of transfer.
+type ArchiveBooking = Pick<Booking, 'recordType' | 'status' | 'vendorTenantId' | 'outletId' | 'currency'> & {
+  cancellation?: unknown;
+  economicsSnapshot?: unknown;
+  settlementLines?: Array<Pick<SettlementLine, 'lineType' | 'currency' | 'netVendorPayable'> & {
+    batch: Pick<SettlementBatch, 'vendorTenantId' | 'outletId' | 'batchCode' | 'status' | 'currency'>;
+  }>;
+};
+
+function archiveSettlement(booking: ArchiveBooking) {
+  if (booking.recordType !== 'LEGACY' || booking.status !== 'COMPLETED' || booking.cancellation
+      || booking.economicsSnapshot || !booking.vendorTenantId || !booking.outletId
+      || booking.settlementLines?.length !== 1) return;
+  const [line] = booking.settlementLines;
+  const batch = line.batch;
+  if (line.lineType !== 'BOOKING' || line.netVendorPayable == null || !batch?.batchCode
+      || batch.vendorTenantId !== booking.vendorTenantId || batch.outletId !== booking.outletId
+      || batch.currency !== booking.currency || line.currency !== booking.currency) return;
+  return { code: batch.batchCode, status: batch.status, amount: String(line.netVendorPayable) };
+}
 
 @Injectable()
 export class BookingProjectionService {
@@ -55,9 +78,17 @@ export class BookingProjectionService {
         outcomeNote = 'The service window ended before confirmation.';
       }
     }
+    const settlement = archiveSettlement(booking);
+    if (booking.recordType === 'LEGACY' && !result.timeline.length && !outcomeNote) {
+      if (booking.status === 'CANCELLED' && !booking.cancellation) {
+        outcomeNote = 'Imported as cancelled. The original cancellation reason and refund outcome are unavailable.';
+      } else if (booking.status === 'COMPLETED') {
+        outcomeNote = 'Imported as completed. The original completion time is unavailable.';
+      }
+    }
     const productName = booking.operationalSnapshot?.productSnapshot?.productName?.trim()
       || booking.productRevision?.productName || booking.product?.currentRevision?.productName || booking.product?.productCode;
     const qaNoCharge = booking.channel === 'QA_ONLY' && booking.amount != null && Number(booking.amount) === 0 && !economics && !booking.mockPayment;
-    return { ...result, ...(qaNoCharge ? { qaNoCharge: true } : {}), productName, completedOn, bookingStatus: booking.status, outcomeNote, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
+    return { ...result, ...(settlement ? { archiveSettlement: settlement } : {}), ...(qaNoCharge ? { qaNoCharge: true } : {}), productName, completedOn, bookingStatus: booking.status, outcomeNote, finalVendorPayable:booking.cancellation?.vendorSettlementResolution?.finalVendorPayable, createdAt: booking.createdAt, currency: booking.currency, pax: booking.pax, vendor: { id: booking.vendorTenant?.id, name: booking.vendorTenant?.name }, agent: booking.agentTenant ? { id: booking.agentTenant.id, name: booking.agentTenant.name } : null, economics: economics ? { currency: economics.currency, pricingUnit: economics.pricingUnit, supplierGrossBasis: economics.supplierGrossBasis, supplierCommission: economics.supplierCommission, vendorPayable: economics.vendorPayable, netVendorPayable: economics.netVendorPayable, finalAmount: economics.finalAmount } : null }; }
   forAdmin(booking: any) { return { ...this.base(booking), rescheduleRequest: booking.rescheduleRequests?.[0] ?? null, amount: Number(booking.amount), currency: booking.currency, vendorTenant: booking.vendorTenant, agentTenant: booking.agentTenant, agentUser: booking.agentUser, product: booking.product, ratePlan: booking.ratePlan, economicsSnapshot: booking.economicsSnapshot, inventoryHolds: booking.inventoryHolds, inventoryAllocations: booking.inventoryAllocations }; }
 }

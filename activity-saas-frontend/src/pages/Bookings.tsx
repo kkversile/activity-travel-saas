@@ -10,6 +10,7 @@ import FilePreviewDialog from '../components/FilePreviewDialog';
 
 import {
   bookingParams,
+  bookingSource,
   guestCount,
   initialFilters,
   leadName,
@@ -404,6 +405,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
         <input
           type="search"
           aria-label="Search bookings"
+          title="Search by booking ID, guest, product, agent or channel"
           placeholder="Search booking ID, guest, product or agent"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -470,7 +472,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                         >
                           <span className="vb-reference">{code}</span> {row.mockPayment && <small className="booking-test">Test · {readable(row.paymentStatus || 'Paid')}</small>}
                         </button>
-                        <small>{row.agent?.name || 'Direct booking'}</small>
+                        <small>{bookingSource(row)}</small>
                       </td>
                       <td>
                         {row.productName || row.snapshot?.productSnapshot?.productName || 'Legacy'}
@@ -488,6 +490,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                           row.finalVendorPayable!=null ? money(row.finalVendorPayable,row.currency) :
                           row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' ? money(0,row.currency) :
                           amountHidden ? '—' : row.qaNoCharge ? 'No charge (QA)' : payout(row)}
+                        {row.archiveSettlement && <small>{readable(row.archiveSettlement.status)}</small>}
                       </td>
                       <td>
                         <BookingStatus row={row} />
@@ -747,12 +750,12 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                 <dd>{guestCount(selected) || '—'}</dd>
               </div>
               <div>
-                <dt>Booked by</dt>
-                <dd>{selected.agent?.name || 'Direct booking'}</dd>
+                <dt>{selected.agent?.name ? 'Booked by' : 'Booking source'}</dt>
+                <dd>{bookingSource(selected)}</dd>
               </div>
               {selected.createdAt && (
                 <div>
-                  <dt>Booked on</dt>
+                  <dt>{selected.recordType === 'LEGACY' ? 'Added to Voya' : 'Booked on'}</dt>
                   <dd>{new Date(selected.createdAt).toLocaleString()}</dd>
                 </div>
               )}
@@ -826,6 +829,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   {['CANCELLED', 'CONFIRMATION_EXPIRED', 'VENDOR_REJECTED', 'MANUAL_REJECTED'].includes(selected.cancellation?.noShow ? 'CANCELLED' : selected.status)
                     ? 'Original vendor amount:'
                     : selected.status === 'WEATHER_RESCHEDULING' ? 'Original vendor amount'
+                    : selected.archiveSettlement ? 'Statement amount'
                     : selected.status === 'PENDING_VENDOR_CONFIRMATION'
                       ? 'Estimated payout'
                       : 'You receive'}
@@ -835,6 +839,12 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
               {(selected.finalVendorPayable!=null || selected.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN') &&
                 <div><dt>Final vendor payout</dt><dd>{money(selected.finalVendorPayable ?? 0,selected.currency)}</dd></div>}
             </dl>
+            {selected.archiveSettlement && (
+              <dl>
+                <div><dt>Statement</dt><dd>{selected.archiveSettlement.code}</dd></div>
+                <div><dt>Settlement status</dt><dd>{readable(selected.archiveSettlement.status)}</dd></div>
+              </dl>
+            )}
             {selected.cancellation && (
               <section>
                 <h4>Cancellation</h4>

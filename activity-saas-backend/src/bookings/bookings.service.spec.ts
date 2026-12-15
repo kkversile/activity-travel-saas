@@ -221,6 +221,7 @@ describe('BookingsService vendor booking search parity', () => {
     expect(query.where).toEqual(prisma.booking.count.mock.calls[2][0].where);
     expect(query.where.AND[0].OR).toEqual(expect.arrayContaining([
       { agentTenant: { name: { contains: 'Tea', mode: 'insensitive' } } },
+      { channel: { contains: 'Tea', mode: 'insensitive' } },
       { productRevision: { productName: { contains: 'Tea', mode: 'insensitive' } } },
     ]));
   });
@@ -409,6 +410,7 @@ it('exports supplier amounts with zero, original and missing amounts distinct, a
     { ...row, economics: { vendorPayable: '120', netVendorPayable: '110.75' } },
     { ...row, status: 'NO_SHOW', bookingStatus: 'CANCELLED', finalVendorPayable: 0, economics: { vendorPayable: 40 } },
     { ...row, status: 'CANCELLED', bookingStatus: 'CANCELLED', economics: { vendorPayable: 90 } },
+    { ...row, channel: 'Demo offline archive', archiveSettlement: { code: 'SET-1', status: 'READY_FOR_PAYOUT', amount: '1764' } },
     { ...row, serviceDate: null, openValidFrom: new Date('2026-12-18'), openValidTo: new Date('2026-12-21') },
   ] } as any);
   const csv = await service.vendorCsv({ role: 'VENDOR' } as any, {});
@@ -416,5 +418,6 @@ it('exports supplier amounts with zero, original and missing amounts distinct, a
   expect(csv).toContain('NO_SHOW,4,0,INR,,Guest,Final vendor payout');
   expect(csv).toContain('CANCELLED,4,90,INR,,Guest,Original vendor amount');
   expect(csv).toContain('2026-12-18 to 2026-12-21,,COMPLETED,4,N/A,INR,,Guest,Vendor amount unavailable');
+  expect(csv).toContain('COMPLETED,4,1764,INR,,Guest,Settlement line,Demo offline archive,SET-1,READY_FOR_PAYOUT');
   expect(csv).not.toContain('99999');
 });

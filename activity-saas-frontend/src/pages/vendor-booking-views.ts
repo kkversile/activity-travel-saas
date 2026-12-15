@@ -60,8 +60,17 @@ export function guestCount(row: VendorBooking) {
     Number(row.snapshot?.travellerSummary?.totalPax || row.snapshot?.travellerSummary?.guestCount || row.pax || 0)
   );
 }
+export function bookingSource(row: VendorBooking) {
+  const channel = row.channel?.trim();
+  if (row.agent?.name) return row.agent.name;
+  if (channel === 'VENDOR_WEBSITE') return 'Vendor website';
+  if (channel === 'QA_ONLY') return 'Test booking';
+  if (channel === 'VOYA_AGENT') return 'Voya agent';
+  return channel || (row.recordType === 'LEGACY' ? 'Source unavailable' : 'Direct booking');
+}
+
 export function payout(row: VendorBooking) {
-  const amount = row.economics?.netVendorPayable ?? row.economics?.vendorPayable;
+  const amount = row.economics?.netVendorPayable ?? row.economics?.vendorPayable ?? row.archiveSettlement?.amount;
   const currency = row.economics?.currency || row.currency;
   if (amount == null) return '—';
   const formatted = money(amount, currency);

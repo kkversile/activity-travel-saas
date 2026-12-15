@@ -88,3 +88,39 @@ it('labels only explicitly free QA records without inventing vendor economics', 
     expect(projection.forVendor({ ...row, ...overrides })).not.toHaveProperty('qaNoCharge');
   }
 });
+
+describe('vendor archive details', () => {
+  const view = new BookingProjectionService();
+  const batch = { batchCode: 'SET-1', status: 'RECONCILED', outletId: 'outlet', vendorTenantId: 'supplier', currency: 'INR' };
+  const line = { batch, lineType: 'BOOKING', currency: 'INR', netVendorPayable: '4410' };
+  const booking = { recordType: 'LEGACY', status: 'COMPLETED', outletId: 'outlet', vendorTenantId: 'supplier',
+    currency: 'INR', amount: '5000', settlementLines: [line], events: [] };
+
+  it('shows a matching statement and never substitutes the guest charge or a transfer date', () => {
+    const result = view.forVendor(booking);
+    expect(result.archiveSettlement).toEqual({ code: 'SET-1', status: 'RECONCILED', amount: '4410' });
+    expect(result.outcomeNote).toContain('completion time is unavailable');
+    expect(result.economics).toBeNull();
+    expect(result.completedOn).toBeUndefined();
+    expect(view.forAgent(booking)).not.toHaveProperty('archiveSettlement');
+    expect(view.forVendor({ ...booking, settlementLines: [{ ...line, netVendorPayable: 0 }] }).archiveSettlement?.amount).toBe('0');
+  });
+
+  it.each([
+    { vendorTenantId: 'other' }, { outletId: 'other' }, { outletId: null }, { currency: 'USD' },
+    { settlementLines: [line, line] }, { settlementLines: [] }, { settlementLines: [{ ...line, currency: 'USD' }] },
+    { settlementLines: [{ ...line, lineType: 'ADJUSTMENT' }] }, { settlementLines: [{ ...line, netVendorPayable: null }] },
+    { recordType: 'CANONICAL' }, { status: 'CANCELLED' }, { cancellation: {} }, { economicsSnapshot: { vendorPayable: 0 } },
+  ])('rejects out-of-scope or ambiguous settlement data %#', overrides => {
+    expect(view.forVendor({ ...booking, ...overrides }).archiveSettlement).toBeUndefined();
+  });
+
+  it('describes missing imported history without inventing an event or refund', () => {
+    const cancelled = { ...booking, status: 'CANCELLED' };
+    const result = view.forVendor(cancelled);
+    expect(result.outcomeNote).toContain('original cancellation reason and refund outcome are unavailable');
+    expect(result.timeline).toEqual([]);
+    expect(result.cancellation).toBeNull();
+    expect(view.forVendor({ ...cancelled, events: [{ eventType: 'ARCHIVE_RECORD_VERIFIED' }] }).outcomeNote).toBeUndefined();
+  });
+});

@@ -205,6 +205,10 @@ async function seedEmptyDatabase(prisma: Prisma.TransactionClient, passwordHash:
         vendorTenantId: tenant.id, outletId: defaultOutlet.id, productId, productRevisionId: revision.id,
         ratePlanId: productName === 'Sunrise Trek to Top Station' ? plan.id : null,
         bookingCode, channel, serviceDate: days(day), pax, paxBreakdown: { adult: pax }, amount, status,
+        ...(status === BookingStatus.CANCELLED ? { events: { create: {
+          eventType: 'ARCHIVE_RECORD_ADDED',
+          reason: 'Imported as cancelled. The original cancellation reason and refund outcome are unavailable.',
+        } } } : {}),
         customerName: `Demo Guest ${bookingCode.slice(-2)}`, customerEmail: `guest${bookingCode.slice(-2)}@example.com`,
       },
     });
