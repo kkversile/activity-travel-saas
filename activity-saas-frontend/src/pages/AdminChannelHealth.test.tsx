@@ -48,6 +48,18 @@ it('shows mapping issues without retry actions when opened from a mapping alert'
   expect(screen.queryByText('Feed update failed')).not.toBeInTheDocument();
 });
 
+it('links the affected product and opens the existing vendor request from the exact feed error', () => {
+  const onViewVendorRequest = vi.fn();
+  const issue = { ...health.failures![0], product: { id: 'product-1', title: 'Harbour Tour', code: 'PROD-1', vendor: 'Harbour Trails' },
+    vendorRequest: { code: 'T-123' } };
+  render(<AdminChannelHealth health={{ ...health, failures: [issue] }} credentials={[]} managing busy={false} feedback=""
+    canOpenProducts onViewVendorRequest={onViewVendorRequest} onProject={vi.fn()} onRetryAll={vi.fn()} onPartner={vi.fn()} onAskVendor={vi.fn()} />);
+  expect(screen.getByRole('link', { name: 'Harbour Tour' })).toHaveAttribute('href', '/admin/products?productId=product-1');
+  fireEvent.click(screen.getByRole('button', { name: 'View request T-123' }));
+  expect(onViewVendorRequest).toHaveBeenCalledWith('mmt-event');
+  expect(screen.queryByRole('button', { name: 'Ask vendor' })).not.toBeInTheDocument();
+});
+
 it('shows only feed errors without a known channel when opened from the corresponding alert', () => {
   const unmapped = { ...health.failures![0], sourceEventId: 'unassigned-event', channelId: null, resourceId: 'unassigned-product' };
   const removed = { ...unmapped, sourceEventId: 'removed-event', affectedChannelIds: ['removed'], resourceId: 'removed-product' };

@@ -5,6 +5,7 @@ import { Badge, ErrorBox, Field, Loading, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 
 import AdminChannelHealth, { type ChannelHealth, type ChannelIssueFilter, type ChannelProductScope } from './AdminChannelHealth';
+import AdminFeedVendorRequest from './AdminFeedVendorRequest';
 
 const tabs = ['Overview', 'Channels', 'Contracts', 'Mappings', 'Inventory Rules', 'API Credentials', 'Event Feed', 'Readiness Inspector'] as const;
 type Tab = typeof tabs[number];
@@ -45,9 +46,12 @@ type ProductFeed = {
   mapping: { externalCode: string; state: string; error: string | null } | null;
 };
 
-export default function AdminDistribution({ managing = true }: { managing?: boolean }) {
+export default function AdminDistribution({ managing = true, canOpenProducts = false, canOpenSupport = false }: {
+  managing?: boolean; canOpenProducts?: boolean; canOpenSupport?: boolean;
+}) {
   const [queryString, setQueryString] = useState(window.location.search);
   const query = useMemo(() => new URLSearchParams(queryString), [queryString]);
+  const vendorRequestId = managing ? query.get('vendorRequest') : null;
   const scope = useMemo<ChannelProductScope | undefined>(() => {
     const productId = query.get('productId');
     const channelId = query.get('channelId');
@@ -123,6 +127,13 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
       return;
     }
     window.history.pushState(window.history.state, '', url);
+    setQueryString(url.search);
+  }
+  function setVendorRequest(sourceEventId?: string) {
+    const url = new URL(window.location.href);
+    if (sourceEventId) url.searchParams.set('vendorRequest', sourceEventId);
+    else url.searchParams.delete('vendorRequest');
+    window.history.replaceState(window.history.state, '', url);
     setQueryString(url.search);
   }
   function selectTab(next: Tab) {
@@ -315,13 +326,15 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
       setCopyStatus('Select and copy the API key from the field above.');
     }
   }
-  if (scope) return <>
+  const vendorRequest = vendorRequestId && <AdminFeedVendorRequest key={vendorRequestId} sourceEventId={vendorRequestId}
+    canOpenSupport={canOpenSupport} onClose={() => setVendorRequest()} />;
+  if (scope) return <>{vendorRequest}
     <div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Product channel details</p></div>
       <a className="btn" href={distributionPath}>View all channels</a></div>
     {error && <ErrorBox error={error} />}
     {productFeedError && <ErrorBox error={productFeedError} />}
-    {productFeed ? <Panel title={`${productFeed.product.name} · ${productFeed.channel.name}`} action={<a className="btn small"
-      href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ q: productFeed.product.code,
+    {productFeed ? <Panel title={`${productFeed.product.name} · ${productFeed.channel.name}`} action={canOpenProducts && <a className="btn small"
+      href={import.meta.env.BASE_URL + 'admin/products?' + new URLSearchParams({ productId: productFeed.product.id,
         ...(productFeed.product.isTestData ? { qa: 'include' } : {}) })}>Back to product</a>}>
       <dl className="platform-settings-facts">
         <div><dt>Product code</dt><dd>{productFeed.product.code}{productFeed.product.isTestData ? ' · Test data' : ''}</dd></div>
@@ -331,9 +344,11 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
       </dl>
     </Panel> : !productFeedError && !error && <Loading text="Loading product channel details…" />}
     {health && productFeed && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy}
-      feedback={feedback} onProject={project} onRetryAll={retryAll} onPartner={newPartner} onAskVendor={askVendor} scope={scope} />}
+      feedback={feedback} onProject={project} onRetryAll={retryAll} onPartner={newPartner} onAskVendor={askVendor} scope={scope}
+      onViewVendorRequest={setVendorRequest} canOpenProducts={canOpenProducts} />}
   </>;
-  if (error && !overview) return <ErrorBox error={error} />; if (!overview) return <Loading text="Loading distribution control tower..." />;
+  if (error && !overview) return <>{vendorRequest}<ErrorBox error={error} /></>;
+  if (!overview) return <>{vendorRequest}<Loading text="Loading distribution control tower..." /></>;
   const products = workspace.products || []; const variants = workspace.variants || []; const rates = workspace.rates || [];
   const settings = tabs.slice(1).filter(item => managing || !['Event Feed', 'Readiness Inspector'].includes(item));
   const settingsButtons = settings.map(item => <button key={item} type="button" className="btn"
@@ -345,7 +360,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     activate: 'Review the draft and activate it to allow credential issuance.',
     credential: newKey ? 'API credential created.' : 'Choose the permissions for this key from the active contract.',
   })[partnerSetup.step];
-  return <><div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Where products are sold, their health, and partner API access.</p></div></div>
+  return <>{vendorRequest}<div className="admin-hero"><div><h2>Channels &amp; API</h2><p className="muted">Where products are sold, their health, and partner API access.</p></div></div>
     {error && <ErrorBox error={error} />}
     {managing && partnerSetup && <section className="distribution-setup" aria-labelledby="distribution-setup-title">
       <div><h3 id="distribution-setup-title" ref={setupHeading} tabIndex={-1}>{setupChannel?.name || 'New API partner'}</h3>
@@ -355,7 +370,7 @@ export default function AdminDistribution({ managing = true }: { managing?: bool
     {tab === 'Overview' ? <>
       {health && <AdminChannelHealth health={health} credentials={credentials} managing={managing} busy={busy}
         feedback={feedback} onProject={project} onRetryAll={retryAll} onPartner={newPartner} onAskVendor={askVendor}
-        issueFilter={issueFilter} onFilterIssues={filterIssues} />}
+        issueFilter={issueFilter} onFilterIssues={filterIssues} onViewVendorRequest={setVendorRequest} canOpenProducts={canOpenProducts} />}
       <details className="distribution-settings">
         <summary>Distribution settings</summary>
         <div className="admin-underlined-tabs" role="group" aria-label="Distribution settings">{settingsButtons}</div>

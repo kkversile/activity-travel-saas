@@ -13,7 +13,7 @@ import { ChannelContractService } from './channel-contract.service';
 import { ChannelEligibilityService } from './channel-eligibility.service';
 import { ChannelMappingService } from './channel-mapping.service';
 import { CreateChannelDto, CreateCredentialDto, UpdateChannelDto } from './distribution.dto';
-import { feedVendorContext, requestFeedVendorFix } from './feed-vendor-follow-up';
+import { feedVendorContext, readFeedVendorRequest, requestFeedVendorFix } from './feed-vendor-follow-up';
 import { isMakeMyTripChannel, listMissingMmtMappings, liveFeedProduct } from './mmt-category-mappings';
 import { readProductFeedStatuses } from './product-feed-status';
 import { projectionFailureChannels } from './projection-failure-channels';
@@ -25,6 +25,10 @@ export class DistributionService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly contracts: ChannelContractService, private readonly mappings: ChannelMappingService, private readonly eligibility: ChannelEligibilityService) {}
   askVendorAboutFeed(actor: AuthUser, sourceEventId: string, message: string) {
     return requestFeedVendorFix(this.prisma, this.audit, actor, sourceEventId, message);
+  }
+
+  feedVendorRequest(sourceEventId: string) {
+    return readFeedVendorRequest(this.prisma, sourceEventId);
   }
 
   async productFeed(productId: string, channelId: string) {
