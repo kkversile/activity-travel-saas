@@ -2,8 +2,10 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { FinanceStatementSource, Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser } from '../common/auth.types';
+import { productionBookingSql, productionBookingWhere } from '../common/booking-reporting';
 import { PublicEntity, publicIdentifierMap } from '../common/public-identifiers';
 import { fingerprint } from '../bookings/booking-fingerprint';
+import { reportingChannelSql } from '../distribution/reporting-source';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const financeStatementTitles: Record<FinanceStatementSource, string> = {
@@ -167,16 +169,18 @@ export class FinanceStatementService {
     const take = statementRowLimit + 1;
     if (source === 'GATEWAY') {
       const orders = await db.vendorWebsiteOrder.findMany({
-        where: { booking: { recordType: 'CANONICAL', confirmedAt: range.indiaTimestamps } }, take,
-        select: { providerPaymentId: true, amount: true, currency: true, booking: { select: { bookingCode: true, amount: true, currency: true } } },
+        where: { booking: { ...productionBookingWhere, recordType: 'CANONICAL', confirmedAt: range.indiaTimestamps } }, take,
+        select: { providerPaymentId: true, amount: true, currency: true,
+          booking: { select: { id: true, bookingCode: true, amount: true, currency: true } } },
       });
+      const codes = await publicIdentifierMap(db, PublicEntity.BOOKING, orders.flatMap(order => order.booking ? [order.booking.id] : []));
       return orders.flatMap(order => {
         if (!order.booking) return [];
         const amount = new Prisma.Decimal(order.amount).div(100);
         const currency = order.currency.toUpperCase();
         const bookingCurrency = order.booking.currency.toUpperCase();
         const matchesBooking = amount.eq(order.booking.amount) && currency === bookingCurrency;
-        return [{ reference: order.providerPaymentId, amount, currency, record: order.booking.bookingCode,
+        return [{ reference: order.providerPaymentId, amount, currency, record: codes.get(order.booking.id) ?? order.booking.bookingCode,
           ...(matchesBooking ? {} : { bookingDifference: { amount: order.booking.amount.toFixed(2), currency: bookingCurrency } }) }];
       });
     }
@@ -188,13 +192,16 @@ export class FinanceStatementService {
       const codes = await publicIdentifierMap(db, PublicEntity.WALLET_LEDGER, ledger.map(row => row.id));
       return ledger.map(row => ({ reference: row.reference, amount: row.amount, currency: 'INR', record: codes.get(row.id) ?? row.id }));
     }
-    const channelCode = { in: ['MMT', 'MakeMyTrip'], mode: 'insensitive' as const };
-    const bookings = await db.booking.findMany({
-      where: { serviceDate: range.serviceDates, status: { in: ['CONFIRMED', 'REDEEMED', 'COMPLETED'] },
-        NOT: { operationalSnapshot: { is: { productSnapshot: { path: ['qaOnlyTestFixture'], equals: true } } } },
-        OR: [{ channel: channelCode }, { distributionChannel: { code: channelCode } }] }, take,
-      select: { id: true, bookingCode: true, amount: true, currency: true },
-    });
+    const channel = reportingChannelSql(Prisma.sql`COALESCE(channel.code, b.channel)`);
+    const bookings = await db.$queryRaw<Array<{ id: string; bookingCode: string; amount: Prisma.Decimal; currency: string }>>`
+      SELECT b.id, b."bookingCode", b.amount, b.currency
+      FROM "Booking" b LEFT JOIN "DistributionChannel" channel ON channel.id = b."distributionChannelId"
+      WHERE b."serviceDate" >= ${range.serviceDates.gte} AND b."serviceDate" < ${range.serviceDates.lt}
+        AND b.status IN ('CONFIRMED', 'REDEEMED', 'COMPLETED')
+        AND ${channel} = 'MMT' AND ${productionBookingSql}
+      ORDER BY b."serviceDate", b.id
+      LIMIT ${take}
+    `;
     const codes = await publicIdentifierMap(db, PublicEntity.BOOKING, bookings.map(row => row.id));
     const references = new Set(statement.map(row => row.reference));
     return bookings.map(row => {
