@@ -158,6 +158,14 @@ export default function ApprovedBusinessProfile({ application }: { application: 
     return () => { sequence.current++; };
   }, [application.id]);
 
+  useEffect(() => {
+    if (profile && window.location.hash === '#kyc-bank') {
+      const bank = document.getElementById('kyc-bank');
+      bank?.scrollIntoView?.({ block: 'center' });
+      bank?.focus({ preventScroll: true });
+    }
+  }, [!!profile]);
+
   function open(next: Action) {
     setNotice('');
     setError('');

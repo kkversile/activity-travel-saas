@@ -1,33 +1,112 @@
 import { CollectionBanner } from './Collections';
 import Recoveries, { demoGateway } from './Recoveries';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import './booking-payment.css';
-import PayoutAttemptHistory, { type PayoutAttempt } from '../components/PayoutAttemptHistory';
+import PayoutAttemptHistory from '../components/PayoutAttemptHistory';
 import { Badge, ErrorBox, Loading, Panel, money, shortDate } from '../components/Ui';
 
-type Payout = { mockTransfer?:boolean; heldAmount?: number | string; failureReason?: string | null; attempts?: PayoutAttempt[]; id: string; amount: number | string; status: string; dueDate: string; reference?: string | null; currency?: string; settlementBatch?: { batchCode?: string; periodFrom?: string | null; periodTo?: string | null } | null };
-type SettlementLine = { bookingId?: string | null; grossBookingValue: string; vendorPayableBase: string; adjustmentAmount: string; netVendorPayable: string; taxInformational: string; components?: { adjustmentKind?: string; supplierCommission?: string | number | null }; gstOnCommissionAmount?: string | null; tds194OAmount?: string | null; gstTcsAmount?: string | null };
-type Batch = { id: string; batchCode: string; netPayable: string; currency: string; status: string; createdAt: string; periodFrom?: string | null; periodTo?: string | null; lines?: SettlementLine[] };
-type SettlementSummary = { paidInSelectedMonth: number; onHold: number; nextPayout: { amount: number; heldAmount?: number; dueDate: string; currency: string; periodFrom?: string | null; periodTo?: string | null } | null; payoutAccount: { masked: string | null; holder: string | null; bankName: string | null; currency: string | null; verificationStatus: string } };
+import { batchActivityDates, cycleText, paymentDetails, statement, statusText, uniqueBookingCount, type Batch, type Payout, type SettlementSummary } from './paymentModel';
+import { bookingWorkbook, monthlyReport, savePaymentFile, statementPdf } from './paymentExports';
+import './payments.css';
+
 type Tab = 'recoveries' | 'settlements' | 'releases' | 'legacy';
 const VENDOR_BASE = import.meta.env.BASE_URL === '/' ? '' : import.meta.env.BASE_URL.replace(/\/$/, '');
 
-function batchActivityDates(batch: Batch) {
-  if (batch.periodFrom && batch.periodTo) return `${shortDate(batch.periodFrom)} – ${shortDate(batch.periodTo)}`;
-  return shortDate(batch.periodFrom || batch.periodTo || batch.createdAt);
+function StatementDrawer({batch,close}:{batch:Batch; close:()=>void}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy,setBusy] = useState('');
+  const [message,setMessage] = useState('');
+  useEffect(()=>{
+    const dialog=ref.current!;
+    dialog.showModal();
+    return ()=>dialog.close();
+  },[]);
+  async function download(format:'pdf'|'xlsx'|'csv') {
+    setBusy(format);
+    setMessage('');
+    try {
+      const blob = format==='csv' ? await api.blob('/settlements/'+batch.id+'/statement.csv')
+        : format==='xlsx' ? await bookingWorkbook(batch) : await statementPdf(batch);
+      if (!ref.current) return;
+      savePaymentFile(blob,batch.batchCode+'-statement.'+format);
+      setMessage(format.toUpperCase()+' download started.');
+    } catch (e) {setMessage((e as Error).message);}
+    finally {setBusy('');}
+  }
+  return <dialog className="pay-drawer" ref={ref} aria-labelledby="pay-title" onCancel={close}
+    onClick={e=>{if(e.target===ref.current)close();}}>
+    <div className="pay-inside">
+      <button type="button" className="pay-close" aria-label="Close statement" onClick={close}>×</button>
+      <h3 id="pay-title">Statement · {batchActivityDates(batch)}</h3>
+      <p>{paymentDetails(batch)}</p>
+      <div className="pay-sums">
+        {statement(batch).rows.map((r,index)=><div key={index}>
+          <span>{r.label}<small>{r.note}</small></span>
+          <span>{r.amount===null?'—':money(r.amount,batch.currency)}</span>
+        </div>)}
+      </div>
+      <p>A dash means the amount was not recorded separately.</p>
+      <div className="pay-actions">
+        <button className="btn" disabled={!!busy} onClick={()=>download('pdf')}>Download PDF</button>
+        <button className="btn" disabled={!!busy} onClick={()=>download('xlsx')}>Booking-wise lines (.xlsx)</button>
+        <button className="btn" disabled={!!busy} onClick={()=>download('csv')}>CSV</button>
+      </div>
+      <p role="status">{busy?'Preparing '+busy.toUpperCase()+'…':message}</p>
+    </div>
+  </dialog>;
 }
 
-function uniqueBookingCount(batch: Batch) {
-  return new Set((batch.lines || []).map((line) => line.bookingId).filter((id): id is string => Boolean(id))).size;
+function SettlementTable({batches}:{batches:Batch[]}) {
+  const [current,setCurrent] = useState<Batch>();
+  if (!batches.length) return <div className="empty">No settlements yet. Your statements will appear here.</div>;
+  return <>
+    <div className="pay-table"><table aria-label="Settlement history">
+      <thead><tr>{['Activity week','Bookings','Guest sales','Deductions','You receive','Status'].map(title=><th key={title}>{title}</th>)}<th aria-label="Statement"/></tr></thead>
+      <tbody>{batches.map(batch=>{
+        const totals = statement(batch);
+        const tone = batch.held || /BLOCKED|FAILED|REQUIRED/.test(batch.status) ? 'hold' :
+          /RECONCILED|PAID|RELEASED/.test(batch.status) ? 'paid' : '';
+        return <tr key={batch.id}>
+          <td><b>{batchActivityDates(batch)}</b><small>{batch.batchCode}</small></td>
+          <td data-label="Bookings">{uniqueBookingCount(batch)}</td>
+          <td data-label="Guest sales">{money(totals.gross,batch.currency)}</td>
+          <td data-label="Deductions">{totals.deductions<0?'+':''}{money(-totals.deductions || 0,batch.currency)}</td>
+          <td data-label="You receive"><b>{money(totals.payable,batch.currency)}</b></td>
+          <td><span className={'pay-tag '+tone}>{statusText(batch)}</span>
+            {!!batch.held && <small>{money(batch.held,batch.currency)} held · {batch.holdReasons?.[0] || 'Awaiting release'}</small>}
+          </td>
+          <td><button className="btn small" onClick={()=>setCurrent(batch)}>Statement</button></td>
+        </tr>;
+      })}</tbody>
+    </table></div>
+    {current && <StatementDrawer batch={current} close={()=>setCurrent(undefined)}/>}
+  </>;
 }
 
-function lineTax(batch: Batch, key: 'gstOnCommissionAmount' | 'tds194OAmount' | 'gstTcsAmount') {
-  const values = (batch.lines || []).map((line) => line[key]).filter((value): value is string => value !== null && value !== undefined);
-  return values.length ? money(values.reduce((sum, value) => sum + Number(value), 0), batch.currency) : '—';
+function Documents({readOnly}:{readOnly:boolean}) {
+  const [busy,setBusy] = useState('');
+  const [notice,setNotice] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
+  async function generate(type:string) {
+    const controller=new AbortController();
+    request.current=controller;
+    setBusy(type);setNotice('Preparing this month’s Excel report…');
+    try {setNotice(await monthlyReport(type,controller.signal) || '');}
+    catch(e){setNotice((e as Error).message);}
+    finally{setBusy('');}
+  }
+  return <div className="pay-docs">
+    <div className="pay-actions">
+      <button className="btn" title="Download this month’s tax report (.xlsx)" disabled={readOnly||!!busy} onClick={()=>generate('TDS_TCS_CERTIFICATES')}>TDS / TCS certificates</button>
+      <button className="btn" title="Download this month’s invoice report (.xlsx)" disabled={readOnly||!!busy} onClick={()=>generate('COMMISSION_INVOICES')}>Commission invoices</button>
+    </div>
+    {notice && <small role="status">{notice}</small>}
+  </div>;
 }
 
-export default function Payouts() {
+export default function Payouts({ readOnly=false }:{readOnly?:boolean}) {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [legacy, setLegacy] = useState<Payout[]>([]);
@@ -35,18 +114,6 @@ export default function Payouts() {
   const [tab, setTab] = useState<Tab>(demoGateway&&new URLSearchParams(location.search).get('tab')==='recoveries'?'recoveries':'settlements');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-
-  async function downloadStatement(batch: Batch) {
-    try {
-      const blob = await api.blob(`/settlements/${batch.id}/statement.csv`);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `${batch.batchCode}-statement.csv`;
-      anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
-    } catch (e) { setError((e as Error).message); }
-  }
 
   useEffect(() => {
     api.request<{ batches: Batch[]; payouts: Payout[]; legacyPayouts: Payout[]; summary?: SettlementSummary }>('/settlements')
@@ -58,72 +125,53 @@ export default function Payouts() {
   if (loading) return <Loading />;
   if (error) return <ErrorBox error={error} />;
 
-  const settlementRows = batches.map((batch) => {
-    const gross = batch.lines?.reduce((sum, line) => sum + Number(line.grossBookingValue), 0) ?? 0;
-    const commission = batch.lines?.reduce((sum, line) => sum + Number(line.components?.supplierCommission ?? Number(line.grossBookingValue) - Number(line.vendorPayableBase)), 0) ?? 0;
-    return <tr key={batch.id}>
-      <td>{batchActivityDates(batch)}<br /><small className="muted">{batch.batchCode}</small></td>
-      <td className="r">{uniqueBookingCount(batch)}</td>
-      <td className="r">{money(gross, batch.currency)}</td>
-      <td className="r">{money(commission, batch.currency)}</td>
-      <td className="r">{lineTax(batch, 'gstOnCommissionAmount')}</td>
-      <td className="r">{lineTax(batch, 'tds194OAmount')}</td>
-      <td className="r">{lineTax(batch, 'gstTcsAmount')}</td>
-      <td className="r">{money(batch.netPayable, batch.currency)}
-        {batch.lines?.filter(l=>l.components?.adjustmentKind==='VENDOR_RECOVERY').map(l=><small key="offset" style={{display:"block"}}>Recovery {money(l.adjustmentAmount,batch.currency)}</small>)}</td>
-      <td><Badge value={batch.status} /></td>
-      <td><button className="btn small" onClick={() => void downloadStatement(batch)}>Statement</button></td>
-    </tr>;
-  });
-  const payoutAccountDetail = summary?.payoutAccount.masked
-    ? [summary.payoutAccount.bankName, 'change needs re-verification'].filter(Boolean).join(' · ')
-    : summary?.payoutAccount.verificationStatus === 'OUTLET_SPECIFIC' ? 'Select an outlet to view its verified payout account' : 'Add a verified payout account in Team & settings';
-  const nextPayoutDetail = summary?.nextPayout
-    ? [summary.nextPayout.heldAmount ? `${money(summary.nextPayout.heldAmount, summary.nextPayout.currency)} on hold` : null, `Due ${shortDate(summary.nextPayout.dueDate)}`, summary.nextPayout.periodFrom && summary.nextPayout.periodTo ? `activities ${shortDate(summary.nextPayout.periodFrom)}–${shortDate(summary.nextPayout.periodTo)}` : null].filter(Boolean).join(' · ')
-    : 'No pending release';
-
-  return <>
+  const account = summary?.payoutAccount;
+  const next = summary?.nextPayout;
+  const month = new Date().toLocaleDateString('en-IN',{month:'long',timeZone:'UTC'});
+  const query = api.activeOutletId ? '?outletId='+encodeURIComponent(api.activeOutletId) : '';
+  const reports = VENDOR_BASE+'/vendor/reports'+query;
+  const count = summary?.paidCount;
+  const holds = batches.filter(b=>b.held);
+  const choices: [Tab,string][] = [['settlements','Settlement history'],['releases','Payout release history'],['legacy','Earlier payouts']];
+  if (demoGateway) choices.push(['recoveries','Recoveries']);
+  return <div className="pay-page">
     <header className="partner-page-header">
-      <div><h1>Payments</h1><p>Track settlement statements, payout approvals and recorded payment evidence.</p></div>
-      <div className="partner-page-actions"><a className="btn" href={VENDOR_BASE + "/vendor/reports#tax-certificates"}>TDS / TCS certificates</a><a className="btn" href={VENDOR_BASE + "/vendor/reports#commission-invoices"}>Commission invoices</a></div>
+      <div><h1>Payments</h1><p>{cycleText(summary?.policy)}</p></div>
+      <Documents readOnly={readOnly}/>
     </header>
     {tab!=='recoveries'&&<CollectionBanner/>}
-
-    <div className="kpi-row four">
-      <div className="kpi-card"><span>Next payout</span><strong>{summary?.nextPayout ? money(summary.nextPayout.amount, summary.nextPayout.currency) : '—'}</strong><small>{nextPayoutDetail}</small></div>
-      <div className="kpi-card"><span>Paid this month</span><strong>{money(summary?.paidInSelectedMonth || 0, 'INR')}</strong><small>Released, reconciled or paid evidence</small></div>
-      <div className="kpi-card"><span>On hold</span><strong>{money(summary?.onHold || 0, 'INR')}</strong><small>Active holds and blocked settlements</small></div>
-      <div className="kpi-card"><span>Payout account</span><strong>{summary?.payoutAccount.masked || 'Not configured'}</strong><small>{summary?.payoutAccount.masked ? summary.payoutAccount.verificationStatus || 'PENDING' : 'Not configured'} · {payoutAccountDetail}</small></div>
+    <div className="pay-cards">
+      <div>Next payout<strong>{next ? money(next.amount,next.currency) : '—'}</strong>
+        <small title={next?.periodFrom && next.periodTo ? shortDate(next.periodFrom)+' – '+shortDate(next.periodTo) : undefined}>
+          {next ? (Number(next.heldAmount)>0 ? money(next.heldAmount!,next.currency)+' on hold · ':'')+'Due '+shortDate(next.dueDate)+' · estimate' : 'No upcoming payout'}
+        </small>
+      </div>
+      <div>Paid in {month}<strong>{money(summary?.paidInSelectedMonth || 0)}</strong><small>{count==null?'This month':count+' payout'+(count===1?'':'s')}{summary?.includesTest?' · includes test data':''}</small></div>
+      <div>On hold<strong>{money(summary?.onHold || 0)}</strong><small>{!summary?.onHold?'Nothing held right now':holds[0]?.holdReasons?.[0] || 'Check the held statements below'}</small></div>
+      <div>Payout account<strong>{account?.masked?[account.bankName,account.masked].filter(Boolean).join(' '):account?.verificationStatus==='OUTLET_SPECIFIC'?'Select an outlet':'Not configured'}</strong>
+        <small>{account?.masked && <span className={'pay-tag '+(account.verificationStatus==='VERIFIED'?'paid':'hold')}>{account.verificationStatus==='VERIFIED'?'Verified':account.verificationStatus.toLowerCase()}</span>}{' '}
+        {account?.verificationStatus!=='OUTLET_SPECIFIC' && <a href={VENDOR_BASE+'/vendor/onboarding'+query+'#kyc-bank'} title="Bank changes require re-verification">{readOnly?'View':account?.masked?'Change':'Add account'}</a>}</small>
+      </div>
     </div>
-    <div className="toolbar"><div className="chips">
-      <button className={`chip ${tab === 'settlements' ? 'active' : ''}`} onClick={() => setTab('settlements')}>Settlement history</button>
-      <button className={`chip ${tab === 'releases' ? 'active' : ''}`} onClick={() => setTab('releases')}>Payout release history</button>
-      <button className={`chip ${tab === 'legacy' ? 'active' : ''}`} onClick={() => setTab('legacy')}>Legacy payout history</button>
-      {demoGateway&&<button className={'chip '+(tab==='recoveries'?'active':'')} onClick={()=>setTab('recoveries')}>Recoveries</button>}
-    </div></div>
+    <nav className="pay-links" aria-label="Payment views">{choices.map(([key,label])=><button key={key} aria-pressed={tab===key} onClick={()=>setTab(key)}>{label}</button>)}</nav>
+    {tab==='settlements' && <>
+      <SettlementTable batches={batches}/>
+      <p className="pay-hint">Open a statement for deductions and booking details. Tax and invoice shortcuts download this month’s Excel reports. <a href={reports}>All statements</a> · <a href={reports+'#tax-certificates'}>Tax reports</a> · <a href={reports+'#commission-invoices'}>Invoice reports</a></p>
+    </>}
     {tab==='recoveries'&&demoGateway&&<Recoveries/>}
-    {tab === 'settlements' && <Panel title="Settlement history">
-      <p className="muted">Gross, commission and tax values come from canonical settlement evidence. Tax fields show “—” when they were not captured separately.</p>
-      <div className="table-wrap"><table>
-        <thead><tr><th>Activity dates</th><th className="r">Bookings</th><th className="r">Gross sales</th><th className="r">Commission</th><th className="r">GST on commission</th><th className="r">TDS 194-O</th><th className="r">GST TCS</th><th className="r">Net payout</th><th>Status</th><th aria-label="Statement" /></tr></thead>
-        <tbody>{settlementRows}</tbody>
-      </table></div>
-      {!batches.length && <div className="empty">No canonical settlements yet.</div>}
-      <p className="muted">Commission invoices, when recorded, are available in Reports. <a href={VENDOR_BASE + "/vendor/reports"}>All statements</a>. Adjustment-only settlements do not generate commission invoices. Statements show tax amounts only when captured in the settlement evidence.</p>
-    </Panel>}
     {tab === 'releases' && <Panel title="Payout release history">
       <p className="muted">These rows record payout state and evidence in Voya. They do not represent a connected bank transfer.</p>
       <div className="table-wrap"><table><thead><tr><th>Batch</th><th>Due date</th><th>Amount</th><th>Reference</th><th>Status</th></tr></thead>
         <tbody>{payouts.map((payout) => <tr className="payout-release-row" key={payout.id}><td className="mono">{payout.mockTransfer && <small className="booking-test">Test transfer</small>}{payout.settlementBatch?.batchCode || '—'}</td><td>{shortDate(payout.dueDate)}</td><td>{money(payout.amount, payout.currency)}{Number(payout.heldAmount || 0) > 0 && <div className="muted">Held {money(payout.heldAmount!, payout.currency)}</div>}</td><td className="mono">{payout.reference || '—'}</td><td><Badge value={payout.status === 'READY_TO_RELEASE' && Number(payout.amount) <= 0 && Number(payout.heldAmount || 0) > 0 ? 'ON HOLD' : payout.status} />{payout.status === 'RELEASE_FAILED' && <p className="payout-failure-note">{payout.failureReason || 'Release failed. Our finance team will review the payout.'}</p>}<PayoutAttemptHistory attempts={payout.attempts} /></td></tr>)}</tbody>
       </table></div>
-      {!payouts.length && <div className="empty">No canonical payout release records yet.</div>}
+      {!payouts.length && <div className="empty">No payout releases yet.</div>}
     </Panel>}
-    {tab === 'legacy' && <Panel title="Legacy payout history">
-      <p className="muted">Historical and legacy payout records, retained separately from current settlement evidence.</p>
+    {tab === 'legacy' && <Panel title="Earlier payouts">
+      <p className="muted">These earlier payouts are kept separately from recent settlements.</p>
       <div className="table-wrap"><table><thead><tr><th>Reference</th><th>Due date</th><th>Amount</th><th>Historical status</th></tr></thead>
         <tbody>{legacy.map((payout) => <tr key={payout.id}><td className="mono">{payout.reference || payout.id}</td><td>{shortDate(payout.dueDate)}</td><td>{money(payout.amount, payout.currency)}</td><td><Badge value={payout.status} /></td></tr>)}</tbody>
       </table></div>
-      {!legacy.length && <div className="empty">No legacy payout records.</div>}
+      {!legacy.length && <div className="empty">No earlier payouts.</div>}
     </Panel>}
-  </>;
+  </div>;
 }
