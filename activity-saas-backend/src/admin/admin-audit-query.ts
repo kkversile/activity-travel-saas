@@ -18,6 +18,7 @@ type AuditRow = Omit<AuditLog, 'payload'> & {
   targetName: string | null;
   targetCode: string | null;
   targetContext: string | null;
+  targetProductId: string | null;
 };
 
 const peopleFilters: Record<string, Prisma.Sql> = {
@@ -225,7 +226,7 @@ export async function listAdminAudit(db: PrismaService, input: AuditFilters) {
       evt."publicCode" AS "publicCode",
       COALESCE(target.name, a."afterState"->>'productName', a."beforeState"->>'productName') AS "targetName",
       COALESCE(target_ref."publicCode", target.code) AS "targetCode",
-      COALESCE(target.context, tenant.name) AS "targetContext"
+      COALESCE(target.context, tenant.name) AS "targetContext", target_product.id AS "targetProductId"
     FROM ${source}
       LEFT JOIN "User" actor ON actor.id = a."actorId"
       LEFT JOIN "Tenant" tenant ON tenant.id = a."tenantId"
@@ -233,6 +234,11 @@ export async function listAdminAudit(db: PrismaService, input: AuditFilters) {
       LEFT JOIN "PublicIdentifier" actor_ref ON actor_ref."entityType" = 'USER' AND actor_ref."entityId" = actor.id
       LEFT JOIN LATERAL (${auditTarget}) target ON true
       LEFT JOIN "PublicIdentifier" target_ref ON target_ref."entityType" = target.kind AND target_ref."entityId" = target.key
+      LEFT JOIN "RatePlan" target_plan ON target.kind = 'RATE_PLAN' AND target_plan.id = target.key
+      LEFT JOIN "ProductVariant" target_variant ON target_variant.id = target_plan."variantId"
+      LEFT JOIN "Product" target_product ON target_product.id = CASE
+        WHEN target.kind = 'PRODUCT' THEN target.key ELSE target_variant."productId"
+      END AND target_product."deletedAt" IS NULL
     ${search ? where : Prisma.empty} ${order} ${search ? limit : Prisma.empty}
   `;
   return rows.map(row => ({

@@ -27,6 +27,7 @@ import { checkPlatformMargin, readPlatformMarginPolicy } from './commercial-marg
 import { getQaOnlyEligibilityOverride } from '../qa/qa-only-eligibility';
 import { CommercialCalculatorService } from './commercial-calculator.service';
 import { validateRuleConfig } from './commercial-validation';
+import { rateActivationAudit, rateAuditValues } from './rate-change-audit';
 import { selectEffectiveVersion } from './commercial-resolution';
 import { fingerprint } from '../bookings/booking-fingerprint';
 import { OptionSpecialTermsService } from './option-special-terms.service';
@@ -166,7 +167,8 @@ export class CommercialService {
       await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${id} FOR UPDATE`;
       const latest = await tx.ratePlanCommercialVersion.findFirst({ where: { ratePlanId: id }, orderBy: { versionNumber: 'desc' }, select: { versionNumber: true } });
       const version = await tx.ratePlanCommercialVersion.create({ data: { ratePlanId: id, versionNumber: (latest?.versionNumber || 0) + 1, effectiveFrom: from, effectiveTo: to, supplierModel: dto.supplierModel, currency: dto.currency || plan.currency, pricingUnit: dto.pricingUnit, supplierBaseAmount: dto.supplierBaseAmount, supplierCommissionPercent: dto.supplierCommissionPercent, bookingMode: dto.bookingMode, confirmationSlaMinutes: dto.confirmationSlaMinutes, sourcePayload: dto.sourcePayload as Prisma.InputJsonValue | undefined, createdById: user.sub, travellerPrices: dto.travellerPrices?.length ? { create: dto.travellerPrices.map((p) => ({ travellerType: p.travellerType, amount: p.amount })) } : undefined }, include: versionSelect });
-      await this.audit.write(tx, { actor: user, tenantId: this.tenantId(user), action: 'COMMERCIAL_VERSION_CREATED', entityType: 'RatePlanCommercialVersion', entityId: version.id, afterState: { ratePlanId: id, versionNumber: version.versionNumber, status: version.status } });
+      await this.audit.write(tx, { actor: user, tenantId: this.tenantId(user), action: 'COMMERCIAL_VERSION_CREATED', entityType: 'RatePlanCommercialVersion',
+        entityId: version.id, afterState: rateAuditValues(version), metadata: { ratePlanId: id, versionNumber: version.versionNumber, status: version.status } });
       await this.outbox.enqueue(tx, { tenantId: this.tenantId(user), eventType: 'COMMERCIAL_VERSION_CREATED', aggregateType: 'RatePlanCommercialVersion', aggregateId: version.id, payload: { ratePlanId: id, versionNumber: version.versionNumber } });
       return version;
     }).catch((error) => { if (error?.code === 'P2002') throw new ConflictException('Commercial version number was allocated concurrently; retry'); throw error; });
@@ -176,17 +178,21 @@ export class CommercialService {
     const version = await this.prisma.ratePlanCommercialVersion.findFirst({ where: { id, ratePlan: { variant: { product: { tenantId: this.tenantId(user) } } } }, include: { ratePlan: true } });
     if (!version) throw new NotFoundException('Commercial version not found');
     if (this.outletAccess) await this.ownedRatePlan(user, version.ratePlanId);
-    const from = dto.effectiveFrom ? new Date(dto.effectiveFrom) : version.effectiveFrom; const to = dto.effectiveTo ? new Date(dto.effectiveTo) : version.effectiveTo;
-    if (to && to <= from) throw new ConflictException('effectiveTo must be after effectiveFrom');
     return this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<Array<{ status: string }>>`SELECT "status"::text AS status FROM "RatePlanCommercialVersion" WHERE "id" = ${id} FOR UPDATE`;
       if (locked[0]?.status !== CommercialVersionStatus.DRAFT) throw new ConflictException('Only draft commercial versions are editable');
+      const before = await tx.ratePlanCommercialVersion.findUniqueOrThrow({ where: { id }, include: versionSelect });
+      const beforeState = rateAuditValues(before);
+      const from = dto.effectiveFrom ? new Date(dto.effectiveFrom) : before.effectiveFrom;
+      const to = dto.effectiveTo ? new Date(dto.effectiveTo) : before.effectiveTo;
+      if (to && to <= from) throw new ConflictException('effectiveTo must be after effectiveFrom');
       if (dto.travellerPrices) await tx.ratePlanTravellerPrice.deleteMany({ where: { commercialVersionId: id } });
       const updatedCount = await tx.ratePlanCommercialVersion.updateMany({ where: { id, status: CommercialVersionStatus.DRAFT }, data: { effectiveFrom: from, effectiveTo: to, supplierModel: dto.supplierModel, currency: dto.currency, pricingUnit: dto.pricingUnit, supplierBaseAmount: dto.supplierBaseAmount, supplierCommissionPercent: dto.supplierCommissionPercent, bookingMode: dto.bookingMode, confirmationSlaMinutes: dto.confirmationSlaMinutes } });
       if (updatedCount.count !== 1) throw new ConflictException('Commercial version was activated concurrently; reload and retry');
       if (dto.travellerPrices) await tx.ratePlanTravellerPrice.createMany({ data: dto.travellerPrices.map((p) => ({ commercialVersionId: id, travellerType: p.travellerType, amount: p.amount })) });
       const updated = await tx.ratePlanCommercialVersion.findUniqueOrThrow({ where: { id }, include: versionSelect });
-      await this.audit.write(tx, { actor: user, tenantId: this.tenantId(user), action: 'COMMERCIAL_VERSION_UPDATED', entityType: 'RatePlanCommercialVersion', entityId: id });
+      await this.audit.write(tx, { actor: user, tenantId: this.tenantId(user), action: 'COMMERCIAL_VERSION_UPDATED', entityType: 'RatePlanCommercialVersion',
+        entityId: id, beforeState, afterState: rateAuditValues(updated) });
       return updated;
     });
   }
@@ -211,16 +217,24 @@ export class CommercialService {
     if (version.status !== CommercialVersionStatus.DRAFT) throw new ConflictException('Only draft commercial versions can be activated');
     this.validateActivation(version);
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${version.ratePlanId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "RatePlanCommercialVersion" WHERE "id" = ${id} FOR UPDATE`;
       const candidate = await tx.ratePlanCommercialVersion.findUniqueOrThrow({ where: { id }, include: { travellerPrices: true } });
       if (candidate.status !== CommercialVersionStatus.DRAFT) throw new ConflictException('Only draft commercial versions can be activated');
-      const overlapping = await tx.ratePlanCommercialVersion.findMany({ where: { ratePlanId: candidate.ratePlanId, status: CommercialVersionStatus.ACTIVE, effectiveFrom: { lt: candidate.effectiveTo || new Date('9999-12-31') }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: candidate.effectiveFrom } }] } });
+      this.validateActivation(candidate);
+      const overlapping = await tx.ratePlanCommercialVersion.findMany({ where: { ratePlanId: candidate.ratePlanId, status: CommercialVersionStatus.ACTIVE,
+        effectiveFrom: { lt: candidate.effectiveTo || new Date('9999-12-31') }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: candidate.effectiveFrom } }] },
+        include: versionSelect });
       if (overlapping.length > 1 || overlapping.some((old) => old.effectiveFrom >= candidate.effectiveFrom || old.effectiveTo !== null)) throw new ConflictException({ code: 'COMMERCIAL_VERSION_OVERLAP_REQUIRES_SPLIT', message: 'The candidate overlaps an existing bounded or same-start commercial version; split the effective history explicitly' });
+      const rateChanges = rateActivationAudit(candidate, overlapping);
+      const previousEffectiveTo = overlapping[0]?.effectiveTo;
       for (const old of overlapping) await tx.ratePlanCommercialVersion.update({ where: { id: old.id }, data: { effectiveTo: candidate.effectiveFrom } });
       const activatedCount = await tx.ratePlanCommercialVersion.updateMany({ where: { id, status: CommercialVersionStatus.DRAFT }, data: { status: CommercialVersionStatus.ACTIVE, activatedById: user.sub } });
       if (activatedCount.count !== 1) throw new ConflictException('Commercial version was activated concurrently; reload and retry');
       const active = await tx.ratePlanCommercialVersion.findUniqueOrThrow({ where: { id }, include: versionSelect });
-      await this.audit.write(tx, { actor: user, tenantId: this.tenantId(user), action: 'COMMERCIAL_VERSION_ACTIVATED', entityType: 'RatePlanCommercialVersion', entityId: id, afterState: { status: active.status, cutoverAt: new Date().toISOString(), previousVersionId: overlapping[0]?.id, previousEffectiveTo: overlapping[0]?.effectiveTo, newVersionId: id } });
+      await this.audit.write(tx, { actor: user, tenantId: this.tenantId(user), action: 'COMMERCIAL_VERSION_ACTIVATED', entityType: 'RatePlanCommercialVersion', entityId: id,
+        ...rateChanges, metadata: { status: active.status, cutoverAt: new Date().toISOString(),
+          previousVersionId: overlapping[0]?.id, previousEffectiveTo, newVersionId: id } });
       await this.outbox.enqueue(tx, { tenantId: this.tenantId(user), eventType: 'COMMERCIAL_VERSION_ACTIVATED', aggregateType: 'RatePlanCommercialVersion', aggregateId: id, payload: { ratePlanId: candidate.ratePlanId, versionNumber: candidate.versionNumber } });
       return active;
     });

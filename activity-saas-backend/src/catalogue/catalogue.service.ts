@@ -8,6 +8,7 @@ import { distantPickupFeePattern, pickupLogistics, pickupZoneError } from '../co
 import { validMeetingPin } from '../common/single-product-qc';
 import { exceedsTicketMrp } from '../commercial/rate-plan-calendar-pricing';
 import { applyDueVendorCommercialChange } from '../commercial/vendor-commercial-schedule';
+import { rateActivationAudit } from '../commercial/rate-change-audit';
 import { previewMinimum } from './preview-basket';
 import { CutoffService } from '../eligibility/cutoff.service';
 import { ticketAgeBands, ageAssignedTicketBands } from '../common/vendor-editor-rules';
@@ -4270,7 +4271,7 @@ export class CatalogueService {
   private async activateActivityEditorVersions(
     tx: any,
     productId: string,
-    actorId: string,
+    actor: AuthUser,
     tenantId: string,
     plans?: string[],
   ) {
@@ -4284,10 +4285,16 @@ export class CatalogueService {
         { versionNumber: "asc" },
       ],
     });
-    for (const candidate of pending.filter(
+    for (const draft of pending.filter(
       (version) =>
         (version.sourcePayload as any)?.createdFromActivityEditor === true,
     )) {
+      await tx.$queryRaw`SELECT "id" FROM "RatePlan" WHERE "id" = ${draft.ratePlanId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "RatePlanCommercialVersion" WHERE "id" = ${draft.id} FOR UPDATE`;
+      const candidate = await tx.ratePlanCommercialVersion.findUnique({
+        where: { id: draft.id }, include: { travellerPrices: true },
+      });
+      if (candidate?.status !== "DRAFT") continue;
       if (
         !candidate.supplierModel ||
         !candidate.pricingUnit ||
@@ -4313,6 +4320,7 @@ export class CatalogueService {
         },
         include: { travellerPrices: true },
       });
+      const rateChanges = rateActivationAudit(candidate, overlapping);
       for (const old of overlapping) {
         const oldFrom = new Date(old.effectiveFrom);
         const oldTo = old.effectiveTo ? new Date(old.effectiveTo) : null;
@@ -4369,20 +4377,16 @@ export class CatalogueService {
       }
       await tx.ratePlanCommercialVersion.update({
         where: { id: candidate.id },
-        data: { status: "ACTIVE", activatedById: actorId },
+        data: { status: "ACTIVE", activatedById: actor.sub },
       });
       await this.audit.write(tx, {
-        actor: { sub: actorId, role: UserRole.ADMIN } as any,
+        actor,
         tenantId,
         action: "ACTIVITY_EDITOR_COMMERCIAL_VERSION_ACTIVATED",
         entityType: "RatePlanCommercialVersion",
         entityId: candidate.id,
-        afterState: {
-          productId,
-          ratePlanId: candidate.ratePlanId,
-          effectiveFrom: from,
-          effectiveTo: to,
-        },
+        ...rateChanges,
+        metadata: { productId, ratePlanId: candidate.ratePlanId },
       });
     }
   }
@@ -4479,7 +4483,7 @@ export class CatalogueService {
         await this.activateActivityEditorVersions(
           tx,
           candidate.productId,
-          user.sub,
+          user,
           candidate.product.tenantId,
         );
         const currentPublished = await tx.productRevision.findFirst({
@@ -6549,7 +6553,7 @@ export class CatalogueService {
             ...(scheduleId ? { scheduleId } : {}),
           });
         }
-        if (immediatePlanIds.length) await this.activateActivityEditorVersions(tx, productId, user.sub, tenantId, immediatePlanIds);
+        if (immediatePlanIds.length) await this.activateActivityEditorVersions(tx, productId, user, tenantId, immediatePlanIds);
         const response: any = {
           productId,
           saved: result,
