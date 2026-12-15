@@ -79,6 +79,21 @@ describe('FinanceService settlement reconciliation', () => {
     ]).toFixed(2)).toBe('20.25');
   });
 
+  it('selects only masked outlet bank details and status fields without creating payout evidence', async () => {
+    const bankAccount = { bankName: 'Outlet Bank', accountNumberMasked: '••••4821', active: true,
+      currency: 'INR', verificationStatus: 'VERIFIED' };
+    const findMany = jest.fn().mockResolvedValue([{ id: 'batch', outletId: 'main', vendorTenantId: 'vendor',
+      outlet: { id: 'main', name: 'Main', bankAccount }, lines: [], netPayable: '100', payout: null }]);
+    const prisma = { settlementBatch: { findMany }, settlementHold: { findMany: jest.fn().mockResolvedValue([]) },
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([]) } };
+    const [batch] = await new FinanceService(prisma as never, {} as never, {} as never).listBatches();
+    expect(findMany.mock.calls[0][0].include.outlet.select.bankAccount.select).toEqual({
+      bankName: true, accountNumberMasked: true, verificationStatus: true, active: true, currency: true,
+    });
+    expect(batch.outlet?.bankAccount).toEqual(bankAccount);
+    expect(batch.payout).toBeNull();
+  });
+
   it('lists a batch hold breakdown using public booking references and keeps paid records historical', async () => {
     const lines = [
       { id: 'line-1', bookingId: 'booking-1', lineType: 'BOOKING', netVendorPayable: new Prisma.Decimal('120.25'),
