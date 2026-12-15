@@ -696,6 +696,8 @@ html[data-default-midnight] .admin-shell {
 .admin-support-inbox > .btn { margin: 12px; }
 .admin-support-inbox td small { display: block; }
 .admin-support-inbox td .link-button { text-align: left; font-weight: 700; }
+.admin-support .admin-support-inbox .badge.open { background: var(--console-warning-bg); color: var(--console-warning); }
+.admin-support .admin-support-inbox .badge:is(.investigating, .waiting.on) { background: var(--console-info-bg); color: var(--console-info); }
 .support-priority { border-radius: 99px; padding: 3px 8px; font-weight: 650; font-size: .85em; }
 .support-priority.high { background: var(--bad-soft); color: var(--bad); }
 .support-priority.medium { background: var(--warn-soft); color: var(--warn); }

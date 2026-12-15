@@ -4,6 +4,32 @@ import type { AuthUser } from '../common/auth.types';
 const staff: AuthUser = { sub: 'staff', email: 'staff@example.test', tenantId: null, role: 'ADMIN', staffRole: 'SUPPLY' };
 
 describe('Admin support inbox search', () => {
+  it('resolves public booking references for the visible staff rows and keeps the partner list unchanged', async () => {
+    const dispute = { id: 'dispute', bookingId: 'public-booking', source: 'DISPUTE' };
+    const request = { id: 'request', bookingId: 'legacy-booking', source: 'VENDOR' };
+    const db = {
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([{ entityId: 'public-booking', publicCode: 'VY-1001' }]) },
+      booking: { findMany: jest.fn().mockResolvedValue([
+        { id: 'public-booking', bookingCode: 'hidden-legacy-code', channel: 'MAKE_MY_TRIP' },
+        { id: 'legacy-booking', bookingCode: 'LEG-20', channel: 'VOYA_WEB' },
+      ]) },
+      vendorSupportTicket: { findMany: jest.fn().mockResolvedValueOnce([dispute, request])
+        .mockResolvedValueOnce([{ id: 'request', source: 'VENDOR' }]) },
+    };
+    const service = new SupportService(db as never, {} as never, {} as never);
+    await expect(service.list({ ...staff, staffRole: 'OPERATIONS' }, true)).resolves.toEqual([
+      { ...dispute, bookingReference: 'VY-1001', bookingChannel: 'MAKE_MY_TRIP' },
+      { ...request, bookingReference: 'LEG-20' },
+    ]);
+    expect(db.publicIdentifier.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { entityType: 'BOOKING', entityId: { in: ['public-booking', 'legacy-booking'] } },
+    }));
+    await expect(service.list({ ...staff, role: 'VENDOR', tenantId: 'tenant' }, false))
+      .resolves.toEqual([{ id: 'request', source: 'VENDOR' }]);
+    expect(db.booking.findMany).toHaveBeenCalledTimes(1);
+    expect(db.publicIdentifier.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('combines a booking reference match with the role, status, and history cursor', async () => {
     const before = new Date('2026-12-14T10:00:00Z');
     const db = {

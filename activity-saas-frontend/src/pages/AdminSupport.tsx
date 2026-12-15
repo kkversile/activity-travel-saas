@@ -3,6 +3,7 @@ import { api } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SupportMessages, supportStatusLabels, type SupportMessage, type SupportSource, type SupportStatus } from './PartnerSupport';
+import { bookingDisplayChannel } from './admin-booking-presentation';
 
 type Priority = 'HIGH' | 'MEDIUM' | 'LOW';
 type StaffMember = { id: string; fullName: string };
@@ -10,7 +11,7 @@ type Ticket = {
   id: string; code: string; subject: string; source: SupportSource; priority: Priority; status: SupportStatus;
   createdAt: string; updatedAt: string; firstResponseAt: string | null; resolvedAt: string | null;
   tenant: { name: string }; assignee: StaffMember | null;
-  bookingChannel?: string;
+  bookingReference?: string; bookingChannel?: string;
 };
 type CaseBooking = {
   id: string; code: string; channel: string; canOpen: boolean; refundTab: string | null;
@@ -39,6 +40,7 @@ const formatDuration = (minutes: number) => {
 };
 const statusFor = (status: SupportStatus, source: SupportSource) => status === 'WAITING_VENDOR'
   ? `Waiting on ${source === 'AGENT' ? 'agent' : source === 'DISPUTE' ? 'guest' : 'vendor'}` : supportStatusLabels[status];
+const guestSource = (channel?: string) => channel ? `Guest (via ${bookingDisplayChannel({ channel })})` : 'Guest';
 
 function SupportMetrics({ data, paymentOnly }: { data: Summary; paymentOnly: boolean }) {
   return <div className={`kpi-row ${paymentOnly ? 'two' : 'three'} support-kpis`}>
@@ -279,8 +281,9 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
               const detail = await api.request<Detail>(path + '/' + row.id);
               replaceCaseLink(detail.id);
               select(detail);
-            }, setError)}>{row.subject}</button><small>{row.code}</small></td>
-            <td>{row.source === 'DISPUTE' ? (row.bookingChannel ? `Guest · ${row.bookingChannel.replaceAll('_', ' ')}` : 'Guest') : row.tenant.name}</td>
+            }, setError)}>{row.subject}</button>
+              <small>{row.code}{row.bookingReference && ` · Booking ${row.bookingReference}`}</small></td>
+            <td>{row.source === 'DISPUTE' ? guestSource(row.bookingChannel) : row.tenant.name}</td>
             <td>{sourceLabels[row.source]}</td>
             <td><span className={'support-priority ' + row.priority.toLowerCase()}>{priorities[row.priority]}</span></td>
             <td>{formatDuration(minutes)}{Boolean(overdue) && <small className="queue-sla overdue">First response overdue</small>}</td>
@@ -309,7 +312,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
         <button className="btn primary" disabled={busy || Boolean(bookingId && !scopedBookingCode)}>Log dispute</button>
       </form>}
       {ticket && <>
-        <p className="muted">{ticket.code} · {sourceLabels[ticket.source]} · {ticket.source === 'DISPUTE' ? ticket.booking?.channel.replaceAll('_', ' ') || 'Guest' : ticket.tenant.name}</p>
+        <p className="muted">{ticket.code} · {sourceLabels[ticket.source]} · {ticket.source === 'DISPUTE' ? guestSource(ticket.booking?.channel) : ticket.tenant.name}</p>
         {ticket.booking && <div className="status-actions">
           {ticket.booking.canOpen ? <a className="btn small" href={bookingPath(ticket.booking.id)}>Open booking {ticket.booking.code}</a> : <span>Booking {ticket.booking.code}</span>}
           {ticket.booking.refundTab && <a className="btn small" href={refundPath(ticket.booking, ticket.id, ticket.booking.refundTab)}>

@@ -42,7 +42,7 @@ export function bookingTestPaymentLabel(booking: AdminBooking) {
     .filter(Boolean).join(' · ');
 }
 
-export function bookingDisplayChannel(booking: AdminBooking) {
+export function bookingDisplayChannel(booking: Pick<AdminBooking, 'channel' | 'snapshot' | 'agentTenant'>) {
   const channel = booking.snapshot?.channelSnapshot;
   const code = (channel?.code || booking.channel || '').toUpperCase();
   if (['MMT', 'MAKE_MY_TRIP', 'MAKEMYTRIP'].includes(code)) return 'MMT';
