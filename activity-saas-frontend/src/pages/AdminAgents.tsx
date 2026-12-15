@@ -8,17 +8,12 @@ import AdminAgentGroups from './AdminAgentGroups';
 import { Badge, ErrorBox, Loading, Panel } from '../components/Ui';
 import { agentStatus, agentWalletPaymentMethods, creditAgingTotals, money, salesTotal, type AgentTier, type TravelAgent } from './admin-agent-data';
 import { OverdueAgentCredit } from './AgentCreditAging';
+import { workQueueHref } from './admin-work-queue-labels';
 
 type AgencyAction = 'credit' | 'wallet' | 'commercial';
 type AgencyApprovalType = 'AGENT_WALLET_CREDIT' | 'AGENT_COMMERCIAL' | 'AGENT_TIER_DEFAULTS';
 type ApprovalReceipt = { id?: string; publicCode?: string };
 type AgencyNotice = { message: string; receipt?: ApprovalReceipt & { type: AgencyApprovalType } };
-
-function approvalHref(type: AgencyApprovalType, id?: string) {
-  const params = new URLSearchParams({ type });
-  if (id) params.set('workItemId', id);
-  return import.meta.env.BASE_URL + 'admin/approvals?' + params;
-}
 
 export default function AdminAgents({ canImpersonate = false, canResetPassword = false, canManage = false, canManageGroups = false }: {
   canImpersonate?: boolean; canResetPassword?: boolean; canManage?: boolean; canManageGroups?: boolean;
@@ -159,7 +154,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
   if (loading) return <Loading />;
   const selected = agents.find((agent) => agent.id === selectedId) || null;
   const updateStatus = notice && <p role="status" className={selected ? undefined : 'alert success'}>{notice.message}
-    {notice.receipt && <> <a href={approvalHref(notice.receipt.type, notice.receipt.id)} target="_blank" rel="noopener">
+    {notice.receipt && <> <a href={workQueueHref(notice.receipt.type, notice.receipt.id)} target="_blank" rel="noopener">
       {notice.receipt.id ? 'Open approval request' : 'Open Work queue'}
     </a></>}
   </p>;
@@ -230,7 +225,7 @@ export default function AdminAgents({ canImpersonate = false, canResetPassword =
     <Panel title="Tiers" action={canManage && <button className="btn small" disabled={saving} onClick={() => { setEditingTiers(!editingTiers); setTiers(savedTiers); setTierReason(''); }}>
       {editingTiers ? 'Cancel edit' : 'Edit (needs approval)'}</button>}>
       {tierProposal && <p role="status">{['Tier defaults', tierProposal.publicCode].filter(Boolean).join(' ')} submitted for independent approval.{' '}
-        <a href={approvalHref('AGENT_TIER_DEFAULTS', tierProposal.id)} target="_blank" rel="noopener">
+        <a href={workQueueHref('AGENT_TIER_DEFAULTS', tierProposal.id)} target="_blank" rel="noopener">
           {tierProposal.id ? 'Open tier approval request' : 'Open Work queue'}
         </a></p>}
       {editingTiers ? <form onSubmit={event => void saveTiers(event)}>

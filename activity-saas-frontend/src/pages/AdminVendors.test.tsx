@@ -326,36 +326,66 @@ describe('Admin vendor list', () => {
     });
   });
 
-  it('opens the existing commercial proposal and submits a selected effective date', async () => {
+  it('submits the dated commercial proposal in the overview and links to its exact approval', async () => {
     const date = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Kolkata' })
       .format(new Date(Date.now() + 86_400_000));
     const [year, month] = date.split('-').map(Number);
+    const proposal = {
+      id: 'change-12', proposedSupplierModel: 'COMMISSIONABLE', proposedCommissionPercent: '12',
+      reviewer: 'REVENUE', status: 'PENDING', requestReason: 'Updated signed agreement', createdAt: '2026-12-15T10:00:00Z',
+    };
+    let pending: typeof proposal | null = null;
     const request = vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
       if (path === '/admin/vendors') return [vendorRow] as never;
       if (path === '/admin/vendors/vendor-1/overview') return vendorOverview as never;
       if (path === '/admin/vendors/vendor-1') return {
-        ...vendorRow, commercialTerms: { model: 'COMMISSIONABLE', commissionPercent: 14 }, products: [],
+        ...vendorRow, products: [], vendorCommercialChangeRequests: pending ? [pending] : [],
       } as never;
-      return { vendorOnboarding: null } as never;
+      if (path === '/admin/vendors/vendor-1/onboarding') return { vendorOnboarding: null } as never;
+      if (path === '/admin/vendors/vendor-1/commercial-review') return {
+        supplierModel: 'COMMISSIONABLE', commissionPercent: '14', payout: null,
+        managers: [], pending, canPropose: true, canSchedule: true, canEditPayout: true,
+      } as never;
+      if (path === '/admin/vendors/vendor-1/commercials') {
+        pending = proposal;
+        return pending as never;
+      }
+      throw new Error('Unexpected request ' + path);
     });
     render(<AdminVendors />);
     fireEvent.click(await screen.findByRole('button', { name: 'Coastal Adventures' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Propose change' }));
-    expect(await screen.findByRole('button', { name: 'Submit for review' })).toBeInTheDocument();
-    expect(screen.getByRole('spinbutton', { name: 'Commission / markup' })).toHaveValue(14);
-    expect(screen.queryByText('Weekly · Tuesday')).not.toBeInTheDocument();
+    const overview = within(screen.getByRole('dialog', { name: 'Coastal Adventures' }));
+    expect(await overview.findByRole('button', { name: 'Submit commercial change' })).toBeInTheDocument();
+    expect(overview.getByRole('spinbutton', { name: 'Commission %' })).toHaveValue(14);
+    expect(overview.getByText('Weekly · Tuesday')).toBeVisible();
+    expect(overview.queryByRole('button', { name: 'Save payout cycle' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Effective date' }));
     fireEvent.change(screen.getByLabelText('Effective date year'), { target: { value: String(year) } });
     fireEvent.change(screen.getByLabelText('Effective date month'), { target: { value: String(month - 1) } });
     const day = screen.getByRole('dialog', { name: 'Effective date calendar' }).querySelector<HTMLButtonElement>(`[data-day="${date}"]`)!;
     expect(day).toBeEnabled();
     fireEvent.click(day);
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Commission / markup' }), { target: { value: '12' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reason for change *' }), { target: { value: 'Updated signed agreement' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Submit for review' }));
+    fireEvent.change(overview.getByRole('spinbutton', { name: 'Commission %' }), { target: { value: '12' } });
+    fireEvent.change(overview.getByRole('textbox', { name: 'Reason for commercial change' }), { target: { value: 'Updated signed agreement' } });
+    fireEvent.click(overview.getByRole('button', { name: 'Submit commercial change' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith('/admin/vendors/vendor-1/commercials', {
       method: 'PATCH', body: JSON.stringify({ supplierModel: 'COMMISSIONABLE', commissionPercent: 12, reason: 'Updated signed agreement', effectiveOn: date }),
     }));
+    const approval = await overview.findByRole('link', { name: 'Open approval request' });
+    expect(approval).toHaveAttribute('href', '/admin/approvals?type=VENDOR_COMMERCIAL&workItemId=change-12');
+    expect(approval).toHaveAttribute('target', '_blank');
+    expect(overview.getByText(/12% commission awaiting Revenue approval/)).toBeVisible();
+    expect(request).not.toHaveBeenCalledWith('/admin/vendors/vendor-1');
+
+    fireEvent.click(overview.getByRole('button', { name: 'Close commercial terms' }));
+    fireEvent.click(overview.getByRole('button', { name: 'Propose change' }));
+    expect(await overview.findByRole('link', { name: 'Open approval request' })).toHaveAttribute('href', approval.getAttribute('href'));
+    fireEvent.click(overview.getByRole('button', { name: 'Manage vendor' }));
+    await screen.findByRole('heading', { name: 'Commercial changes' });
+    expect(screen.getByRole('link', { name: 'Open approval request' })).toHaveAttribute('href', approval.getAttribute('href'));
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument();
   });
 
   it('shows mixed effective commercial terms without presenting an average commission', async () => {

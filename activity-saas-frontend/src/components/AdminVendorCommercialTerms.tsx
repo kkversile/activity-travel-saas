@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { ErrorBox, Loading } from './Ui';
 import VendorCommercialEffectiveDate, { vendorCommercialDate } from './VendorCommercialEffectiveDate';
+import { workQueueHref } from '../pages/admin-work-queue-labels';
 
 const models = { COMMISSIONABLE: 'Commission', NET_RATE: 'Net rate' };
 const cycles = { WEEKLY: 'Weekly', FORTNIGHTLY: 'Fortnightly', MANUAL: 'Manual', DAILY: 'Daily', POST_SERVICE: 'After service' };
@@ -26,7 +27,7 @@ type ReviewTerms = {
   managerName: string | null;
   managers: { id: string; fullName: string; email?: string }[];
   initialCommissionReview?: { limit: number; unapprovedCommission: boolean } | null;
-  pending: { proposedSupplierModel: Model; proposedCommissionPercent: string | null; reviewer: 'REVENUE' | 'SUPER_ADMIN'; effectiveAt?: string | null } | null;
+  pending: { id?: string; proposedSupplierModel: Model; proposedCommissionPercent: string | null; reviewer: 'REVENUE' | 'SUPER_ADMIN'; effectiveAt?: string | null } | null;
   scheduled?: { proposedSupplierModel: Model; proposedCommissionPercent: string | null; effectiveAt: string } | null;
   canSchedule?: boolean;
   canPropose: boolean;
@@ -41,8 +42,9 @@ function termsLabel(model: Model | null, commission: string | null) {
   return model === 'COMMISSIONABLE' && commission != null ? `${Number(commission)}% commission` : models[model];
 }
 
-export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact = false, onEditStateChange }: {
-  tenantId: string; onSaved?: () => Promise<void>; compact?: boolean; onEditStateChange?: (state: CommercialEditState) => void;
+export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact = false, modelOnly = false, onEditStateChange }: {
+  tenantId: string; onSaved?: () => Promise<void>; compact?: boolean; modelOnly?: boolean;
+  onEditStateChange?: (state: CommercialEditState) => void;
 }) {
   const formId = useId();
   const [terms, setTerms] = useState<ReviewTerms>();
@@ -56,6 +58,7 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact 
   const [busy, setBusy] = useState<Section>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [submittedRequestId, setSubmittedRequestId] = useState<string>();
   const path = `/admin/vendors/${tenantId}`;
   const reviewPath = path + '/commercial-review';
 
@@ -87,14 +90,16 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact 
     setError('');
     setNotice('');
     try {
-      const result = await api.request<{ status?: string }>(endpoint, { method, body: JSON.stringify(body) });
+      const result = await api.request<{ status?: string; id?: string }>(endpoint, { method, body: JSON.stringify(body) });
       setNotice(result?.status === 'SAVED_FOR_ONBOARDING' ? 'Commercial terms saved for onboarding.' : message);
       if (section === 'model') {
+        setSubmittedRequestId(result?.status === 'SAVED_FOR_ONBOARDING' ? undefined : result?.id);
         setReason('');
         setEffectiveOn('');
         window.dispatchEvent(new Event('voya:approvals-changed'));
       }
       apply(await api.request<ReviewTerms>(reviewPath), section);
+      if (section === 'model') setSubmittedRequestId(undefined);
       if (section === 'model') await onSaved?.();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
@@ -207,9 +212,11 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact 
   </>;
   const initialApprovalNotice = initialCommission &&
     <p className="muted">Commission above {initialCommission.limit}% requires Revenue approval before the vendor can be approved.</p>;
+  const openReview = (id: string) => <a href={workQueueHref('VENDOR_COMMERCIAL', id)} target="_blank" rel="noopener">Open approval request</a>;
   const pendingNotice = pending && <p role="status">
     {termsLabel(pending.proposedSupplierModel, pending.proposedCommissionPercent)} awaiting {pending.reviewer === 'SUPER_ADMIN' ? 'Super Admin' : 'Revenue'} approval.
     {pending.effectiveAt && ` Requested for ${vendorCommercialDate(pending.effectiveAt)}.`}
+    {pending.id && <> {openReview(pending.id)}</>}
   </p>;
   const scheduledNotice = scheduled && <p role="status">
     {termsLabel(scheduled.proposedSupplierModel, scheduled.proposedCommissionPercent)} scheduled for {vendorCommercialDate(scheduled.effectiveAt)}.
@@ -217,7 +224,7 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact 
   const reviewNotice = <p className="muted">Revenue reviews commercial changes. Changes over five percentage points require Super Admin approval.</p>;
 
   return <div className={compact ? 'vendor-commercial-review vendor-commercial-compact' : 'vendor-commercial-review'}>
-    {notice && <p className="alert success" role="status">{notice}</p>}
+    {notice && <p className="alert success" role="status">{notice}{submittedRequestId && <> {openReview(submittedRequestId)}</>}</p>}
     {error && <div role="alert"><ErrorBox error={error} /></div>}
     {compact ? <>
       <div className="form-grid two">{modelField}{commissionField}{cycleField}{managerField}</div>
@@ -239,10 +246,11 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact 
       <form onSubmit={submitModel}>
         <p><strong>{initialCommission?.unapprovedCommission ? 'Unapproved terms' : 'Current terms'}</strong> · {termsLabel(terms.supplierModel, terms.commissionPercent)}</p>
         {initialApprovalNotice}
-        <div className="form-grid two">{modelField}{model === 'COMMISSIONABLE' && commissionField}</div>
+        {(!modelOnly || terms.canPropose && !pending && !scheduled) &&
+          <div className="form-grid two">{modelField}{model === 'COMMISSIONABLE' && commissionField}</div>}
         {pendingNotice || scheduledNotice || (terms.canPropose && <>{modelSave}{!initialCommission && reviewNotice}</>)}
       </form>
-      <form onSubmit={submitCycle}>
+      {!modelOnly && <><form onSubmit={submitCycle}>
         <p><strong>Current payout cycle</strong> · {currentPayout}{terms.payout && !terms.payout.active && ' · Inactive'}</p>
         <div className="form-grid two">{cycleField}{dayField}</div>
         {terms.canEditPayout ? <button className="btn" disabled={Boolean(busy) || !canSaveCycle}>Save payout cycle</button>
@@ -251,7 +259,7 @@ export default function AdminVendorCommercialTerms({ tenantId, onSaved, compact 
       <form onSubmit={submitManager}>
         <p><strong>Current Supply manager</strong> · {terms.managerName || 'Unassigned'}</p>
         {terms.canAssignManager && <>{managerField}<button className="btn" disabled={Boolean(busy) || !managerChanged}>Save Supply manager</button></>}
-      </form>
+      </form></>}
     </>}
   </div>;
 }
