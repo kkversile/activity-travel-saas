@@ -1,0 +1,15 @@
+.recovery { min-width:0; color:var(--voya-surface-text,var(--ink)); }
+.recovery-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(138px,1fr)); gap:12px; margin:18px 0; }
+.recovery-grid>div,.recovery-callout { padding:16px; border-radius:12px; border:1px solid var(--voya-border,var(--line)); background:var(--voya-surface); }
+.recovery-callout { margin-top:14px; overflow-wrap:anywhere }
+.recovery-grid span, .recovery td small { display:block; font-size:12px; opacity:.8; }
+.recovery-grid strong { display:block; margin-top:6px; font-size:22px; font-variant-numeric:tabular-nums; }
+.recovery-tools {display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0}
+.recovery-tools input { max-width:100%; padding:9px; border-radius:8px; border:1px solid var(--voya-border,var(--line)); background:var(--voya-surface); color:inherit }
+.recovery-tools label {display:grid;gap:4px;min-width:0}
+.recovery-tools .chips {display:flex;gap:5px;flex-wrap:wrap; margin-right:auto}
+.recovery .r { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
+.recovery .table-wrap {overflow-x:auto}
+.recovery-state {display:inline-flex; border-radius:20px; padding:4px 9px; background:color-mix(in srgb,currentColor 9%,transparent);font-size:12px;font-weight:600}
+.recovery .booking-pay table {font-size:13px}
+.recovery td {overflow-wrap:anywhere}

@@ -63,7 +63,7 @@ it('opens a row, confirms it and refreshes the action counter', async () => {
   fireEvent.click(action);
   fireEvent.click(await screen.findByText('Test guest'));
   const dialog = within(await screen.findByRole('dialog'));
-  fireEvent.click(dialog.getByRole('button', { name: 'Confirm' }));
+  fireEvent.click(dialog.getByRole('button', { name: 'Accept booking' }));
   expect(await screen.findByText('QA-10 confirmed.')).toBeVisible();
   expect(spy).toHaveBeenCalledWith('/vendor/bookings/book/confirm', { method: 'POST' });
   expect(await screen.findByRole('button', { name: 'Needs action 0' })).toBeVisible();
@@ -74,8 +74,8 @@ it('blocks decisions after the deadline while waiting for the scheduled sweep', 
   render(<Bookings />);
   fireEvent.click(await screen.findByRole('button', { name: 'View QA-10' }));
   const dialog = within(await screen.findByRole('dialog'));
-  expect(dialog.getByRole('button', { name: 'Confirm' })).toBeDisabled();
-  expect(dialog.getByRole('button', { name: 'Reject' })).toBeDisabled();
+  expect(dialog.getByRole('button', { name: 'Accept booking' })).toBeDisabled();
+  expect(dialog.getByRole('button', { name: 'Decline' })).toBeDisabled();
   expect(dialog.getByText('Deadline passed')).toBeVisible();
 });
 it('exports the same queue and product filters as the paginated table', async () => {

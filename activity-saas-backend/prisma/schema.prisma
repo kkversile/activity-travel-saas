@@ -3482,6 +3482,7 @@ model BookingCancellation {
 }
 
 model Refund {
+  vendorRecovery VendorRecovery?
   autoReason        String?
   autoAttempts      Int @default(0)
   autoRetryLimit    Int @default(0)
@@ -3560,6 +3561,7 @@ model FinancialEvent {
 }
 
 model Payout {
+  mockOnDemand Boolean @default(false)
   mockTransfer Boolean @default(false)
   id                      String                         @id @default(uuid())
   tenantId                String
@@ -3661,6 +3663,7 @@ model VendorSettlementPolicy {
 }
 
 model CancellationVendorSettlementResolution {
+  recovery VendorRecovery?
   id                     String              @id @default(uuid())
   cancellationId         String              @unique
   cancellation           BookingCancellation @relation(fields: [cancellationId], references: [id], onDelete: Restrict)
@@ -3704,6 +3707,8 @@ model SettlementHold {
 }
 
 model SettlementBatch {
+  originalRecoveries VendorRecovery[]
+  recoveryEntries RecoveryEntry[]
   id                 String                      @id @default(uuid())
   batchCode          String                      @unique
   vendorTenantId     String
@@ -4571,6 +4576,8 @@ model AdminReportSchedule {
 
 // Standalone Phase 11 records stay unlinked. New orders attach to a booking at capture.
 model PaymentGatewayConfig {
+  recoveryReminderDays Int @default(7)
+  recoveryOverdueDays Int @default(30)
   autoReject        Boolean @default(true)
   autoExpiry        Boolean @default(true)
   autoWeather       Boolean @default(true)
@@ -4645,4 +4652,40 @@ model PaymentWebhookEvent {
   transaction PaymentTransaction @relation(fields:[transactionId],references:[id])
   outcome String
   receivedAt DateTime @default(now())
+}
+
+model VendorRecovery {
+  id String @id @default(uuid())
+  vendorTenantId String
+  outletId String
+  currency String
+  refundId String @unique
+  refund Refund @relation(fields:[refundId], references:[id], onDelete:Restrict)
+  resolutionId String @unique
+  resolution CancellationVendorSettlementResolution @relation(fields:[resolutionId], references:[id], onDelete:Restrict)
+  originalBatchId String
+  originalBatch SettlementBatch @relation(fields:[originalBatchId], references:[id], onDelete:Restrict)
+  amount Decimal @db.Decimal(18,4)
+  recovered Decimal @default(0) @db.Decimal(18,4)
+  reserved Decimal @default(0) @db.Decimal(18,4)
+  createdAt DateTime @default(now())
+  remindedAt DateTime?
+  escalatedAt DateTime?
+  closedAt DateTime?
+  entries RecoveryEntry[]
+  @@index([vendorTenantId,outletId,currency,closedAt])
+}
+
+model RecoveryEntry {
+  id String @id @default(uuid())
+  recoveryId String
+  recovery VendorRecovery @relation(fields:[recoveryId], references:[id],onDelete:Restrict)
+  batchId String?
+  batch SettlementBatch? @relation(fields:[batchId], references:[id],onDelete:Restrict)
+  amount Decimal @db.Decimal(18,4)
+  reference String @unique
+  actorId String
+  createdAt DateTime @default(now())
+  appliedAt DateTime?
+  @@unique([batchId,recoveryId])
 }

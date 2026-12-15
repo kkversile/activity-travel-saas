@@ -1,3 +1,4 @@
+import Recoveries, { demoGateway } from './Recoveries';
 import HistoricalWeatherRefunds from './HistoricalWeatherRefunds';
 import AdminRefundCompletion, { canRecordRefundFunder, refundFunderLabel, refundPaymentLabel, refundVendorRecoveryLabel, type RefundCompletionRow, type RefundEvidence } from './AdminRefundCompletion';
 import AdminRefundReview, { refundReviewLabel } from './AdminRefundReview';
@@ -44,7 +45,7 @@ export type Payout = { mockTransfer?:boolean; hasTestPayments?: boolean; referen
     handoffAt?: string | null; requestedAmount?: string | number; note?: string | null; requestedById: string;
     requestedBy?: { fullName: string; email: string }; reviewedBy?: { fullName: string; email: string }; reviewReason?: string | null } | null;
 };
-type Tab = 'batch' | 'wallets' | 'refunds' | 'invoices' | 'banks' | 'reconciliation' | 'batches' | 'payouts' | 'holds' | 'adjustments' | 'policies' | 'configuration';
+type Tab = 'recoveries' | 'batch' | 'wallets' | 'refunds' | 'invoices' | 'banks' | 'reconciliation' | 'batches' | 'payouts' | 'holds' | 'adjustments' | 'policies' | 'configuration';
 type FinanceAgent = AgentCreditAccount & { id: string; name: string; agentProfile?: { legalBusinessName?: string; verificationStatus: string } | null; agentCommercialProfile?: { walletBalance?: string | number; creditOutstanding?: string | number; creditLimit?: string | number } | null };
 const financeTabs: Array<[Tab, string]> = [['batch', 'Payout batch'], ['holds', 'Holds'], ['refunds', 'Refunds'], ['wallets', 'Agent wallets'], ['invoices', 'Invoices & tax'], ['reconciliation', 'Reconciliation']];
 type AgentWalletLedgerRow = { id: string; publicCode?: string | null; entryType: string; paymentMethod?: string | null; amount: string | number;
@@ -201,7 +202,7 @@ function LiabilityDialog({ liability, busy, error, onClose, onSubmit }: {
 function financeLocation() {
   const params = new URLSearchParams(window.location.search);
   const requestedTab = params.get('tab');
-  const tab: Tab = requestedTab === 'refunds' || requestedTab === 'wallets' || requestedTab === 'reconciliation' ||
+  const tab: Tab = (demoGateway && requestedTab === 'recoveries') || requestedTab === 'refunds' || requestedTab === 'wallets' || requestedTab === 'reconciliation' ||
     requestedTab === 'payouts' || requestedTab === 'holds' ? requestedTab : 'batch';
   const walletEntry = params.get('walletEntry');
   const walletAgency = params.get('walletAgency');
@@ -481,8 +482,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     clearPayoutSelection();
     const url = new URL(window.location.href);
     if (reviewScope === 'second-approval') url.searchParams.delete('section');
-    if (next === 'refunds') url.searchParams.set('tab', 'refunds');
-    else if (url.searchParams.get('tab') === 'refunds') url.searchParams.delete('tab');
+    if (next === 'refunds' || next==='recoveries') url.searchParams.set('tab',next);
+    else if (['refunds','recoveries'].includes(url.searchParams.get('tab')||'')) url.searchParams.delete('tab');
     if (url.search !== window.location.search) window.history.replaceState(window.history.state, '', url);
     setReviewScope(null);
     setTab(next);
@@ -503,7 +504,9 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         {credit.undatedAccounts > 0 && <small>Due dates unavailable for balances at {credit.undatedAccounts} {credit.undatedAccounts === 1 ? 'agency' : 'agencies'}.</small>}</div>
     </div>
     <div className="queue-filters" role="group" aria-label="Finance sections">{financeTabs.map(([value, label]) =>
-      <button key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}{value === 'refunds' ? ' ' : ''}{value === 'refunds' && <span className="admin-tab-count">{refundsPending.length}</span>}</button>)}</div>
+      <button key={value} aria-pressed={tab === value} onClick={() => selectTab(value)}>{label}{value === 'refunds' ? ' ' : ''}{value === 'refunds' && <span className="admin-tab-count">{refundsPending.length}</span>}</button>)}
+      {demoGateway&&<button aria-pressed={tab==='recoveries'} onClick={()=>selectTab('recoveries')}>Vendor recoveries</button>}</div>
+    {tab==='recoveries' && demoGateway && <Recoveries admin configure={canConfigure}/>}
     {tab === 'batch' && <><div className="admin-dashboard-tools"><label>Payout week <select value={week} onChange={event => setWeek(event.target.value)}>
       <option value="">All listed weeks</option>{weeks.map(start => <option key={start} value={start}>Week of {start}</option>)}</select></label></div>
       <AdminPayoutProgress payouts={visiblePayouts} />
