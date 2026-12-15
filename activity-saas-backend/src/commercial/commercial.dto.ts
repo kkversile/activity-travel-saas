@@ -43,6 +43,9 @@ export class CreateAgentGroupDto { @IsString() code!: string; @IsString() name!:
 export class AgentGroupMemberDto { @IsString() agentTenantId!: string; }
 export class QuoteTravellerDto { @IsEnum(TravellerType) travellerType!: TravellerType; @Type(() => Number) @IsInt() @Min(0) quantity!: number; }
 export class CalculatorOptionsDto { @IsOptional() @IsString() @MaxLength(200) q?: string; }
+export class PriceCalculatorOptionsDto extends CalculatorOptionsDto {
+  @IsOptional() @IsString() @MaxLength(120) ratePlanId?: string;
+}
 export class CommercialRuleScopeOptionsDto extends CalculatorOptionsDto {
   @IsEnum(CommercialScopeType) scope!: CommercialScopeType;
 }
@@ -51,6 +54,9 @@ export class AdminPricePreviewDto extends QuoteDto {
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(120) previewAgentTier?: string;
   @IsOptional() @IsString() @MaxLength(100) commissionBoostVersionId?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000) expectedBookings?: number;
+  @IsOptional() @IsString() @MaxLength(120) previewSessionId?: string;
+  @IsOptional() @IsBoolean() openDated?: boolean;
+  @IsOptional() @IsBoolean() beforeAgencyTerms?: boolean;
 }
 export class VendorPromotionPreviewDto {
   @IsString() ratePlanId!: string;

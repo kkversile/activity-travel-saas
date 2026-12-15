@@ -18,7 +18,8 @@ describe('Admin pricing calculator', () => {
   it('uses the selected service session for date and departure pricing, and keeps unmatched codes as estimates', async () => {
     const session = { serviceDate: new Date('2026-12-25'), startsAt: new Date('2026-12-25T02:30:00Z'),
       sessionKey: 'CHRISTMAS-MORNING', scheduleTemplateId: 'winter', slotTemplate: { slotCode: 'MORNING' } };
-    const findMany = jest.fn().mockResolvedValueOnce([session]).mockResolvedValueOnce([]).mockResolvedValueOnce([session, session]);
+    const findMany = jest.fn().mockResolvedValueOnce([session]).mockResolvedValueOnce([])
+      .mockResolvedValueOnce([session, session]).mockResolvedValueOnce([session]).mockResolvedValueOnce([]);
     const service = new CommercialService({ serviceSession: { findMany } } as unknown as PrismaService, {} as never, {} as never, {} as never);
     const evaluate = jest.spyOn(service, 'evaluateInternal').mockResolvedValue({ finalAmount: '1500.00' } as never);
     const selection = { serviceDate: '2026-12-24T21:00:00Z', ratePlanId: 'rp', units: 1, travellers: [],
@@ -30,6 +31,7 @@ describe('Admin pricing calculator', () => {
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
       serviceDate: session.serviceDate, status: 'OPEN', archivedAt: null,
       scheduleTemplate: { status: 'ACTIVE', archivedAt: null, ratePlanMappings: { some: { ratePlanId: 'rp', active: true } } },
+      AND: [{ OR: [{ slotTemplateId: null }, { slotTemplate: { active: true, archivedAt: null } }] }],
       OR: [{ sessionKey: 'CHRISTMAS-MORNING' }, { slotTemplate: { slotCode: 'CHRISTMAS-MORNING' } }],
     }, take: 2 }));
     expect(evaluate.mock.calls[0][0]).toMatchObject({
@@ -42,7 +44,25 @@ describe('Admin pricing calculator', () => {
     expect(evaluate.mock.calls[1][0]).toMatchObject({ serviceDate: new Date(selection.serviceDate), slotCode: 'FUTURE' });
     expect(evaluate.mock.calls[1][0]).not.toHaveProperty('scheduleTemplateId');
     await expect(service.adminPricePreview(selection)).rejects.toThrow('More than one session matches');
-    expect(evaluate).toHaveBeenCalledTimes(2);
+    await expect(service.adminPricePreview({ ...selection, previewSessionId: 'selected' })).resolves.toMatchObject({
+      previewSlot: { code: 'MORNING', matched: true, startsAt: session.startsAt },
+    });
+    expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'selected', serviceDate: session.serviceDate }),
+    }));
+    await expect(service.adminPricePreview({ ...selection, previewSessionId: 'closed' })).rejects.toThrow('The linked departure is no longer open');
+    expect(evaluate).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves an open-dated catalogue quote before agency-specific terms', async () => {
+    const service = new CommercialService({} as PrismaService, {} as never, {} as never, {} as never);
+    const evaluate = jest.spyOn(service, 'evaluateInternal').mockResolvedValue({ finalAmount: '1500' } as never);
+    const selection = { serviceDate: '2026-12-24T00:00:00Z', ratePlanId: 'rp', units: 1, travellers: [],
+      channel: 'VOYA_AGENT', openDated: true, beforeAgencyTerms: true };
+    await service.adminPricePreview(selection);
+    expect(evaluate.mock.calls[0][0]).toMatchObject({ openDated: true, agentFacingRequired: false, channel: 'VOYA_AGENT' });
+    await expect(service.adminPricePreview({ ...selection, agentTenantId: 'agent' })).rejects.toThrow('without selecting an agency or tier');
+    expect(evaluate).toHaveBeenCalledTimes(1);
   });
 
   it('prices a tier before agency-specific terms and uses an approved tier rule when applicable', async () => {

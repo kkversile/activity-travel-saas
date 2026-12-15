@@ -3,12 +3,13 @@ import { api } from '../api';
 import { ErrorBox, Field, Panel } from '../components/Ui';
 import { SharedDatePicker } from '../components/SharedDatePicker';
 import { describeRule, pricingRuleScope, ruleKindLabels, ruleScopeLabels, type PricingRule } from './AdminPricingRules';
+import { quoteTravellerLabels, readProductQuoteContext, type QuoteTravellerType } from './admin-product-quote-link';
 
 type Plan = { id: string; name: string; code: string; option: string; product: string; validFrom: string; validTo: string };
 type PreviewTier = { name: string; commissionPercent: number };
 export type PriceChannel = { id: string; code: string; name: string; type?: 'DIRECT' | 'INTERNAL_MARKETPLACE' | 'OTA' | 'PARTNER_API'; supportsChannelMarkup?: boolean };
 export type PriceMarginPolicy = { minimumPercent: number; websiteGatewayFeePercent: number };
-type Options = { plans: Plan[]; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[]; tiers?: PreviewTier[]; marginPolicy: PriceMarginPolicy };
+type Options = { plans: Plan[]; selectedPlan?: Plan | null; morePlans: boolean; channels: PriceChannel[]; agents: { id: string; name: string; tier?: string }[]; tiers?: PreviewTier[]; marginPolicy: PriceMarginPolicy };
 export type BoostScenario = { id: string; ratePlanId: string; plan: string; product: string; from: string; to?: string; weekdays: string[] };
 export type SavedBoostEstimate = { total: string; currency: string; expectedBookings: number; date: string; channel: string };
 type BoostEstimate =
@@ -32,6 +33,7 @@ const serviceTime = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', time
 const indiaDateTimeInput = (date: Date) => new Date(date.getTime() + 330 * 60000).toISOString().slice(0, 16);
 const knownChannels = [{ code: 'VOYA_WEB', name: 'Website & app' }, { code: 'VOYA_AGENT', name: 'Agent portal' }];
 const weekdays = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const travellerTypes = Object.keys(quoteTravellerLabels) as QuoteTravellerType[];
 const displayMarginPercent = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 export const formatBoostRevenue = (value: string, currency: string) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency, signDisplay: 'exceptZero' }).format(Number(value));
@@ -88,48 +90,59 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
   boost?: BoostScenario;
   onUseEstimate?: (estimate: SavedBoostEstimate) => void;
 }) {
+  const [linkedQuote] = useState(() => boost ? undefined : readProductQuoteContext(window.location.search));
+  const [linkedPlanId, setLinkedPlanId] = useState(linkedQuote?.ratePlanId);
+  const [sessionId, setSessionId] = useState(linkedQuote?.sessionId ?? undefined);
+  const [openDated, setOpenDated] = useState(linkedQuote?.openDated);
   const [options, setOptions] = useState<Options>();
   const [search, setSearch] = useState('');
   const [plan, setPlan] = useState<Plan>();
   const [manualId, setManualId] = useState('');
-  const [channel, setChannel] = useState('VOYA_WEB');
+  const [channel, setChannel] = useState(linkedQuote?.channel ?? 'VOYA_WEB');
   const [agent, setAgent] = useState('');
-  const [agentBasis, setAgentBasis] = useState<'tier' | 'agency'>('tier');
+  const [agentBasis, setAgentBasis] = useState<'tier' | 'agency' | 'catalogue'>(linkedQuote?.channel === 'VOYA_AGENT' ? 'catalogue' : 'tier');
   const [agentTier, setAgentTier] = useState('');
-  const [date, setDate] = useState(() => boost ? firstBoostDate(boost) : indiaDateTimeInput(new Date()));
-  const [units, setUnits] = useState('1');
-  const [adults, setAdults] = useState('1');
-  const [children, setChildren] = useState('0');
-  const [seniors, setSeniors] = useState('0');
-  const [slot, setSlot] = useState('');
+  const [date, setDate] = useState(() => boost ? firstBoostDate(boost)
+    : linkedQuote ? indiaDateTimeInput(new Date(linkedQuote.serviceDate + 'T00:00:00Z')) : indiaDateTimeInput(new Date()));
+  const [units, setUnits] = useState(String(linkedQuote?.units ?? 1));
+  const [quantities, setQuantities] = useState(() => Object.fromEntries(travellerTypes.map(type => [type,
+    String(linkedQuote ? linkedQuote.travellers.find(item => item.travellerType === type)?.quantity ?? 0 : Number(type === 'ADULT')),
+  ])) as Record<QuoteTravellerType, string>);
+  const [slot, setSlot] = useState(linkedQuote?.slotCode ?? '');
   const [expectedBookings, setExpectedBookings] = useState('');
   const [optionsError, setOptionsError] = useState('');
   const [response, setResponse] = useState<{ key: string; quote?: Quote; error?: string }>();
   const isAgent = channel === 'VOYA_AGENT';
+  const beforeAgencyTerms = isAgent && agentBasis === 'catalogue';
   const tiers = options?.tiers ?? [];
   const tierPreview = isAgent && agentBasis === 'tier' ? tiers.find(item => item.name === agentTier) ?? tiers[0] : undefined;
-  const planId = boost?.ratePlanId || manualId.trim() || plan?.id;
+  const planId = boost?.ratePlanId || manualId.trim() || plan?.id || linkedPlanId;
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
-      api.request<Options>('/admin/commercial/quote-options?q=' + encodeURIComponent(search)).then(result => {
+      const params = new URLSearchParams({ q: search });
+      if (linkedPlanId) params.set('ratePlanId', linkedPlanId);
+      api.request<Options>('/admin/commercial/quote-options?' + params).then(result => {
         if (!active) return;
         setOptions(result); onChannels?.(result.channels); onMarginPolicy?.(result.marginPolicy); setOptionsError('');
-        if (!search) setPlan(current => current ?? result.plans.find(p => new Date(p.validFrom) <= new Date() && new Date(p.validTo) >= new Date()) ?? result.plans[0]);
+        if (!search) setPlan(current => current ?? (linkedPlanId ? result.selectedPlan ?? result.plans.find(p => p.id === linkedPlanId)
+          : result.plans.find(p => new Date(p.validFrom) <= new Date() && new Date(p.validTo) >= new Date()) ?? result.plans[0]));
       }).catch(e => { if (active) setOptionsError(e.message); });
     }, 180);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [search, onChannels, onMarginPolicy, revision]);
+  }, [search, onChannels, onMarginPolicy, revision, linkedPlanId]);
 
-  const travellers = [{ travellerType: 'ADULT', quantity: Number(adults) }, { travellerType: 'CHILD', quantity: Number(children) }, { travellerType: 'SENIOR', quantity: Number(seniors) }];
+  const travellers = travellerTypes.map(travellerType => ({ travellerType, quantity: Number(quantities[travellerType]) }));
   const service = new Date(date + '+05:30');
   const bookings = Number(expectedBookings);
   const bookingCountValid = !expectedBookings || (Number.isInteger(bookings) && bookings >= 1 && bookings <= 1_000_000);
-  const valid = planId && Number.isFinite(service.getTime()) && Number.isInteger(Number(units)) && Number(units) > 0 &&
-    travellers.every(t => Number.isInteger(t.quantity) && t.quantity >= 0) && travellers.some(t => t.quantity > 0) && (!isAgent || tierPreview || agent) && bookingCountValid;
-  const request = valid ? JSON.stringify({ ratePlanId: planId, channel, agentTenantId: isAgent && !tierPreview ? agent : undefined,
+  const valid = planId && (!linkedPlanId || plan) && Number.isFinite(service.getTime()) && Number.isInteger(Number(units)) && Number(units) > 0 &&
+    travellers.every(t => Number.isInteger(t.quantity) && t.quantity >= 0) && travellers.some(t => t.quantity > 0) &&
+    (!isAgent || beforeAgencyTerms || tierPreview || agent) && bookingCountValid;
+  const request = valid ? JSON.stringify({ ratePlanId: planId, channel, agentTenantId: isAgent && !beforeAgencyTerms && !tierPreview ? agent : undefined,
     previewAgentTier: tierPreview?.name,
     serviceDate: service.toISOString(), units: Number(units), travellers: travellers.filter(t => t.quantity > 0), slotCode: slot.trim() || undefined,
+    previewSessionId: sessionId, openDated, beforeAgencyTerms: beforeAgencyTerms || undefined,
     commissionBoostVersionId: boost?.id, expectedBookings: boost && expectedBookings ? bookings : undefined }) : '';
   const requestKey = revision + ':' + request;
   useEffect(() => {
@@ -159,7 +172,17 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
     ? { total: estimate.total, currency: estimate.currency, expectedBookings: estimate.expectedBookings,
       date: date.slice(0, 10), channel: channels.find(item => item.code === channel)?.name ?? channel }
     : undefined;
-  const selectPlan = (id: string) => { setPlan(plans.find(p => p.id === id) ?? plan); setManualId(''); };
+  function clearLinkedDeparture() {
+    setLinkedPlanId(undefined);
+    setSessionId(undefined);
+    setOpenDated(undefined);
+    if (linkedQuote) setSlot('');
+  }
+  function selectPlan(id: string) {
+    setPlan(plans.find(p => p.id === id) ?? plan);
+    setManualId('');
+    clearLinkedDeparture();
+  }
   const content = <>
     {optionsError && <ErrorBox error={optionsError} />}
     <div className="price-calculator-body"><div>
@@ -174,13 +197,15 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
         {(options?.morePlans || search) && <Field label="Find a rate plan"><input type="search" maxLength={200} value={search} onChange={e => setSearch(e.target.value)} /></Field>}
       </div>}
       <Field label="Channel"><select aria-label="Channel" value={channel} onChange={e => setChannel(e.target.value)}>
+        {!channels.some(item => item.code === channel) && <option value={channel}>{channel}</option>}
         {channels.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
       </select></Field>
-      {isAgent && tiers.length > 0 && <Field label="Agent pricing basis"><select aria-label="Agent pricing basis" value={agentBasis}
-        onChange={event => setAgentBasis(event.target.value === 'agency' ? 'agency' : 'tier')}>
-        <option value="tier">Agent tier</option><option value="agency">Agency terms</option>
+      {isAgent && (tiers.length > 0 || linkedQuote) && <Field label="Agent pricing basis"><select aria-label="Agent pricing basis" value={agentBasis}
+        onChange={event => setAgentBasis(event.target.value as typeof agentBasis)}>
+        {linkedQuote && <option value="catalogue">Catalogue price before agency terms</option>}
+        {tiers.length > 0 && <option value="tier">Agent tier</option>}<option value="agency">Agency terms</option>
       </select></Field>}
-      {isAgent && (tierPreview ? <Field label="Agent tier">
+      {isAgent && !beforeAgencyTerms && (tierPreview ? <Field label="Agent tier">
         <select aria-label="Agent tier" value={tierPreview.name} onChange={event => setAgentTier(event.target.value)}>
           {tiers.map(item => <option key={item.name} value={item.name}>{item.name} ({item.commissionPercent}% default)</option>)}
         </select>
@@ -192,17 +217,21 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
       </Field>)}
       </div>
       {boost && <Field label="Expected bookings"><input type="number" min="1" max="1000000" step="1" value={expectedBookings} onChange={e => setExpectedBookings(e.target.value)} /></Field>}
-      <details open={boost ? true : undefined}><summary>Service date and travellers</summary><div className="form-grid two">
-        <Field label="Service date (IST)"><SharedDatePicker includeTime value={date} onChange={setDate} ariaLabel="Service date (IST)" /></Field>
+      <details open={boost || linkedQuote ? true : undefined}><summary>Service date and travellers</summary><div className="form-grid two">
+        <Field label="Service date (IST)"><SharedDatePicker includeTime value={date} onChange={value => { setDate(value); setSessionId(undefined); }} ariaLabel="Service date (IST)" /></Field>
         <Field label="Units"><input type="number" min="1" value={units} onChange={e => setUnits(e.target.value)} /></Field>
-        <Field label="Adults"><input type="number" min="0" value={adults} onChange={e => setAdults(e.target.value)} /></Field>
-        <Field label="Children"><input type="number" min="0" value={children} onChange={e => setChildren(e.target.value)} /></Field>
-        <Field label="Seniors"><input type="number" min="0" value={seniors} onChange={e => setSeniors(e.target.value)} /></Field>
-        <Field label="Slot code (optional)"><input value={slot} onChange={e => setSlot(e.target.value)} /></Field>
-        {!boost && <Field label="Rate plan ID override"><input value={manualId} onChange={e => setManualId(e.target.value)} /></Field>}
+        {travellerTypes.filter(type => ['ADULT', 'CHILD', 'SENIOR'].includes(type) || linkedQuote?.travellers.some(item => item.travellerType === type))
+          .map(type => <Field key={type} label={quoteTravellerLabels[type]}><input type="number" min="0" value={quantities[type]}
+            onChange={event => { const value = event.target.value; setQuantities(current => ({ ...current, [type]: value })); }} /></Field>)}
+        <Field label="Slot code (optional)"><input value={slot} onChange={e => {
+          setSlot(e.target.value); setSessionId(undefined); if (e.target.value.trim() && openDated) setOpenDated(false);
+        }} /></Field>
+        {!boost && <Field label="Rate plan ID override"><input value={manualId} onChange={e => { setManualId(e.target.value); clearLinkedDeparture(); }} /></Field>}
       </div></details>
     </div><div className="price-quote" aria-live="polite">
       {result?.error ? <ErrorBox error={result.error} /> : quote ? <>
+        {openDated && <p className="muted">Open-dated ticket</p>}
+        {beforeAgencyTerms && <p className="muted">Catalogue estimate before agency-specific terms.</p>}
         {quote.previewAgentTier && <p className="muted">{quote.previewAgentTier} tier estimate. Select an agency to check its terms and eligibility.</p>}
         {quote.previewSlot && <p className="muted">{quote.previewSlot.matched
           ? `Session ${quote.previewSlot.code}${quote.previewSlot.startsAt ? ' · ' + serviceTime.format(new Date(quote.previewSlot.startsAt)) + ' IST' : ''}`
@@ -252,7 +281,10 @@ export default function AdminPriceCalculator({ revision, onChannels, onMarginPol
         </p>}
         {!quote.ready && <p>{quote.previewAgentTier ? 'Tier estimate unavailable.' : 'Quote unavailable for booking.'} {quote.reasonCodes.map(code => code.toLowerCase().replaceAll('_', ' ')).join(', ')}.</p>}
         <QuotePricingDetails quote={quote} rules={rules} linkToRules={!boost} />
-      </> : <p>{request ? 'Calculating quote…' : !bookingCountValid ? 'Enter a whole number from 1 to 1,000,000 expected bookings.' : isAgent && !agent ? 'Select an agency to apply its commercial terms.' : !planId ? 'Select a rate plan to preview its price.' : 'Enter a valid service date, units and travellers.'}</p>}
+      </> : <p>{request ? 'Calculating quote…' : !bookingCountValid ? 'Enter a whole number from 1 to 1,000,000 expected bookings.'
+        : linkedPlanId && !plan ? options ? 'The linked rate plan is no longer available.' : 'Loading the linked rate plan…'
+        : isAgent && !beforeAgencyTerms && !tierPreview && !agent ? 'Select an agency to apply its commercial terms.'
+        : !planId ? 'Select a rate plan to preview its price.' : 'Enter a valid service date, units and travellers.'}</p>}
     </div></div>
   </>;
   return boost ? content : <Panel title="Price calculator" className="admin-price-calculator">{content}</Panel>;

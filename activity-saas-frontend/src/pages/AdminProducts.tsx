@@ -3,18 +3,16 @@ import { api, productFeedIssueLabel } from "../api";
 import { Badge, ConfirmDialog, ErrorBox, Loading } from "../components/Ui";
 import ExperienceWizardModal from "../components/product-wizard/ExperienceWizardModal";
 import ProductQcReview from "../components/ProductQcReview";
+import { productQuoteHref, type ProductQuoteContext } from "./admin-product-quote-link";
 
-type ProductPriceQuote = {
+type ProductPriceQuote = Omit<ProductQuoteContext, 'channel'> & {
   currency: string;
   amount: number;
   marginPercent: number | null;
   marginGuardrail?: { minimumPercent: number; status: 'PASS' | 'FAIL' | 'UNVERIFIED' };
   ratePlanName: string;
   channel: { code: string; name: string };
-  serviceDate: string;
-  openDated: boolean;
   preview: boolean;
-  travellers: Array<{ travellerType: string; quantity: number }>;
 };
 
 type ProductCommissionBoost = {
@@ -141,9 +139,9 @@ function currentFeedIssue(feed: ProductFeed) {
   return feed.error && ["Live", "Needs mapping", "Sync error"].includes(feed.state) ? productFeedIssueLabel(feed.error) : null;
 }
 type FeedResult = { productId: string; channels: string[]; reason: string | null };
-export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false,
+export default function AdminProducts({ canManageChannels = false, canPublishDirectly = false, canReview = false, canOpenDistribution = false, canOpenPricing = false,
   canEdit = false, canPause = false, createAction }: {
-  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean;
+  canManageChannels?: boolean; canPublishDirectly?: boolean; canReview?: boolean; canOpenDistribution?: boolean; canOpenPricing?: boolean;
   canEdit?: boolean; canPause?: boolean; createAction?: ReactNode;
 }) {
   const [data, setData] = useState<ProductResponse | null>(null);
@@ -441,7 +439,13 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                       <td className="product-number">
                         {product.priceQuotes?.length ? product.priceQuotes.map(quote => (
                           <div className="admin-product-quote" key={quote.currency} title={quoteDescription(quote)}>
-                            <span>{formatSellPrice(quote.amount, quote.currency)}</span>
+                            {canOpenPricing && quote.ratePlanId && quote.units ? <a className="link-button"
+                              href={productQuoteHref({ ratePlanId: quote.ratePlanId, channel: quote.channel.code,
+                                serviceDate: quote.serviceDate, slotCode: quote.slotCode, sessionId: quote.sessionId,
+                                openDated: quote.openDated, units: quote.units, travellers: quote.travellers })}
+                              target="_blank" rel="noopener" aria-label={`Review ${quote.currency} quote for ${product.name}`}>
+                              {formatSellPrice(quote.amount, quote.currency)}
+                            </a> : <span>{formatSellPrice(quote.amount, quote.currency)}</span>}
                             <small>{quote.preview ? "Rate preview" : quote.channel.name}</small>
                           </div>
                         )) : product.sellPrice != null ? formatSellPrice(product.sellPrice, product.sellCurrency || "INR") : "—"}
