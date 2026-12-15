@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Patch, Put, UseGuards } from '@nestjs/common';
 import { AdminReportScheduleFormat, UserRole } from '@prisma/client';
 import { IsEnum } from 'class-validator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -19,6 +19,7 @@ export class AdminReportSchedulesController {
   constructor(private readonly schedules: AdminReportSchedulesService) {}
 
   @Get()
+  @Header('Cache-Control', 'private, no-store')
   list(@CurrentUser() user: AuthUser) { return this.schedules.list(user); }
 
   @Put(':reportId')

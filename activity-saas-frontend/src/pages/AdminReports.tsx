@@ -11,9 +11,10 @@ type Schedule = {
   reportId: string; format: ScheduleFormat; enabled: boolean; nextRunAt: string;
   lastRunAt?: string | null; lastStatus?: DeliveryStatus | null;
   lastAttachmentName?: string | null; lastEmailSubject?: string | null;
+  lastRecipientEmail?: string | null;
   lastSmtpAcceptedAt?: string | null; lastMessageId?: string | null;
 };
-type ScheduleState = { deliveryAvailable: boolean; items: Schedule[] };
+type ScheduleState = { deliveryAvailable: boolean; recipientEmail?: string; items: Schedule[] };
 const scheduleTime = (value: string) => new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata',
 }).format(new Date(value));
@@ -182,6 +183,9 @@ export default function AdminReports() {
       <div className="modal-head"><h3 id="admin-report-schedule-title">{selectedSchedule ? 'Manage schedule for' : 'Schedule'} {scheduleFor.name}</h3></div>
       <div className="modal-body"><p>Reports are emailed to your Admin account every Monday at 9:00 am IST.
         {scheduleFor.id === 'supply' ? ' Each delivery shows live supply at the time it is sent.' : ' Each delivery covers the previous Monday through Sunday (UTC).'}</p>
+        {schedules?.recipientEmail && <dl className="platform-settings-facts" aria-label="Scheduled email destination">
+          <div><dt>Send to</dt><dd>{schedules.recipientEmail}</dd></div>
+        </dl>}
         {selectedSchedule && <div>
           {editingSchedule && <p>Next delivery {scheduleTime(editingSchedule.nextRunAt)} IST.</p>}
           <p><strong>Last delivery attempt</strong><br />
@@ -191,6 +195,7 @@ export default function AdminReports() {
               : selectedSchedule.lastRunAt ? 'No outcome recorded' : 'No delivery attempts yet'}
           </p>
           {selectedSchedule.lastAttachmentName && <dl className="platform-settings-facts" aria-label="Last attempt email details">
+            {selectedSchedule.lastRecipientEmail && <div><dt>Recipient</dt><dd>{selectedSchedule.lastRecipientEmail}</dd></div>}
             <div><dt>Attachment</dt><dd>{selectedSchedule.lastAttachmentName}</dd></div>
             {selectedSchedule.lastEmailSubject && <div><dt>Email subject</dt><dd>{selectedSchedule.lastEmailSubject}</dd></div>}
             {selectedSchedule.lastSmtpAcceptedAt && <div><dt>Accepted at</dt><dd><time dateTime={selectedSchedule.lastSmtpAcceptedAt}>
