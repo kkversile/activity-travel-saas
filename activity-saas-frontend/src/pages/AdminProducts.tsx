@@ -8,6 +8,7 @@ type ProductPriceQuote = {
   currency: string;
   amount: number;
   marginPercent: number | null;
+  marginGuardrail?: { minimumPercent: number; status: 'PASS' | 'FAIL' | 'UNVERIFIED' };
   ratePlanName: string;
   channel: { code: string; name: string };
   serviceDate: string;
@@ -446,10 +447,14 @@ export default function AdminProducts({ canManageChannels = false, canPublishDir
                         )) : product.sellPrice != null ? formatSellPrice(product.sellPrice, product.sellCurrency || "INR") : "—"}
                       </td>
                       <td className="product-number">
-                        {product.priceQuotes?.some(quote => quote.marginPercent != null) ? product.priceQuotes.map(quote => (
+                        {product.priceQuotes?.some(quote => quote.marginPercent != null || quote.marginGuardrail) ? product.priceQuotes.map(quote => (
                           <div className="admin-product-quote" key={quote.currency} title={quoteDescription(quote)}>
                             <span>{quote.marginPercent != null ? `${quote.marginPercent.toFixed(1)}%` : "—"}</span>
                             <small>{quote.currency}</small>
+                            {quote.marginGuardrail?.status === 'FAIL' && <small className="admin-product-margin-below">
+                              Below {quote.marginGuardrail.minimumPercent}% floor
+                            </small>}
+                            {quote.marginGuardrail?.status === 'UNVERIFIED' && <small>Margin unverified</small>}
                           </div>
                         )) : product.netMargin != null ? `${product.netMargin.toFixed(1)}%` : "—"}
                         {product.commissionBoosts?.map(boost => <ProductBoost key={boost.id} boost={boost} />)}

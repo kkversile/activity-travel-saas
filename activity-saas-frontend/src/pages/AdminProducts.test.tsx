@@ -221,25 +221,30 @@ it('keeps the activity city and category selected when changing test data visibi
   expect(category).toHaveValue('QA_CHECK');
 });
 
-it('keeps each currency paired with its margin, including losses and rates without margin access', async () => {
+it('keeps each currency paired with its margin and floor status without showing absent margin evidence', async () => {
   const baseQuote = { ratePlanName: 'Standard', channel: { code: 'VOYA_WEB', name: 'Website & App' },
     serviceDate: '2026-12-21', openDated: false, travellers: [{ travellerType: 'ADULT', quantity: 2 }] };
   const product = { id: 'kayak', productCode: 'PR-219', name: 'Kayak tour', productStatus: 'LIVE', vendor: { id: 'v', name: 'Vendor' } };
   vi.spyOn(api, 'request').mockImplementation(async path => path.startsWith('/admin/products?')
     ? { items: [
-      { ...product, priceQuotes: [{ ...baseQuote, currency: 'INR', amount: 1095.5, marginPercent: -1.8, preview: false },
+      { ...product, priceQuotes: [{ ...baseQuote, currency: 'INR', amount: 1095.5, marginPercent: -1.8, preview: false,
+        marginGuardrail: { minimumPercent: 6.25, status: 'FAIL' } },
         { ...baseQuote, currency: 'USD', amount: 50, marginPercent: 0, preview: true }],
         commissionBoosts: [{ id: 'boost', option: 'Tandem', plan: 'Standard', offered: 20, status: 'Scheduled',
           from: '2026-12-24', to: '2027-01-01', weekdays: ['SAT', 'SUN'] }] },
       { ...product, id: 'boat', name: 'Boat tour', priceQuotes: [{ ...baseQuote, currency: 'INR', amount: 599, marginPercent: null, preview: true }] },
-    ], pagination: { page: 1, total: 2, totalPages: 1 } } as never
+      { ...product, id: 'museum', name: 'Museum tour', priceQuotes: [{ ...baseQuote, currency: 'INR', amount: 0, marginPercent: null, preview: true,
+        marginGuardrail: { minimumPercent: 6.25, status: 'UNVERIFIED' } }] },
+    ], pagination: { page: 1, total: 3, totalPages: 1 } } as never
     : { cities: [], categories: [] } as never);
 
   render(<AdminProducts />);
   const kayak = within(await screen.findByRole('row', { name: /Kayak tour/ }));
   expect(kayak.getByText('₹1,095.50')).toBeVisible();
   expect(kayak.getByText('-1.8%').parentElement).toHaveTextContent('INR');
+  expect(kayak.getByText('-1.8%').parentElement).toHaveTextContent('Below 6.25% floor');
   expect(kayak.getByText('0.0%').parentElement).toHaveTextContent('USD');
+  expect(kayak.getByText('0.0%').parentElement).not.toHaveTextContent('Below');
   expect(kayak.getByText('Rate preview')).toBeVisible();
   expect(kayak.getByText('Scheduled boost 20% · Tandem')).toBeVisible();
   expect(kayak.getByText(/Weekends · 24 Dec – 1 Jan/)).toBeVisible();
@@ -247,5 +252,7 @@ it('keeps each currency paired with its margin, including losses and rates witho
   const boat = within(screen.getByRole('row', { name: /Boat tour/ }));
   expect(boat.getByText('₹599')).toBeVisible();
   expect(boat.getAllByRole('cell')[4]).toHaveTextContent('—');
+  expect(boat.queryByText(/floor|Margin unverified/)).not.toBeInTheDocument();
   expect(boat.queryByText(/boost 20%/)).not.toBeInTheDocument();
+  expect(within(screen.getByRole('row', { name: /Museum tour/ })).getByText('Margin unverified')).toBeVisible();
 });

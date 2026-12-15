@@ -462,6 +462,7 @@ html[data-default-midnight] .admin-shell .queue-register .queue-type {
 .admin-shell .admin-products-table .product-number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .admin-product-quote + .admin-product-quote { margin-top: 4px; }
 .admin-product-quote > small { display: block; color: var(--voya-surface-muted, var(--grey)); font-size: 11px; }
+.admin-product-quote > .admin-product-margin-below { color: var(--voya-error); }
 .admin-product-boost { margin: 4px 0 0 auto; max-width: 196px; color: var(--voya-success, #126b42); white-space: normal; }
 .admin-product-boost > small { display: block; color: var(--voya-surface-muted, var(--grey)); font-size: 11px; }
 .admin-products-table .admin-product-name { padding: 0; color: inherit; font-weight: 700; text-align: left; }
