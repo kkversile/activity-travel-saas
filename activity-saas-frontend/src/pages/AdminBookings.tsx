@@ -18,6 +18,21 @@ const queues = ['ALL', 'PENDING_MANUAL_REVIEW', 'PENDING_VENDOR_CONFIRMATION', '
 const views: [BookingView, string][] = [['ATTENTION', 'Needs attention'], ['TODAY', 'Today'], ['UPCOMING', 'Upcoming'], ['PAST', 'Past'], ['ALL', 'All']];
 const channels = [['ALL', 'All channels'], ['VOYA_WEB', 'Website & app'], ['VOYA_AGENT', 'Agent portal'], ['MMT', 'MakeMyTrip'],
   ['VENDOR_WEBSITE', 'Vendor website'], ['API', 'API partners']] as const;
+
+function bookingFilters(query: string) {
+  const params = new URLSearchParams(query);
+  const dueSoon = params.get('section') === 'confirmation-due';
+  const view = views.find(([key]) => key.toLowerCase() === params.get('view')?.toLowerCase())?.[0] ?? 'ATTENTION';
+  const source = params.get('channel') || '';
+  const recordedSource = source.startsWith('source:') && source.slice(7).trim().length > 0;
+  return {
+    dueSoon, view: dueSoon ? 'ALL' as const : view,
+    vendor: params.get('vendorId') || '',
+    channel: recordedSource ? source : channels.find(([key]) => key === source)?.[0] ?? 'ALL',
+    queue: queues.find(key => key === params.get('status')) ?? 'ALL',
+  };
+}
+
 const timelineLabels: Record<string, string> = {
   BOOKING_PENDING_VENDOR_CONFIRMATION: 'Awaiting vendor acceptance',
   BOOKING_PENDING_MANUAL_REVIEW: 'Awaiting Admin review',
@@ -111,14 +126,11 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   canOperate?: boolean; canOpenRefunds?: boolean; canOpenSupport?: boolean; canLogDispute?: boolean; canRetryVoucher?: boolean;
 }) {
   const [rows, setRows] = useState<AdminBooking[]>([]);
-  const [dueSoon, setDueSoon] = useState(() => new URLSearchParams(location.search).get('section') === 'confirmation-due');
-  const [view, setView] = useState<BookingView>(() => dueSoon || new URLSearchParams(location.search).get('view') === 'all' ? 'ALL' : 'ATTENTION');
-  const [vendor, setVendor] = useState(() => new URLSearchParams(location.search).get('vendorId') || '');
+  const [registerQuery, setRegisterQuery] = useState(() => location.search);
+  const { dueSoon, view, vendor, channel, queue } = bookingFilters(registerQuery);
   const [counts, setCounts] = useState<AdminBookingPage['counts']>();
   const [options, setOptions] = useState<BookingFilterOptions>();
   const requestId = useRef(0);
-  const [queue, setQueue] = useState('ALL');
-  const [channel, setChannel] = useState('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 0 });
@@ -213,32 +225,35 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }, [search, queue, channel, vendor, view, page, dueSoon]);
 
   useEffect(() => {
-    function followAlert() {
-      const params = new URLSearchParams(location.search);
-      const selected = params.get('section') === 'confirmation-due';
-      setDueSoon(selected);
-      if (selected || dueSoon) {
-        setView(selected || params.get('view') === 'all' ? 'ALL' : 'ATTENTION');
-        setVendor(params.get('vendorId') || '');
-        setQueue('ALL');
-        setChannel('ALL');
+    function followLocation() {
+      const query = location.search;
+      const next = bookingFilters(query);
+      if (next.dueSoon !== dueSoon || next.view !== view || next.vendor !== vendor || next.queue !== queue || next.channel !== channel) {
         setSearch('');
         setPage(1);
       }
+      setRegisterQuery(query);
+      setBookingId(new URLSearchParams(query).get('bookingId'));
     }
-    window.addEventListener('popstate', followAlert);
-    return () => window.removeEventListener('popstate', followAlert);
-  }, [dueSoon]);
+    window.addEventListener('popstate', followLocation);
+    return () => window.removeEventListener('popstate', followLocation);
+  }, [dueSoon, view, vendor, queue, channel]);
+
+  function changeFilters(changes: Partial<Record<'view' | 'vendorId' | 'channel' | 'status' | 'section', string>>) {
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    if (url.search !== location.search) {
+      window.history.replaceState(window.history.state, '', url);
+      setRegisterQuery(url.search);
+    }
+    setPage(1);
+  }
 
   function changeView(key: BookingView) {
-    if (dueSoon) {
-      const url = new URL(location.href);
-      url.searchParams.delete('section');
-      window.history.replaceState(window.history.state, '', url);
-      setDueSoon(false);
-    }
-    setView(key);
-    setPage(1);
+    changeFilters({ view: key === 'ATTENTION' ? '' : key.toLowerCase(), ...(dueSoon ? { section: '' } : {}) });
   }
 
   async function exportAll() {
@@ -332,14 +347,6 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
   }
 
   useEffect(() => {
-    function followBooking() {
-      setBookingId(new URLSearchParams(location.search).get('bookingId'));
-    }
-    window.addEventListener('popstate', followBooking);
-    return () => window.removeEventListener('popstate', followBooking);
-  }, []);
-
-  useEffect(() => {
     setSelected(null);
     setDetailError('');
     if (!bookingId) return;
@@ -406,14 +413,14 @@ export default function AdminBookings({ canOperate = true, canOpenRefunds = true
     </div>}
     <div className="toolbar booking-toolbar">
       <input className="search" aria-label="Search bookings" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Booking ID, voucher code, guest, phone" />
-      <select aria-label="Channel" value={channel} onChange={e => { setChannel(e.target.value); setPage(1); }}>
+      <select aria-label="Channel" value={channel} onChange={e => changeFilters({ channel: e.target.value === 'ALL' ? '' : e.target.value })}>
         {channels.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         {options && <optgroup label="Recorded booking sources">{options.channels.map(code => <option key={code} value={'source:' + code}>{code}</option>)}</optgroup>}
       </select>
-      <select aria-label="Vendor" value={vendor} onChange={e => { setVendor(e.target.value); setPage(1); }}>
+      <select aria-label="Vendor" value={vendor} onChange={e => changeFilters({ vendorId: e.target.value })}>
         <option value="">All vendors</option>{options?.vendors.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
-      <select aria-label="Booking status" value={queue} onChange={e => { setQueue(e.target.value); setPage(1); }}>
+      <select aria-label="Booking status" value={queue} onChange={e => changeFilters({ status: e.target.value === 'ALL' ? '' : e.target.value })}>
         {queues.map(key => <option key={key} value={key}>{key === 'ALL' ? 'All statuses'
           : key === 'LEGACY' ? 'Legacy records' : bookingStatus(key).label}</option>)}
       </select>
