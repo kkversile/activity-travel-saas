@@ -46,7 +46,8 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
-  const [result, setResult] = useState<Page>();
+  const requestKey = new URLSearchParams({ page: String(page), queue, q: query }).toString();
+  const [result, setResult] = useState<Page & { requestKey: string }>();
   const [selected, setSelected] = useState<FulfilmentRow>();
   const [error, setError] = useState('');
   const [guestError, setGuestError] = useState('');
@@ -84,14 +85,13 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
     let active = true;
     setLoading(true);
     setError('');
-    const params = new URLSearchParams({ page: String(page), queue, q: query });
     api
-      .request<Page>('/vendor/fulfilment?' + params)
+      .request<Page>('/vendor/fulfilment?' + requestKey)
       .then((data) => {
         if (!active) return;
         const last = Math.max(1, Math.ceil(data.counts[queue] / data.take));
         if (page > last) setPage(last);
-        else setResult(data);
+        else setResult({ ...data, requestKey });
       })
       .catch((e) => {
         if (active) {
@@ -105,7 +105,7 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
     return () => {
       active = false;
     };
-  }, [query, queue, page, revision]);
+  }, [requestKey, queue, page, revision]);
   useEffect(() => {
     const timer = window.setInterval(
       () => {
@@ -203,8 +203,8 @@ export default function FulfilmentCentre({ canManage = true }: { canManage?: boo
           )}
         </div>
         {error && <ErrorBox error={error} />}
-        {!result && loading && <Loading />}
-        {result && (
+        {!error && result?.requestKey !== requestKey && <Loading />}
+        {result?.requestKey === requestKey && (
           <>
             <div className="table-wrap" aria-busy={loading}>
               <table className="fc-table fc-queue">

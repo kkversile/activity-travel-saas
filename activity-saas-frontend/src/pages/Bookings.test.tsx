@@ -114,3 +114,14 @@ describe('vendor bookings prototype parity', () => {
     expect(screen.getByText('Page 1 of 2 · 30 results')).toBeInTheDocument();
   });
 });
+
+it('removes old booking actions immediately when switching queues', async () => {
+  const row = { id: 'one', bookingCode: 'AG-1', status: 'CONFIRMED', serviceDate: '2026-12-15', travellers: [] };
+  const pagination = { page: 1, totalPages: 1, total: 1, limit: 25 };
+  vi.spyOn(api, 'request').mockResolvedValueOnce({ items: [row], pagination, counts: { CANCELLED: 1 } })
+    .mockImplementationOnce(() => new Promise<never>(() => {}));
+  render(<Bookings />);
+  expect(await screen.findByRole('button', { name: 'View AG-1' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelled 1' }));
+  expect(screen.queryByRole('button', { name: 'View AG-1' })).toBeNull();
+});

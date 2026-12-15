@@ -147,3 +147,12 @@ it('distinguishes a no-show from its void voucher in the list and detail history
   expect(detail.queryByText('Download voucher')).toBeNull();
   expect(detail.queryByText('Check in guests')).toBeNull();
 });
+
+it('does not show a previous empty state while the next queue is loading', async () => {
+  vi.spyOn(api, 'request').mockResolvedValueOnce({ ...emptyPage, counts: { ...emptyPage.counts, TODAY: 1 } })
+    .mockImplementationOnce(() => new Promise<never>(() => {}));
+  render(<FulfilmentCentre canManage={false} />);
+  expect(await screen.findByText('No matching bookings.')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Today 1' }));
+  expect(screen.queryByText('No matching bookings.')).toBeNull();
+});

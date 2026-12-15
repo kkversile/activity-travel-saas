@@ -71,7 +71,7 @@ dialog.fc-drawer {
   text-align: left;
 }
 .fc-metrics > * {
-  font: 500 14px/1.5 var(--partner-font);
+  font: 500 13px/1.5 var(--partner-font);
   color: var(--voya-muted);
 }
 .fc-metrics strong {
@@ -148,7 +148,7 @@ dialog.fc-drawer {
   padding: 6px 12px;
   color: var(--voya-text);
   background: var(--voya-surface);
-  font: 500 13px/1.5 var(--partner-font);
+  font: 500 14px/1.5 var(--partner-font);
 }
 .fc-tabs button[aria-pressed='true'] {
   color: var(--voya-primary-text);
