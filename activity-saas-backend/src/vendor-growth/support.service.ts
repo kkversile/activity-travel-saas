@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma, SupportPriority, SupportSource, VendorSupportStatus } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
-import { refundReviewState } from '../bookings/refund-review';
+import { bookingRefundWorkflow } from '../bookings/refund-review';
 import type { AuthUser } from '../common/auth.types';
 import { hasPermission } from '../common/permissions';
 import { publicIdentifier, publicIdentifierMap, PublicEntity } from '../common/public-identifiers';
@@ -213,20 +213,14 @@ export class SupportService {
       }) : null,
     ]);
     const code = booking && await publicIdentifier(this.db, PublicEntity.BOOKING, booking.id);
-    const cancellation = booking?.cancellation;
-    const refund = cancellation?.refund;
-    const review = refund && booking ? refundReviewState({ ...refund, booking }) : null;
-    const refundTab = cancellation?.financialState === 'CANCELLED_PENDING_FINANCIAL' ? 'review'
-      : refund?.status === 'PENDING' ? (review === 'REJECTED' ? 'rejected' : 'pending')
-        : refund?.status === 'FAILED' ? 'failed' : refund?.status === 'CONFIRMED' ? 'refunded' : null;
-    const canSeeRefund = hasPermission(actor, 'refund.view');
+    const workflow = booking && hasPermission(actor, 'refund.view') ? bookingRefundWorkflow(booking) : null;
     const linkedBooking = booking ? { id: booking.id, code: code || booking.bookingCode, channel: booking.channel,
       canOpen: hasPermission(actor, 'admin.booking.read'),
-      refundTab: canSeeRefund ? refundTab : null,
-      refundReviewState: canSeeRefund && refundTab !== 'review' ? review : null,
-      cancellationId: canSeeRefund && refundTab === 'review' ? cancellation?.id : null,
-      refundId: canSeeRefund && refundTab !== 'review' ? refund?.id ?? null : null,
-      openRefundApproval: canSeeRefund && (refundTab === 'pending' && review === 'AWAITING_REVIEW' || refundTab === 'rejected'),
+      refundTab: workflow?.refundTab ?? null,
+      refundReviewState: workflow?.refundReviewState ?? null,
+      cancellationId: workflow?.cancellationId ?? null,
+      refundId: workflow?.refundId ?? null,
+      openRefundApproval: workflow?.openRefundApproval ?? false,
     } : null;
     return { ...row, booking: linkedBooking,
       assignees: candidates.filter(person => canHandle(person, row)).map(({ id, fullName }) => ({ id, fullName })) };

@@ -197,18 +197,22 @@ describe('Admin bookings search and channels', () => {
     expect(JSON.parse(String(sent?.body))).toEqual({ note: reason, requestId: expect.any(String) });
   });
 
-  it('links the drawer to the existing refund lane scoped to the displayed booking', async () => {
-    const detail = { ...booking, status: 'CANCELLED', cancellation: {
+  it('opens the exact rejected refund and retains the originating support case', async () => {
+    window.history.replaceState({}, '', '/admin/bookings?bookingId=booking-1&supportTicketId=case-1');
+    const detail = { ...booking, status: 'CANCELLED', refundWorkflow: {
+      refundTab: 'rejected', refundId: 'recorded-refund', refundReviewState: 'REJECTED', openRefundApproval: true,
+    }, cancellation: {
       initiator: 'ADMIN', reasonCategory: 'OTHER', reason: 'Guest request', financialState: 'REFUND_PENDING',
       refund: { id: 'recorded-refund', status: 'PENDING' },
     } };
     vi.spyOn(api, 'request').mockImplementation(async (path: string) =>
       (path.includes('?') ? { items: [detail], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } : detail) as never);
-    render(<AdminBookings />);
-    fireEvent.click(await screen.findByRole('link', { name: booking.publicCode }));
+    render(<AdminBookings canOpenSupport />);
     const drawer = within(await screen.findByRole('dialog'));
-    expect(drawer.getByRole('link', { name: 'Open refund request' }))
-      .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=pending');
+    expect(await drawer.findByRole('link', { name: 'Open refund review' }))
+      .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=rejected&supportTicketId=case-1&refundId=recorded-refund&openReview=1');
+    expect(drawer.getByRole('link', { name: 'Back to support case' }))
+      .toHaveAttribute('href', '/admin/support?bookingId=booking-1&ticketId=case-1');
   });
 
   it.each([
@@ -228,8 +232,8 @@ describe('Admin bookings search and channels', () => {
     const drawer = within(await screen.findByRole('dialog'));
     const refund = within(drawer.getByRole('region', { name: 'Refund after confirmation expiry' }));
     expect(refund.getByText(new RegExp(outcome))).toBeVisible();
-    expect(refund.getByRole('link', { name: 'Open refund request' }))
-      .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=' + tab);
+    expect(refund.getByRole('link', { name: autoReason ? 'Open automatic refund' : 'Open refund record' }))
+      .toHaveAttribute('href', '/admin/refunds?bookingId=booking-1&tab=' + tab + '&refundId=expiry-refund');
     expect(drawer.getByText('No active voucher')).toBeVisible();
   });
 

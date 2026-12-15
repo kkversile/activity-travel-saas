@@ -234,9 +234,10 @@ export class AdminController {
     return this.bookings.adminList(query);
   }
   @Get("bookings/:id") @Permissions("admin.booking.read") bookingsDetail(
+    @CurrentUser() user: AuthUser,
     @Param("id") id: string,
   ) {
-    return this.bookings.adminDetail(id);
+    return this.bookings.adminDetail(id, user);
   }
   @Post("bookings/:id/notes") @Permissions("booking.note.admin")
   addBookingNote(@CurrentUser() user: AuthUser, @Param("id") id: string, @Body() dto: BookingNoteDto) {

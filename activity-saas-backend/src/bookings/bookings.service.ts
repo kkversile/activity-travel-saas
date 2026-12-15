@@ -14,6 +14,8 @@ import { randomUUID } from 'crypto';
 import { BookingMode, BookingRecordType, BookingStatus, DistributionChannelType, FinancialEventStatus, FinancialEventType, Prisma, ProductBookingQuestion, ProductRevisionStatus, TenantKind } from '@prisma/client';
 import { FilePurpose, FileVisibility } from '@prisma/client';
 import { AuthUser } from '../common/auth.types';
+import { hasPermission } from '../common/permissions';
+import { bookingRefundWorkflow } from './refund-review';
 import { requireTenant } from '../common/tenant';
 import { csvCell } from '../common/csv';
 import { PublicEntity, allocatePublicCode, ensurePublicIdentifier, publicIdentifierMap } from '../common/public-identifiers';
@@ -991,7 +993,7 @@ export class BookingsService {
     ]);
     return { vendors, channels: channels.map(row => row.channel) };
   }
-  async adminDetail(id: string) {
+  async adminDetail(id: string, actor?: AuthUser) {
     const row = await this.prisma.booking.findUnique({
       where: { id }, include: { ...adminBookingInclude, adminAttention: { select: { reasons: true } },
         settlementLines: { ...bookingSettlementLines, take: 2 } },
@@ -1013,6 +1015,7 @@ export class BookingsService {
       ratePlan: row.ratePlan && { ...row.ratePlan, publicCode: planCodes.get(row.ratePlan.id) ?? null } };
     const hasPartnerVoucherChannel = isPartnerVoucherChannel(row.channel, row.distributionChannel);
     return { ...this.projection.forAdmin(booking), attentionReasons: row.adminAttention?.reasons ?? [],
+      refundWorkflow: actor && hasPermission(actor, 'refund.view') ? bookingRefundWorkflow(row) : null,
       voucherGenerationStatus: row.fulfilment?.generationStatus ?? null,
       sourceChannel: row.distributionChannel ? { ...row.distributionChannel, publicCode: channelCodes.get(row.distributionChannel.id) ?? null } : null,
       hasOpenDispute: disputes.has(id), hasPartnerVoucherChannel, notes };

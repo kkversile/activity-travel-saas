@@ -42,14 +42,17 @@ describe('Admin refund queues', () => {
     const request = vi.spyOn(api, 'request').mockImplementation(async path => {
       if (path.endsWith('/refund-2/review')) return { bookingCode: 'VY-001', refundCode: 'RF-002', canDecide: false,
         amount: '4800', currency: 'INR', bookingAmount: '4800', cancellationCharge: '0', reasonCategory: 'OTHER',
-        reviewState: 'AWAITING_REVIEW', reason: 'Vendor no-show', vendor: 'Sea Breeze Water Sports' } as never;
+        reviewState: 'AWAITING_REVIEW', reason: 'Vendor no-show', vendor: 'Sea Breeze Water Sports',
+        bookingId: 'booking-1', evidence: { disputes: [], bookingNotes: [], vendorContacts: [] } } as never;
       return (path.startsWith('/admin/refunds?') ? [{ ...shared, id: 'refund-1' }, { ...shared, id: 'refund-2' }] : []) as never;
     });
-    render(<AdminRefunds canOpenSupport canResolve={false} canManageRefunds={false} />);
+    render(<AdminRefunds canOpenSupport canOpenBookings canResolve={false} canManageRefunds={false} />);
     const dialog = within(await screen.findByRole('dialog', { name: 'Review refund' }));
     expect(await dialog.findByText(/RF-002/)).toBeVisible();
     expect(dialog.getByRole('link', { name: 'Back to support case' }))
       .toHaveAttribute('href', '/admin/support?bookingId=booking-1&ticketId=case-1');
+    expect(dialog.getByRole('link', { name: 'Open booking' }))
+      .toHaveAttribute('href', '/admin/bookings?bookingId=booking-1&supportTicketId=case-1');
     expect(dialog.queryByRole('button', { name: 'Approve refund' })).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('/admin/refunds/refund-2/review');
   });
