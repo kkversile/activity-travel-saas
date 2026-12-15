@@ -240,7 +240,14 @@ export class WorkQueueService {
     const registered = new Map(meta.map(row => [row.type + ':' + row.referenceId, row]));
     const staffIds = meta.flatMap(row => row.assigneeId ? [row.assigneeId] : []);
     const flagged = new Set(handoffs.map(row => row.referenceId + ':' + row.recipientId));
-    const names = new Map((await this.db.user.findMany({ where: { id: { in: staffIds } }, select: { id: true, fullName: true } })).map(row => [row.id, row.fullName]));
+    const staff = await this.db.user.findMany({
+      where: summaryOnly ? { id: { in: staffIds } } : {
+        OR: [{ id: { in: staffIds } }, { active: true, role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] } }],
+      },
+      select: { id: true, fullName: true, role: true, staffRole: true, active: true },
+    });
+    const names = new Map(staff.map(row => [row.id, row.fullName]));
+    const candidates = staff.filter(row => row.active && (row.role === UserRole.ADMIN || row.role === UserRole.SUPER_ADMIN));
     return items.flatMap(row => {
       const registeredItem = registered.get(row.type + ':' + row.id);
       if (row.type === 'COMMISSION_BOOST' && registeredItem?.decision === 'ACKNOWLEDGED') return [];
@@ -259,6 +266,7 @@ export class WorkQueueService {
       const handoffSent = 'commissionBoost' in row && row.commissionBoost.recipient?.id === assigneeId &&
         flagged.has(row.id + ':' + assigneeId);
       return [{ ...item, assigneeId, assigneeName: assigneeId ? names.get(assigneeId) : null, canAssign,
+        ...(!summaryOnly && canAssign && { eligibleAssigneeIds: candidates.filter(person => eligibleAssignee(person, item)).map(person => person.id) }),
         canClaim, inMyQueue,
         handoffSent, ageMinutes, slaHours: limit, sla: ageMinutes > limit * 60 ? 'OVERDUE' : ageMinutes >= limit * 36 ? 'DUE_SOON' : 'ON_TRACK',
       }];

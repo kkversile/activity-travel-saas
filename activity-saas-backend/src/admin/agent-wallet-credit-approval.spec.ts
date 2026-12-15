@@ -67,15 +67,23 @@ describe('Admin agent wallet credit maker-checker', () => {
     const db = {
       adminWorkItem: { findMany: jest.fn().mockResolvedValue([]) },
       globalSetting: { findUnique: jest.fn().mockResolvedValue(null) },
-      user: { findMany: jest.fn().mockResolvedValue([]) },
+      user: { findMany: jest.fn().mockResolvedValue([
+        { id: maker.sub, role: UserRole.ADMIN, staffRole: 'AGENT_MANAGER', active: true },
+        { id: checker.sub, role: UserRole.ADMIN, staffRole: 'AGENT_MANAGER', active: true },
+        { id: 'finance', role: UserRole.ADMIN, staffRole: 'FINANCE', active: true },
+        { id: 'inactive', role: UserRole.ADMIN, staffRole: 'AGENT_MANAGER', active: false },
+      ]) },
     };
     const admin = { approvals: jest.fn().mockResolvedValue([row]) };
     const queue = new WorkQueueService(db as any, admin as any, {} as any, {} as any, {} as any);
     await expect(queue.list({ ...checker, staffRole: 'FINANCE' }, row.type)).resolves.toEqual([
-      expect.objectContaining({ id: row.id, canDecide: false, canClaim: false }),
+      expect.objectContaining({ id: row.id, canDecide: false, canClaim: false, eligibleAssigneeIds: [checker.sub] }),
     ]);
     await expect(queue.list({ ...checker, staffRole: 'AGENT_MANAGER' }, row.type)).resolves.toEqual([
-      expect.objectContaining({ id: row.id, canDecide: true, canClaim: true }),
+      expect.objectContaining({ id: row.id, canDecide: true, canClaim: true, eligibleAssigneeIds: [checker.sub] }),
     ]);
+    const summarized = await queue.list({ ...checker, staffRole: 'AGENT_MANAGER' }, row.type, new Date(), true);
+    expect(summarized[0]).not.toHaveProperty('eligibleAssigneeIds');
+    expect(db.user.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: { in: [] } } }));
   });
 });
