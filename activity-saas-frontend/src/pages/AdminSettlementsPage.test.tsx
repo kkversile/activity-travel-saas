@@ -96,6 +96,31 @@ describe('Finance configuration role controls', () => {
 });
 
 describe('Finance payout bank verification mapping', () => {
+  it('shows held settlement lines for the selected batch and links to the recorded booking', async () => {
+    const batch = { id: 'batch', batchCode: 'SET-01', vendorTenantId: 'vendor-1', currency: 'INR',
+      status: 'READY_FOR_PAYOUT', netPayable: '250.00', heldAmount: '120.25', lineCount: 2, heldLines: [
+        { id: 'line-1', lineType: 'BOOKING', bookingId: 'booking-1', bookingReference: 'VY-101', payable: '50.25', heldAmount: '50.25' },
+        { id: 'line-2', lineType: 'ADJUSTMENT', bookingId: null, bookingReference: null, payable: '100.00', heldAmount: '70.00' },
+      ] };
+    const request = vi.spyOn(api, 'request').mockImplementation(async path => ({
+      '/admin/settlements': [batch, { ...batch, id: 'old', batchCode: 'SET-02', heldLines: undefined, status: 'RELEASED' }],
+      '/admin/finance/vendors': [{ id: 'vendor-1', name: 'River Trails' }],
+    }[path] ?? []) as never);
+    render(<AdminSettlements financeStaff />);
+    const review = await screen.findByRole('button', { name: 'Review holds for SET-01' });
+    expect(screen.queryByRole('button', { name: 'Review holds for SET-02' })).not.toBeInTheDocument();
+    fireEvent.click(review);
+    const drawer = within(await screen.findByRole('dialog', { name: 'Settlement holds · SET-01' }));
+    expect(drawer.getByText('Total held').nextElementSibling).toHaveTextContent('₹120.25');
+    expect(drawer.getByText('Net payout after holds').nextElementSibling).toHaveTextContent('₹250.00');
+    expect(drawer.getByRole('link', { name: 'VY-101' })).toHaveAttribute('href', expect.stringContaining('/admin/bookings?bookingId=booking-1'));
+    expect(drawer.getByText('₹50.25 held')).toBeVisible();
+    expect(drawer.getByText('₹70.00 held')).toBeVisible();
+    fireEvent.click(drawer.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+  });
+
   it('keeps test payments visible while excluding them from operating totals and weekly actions', async () => {
     const real = { id: 'real-payout', publicCode: 'PO-1001', tenantId: 'vendor-1', currency: 'INR', amount: '900',
       status: 'READY_TO_RELEASE', dueDate: '2031-03-11', bankVerifiedForRelease: true, authorizationCurrent: true,

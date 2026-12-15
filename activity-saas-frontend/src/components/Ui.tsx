@@ -27,15 +27,15 @@ export function ErrorBox({ error }: { error: string }) { return <div className="
 export function ConfirmDialog({ title, message, confirmLabel, onCancel, onConfirm, busy = false, reason, onReasonChange, reasonLabel = 'Reason', reasonPlaceholder = 'Enter a reason' }: { title: string; message: string; confirmLabel: string; onCancel: () => void; onConfirm: () => void; busy?: boolean; reason?: string; onReasonChange?: (value: string) => void; reasonLabel?: string; reasonPlaceholder?: string }) {
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onCancel(); }}><div className="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" onMouseDown={(event) => event.stopPropagation()}><div className="modal-head"><div><h3 id="confirm-dialog-title">{title}</h3><p className="muted">{message}</p></div><button type="button" className="modal-close" disabled={busy} onClick={onCancel} aria-label="Close confirmation">×</button></div>{onReasonChange && <label className="field"><span>{reasonLabel}</span><textarea rows={3} value={reason || ''} onChange={(event) => onReasonChange(event.target.value)} placeholder={reasonPlaceholder} /></label>}<div className="modal-actions"><button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button><button type="button" className="btn primary" disabled={busy || Boolean(onReasonChange && !reason?.trim())} onClick={onConfirm}>{busy ? 'Saving…' : confirmLabel}</button></div></div></div>;
 }
-export const money = (value: number | string, currency = 'INR') => {
+export const money = (value: number | string, currency = 'INR', maximumFractionDigits = 2) => {
   const code = String(currency || 'INR').toUpperCase();
   const amount = Number(value);
   try {
-    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: code, maximumFractionDigits: 2 }).format(amount);
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: code, maximumFractionDigits }).format(amount);
   } catch (error) {
     // Legacy or externally imported records can contain a non-ISO currency code.
     // Keep the screen usable and preserve the raw code until the data is corrected.
-    if (error instanceof RangeError) return `${code} ${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(amount)}`;
+    if (error instanceof RangeError) return `${code} ${new Intl.NumberFormat('en-IN', { maximumFractionDigits }).format(amount)}`;
     throw error;
   }
 };

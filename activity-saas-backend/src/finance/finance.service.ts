@@ -10,7 +10,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash, randomUUID } from "crypto";
-import { payoutAmountsForReview, settlementHeldAmount } from "./settlement-hold-amount";
+import { payoutAmountsForReview, settlementHeldAmount, settlementLineHeldAmounts } from "./settlement-hold-amount";
 import { batchHasTestPayments, operatingPayoutWhere, testPaymentSettlement, testPaymentSettlementSelect } from "./test-payment-settlement";
 import { isTestBooking, productionBookingWhere, testBookingSelect } from '../common/booking-reporting';
 import { csvCell } from '../common/csv';
@@ -1911,7 +1911,7 @@ export class FinanceService {
       include: {
         lines: {
           include: {
-            booking: { select: testBookingSelect },
+            booking: { select: { bookingCode: true, ...testBookingSelect } },
             allocations: {
               select: {
                 financialEventId: true,
@@ -1927,6 +1927,8 @@ export class FinanceService {
       orderBy: { createdAt: "desc" },
       take: 200,
     });
+    const open = (row: typeof rows[number]) => (row.status === 'READY_FOR_PAYOUT' || row.status === 'PAYOUT_BLOCKED') &&
+      (!row.payout || row.payout.status === 'READY_TO_RELEASE');
     const [codes, payoutCodes, holds] = await Promise.all([
       publicIdentifierMap(this.prisma, PublicEntity.SETTLEMENT_BATCH, rows.map((row) => row.id)),
       publicIdentifierMap(this.prisma, PublicEntity.PAYOUT, rows.map((row) => row.payout?.id).filter((value): value is string => Boolean(value))),
@@ -1940,11 +1942,19 @@ export class FinanceService {
           })
         : Promise.resolve([]),
     ]);
-    return rows.map(row => {
-      const activeHeld = this.heldAmountForBatch(row, holds);
+    const batches = rows.map(row => {
+      const heldByLine = settlementLineHeldAmounts(row, holds);
+      const activeHeld = heldByLine.reduce((total, amount) => total.plus(amount), this.zero());
+      const heldLines = open(row) ? row.lines.flatMap((line, index) =>
+        heldByLine[index].gt(0) ? [{ line, heldAmount: heldByLine[index].toString() }] : []) : [];
+      return { row, activeHeld, heldLines };
+    });
+    const bookingIds = new Set(batches.flatMap(({ heldLines }) => heldLines.flatMap(({ line }) => line.bookingId ? [line.bookingId] : [])));
+    const bookingCodes = await publicIdentifierMap(this.prisma, PublicEntity.BOOKING, [...bookingIds]);
+    return batches.map(({ row, activeHeld, heldLines }) => {
       const payout = row.payout;
       const persistedHeld = this.decimal(payout?.heldAmount ?? 0);
-      const releasedStatuses: PayoutStatus[] = [PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED];
+      const releasedStatuses: PayoutStatus[] = [PayoutStatus.PAID, PayoutStatus.RELEASED, PayoutStatus.RECONCILED, PayoutStatus.RECONCILIATION_REQUIRED];
       const isReleased = payout && releasedStatuses.includes(payout.status);
       const heldAmount = isReleased ? persistedHeld : activeHeld;
       const netPayable = isReleased
@@ -1954,6 +1964,11 @@ export class FinanceService {
         ...row,
         hasTestPayments: batchHasTestPayments(row),
         lines: row.lines.map(({ allocations, booking, ...line }) => line),
+        ...(heldLines.length > 0 && { heldLines: heldLines.map(({ line, heldAmount }) => ({
+          id: line.id, bookingId: line.bookingId, lineType: line.lineType,
+          bookingReference: line.bookingId ? bookingCodes.get(line.bookingId) ?? line.booking?.bookingCode ?? null : null,
+          payable: line.netVendorPayable.toString(), heldAmount,
+        })) }),
         publicCode: codes.get(row.id) || null,
         heldAmount: heldAmount.toFixed(2),
         netPayable: netPayable.toFixed(2),

@@ -25,7 +25,8 @@ type SettlementLine = {
   lineType: string; bookingId?: string | null; grossBookingValue?: string | number; adjustmentAmount?: string | number;
   components?: { supplierCommission?: string | number | null; gstOnCommissionAmount?: string | number | null };
 };
-type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: Pick<Outlet, 'name'> | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
+type HeldLine = { id: string; bookingId: string | null; bookingReference: string | null; lineType: string; payable: string; heldAmount: string };
+type Batch = { id: string; batchCode: string; createdAt?: string; outletId?: string | null; outlet?: Pick<Outlet, 'name'> | null; publicCode?: string | null; vendorTenantId: string; currency: string; netPayable: string; heldAmount?: string; heldLines?: HeldLine[]; status: string; lineCount: number; lines?: SettlementLine[]; hasTestPayments?: boolean; payout?: { id: string; dueDate?: string; beneficiarySnapshot?: Beneficiary | null; publicCode?: string | null; status: string; amount: string; mockTransfer?: boolean } | null; commissionInvoice?: { id: string; invoiceNumber: string; status: string } | null };
 type CommissionInvoice = { id: string; invoiceNumber: string; publicCode?: string | null; financialYear: string; settlementBatchId: string; batchCode?: string; testPayment?: boolean; vendorTenantId: string; vendorLegalName: string; vendorGstin?: string | null; currency: string; commissionSubtotal: string | number; gstOnCommissionAmount: string | number; totalAmount: string | number; status: 'DRAFT' | 'ISSUED' | 'VOID'; createdById: string; issuedById?: string | null; issuedAt?: string | null; vendorTenant?: { name: string } };
 type Vendor = { id: string; name: string; outlets?: Outlet[]; bankVerificationStatus?: string | null; vendorProfile?: { payoutBankName?: string | null; payoutAccountMasked?: string | null } | null };
 type HoldScope = 'VENDOR' | 'BOOKING' | 'FINANCIAL_EVENT';
@@ -91,6 +92,34 @@ function previewBankFile(rows: Batch[], vendors: Map<string, Vendor>) {
       bank?.bankName || vendor?.vendorProfile?.payoutBankName || '', bank?.accountNumberMasked || vendor?.vendorProfile?.payoutAccountMasked || ''];
   });
   downloadCsv('voya-bank-file-preview.csv', [header, ...values]);
+}
+
+function BatchHoldBreakdown({ batch, vendor, onClose }: { batch: Batch; vendor?: Vendor; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, []);
+  return <dialog ref={dialog} className="admin-payout-drawer" aria-labelledby="batch-holds-title"
+    onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="modal-head"><h3 id="batch-holds-title">Settlement holds · {batch.publicCode || batch.batchCode}</h3>
+      <button type="button" className="btn small" onClick={onClose}>Close</button></div>
+    {vendor && <p>{[vendor.name, batch.outlet?.name].filter(Boolean).join(' · ')}</p>}
+    <dl className="platform-settings-facts payout-review-facts">
+      <div><dt>Total held</dt><dd>{money(batch.heldAmount || 0, batch.currency)}</dd></div>
+      <div><dt>Net payout after holds</dt><dd>{money(batch.netPayable, batch.currency)}</dd></div>
+    </dl>
+    <h4>Held settlement lines</h4>
+    <ul className="payout-week-rows" aria-label="Held settlement lines">
+      {batch.heldLines?.map(line => <li key={line.id}>
+        <div>{line.bookingId && line.bookingReference ? <a href={import.meta.env.BASE_URL + 'admin/bookings?' + new URLSearchParams({ bookingId: line.bookingId })}>
+          {line.bookingReference}</a> : <b>{line.bookingId ? 'Booking reference unavailable' : humanReason(line.lineType)}</b>}
+          <small>Line payable {money(line.payable, batch.currency, 4)}</small></div>
+        <div className="payout-week-amount"><strong>{money(line.heldAmount, batch.currency, 4)} held</strong></div>
+      </li>)}
+    </ul>
+  </dialog>;
 }
 
 function downloadApprovedHandoff(filename: string, rows: BankHandoffRow[]) {
@@ -237,6 +266,7 @@ function WalletEntries({ rows, focused }: { rows: AgentWalletLedgerRow[]; focuse
 export default function AdminSettlements({ canConfigure = false, currentUserId = '', financeStaff = false, onOpenRefunds }: { financeStaff?: boolean; canConfigure?: boolean; currentUserId?: string; onOpenRefunds?: () => void }) {
   const [payoutId, setPayoutId] = useState(() => financeLocation().payoutId);
   const [batchId, setBatchId] = useState(() => financeLocation().batchId);
+  const [heldBatchId, setHeldBatchId] = useState<string>();
   const [invoiceId, setInvoiceId] = useState(() => financeLocation().invoiceId);
   const [focusedBatches, setFocusedBatches] = useState<Batch[]>([]);
   const [focusedInvoices, setFocusedInvoices] = useState<CommissionInvoice[]>([]);
@@ -259,6 +289,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
       setTab(location.tab);
       setPayoutId(location.payoutId);
       setBatchId(location.batchId);
+      setHeldBatchId(undefined);
       setInvoiceId(location.invoiceId);
       setReviewScope(location.reviewScope);
       setWalletLedgerSearch(location.walletLedgerSearch);
@@ -483,6 +514,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
     !payout.hasTestPayments && !payout.mockTransfer && !payout.releaseApproval?.authorization);
   const visibleInvoices = invoiceId ? focusedInvoices.filter(invoice => invoice.id === invoiceId) : invoices;
   const selectedPayout = payouts.find(payout => payout.id === payoutId);
+  const batchRows = batchId ? focusedBatches.filter(row => row.id === batchId) : listed;
+  const heldBatch = batchRows.find(row => row.id === heldBatchId && row.heldLines?.length);
   const payoutRows = reviewScope === 'second-approval' ? awaitingApproval : reviewScope === 'existing-evidence' ? reviewable : payouts;
   function clearPayoutSelection() {
     if (!payoutId) return;
@@ -537,7 +570,7 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
             <th scope="col" className="right">TDS + TCS</th><th scope="col" className="right">Adjustments</th>
             <th scope="col" className="right">Held</th><th scope="col" className="right">Net payout</th><th scope="col">Bank</th>
           </tr></thead>
-          <tbody>{(batchId ? focusedBatches.filter(row => row.id === batchId) : listed).map(row => {
+          <tbody>{batchRows.map(row => {
             const lines = row.lines || [];
             const gross = lines.reduce((sum, line) => sum + Number(line.grossBookingValue || 0), 0);
             const commissionAndGst = sumCompleteBookingComponents(lines, ['supplierCommission', 'gstOnCommissionAmount']);
@@ -569,13 +602,16 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
               <td className="right" title="Uses recorded TDS 194-O and GST TCS amounts; no rate-based estimate.">
                 {tdsAndTcs === null ? '—' : `−${money(tdsAndTcs, row.currency)}`}</td>
               <td className="right">{money(adjustments, row.currency)}</td>
-              <td className="right">{money(row.heldAmount || 0, row.currency)}</td>
+              <td className="right">{row.heldLines?.length ? <button type="button" className="link-button"
+                aria-label={`Review holds for ${row.publicCode || row.batchCode}`} onClick={() => setHeldBatchId(row.id)}>
+                {money(row.heldAmount || 0, row.currency)}
+              </button> : money(row.heldAmount || 0, row.currency)}</td>
               <td className="right"><b>{money(row.netPayable, row.currency)}</b></td>
               <td><Badge value={bankStatus} /><small>{bankDetails}</small>
                 {inactiveBank && !isTestBatch(row) && <small>Excluded until verified</small>}</td>
             </tr>;
           })}</tbody>
-        </table>{!(batchId ? focusedBatches.some(row => row.id === batchId) : listed.length) &&
+        </table>{!batchRows.length &&
           <div className="empty">{batchId ? 'This payout batch is unavailable.' : 'No vendor payouts prepared.'}</div>}</div>
       </Panel>
       {weekNotice && <p role="status" className="alert success">{weekNotice}</p>}
@@ -588,6 +624,8 @@ export default function AdminSettlements({ canConfigure = false, currentUserId =
         }}>Review existing bank evidence ({reviewable.length})</button>}
         <button className="btn" disabled={!ready.length} onClick={() => previewBankFile(ready, vendorDirectory)}>Preview bank file</button></div>
       <p className="muted">The preview uses masked bank details. Approved payouts can be downloaded together for the selected week.</p></>}
+    {tab === 'batch' && heldBatch && <BatchHoldBreakdown batch={heldBatch} vendor={vendorDirectory.get(heldBatch.vendorTenantId)}
+      onClose={() => setHeldBatchId(undefined)} />}
     {preparingWeek && <AdminPayoutWeekPreparation onClose={result => {
       setPreparingWeek(false);
       if (result) {
