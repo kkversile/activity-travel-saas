@@ -7,7 +7,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('vendor bookings prototype parity', () => {
   it('does not imply a zero refund when vendor cancellation needs a finance decision', async () => {
-    const row = { id: 'supplier-cancel', bookingCode: 'VY-1', recordType: 'CANONICAL', status: 'CONFIRMED', serviceDate: '2026-11-22', currency: 'INR', travellers: [], timeline: [], economics: { vendorPayable: '2400' } };
+    const row = { id: 'supplier-cancel', bookingCode: 'VY-1', recordType: 'CANONICAL', status: 'CONFIRMED', serviceDate: '2099-11-22', currency: 'INR', travellers: [], timeline: [], economics: { vendorPayable: '2400' } };
     const request = vi.spyOn(api, 'request').mockImplementation(async (path) => {
       if (path.includes('/page?')) return { items: [row], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } } as never;
       if (path.endsWith('/supplier-cancel')) return row as never;
@@ -39,7 +39,7 @@ describe('vendor bookings prototype parity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View BK-CANCELLED' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('Original vendor amount:')).toBeInTheDocument();
-    expect(dialog.getByRole('status')).toHaveTextContent('REFUNDED');
+    expect(dialog.getByRole('status')).toHaveTextContent('Refunded');
     expect(dialog.getByText(/Cancellation settlement is handled separately/)).toBeInTheDocument();
   });
 
@@ -92,7 +92,8 @@ describe('vendor bookings prototype parity', () => {
     expect(screen.queryByRole('button', { name: 'Cancel service' })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: /^Decline$/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Decline booking' });
-    fireEvent.change(within(dialog).getByLabelText('Reason for declining'), { target: { value: 'Unsafe sea conditions' } });
+    fireEvent.change(within(dialog).getByLabelText('Reason for declining'), { target: { value: 'Other' } });
+    fireEvent.change(within(dialog).getByLabelText('Other reason'), { target: { value: 'Unsafe sea conditions' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Decline booking' }));
 
     await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/booking-pending/reject', expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: 'Unsafe sea conditions' }) })));

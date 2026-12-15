@@ -14,7 +14,7 @@ export const statuses = {
   PENDING_VENDOR_CONFIRMATION: 'Needs acceptance',
   CONFIRMED: 'Confirmed',
   WEATHER_RESCHEDULING: 'Weather rescheduling',
-  REDEEMED: 'Redeemed',
+  REDEEMED: 'Checked in',
   COMPLETED: 'Completed',
   CANCELLED: 'Cancelled',
   PENDING_MANUAL_REVIEW: 'Pending review',

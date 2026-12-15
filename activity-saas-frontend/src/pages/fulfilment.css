@@ -19,9 +19,9 @@ dialog.fc-drawer {
 .fc-page h1 {
   font-size: clamp(24px, 2.3vw, 32px);
 }
-.fc-page h2,
+.fc-page h2 { font-size: 19px; }
 .fc-drawer h2 {
-  font-size: 19px;
+  font-size: 20px;
 }
 .fc-drawer h3 {
   font-size: 16px;
@@ -71,7 +71,7 @@ dialog.fc-drawer {
   text-align: left;
 }
 .fc-metrics > * {
-  font: 500 13px/1.5 var(--partner-font);
+  font: 500 14px/1.5 var(--partner-font);
   color: var(--voya-muted);
 }
 .fc-metrics strong {
@@ -144,7 +144,8 @@ dialog.fc-drawer {
 .fc-tabs button {
   border: 1px solid var(--voya-border);
   border-radius: 24px;
-  padding: 6px 11px;
+  min-height: 34px;
+  padding: 6px 12px;
   color: var(--voya-text);
   background: var(--voya-surface);
   font: 500 13px/1.5 var(--partner-font);
@@ -176,13 +177,14 @@ dialog.fc-drawer {
   vertical-align: middle;
 }
 .partner-app-shell table.fc-table th {
+  padding: 8px 10px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--voya-muted);
   background: transparent;
 }
 .partner-app-shell table.fc-table .guest-manifest-location th {
-  background: color-mix(in srgb, var(--voya-raised) 55%, var(--voya-surface));
+  background: color-mix(in srgb, var(--voya-raised) 40%, var(--voya-surface));
   color: var(--voya-text);
   padding: 7px 10px;
 }
@@ -203,7 +205,7 @@ dialog.fc-drawer {
   cursor: pointer;
 }
 .fc-queue tbody tr:is(:hover, :focus-within) td {
-  background: color-mix(in srgb, var(--voya-raised) 55%, var(--voya-surface));
+  background: color-mix(in srgb, var(--voya-raised) 40%, var(--voya-surface));
 }
 .fc-table .fc-code {
   white-space: nowrap;
@@ -236,8 +238,8 @@ dialog.fc-drawer {
   background: var(--voya-warning-soft);
 }
 .fc-tag.info {
-  color: light-dark(#245690, #a7d2ff);
-  background: light-dark(#e7f1fe, #14365b);
+  color: light-dark(#2456a6, #9fbff2);
+  background: light-dark(#e8effb, #18243a);
 }
 dialog.fc-drawer {
   position: fixed;
@@ -251,7 +253,7 @@ dialog.fc-drawer {
   border: none;
   border-radius: 0;
   background: var(--voya-surface);
-  box-shadow: -10px 0 38px #08141221;
+  box-shadow: -10px 0 30px rgb(0 0 0 / 15%);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -335,9 +337,7 @@ body:has(.fc-drawer[open]) {
   .fc-tools h2 {
     flex-basis: 100%;
   }
-  .fc-drawer article {
-    padding: 16px;
-  }
+
 }
 .table-wrap:has(.fc-table) { container-type: inline-size; }
 @container (max-width: 800px) {

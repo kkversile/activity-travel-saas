@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import Bookings from './Bookings';
-import RedeemVoucher, { serviceToday } from '../components/RedeemVoucher';
+import RedeemVoucher, { serviceFuture, serviceToday } from '../components/RedeemVoucher';
 import { GuestActions } from './DayGuestList';
 
 afterEach(() => {
@@ -37,15 +37,17 @@ it.each([
   ['CONFIRMED', 'Mark no-show'],
   ['REDEEMED', 'Complete service'],
 ])('restores focus and discards the %s decision on Escape from %s', async (status, action) => {
-  const request = openBooking(0, status);
+  const request = openBooking(0, status, action === 'Cancel service' ? { serviceDate: '2099-01-02' } : {});
   const trigger = await screen.findByRole('button', { name: 'View AG-1' });
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole('button', { name: action }));
-  const input = await screen.findByRole('textbox', { name: /reason|completion note/i });
+  const input = action === 'Decline'
+    ? await screen.findByRole('combobox', { name: 'Reason for declining' })
+    : await screen.findByRole('textbox', { name: /reason|completion note/i });
   expect(input).toHaveFocus();
   if (action === 'Cancel service') expect(screen.getByText(/cancellations can affect your ranking/)).toBeVisible();
   else expect(screen.queryByText(/cancellations can affect your ranking/)).not.toBeInTheDocument();
-  fireEvent.change(input, { target: { value: 'Discard this reason' } });
+  fireEvent.change(input, { target: { value: action === 'Decline' ? 'Fully booked' : 'Discard this reason' } });
   fireEvent.keyDown(input, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(trigger).toHaveFocus();
@@ -85,6 +87,10 @@ it('keeps the parent drawer open when the nested lookup closes or receives Escap
 it('checks local midnight and open ticket validity before showing service-day actions', () => {
   const now = new Date('2026-12-14T18:31:00Z');
   expect(serviceToday({ serviceDate: '2026-12-15' }, now)).toBe(true);
+  expect(serviceFuture({ serviceDate: '2026-12-15' }, now)).toBe(false);
+  expect(serviceFuture({ serviceDate: '2026-12-15', serviceTimezone: 'Europe/London' }, now)).toBe(true);
+  expect(serviceFuture({ openValidFrom: '2026-12-16' }, now)).toBe(true);
+  expect(serviceFuture({ openValidFrom: '2026-12-14', openValidTo: '2026-12-20' }, now)).toBe(false);
   expect(serviceToday({ serviceDate: '2026-12-15', serviceTimezone: 'Europe/London' }, now)).toBe(false);
   expect(serviceToday({ openValidFrom: '2026-12-10', openValidTo: '2026-12-15' }, now)).toBe(true);
   expect(serviceToday({ openValidFrom: '2026-12-16', openValidTo: '2026-12-21' }, now)).toBe(false);
@@ -93,7 +99,9 @@ it('checks local midnight and open ticket validity before showing service-day ac
 it('requires the printed code after a reference lookup and submits it against that booking', async () => {
   const request = openBooking();
   fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Check in guests' }));
+  expect(await screen.findByRole('button', { name: 'Check in guests' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Cancel service' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Check in guests' }));
   expect(await screen.findByText('2 adults · 12:30')).toBeInTheDocument();
   const confirm = screen.getByRole('button', { name: 'Confirm check-in' });
   expect(confirm).toBeDisabled();
@@ -157,6 +165,48 @@ it('shows the recorded no-show with its original financial outcome', async () =>
     timeline: [{ eventType: 'GUEST_NO_SHOW', createdAt: '2026-12-14T10:00:00Z' }] });
   fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
   expect(await screen.findByText('Guest no show')).toBeVisible();
-  expect(screen.getByText(/Financial status: CANCELLED NO REFUND/)).toBeVisible();
+  expect(screen.getByText(/Financial status: Cancelled no refund/)).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Check in guests' })).toBeNull();
+});
+
+it.each(['COMPLETED', 'REDEEMED'])('shows previous admission on a %s voucher without offering check-in', async status => {
+  const request = vi.spyOn(api, 'request').mockResolvedValue({
+    bookingId: 'b', bookingCode: 'VY-1', serviceDate: '2026-12-15', status,
+    redeemed: true, redeemedAt: '2026-12-15T05:00:00Z', serviceTimezone: 'Asia/Kolkata',
+  });
+  render(<RedeemVoucher />);
+  fireEvent.click(screen.getByRole('button', { name: 'Redeem voucher' }));
+  fireEvent.change(screen.getByLabelText('Voucher code or booking ID'), { target: { value: 'VY-1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+  expect(await screen.findByText('Already checked in')).toBeVisible();
+  expect(screen.getByText(/15 Dec 2026.*10:30/)).toBeVisible();
+  if (status === 'COMPLETED') expect(screen.getByText('Completed')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Confirm check-in' })).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('shows no-charge QA details and submits the selected decline reason', async () => {
+  const request = openBooking(undefined, 'PENDING_VENDOR_CONFIRMATION', { qaNoCharge: true });
+  fireEvent.click(await screen.findByRole('button', { name: 'View AG-1' }));
+  await screen.findByText('Estimated payout');
+  expect(screen.getAllByText('No charge (QA)')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+  expect(await screen.findByText(/No refund or payout is due/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Reason for declining'), { target: { value: 'Fully booked' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Decline booking' }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/vendor/bookings/b/reject',
+    { method: 'POST', body: JSON.stringify({ reason: 'Fully booked' }) }));
+});
+
+it('applies the native date bounds for a single service day', async () => {
+  const request = openBooking();
+  await screen.findByRole('table');
+  const from = screen.getByLabelText('Service date from');
+  const to = screen.getByLabelText('Service date to');
+  expect(from).toHaveAttribute('type', 'date');
+  fireEvent.change(from, { target: { value: '2026-12-16' } });
+  expect(to).toHaveAttribute('min', '2026-12-16');
+  fireEvent.change(to, { target: { value: '2026-12-16' } });
+  expect(from).toHaveAttribute('max', '2026-12-16');
+  await waitFor(() => expect(request.mock.calls.some(([url]) => url.includes('from=2026-12-16&to=2026-12-16'))).toBe(true));
 });

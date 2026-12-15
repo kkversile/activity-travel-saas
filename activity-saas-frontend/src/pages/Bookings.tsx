@@ -6,7 +6,6 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { api, type VendorBooking } from '../api';
 import './booking-payment.css';
 import { ErrorBox, Loading, money } from '../components/Ui';
-import { SharedDatePicker } from '../components/SharedDatePicker';
 import FilePreviewDialog from '../components/FilePreviewDialog';
 
 import {
@@ -23,7 +22,7 @@ import {
   type Queue,
 } from './vendor-booking-views';
 import './vendor-bookings.css';
-import RedeemVoucher, { serviceToday } from '../components/RedeemVoucher';
+import RedeemVoucher, { serviceFuture, serviceToday } from '../components/RedeemVoucher';
 
 const compactDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 
@@ -36,6 +35,7 @@ function BookingStatus({ row }: { row: VendorBooking }) {
 }
 type BookingActionDialog = {
   refundMessage?: string;
+  declineChoice?: string;
   bookingId: string;
   action: 'reject' | 'cancel';
   reason: string;
@@ -173,7 +173,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
     if (!decisionId || !dialog) return;
     const opener = trigger.current;
     dialog.showModal();
-    dialog.querySelector('textarea')?.focus();
+    (dialog.querySelector('textarea') ?? dialog.querySelector('select'))?.focus();
     return () => {
       dialog.close();
       opener?.focus({ preventScroll: true });
@@ -417,22 +417,10 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             </option>
           ))}
         </select>
-        <SharedDatePicker
-          value={query.from}
-          max={query.to || undefined}
-          clearable
-          onChange={(from) => apply({ from: from || '' })}
-          placeholder="dd-mm-yyyy"
-          ariaLabel="Service date from"
-        />
-        <SharedDatePicker
-          value={query.to}
-          min={query.from || undefined}
-          clearable
-          onChange={(to) => apply({ to: to || '' })}
-          placeholder="dd-mm-yyyy"
-          ariaLabel="Service date to"
-        />
+        <input type="date" aria-label="Service date from" value={query.from} max={query.to || undefined}
+          onChange={e => { if (e.currentTarget.reportValidity()) apply({ from: e.target.value }); }} />
+        <input type="date" aria-label="Service date to" value={query.to} min={query.from || undefined}
+          onChange={e => { if (e.currentTarget.reportValidity()) apply({ to: e.target.value }); }} />
       </div>
       {loading && !rows.length ? (
         <Loading />
@@ -478,7 +466,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                           aria-label={'View ' + code}
                           onClick={(e) => void openDetails(row, e.currentTarget)}
                         >
-                          {code} {row.mockPayment && <small className="booking-test">Test · {row.paymentStatus?.replaceAll('_',' ')||'Paid'}</small>}
+                          <span className="vb-reference">{code}</span> {row.mockPayment && <small className="booking-test">Test · {readable(row.paymentStatus || 'Paid')}</small>}
                         </button>
                         <small>{row.agent?.name || 'Direct booking'}</small>
                       </td>
@@ -497,7 +485,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                         {row.status === 'WEATHER_RESCHEDULING' ? 'On hold' :
                           row.finalVendorPayable!=null ? money(row.finalVendorPayable,row.currency) :
                           row.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN' ? money(0,row.currency) :
-                          amountHidden ? '—' : payout(row)}
+                          amountHidden ? '—' : row.qaNoCharge ? 'No charge (QA)' : payout(row)}
                       </td>
                       <td>
                         <BookingStatus row={row} />
@@ -548,15 +536,15 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             <div className="voucher-modal booking-detail">
               <div className="modal-head">
                 <h3 id="booking-action-title">{actionDialog.action === 'reject' ? 'Decline booking' : actionDialog.reasonCategory === 'NO_SHOW' ? 'Mark no-show' : 'Cancel service'}</h3>
-                <button type="button" className="btn small" disabled={actionBusy} onClick={() => setActionDialog(null)}>
-                  Close
+                <button type="button" className="btn small" disabled={actionBusy} aria-label="Close" onClick={() => setActionDialog(null)}>
+                  ×
                 </button>
               </div>
               {error && <ErrorBox error={error} />}
               <p className="muted">
                 {actionDialog.action === 'reject'
                   ? 'Add a reason so the booking record explains why you cannot accept this reservation.'
-                  : 'Review the cancellation preview, then provide the supplier reason.'}
+                  : actionDialog.reasonCategory === 'NO_SHOW' ? 'Review the no-show refund and record the reason.' : 'Review the cancellation preview, then provide the supplier reason.'}
               </p>
               {actionDialog.action === 'cancel' && actionDialog.reasonCategory !== 'NO_SHOW' && (
                 <p className="vb-cancellation-warning">
@@ -564,6 +552,21 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                 </p>
               )}
               {actionDialog.refundMessage && <p className="booking-pay" role="status">{actionDialog.refundMessage}</p>}
+              {actionDialog.action === 'reject' && (
+                <label className="field">
+                  <span>Reason for declining</span>
+                  <select autoFocus value={actionDialog.declineChoice || ''} onChange={event => {
+                    const declineChoice = event.target.value;
+                    setActionDialog({ ...actionDialog, declineChoice, reason: declineChoice === 'Other' ? '' : declineChoice });
+                  }}>
+                    <option value="" disabled>Select a reason</option>
+                    <option>Fully booked</option>
+                    <option>Weather / safety</option>
+                    <option>Pickup location not served</option>
+                    <option>Other</option>
+                  </select>
+                </label>
+              )}
               {actionDialog.action === 'cancel' &&
                 actionDialog.preview &&
                 (['WEATHER', 'SAFETY'].includes(actionDialog.reasonCategory) && actionDialog.preview.weatherPolicy ? (
@@ -595,7 +598,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                     {money(actionDialog.preview.refundEntitlement || 0, actionDialog.preview.currency)}
                   </p>
                 ))}
-              {actionDialog.action === 'cancel' && (
+              {actionDialog.action === 'cancel' && actionDialog.reasonCategory !== 'NO_SHOW' && (
                 <label className="field">
                   <span>Reason category</span>
                   <select
@@ -606,12 +609,11 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                     <option value="SAFETY">Safety</option>
                     <option value="VENDOR_OPERATIONAL">Vendor operational</option>
                     <option value="OTHER">Other</option>
-                    {actionDialog.preview?.noShowRefundPct != null && <option value="NO_SHOW">Guest no-show</option>}
                   </select>
                 </label>
               )}
-              <label className="field">
-                <span>{actionDialog.action === 'reject' ? 'Reason for declining' : 'Supplier cancellation reason'}</span>
+              {(actionDialog.action === 'cancel' || actionDialog.declineChoice === 'Other') && <label className="field">
+                <span>{actionDialog.action === 'reject' ? 'Other reason' : 'Supplier cancellation reason'}</span>
                 <textarea
                   autoFocus
                   required
@@ -619,7 +621,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   value={actionDialog.reason}
                   onChange={(event) => setActionDialog({ ...actionDialog, reason: event.target.value })}
                 />
-              </label>
+              </label>}
               <div className="actions">
                 <button type="button" className="btn" disabled={actionBusy} onClick={() => setActionDialog(null)}>
                   Keep booking
@@ -716,7 +718,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             <dl>
               <div>
                 <dt>Booking ID</dt>
-                <dd>{selected.publicCode || selected.bookingCode}{selected.mockPayment && <small> · Test payment · {selected.paymentMethod} · {selected.paymentStatus}</small>}{selected.cancellation?.refund?.autoReason && <small> · Automatic refund · {selected.cancellation.refund.status}</small>}</dd>
+                <dd>{selected.publicCode || selected.bookingCode}{selected.mockPayment && <small> · Test payment · {readable(selected.paymentMethod || 'Demo')} · {readable(selected.paymentStatus || 'Paid')}</small>}{selected.cancellation?.refund?.autoReason && <small> · Automatic refund · {selected.cancellation.refund.status}</small>}</dd>
               </div>
               {selected.publicCode && selected.publicCode !== selected.bookingCode && (
                 <div>
@@ -799,6 +801,12 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
             )}
             {selected.status === 'WEATHER_RESCHEDULING' && <p role="status">Awaiting guest decision · Original voucher void · Payout on hold</p>}
             <dl className="vb-payout">
+              {selected.economics?.finalAmount != null && (
+                <div>
+                  <dt>Guest price</dt>
+                  <dd>{money(selected.economics.finalAmount, selected.currency)}</dd>
+                </div>
+              )}
               {selected.economics?.supplierGrossBasis != null && (
                 <div>
                   <dt>Supplier gross</dt>
@@ -820,7 +828,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                       ? 'Estimated payout'
                       : 'You receive'}
                 </dt>
-                <dd>{payout(selected)}</dd>
+                <dd>{selected.qaNoCharge ? 'No charge (QA)' : payout(selected)}</dd>
               </div>
               {(selected.finalVendorPayable!=null || selected.cancellation?.refund?.autoReason === 'WEATHER_REFUND_CHOSEN') &&
                 <div><dt>Final vendor payout</dt><dd>{money(selected.finalVendorPayable ?? 0,selected.currency)}</dd></div>}
@@ -839,8 +847,8 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   </p>
                 )}
                 <p role="status">
-                  Financial status: {selected.cancellation.financialState.replaceAll('_', ' ')}
-                  {selected.cancellation.refund && <> · Refund: {selected.cancellation.refund.status}</>}
+                  Financial status: {readable(selected.cancellation.financialState)}
+                  {selected.cancellation.refund && <> · Refund: {readable(selected.cancellation.refund.status)}</>}
                 </p>
                 <p className="muted">{['QA_CUSTOMER_PARTIAL','CUSTOMER_PARTIAL'].includes(selected.cancellation.refund?.autoReason ?? '')
                   ? 'Your final payable is the proportional vendor share of the cancellation charge.'
@@ -875,7 +883,7 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                   Mark no-show
                 </button>
               </>}
-              {selected.status === 'CONFIRMED' && (
+              {selected.status === 'CONFIRMED' && serviceFuture(selected) && (
                 <button
                   className="btn small"
                   disabled={actionBusy || deadlinePassed}
@@ -902,7 +910,9 @@ export default function Bookings({ onActions }: { onActions?: (count: number) =>
                         refundMessage: selected.mockPayment && selected.paymentStatus === 'CAPTURED'
                           ? 'This booking is paid. If no alternative vendor is assigned, ' +
                             (selected.autoReject ? money(selected.paidAmount ?? 0, selected.currency) + ' will be refunded automatically.' :
-                            'Finance will review the full refund.') + ' Your payout will be zero.' : undefined });
+                            'Finance will review the full refund.') + ' Your payout will be zero.'
+                          : selected.qaNoCharge ? 'This is a no-charge test booking. No refund or payout is due.'
+                          : 'If the guest has paid, any refund depends on reassignment and the booking terms.' });
                     }}
                   >
                     Decline
