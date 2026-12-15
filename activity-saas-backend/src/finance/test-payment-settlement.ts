@@ -11,8 +11,9 @@ export const operatingPayoutWhere = {
 } satisfies Prisma.PayoutWhereInput;
 
 export const testPaymentSettlementSelect = {
-  payout: { select: { mockTransfer: true } },
-  lines: { select: { booking: { select: testBookingSelect } } },
+  status: true,
+  payout: { select: { mockTransfer: true, status: true, bankAccountId: true } },
+  lines: { select: { lineType: true, booking: { select: testBookingSelect } } },
 } satisfies Prisma.SettlementBatchSelect;
 
 export function batchHasTestPayments(batch: {

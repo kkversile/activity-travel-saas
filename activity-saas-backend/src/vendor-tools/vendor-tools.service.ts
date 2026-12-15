@@ -17,7 +17,7 @@ import { csvCell } from '../common/csv';
 import { activityLocationKey, activityLocationParts, matchesActivityLocality } from '../common/activity-location-matching';
 import { validMeetingPin } from '../common/single-product-qc';
 import { vendorPromotionImpact } from '../common/vendor-promotion-impact';
-import { testPaymentSettlement } from '../finance/test-payment-settlement';
+import { isSimulatedInvoice, issuedInvoiceScope } from '../finance/commission-invoice-scope';
 import type { SaveActivityLocationDto } from './saved-activity-location.dto';
 
 type ReportFormat = 'CSV' | 'XLSX' | 'PDF';
@@ -797,13 +797,14 @@ export class VendorToolsService {
     } else if (normalized === 'COMMISSION_INVOICES') {
       const invoices = reportPages(page => this.prisma.commissionInvoice.findMany({ ...page,
         where: {
-          vendorTenantId: tenantId, settlementBatch: { ...outletWhere, NOT: testPaymentSettlement },
-          ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
+          ...issuedInvoiceScope(), vendorTenantId: tenantId,
+          ...(scope.outletIds && { AND: { settlementBatch: outletWhere } }),
+          ...(from || to ? { issuedAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
         },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include: { settlementBatch: { select: { batchCode: true } } },
+        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }], include: { settlementBatch: { select: { batchCode: true } } },
       }));
-      rows.push(['Invoice number', 'Financial year', 'Settlement batch', 'Period from', 'Period to', 'Currency', 'Commission subtotal', 'GST on commission', 'Invoice total', 'Status', 'Issued at']);
-      for await (const invoice of invoices) rows.push([invoice.invoiceNumber, invoice.financialYear, invoice.settlementBatch.batchCode, invoice.periodFrom?.toISOString().slice(0, 10) || '', invoice.periodTo?.toISOString().slice(0, 10) || '', invoice.currency, String(invoice.commissionSubtotal), String(invoice.gstOnCommissionAmount), String(invoice.totalAmount), invoice.status, invoice.issuedAt?.toISOString() || '']);
+      rows.push(['Invoice number', 'Financial year', 'Settlement batch', 'Period from', 'Period to', 'Currency', 'Commission subtotal', 'GST on commission', 'Invoice total', 'Status', 'Issued at', 'Invoice type']);
+      for await (const invoice of invoices) rows.push([invoice.invoiceNumber, invoice.financialYear, invoice.settlementBatch.batchCode, invoice.periodFrom?.toISOString().slice(0, 10) || '', invoice.periodTo?.toISOString().slice(0, 10) || '', invoice.currency, String(invoice.commissionSubtotal), String(invoice.gstOnCommissionAmount), String(invoice.totalAmount), invoice.status, invoice.issuedAt?.toISOString() || '', isSimulatedInvoice(invoice.invoiceNumber) ? 'Simulated · Demo only · Not a tax invoice' : 'Standard']);
     } else if (normalized === 'TDS_TCS_CERTIFICATES') {
       const batches = reportPages(page => this.prisma.settlementBatch.findMany({ ...page, where: { vendorTenantId: tenantId, ...outletWhere, ...(from || to ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}) }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include: { lines: { select: { currency: true, components: true, booking: { select: { bookingCode: true } } } } } }));
       rows.push(['Settlement batch', 'Booking', 'Currency', 'GST on commission', 'TDS 194-O', 'GST TCS', 'Status', 'Created']);
@@ -897,6 +898,11 @@ export class VendorToolsService {
     if (!saved && !legacy) throw new NotFoundException('Report not found.');
     if (saved && saved.status !== 'READY') throw new BadRequestException(saved.status === 'FAILED' ? 'This report could not be generated.' : 'This report is not ready to download yet.');
     const report = saved ? { ...saved, rows: Array.isArray(saved.rows) ? saved.rows as string[][] : [], createdAt: saved.createdAt.toISOString(), format: saved.format as ReportFormat } : legacy!;
+    // Older exports could include drafts. Filter a copy without rewriting the snapshot.
+    if (report.type === 'COMMISSION_INVOICES') {
+      const statusColumn = report.rows[0]?.indexOf('Status');
+      report.rows = report.rows.filter((row, index) => index === 0 || row[statusColumn] === 'ISSUED');
+    }
     if (report.format === 'PDF') {
       return { filename: report.type.toLowerCase() + '-' + report.id + '.pdf', contentType: 'application/pdf', body: await reportPdf(report) };
     }

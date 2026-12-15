@@ -6,7 +6,7 @@ import { money } from './Ui';
 
 type Cell = string | number | null;
 type Report = { columns: string[]; rows: Cell[][] };
-type Invoice = { invoiceNumber: string; issuedAt?: string | null; currency: string; gstOnCommissionAmount: string | number; commissionSubtotal: string | number; totalAmount: string | number; vendorLegalName: string };
+type Invoice = { simulated?: boolean; invoiceNumber: string; issuedAt?: string | null; currency: string; gstOnCommissionAmount: string | number; commissionSubtotal: string | number; totalAmount: string | number; vendorLegalName: string };
 
 function total(rows: Array<{ currency: string; amount: Cell }>) {
   const sums = new Map<string, number>();
@@ -19,7 +19,7 @@ function total(rows: Array<{ currency: string; amount: Cell }>) {
   return [recorded, missing ? `${missing} amounts unavailable` : ''].filter(Boolean).join(' · ') || 'No records';
 }
 
-export default function FinanceTaxReports() {
+export default function FinanceTaxReports({ invoiceRevision = 0 }: { invoiceRevision?: number }) {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [report, setReport] = useState<Report | null>(null);
   const [issued, setIssued] = useState<Invoice[] | null>(null);
@@ -40,16 +40,20 @@ export default function FinanceTaxReports() {
       if (active) { setReport(data); setIssued(issuedRows); }
     }).catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Tax report unavailable.'); });
     return () => { active = false; };
-  }, [month, retry]);
+  }, [month, retry, invoiceRevision]);
+  const standard = issued?.filter(row => !row.simulated);
+  const simulated = issued?.filter(row => row.simulated) ?? [];
+  const gst = (rows: Invoice[]) => total(rows.map(i => ({ currency: i.currency, amount: i.gstOnCommissionAmount })));
   const pending = error ? 'Unavailable' : month ? 'Loading…' : 'Select a month';
   return <section aria-label="Monthly finance reports">
     <label>Report month <SharedDatePicker placeholder="Report month" clearable aria-label="Report month" monthOnly value={month} onChange={nextDate => setMonth(nextDate)} /></label>
     {error && <p role="alert">{error} <button className="btn small" onClick={() => setRetry(n => n + 1)}>Retry tax report</button></p>}
     <div className="finance-tax-cards">
-      <div className="overview-card"><h3>Commission invoices</h3><p>{issued ? `${issued.length} issued · GST ${total(issued.map(i => ({ currency: i.currency, amount: i.gstOnCommissionAmount })))}` : pending}</p>
+      <div className="overview-card"><h3>Commission invoices</h3><p>{standard ? `${standard.length} issued · GST ${gst(standard)}` : pending}</p>
+        {simulated.length > 0 && <p>{simulated.length} simulated · GST {gst(simulated)} · Demo only</p>}
         <button className="btn small" disabled={!issued} onClick={() => downloadCsv(`commission-invoices-${month}.csv`, [
-          ['Invoice', 'Issued at', 'Vendor', 'Currency', 'Commission', 'GST', 'Total'],
-          ...(issued ?? []).map(i => [i.invoiceNumber, i.issuedAt!, i.vendorLegalName, i.currency, i.commissionSubtotal, i.gstOnCommissionAmount, i.totalAmount]),
+          ['Invoice', 'Issued at', 'Vendor', 'Currency', 'Commission', 'GST', 'Total', ...(simulated.length ? ['Invoice type'] : [])],
+          ...(issued ?? []).map(i => [i.invoiceNumber, i.issuedAt!, i.vendorLegalName, i.currency, i.commissionSubtotal, i.gstOnCommissionAmount, i.totalAmount, ...(simulated.length ? [i.simulated ? 'Simulated · Demo only · Not a tax invoice' : 'Standard'] : [])]),
         ])}>Download invoices</button></div>
       {['TDS 194-O', 'GST TCS'].map(name => {
         const index = (column: string) => report?.columns.indexOf(column) ?? -1;
