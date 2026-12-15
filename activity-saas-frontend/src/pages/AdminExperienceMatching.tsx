@@ -557,6 +557,9 @@ export default function AdminExperienceMatching({ canApprove = false, canManageM
   const rankWeightChanged = ruleScope === "GLOBAL" &&
     commissionRankDraft !== String(selectionRules?.commissionRankWeightEffectivePercent ?? "");
   const rankWeightInvalid = rankWeightChanged && (!/^\d+$/.test(commissionRankDraft) || Number(commissionRankDraft) > 100);
+  const previewMarginFloor = preview?.marginFloorPercent ?? selectionRules?.marginFloorPercent;
+  const previewMarginFloorLabel = previewMarginFloor == null
+    ? "the approved net-margin floor" : `the ${previewMarginFloor}% net-margin floor`;
   const previewShowsBookingCounts = preview?.offers.some(offer => offer.vendorBookingsToday !== undefined);
   const previewShowsVendorCost = preview?.offers.some(offer => offer.vendorCost !== undefined);
   const draftUsesAcceptance = ruleDraft?.factorBasis === "ACCEPTANCE_AND_LIVE_SLOT";
@@ -767,7 +770,7 @@ export default function AdminExperienceMatching({ canApprove = false, canManageM
                       <option key={agent.id} value={agent.id}>{agent.name}</option>
                     ))}
                   </select>
-                  <small>Choose an approved agent to include its active commission terms in the 4% margin check.</small>
+                  <small>Choose an approved agent to include its active commission when checking {previewMarginFloorLabel}.</small>
                 </Field>
               )}
             </div>
@@ -785,7 +788,7 @@ export default function AdminExperienceMatching({ canApprove = false, canManageM
                       : "No eligible winner"}
                   </b>
                 </div>
-                {preview.provisional && <p className="muted">This result is provisional. Select an approved agent to evaluate agent commission and check {preview.marginFloorPercent == null ? "the approved net-margin floor" : `the ${preview.marginFloorPercent}% net-margin floor`}.</p>}
+                {preview.provisional && <p className="muted">This result is provisional. Select an approved agent to evaluate agent commission and check {previewMarginFloorLabel}.</p>}
                 {preview.bookingTieBreakApplied && <p role="status" className="muted">The winning vendor had fewer bookings today than an equally ranked vendor.</p>}
                 {preview.vendorCostComparable === false && preview.offers.some(offer => offer.eligible || offer.provisionalEligible) &&
                   <p role="status" className="muted">The cost factor needs a supplier amount in the same currency for every eligible offer. The score uses the other available factors.</p>}
