@@ -19,6 +19,7 @@ const staffCohorts = ['SUPPLY', 'OPERATIONS', 'FINANCE', 'AGENT_MANAGER'];
 
 type TicketInput = { subject: string; body: string; bookingCode?: string };
 type TicketUpdate = {
+  expectedUpdatedAt?: string;
   body?: string;
   status?: VendorSupportStatus;
   priority?: SupportPriority;
@@ -318,6 +319,9 @@ export class SupportService {
       await tx.$queryRaw`SELECT "id" FROM "VendorSupportTicket" WHERE "id" = ${id} FOR UPDATE`;
       const row = await tx.vendorSupportTicket.findFirst({ where: { ...scope, id }, include: { _count: { select: { messages: true } } } });
       if (!row) throw new NotFoundException('Support ticket not found.');
+      if (staff && input.expectedUpdatedAt && Date.parse(input.expectedUpdatedAt) !== row.updatedAt.getTime()) {
+        throw new ConflictException({ code: 'SUPPORT_TICKET_CHANGED', message: 'This case changed while you were editing. Reload the case before saving.' });
+      }
       if (body && row._count.messages >= 200) throw new ConflictException('This conversation is full. Open a new request referencing ' + row.code + '.');
       if (staff && input.assigneeId) {
         const assignee = await tx.user.findFirst({
@@ -330,6 +334,7 @@ export class SupportService {
         throw new BadRequestException('Add a note about the response you sent to the guest.');
       }
       const now = new Date();
+      const updatedAt = new Date(Math.max(now.getTime(), row.updatedAt.getTime() + 1));
       const dispute = row.source === 'DISPUTE';
       const status = !staff ? 'OPEN' : input.status || (body && !dispute && row.status !== 'RESOLVED' ? 'WAITING_VENDOR' : row.status);
       const resolvedAt = status === 'RESOLVED' ? row.resolvedAt ?? now : null;
@@ -346,7 +351,7 @@ export class SupportService {
       const assigneeId = staff && input.assigneeId !== undefined ? input.assigneeId : row.assigneeId;
       try {
         await tx.vendorSupportTicket.update({ where: { id }, data: {
-          status, priority, assigneeId, firstResponseRequestedAt, firstResponseAt, resolvedAt, updatedAt: now,
+          status, priority, assigneeId, firstResponseRequestedAt, firstResponseAt, resolvedAt, updatedAt,
           ...(body && { messages: { create: { body, authorId: actor.sub, authorName: actor.fullName || (staff ? 'Voya Support' : row.source === 'AGENT' ? 'Travel agent' : 'Vendor'), fromStaff: staff } } }),
         } });
       } catch (error) {

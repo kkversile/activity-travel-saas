@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { refreshAdminNavigationCounts } from '../layouts/adminNavigation';
 import { Badge, ErrorBox, Loading, money } from '../components/Ui';
 import { SupportMessages, supportStatusLabels, type SupportMessage, type SupportSource, type SupportStatus } from './PartnerSupport';
@@ -43,6 +43,37 @@ const formatDuration = (minutes: number) => {
 const statusFor = (status: SupportStatus, source: SupportSource) => status === 'WAITING_VENDOR'
   ? `Waiting on ${source === 'AGENT' ? 'agent' : source === 'DISPUTE' ? 'guest' : 'vendor'}` : supportStatusLabels[status];
 const guestSource = (channel?: string) => channel ? `Guest (via ${bookingDisplayChannel({ channel })})` : 'Guest';
+const responseDate = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
+
+function firstResponseTiming(ticket: Ticket, now: number, target?: number) {
+  const requested = ticket.firstResponseRequestedAt === undefined ? ticket.createdAt : ticket.firstResponseRequestedAt;
+  const requestedAt = requested ? Date.parse(requested) : NaN;
+  const respondedAt = ticket.firstResponseAt ? Date.parse(ticket.firstResponseAt) : NaN;
+  const ended = ticket.resolvedAt ? Date.parse(ticket.resolvedAt) : now;
+  const elapsed = Number.isFinite(requestedAt)
+    ? ((Number.isFinite(respondedAt) ? respondedAt : ended) - requestedAt) / 60_000 : null;
+  const overdue = Boolean(elapsed != null && target && elapsed >= target && !ticket.firstResponseAt && ticket.status !== 'RESOLVED');
+  return { requestedAt, respondedAt, elapsed, overdue };
+}
+
+function CaseFirstResponse({ ticket, now, target }: { ticket: Ticket; now: number; target?: number }) {
+  const timing = firstResponseTiming(ticket, now, target);
+  const responded = Number.isFinite(timing.respondedAt);
+  const requested = Number.isFinite(timing.requestedAt);
+  const recordedTime = (value: number) => <time dateTime={new Date(value).toISOString()}>{responseDate.format(value)} IST</time>;
+  return <section aria-label="Case first response">
+    <h4>First response</h4>
+    <dl className="platform-settings-facts">
+      {requested && <div><dt>Request received</dt><dd>{recordedTime(timing.requestedAt)}</dd></div>}
+      {responded && <div><dt>Response recorded</dt><dd>{recordedTime(timing.respondedAt)}</dd></div>}
+      {requested && target != null && <div><dt>Current SLA target</dt><dd>{formatDuration(target)}</dd></div>}
+      {timing.elapsed != null && <div><dt>{responded ? 'Response time' : ticket.status === 'RESOLVED' ? 'Time before resolution' : 'Waiting for first response'}</dt>
+        <dd>{formatDuration(timing.elapsed)}{timing.overdue && <small className="queue-sla overdue">First response overdue</small>}</dd></div>}
+    </dl>
+    {!requested && !responded && <p className="muted">{ticket.status === 'WAITING_VENDOR' ? 'First-response timing starts when the partner replies.' : 'First-response start unrecorded.'}</p>}
+    {ticket.status === 'RESOLVED' && !responded && requested && <p className="muted">First response unrecorded when the case closed.</p>}
+  </section>;
+}
 
 function SupportMetrics({ data, paymentOnly }: { data: Summary; paymentOnly: boolean }) {
   return <div className={`kpi-row ${paymentOnly ? 'two' : 'three'} support-kpis`}>
@@ -75,6 +106,8 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   const [status, setStatus] = useState<SupportStatus>('OPEN');
   const [assigneeId, setAssigneeId] = useState('');
   const [recordFirstResponse, setRecordFirstResponse] = useState(false);
+  const [caseChanged, setCaseChanged] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [logging, setLogging] = useState(() => canLogDispute && Boolean(bookingId) &&
     new URLSearchParams(window.location.search).get('action') === 'log-dispute');
   const [report, setReport] = useState(initialForm);
@@ -125,6 +158,10 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
   }, [filter, bookingId, search, overdueOnly]);
   useEffect(() => { void refreshSummary(); }, []);
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
     if (!initialTicketId || logging) return;
     let active = true;
     setBusy(true);
@@ -154,10 +191,11 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
     return () => { if (dialog?.open) dialog.close(); };
   }, [open]);
 
-  function select(row: Detail) {
+  function select(row: Detail, keepDraft = false) {
     setTicket(row);
     setLogging(false);
-    setReply('');
+    if (!keepDraft) setReply('');
+    setCaseChanged(false);
     setRecordFirstResponse(false);
     setStatus(row.status);
     setPriority(row.priority);
@@ -201,18 +239,35 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
 
   function submitUpdate(event: FormEvent) {
     event.preventDefault();
-    if (!ticket) return;
+    if (!ticket || busy || caseChanged) return;
     void run(async () => {
-      const next = await api.request<Detail>(path + '/' + ticket.id, { method: 'PATCH',
-        body: JSON.stringify({
-          body: reply.trim() || undefined, status: status !== ticket.status ? status : undefined,
-          priority: priority !== ticket.priority ? priority : undefined,
-          assigneeId: assigneeId !== (ticket.assignee?.id || '') ? assigneeId || null : undefined,
-          recordFirstResponse: recordFirstResponse || undefined,
-        }),
-      });
+      let next: Detail;
+      try {
+        next = await api.request<Detail>(path + '/' + ticket.id, { method: 'PATCH',
+          body: JSON.stringify({
+            expectedUpdatedAt: ticket.updatedAt,
+            body: reply.trim() || undefined, status: status !== ticket.status ? status : undefined,
+            priority: priority !== ticket.priority ? priority : undefined,
+            assigneeId: assigneeId !== (ticket.assignee?.id || '') ? assigneeId || null : undefined,
+            recordFirstResponse: recordFirstResponse || undefined,
+          }),
+        });
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.code === 'SUPPORT_TICKET_CHANGED') setCaseChanged(true);
+        throw cause;
+      }
       select(next);
       refreshAdminNavigationCounts();
+      await Promise.all([load(), refreshSummary()]);
+    }, setDrawerError);
+  }
+
+  function reloadCase() {
+    if (!ticket || busy) return;
+    void run(async () => {
+      const next = await api.request<Detail>(path + '/' + encodeURIComponent(ticket.id));
+      select(next, true);
+      setDrawerNotice('Case reloaded. Review the current settings before saving.');
       await Promise.all([load(), refreshSummary()]);
     }, setDrawerError);
   }
@@ -278,8 +333,8 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
         <tbody>{tickets.map(row => {
           const requested = row.firstResponseRequestedAt === undefined ? row.createdAt : row.firstResponseRequestedAt;
           const waitingSince = row.firstResponseAt ? row.createdAt : requested ?? row.createdAt;
-          const minutes = ((row.resolvedAt ? Date.parse(row.resolvedAt) : Date.now()) - Date.parse(waitingSince)) / 60000;
-          const overdue = requested && target && minutes >= target && !row.firstResponseAt && row.status !== 'RESOLVED';
+          const minutes = ((row.resolvedAt ? Date.parse(row.resolvedAt) : now) - Date.parse(waitingSince)) / 60000;
+          const { overdue } = firstResponseTiming(row, now, target);
           return <tr key={row.id}>
             <td><button type="button" className="link-button" disabled={busy} onClick={() => void run(async () => {
               const detail = await api.request<Detail>(path + '/' + row.id);
@@ -307,6 +362,7 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
       }}>
       <div className="modal-head"><h3>{ticket?.subject || 'Log guest dispute'}</h3><button type="button" className="btn small" disabled={busy} onClick={close}>Close</button></div>
       {drawerError && <ErrorBox error={drawerError} />}
+      {caseChanged && <button type="button" className="btn small" disabled={busy} onClick={reloadCase}>Reload case</button>}
       {drawerNotice && <p role="status">{drawerNotice}</p>}
       {logging && <form className="partner-growth-fields" onSubmit={submitDispute}>
         {bookingId ? <label>Booking reference<input readOnly value={scopedBookingCode} placeholder={drawerError ? "Booking unavailable" : "Loading booking reference…"} /></label>
@@ -326,27 +382,29 @@ export default function AdminSupport({ canLogDispute, currentUserId, paymentOnly
               : ticket.booking.refundReviewState === 'CHANNEL_MANAGED' ? 'Open vendor website refund' : 'Open refund record'}
           </a>}
         </div>}
+        <CaseFirstResponse ticket={ticket} now={now} target={target} />
         <SupportMessages messages={ticket.messages} source={ticket.source} />
         <form className="partner-growth-fields" onSubmit={submitUpdate}>
-          <label>Status<select aria-label="Status" value={status} onChange={event => setStatus(event.target.value as SupportStatus)}>
+          <label>Status<select aria-label="Status" value={status} disabled={busy || caseChanged} onChange={event => setStatus(event.target.value as SupportStatus)}>
             {Object.keys(supportStatusLabels).map(key => <option key={key} value={key}>{statusFor(key as SupportStatus, ticket.source)}</option>)}
           </select></label>
-          <label>Priority<select aria-label="Priority" value={priority} onChange={event => setPriority(event.target.value as Priority)}>
+          <label>Priority<select aria-label="Priority" value={priority} disabled={busy || caseChanged} onChange={event => setPriority(event.target.value as Priority)}>
             {Object.entries(priorities).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
-          <label>Assigned to<select aria-label="Assigned to" value={assigneeId} onChange={event => setAssigneeId(event.target.value)}>
+          <label>Assigned to<select aria-label="Assigned to" value={assigneeId} disabled={busy || caseChanged} onChange={event => setAssigneeId(event.target.value)}>
             <option value="">Unassigned</option>
             {ticket.assignee && !ticket.assignees.some(person => person.id === ticket.assignee?.id) && <option value={ticket.assignee.id}>{ticket.assignee.fullName}</option>}
             {ticket.assignees.map(person => <option key={person.id} value={person.id}>{person.fullName}</option>)}
           </select></label>
           {currentUserId && assigneeId !== currentUserId && ticket.assignees.some(person => person.id === currentUserId) &&
-            <button type="button" className="btn small" onClick={() => setAssigneeId(currentUserId)}>Assign to me</button>}
-          <label>{ticket.source === 'DISPUTE' ? 'Case note' : 'Reply'}<textarea maxLength={4000} rows={3} value={reply} onChange={event => setReply(event.target.value)} /></label>
+            <button type="button" className="btn small" disabled={busy || caseChanged} onClick={() => setAssigneeId(currentUserId)}>Assign to me</button>}
+          <label>{ticket.source === 'DISPUTE' ? 'Case note' : 'Reply'}<textarea maxLength={4000} rows={3} value={reply} disabled={busy} onChange={event => setReply(event.target.value)} /></label>
           {ticket.source === 'DISPUTE' && <>
             <p className="muted">Case notes are visible to staff. Contact the guest through the booking channel.</p>
-            {!ticket.firstResponseAt && <label className="wizard-check"><input type="checkbox" checked={recordFirstResponse} onChange={event => setRecordFirstResponse(event.target.checked)} /> Record that I responded to the guest</label>}
+            {!ticket.firstResponseAt && <label className="wizard-check"><input type="checkbox" disabled={busy || caseChanged}
+              checked={recordFirstResponse} onChange={event => setRecordFirstResponse(event.target.checked)} /> Record that I responded to the guest</label>}
           </>}
-          <button className="btn primary" disabled={busy || !changed || recordFirstResponse && !reply.trim()}>Save update</button>
+          <button className="btn primary" disabled={busy || caseChanged || !changed || recordFirstResponse && !reply.trim()}>Save update</button>
         </form>
       </>}
     </dialog>}
