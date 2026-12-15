@@ -1976,7 +1976,7 @@ export class AdminService {
       } }),
       this.prisma.vendorCommercialChangeRequest.findFirst({
         where: { tenantId, OR: [{ status: VendorCommercialChangeStatus.PENDING }, scheduledVendorCommercialWhere] },
-        select: { ...pendingVendorCommercialSelect, status: true, effectiveAt: true },
+        select: { ...pendingVendorCommercialSelect, id: true, status: true, effectiveAt: true },
       }),
       canAssignManager ? supplyManagerChoices(this.prisma) : [],
       initialReview && hasUnapprovedInitialCommission(this.prisma, tenantId, profile.defaultSupplierModel, profile.defaultSupplierCommissionPercent),

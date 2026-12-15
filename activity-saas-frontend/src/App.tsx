@@ -484,7 +484,6 @@ function AdminApp({ user, logout }: { user: User; logout: () => void }) {
     canCreateVendor: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY',
     canReviewVendor: canManageUsers || !user.staffRole || user.staffRole === 'SUPPLY',
     canViewBookings: safePage('bookings') === 'bookings',
-    currentUserId: user.id || user.sub,
     onViewProducts: safePage('products') === 'products' ? (vendorId: string) => navigate('products', { vendorId }) : undefined,
     onCreateActivity: (vendorId: string) => navigate('products', { vendorId, action: 'create' }),
   };

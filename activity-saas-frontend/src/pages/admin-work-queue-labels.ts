@@ -14,3 +14,9 @@ export const queueLabels: Record<string, string> = {
   COUPON_REDEMPTION: 'Coupon redemption evidence',
   ...Object.fromEntries(additionalTypes),
 };
+
+export function workQueueHref(type: string, id?: string) {
+  const params = new URLSearchParams({ type });
+  if (id) params.set('workItemId', id);
+  return import.meta.env.BASE_URL + 'admin/approvals?' + params;
+}

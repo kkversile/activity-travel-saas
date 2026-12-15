@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import PartnerSupportButton from '../components/PartnerSupportButton';
 import AdminVendorNotes from '../components/AdminVendorNotes';
+import AdminVendorCommercialTerms, { type CommercialEditState } from '../components/AdminVendorCommercialTerms';
 import { Badge } from '../components/Ui';
 import { money } from './admin-agent-data';
 
@@ -272,14 +273,17 @@ function SupplyManagerEditor({ vendorId, assignment, assigned, onSaved, onReload
   </div>;
 }
 
-export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, onProposeChange,
+export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreateActivity, onManageVendor, canProposeChange,
   onChangeStatus, onManagerSaved, onReload, canViewBookings, canImpersonate, canManageNotes, pendingAction, detailError, showExpiringDocuments }: {
   vendor: VendorOverview | null; onClose: () => void; onViewProducts?: (id: string) => void; canViewBookings: boolean; canImpersonate?: boolean;
-  canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; onProposeChange?: () => void;
+  canManageNotes?: boolean; onCreateActivity?: (id: string) => void; onManageVendor?: () => void; canProposeChange?: boolean;
   onChangeStatus?: () => void; pendingAction: string; detailError: string; showExpiringDocuments?: boolean;
-  onManagerSaved: (id: string, saved: VendorManagerUpdate) => void; onReload: (id: string) => void;
+  onManagerSaved: (id: string, saved: VendorManagerUpdate) => void; onReload: (id: string) => void | Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [editingCommercialFor, setEditingCommercialFor] = useState<string>();
+  const [commercialState, setCommercialState] = useState<CommercialEditState>(null);
+  const savingCommercial = commercialState === 'saving';
   const agreement = vendor?.agreement;
   const expiring = (vendor?.documents ?? []).flatMap(({ type, expiringCoverageAt }) =>
     expiringCoverageAt ? [{ type, expiresAt: expiringCoverageAt }] : [])
@@ -290,12 +294,15 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
     return () => { element?.close(); };
   }, []);
   return <dialog ref={dialog} className="agent-detail vendor-directory-drawer" aria-labelledby="vendor-overview-title"
-    onCancel={onClose} onClick={event => {
-      if (event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
+    onCancel={event => {
+      event.preventDefault();
+      if (!savingCommercial) onClose();
+    }} onClick={event => {
+      if (!savingCommercial && event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) onClose();
     }}>
     <header className="vendor-overview-heading"><div><h3 id="vendor-overview-title">{vendor ? name(vendor) : 'Vendor overview'}</h3>
       {vendor && <small className="muted">{[vendor.publicCode, vendor.vendorProfile?.operatingCity, vendor.createdAt && 'since ' + displayDate(vendor.createdAt)].filter(Boolean).join(' · ')}</small>}</div>
-      <button type="button" className="modal-close" aria-label="Close" onClick={onClose}>×</button></header>
+      <button type="button" className="modal-close" aria-label="Close" disabled={savingCommercial} onClick={onClose}>×</button></header>
     {!vendor ? detailError ? <div className="alert error" role="alert">{detailError}</div> : <p role="status">Opening vendor…</p> : <>
     <Badge value={status(vendor) === 'Onboarding' ? 'Onboarding · ' + stages.find(([key]) => key === stageOf(vendor))?.[1] : status(vendor)} />
     {vendor.onboardingTarget && <p className={vendor.onboardingTarget.pastDue ? 'vendor-onboarding-overdue' : 'muted'}>
@@ -334,7 +341,13 @@ export function VendorOverviewDrawer({ vendor, onClose, onViewProducts, onCreate
         {agreement.autoRenews != null && <span>{agreement.renewalDate && ' · '}{agreement.autoRenews ? 'Automatic' : 'Manual'}</span>}
       </dd></div>}
     </dl>
-    {onProposeChange && <button type="button" className="btn small" onClick={onProposeChange} disabled={Boolean(pendingAction)}>Propose change</button>}
+    {canProposeChange && <button type="button" className="btn small" aria-expanded={editingCommercialFor === vendor.id}
+      disabled={Boolean(pendingAction) || savingCommercial} onClick={() => {
+        setCommercialState(null);
+        setEditingCommercialFor(editingCommercialFor === vendor.id ? undefined : vendor.id);
+      }}>{editingCommercialFor === vendor.id ? 'Close commercial terms' : 'Propose change'}</button>}
+    {canProposeChange && editingCommercialFor === vendor.id && <AdminVendorCommercialTerms tenantId={vendor.id} modelOnly
+      onEditStateChange={setCommercialState} onSaved={async () => { await onReload(vendor.id); }} />}
     <h4>KYC &amp; documents</h4><dl className="vendor-overview-facts">
       <div><dt>Verification</dt><dd><Badge value={verification(vendor)} /></dd></div>
       {vendor.bankVerificationStatus && <div><dt>Bank verification</dt><dd><Badge value={vendor.bankVerificationStatus} /></dd></div>}
