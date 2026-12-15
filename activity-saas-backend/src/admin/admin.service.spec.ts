@@ -149,6 +149,24 @@ describe('AdminService governance', () => {
     ] });
   });
 
+  it('retains linked booking and agency IDs for Finance lookup results', async () => {
+    const prisma = lookupPrisma({
+      publicIdentifier: { findMany: jest.fn().mockResolvedValue([
+        { entityType: 'REFUND', entityId: 'refund-1', publicCode: 'RF-0001' },
+        { entityType: 'WALLET_LEDGER', entityId: 'wallet-1', publicCode: 'WAL-0001' },
+      ]) },
+      refund: { findUnique: jest.fn().mockResolvedValue({ status: 'FAILED', amount: '150', currency: 'INR', bookingId: 'booking-1' }) },
+      agentWalletLedger: { findUnique: jest.fn().mockResolvedValue({
+        entryType: 'CREDIT', amount: '150', agentTenantId: 'agency-1', agentTenant: { name: 'Travel agency' },
+      }) },
+    });
+    const service = new AdminService(prisma as any, {} as any, {} as any);
+    await expect(service.globalLookup('0001')).resolves.toMatchObject({ items: [
+      { id: 'refund-1', bookingId: 'booking-1', page: 'refunds' },
+      { id: 'wallet-1', walletAgency: 'agency-1', page: 'settlements' },
+    ] });
+  });
+
   it('issues and renews a pending agency invitation without attaching it to an existing account', async () => {
     const tx = { $executeRaw: jest.fn(), user: { findUnique: jest.fn() }, tenant: { create: jest.fn().mockResolvedValue({ id: 'agency' }) },
       vendorTeamInvitation: { findFirst: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) } };
