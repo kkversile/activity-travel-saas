@@ -27,6 +27,21 @@ function bounds(period: string, now: Date) {
 
 const liveProducts = { status: 'LIVE', deletedAt: null, isTestData: false, tenant: { kind: 'VENDOR' } } satisfies Prisma.ProductWhereInput;
 
+async function liveProductHealth(prisma: PrismaService, start: Date, now: Date) {
+  const monthStart = bounds('month', now).start;
+  const publishedRevision = { status: { in: ['PUBLISHED', 'SUPERSEDED'] } } satisfies Prisma.ProductRevisionWhereInput;
+  const [live, revisedThisPeriod, firstPublishedThisMonth] = await prisma.$transaction([
+    prisma.product.count({ where: liveProducts }),
+    prisma.product.count({ where: { ...liveProducts, currentRevision: { reviewedAt: { gte: start, lte: now } } } }),
+    prisma.product.count({ where: { ...liveProducts, revisions: {
+      some: { ...publishedRevision, reviewedAt: { gte: monthStart, lte: now } },
+      // An undated published revision cannot establish that the first publication was this month.
+      none: { ...publishedRevision, OR: [{ reviewedAt: { lt: monthStart } }, { reviewedAt: null }] },
+    } } }),
+  ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  return { liveProducts: live, revisedThisPeriod, firstPublishedThisMonth };
+}
+
 type MoneyBasis = { gmv: number; bookings: number; cancelled: number; netRevenue: number; revenueRecorded: number };
 type CurrencyMarket = MoneyBasis & {
   daily: Map<string, number>;
@@ -126,10 +141,9 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
   const seeVendorHealth = hasPermission(actor, 'vendor.profile.view') || role === 'OPERATIONS' || role === 'FINANCE';
   const seeAgentHealth = hasPermission(actor, 'agent.governance.view') || role === 'OPERATIONS';
   const seeQc = unrestricted || role === 'SUPPLY' || role === 'QC';
-  const [market, live, liveSinceStart, vendors, pendingVendors, agents, pendingAgents, qc, alerts, vendorAcceptance] = await Promise.all([
+  const [market, supply, vendors, pendingVendors, agents, pendingAgents, qc, alerts, vendorAcceptance] = await Promise.all([
     showBookings ? marketplace(prisma, start, now, period === '30d', showRevenue, showDisputes) : undefined,
-    hasPermission(actor, 'product.view') ? prisma.product.count({ where: liveProducts }) : undefined,
-    hasPermission(actor, 'product.view') ? prisma.product.count({ where: { ...liveProducts, currentRevision: { reviewedAt: { gte: start, lte: now } } } }) : undefined,
+    hasPermission(actor, 'product.view') ? liveProductHealth(prisma, start, now) : undefined,
     seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'VERIFIED' } }) : undefined,
     seeVendorHealth ? prisma.vendorProfile.count({ where: { verificationStatus: 'PENDING' } }) : undefined,
     seeAgentHealth ? prisma.agentProfile.count({ where: { verificationStatus: 'APPROVED' } }) : undefined,
@@ -139,7 +153,7 @@ export async function readAdminDashboard(prisma: PrismaService, actor: AuthUser,
     seeVendorHealth ? referenceVendorAcceptance(prisma, now) : undefined,
   ]);
   return { periodLabel: label, market, alerts, health: {
-    liveProducts: live, revisedThisPeriod: liveSinceStart, verifiedVendors: vendors, vendorOnboarding: pendingVendors,
+    ...supply, verifiedVendors: vendors, vendorOnboarding: pendingVendors,
     activeAgents: agents, pendingApplications: pendingAgents, averageQcHours: qc?.averageQcHours ?? null,
     qcTargetHours: qc?.qcTargetHours, vendorAcceptance,
   } };

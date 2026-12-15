@@ -11,7 +11,7 @@ type Market = {
   channels: { channel: string; count: number; value: number }[];
   vendors: { id: string; name: string; city?: string | null; value: number; bookings: number; rating?: number | null; acceptance?: number | null; decisions?: number }[];
 };
-type Health = { liveProducts?: number; revisedThisPeriod?: number; verifiedVendors?: number; vendorOnboarding?: number;
+type Health = { liveProducts?: number; revisedThisPeriod?: number; firstPublishedThisMonth?: number; verifiedVendors?: number; vendorOnboarding?: number;
   activeAgents?: number; pendingApplications?: number; averageQcHours?: number | null; qcTargetHours?: number;
   vendorAcceptance?: { rate: number | null; decisions: number } };
 type Summary = { periodLabel: string; market?: Market[]; queue: QueueSummary; health: Health; alerts?: OperationalAlert[] };
@@ -131,13 +131,18 @@ export default function AdminDashboard({ role, canNavigate, onNavigate, onOpenVe
           </div>)}
           {!alerts.length && <p className="muted">No active operational alerts.</p>}
         </section>
-        {showHealth && <section className="overview-card"><h3>Supply health</h3><dl>
-          {overview.liveProducts != null && <div><dt>Live products</dt><dd>{overview.liveProducts}</dd></div>}
+        {showHealth && <section className="overview-card" aria-labelledby="admin-supply-health-title">
+          <h3 id="admin-supply-health-title">Supply health</h3><dl>
+          {overview.liveProducts != null && <div><dt>Live products</dt><dd>
+            {overview.liveProducts.toLocaleString('en-IN')}
+            {overview.firstPublishedThisMonth != null &&
+              <small className="overview-metric-detail muted">{overview.firstPublishedThisMonth.toLocaleString('en-IN')} first published this month</small>}
+          </dd></div>}
           {overview.verifiedVendors != null && <div><dt>Verified vendors</dt><dd>{overview.verifiedVendors} · {overview.vendorOnboarding} pending</dd></div>}
           {overview.activeAgents != null && <div><dt>Active agents</dt><dd>{overview.activeAgents} · {overview.pendingApplications} applications</dd></div>}
           {showQc && <div><dt>Average QC time</dt><dd>
             {overview.averageQcHours == null ? 'No measured reviews' : `${overview.averageQcHours.toLocaleString('en-IN')} working h`}
-            {overview.qcTargetHours != null && <small className="overview-qc-target muted">Target {overview.qcTargetHours} working h</small>}
+            {overview.qcTargetHours != null && <small className="overview-metric-detail muted">Target {overview.qcTargetHours} working h</small>}
           </dd></div>}
           {acceptance && <div><dt>Vendor acceptance rate · 90 d</dt><dd title={acceptance.decisions + ' recorded decisions'}>
             {acceptance.rate == null ? '—' : percent(acceptance.rate)}</dd></div>}
